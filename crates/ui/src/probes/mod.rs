@@ -65,6 +65,7 @@ fn near(a: f32, b: f32) -> bool {
 pub fn all() -> Vec<Check> {
     let mut checks = formats::layouts();
     checks.extend(formats::fonts());
+    checks.extend(formats::exe_cursor());
     checks.extend(layout_files::all());
     checks.extend(own_fields::all());
     checks.extend(draw::rasters());
@@ -72,6 +73,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(paint::toggle_pictures());
     checks.extend(paint::target_column_frames());
     checks.extend(paint::whole_lines());
+    checks.extend(paint::row_over_frame());
     checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());
@@ -87,6 +89,10 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::campaign());
     checks.extend(menus::saves());
     checks.extend(menus::save_cheats());
+    checks.extend(menus::save_groups());
+    checks.extend(menus::save_groups_pad());
+    checks.extend(menus::save_party());
+    checks.extend(menus::save_shots());
     checks.extend(chargen::all());
     checks.extend(clicks::all());
     checks.extend(virtual_screen::all());
@@ -123,6 +129,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::key_names());
     checks.extend(menus::pad_menus());
     checks.extend(menus::pad_saves());
+    checks.extend(menus::bar_bumper_click());
     for (name, probe) in crate::icons::MADE.iter().filter_map(|family| family.probe) {
         checks.push(check(name, probe()));
     }

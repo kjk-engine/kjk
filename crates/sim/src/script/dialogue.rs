@@ -81,6 +81,26 @@ fn skippable(dlg: &Dlg, entry: u32) -> bool {
             .is_none_or(|node| !node.unskippable)
 }
 
+/// Whether a skip that arrives at `now` (ms) ends the line `c` shows, as
+/// the conversations' pass takes one. The line must be up and not yet
+/// played out, it must have shown for `skip_after_ms`, and its node must
+/// be skippable (`skippable`). A reply shown before it runs (`chosen`) is
+/// another matter: a skip runs it. A view that sends a skip which ends the
+/// line stops the line's voice at once, before the world has ended it.
+pub fn skip_ends_line(
+    library: &super::Library,
+    c: &Conversation,
+    now: u64,
+    skip_after_ms: u64,
+) -> bool {
+    c.chosen.is_none()
+        && c.until_ms != u64::MAX
+        && now >= c.shown_ms + skip_after_ms
+        && library
+            .dialogue(&c.dialog)
+            .is_some_and(|dlg| skippable(dlg, c.entry))
+}
+
 /// How long a line a seat's body says waits on that seat's locked
 /// conversation (ms) before it plays without it (R4): a tenth of K1's
 /// lines have a party member speaking, so the wait must never stall.

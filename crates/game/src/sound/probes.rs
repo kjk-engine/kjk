@@ -66,6 +66,7 @@ pub fn pause_probes() -> Checks {
             "one_shot_global_slot_and_same_name_drop",
             one_shot_slot_probe(),
         ),
+        ("bark_voices_share_one_slot", bark_slot_probe()),
     ]
 }
 
@@ -194,6 +195,56 @@ fn one_shot_slot_probe() -> Result<String, String> {
 }
 
 /// A second of a loud square wave, heard alike everywhere.
+/// Barks' voices share one slot (`Channel::Bark`), whoever says them: a
+/// second bark, said by another character, cuts off the first. Stopping
+/// the slot (`Mixer::stop_channel`, a conversation's line beginning) stops
+/// the bark playing and a bark waiting to start, and leaves a
+/// conversation's voice (`Channel::Voice`) playing.
+fn bark_slot_probe() -> Result<String, String> {
+    let mut mixer = Mixer::new(Output::Capture)?;
+    mixer.advance(0.0);
+    let said_by = |entity: u32, channel: Channel| -> Result<Sound, String> {
+        let mut sound = tone()?;
+        sound.channel = channel;
+        sound.emitter = Emitter {
+            at: Vec3::new(1.0, 0.0, 0.0),
+            entity: Some(entity),
+            falloff: Falloff::Everywhere,
+        };
+        Ok(sound)
+    };
+    mixer.play_at(0.0, said_by(1, Channel::Bark)?);
+    mixer.advance(10.0);
+    let first = mixer.voices().0;
+    mixer.play_at(20.0, said_by(2, Channel::Bark)?);
+    mixer.advance(30.0);
+    let after_second = mixer.voices().0;
+    let started = mixer.counts().0;
+    // A conversation's voice, a bark waiting to start, then the slot
+    // stopped.
+    mixer.play_at(40.0, said_by(3, Channel::Voice)?);
+    mixer.play_at(500.0, said_by(4, Channel::Bark)?);
+    mixer.advance(50.0);
+    let before_stop = mixer.voices().0;
+    mixer.stop_channel(Channel::Bark);
+    mixer.advance(600.0);
+    let after_stop = mixer.voices().0;
+    let started_after = mixer.counts().0;
+    check(
+        first == 1
+            && after_second == 1
+            && started == 2
+            && before_stop == 2
+            && after_stop == 1
+            && started_after == 3,
+        format!(
+            "voices after the first bark {first}, after the second {after_second} \
+             ({started} started); a line's voice and a bark {before_stop}; after the \
+             slot stopped {after_stop} ({started_after} started)"
+        ),
+    )
+}
+
 fn tone() -> Result<Sound, String> {
     const RATE: u32 = 22_050;
     let samples: Vec<u8> = (0..RATE)

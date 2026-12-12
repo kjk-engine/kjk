@@ -420,6 +420,12 @@ pub struct GuiAssets {
     token_errors: Vec<String>,
     /// Warnings reported while validating mod tokens (for example missing fonts).
     token_warnings: Vec<String>,
+    /// The saves' folder, which each save's screenshot is read from
+    /// (`SHOT_PREFIX`). The game sets it.
+    shots: Option<std::path::PathBuf>,
+    /// Pictures the game gives by name, drawn as they are: the screenshot
+    /// taken as the screens opened in play (`put_picture`).
+    pictures: BTreeMap<String, crate::icons::Drawn>,
     /// Deduplication set so every mod UI error or conflict is logged once per load.
     logged_warnings: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Built-in UI surfaces replaced by enabled mods (for example `ui.hud`,
@@ -565,6 +571,8 @@ impl GuiAssets {
             layout_errors: Default::default(),
             token_errors: Vec::new(),
             token_warnings: Vec::new(),
+            shots: None,
+            pictures: BTreeMap::new(),
             logged_warnings: Default::default(),
             replaced_surfaces: BTreeMap::new(),
         };
@@ -1539,6 +1547,52 @@ impl GuiAssets {
         self.datapad.prepare(self.recoloured(Source::Skin), high);
     }
 
+    /// The saves' folder, which each save's screenshot is read from
+    /// (`SHOT_PREFIX`).
+    pub fn set_shots_folder(&mut self, folder: Option<std::path::PathBuf>) {
+        self.shots = folder;
+    }
+
+    /// Whether the saves' folder is set (`set_shots_folder`).
+    pub fn has_shots_folder(&self) -> bool {
+        self.shots.is_some()
+    }
+
+    /// The picture `name` (under `SHOT_PREFIX`), `width` by `height` RGBA
+    /// pixels, drawn as it is. The pictures given before it are let go, so
+    /// a new picture needs a new name.
+    pub fn put_picture(&mut self, name: String, width: u32, height: u32, rgba: Vec<u8>) {
+        self.release_made(is_picture);
+        self.pictures.clear();
+        self.pictures.insert(name, (width, height, rgba));
+    }
+
+    /// The saves' screenshots read so far let go. Each is a few hundred
+    /// kilobytes. The game lets them go once no save screen is open. The
+    /// picture the game gave stays (`put_picture`).
+    pub fn release_shots(&mut self) {
+        self.release_made(is_save_shot);
+    }
+
+    /// The screenshot or picture `name` (`SHOT_PREFIX`): one the game gave
+    /// (`put_picture`), or a save's, read from `screen.png` in the save's
+    /// folder. A save's screenshot is named for the save's id and the time
+    /// it was saved, `kjkshot/<id>/<saved>`, so that a save written over
+    /// gets its new screenshot.
+    fn shot(&self, name: &str) -> Option<crate::icons::Drawn> {
+        if let Some(picture) = self.pictures.get(name) {
+            return Some(picture.clone());
+        }
+        let (id, _) = name.strip_prefix(SHOT_PREFIX)?.split_once('/')?;
+        if id.is_empty() || id.starts_with('.') || id.contains(['/', '\\']) {
+            return None;
+        }
+        let bytes = std::fs::read(self.shots.as_ref()?.join(id).join(SHOT_FILE)).ok()?;
+        let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
+        let rgba = image.into_rgba8();
+        Some((rgba.width(), rgba.height(), rgba.into_raw()))
+    }
+
     /// The datapad's bodies let go. Each is a few megabytes, made for one
     /// window height, and the game draws none once the options pages close.
     pub fn release_datapad(&mut self) {
@@ -1698,6 +1752,18 @@ impl GuiAssets {
     /// The campaign's talk table, when it reads.
     pub fn talk(&self) -> Option<&Tlk> {
         self.tlk.as_deref()
+    }
+
+    /// The game's Windows executable in its install, which holds the game's
+    /// mouse cursors (`fmt_odyssey::exe_cursor`). None for an install that
+    /// has none, such as a port to macOS or Linux, and for Jedi Academy.
+    pub fn executable(&self) -> Option<&std::path::Path> {
+        let name = match self.game {
+            Game::Kotor1 => "swkotor.exe",
+            Game::Kotor2 => "swkotor2.exe",
+            Game::JediAcademy => return None,
+        };
+        self.index.get(name)
     }
 
     /// The campaign's files (its module's own first, once one is set).
@@ -2353,7 +2419,8 @@ impl GuiAssets {
         // kjk's.
         let recoloured = self.recoloured(Source::Skin);
         let drawn = self
-            .datapad_mod(source, name)
+            .shot(name)
+            .or_else(|| self.datapad_mod(source, name))
             .or_else(|| self.datapad.made(name, recoloured))
             .or_else(|| crate::icons::made(name, recoloured));
         if let Some((width, height, rgba)) = drawn {
@@ -2401,6 +2468,24 @@ impl GuiAssets {
         self.loaded.push(Some(loaded));
         Some((TextureId(self.loaded.len() as u32), txi))
     }
+}
+
+/// The start of the names of the saves' screenshots and of the pictures
+/// the game gives (`GuiAssets::put_picture`).
+pub const SHOT_PREFIX: &str = "kjkshot/";
+/// The start of the names of the pictures the game gives.
+pub const PICTURE_PREFIX: &str = "kjkshot/now/";
+/// A save's screenshot, in its folder.
+pub const SHOT_FILE: &str = "screen.png";
+
+/// Whether the texture `name` is a save's screenshot, read from its folder.
+fn is_save_shot(name: &str) -> bool {
+    name.starts_with(SHOT_PREFIX) && !name.starts_with(PICTURE_PREFIX)
+}
+
+/// Whether the texture `name` is a picture the game gave.
+fn is_picture(name: &str) -> bool {
+    name.starts_with(PICTURE_PREFIX)
 }
 
 /// Whether the texture `name` is a body of the datapad, made for one

@@ -7,62 +7,51 @@
 //! for a new save, the old save's own over it), whose OK saves. Loading,
 //! the saves. Delete deletes the save pointed at. The pointed save's area,
 //! when it was saved, and its module's loading image show beside the list.
+//! The list shows one character's saves at a time, and a save can be
+//! bookmarked, or picked with others and deleted with them
+//! (`save_groups`).
 
 use fmt_odyssey::gui::{Control, Gui};
 
 use crate::draw::Textures;
 use crate::edit::EditBox;
+use crate::input::Key;
 use crate::intent::{Intent, SessionIntent};
-use crate::paint::{ControlState, ListView, Look, Row};
-use crate::screen::{Screen, ScreenId};
+use crate::keyboard::Pressed;
+use crate::paint::ControlState;
+use crate::screen::{RowClick, Screen, ScreenId};
 use crate::screens::message::Message;
+use crate::screens::save_groups::{self, Browse, NameBox, planet_and_area};
 use crate::screens::tab::{enabled, hidden, image, text};
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::{SaveView, ViewModel};
 
-/// The longest name typed.
-const NAME_LONGEST: usize = 32;
 /// "Are you sure you want to overwrite the save game?"
 const OVERWRITE: u32 = 1591;
 
-/// The save list's rows: `first` (a new game, a new save) then the saves,
-/// a copy marked with whose it is; with neither, one dimmed row saying
-/// there are none. `pointed` is lit.
-pub(crate) fn list(first: Option<&str>, saves: &[SaveView], pointed: usize) -> ControlState {
-    let row = |words: &str, dimmed: bool| Row {
-        text: strings::bytes(words),
-        look: Look {
-            dimmed,
-            ..Look::default()
-        },
-        ..Row::default()
+/// KOTOR 2's time played label: the save's time played in whole hours and
+/// minutes, "Time: 1H 43M", as KOTOR 2 shows it. A save from before saves
+/// recorded their time played shows when it was saved there instead.
+/// "Cheats used" follows either for a save that a console command changed.
+pub(crate) fn time_played(save: Option<&SaveView>) -> ControlState {
+    let Some(save) = save else {
+        return hidden();
     };
-    let mut rows: Vec<Row> = first.map(|first| row(first, false)).into_iter().collect();
-    rows.extend(saves.iter().map(|save| match &save.from {
-        Some(from) => row(&format!("{} (from {from})", save.name), false),
-        None => row(&save.name, false),
-    }));
-    if rows.is_empty() {
-        rows.push(row(strings::NO_SAVES, true));
-    }
-    ControlState {
-        list: Some(ListView {
-            selected: Some(pointed.min(rows.len() - 1)),
-            rows,
-            ..ListView::default()
-        }),
-        ..ControlState::default()
-    }
-}
-
-/// KOTOR 2's time played label, which kjk does not fill: "Cheats used" for
-/// a save that a console command changed, hidden for any other.
-pub(crate) fn cheats(save: Option<&SaveView>) -> ControlState {
-    match save.is_some_and(|save| save.cheats) {
-        true => text(strings::CHEATS_USED),
-        false => hidden(),
-    }
+    let time = match save.played {
+        Some(seconds) => format!(
+            "{} {}H {}M",
+            strings::TIME_PLAYED,
+            seconds / 3600,
+            seconds / 60 % 60
+        ),
+        None => save.when.clone(),
+    };
+    text(match (save.cheats, time.is_empty()) {
+        (false, _) => time,
+        (true, true) => strings::CHEATS_USED.to_string(),
+        (true, false) => format!("{time}, {}", strings::CHEATS_USED),
+    })
 }
 
 /// A module's loading image, where the save's screenshot would be.
@@ -70,9 +59,19 @@ pub(crate) fn screenshot(module: Option<&str>) -> ControlState {
     image(module.map(|module| format!("load_{module}")))
 }
 
+/// The save's picture: its screenshot, else its area's loading image (an
+/// autosave's, and an older save's).
+pub(crate) fn save_picture(save: &SaveView) -> ControlState {
+    match &save.shot {
+        Some(shot) => image(Some(shot.clone())),
+        None => screenshot(Some(&save.module)),
+    }
+}
+
 pub struct SaveLoad {
     saving: bool,
     pointed: usize,
+    browse: Browse,
 }
 
 impl SaveLoad {
@@ -80,6 +79,7 @@ impl SaveLoad {
         SaveLoad {
             saving: true,
             pointed: 0,
+            browse: Browse::default(),
         }
     }
 
@@ -87,17 +87,27 @@ impl SaveLoad {
         SaveLoad {
             saving: false,
             pointed: 0,
+            browse: Browse::default(),
         }
     }
 
-    /// The save the pointed row is (saving, the first row is a new one).
+    /// The save the pointed row is (saving, the first row is a new one),
+    /// among the saves of the character shown.
     fn save<'v>(&self, vm: &'v ViewModel) -> Option<&'v SaveView> {
         let index = if self.saving {
             self.pointed.checked_sub(1)?
         } else {
             self.pointed
         };
-        vm.saves.get(index)
+        self.browse.shown(vm).get(index).copied()
+    }
+
+    /// The area's name of the save pointed at, or of the place played for a
+    /// new save.
+    fn area<'v>(&self, vm: &'v ViewModel) -> &'v str {
+        self.save(vm)
+            .or(vm.here.as_ref().filter(|_| self.saving))
+            .map_or("", |save| save.area.as_str())
     }
 
     fn act(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) {
@@ -153,63 +163,135 @@ impl Screen for SaveLoad {
         match control.tag.as_str() {
             "LBL_PANELNAME" if self.saving => text(strings::SAVE_TITLE),
             "LBL_PANELNAME" => text(strings::LOAD_TITLE),
-            "LB_GAMES" => list(
-                self.saving.then_some(strings::NEW_SAVE),
-                &vm.saves,
-                self.pointed,
-            ),
-            "LBL_PLANETNAME" => text(
-                save.or(vm.here.as_ref().filter(|_| self.saving))
-                    .map_or("", |save| save.area.as_str()),
-            ),
-            "LBL_TIMEPLAYED" => cheats(save),
-            "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "LBL_PCNAME" | "CB_CLOUDSAVE" | "BTN_FILTER" => {
-                hidden()
+            "LB_GAMES" => {
+                self.browse
+                    .list(self.saving.then_some(strings::NEW_SAVE), vm, self.pointed)
             }
-            "LBL_AREANAME" => match (save, &vm.here) {
-                (Some(save), _) => text(&save.when),
-                (None, Some(here)) if self.saving => text(&here.area),
-                _ => text(""),
+            "LBL_PLANETNAME" => text(planet_and_area(self.area(vm)).0),
+            "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
+            "LBL_TIMEPLAYED" => time_played(save),
+            "LBL_PCNAME" => text(pc_name(&self.browse, save, vm)),
+            // The party in the save pointed at, or the party now for a new
+            // save.
+            tag @ ("LBL_PM1" | "LBL_PM2" | "LBL_PM3") => match save {
+                Some(save) => save_groups::party_box(tag, &save.party),
+                None if self.saving && vm.here.is_some() => {
+                    save_groups::party_box(tag, &save_groups::party_now(vm))
+                }
+                None => save_groups::party_box(tag, &[]),
             },
-            "LBL_SCREENSHOT" => screenshot(
-                save.or(vm.here.as_ref().filter(|_| self.saving))
-                    .map(|save| save.module.as_str()),
-            ),
+            "CB_CLOUDSAVE" => hidden(),
+            // The save's screenshot. A new save shows the screenshot taken
+            // as the screens opened, else its area's loading image.
+            "LBL_SCREENSHOT" => match (save, vm.here.as_ref().filter(|_| self.saving)) {
+                (Some(save), _) => save_picture(save),
+                (None, Some(here)) => vm
+                    .shot_now
+                    .clone()
+                    .map_or_else(|| screenshot(Some(&here.module)), |shot| image(Some(shot))),
+                (None, None) => screenshot(None),
+            },
+            "BTN_DELETE" if self.browse.selecting => self.browse.delete_state(vm),
             "BTN_DELETE" => ControlState {
                 text: Some(strings::bytes(strings::DELETE)),
                 ..enabled(save.is_some())
             },
             "BTN_SAVELOAD" if self.saving => ControlState {
                 text: Some(strings::bytes(strings::SAVE)),
-                ..enabled(vm.here.is_some())
+                ..enabled(vm.here.is_some() && !self.browse.selecting)
             },
             "BTN_SAVELOAD" => ControlState {
                 text: Some(strings::bytes(strings::LOAD)),
-                ..enabled(save.is_some())
+                ..enabled(save.is_some() && !self.browse.selecting)
             },
+            // In select mode, Back reads Cancel and leaves select mode.
+            "BTN_BACK" if self.browse.selecting => text(strings::CANCEL),
             "BTN_BACK" => text(strings::BACK),
-            _ => ControlState::default(),
+            tag => self
+                .browse
+                .state(tag, vm)
+                .unwrap_or_else(ControlState::default),
         }
     }
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         match tag {
             "BTN_SAVELOAD" => self.act(vm, out),
+            "BTN_DELETE" if self.browse.selecting => self.browse.delete_picked(vm, out),
             "BTN_DELETE" => {
                 if let Some(save) = self.save(vm) {
                     out.push(Intent::DeleteSave(save.id.clone()));
                     self.pointed = 0;
                 }
             }
-            "BTN_BACK" => out.push(Intent::Close),
-            _ => {}
+            "BTN_BACK" => self.back(out),
+            tag => {
+                if let Some(row) = self.browse.press(tag, vm) {
+                    self.pointed = row;
+                }
+            }
         }
     }
 
+    /// The pad's X, Y, View and B (`Browse::key`), and its bumpers, which
+    /// switch characters (`Browse::switch_key`).
+    fn key(&mut self, key: Key, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        if self.browse.switch_key(key, vm, out) {
+            self.pointed = 0;
+            return true;
+        }
+        let save = self.save(vm);
+        self.browse.key(key, save, vm, false, out)
+    }
+
+    fn pad_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        Some(self.browse.pad_hints(self.save(vm), vm, false))
+    }
+
+    /// A right click on a save's row bookmarks it, a middle click renames
+    /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
+    /// Saving, the first row is the new save, which takes none of these.
+    fn other_click(
+        &mut self,
+        _: &str,
+        index: usize,
+        click: RowClick,
+        vm: &ViewModel,
+        out: &mut Vec<Intent>,
+    ) -> bool {
+        let index = if self.saving {
+            index.checked_sub(1)
+        } else {
+            Some(index)
+        };
+        let save = index.and_then(|index| self.browse.shown(vm).get(index).copied());
+        let taken = self.browse.other_click(save, click, false, out);
+        if taken && click == RowClick::CtrlLeft {
+            self.pointed = index.map_or(0, |at| at + usize::from(self.saving));
+        }
+        taken
+    }
+
+    fn shows_cursor(&self, list: &str) -> bool {
+        list == LIST
+    }
+
+    /// In select mode, the pad's hint for B reads Cancel.
+    fn cancels(&self) -> bool {
+        self.browse.selecting
+    }
+
     /// A row clicked is selected; Save (Load), or a double click
-    /// (`primary`), acts on it.
-    fn row(&mut self, _: &str, index: usize, _: &ViewModel, _: &mut Vec<Intent>) {
+    /// (`primary`), acts on it. In select mode a save's row clicked is
+    /// picked, or let go.
+    fn row(&mut self, _: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
         self.pointed = index;
+        if self.browse.selecting
+            && let Some(save) = self.save(vm)
+        {
+            let id = save.id.clone();
+            self.browse.pick(&id);
+        }
     }
 
     fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
@@ -217,13 +299,27 @@ impl Screen for SaveLoad {
     }
 
     /// Loading, a save is chosen as the cursor comes to it: A loads it.
-    /// Saving, A only chooses the slot (Save writes, asking first).
+    /// Saving, A only chooses the slot (Save writes, asking first). In
+    /// select mode A picks the save.
     fn activates_primary(&self, list: &str) -> bool {
         !self.saving && self.primary(list).is_some()
     }
 
     fn primary(&self, list: &str) -> Option<&'static str> {
-        (list == LIST).then_some("BTN_SAVELOAD")
+        (list == LIST && !self.browse.selecting).then_some("BTN_SAVELOAD")
+    }
+
+    /// Back leaves select mode first.
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        if self.browse.selecting {
+            self.browse.toggle_selecting();
+        } else {
+            out.push(Intent::Close);
+        }
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        self.browse.shape(gui);
     }
 
     fn first_focus(&self) -> Option<&str> {
@@ -231,7 +327,15 @@ impl Screen for SaveLoad {
     }
 }
 
-const LIST: &str = "LB_GAMES";
+const LIST: &str = save_groups::LIST;
+
+/// The name over the save's picture: the pointed save's character's, else
+/// the name of the character whose saves are shown.
+pub(crate) fn pc_name(browse: &Browse, save: Option<&SaveView>, vm: &ViewModel) -> String {
+    save.map(|save| save.pc.clone())
+        .filter(|pc| !pc.is_empty())
+        .unwrap_or_else(|| browse.name(vm))
+}
 
 /// KOTOR's "overwrite the save game?" (`confirm`) for a save asked for over
 /// an old one: OK goes on to its name (`SaveName`), Cancel back to the list.
@@ -293,7 +397,7 @@ impl Screen for Overwrite {
 /// over them.
 pub struct SaveName {
     slot: Option<String>,
-    name: EditBox,
+    named: NameBox,
 }
 
 impl SaveName {
@@ -301,8 +405,15 @@ impl SaveName {
         let (slot, name) = parted(asked);
         SaveName {
             slot,
-            name: EditBox::with(name, NAME_LONGEST),
+            named: NameBox::with(name),
         }
+    }
+
+    fn save(&self, out: &mut Vec<Intent>) {
+        out.push(Intent::Save {
+            slot: self.slot.clone(),
+            name: self.named.name.as_str(),
+        });
     }
 }
 
@@ -316,6 +427,9 @@ impl Screen for SaveName {
     }
 
     fn state(&self, control: &Control, _: &ViewModel) -> ControlState {
+        if let Some(state) = self.named.state(&control.tag) {
+            return state;
+        }
         match control.tag.as_str() {
             "BTN_OK" => text(strings::OK),
             "BTN_CANCEL" => text(strings::CANCEL),
@@ -324,25 +438,53 @@ impl Screen for SaveName {
     }
 
     fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match self.named.press(tag) {
+            Some(Pressed::Done) => return self.save(out),
+            Some(Pressed::Typed) => return,
+            None => {}
+        }
         match tag {
-            "BTN_OK" => out.push(Intent::Save {
-                slot: self.slot.clone(),
-                name: self.name.as_str(),
-            }),
+            "BTN_OK" => self.save(out),
             "BTN_CANCEL" => out.push(Intent::Close),
             _ => {}
         }
     }
 
+    /// While a pad plays, its X takes away a letter and its Y types a
+    /// space (`keyboard`).
+    fn key(&mut self, key: Key, _: &ViewModel, _: &mut Vec<Intent>) -> bool {
+        self.named.key(key)
+    }
+
+    fn pad_hints(&self, _: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        self.named.pad_hints()
+    }
+
+    fn accept(&self) -> Option<&str> {
+        Some("BTN_OK")
+    }
+
     fn edit(&mut self, tag: &str) -> Option<&mut EditBox> {
-        (tag == "EDITBOX").then_some(&mut self.name)
+        (tag == save_groups::EDIT).then_some(&mut self.named.name)
     }
 
     fn typing(&self) -> Option<&str> {
-        Some("EDITBOX")
+        Some(save_groups::EDIT)
+    }
+
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.named.window(vm);
+    }
+
+    fn reshapes(&mut self) -> bool {
+        self.named.reshapes()
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        self.named.shape(gui);
     }
 
     fn first_focus(&self) -> Option<&str> {
-        Some("BTN_OK")
+        Some(self.named.first_focus("BTN_OK"))
     }
 }

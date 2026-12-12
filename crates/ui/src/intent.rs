@@ -27,6 +27,13 @@ pub struct CharacterDesc {
     /// A save from before feats were picked has none: the game's.
     #[serde(default)]
     pub feats: Vec<u16>,
+    /// A number given to the character as its new game starts, the same in
+    /// every save of that game. The save screens group the saves by
+    /// character with it (`saves::character_key`). A character made before
+    /// kjk gave out these numbers has none, and is told apart by the rest
+    /// of what was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
 }
 
 /// Start a game, join one, or leave one.
@@ -409,6 +416,10 @@ pub enum Intent {
     },
     /// Delete the save with this id.
     DeleteSave(String),
+    /// Bookmark the save with this id (true), or take its bookmark away.
+    BookmarkSave(String, bool),
+    /// Give the save with this id (the first) this name (the second).
+    RenameSave(String, String),
     /// The party fallen (I30 P13): the host loads its latest save, for
     /// every seat.
     ReloadLatest,

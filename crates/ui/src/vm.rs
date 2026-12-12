@@ -1161,6 +1161,27 @@ pub struct SaveView {
     /// A console command changed the game before this save
     /// (`saves::Meta::cheats`).
     pub cheats: bool,
+    /// The character it is of, as the save screens group the saves
+    /// (`saves::character_key`). None for a save that recorded no
+    /// character: those are grouped together. In play, `here` holds the
+    /// character played.
+    pub character: Option<String>,
+    /// The character's name, shown over the save's picture.
+    pub pc: String,
+    /// The player bookmarked it (`saves::Meta::bookmarked`).
+    pub bookmarked: bool,
+    /// The portraits of the party members when it was saved, the leader's
+    /// first (`saves::Meta::party`). Empty for a save made before saves
+    /// recorded their party.
+    pub party: Vec<String>,
+    /// How long the game had been played when it was saved, in seconds
+    /// (`saves::Meta::played`). None for a save made before saves recorded
+    /// it.
+    pub played: Option<u64>,
+    /// The texture of its screenshot (`assets::SHOT_PREFIX`), taken as it
+    /// was saved. None for an autosave, and for a save made before saves
+    /// kept screenshots: those show their area's loading picture.
+    pub shot: Option<String>,
 }
 
 /// One screen module of the UI catalogue as its list shows it: its status
@@ -1887,6 +1908,10 @@ pub struct ViewModel {
     pub catalogue: Vec<CatalogueScreen>,
     /// A new game's row: the module it starts in and that area's name.
     pub new_game: SaveView,
+    /// The screenshot taken as the screens opened in play, as a texture
+    /// (`assets::PICTURE_PREFIX`): what a save made now keeps. None while
+    /// no screen is open, or when none was taken.
+    pub shot_now: Option<String>,
     /// The campaigns a new game may begin: the games installed, K1's first
     /// (both: the menu asks which, `screens::campaign`).
     #[serde(with = "games")]

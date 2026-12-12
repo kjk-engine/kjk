@@ -25,10 +25,54 @@ use crate::ui_view::{Ui, UiIntents};
 /// is told in a message) or a key or the console (only in the feedback
 /// log: a message would hold the player in the middle of a fight).
 pub struct Asked {
+    /// The screenshot the save keeps (`save_shot`), written beside it.
+    pub shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
     pub slot: Option<String>,
     pub name: String,
     pub area: String,
     pub on_screen: bool,
+    /// The portraits of the party members now, the leader's first
+    /// (`saves::Meta::party`).
+    pub party: Vec<String>,
+}
+
+/// How long the game in play has been played (`saves::Meta::played`): the
+/// time played of the save it was loaded from, or none for a new game, and
+/// the seconds played since. None when the save it was loaded from did not
+/// record its time played, so that a save of it records none either.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct Played {
+    then: Option<u64>,
+    since: f64,
+    /// A game is being played: a new game was started, or a save loaded.
+    counting: bool,
+}
+
+impl Played {
+    /// A game whose earlier time played is `then`, in seconds, starting
+    /// now. A new game starts from `Some(0)`.
+    pub fn from(then: Option<u64>) -> Played {
+        Played {
+            then,
+            since: 0.0,
+            counting: true,
+        }
+    }
+
+    /// The time played now, in whole seconds. None when it is unknown.
+    pub fn now(&self) -> Option<u64> {
+        self.then
+            .filter(|_| self.counting)
+            .map(|then| then + self.since as u64)
+    }
+}
+
+/// The time played counts on while a world is played (`WorldHere`), menus
+/// and pauses included, in real seconds.
+fn count_played(time: Res<Time<Real>>, world: Option<Res<WorldHere>>, mut played: ResMut<Played>) {
+    if world.is_some() && played.counting {
+        played.since += time.delta_secs_f64();
+    }
 }
 
 /// The save the host makes next (`sim_host::save_world`).
@@ -84,15 +128,46 @@ pub fn date(saved: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// When `saved` (Unix seconds) was, as the screens show it (UTC).
+/// When `saved` (Unix seconds) was, as KOTOR 2's save screens show it under
+/// a save's name: the time and then the day, month and year, "13:41:07 -
+/// 20, 08, 2024". It is in local time where the system gives the time
+/// zone. Elsewhere it is in UTC, and "UTC" follows it.
 fn when(saved: u64) -> String {
-    let (days, seconds) = (saved / 86_400, saved % 86_400);
-    let (year, month, day) = saves::civil_from_days(days as i64);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+    let offset = local_offset(saved);
+    let at = saved as i64 + offset.unwrap_or(0);
+    let (days, seconds) = (at.div_euclid(86_400), at.rem_euclid(86_400));
+    let (year, month, day) = saves::civil_from_days(days);
+    let time = format!(
+        "{:02}:{:02}:{:02} - {day:02}, {month:02}, {year:04}",
         seconds / 3600,
-        seconds / 60 % 60
-    )
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    match offset {
+        Some(_) => time,
+        None => format!("{time} UTC"),
+    }
+}
+
+/// How far the local time zone is ahead of UTC at `at` (Unix seconds), in
+/// seconds, as the system tells it (`localtime_r`).
+#[cfg(unix)]
+fn local_offset(at: u64) -> Option<i64> {
+    let at = libc::time_t::try_from(at).ok()?;
+    // SAFETY: `tm` is plain data, valid when zeroed, and `localtime_r`
+    // only reads `at` and writes `tm`, both of which live through the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let done = unsafe { libc::localtime_r(&at, &mut tm) };
+    // `tm_gmtoff` is a C long, which is 32 bits wide on 32-bit systems.
+    #[allow(clippy::useless_conversion)]
+    let offset = i64::from(tm.tm_gmtoff);
+    (!done.is_null()).then_some(offset)
+}
+
+/// Other systems give no time zone here: the screens show UTC.
+#[cfg(not(unix))]
+fn local_offset(_: u64) -> Option<i64> {
+    None
 }
 
 /// A save's name as the lists show it: the autosaves as such, a damaged
@@ -177,19 +252,37 @@ fn read_all_saves() -> SavesLoaded {
             let game = root
                 .as_deref()
                 .map_or(vfs::Game::Kotor1, |root| game_of(root, &id, &meta));
+            let name = shown_name(&id, meta.name, damaged.contains(&id));
+            let from = received.remove(&id).map(|copy| copy.from);
+            // An older KOTOR 2 save in one of KOTOR 1's slots moves to
+            // KOTOR 2's own.
+            let id = root
+                .as_deref()
+                .and_then(|root| saves::move_to_own_slot(root, &id, game.key()))
+                .map_or(id, String::from);
+            // Its screenshot, named for when it was saved, so that a save
+            // written over shows its new one (`ui::assets::SHOT_PREFIX`).
+            let shot = root
+                .as_deref()
+                .filter(|root| root.join(&id).join(ui::assets::SHOT_FILE).is_file())
+                .map(|_| format!("{}{id}/{}", ui::assets::SHOT_PREFIX, meta.saved));
             let view = SaveView {
-                name: shown_name(&id, meta.name, damaged.contains(&id)),
-                from: received.remove(&id).map(|copy| copy.from),
-                // An older KOTOR 2 save in one of KOTOR 1's slots moves to
-                // KOTOR 2's own.
-                id: root
-                    .as_deref()
-                    .and_then(|root| saves::move_to_own_slot(root, &id, game.key()))
-                    .map_or(id, String::from),
+                name,
+                from,
+                id,
                 area: meta.area,
                 module: meta.module,
                 when: when(meta.saved),
                 cheats: meta.cheats,
+                character: meta.character.as_ref().map(saves::character_key),
+                pc: meta
+                    .character
+                    .as_ref()
+                    .map_or_else(String::new, |made| made.name.trim().to_string()),
+                bookmarked: meta.bookmarked,
+                party: meta.party,
+                played: meta.played,
+                shot,
             };
             (game, view)
         })
@@ -198,6 +291,12 @@ fn read_all_saves() -> SavesLoaded {
         unread: listing.unread,
         all_saves,
     }
+}
+
+/// The portraits of the party members now, the leader's first, as the HUD
+/// draws them: what a save made now records (`saves::Meta::party`).
+pub(crate) fn party_now(vm: &ui::vm::ViewModel) -> Vec<String> {
+    ui::screens::save_groups::party_now(vm)
 }
 
 /// The saves on disk, read again into `Ui::all_saves`, and the list of the
@@ -337,7 +436,9 @@ impl Plugin for SaveViewPlugin {
         // `SaveRequest`, `SaveOutcome` and `Autosaved` are the host's
         // (`SimHostPlugin`).
         app.init_resource::<Received>()
+            .init_resource::<Played>()
             .add_systems(Startup, start_saves)
+            .add_systems(Update, count_played)
             .add_systems(
                 Update,
                 (poll_saves, here, act, told)
@@ -358,11 +459,19 @@ fn here(
     mut ui: ResMut<Ui>,
     world: Option<Res<WorldHere>>,
     swap: Option<Res<SceneSwap>>,
+    made: Option<Res<crate::character::Made>>,
     mut cached: Local<[Option<SaveView>; 2]>,
+    mut key: Local<Option<(ui::intent::CharacterDesc, String)>>,
 ) {
     let ui = &mut *ui;
     if ui.saves_for != Some(campaign(ui)) {
         show(ui);
+    }
+    // The screens read each save's screenshot from the saves' folder.
+    if let Some(assets) = ui.assets.as_mut()
+        && !assets.has_shots_folder()
+    {
+        assets.set_shots_folder(folder());
     }
     if (ui.stack.has("solo") || ui.stack.has("host"))
         && let Some(assets) = ui.assets.as_mut()
@@ -377,13 +486,31 @@ fn here(
     vm.load_in_play = world.is_some();
     let module = swap.filter(|_| world.is_some());
     let module = module.as_ref().and_then(|swap| swap.level.module());
-    if vm.here.as_ref().map(|here| &here.module) == module.map(|module| &module.name) {
+    // The character played: the save screens open on its saves. Its key
+    // is worked out again only when the character changes.
+    let made = made.as_deref().and_then(|made| made.0.as_ref());
+    if key.as_ref().map(|(of, _)| of) != made {
+        *key = made.map(|made| (made.clone(), saves::character_key(made)));
+    }
+    let character = key.as_ref().map(|(_, key)| key.as_str());
+    if vm
+        .here
+        .as_ref()
+        .map(|here| (here.module.as_str(), here.character.as_deref()))
+        == module.map(|module| (module.name.as_str(), character))
+    {
         return;
     }
     vm.here = module.map(|module| SaveView {
-        name: module.area_title.clone(),
+        // A new save is named after the planet alone, as the area's name
+        // shows under the save's picture.
+        name: ui::screens::save_groups::planet_and_area(&module.area_title)
+            .0
+            .to_string(),
         area: module.area_title.clone(),
         module: module.name.clone(),
+        character: character.map(String::from),
+        pc: made.map_or_else(String::new, |made| made.name.trim().to_string()),
         ..SaveView::default()
     });
 }
@@ -402,6 +529,8 @@ fn act(
     scripted: Option<Res<crate::console_view::Scripted>>,
     actions: Option<Res<crate::pad::Actions>>,
     world: Option<Res<WorldHere>>,
+    mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
+    windows: Query<(), With<bevy::window::PrimaryWindow>>,
 ) {
     let ui = &mut *ui;
     // A save with no name is called after its area.
@@ -411,6 +540,7 @@ fn act(
             return None;
         };
         Some(Asked {
+            shot: None,
             slot,
             name: match name.trim() {
                 "" => here.name.clone(),
@@ -418,6 +548,7 @@ fn act(
             },
             area: here.area.clone(),
             on_screen,
+            party: party_now(&ui.vm),
         })
     };
     let mut rest = Vec::new();
@@ -427,7 +558,9 @@ fn act(
             // console's.
             Intent::Save { slot, name } => {
                 let on_screen = ui.stack.has("save");
-                if let Some(asked) = ask(slot, name, on_screen, ui) {
+                if let Some(mut asked) = ask(slot, name, on_screen, ui) {
+                    // The screenshot taken as the screens opened.
+                    asked.shot = shot.as_deref().and_then(crate::save_shot::SaveShot::latest);
                     request.0 = Some(asked);
                 }
             }
@@ -445,6 +578,48 @@ fn act(
                     headless.as_deref(),
                     scripted.as_deref(),
                 );
+            }
+            Intent::BookmarkSave(id, on) => {
+                let marked = folder()
+                    .ok_or_else(|| "no folder for saves here".to_string())
+                    .and_then(|root| saves::bookmark(&root, &id, on));
+                if let Err(why) = marked {
+                    warn!(target: "saves", "not bookmarked: {why}");
+                }
+                // The list shows the mark at once, in place, so that it
+                // keeps its place and its cursor.
+                for (_, save) in &mut ui.all_saves {
+                    if save.id == id {
+                        save.bookmarked = on;
+                    }
+                }
+                for save in &mut ui.vm.saves {
+                    if save.id == id {
+                        save.bookmarked = on;
+                    }
+                }
+            }
+            Intent::RenameSave(id, name) => {
+                let renamed = folder()
+                    .ok_or_else(|| "no folder for saves here".to_string())
+                    .and_then(|root| saves::rename(&root, &id, &name));
+                match renamed {
+                    // The list shows the new name at once, in place, so that
+                    // it keeps its place and its cursor.
+                    Ok(()) => {
+                        for (_, save) in &mut ui.all_saves {
+                            if save.id == id {
+                                save.name = name.clone();
+                            }
+                        }
+                        for save in &mut ui.vm.saves {
+                            if save.id == id {
+                                save.name = name.clone();
+                            }
+                        }
+                    }
+                    Err(why) => warn!(target: "saves", "not renamed: {why}"),
+                }
             }
             // The party fell (I30 P13): the host loads its latest save in
             // place, for everyone (its own: never a copy of another's
@@ -470,7 +645,12 @@ fn act(
         if actions.pressed(Action::QuickSave)
             && let Some(asked) = ask(Some(quick.into()), QUICK_NAME.into(), false, ui)
         {
-            request.0 = Some(asked);
+            // In a window, a quick save waits for a screenshot of its own
+            // (`save_shot`). With no window it is made at once.
+            match shot.as_deref_mut().filter(|_| !windows.is_empty()) {
+                Some(shot) => shot.quick(asked),
+                None => request.0 = Some(asked),
+            }
         }
         // Loaded as the screens' Load is: the session flow refuses it while
         // hosting, and says why.

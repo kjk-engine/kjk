@@ -20,6 +20,10 @@
 //!   alike everywhere; barks alike at once are voiced once. It plays out
 //!   even past the bubble: a talk-table line's bark lasts 4 s, its voice
 //!   as long as it is.
+//! - Barks' voices share one slot (`Channel::Bark`), as in both games: a
+//!   new bark's voice cuts off the one playing, whoever said it, and a
+//!   conversation's line cuts off a bark's voice when it begins
+//!   (`dialogue_view`).
 
 use audio::{Channel, Falloff};
 use bevy::prelude::*;
@@ -176,11 +180,12 @@ fn show(
         cues.0.push(match drawn(snapshot, bark.who) {
             Some(speaker) => Cue {
                 entity: Some(speaker),
-                channel: Channel::Voice,
+                channel: Channel::Bark,
                 follows: true,
                 ..Cue::at(cue, speaker_at(snapshot, speaker), ms)
             },
             None => Cue {
+                channel: Channel::Bark,
                 falloff: Falloff::Everywhere,
                 ..Cue::at(cue, Vec3::ZERO, ms)
             },

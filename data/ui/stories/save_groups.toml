@@ -1,0 +1,16 @@
+# The stories of the screens in crates/ui/src/screens/save_groups.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "It is a part that the Save, Load, Solo and Host screens draw, not a screen of its own. It shows the saves of one character at a time, and it adds the bookmarks, renaming and the select mode, which the mouse, the keys and the pad reach without buttons of their own. Its stories open those screens."
+
+[[story]]
+name = "In the Load screen"
+screen = "load"
+
+[[story]]
+name = "In the Load screen, select mode on"
+screen = "load"
+steps = ["key Second"]
+
+[[story]]
+name = "In the Solo screen"
+screen = "solo"

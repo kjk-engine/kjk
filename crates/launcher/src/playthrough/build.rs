@@ -146,6 +146,7 @@ pub fn parse(text: &str, feats: &TwoDa, spells: &TwoDa) -> Result<Build, String>
         skills: [0; 8],
         name: String::new(),
         feats: Vec::new(),
+        id: None,
     };
     let mut plan = Plan::default();
     let mut gear = Vec::new();

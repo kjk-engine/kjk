@@ -41,6 +41,7 @@ pub mod party;
 pub mod pazaak;
 pub mod photo;
 pub mod report;
+pub mod save_groups;
 pub mod save_load;
 pub mod status_summary;
 pub mod store;
@@ -169,6 +170,12 @@ pub const SCREENS: &[Registered] = &[
     }),
     worded("save_name", |then, _| {
         boxed(save_load::SaveName::new(then?))
+    }),
+    worded("save_delete", |then, _| {
+        boxed(save_groups::DeleteSaves::new(then?))
+    }),
+    worded("save_rename", |then, _| {
+        boxed(save_groups::RenameBox::new(then?)?)
     }),
     worded("inventory", |then, _| match then {
         Some(item) => boxed(tab::Tab::new(pages::Inventory::at_datapad(

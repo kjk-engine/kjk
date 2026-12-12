@@ -5,18 +5,24 @@
 //! campaign it begins when both games are installed, `campaign`) or loads
 //! the save
 //! pointed at (hosted for the seats chosen: its guests take its
-//! companions, I31); alone, Delete deletes it. Back closes.
+//! companions, I31); alone, Delete deletes it. Back closes. The list shows
+//! one character's saves at a time, and a save can be bookmarked. Playing
+//! alone, several saves can be picked and deleted together
+//! (`save_groups`).
 
-use fmt_odyssey::gui::Control;
+use fmt_odyssey::gui::{Control, Gui};
 
 use crate::edit::EditBox;
+use crate::input::Key;
 use crate::intent::SessionIntent;
 use crate::intent::{DEFAULT_PORT, Intent};
 use crate::paint::ControlState;
-use crate::screen::{Screen, ScreenId};
+use crate::screen::{RowClick, Screen, ScreenId};
 use crate::screens::campaign;
 use crate::screens::main_menu::SEATS;
-use crate::screens::save_load::{cheats, list, screenshot};
+use crate::screens::save_groups::planet_and_area;
+use crate::screens::save_groups::{self, Browse};
+use crate::screens::save_load::{pc_name, save_picture, screenshot, time_played};
 use crate::screens::tab::{enabled, hidden, text};
 use crate::strings;
 use crate::vm::{SaveView, ViewModel};
@@ -32,6 +38,7 @@ pub struct NewOrLoad {
     refused: Option<Vec<u8>>,
     /// The row pointed at: 0 a new game, then the saves.
     pointed: usize,
+    browse: Browse,
 }
 
 impl NewOrLoad {
@@ -42,6 +49,7 @@ impl NewOrLoad {
             port: EditBox::new(5),
             refused: None,
             pointed: 0,
+            browse: Browse::default(),
         }
     }
 
@@ -52,6 +60,7 @@ impl NewOrLoad {
             port: EditBox::with(&DEFAULT_PORT.to_string(), 5),
             refused: None,
             pointed: 0,
+            browse: Browse::default(),
         }
     }
 
@@ -63,9 +72,18 @@ impl NewOrLoad {
             .filter(|port| *port > 0)
     }
 
-    /// The save pointed at, if a save is.
+    /// The save pointed at, if a save is, among the saves of the character
+    /// shown.
     fn save<'v>(&self, vm: &'v ViewModel) -> Option<&'v SaveView> {
-        vm.saves.get(self.pointed.checked_sub(1)?)
+        let index = self.pointed.checked_sub(1)?;
+        self.browse.shown(vm).get(index).copied()
+    }
+
+    /// The area's name of the save pointed at, or of a new game's first
+    /// area.
+    fn area<'v>(&self, vm: &'v ViewModel) -> &'v str {
+        self.save(vm)
+            .map_or(vm.new_game.area.as_str(), |save| save.area.as_str())
     }
 
     /// A new game's character made (of the campaign picked when both
@@ -125,39 +143,50 @@ impl Screen for NewOrLoad {
         match control.tag.as_str() {
             "LBL_PANELNAME" if self.host => text(strings::HOST_TITLE),
             "LBL_PANELNAME" => text(strings::SOLO_TITLE),
-            "LB_GAMES" => list(Some(strings::NEW_GAME), &vm.saves, self.pointed),
+            "LB_GAMES" => self.browse.list(Some(strings::NEW_GAME), vm, self.pointed),
             "LBL_PLANETNAME" if self.host => ControlState {
                 disabled: self.refused.as_ref() == Some(&self.port.text),
                 ..ControlState::default()
             },
-            "LBL_PLANETNAME" => text(
-                self.save(vm)
-                    .map_or(vm.new_game.area.as_str(), |save| save.area.as_str()),
-            ),
+            "LBL_PLANETNAME" => text(planet_and_area(self.area(vm)).0),
             "LBL_AREANAME" if self.host => text(strings::PORT_HINT),
-            "LBL_AREANAME" => text(self.save(vm).map_or("", |save| save.when.as_str())),
-            "LBL_SCREENSHOT" => screenshot(Some(
-                self.save(vm)
-                    .map_or(vm.new_game.module.as_str(), |save| save.module.as_str()),
-            )),
-            "LBL_TIMEPLAYED" => cheats(self.save(vm)),
-            "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "LBL_PCNAME" | "CB_CLOUDSAVE" | "BTN_FILTER" => {
-                hidden()
-            }
+            "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
+            "LBL_SCREENSHOT" => match self.save(vm) {
+                Some(save) => save_picture(save),
+                None => screenshot(Some(&vm.new_game.module)),
+            },
+            "LBL_TIMEPLAYED" => time_played(self.save(vm)),
+            "LBL_PCNAME" => text(pc_name(&self.browse, self.save(vm), vm)),
+            // The party in the save pointed at. A new game has none yet.
+            tag @ ("LBL_PM1" | "LBL_PM2" | "LBL_PM3") => save_groups::party_box(
+                tag,
+                self.save(vm).map_or(&[][..], |save| save.party.as_slice()),
+            ),
+            "CB_CLOUDSAVE" => hidden(),
             "BTN_DELETE" if self.host => text(format!("{} {}", strings::SEATS, self.seats)),
+            "BTN_DELETE" if self.browse.selecting => self.browse.delete_state(vm),
             "BTN_DELETE" => ControlState {
                 text: Some(strings::bytes(strings::DELETE)),
                 ..enabled(self.save(vm).is_some())
             },
-            "BTN_SAVELOAD" => text(strings::START),
+            "BTN_SAVELOAD" => ControlState {
+                text: Some(strings::bytes(strings::START)),
+                ..enabled(!self.browse.selecting)
+            },
+            // In select mode, Back reads Cancel and leaves select mode.
+            "BTN_BACK" if self.browse.selecting => text(strings::CANCEL),
             "BTN_BACK" => text(strings::BACK),
-            _ => ControlState::default(),
+            tag => self
+                .browse
+                .state(tag, vm)
+                .unwrap_or_else(ControlState::default),
         }
     }
 
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         match tag {
             "BTN_DELETE" if self.host => self.seats = self.seats % MOST_SEATS + 1,
+            "BTN_DELETE" if self.browse.selecting => self.browse.delete_picked(vm, out),
             "BTN_DELETE" => {
                 if let Some(save) = self.save(vm) {
                     out.push(Intent::DeleteSave(save.id.clone()));
@@ -165,15 +194,72 @@ impl Screen for NewOrLoad {
                 }
             }
             "BTN_SAVELOAD" => self.start(vm, out),
-            "BTN_BACK" => out.push(Intent::Close),
-            _ => {}
+            "BTN_BACK" => self.back(out),
+            tag => {
+                if let Some(row) = self.browse.press(tag, vm) {
+                    self.pointed = row;
+                }
+            }
         }
     }
 
+    /// The pad's X, Y, View and B (`Browse::key`).
+    /// The pad's X, Y, View and B (`Browse::key`), and its bumpers, which
+    /// switch characters (`Browse::switch_key`).
+    fn key(&mut self, key: Key, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
+        if self.browse.switch_key(key, vm, out) {
+            self.pointed = 0;
+            return true;
+        }
+        let save = self.save(vm);
+        self.browse.key(key, save, vm, self.host, out)
+    }
+
+    fn pad_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        Some(self.browse.pad_hints(self.save(vm), vm, self.host))
+    }
+
+    /// A right click on a save's row bookmarks it, a middle click renames
+    /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
+    /// The first row is the new game, which takes none of these.
+    fn other_click(
+        &mut self,
+        _: &str,
+        index: usize,
+        click: RowClick,
+        vm: &ViewModel,
+        out: &mut Vec<Intent>,
+    ) -> bool {
+        let save = index
+            .checked_sub(1)
+            .and_then(|index| self.browse.shown(vm).get(index).copied());
+        let taken = self.browse.other_click(save, click, self.host, out);
+        if taken && click == RowClick::CtrlLeft {
+            self.pointed = index;
+        }
+        taken
+    }
+
+    fn shows_cursor(&self, list: &str) -> bool {
+        list == save_groups::LIST
+    }
+
+    /// In select mode, the pad's hint for B reads Cancel.
+    fn cancels(&self) -> bool {
+        self.browse.selecting
+    }
+
     /// A row clicked is selected; Start, or a double click (`primary`),
-    /// starts it.
-    fn row(&mut self, _: &str, index: usize, _: &ViewModel, _: &mut Vec<Intent>) {
+    /// starts it. In select mode a save's row clicked is picked, or let
+    /// go.
+    fn row(&mut self, _: &str, index: usize, vm: &ViewModel, _: &mut Vec<Intent>) {
         self.pointed = index;
+        if self.browse.selecting
+            && let Some(save) = self.save(vm)
+        {
+            let id = save.id.clone();
+            self.browse.pick(&id);
+        }
     }
 
     fn select(&mut self, _: &str, index: usize, _: &ViewModel) {
@@ -186,7 +272,20 @@ impl Screen for NewOrLoad {
     }
 
     fn primary(&self, list: &str) -> Option<&'static str> {
-        (list == "LB_GAMES").then_some("BTN_SAVELOAD")
+        (list == save_groups::LIST && !self.browse.selecting).then_some("BTN_SAVELOAD")
+    }
+
+    /// Back leaves select mode first.
+    fn back(&mut self, out: &mut Vec<Intent>) {
+        if self.browse.selecting {
+            self.browse.toggle_selecting();
+        } else {
+            out.push(Intent::Close);
+        }
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        self.browse.shape(gui);
     }
 
     fn edit(&mut self, tag: &str) -> Option<&mut EditBox> {

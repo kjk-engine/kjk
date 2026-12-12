@@ -14,7 +14,7 @@
 //! a failure ends the run with why.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use bevy::prelude::*;
@@ -649,6 +649,24 @@ fn restore(
     Ok(story)
 }
 
+/// A number for a character made in character creation
+/// (`CharacterDesc::id`). Every save of the character's game records it, and
+/// the save screens group the saves by it. It mixes the time with a count of
+/// the numbers given out in this run, so two characters made in one run get
+/// different numbers.
+fn new_character_id() -> u64 {
+    static GIVEN: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    let count = GIVEN.fetch_add(1, Ordering::Relaxed);
+    // splitmix64's mixing, so that close times give far-apart numbers.
+    let mut z = nanos ^ count.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
 /// Takes the screens' session intents: one is prepared at a time.
 fn start(
     mut ui: ResMut<Ui>,
@@ -663,9 +681,10 @@ fn start(
         Option<Res<crate::sim_host::OwnSeat>>,
         Option<Res<crate::sim_host::WorldHere>>,
     ),
-    (mut reload, mut warp_mark): (
+    (mut reload, mut warp_mark, mut played): (
         ResMut<crate::sim_host::ReloadRequest>,
         Option<ResMut<crate::console_view::WarpMark>>,
+        Option<ResMut<crate::save_view::Played>>,
     ),
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
@@ -723,8 +742,43 @@ fn start(
                     reload.0 = Some(id);
                 }
             }
-            Intent::Session(session) if flow.job.is_none() => {
+            Intent::Session(mut session) if flow.job.is_none() => {
+                // A new game's character gets the number that groups its
+                // saves on the save screens (`CharacterDesc::id`).
+                if let SessionIntent::Solo {
+                    save: None,
+                    character: Some(made),
+                    ..
+                }
+                | SessionIntent::Host {
+                    save: None,
+                    character: Some(made),
+                    ..
+                } = &mut session
+                    && made.id.is_none()
+                {
+                    made.id = Some(new_character_id());
+                }
                 info!(target: "session", ?session, "starting");
+                // The time played counts from a new game's start, or on from
+                // the time played of the save loaded. A save that did not
+                // record it leaves it unknown.
+                if let Some(played) = played.as_deref_mut() {
+                    let then = match &session {
+                        SessionIntent::Solo { save: None, .. }
+                        | SessionIntent::Host { save: None, .. } => Some(0),
+                        SessionIntent::Solo { save: Some(id), .. }
+                        | SessionIntent::Host { save: Some(id), .. }
+                        | SessionIntent::Restore { save: id } => ui
+                            .vm
+                            .saves
+                            .iter()
+                            .find(|save| save.id == *id)
+                            .and_then(|save| save.played),
+                        _ => None,
+                    };
+                    *played = crate::save_view::Played::from(then);
+                }
                 if !matches!(session, SessionIntent::Warp { .. })
                     && let Some(mark) = warp_mark.as_mut()
                 {

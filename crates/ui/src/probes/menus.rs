@@ -86,21 +86,30 @@ pub(super) fn all() -> Vec<Check> {
     let mut path = Vec::new();
     let mut labels = Vec::new();
     stack.step(&mut assets, &vm, &keys(&[]));
-    for _ in 0..5 {
+    for step in 0..5 {
         let tag = stack.focused().unwrap_or("none").to_string();
         labels.push(
             String::from_utf8_lossy(&stack.text_of(&tag, &vm).unwrap_or(Vec::new())).into_owned(),
         );
         path.push(tag);
-        stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        if step < 4 {
+            stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
     }
     let hidden = ["BTN_WARP", "LB_MODULES", "BTN_EXIT"]
         .iter()
         .all(|tag| stack.hidden(tag, &vm));
-    // Down from the last shown button (Exit) goes nowhere shown.
     let quit = stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
         .intents;
+    // Down from the last shown button (Exit) goes round to Solo, and Up
+    // from Solo goes round to Exit. Exit's own link down names KOTOR 2's
+    // exit, which is hidden.
+    let mut wraps = Vec::new();
+    for key in [Key::Down, Key::Up] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        wraps.push(stack.focused().unwrap_or("none").to_string());
+    }
     let backdrop = stack
         .state_of("LBL_3DVIEW", &vm)
         .and_then(|state| state.scene);
@@ -164,6 +173,12 @@ pub(super) fn all() -> Vec<Check> {
                 .and_then(|()| expect(&format!("Exit quits: {quit:?}"), quit == vec![Intent::Quit]))
                 .and_then(|()| {
                     expect(
+                        &format!("Down on Exit and Up on Solo go round: {wraps:?}"),
+                        wraps == ["BTN_NEWGAME", "BTN_OPTIONS"],
+                    )
+                })
+                .and_then(|()| {
+                    expect(
                         &format!("Solo opens its new-or-load step: {solo:?}"),
                         solo == Some("solo"),
                     )
@@ -175,7 +190,7 @@ pub(super) fn all() -> Vec<Check> {
                         backdrop == Some(crate::vm::SceneView::MainMenu),
                     )
                 })
-                .map(|()| "five buttons, ours, the model behind".into())
+                .map(|()| "five buttons, ours, going round at the ends, the model behind".into())
         }),
         check("main_menu_campaign_switch", {
             expect(
@@ -378,15 +393,33 @@ fn saveload() -> Gui {
             },
             Control {
                 kind: Kind::Label,
+                ..button("LBL_PM2", [318, 320, 82, 82], b"")
+            },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_PM3", [502, 320, 82, 82], b"")
+            },
+            Control {
+                kind: Kind::Label,
                 ..button("LBL_SCREENSHOT", [317, 90, 272, 200], b"")
             },
             Control {
                 kind: Kind::Label,
                 ..button("LBL_TIMEPLAYED", [317, 296, 272, 20], b"")
             },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_AREANAME", [317, 274, 272, 20], b"")
+            },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_PCNAME", [317, 322, 88, 20], b"")
+            },
             linked("BTN_DELETE", 10, 410, -1, -1),
             linked("BTN_SAVELOAD", 11, 410, -1, -1),
             linked("BTN_BACK", 12, 410, -1, -1),
+            // KOTOR 2's Switch Characters.
+            linked("BTN_FILTER", 13, 410, -1, -1),
         ],
     )
 }
@@ -602,6 +635,652 @@ fn named(stack: &mut Stack) -> (&'static str, String) {
     )
 }
 
+/// Saves of two characters with the same name and of a save that recorded
+/// no character, the latest first. The first character's middle save is
+/// bookmarked.
+fn grouped_vm() -> ViewModel {
+    let save = |id: &str, name: &str, character: Option<&str>| crate::vm::SaveView {
+        id: id.into(),
+        name: name.into(),
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        character: character.map(String::from),
+        pc: if character.is_some() {
+            "Revan".into()
+        } else {
+            String::new()
+        },
+        ..crate::vm::SaveView::default()
+    };
+    ViewModel {
+        saves: vec![
+            save("a2", "Upper City", Some("id-a")),
+            save("b1", "Endar Spire", Some("id-b")),
+            crate::vm::SaveView {
+                bookmarked: true,
+                ..save("a1", "Lower City", Some("id-a"))
+            },
+            save("old", "Old one", None),
+            save("a0", "Hideout", Some("id-a")),
+        ],
+        ..ViewModel::default()
+    }
+}
+
+/// The words the top screen's `tag` shows.
+fn words(stack: &Stack, vm: &ViewModel, tag: &str) -> String {
+    stack
+        .state_of(tag, vm)
+        .and_then(|state| state.text)
+        .map_or_else(String::new, |text| {
+            String::from_utf8_lossy(&text).into_owned()
+        })
+}
+
+/// Whether the top screen hides `tag`.
+fn hidden_on(stack: &Stack, vm: &ViewModel, tag: &str) -> bool {
+    stack.state_of(tag, vm).is_some_and(|state| state.hidden)
+}
+
+/// The rows `LB_GAMES` shows, each with whether it shows a bookmark.
+fn marked_games(stack: &Stack, vm: &ViewModel) -> Vec<(String, bool)> {
+    stack
+        .state_of("LB_GAMES", vm)
+        .and_then(|state| state.list)
+        .map_or(Vec::new(), |list| {
+            list.rows
+                .iter()
+                .map(|row| {
+                    let words = String::from_utf8_lossy(&row.text).into_owned();
+                    (words, row.mark.is_some())
+                })
+                .collect()
+        })
+}
+
+/// A right click at layout point `at` (the 640 × 480 layouts here are
+/// centred in the 800 × 600 window).
+fn right_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        pointer: Some([at[0] + 80.0, at[1] + 60.0]),
+        moved: true,
+        raw: vec!["MouseRight".into()],
+        ..keys(&[])
+    }
+}
+
+/// A middle click, the mouse wheel pressed, at layout point `at`.
+fn middle_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        raw: vec!["MouseMiddle".into()],
+        ..right_click(at)
+    }
+}
+
+/// A left click with Ctrl held at layout point `at`.
+fn ctrl_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        click: true,
+        held: true,
+        ctrl: true,
+        raw: Vec::new(),
+        ..right_click(at)
+    }
+}
+
+/// The save screens' characters, bookmarks, renames and select mode with
+/// the mouse and the keys (`screens::save_groups`):
+/// - on the main menu the list shows the saves of the latest save's
+///   character, and in play the saves of the character played, also when it
+///   has none yet;
+/// - Switch Characters goes through the characters in the order of their
+///   latest saves, two characters with the same name apart, and the saves
+///   that recorded no character are "Old Save Game";
+/// - a bookmarked save's row shows a bookmark, and a right click on a row
+///   marks the save, or takes its bookmark away;
+/// - a middle click on a row opens the save name box with the save's name,
+///   and its OK gives the save the name typed;
+/// - a Ctrl+click on a row turns select mode on and picks the save, a click
+///   then picks another, Back reads Cancel and leaves select mode;
+/// - Ctrl+A turns select mode on and picks the saves that are not
+///   bookmarked, a click picks a bookmarked one by hand or lets a save go,
+///   and Delete asks once before it deletes every save picked;
+/// - Escape leaves select mode before it closes the screen;
+/// - the Host screen has no select mode, because its Delete is the seats;
+/// - kjk adds no buttons, and the list keeps its whole height.
+pub(super) fn save_groups() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    assets.layouts.insert("confirm", confirm_box());
+    assets.layouts.insert("savename", savename());
+    let vm = grouped_vm();
+    let shown = |stack: &Stack, vm: &ViewModel| (games(stack, vm), words(stack, vm, "LBL_PCNAME"));
+    let mut load = opened("load", &mut assets, &vm);
+    let marks = marked_games(&load, &vm);
+    let mut characters = vec![shown(&load, &vm)];
+    for _ in 0..3 {
+        press(&mut load, &mut assets, &vm, "BTN_FILTER");
+        characters.push(shown(&load, &vm));
+    }
+    let top = load.extent_of("LB_GAMES").map_or(0, |list| list.top) as f32;
+    // The middle of the list's nth row, 30 pixels a row.
+    let at = |row: f32| [100.0, top + 15.0 + 30.0 * row];
+    let bookmarks = |intents: Vec<Intent>| -> Vec<Intent> {
+        intents
+            .into_iter()
+            .filter(|intent| matches!(intent, Intent::BookmarkSave(..)))
+            .collect()
+    };
+    // Bookmarks: the first row bookmarked, the bookmarked second row's
+    // bookmark taken away, both by a right click.
+    let marked = bookmarks(load.step(&mut assets, &vm, &right_click(at(0.0))).intents);
+    let unmarked = bookmarks(load.step(&mut assets, &vm, &right_click(at(1.0))).intents);
+    // Rename: a middle click opens the box with the save's name, and OK
+    // renames it.
+    load.step(&mut assets, &vm, &middle_click(at(1.0)));
+    let renaming = named(&mut load);
+    load.step(&mut assets, &vm, &keys(&[Key::Backspace; 40]));
+    load.step(&mut assets, &vm, &typed("Swoop race"));
+    let renamed: Vec<Intent> = press(&mut load, &mut assets, &vm, "BTN_OK")
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::RenameSave(..)))
+        .collect();
+    let after_rename = load.top().map(|screen| screen.0);
+    // Select mode by a Ctrl+click, another save picked by a click, and
+    // left by Cancel.
+    load.step(&mut assets, &vm, &ctrl_click(at(0.0)));
+    let by_ctrl = (
+        words(&load, &vm, "BTN_DELETE"),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    load.click_row("LB_GAMES", 2);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let by_click = words(&load, &vm, "BTN_DELETE");
+    press(&mut load, &mut assets, &vm, "BTN_BACK");
+    let cancelled = (
+        load.top().map(|screen| screen.0),
+        words(&load, &vm, "BTN_DELETE"),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    // Select mode by Ctrl+A: the saves that are not bookmarked picked, a
+    // bookmarked save picked by hand and let go, Delete asked, OK.
+    load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let red = |stack: &Stack| {
+        stack
+            .state_of("LB_GAMES", &vm)
+            .and_then(|state| state.list)
+            .map_or(Vec::new(), |list| {
+                list.rows.iter().map(|row| row.look.refused).collect()
+            })
+    };
+    let all = (words(&load, &vm, "BTN_DELETE"), red(&load));
+    load.click_row("LB_GAMES", 1);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let by_hand = words(&load, &vm, "BTN_DELETE");
+    load.click_row("LB_GAMES", 1);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let let_go = words(&load, &vm, "BTN_DELETE");
+    press(&mut load, &mut assets, &vm, "BTN_DELETE");
+    let asked = load.top().map(|screen| screen.0);
+    let deleted: Vec<Intent> = press(&mut load, &mut assets, &vm, "BTN_OK")
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::DeleteSave(_)))
+        .collect();
+    let back_on = load.top().map(|screen| screen.0);
+    load.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let first_back = (
+        load.top().map(|screen| screen.0),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    load.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let second_back = load.top().map(|screen| screen.0);
+    // In play: the character played, with saves, then without.
+    let playing = |character: &str, pc: &str| ViewModel {
+        here: Some(crate::vm::SaveView {
+            name: "Upper City".into(),
+            area: "Taris".into(),
+            module: "tar_m02ab".into(),
+            character: Some(character.into()),
+            pc: pc.into(),
+            ..crate::vm::SaveView::default()
+        }),
+        load_in_play: true,
+        ..grouped_vm()
+    };
+    let played = playing("id-b", "Revan");
+    let save = opened("save", &mut assets, &played);
+    let in_play = shown(&save, &played);
+    let fresh = playing("id-c", "Bastila");
+    let save = opened("save", &mut assets, &fresh);
+    let none_yet = (
+        shown(&save, &fresh),
+        save.state_of("BTN_FILTER", &fresh)
+            .is_some_and(|state| !state.disabled),
+    );
+    // Hosting: neither a Ctrl+click nor Ctrl+A turns select mode on.
+    let mut host = opened("host", &mut assets, &vm);
+    host.step(&mut assets, &vm, &ctrl_click(at(1.0)));
+    host.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let hosting = words(&host, &vm, "BTN_BACK");
+    // No buttons added, and the list keeps its whole height.
+    let solo = opened("solo", &mut assets, &vm);
+    let added = ["BTN_BOOKMARK", "BTN_SELECT", "BTN_RENAME", "BTN_SELECTALL"]
+        .map(|tag| solo.extent_of(tag).is_some());
+    let list = solo.extent_of("LB_GAMES");
+    let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
+    let revan = |saves: &[&str]| (rows(saves), "Revan".to_string());
+    vec![check("save_groups", {
+        expect(
+            &format!("one character at a time, switched round: {characters:?}"),
+            characters
+                == vec![
+                    revan(&["Upper City", "Lower City", "Hideout"]),
+                    revan(&["Endar Spire"]),
+                    (rows(&["Old one"]), "Old Save Game".to_string()),
+                    revan(&["Upper City", "Lower City", "Hideout"]),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the bookmarked save's row alone shows a bookmark: {marks:?}"),
+                marks.iter().map(|(_, mark)| *mark).collect::<Vec<_>>() == [false, true, false],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a right click bookmarks, and takes a bookmark away: {marked:?} {unmarked:?}"
+                ),
+                marked == vec![Intent::BookmarkSave("a2".into(), true)]
+                    && unmarked == vec![Intent::BookmarkSave("a1".into(), false)],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a middle click renames in the save name box: {renaming:?} {renamed:?} \
+                     {after_rename:?}"
+                ),
+                renaming == ("save_rename", "Lower City".to_string())
+                    && renamed == vec![Intent::RenameSave("a1".into(), "Swoop race".into())]
+                    && after_rename == Some("load"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a Ctrl+click picks a save in select mode, a click another, and Cancel \
+                     leaves it: {by_ctrl:?} {by_click:?} {cancelled:?}"
+                ),
+                by_ctrl == ("Delete (1)".into(), "Cancel".into())
+                    && by_click == "Delete (2)"
+                    && cancelled == (Some("load"), "Delete".into(), "Back".into()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Ctrl+A passes the bookmarked save by: {all:?}"),
+                all == ("Delete (2)".into(), vec![true, false, true]),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a click picks the bookmarked save, a second lets it go: {by_hand:?} {let_go:?}"
+                ),
+                by_hand == "Delete (3)" && let_go == "Delete (2)",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Delete asks, then deletes the saves picked: {asked:?} {deleted:?} {back_on:?}"
+                ),
+                asked == Some("save_delete")
+                    && deleted
+                        == vec![
+                            Intent::DeleteSave("a2".into()),
+                            Intent::DeleteSave("a0".into()),
+                        ]
+                    && back_on == Some("load"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Escape leaves select mode, then closes: {first_back:?} {second_back:?}"),
+                first_back == (Some("load"), "Back".into()) && second_back.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("in play, the character played: {in_play:?} {none_yet:?}"),
+                in_play == (rows(&["New save", "Endar Spire"]), "Revan".into())
+                    && none_yet == ((rows(&["New save"]), "Bastila".into()), true),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("hosting, no select mode: {hosting:?}"),
+                hosting == "Back",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("no buttons added, the list at its own place: {added:?} {list:?}"),
+                added == [false; 4] && list.is_some_and(|list| list.top == 83),
+            )
+        })
+        .map(|()| "characters, bookmarks, rename, select mode, delete".into())
+    })]
+}
+
+/// The picture a box of the top screen shows (`tab::image`), if it shows
+/// one: "" for an empty box.
+fn picture(stack: &Stack, vm: &ViewModel, tag: &str) -> Option<String> {
+    stack.state_of(tag, vm).and_then(|state| state.fill)
+}
+
+/// The save screens' party boxes and bumpers (`screens::save_groups`):
+/// - the three boxes under the save's picture show the portraits of the
+///   save's party, the leader's in `LBL_PM1`, and a box with no member
+///   stays empty and is not hidden;
+/// - for a new save, the Save screen's boxes show the party playing now;
+/// - the pad's bumpers show the next and the previous character's saves,
+///   with a click, and the pad's hints name them;
+/// - the main menu's screen for a game alone is titled Single Player.
+pub(super) fn save_party() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let mut vm = grouped_vm();
+    vm.saves[0].party = vec!["po_pmhc01".into(), "po_pcarth".into()];
+    vm.saves[0].played = Some(6180);
+    vm.saves[0].when = "13:41:07 - 20, 08, 2024".into();
+    vm.saves[0].area = "Peragus - Administration Level".into();
+    vm.saves[2].when = "21:46:51 - 05, 10, 2024".into();
+    vm.pad_playing = true;
+    let mut load = opened("load", &mut assets, &vm);
+    let boxes = ["LBL_PM1", "LBL_PM2", "LBL_PM3"].map(|tag| picture(&load, &vm, tag));
+    let rows = games(&load, &vm);
+    let panel =
+        ["LBL_PLANETNAME", "LBL_AREANAME", "LBL_TIMEPLAYED"].map(|tag| words(&load, &vm, tag));
+    // The save under it, made before saves kept their time played.
+    load.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let old_time = words(&load, &vm, "LBL_TIMEPLAYED");
+    let shown = !["LBL_PM1", "LBL_PM2", "LBL_PM3"]
+        .iter()
+        .any(|tag| hidden_on(&load, &vm, tag));
+    let hints: Vec<(String, String)> = load
+        .hints(&mut assets, &vm)
+        .into_iter()
+        .map(|hint| {
+            (
+                hint.buttons.join("+"),
+                String::from_utf8_lossy(&hint.words).into_owned(),
+            )
+        })
+        .collect();
+    let first = games(&load, &vm);
+    let clicked = load
+        .step(&mut assets, &vm, &keys(&[Key::NextTab]))
+        .sounds
+        .contains(&crate::intent::GuiSound::Clicked);
+    let next = games(&load, &vm);
+    load.step(&mut assets, &vm, &keys(&[Key::PrevTab]));
+    let back = games(&load, &vm);
+    // A new save: the party playing now.
+    let mut playing = grouped_vm();
+    playing.here = Some(crate::vm::SaveView {
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        ..crate::vm::SaveView::default()
+    });
+    playing.party = vec![crate::vm::MemberView {
+        portrait: Some("po_pmhc01".into()),
+        ..crate::vm::MemberView::default()
+    }];
+    let save = opened("save", &mut assets, &playing);
+    let now = picture(&save, &playing, "LBL_PM1");
+    let solo = opened("solo", &mut assets, &ViewModel::default());
+    let title = words(&solo, &ViewModel::default(), "LBL_PANELNAME");
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    vec![check(
+        "save_party",
+        expect(
+            &format!("the save's party in the boxes, the third empty: {boxes:?}, shown {shown}"),
+            boxes
+                == [
+                    Some("po_pmhc01".to_string()),
+                    Some("po_pcarth".to_string()),
+                    Some(String::new()),
+                ]
+                && shown,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a new save shows the party now: {now:?}"),
+                now.as_deref() == Some("po_pmhc01"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the time and day under each save's name: {rows:?}"),
+                rows.first().map(String::as_str)
+                    == Some("Upper City\n13:41:07 - 20, 08, 2024")
+                    && rows.get(1).map(String::as_str)
+                        == Some("Lower City\n21:46:51 - 05, 10, 2024"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the planet, the area and the time played, or an old save's day: \
+                     {panel:?} {old_time:?}"
+                ),
+                panel == ["Peragus", "Administration Level", "Time: 1H 43M"]
+                    && old_time == "21:46:51 - 05, 10, 2024",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("RB shows the next character, LB the one before: {first:?} {next:?} {back:?}, clicked {clicked}"),
+                first != next && !next.is_empty() && back == first && clicked,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the bumpers' hint: {hints:?}"),
+                hints.contains(&pair("LeftTrigger+RightTrigger", "Switch Characters")),
+            )
+        })
+        .and_then(|()| expect(&format!("the solo screen's title: {title:?}"), title == "Single Player"))
+        .map(|()| "the party's portraits, the bumpers and the title".into()),
+    )]
+}
+
+/// The save screens with a pad (`screens::save_groups`):
+/// - the row of buttons is left out, and the list keeps its whole height;
+/// - the row the pad's cursor is on shows as focused while the list has
+///   the focus;
+/// - X bookmarks the save pointed at and never loads it;
+/// - Y turns select mode on, A then picks the save the cursor is on, the
+///   next Y picks every save that is not bookmarked, and B leaves select
+///   mode without closing the screen;
+/// - the pad's hints name X, Y and the View button by what they do, and
+///   with the focus on a button under the list no two hints say the same;
+/// - the View button opens the rename box with the pad's keyboard under
+///   it: A types the focused key, X takes away a letter, Y types a space,
+///   and Menu renames the save;
+/// - the list stays as it is when the mouse takes over from the pad.
+pub(super) fn save_groups_pad() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    assets.layouts.insert("confirm", confirm_box());
+    assets.layouts.insert("savename", savename());
+    let pad = ViewModel {
+        pad_playing: true,
+        ..grouped_vm()
+    };
+    let mut load = opened("load", &mut assets, &pad);
+    let no_row = load.extent_of("BTN_BOOKMARK").is_none()
+        && load
+            .extent_of("LB_GAMES")
+            .is_some_and(|list| list.top == 83);
+    // The list has the focus as the screen opens: the pad moves its cursor
+    // down a row and back.
+    load.step(&mut assets, &pad, &keys(&[Key::Down]));
+    load.step(&mut assets, &pad, &keys(&[Key::Up]));
+    let cursor = load.cursor_shown("LB_GAMES");
+    let only = |intents: Vec<Intent>| -> Vec<Intent> {
+        intents
+            .into_iter()
+            .filter(|intent| !matches!(intent, Intent::Sound(_)))
+            .collect()
+    };
+    let x = only(load.step(&mut assets, &pad, &keys(&[Key::Primary])).intents);
+    let hint_words = |stack: &Stack, assets: &mut Fake| {
+        stack
+            .hints(assets, &pad)
+            .into_iter()
+            .map(|hint| {
+                (
+                    hint.buttons.join("+"),
+                    String::from_utf8_lossy(&hint.words).into_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let hints = hint_words(&load, &mut assets);
+    // The focus moved down to a button under the list: no two hints say
+    // the same, so A's Select and Y's Select Saves stand apart.
+    let mut below = opened("load", &mut assets, &pad);
+    for _ in 0..6 {
+        if below.focused().is_some_and(|tag| tag.starts_with("BTN_")) {
+            break;
+        }
+        below.step(&mut assets, &pad, &keys(&[Key::Down]));
+    }
+    let on_button = below.focused().map(str::to_string);
+    let button_hints = hint_words(&below, &mut assets);
+    let distinct = {
+        let mut said: Vec<&str> = button_hints
+            .iter()
+            .map(|(_, words)| words.as_str())
+            .collect();
+        let all = said.len();
+        said.sort_unstable();
+        said.dedup();
+        said.len() == all
+    };
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    load.step(&mut assets, &pad, &keys(&[Key::Activate]));
+    let picked_one = words(&load, &pad, "BTN_DELETE");
+    let select_hints = hint_words(&load, &mut assets);
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    let picked_all = words(&load, &pad, "BTN_DELETE");
+    load.step(&mut assets, &pad, &keys(&[Key::Back]));
+    let left = (
+        load.top().map(|screen| screen.0),
+        words(&load, &pad, "BTN_DELETE"),
+    );
+    // The View button: the rename box with the keyboard.
+    load.step(&mut assets, &pad, &keys(&[Key::Third]));
+    let opened_keys = (
+        load.top().map(|screen| screen.0),
+        load.extent_of("BTN_KEY10").is_some(),
+    );
+    load.step(&mut assets, &pad, &keys(&[Key::Activate]));
+    let keyboard = (opened_keys, load.focused().map(str::to_string));
+    let typed_q = named(&mut load).1;
+    load.step(&mut assets, &pad, &keys(&[Key::Primary]));
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    let spaced = named(&mut load).1;
+    let renamed: Vec<Intent> = load
+        .step(&mut assets, &pad, &keys(&[Key::Accept]))
+        .intents
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::RenameSave(..)))
+        .collect();
+    // The mouse takes over: the list stays as it is, with no buttons added.
+    let mouse = grouped_vm();
+    let mut back = opened("load", &mut assets, &pad);
+    back.step(&mut assets, &mouse, &keys(&[]));
+    back.step(&mut assets, &mouse, &keys(&[]));
+    let same = back.extent_of("BTN_BOOKMARK").is_none()
+        && back
+            .extent_of("LB_GAMES")
+            .is_some_and(|list| list.top == 83);
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    vec![check("save_groups_pad", {
+        expect(
+            &format!("no row of buttons, the list whole: {no_row}"),
+            no_row,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the cursor's row shown: {cursor:?}"),
+                cursor == Some(0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("X bookmarks, and loads nothing: {x:?}"),
+                x == vec![Intent::BookmarkSave("a2".into(), true)],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the hints: {hints:?}"),
+                [
+                    pair("West", "Bookmark"),
+                    pair("North", "Select Saves"),
+                    pair("Select", "Rename"),
+                ]
+                .iter()
+                .all(|hint| hints.contains(hint)),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "on a button ({on_button:?}), no two hints say the same: {button_hints:?}"
+                ),
+                on_button
+                    .as_deref()
+                    .is_some_and(|tag| tag.starts_with("BTN_"))
+                    && distinct
+                    && button_hints.contains(&pair("North", "Select Saves")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Y, then A picks, Y picks the rest, B leaves: {picked_one:?} \
+                     {select_hints:?} {picked_all:?} {left:?}"
+                ),
+                picked_one == "Delete (1)"
+                    && select_hints.contains(&pair("North", "Select All"))
+                    && select_hints.contains(&pair("East", "Cancel"))
+                    && picked_all == "Delete (2)"
+                    && left == (Some("load"), "Delete".into()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the View button opens the keyboard, which types: {keyboard:?} \
+                     {typed_q:?} {spaced:?} {renamed:?}"
+                ),
+                keyboard == ((Some("save_rename"), true), Some("BTN_KEY10".into()))
+                    && typed_q == "Upper Cityq"
+                    && spaced == "Upper City "
+                    && renamed == vec![Intent::RenameSave("a2".into(), "Upper City".into())],
+            )
+        })
+        .and_then(|()| expect(&format!("the mouse leaves the list as it is: {same}"), same))
+        .map(|()| "no row, X, Y, A, B, View, the keyboard".into())
+    })]
+}
+
 /// A save made after a console command changed the game says "Cheats used"
 /// on the Load Game, Save Game and Solo screens, and no other save does.
 pub(super) fn save_cheats() -> Vec<Check> {
@@ -622,7 +1301,15 @@ pub(super) fn save_cheats() -> Vec<Check> {
         stack.step(&mut assets, &vm, &keys(moves));
         [first, shown(&stack)]
     };
-    let used = Some(Some(crate::strings::bytes(crate::strings::CHEATS_USED)));
+    // A save from before saves kept their time played shows when it was
+    // saved, and "Cheats used" after it when cheats were used. A new save
+    // and a new game show nothing there.
+    let when = "2026-10-02 18:25 UTC";
+    let used = Some(Some(crate::strings::bytes(&format!(
+        "{when}, {}",
+        crate::strings::CHEATS_USED
+    ))));
+    let plain = Some(Some(crate::strings::bytes(when)));
     // Saving and on the Solo screen, the list's first row is a new save or
     // a new game.
     let down = [Key::Down];
@@ -632,7 +1319,7 @@ pub(super) fn save_cheats() -> Vec<Check> {
         told("solo", &[Key::Up, Key::Down]),
     ];
     let want = [
-        [used.clone(), Some(None)],
+        [used.clone(), plain],
         [Some(None), used.clone()],
         [Some(None), used],
     ];
@@ -646,8 +1333,26 @@ pub(super) fn save_cheats() -> Vec<Check> {
     )]
 }
 
-/// A save is chosen as the cursor comes to it, so a pad's A on it loads,
-/// as X (a double click) does.
+/// The bumpers switch the menu bar's tabs with the click that a press on
+/// the bar's tab makes (`screens::tabs::key`).
+pub(super) fn bar_bumper_click() -> Vec<Check> {
+    let mut out = Vec::new();
+    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &mut out);
+    vec![check(
+        "bar_bumper_click",
+        expect(
+            &format!("a click, then the next tab: {out:?}"),
+            taken
+                && out.first() == Some(&Intent::Sound(crate::intent::GuiSound::Clicked))
+                && matches!(out.get(1), Some(Intent::Swap(_))),
+        )
+        .map(|()| format!("{out:?}")),
+    )]
+}
+
+/// A save is chosen as the cursor comes to it, so a pad's A on it loads.
+/// The pad's X bookmarks the save, and never loads it
+/// (`screens::save_groups`).
 pub(super) fn pad_saves() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -659,12 +1364,20 @@ pub(super) fn pad_saves() -> Vec<Check> {
     let mut by_x = opened("load", &mut assets, &vm);
     by_x.press("LB_GAMES");
     by_x.step(&mut assets, &vm, &keys(&[]));
-    let x = by_x.step(&mut assets, &vm, &keys(&[Key::Primary])).intents;
+    let x: Vec<Intent> = (by_x.step(&mut assets, &vm, &keys(&[Key::Primary])).intents)
+        .into_iter()
+        .filter(|intent| !matches!(intent, Intent::Sound(_)))
+        .collect();
+    let loaded = vec![Intent::Session(SessionIntent::Solo {
+        save: Some("quick".into()),
+        character: None,
+        campaign: None,
+    })];
     vec![check(
         "pad_saves",
         expect(
-            &format!("A loads as X does: {a:?} / {x:?}"),
-            !a.is_empty() && a == x,
+            &format!("A loads, X bookmarks: {a:?} / {x:?}"),
+            a == loaded && x == vec![Intent::BookmarkSave("quick".into(), true)],
         )
         .map(|()| format!("{a:?}")),
     )]
@@ -738,7 +1451,11 @@ pub(super) fn saves() -> Vec<Check> {
     vec![check("save_load", {
         expect(
             &format!("a new save, then the saves, a copy marked: {rows:?}"),
-            rows == ["New save", "Quick save", "First steps (from Ana)"],
+            rows == [
+                "New save",
+                "Quick save\n2026-10-02 18:25 UTC",
+                "First steps (from Ana)\n2026-10-02 18:25 UTC",
+            ],
         )
         .and_then(|()| {
             let name = |name: &str| ("save_name", name.to_string());
@@ -786,7 +1503,12 @@ pub(super) fn saves() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("loading lists the saves and loads one: {load_rows:?} {loaded:?}"),
-                load_rows == ["Quick save", "First steps (from Ana)"] && loaded == load("quick"),
+                load_rows
+                    == [
+                        "Quick save\n2026-10-02 18:25 UTC",
+                        "First steps (from Ana)\n2026-10-02 18:25 UTC",
+                    ]
+                    && loaded == load("quick"),
             )
         })
         .and_then(|()| expect("with no saves, nothing to load", nothing))
@@ -4004,6 +4726,136 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
                 )
             })
             .map(|()| format!("{seen} blocks of words on the three tabs at 4:3, text 1 to 2")),
+    )]
+}
+
+/// The saves' screenshots (`assets::SHOT_PREFIX`):
+/// - a save's screenshot is read from `screen.png` in its folder, and a
+///   name that reaches out of the saves' folder reads nothing;
+/// - a picture the game gives is drawn as it is, and a new one lets go of
+///   the one before;
+/// - the save screens' screenshots are let go once none is open, and the
+///   picture the game gave stays;
+/// - the save screens show a save's screenshot, else its area's loading
+///   picture, and the Save screen's new save shows the picture taken as the
+///   screens opened.
+pub(super) fn save_shots() -> Vec<Check> {
+    use crate::assets::{GuiAssets, PICTURE_PREFIX, SHOT_FILE, SHOT_PREFIX};
+    use crate::draw::Textures;
+    use crate::skin::Source;
+    let read = (|| -> Result<String, String> {
+        let root = std::env::temp_dir().join(format!("kjk-save-shots-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("override")).map_err(|e| e.to_string())?;
+        let mut key = vec![0u8; 64];
+        key[..8].copy_from_slice(b"KEY V1  ");
+        key[16..20].copy_from_slice(&64u32.to_le_bytes());
+        key[20..24].copy_from_slice(&64u32.to_le_bytes());
+        std::fs::write(root.join("chitin.key"), &key).map_err(|e| e.to_string())?;
+        let saves = root.join("saves");
+        std::fs::create_dir_all(saves.join("0001")).map_err(|e| e.to_string())?;
+        let png = image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 100, 50, 255]));
+        png.save_with_format(saves.join("0001").join(SHOT_FILE), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        let install = vfs::Install {
+            game: vfs::Game::Kotor2,
+            root: root.clone(),
+            data_root: root.clone(),
+            source: vfs::Source::GogDefault,
+            store: vfs::Store::Unknown,
+            markers: Vec::new(),
+            workshop: false,
+            ja_mod: None,
+        };
+        let index =
+            std::sync::Arc::new(vfs::DirIndex::of_install(&install).map_err(|e| e.to_string())?);
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor2,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut assets = GuiAssets::with(vfs::Game::Kotor2, index, base);
+        assets.set_shots_folder(Some(saves.clone()));
+        let shot = assets
+            .texture(Source::Campaign, &format!("{SHOT_PREFIX}0001/77"))
+            .ok_or("no screenshot for save 0001")?;
+        let size = assets
+            .pixels(shot)
+            .map(|pixels| (pixels.width, pixels.height));
+        let outside = assets
+            .texture(Source::Campaign, &format!("{SHOT_PREFIX}../0001/77"))
+            .is_some();
+        assets.put_picture(format!("{PICTURE_PREFIX}1"), 2, 1, vec![9; 8]);
+        let first = assets
+            .texture(Source::Campaign, &format!("{PICTURE_PREFIX}1"))
+            .ok_or("no picture 1")?;
+        assets.put_picture(format!("{PICTURE_PREFIX}2"), 2, 1, vec![7; 8]);
+        let second = assets
+            .texture(Source::Campaign, &format!("{PICTURE_PREFIX}2"))
+            .ok_or("no picture 2")?;
+        let replaced = (
+            assets.pixels(first).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        assets.release_shots();
+        let released = (
+            assets.pixels(shot).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        let _ = std::fs::remove_dir_all(&root);
+        expect(
+            &format!("the save's screenshot read from its folder: {size:?}"),
+            size == Some((4, 2)),
+        )?;
+        expect(
+            &format!("a name out of the saves' folder reads nothing: {outside}"),
+            !outside,
+        )?;
+        expect(
+            &format!("a new picture lets go of the one before: {replaced:?}"),
+            replaced == (false, true),
+        )?;
+        expect(
+            &format!("the saves' screenshots let go, the picture kept: {released:?}"),
+            released == (false, true),
+        )?;
+        Ok("read, given, let go".into())
+    })();
+    // The screens' pictures.
+    let mut fake = Fake::new();
+    fake.layouts.insert("saveload", saveload());
+    let mut vm = grouped_vm();
+    vm.saves[0].shot = Some(format!("{SHOT_PREFIX}a2/77"));
+    let mut load = opened("load", &mut fake, &vm);
+    let shot = picture(&load, &vm, "LBL_SCREENSHOT");
+    load.step(&mut fake, &vm, &keys(&[Key::Down]));
+    let older = picture(&load, &vm, "LBL_SCREENSHOT");
+    let mut playing = grouped_vm();
+    playing.here = Some(crate::vm::SaveView {
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        ..crate::vm::SaveView::default()
+    });
+    playing.shot_now = Some(format!("{PICTURE_PREFIX}3"));
+    let save = opened("save", &mut fake, &playing);
+    let now = picture(&save, &playing, "LBL_SCREENSHOT");
+    playing.shot_now = None;
+    let save = opened("save", &mut fake, &playing);
+    let none_yet = picture(&save, &playing, "LBL_SCREENSHOT");
+    let shown = expect(
+        &format!(
+            "a save's screenshot, an older save's loading picture, the picture now, \
+             or the loading picture: {shot:?} {older:?} {now:?} {none_yet:?}"
+        ),
+        shot.as_deref() == Some("kjkshot/a2/77")
+            && older.as_deref() == Some("load_tar_m02aa")
+            && now.as_deref() == Some("kjkshot/now/3")
+            && none_yet.as_deref() == Some("load_tar_m02aa"),
+    );
+    vec![check(
+        "save_shots",
+        read.and_then(|read| shown.map(|()| format!("{read}, and shown"))),
     )]
 }
 

@@ -50,7 +50,9 @@ use fmt_odyssey::gui::{Control, Gui};
 use rules::progression::creation::{HIGHEST, LOWEST, POINTS, RAISE_COST};
 
 use crate::edit::EditBox;
+use crate::input::Key;
 use crate::intent::{CharacterDesc, GameAction, Intent, SessionIntent};
+use crate::keyboard::{Keyboard, Pressed, ShapedFor};
 use crate::paint::{Cell, CellLook, ControlState, Look};
 use crate::screen::{Grow, Screen, ScreenId, grown_extent};
 use crate::screens::tab::{enabled, hidden, image, shown, signed, skin_line, text, told};
@@ -333,6 +335,12 @@ pub struct Chargen {
     timers: [f32; 6],
     /// The tile whose button has the focus (`TILES`), if one has.
     lit: Option<usize>,
+    /// The pad's keyboard under the name box (`keyboard`), while a pad
+    /// plays (`pad`, as last told), and whom the name step's layout was
+    /// last shaped for.
+    keys: Keyboard,
+    pad: bool,
+    shaped: ShapedFor,
 }
 
 /// An ability score's modifier.
@@ -431,6 +439,9 @@ impl Chargen {
             tiles: TILES_AT_OPEN,
             timers: [TILE_IDLE; 6],
             lit: None,
+            keys: Keyboard::default(),
+            pad: false,
+            shaped: ShapedFor::default(),
         })
     }
 
@@ -473,6 +484,9 @@ impl Chargen {
             tiles: TILES_AT_OPEN,
             timers: [TILE_IDLE; 6],
             lit: None,
+            keys: Keyboard::default(),
+            pad: false,
+            shaped: ShapedFor::default(),
         };
         chargen.skip();
         Some(chargen)
@@ -957,6 +971,12 @@ impl Chargen {
         self.cell = 0;
         self.chosen = None;
         self.step = step;
+        // Both games put a random name in the box when the name step opens
+        // and no name has been given yet. A name the player gave stays.
+        // Back restores the empty name, so the next opening draws again.
+        if step == Step::Name && self.choices.name.as_str().trim().is_empty() {
+            self.random_name(vm);
+        }
     }
 
     /// The class's recommended skills, each as high as the points go in
@@ -1023,6 +1043,9 @@ impl Chargen {
             skills: self.choices.skills,
             name: self.choices.name.as_str().to_string(),
             feats: self.choices.feats.clone(),
+            // The game gives the character its number as the new game
+            // starts.
+            id: None,
         });
         Some(match self.then {
             Then::Solo => SessionIntent::Solo {
@@ -1319,6 +1342,13 @@ impl Screen for Chargen {
     /// its normal size by how far `tiles` says, the first one fully from the
     /// start.
     fn shape(&self, gui: &mut Gui) {
+        if self.step == Step::Name {
+            self.shaped.set(self.pad);
+            if self.pad {
+                name_keys(gui);
+            }
+            return;
+        }
         if self.step != Step::Class {
             return;
         }
@@ -1384,6 +1414,11 @@ impl Screen for Chargen {
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
+        if self.step == Step::Name
+            && let Some(state) = self.keys.state(tag)
+        {
+            return state;
+        }
         // The pickers' title, levelling up, is Level Up's, not creation's.
         if self.levelling() && tag == "MAIN_TITLE_LBL" {
             return skin_line(LEVEL_UP_TITLE);
@@ -1440,6 +1475,15 @@ impl Screen for Chargen {
     fn press(&mut self, tag: &str, vm: &ViewModel, out: &mut Vec<Intent>) {
         if tag == "BTN_BACK" {
             self.back_out(out);
+            return;
+        }
+        if self.step == Step::Name
+            && let Some(pressed) = self.keys.press(tag, &mut self.choices.name)
+        {
+            // Done does what OK does.
+            if pressed == Pressed::Done && !self.choices.name.as_str().trim().is_empty() {
+                self.accept();
+            }
             return;
         }
         match self.step {
@@ -1587,6 +1631,26 @@ impl Screen for Chargen {
         (self.step == Step::Name).then_some("NAME_BOX_EDIT")
     }
 
+    /// In the name step, while a pad plays, the pad's X takes away a letter
+    /// and its Y types a space (`keyboard`).
+    fn key(&mut self, key: Key, _: &ViewModel, _: &mut Vec<Intent>) -> bool {
+        self.step == Step::Name && self.pad && self.keys.key(key, &mut self.choices.name)
+    }
+
+    fn pad_hints(&self, _: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        (self.step == Step::Name && self.pad).then(Keyboard::hints)
+    }
+
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.pad = vm.pad_playing;
+    }
+
+    /// The name step's layout is shaped again when a pad starts or stops
+    /// playing, for the keyboard under the name box.
+    fn reshapes(&mut self) -> bool {
+        self.step == Step::Name && self.shaped.stale(self.pad)
+    }
+
     fn first_focus(&self) -> Option<&str> {
         Some(match self.step {
             Step::Class => "BTN_SEL1",
@@ -1599,6 +1663,74 @@ impl Screen for Chargen {
             Step::Powers => "ACCEPT_BTN",
         })
     }
+}
+
+/// The name box's own controls: its edit box and its buttons.
+const NAME_BOX_PARTS: [&str; 4] = ["NAME_BOX_EDIT", "BTN_RANDOM", "BTN_BACK", "END_BTN"];
+
+/// The pad's keyboard under the name box (`keyboard`), as copies of the
+/// box's OK button.
+///
+/// - KOTOR 2's name layout can reach well past the box that it draws. The
+///   keys therefore stand under the box's lowest buttons, Cancel and OK,
+///   clear of the frame drawn around them, and not under the layout's root.
+///   A root smaller than its frame is the box itself, and then the keys
+///   stand under the root.
+/// - Each key is at most four fifths as tall as OK.
+/// - The keys stand centred under the box, in an area half as wide again
+///   as the box's edit box and buttons.
+/// - The keys stay 40 pixels clear of the foot of the sheet under the box.
+fn name_keys(gui: &mut Gui) {
+    // The frame around the box's buttons, the gap over the keys, and the
+    // sheet's frame at its foot, in layout pixels.
+    const EDGE: i32 = 12;
+    const GAP: i32 = 8;
+    const MARGIN: i32 = 40;
+    // The sheet's controls come first among the layout's (the stack's
+    // `beneath`), so the box's own are the last of their names.
+    let own = |tag: &str| {
+        gui.walk()
+            .filter(|control| control.tag == tag)
+            .last()
+            .map(|control| control.extent)
+    };
+    let parts: Vec<fmt_odyssey::gui::Rect> = NAME_BOX_PARTS.into_iter().filter_map(&own).collect();
+    let Some(ok) = own("END_BTN") else {
+        return;
+    };
+    let lowest = parts
+        .iter()
+        .map(|part| part.top + part.height)
+        .max()
+        .unwrap_or(ok.top + ok.height);
+    let left = parts.iter().map(|part| part.left).min().unwrap_or(ok.left);
+    let right = parts
+        .iter()
+        .map(|part| part.left + part.width)
+        .max()
+        .unwrap_or(ok.left + ok.width);
+    let root = gui.extent;
+    let (_, frame_high) = gui.frame();
+    let box_foot = if root.height < frame_high {
+        root.height.max(lowest)
+    } else {
+        lowest + EDGE
+    };
+    let floor = gui
+        .walk()
+        .map(|control| control.extent.top + control.extent.height)
+        .max()
+        .unwrap_or(frame_high)
+        - MARGIN;
+    let top = box_foot + GAP;
+    let wide = (right - left) * 3 / 2;
+    let area = fmt_odyssey::gui::Rect {
+        left: (left + right - wide) / 2,
+        top,
+        width: wide,
+        height: (floor - top).min(crate::keyboard::rows_height(ok.height * 4 / 5)),
+    };
+    crate::keyboard::shape(gui, "END_BTN", area);
 }
 
 /// Character creation's choices, as the game reads them from its tables,

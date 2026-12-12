@@ -7,6 +7,7 @@ pub mod dlg;
 pub mod dxt;
 pub mod erf;
 mod error;
+pub mod exe_cursor;
 pub mod gff;
 pub mod gff_audit;
 mod gff_write;

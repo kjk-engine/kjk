@@ -168,6 +168,34 @@ pub trait Screen: Send + Sync {
     fn pad_x(&self) -> Option<&str> {
         None
     }
+    /// A click on row `index` of the list `list` other than a plain left
+    /// click (`RowClick`): on a save's row, a right click bookmarks the
+    /// save, a middle click renames it, and a Ctrl+click picks it. True
+    /// when the screen took it.
+    fn other_click(
+        &mut self,
+        _list: &str,
+        _index: usize,
+        _click: RowClick,
+        _vm: &ViewModel,
+        _out: &mut Vec<Intent>,
+    ) -> bool {
+        false
+    }
+    /// Whether the list `list` draws its cursor's row as focused while the
+    /// pad or the keys move the focus and the list has it. The player then
+    /// sees the focus come to the list, also when the cursor's row is the
+    /// row already chosen.
+    fn shows_cursor(&self, _list: &str) -> bool {
+        false
+    }
+    /// The pad's hints for the buttons that the screen takes itself in
+    /// `key` (X, Y and the pad's View button), each as its buttons and its
+    /// words. None keeps the stack's own hints for X and Y. Some drops
+    /// those and shows these after the hint for A.
+    fn pad_hints(&self, _vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        None
+    }
     /// Whether the list `list` chooses its row as the cursor moves to it
     /// (`select`: the save picked): Activate on a row then does its
     /// primary (Load), as a double click does, not choose it again.
@@ -274,6 +302,13 @@ pub trait Screen: Send + Sync {
     /// pazaak table), or one the player must not press by accident now.
     fn takes_focus(&self, _tag: &str, _vm: &ViewModel) -> bool {
         true
+    }
+    /// Whether Up and Down go round at the ends of the screen's controls.
+    /// When nothing takes the focus that way, Up on the top control moves
+    /// the focus to the bottom one, and Down on the bottom control moves it
+    /// to the top one. The title screen's buttons go round so.
+    fn focus_wraps(&self) -> bool {
+        false
     }
     /// A rolling list's last row has gone (`ListView::roll`); heard each
     /// frame from then on.
@@ -1151,6 +1186,29 @@ fn toward<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g C
         .map(|(_, control)| control)
 }
 
+/// Where Up or Down moves the focus from `from` round the end, when nothing
+/// is that way (`Screen::focus_wraps`). Up goes to the target farthest
+/// down, and Down to the target farthest up, each nearest across among
+/// those. Left and Right never go round.
+fn round<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g Control> {
+    let back = match key {
+        Key::Up => 1.0,
+        Key::Down => -1.0,
+        _ => return None,
+    };
+    let [x, y] = centre(from);
+    targets
+        .iter()
+        .filter(|control| control.tag != from.tag)
+        .filter_map(|control| {
+            let [cx, cy] = centre(control);
+            let far = (cy - y) * back;
+            (far > 0.0).then_some((far - 2.0 * (cx - x).abs(), *control))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, control)| control)
+}
+
 /// A control's tag, and the tags of the controls that up, down, left and
 /// right move the focus to from it.
 pub type FocusLink = (String, [Option<String>; 4]);
@@ -1483,6 +1541,15 @@ impl Stack {
     }
 
     /// The first row the top screen's list `tag` shows, and its cursor row.
+    /// The row the top screen's list `tag` draws as focused, when it is a
+    /// list of the select kind that shows its cursor
+    /// (`Screen::shows_cursor`).
+    pub fn cursor_shown(&self, tag: &str) -> Option<usize> {
+        let entry = self.entries.last()?;
+        let row = entry.lists.get(tag).map_or(0, |cursor| cursor.row);
+        entry.cursor_row(tag, entry.active_tag() == Some(tag), Some(row))
+    }
+
     pub fn list_at(&self, tag: &str) -> Option<(usize, usize)> {
         let cursor = self.entries.last()?.lists.get(tag)?;
         Some((cursor.first, cursor.row))
@@ -2128,6 +2195,22 @@ fn kept_in_frame(out: &mut DrawList, size: (f32, f32)) {
 
 /// The left mouse button's raw name (`UiInput::raw`).
 const LEFT_CLICK: &str = "MouseLeft";
+/// The right mouse button's name among a frame's raw keys.
+const RIGHT_CLICK: &str = "MouseRight";
+/// The middle button's press by name, as the game gives it (`UiInput::raw`).
+const MIDDLE_CLICK: &str = "MouseMiddle";
+
+/// A click on a list's row other than a plain left click
+/// (`Screen::other_click`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowClick {
+    /// The right button.
+    Right,
+    /// The middle button, the mouse wheel pressed.
+    Middle,
+    /// The left button with Ctrl held.
+    CtrlLeft,
+}
 
 /// A screen's OK or Done, as KOTOR's layouts name them, for the pad's
 /// Menu where the screen names none (`Screen::accept`; not `BTN_ACCEPT`,
@@ -2231,6 +2314,16 @@ impl Entry {
                     && self.screen.takes_focus(&control.tag, vm)
             })
             .collect()
+    }
+
+    /// The row a list of the select kind draws as focused: its cursor's
+    /// row (`row`) while the pad or the keys move the focus and the list
+    /// has it (`focused`), where the screen shows the cursor
+    /// (`Screen::shows_cursor`).
+    fn cursor_row(&self, tag: &str, focused: bool, row: Option<usize>) -> Option<usize> {
+        (self.nav && focused && self.screen.shows_cursor(tag))
+            .then_some(row)
+            .flatten()
     }
 
     fn active_tag(&self) -> Option<&str> {
@@ -2400,6 +2493,28 @@ impl Entry {
             notches,
         };
         self.screen.pointer(pointer, vm, out);
+        // A right click, a middle click or a Ctrl+click on a list's row is
+        // the row's own (a save bookmarked, renamed or picked), where the
+        // screen takes it.
+        let click = if input.raw.iter().any(|key| key == RIGHT_CLICK) {
+            Some(RowClick::Right)
+        } else if input.raw.iter().any(|key| key == MIDDLE_CLICK) {
+            Some(RowClick::Middle)
+        } else if input.click && input.ctrl {
+            Some(RowClick::CtrlLeft)
+        } else {
+            None
+        };
+        if let Some(click) = click
+            && let Some((tag, at)) = &under
+            && gui
+                .find(tag)
+                .is_some_and(|control| control.kind == Kind::ListBox)
+            && let Some((row, _)) = self.row_at(gui, textures, vm, tag, *at)
+            && self.screen.other_click(tag, row, click, vm, out)
+        {
+            return presses.len();
+        }
         // A left click on a control is the control's, not a press to bind.
         let raw = input
             .raw
@@ -2537,6 +2652,9 @@ impl Entry {
                 // took them (`Tab`), the triggers always.
                 Key::NextTab | Key::NextPage => self.step_tab(gui, vm, 1, out),
                 Key::PrevTab | Key::PrevPage => self.step_tab(gui, vm, -1, out),
+                // Only a screen that has a use for the View button or for
+                // Ctrl+A takes it (`Screen::key`).
+                Key::Third | Key::SelectAll => {}
             }
         }
         if !input.text.is_empty()
@@ -3341,6 +3459,16 @@ impl Entry {
         {
             hints.push(hint(&["Start"], words));
         }
+        if let Some(own) = self.screen.pad_hints(vm) {
+            hints.retain(|hint| hint.buttons != ["West"] && hint.buttons != ["North"]);
+            let after_a = hints
+                .iter()
+                .position(|hint| hint.buttons == ["South"])
+                .map_or(0, |at| at + 1);
+            for (at, (buttons, words)) in own.into_iter().enumerate() {
+                hints.insert(after_a + at, hint(buttons, words));
+            }
+        }
         let bar = self.screen.tab_bar(vm);
         if bar {
             hints.push(hint(
@@ -3468,7 +3596,12 @@ impl Entry {
         let Some(from) = self.focus.as_deref().and_then(|tag| gui.find(tag)) else {
             return;
         };
-        if let Some(to) = toward(from, targets, key) {
+        let to = toward(from, targets, key).or_else(|| {
+            (self.screen.focus_wraps())
+                .then(|| round(from, targets, key))
+                .flatten()
+        });
+        if let Some(to) = to {
             self.focus = Some(to.tag.clone());
         }
     }
@@ -3596,7 +3729,7 @@ impl Entry {
                         };
                     }
                     ListMode::Select => {
-                        list.focused = None;
+                        list.focused = self.cursor_row(&control.tag, focused, safe_row);
                         if list.hover.is_none() {
                             list.hover = hover_at;
                         }
