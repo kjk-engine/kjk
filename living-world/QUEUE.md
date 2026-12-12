@@ -120,10 +120,10 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `106per` | Peragus - Hangar Bay | Queued for Batch 3 (1 eligible NPCs). |
 | `[x]` | `tsl` | `152har` | Harbinger - Crew Quarters | Choreographed (3 eligible). Validator OK, 0 warnings; 0 active, deactivated droids left to the engine. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `154har` | Harbinger - Command Deck | Choreographed (1 eligible). Validator OK, 0 warnings; 1 active. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `201tel` | Citadel Station - Dock Module | Queued for Batch 3 (7 eligible NPCs). |
+| `[x]` | `tsl` | `201tel` | Citadel Station - Dock Module | Choreographed (7 eligible). Validator OK, 0 warnings; 8 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `202tel` | Citadel Station - Entertainment | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `203tel` | Citadel Station - Residential 082 East | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 2 pairs. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `204tel` | Citadel Station - Residential 082 West | Queued for Batch 3 (3 eligible NPCs). |
+| `[x]` | `tsl` | `204tel` | Citadel Station - Residential 082 West | Choreographed (3 eligible). Validator OK, 0 warnings; 7 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `207tel` | Citadel Station - Cantina | Queued for Batch 3 (11 eligible NPCs). |
 | `[x]` | `tsl` | `208tel` | Citadel Station - Bumani Exchange Corp. | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `209tel` | Czerka Offices | Choreographed (8 eligible). Validator OK, 0 warnings; 5 active, 2 corpses left to the engine. Text-only batch, screenshots skipped. |
@@ -137,7 +137,7 @@ eligible NPCs were skipped and are not listed here.
 | `[x]` | `tsl` | `262tel` | Telos - Secret Academy | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `301nar` | Nar Shaddaa - Refugee Landing Pad | Choreographed (23 eligible). Validator OK, 0 warnings; 23 active, 1 pair, 2 trios. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `302nar` | Nar Shaddaa - Refugee Quad | Choreographed (19 eligible). Validator OK, 0 warnings; 19 active. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `303nar` | Nar Shaddaa - Docks | Queued for Batch 3 (15 eligible NPCs). |
+| `[x]` | `tsl` | `303nar` | Nar Shaddaa - Docks | Choreographed (15 eligible). Validator OK, 0 warnings; 15 active, 1 pair, 2 trios. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `304nar` | Nar Shaddaa - Jekk'Jekk Tarr | Choreographed (71 eligible). Validator OK, 0 warnings; 71 active, 14 pairs, 3 trios. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `305nar` | Nar Shaddaa - Jekk'Jekk Tarr Tunnels | Choreographed (35 eligible). Validator OK, 0 warnings; 35 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `306nar` | Nar Shaddaa - Entertainment Promenade | Queued for Batch 3 (13 eligible NPCs). |
@@ -152,7 +152,7 @@ eligible NPCs were skipped and are not listed here.
 | `[x]` | `tsl` | `502ond` | Onderon - Merchant Quarter | Choreographed (22 eligible). Validator OK, 0 warnings; 22 active, 1 pair, 1 trio. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `503ond` | Onderon - Iziz Cantina | Choreographed (9 eligible). Validator OK, 0 warnings; 9 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `506ond` | Onderon - Royal Palace | Choreographed (13 eligible). Validator OK, 0 warnings; 7 active, 6 corpses left to the engine. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `511ond` | Merchant Quarter | Queued for Batch 3 (6 eligible NPCs). |
+| `[x]` | `tsl` | `511ond` | Merchant Quarter | Choreographed (6 eligible). Validator OK, 0 warnings; 3 active, 1 trio, 3 corpses left to the engine. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `512ond` | Iziz - Western Square | Queued for Batch 3 (12 eligible NPCs). |
 | `[x]` | `tsl` | `601dan` | Dantooine - Khoonda Plains | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `605dan` | Dantooine - Enclave Courtyard | Choreographed (2 eligible). Validator OK, 0 warnings; 2 active. Text-only batch, screenshots skipped. |
@@ -163,6 +163,6 @@ eligible NPCs were skipped and are not listed here.
 | `[x]` | `tsl` | `851nih` | Ravager - Command Deck | Choreographed (56 eligible). Validator OK, 0 warnings; 56 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `852nih` | Ravager - Bridge | Queued for Batch 3 (28 eligible NPCs). |
 | `[ ]` | `tsl` | `903mal` | Malachor V - Trayus Academy | Queued for Batch 3 (69 eligible NPCs). |
-| `[ ]` | `tsl` | `905mal` | Malachor V - Trayus Crescent | Queued for Batch 3 (34 eligible NPCs). |
+| `[x]` | `tsl` | `905mal` | Malachor V - Trayus Crescent | Choreographed (34 eligible). Validator OK, 0 warnings; 34 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `906mal` | Malachor V - Trayus Proving Grounds | Choreographed (51 eligible). Validator OK, 0 warnings; 51 active. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `950cor` | Ebon Hawk - Interior | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active. Text-only batch, screenshots skipped. |

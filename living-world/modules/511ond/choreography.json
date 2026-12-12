@@ -1,0 +1,94 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "511ond",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_dead_soldier",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c01_dead_soldier",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c02_dead_soldier",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c03_kavar",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c04_kadron",
+                                                "c05_talia"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Master Kavar huddles with Captain Kadron and Queen Talia to confer."
+                        },
+                        {
+                            "npc_id":  "c04_kadron",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c03_kavar",
+                                                "c05_talia"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Captain Kadron huddles with Master Kavar and Queen Talia to confer."
+                        },
+                        {
+                            "npc_id":  "c05_talia",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c03_kavar",
+                                                "c04_kadron"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Queen Talia huddles with Master Kavar and Captain Kadron to confer."
+                        }
+                    ]
+}
