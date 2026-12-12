@@ -122,12 +122,12 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `154har` | Harbinger - Command Deck | Queued for Batch 3 (1 eligible NPCs). |
 | `[ ]` | `tsl` | `201tel` | Citadel Station - Dock Module | Queued for Batch 3 (7 eligible NPCs). |
 | `[ ]` | `tsl` | `202tel` | Citadel Station - Entertainment | Queued for Batch 3 (9 eligible NPCs). |
-| `[ ]` | `tsl` | `203tel` | Citadel Station - Residential 082 East | Queued for Batch 3 (10 eligible NPCs). |
+| `[x]` | `tsl` | `203tel` | Citadel Station - Residential 082 East | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 2 pairs. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `204tel` | Citadel Station - Residential 082 West | Queued for Batch 3 (3 eligible NPCs). |
 | `[ ]` | `tsl` | `207tel` | Citadel Station - Cantina | Queued for Batch 3 (11 eligible NPCs). |
-| `[ ]` | `tsl` | `208tel` | Citadel Station - Bumani Exchange Corp. | Queued for Batch 3 (6 eligible NPCs). |
+| `[x]` | `tsl` | `208tel` | Citadel Station - Bumani Exchange Corp. | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `209tel` | Czerka Offices | Queued for Batch 3 (8 eligible NPCs). |
-| `[ ]` | `tsl` | `220tel` | Citadel Station - Suburban | Queued for Batch 3 (12 eligible NPCs). |
+| `[x]` | `tsl` | `220tel` | Citadel Station - Suburban | Choreographed (12 eligible). Validator OK, 0 warnings; 12 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `221tel` | Citadel Station - Suburban | Queued for Batch 3 (12 eligible NPCs). |
 | `[ ]` | `tsl` | `222tel` | Citadel Station - Entertainment Module 081 | Queued for Batch 3 (24 eligible NPCs). |
 | `[ ]` | `tsl` | `231tel` | Telos - Restoration Zone | Queued for Batch 3 (11 eligible NPCs). |
@@ -149,7 +149,7 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `410dxn` | Dxun - Jungle Tomb | Queued for Batch 3 (12 eligible NPCs). |
 | `[ ]` | `tsl` | `411dxn` | Dxun - Sith Tomb | Queued for Batch 3 (5 eligible NPCs). |
 | `[ ]` | `tsl` | `501ond` | Onderon - Iziz Spaceport | Queued for Batch 3 (7 eligible NPCs). |
-| `[ ]` | `tsl` | `502ond` | Onderon - Merchant Quarter | Queued for Batch 3 (22 eligible NPCs). |
+| `[x]` | `tsl` | `502ond` | Onderon - Merchant Quarter | Choreographed (22 eligible). Validator OK, 0 warnings; 22 active, 1 pair, 1 trio. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `503ond` | Onderon - Iziz Cantina | Queued for Batch 3 (9 eligible NPCs). |
 | `[ ]` | `tsl` | `506ond` | Onderon - Royal Palace | Queued for Batch 3 (13 eligible NPCs). |
 | `[ ]` | `tsl` | `511ond` | Merchant Quarter | Queued for Batch 3 (6 eligible NPCs). |
@@ -158,7 +158,7 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `605dan` | Dantooine - Enclave Courtyard | Queued for Batch 3 (2 eligible NPCs). |
 | `[ ]` | `tsl` | `610dan` | Dantooine - Enclave Sublevel | Queued for Batch 3 (3 eligible NPCs). |
 | `[ ]` | `tsl` | `650dan` | Dantooine - Rebuilt Jedi Enclave | Queued for Batch 3 (3 eligible NPCs). |
-| `[ ]` | `tsl` | `702kor` | Korriban - Sith Academy | Queued for Batch 3 (3 eligible NPCs). |
+| `[x]` | `tsl` | `702kor` | Korriban - Sith Academy | Choreographed (3 eligible). Validator OK, 0 warnings; 3 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `711kor` | Korriban - Secret Tomb | Queued for Batch 3 (1 eligible NPCs). |
 | `[ ]` | `tsl` | `851nih` | Ravager - Command Deck | Queued for Batch 3 (56 eligible NPCs). |
 | `[ ]` | `tsl` | `852nih` | Ravager - Bridge | Queued for Batch 3 (28 eligible NPCs). |
