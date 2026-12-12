@@ -4768,7 +4768,8 @@ impl Cast {
                 entity(newest, id).is_some_and(|e| staged_cut_for(newest, level, e))
             });
             let lw_facing = lw_dir.as_ref().and_then(|lw| lw.facing_deg);
-            let has_flinches = !flinches.is_empty();
+            let lw_bump = lw_dir.as_ref().and_then(|lw| lw.bump_recoil);
+            let has_flinches = !flinches.is_empty() || lw_bump.is_some();
             placing.push(Placing {
                 id,
                 member,
@@ -4788,6 +4789,7 @@ impl Cast {
                 look,
                 talking: talking(&self.talking, id).or_else(|| lw_dir.and_then(|lw| lw.acting)),
                 facing_override: lw_facing,
+                bump_recoil: lw_bump,
                 touches: Vec::new(),
                 posed: None,
             });
@@ -5022,6 +5024,7 @@ struct Placing<'a> {
     look: Option<Gaze>,
     talking: Option<Acting>,
     facing_override: Option<f32>,
+    bump_recoil: Option<crate::living_world::director::BumpRecoil>,
     /// A grapple finisher's grabber: where its hands hold its victim.
     touches: Vec<GrappleTouch>,
     posed: Option<Posed>,
@@ -5129,7 +5132,8 @@ impl Placing<'_> {
                 drop,
             }
         });
-        let stands = stands - Vec3::Z * grounding.as_ref().map_or(0.0, |g| g.drop);
+        let bump_shift = self.bump_recoil.map_or(Vec3::ZERO, |b| b.root_offset);
+        let stands = stands + bump_shift - Vec3::Z * grounding.as_ref().map_or(0.0, |g| g.drop);
         let own = Some(id) == stage.me;
         let eye = stage.eye.filter(|_| own);
         self.posed = place(
@@ -5142,6 +5146,7 @@ impl Placing<'_> {
             (
                 self.talking,
                 self.facing_override,
+                self.bump_recoil,
                 &self.flinches,
                 &self.touches,
             ),
@@ -6003,6 +6008,37 @@ fn bolt_flinch(
     }
 }
 
+/// Applies the Living World directional torso lean + shoulder twist when an NPC
+/// is physically bumped (`BumpRecoil`), strictly view-only.
+fn apply_bump_recoil(
+    (nodes, rest): (&[Entity], &Rest),
+    (spots, upper): ([Option<usize>; LOCATIONS], Option<usize>),
+    recoil: Option<crate::living_world::director::BumpRecoil>,
+    to_model: Quat,
+    transforms: &mut impl Transforms,
+) {
+    let Some(recoil) = recoil else { return };
+    if recoil.torso_lean_rad.abs() < 1e-4 && recoil.shoulder_twist_rad.abs() < 1e-4 {
+        return;
+    }
+    let dir_model = (to_model * recoil.shove_dir)
+        .with_z(0.0)
+        .normalize_or_zero();
+    let lean_axis = Vec3::Z.cross(dir_model).normalize_or_zero();
+    let lower_turn = Quat::from_axis_angle(lean_axis, recoil.torso_lean_rad * 0.65)
+        * Quat::from_rotation_z(recoil.shoulder_twist_rad * 0.55);
+    let upper_turn = Quat::from_axis_angle(lean_axis, recoil.torso_lean_rad * 0.45)
+        * Quat::from_rotation_z(recoil.shoulder_twist_rad * 0.45);
+    if let Some(chest) = spots[Location::Chest as usize] {
+        turn_in_model(transforms, (nodes, rest), chest, lower_turn);
+    }
+    if let Some(up) = upper
+        && Some(up) != spots[Location::Chest as usize]
+    {
+        turn_in_model(transforms, (nodes, rest), up, upper_turn);
+    }
+}
+
 /// Puts each node a bolt's flinch may turn (`spots` and `upper`, from
 /// `Body::flinch_nodes`) back to its turn at rest (`rest`), unless the pose
 /// wrote it this frame (`posed`).
@@ -6246,9 +6282,10 @@ fn place<T: Transforms>(
     grounding: Option<&Grounding>,
     (pose, armed, reach, own): (bool, bool, &[(Blade, Hand)], bool),
     (world_held, look, drawn, rules): (bool, Option<Gaze>, Option<DrawPose>, SaberRules),
-    (talking, facing_override, flinches, touches): (
+    (talking, facing_override, bump_recoil, flinches, touches): (
         Option<Acting>,
         Option<f32>,
+        Option<crate::living_world::director::BumpRecoil>,
         &[Flinch],
         &[GrappleTouch],
     ),
@@ -6780,6 +6817,13 @@ fn place<T: Transforms>(
                 (ms as f32, to_model),
                 transforms,
             );
+            apply_bump_recoil(
+                (&body.nodes, &rig.rest),
+                body.flinch_nodes,
+                bump_recoil,
+                to_model,
+                transforms,
+            );
             Some(posed)
         }
         Look::Ja => {
@@ -6871,6 +6915,13 @@ fn place<T: Transforms>(
                     body.flinch_nodes,
                     flinches,
                     (ms as f32, to_model),
+                    transforms,
+                );
+                apply_bump_recoil(
+                    (&body.nodes, &clips.rest),
+                    body.flinch_nodes,
+                    bump_recoil,
+                    to_model,
                     transforms,
                 );
             }

@@ -51,6 +51,7 @@ const ANIM_SCRATCH_HEAD: u16 = 102;
 const ANIM_BORED: u16 = 103;
 const ANIM_SALUTE: u16 = 104;
 const ANIM_GREETING: u16 = 106;
+const ANIM_TAUNT: u16 = 107;
 const ANIM_USE_COMP: u16 = 113;
 
 /// Horizontal distance (metres) below which a moving actor bumps a standing NPC.
@@ -64,8 +65,14 @@ const BUMP_MIN_SPEED_MPS: f32 = 0.30;
 const BUMP_MOMENTUM_WINDOW_MS: f64 = 250.0;
 /// Cooldown (ms) before the same NPC can be bumped again (prevents stun-lock).
 const BUMP_COOLDOWN_MS: f64 = 2200.0;
-/// How long (ms) the directional shoulder/chest flinch impulse stays active.
-const BUMP_FLINCH_WINDOW_MS: f64 = 600.0;
+/// How long (ms) the directional bump stagger + torso shove stays active.
+const BUMP_RECOIL_MS: f64 = 700.0;
+/// Peak view-only root stagger displacement (metres) when bumped.
+const BUMP_STAGGER_M: f32 = 0.16;
+/// Peak torso lean angle (degrees) away from the bumper.
+const BUMP_TORSO_LEAN_DEG: f32 = 26.0;
+/// Peak shoulder-twist yaw (degrees) when clipped on the left or right shoulder.
+const BUMP_SHOULDER_TWIST_DEG: f32 = 22.0;
 /// How long (ms) the bumped NPC glares at the bumper.
 const BUMP_GLARE_MS: f64 = 2400.0;
 /// Radius (metres) within which bystanders glance toward an armed/fighting actor.
@@ -93,6 +100,19 @@ pub fn enabled() -> bool {
     })
 }
 
+/// Procedural view-only physical recoil emitted when an NPC is bumped.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BumpRecoil {
+    /// Horizontal world-space (metres, game XY) root stagger offset.
+    pub root_offset: Vec3,
+    /// Normalized horizontal shove direction in game space (away from bumper).
+    pub shove_dir: Vec3,
+    /// Torso lean angle (radians) along `shove_dir`.
+    pub torso_lean_rad: f32,
+    /// Torso Z-twist angle (radians; positive = twist CCW) for shoulder clips.
+    pub shoulder_twist_rad: f32,
+}
+
 /// Per-NPC view-side directives emitted by [`Director`] each frame.
 #[derive(Debug, Clone, Default)]
 pub struct Directive {
@@ -108,9 +128,11 @@ pub struct Directive {
     pub urgent_gaze: bool,
     /// Directional bump recoil impulses to append to `bolt_flinch`.
     pub flinches: Vec<(Location, Vec3, f32)>,
+    /// Visible procedural stagger + torso/shoulder shove when physically bumped.
+    pub bump_recoil: Option<BumpRecoil>,
     /// Smooth view-only body yaw override (degrees, KOTOR game convention: 0 = +X,
-    /// +90 = +Y) so paired NPCs face each other and prop workers face their prop
-    /// without snapping or mutating sim state.
+    /// +90 = +Y) so paired NPCs face each other, prop workers face their prop,
+    /// and bumped NPCs turn toward the bumper without snapping.
     pub facing_deg: Option<f32>,
 }
 
@@ -318,13 +340,17 @@ impl Director {
             }
         }
 
-        // Smoothly step view-only body facing for choreographed pair/prop NPCs
-        // so they orient naturally toward their partner/prop without ever snapping.
+        // Smoothly step view-only body facing for bumped NPCs and choreographed
+        // pair/prop NPCs so they orient naturally without ever snapping.
         for npc in actors {
-            if !npc.idle_eligible || npc.is_player_or_party {
+            if (!npc.idle_eligible && !npc.bump_eligible) || npc.is_player_or_party {
                 self.smoothed_yaw.remove(&npc.id);
                 continue;
             }
+            let bumped = self
+                .bumps
+                .get(&npc.id)
+                .is_some_and(|b| ms >= b.at_ms && ms - b.at_ms <= BUMP_GLARE_MS);
             let Some(desired) = self.desired_facing_deg(npc, ms) else {
                 self.smoothed_yaw.remove(&npc.id);
                 continue;
@@ -334,7 +360,8 @@ impl Director {
             let dt = ((ms - entry.1) / 1000.0).clamp(0.0, 0.25) as f32;
             entry.1 = ms;
             let delta = wrap_deg(desired - entry.0);
-            let max_step = BODY_TURN_DEG_S * dt;
+            let rate = if bumped { 220.0 } else { BODY_TURN_DEG_S };
+            let max_step = rate * dt;
             if delta.abs() <= max_step {
                 entry.0 = desired;
             } else {
@@ -355,37 +382,51 @@ impl Director {
         }
         let mut out = Directive::default();
 
-        // 1. Reactive bump recoil + glare + annoyed one-shot reaction.
+        // 1. Reactive bump stagger + torso shove + glare + annoyed reaction.
         if actor.bump_eligible
             && let Some(bump) = self.bumps.get(&actor.id)
         {
             let age = ms - bump.at_ms;
-            if age >= 0.0 && age <= BUMP_FLINCH_WINDOW_MS {
+            if age >= 0.0 && age <= BUMP_RECOIL_MS {
                 out.flinches
                     .push((bump.location, bump.way, bump.at_ms as f32));
-                // Add a coupled chest shove when struck on the arm/shoulder so
-                // the physical bump reads clearly in third-person.
                 if matches!(bump.location, Location::ArmLeft | Location::ArmRight) {
                     out.flinches
                         .push((Location::Chest, bump.way, bump.at_ms as f32));
                 }
+                // Fast rise (0..130ms), smooth cosine recovery (130..700ms).
+                let env = bump_envelope(age as f32, 130.0, BUMP_RECOIL_MS as f32);
+                let twist_sign = match bump.location {
+                    Location::ArmLeft => -1.0,
+                    Location::ArmRight => 1.0,
+                    _ => 0.0,
+                };
+                out.bump_recoil = Some(BumpRecoil {
+                    root_offset: bump.way * (BUMP_STAGGER_M * env),
+                    shove_dir: bump.way,
+                    torso_lean_rad: (BUMP_TORSO_LEAN_DEG * env).to_radians(),
+                    shoulder_twist_rad: (BUMP_SHOULDER_TWIST_DEG * twist_sign * env).to_radians(),
+                });
             }
             if age >= 0.0
                 && age <= BUMP_GLARE_MS
                 && let Some(&bumper_head) = self.heads.get(&bump.bumper)
             {
+                if let Some(&(yaw_deg, _)) = self.smoothed_yaw.get(&actor.id) {
+                    out.facing_deg = Some(yaw_deg);
+                }
                 out.gaze = Some(Gaze {
                     at: bumper_head,
-                    arc: (head_arc.0.max(70.0), head_arc.1.max(25.0)),
-                    speed: 280.0,
+                    arc: (head_arc.0.min(50.0), head_arc.1.min(22.0)),
+                    speed: 240.0,
                 });
                 out.urgent_gaze = true;
             }
-            if actor.idle_eligible && age >= 100.0 && age <= 1600.0 {
+            if age >= 140.0 && age <= 1800.0 {
                 out.acting = Some(Acting {
                     animation: bump.reaction_anim,
-                    since: (bump.at_ms + 100.0) as u64,
-                    ms: 1450,
+                    since: (bump.at_ms + 140.0) as u64,
+                    ms: 1600,
                 });
                 return out;
             }
@@ -406,7 +447,7 @@ impl Director {
             if let Some((_, target_head)) = nearest {
                 out.gaze = Some(Gaze {
                     at: target_head,
-                    arc: head_arc,
+                    arc: (head_arc.0.min(50.0), head_arc.1.min(22.0)),
                     speed: head_look::TALK_TURN_DEG_S,
                 });
                 out.urgent_gaze = true;
@@ -434,8 +475,8 @@ impl Director {
             if let Some(player_head) = self.nearest_visible_player(actor, max_r) {
                 out.gaze = Some(Gaze {
                     at: player_head,
-                    arc: (head_arc.0.max(60.0), head_arc.1.max(25.0)),
-                    speed: 135.0,
+                    arc: (head_arc.0.min(42.0), head_arc.1.min(20.0)),
+                    speed: 120.0,
                 });
                 out.urgent_gaze = true;
             }
@@ -497,8 +538,9 @@ impl Director {
             .get(&actor.id)
             .map_or(actor.facing_rad, |&(deg, _)| deg.to_radians());
         let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-        // Front ~155 deg cone (cos(77.5 deg) ≈ 0.216).
-        const MIN_COS: f32 = 0.21;
+        // Natural human forward cone: +/- 50 deg (cos(50 deg) ≈ 0.643) so necks
+        // never twist awkwardly over the shoulder.
+        const MIN_COS: f32 = 0.64;
         let max_d2 = max_dist * max_dist;
         self.players
             .iter()
@@ -528,6 +570,23 @@ impl Director {
     }
 
     fn desired_facing_deg(&self, actor: &ActorSample, ms: f64) -> Option<f32> {
+        // When bumped, smoothly turn shoulders toward the bumper so they don't
+        // twist their neck backward to glare.
+        if actor.bump_eligible
+            && let Some(bump) = self.bumps.get(&actor.id)
+            && ms >= bump.at_ms
+            && ms - bump.at_ms <= BUMP_GLARE_MS
+            && let Some(&b_pos) = self.origins.get(&bump.bumper)
+        {
+            let dx = b_pos[0] - actor.origin[0];
+            let dy = b_pos[1] - actor.origin[1];
+            if dx.hypot(dy) > 0.15 {
+                return Some(dy.atan2(dx).to_degrees());
+            }
+        }
+        if !actor.idle_eligible {
+            return None;
+        }
         let inst = actor.instance_index?;
         let entry = self.loaded.as_ref()?.by_instance.get(&inst)?;
         if entry.preset == BehaviorPreset::DoNotTouch {
@@ -626,18 +685,25 @@ pub fn classify_bump_side(facing_rad: f32, push_way: Vec3, salt: u64) -> (Locati
     } else {
         Location::ArmLeft
     };
-    let reaction = match loc {
-        Location::ArmLeft => ANIM_HTURN_L,
-        Location::ArmRight => ANIM_HTURN_R,
-        _ => {
-            if salt & 1 == 0 {
-                ANIM_SCRATCH_HEAD
-            } else {
-                ANIM_HTURN_L
-            }
-        }
+    let reaction = if salt & 1 == 0 {
+        ANIM_TAUNT
+    } else {
+        ANIM_TLK_FORCE
     };
     (loc, reaction)
+}
+
+fn bump_envelope(age_ms: f32, rise_ms: f32, total_ms: f32) -> f32 {
+    if age_ms <= 0.0 || age_ms >= total_ms {
+        0.0
+    } else if age_ms < rise_ms {
+        let t = age_ms / rise_ms;
+        // Fast ease-out impact.
+        1.0 - (1.0 - t) * (1.0 - t)
+    } else {
+        let t = (age_ms - rise_ms) / (total_ms - rise_ms);
+        0.5 * (1.0 + (std::f32::consts::PI * t).cos())
+    }
 }
 
 /// Deterministic, non-repetitive state machine turning a `BehaviorPreset` into
