@@ -158,6 +158,9 @@ pub struct Graphics {
     took_click: bool,
     /// The row copy whose slider the pointer drags.
     dragging: Option<usize>,
+    /// The scroll bar held down by the pointer: direction (`-1` up, `1` down),
+    /// seconds until the next repeat, and whether the pointer is still over it.
+    held_bar: Option<(i32, f32, bool)>,
     /// The control the focus goes to when the layout is loaded again.
     refocus: &'static str,
     /// The focus goes back to the row `row` when the layout is loaded again
@@ -211,6 +214,7 @@ impl Graphics {
             widths: BTreeMap::new(),
             took_click: false,
             dragging: None,
+            held_bar: None,
             refocus: "BTN_ROW0",
             refocus_row: false,
             reshape: false,
@@ -260,6 +264,7 @@ impl Graphics {
         self.row = 0;
         self.first = 0;
         self.dragging = None;
+        self.held_bar = None;
     }
 
     /// Scrolls the rows `by` rows down, or up when negative. A slider being
@@ -884,6 +889,18 @@ impl Screen for Graphics {
     }
 
     fn advance(&mut self, dt: f32, out: &mut Vec<Intent>) {
+        if let Some((by, next, true)) = &mut self.held_bar {
+            let mut steps = 0;
+            *next -= dt;
+            while *next <= 0.0 {
+                steps += 1;
+                *next += crate::screen::ARROW_REPEAT;
+            }
+            if steps > 0 {
+                let by = *by;
+                self.scroll(by * steps);
+            }
+        }
         let Some((kind, t)) = &mut self.moving else {
             return;
         };
@@ -911,8 +928,12 @@ impl Screen for Graphics {
         self.took_click = false;
         if !pointer.held {
             self.dragging = None;
+            self.held_bar = None;
         }
         let Some([x, y]) = pointer.at else {
+            if let Some((_, _, over)) = &mut self.held_bar {
+                *over = false;
+            }
             return;
         };
         let inside = |rect: &Rect| {
@@ -935,11 +956,21 @@ impl Screen for Graphics {
             return;
         }
         if !pointer.press {
+            if let Some((by, _, over)) = &mut self.held_bar {
+                *over = self.places.bar.is_some_and(|bar| {
+                    let half = bar.top as f32 + bar.height as f32 / 2.0;
+                    inside(&bar) && ((y < half) == (*by < 0))
+                });
+            }
             return;
         }
         if let Some(bar) = self.places.bar.filter(|bar| inside(bar)) {
             let half = bar.top as f32 + bar.height as f32 / 2.0;
-            self.scroll(if y < half { -1 } else { 1 });
+            let by = if y < half { -1 } else { 1 };
+            self.scroll(by);
+            self.held_bar = pointer
+                .held
+                .then_some((by, crate::screen::ARROW_FIRST_REPEAT, true));
             self.took_click = true;
             return;
         }

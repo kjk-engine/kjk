@@ -562,7 +562,18 @@ struct Entry {
     /// The list whose scrollbar's thumb the pointer drags, and where on
     /// the thumb it took hold (layout pixels from its top).
     dragged: Option<(String, f32)>,
+    /// The list whose scrollbar arrow the pointer holds down, so holding
+    /// keeps scrolling after the initial delay.
+    held_arrow: Option<HeldArrow>,
     clock: f32,
+}
+
+/// A scrollbar arrow held down by the pointer (`Entry::held_arrow`): the
+/// list's tag, direction (`-1` up, `1` down) and seconds until the next step.
+struct HeldArrow {
+    tag: String,
+    by: i32,
+    next: f32,
 }
 
 /// A full-screen layout or a popup as read and shaped (`Screen::fit_read`),
@@ -693,6 +704,10 @@ pub struct Stack {
 const PULSE: f32 = 1.6;
 /// How soon after a click another on the same place is a double click (s).
 const DOUBLE_CLICK: f32 = 0.4;
+/// A held scrollbar arrow waits this long before repeating, then steps at
+/// `ARROW_REPEAT` (matching `ui_input`'s D-pad / stick repeat).
+pub(crate) const ARROW_FIRST_REPEAT: f32 = 0.35;
+pub(crate) const ARROW_REPEAT: f32 = 0.12;
 /// A pulsing border's lowest alpha, and how long it takes to get there.
 const PULSING_LOW: f32 = 0.4;
 const PULSING_HALF: f32 = 0.75;
@@ -1340,6 +1355,7 @@ impl Stack {
             lists: BTreeMap::new(),
             clicked: None,
             dragged: None,
+            held_arrow: None,
             clock: 0.0,
         });
     }
@@ -2596,7 +2612,7 @@ impl Entry {
         if raw.into_iter().any(|key| self.screen.raw(key, vm, out)) {
             return presses.len();
         }
-        if input.moved && self.dragged.is_none() {
+        if input.moved && self.dragged.is_none() && self.held_arrow.is_none() {
             self.nav = false;
             match &under {
                 Some((tag, at))
@@ -2751,19 +2767,58 @@ impl Entry {
             self.scroll(gui, textures, vm, Some(list.tag.as_str()), -notches as i32);
         }
         // A press on a scrollbar's track takes its thumb (where it was hit,
-        // else by its middle), which follows the pointer while held.
+        // else by its middle), which follows the pointer while held. A press
+        // on either of its arrows scrolls one step, and repeats while held
+        // over that arrow.
         if !input.held {
             self.dragged = None;
+            self.held_arrow = None;
         }
+        let mut took_arrow = false;
         if input.click
             && let Some(at) = pointed
         {
             self.dragged = self.grab_thumb(gui, textures, vm, at);
+            self.held_arrow = None;
+            if self.dragged.is_none()
+                && let Some((tag, by)) = self.hit_arrow(gui, textures, vm, at)
+            {
+                self.scroll(gui, textures, vm, Some(&tag), by);
+                out.push(Intent::Sound(self.screen.click_sound(&tag)));
+                took_arrow = true;
+                if input.held {
+                    self.held_arrow = Some(HeldArrow {
+                        tag,
+                        by,
+                        next: ARROW_FIRST_REPEAT,
+                    });
+                }
+            }
+        } else if input.held
+            && let Some((tag, by)) = self
+                .held_arrow
+                .as_ref()
+                .map(|held| (held.tag.clone(), held.by))
+            && pointed
+                .and_then(|at| self.hit_arrow(gui, textures, vm, at))
+                .is_some_and(|hit| hit.0 == tag && hit.1 == by)
+        {
+            let mut steps = 0;
+            if let Some(held) = self.held_arrow.as_mut() {
+                held.next -= input.dt;
+                while held.next <= 0.0 {
+                    steps += 1;
+                    held.next += ARROW_REPEAT;
+                }
+            }
+            if steps > 0 {
+                self.scroll(gui, textures, vm, Some(&tag), by * steps);
+            }
         }
         if let (Some((tag, grab)), Some(at)) = (self.dragged.clone(), pointed) {
             self.drag_thumb(gui, textures, vm, &tag, at[1] - grab);
         }
-        let click = input.click && self.dragged.is_none();
+        let click = input.click && self.dragged.is_none() && !took_arrow;
         if click
             && under.is_none()
             && let Some(at) = pointed
@@ -3215,6 +3270,41 @@ impl Entry {
         Some((heights, room))
     }
 
+    /// The list whose scrollbar arrow is at `at` (layout pixels), with its
+    /// scroll direction (`-1` for the top arrow, `1` for the bottom arrow).
+    fn hit_arrow(
+        &self,
+        gui: &Gui,
+        textures: &mut dyn Textures,
+        vm: &ViewModel,
+        at: [f32; 2],
+    ) -> Option<(String, i32)> {
+        gui.walk()
+            .filter(|control| control.kind == Kind::ListBox && !self.state(control, vm).hidden)
+            .find_map(|list| {
+                let bar = list.scrollbar.as_deref()?;
+                let reach = self.reach(gui, textures, vm, &list.tag)?;
+                if reach.last == 0 {
+                    return None;
+                }
+                let [left, top, width, height] = crate::paint::rect_of(bar);
+                if !(left..left + width).contains(&at[0]) {
+                    return None;
+                }
+                let arrow = crate::paint::bar_parts(textures, self.source, bar).arrow;
+                if arrow <= 0.0 {
+                    return None;
+                }
+                if (top..top + arrow).contains(&at[1]) {
+                    Some((list.tag.clone(), -1))
+                } else if (top + height - arrow..top + height).contains(&at[1]) {
+                    Some((list.tag.clone(), 1))
+                } else {
+                    None
+                }
+            })
+    }
+
     /// The list whose scrollbar's track is at `at` (layout pixels), with
     /// where its thumb is held: where the press is on it, else its middle.
     fn grab_thumb(
@@ -3238,7 +3328,8 @@ impl Entry {
                 if last == 0 {
                     return None;
                 }
-                let (top, track, size) = crate::paint::thumb_track(bar, count, shown);
+                let (top, track, size) =
+                    crate::paint::thumb_track(textures, self.source, bar, count, shown);
                 let [left, _, width, _] = crate::paint::rect_of(bar);
                 let across = (left..left + width).contains(&at[0]);
                 if !across || !(top..top + track).contains(&at[1]) {
@@ -3271,7 +3362,8 @@ impl Entry {
         else {
             return;
         };
-        let (top, track, size) = crate::paint::thumb_track(&bar, reach.count, reach.shown);
+        let (top, track, size) =
+            crate::paint::thumb_track(textures, self.source, &bar, reach.count, reach.shown);
         let along = ((y - top) / (track - size).max(1.0)).clamp(0.0, 1.0);
         let to = (along * reach.last as f32).round() as usize;
         if to != reach.at {
