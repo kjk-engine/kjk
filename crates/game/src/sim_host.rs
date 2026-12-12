@@ -493,6 +493,64 @@ impl Waited {
 #[derive(Resource, Default)]
 pub struct Frozen(pub bool);
 
+/// Where a menu that holds the world is in its opening (`advance`). The
+/// step that its opening sends (`ScreenOpened`) is heard, as the world's
+/// sounds of the same moment are: a container's lid opening as its screen
+/// comes up. Once that step has landed, the menu keeps the world's sounds
+/// paused through every step a later action of the menu takes (a page
+/// turned to, an item equipped), which is not heard.
+#[derive(Resource, Default)]
+pub struct MenuHush {
+    /// An action of the menu has waited for its step since it opened.
+    waited: bool,
+    /// That step has landed: the world's sounds stay paused from here.
+    settled: bool,
+}
+
+impl MenuHush {
+    /// Notes this frame's menu, `shown` (one that holds the world is
+    /// open) with an action of it waiting for its step or not, and gives
+    /// whether the menu keeps the world's sounds paused this frame.
+    pub(crate) fn step(&mut self, shown: bool, action_waiting: bool) -> bool {
+        if !shown {
+            *self = MenuHush::default();
+        } else if action_waiting {
+            self.waited = true;
+        } else if self.waited {
+            self.settled = true;
+        }
+        shown && self.settled
+    }
+
+    /// The probe of `step`: a menu opened, its opening's step, two pages
+    /// turned to and the menu closed, then opened again.
+    #[cfg(feature = "probes")]
+    pub(crate) fn probe() -> Result<String, String> {
+        let mut hush = MenuHush::default();
+        // (shown, an action waiting, the world's sounds paused by the menu)
+        let frames = [
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+            (true, false, true),
+            (true, true, true),
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ];
+        let wrong: Vec<usize> = (frames.iter().enumerate())
+            .filter(|(_, (shown, waiting, paused))| hush.step(*shown, *waiting) != *paused)
+            .map(|(frame, _)| frame)
+            .collect();
+        sim::probe::check(
+            wrong.is_empty(),
+            format!("the opening's step heard, later steps paused; wrong frames {wrong:?}"),
+        )
+    }
+}
+
 /// The moment heard and shown (ms): the game's (`view_ms`) plus the time
 /// the world waited for movies.
 pub fn shown_ms(presented: &Presented, waited: Option<&Waited>) -> f64 {
@@ -1287,6 +1345,7 @@ impl Plugin for SimHostPlugin {
             .init_resource::<crate::save_view::SaveOutcome>()
             .init_resource::<crate::save_view::Autosaved>()
             .init_resource::<Frozen>()
+            .init_resource::<MenuHush>()
             .init_resource::<crate::swallow::Swallowed>()
             .init_resource::<PresentedDoors>()
             .init_resource::<DismemberSlowRequest>()
@@ -2900,6 +2959,7 @@ fn probe_host_clock_offset(
         .init_resource::<ModuleRequest>()
         .init_resource::<Waited>()
         .init_resource::<Frozen>()
+        .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<CameraAim>()
         .init_resource::<States>()
@@ -3357,10 +3417,10 @@ fn advance(
         Option<ResMut<SelectedPower>>,
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
     ),
-    (mut waited, mut autopilot, mut frozen, mut reload, folder): (
+    (mut waited, mut autopilot, (mut frozen, mut menu_hush), mut reload, folder): (
         ResMut<Waited>,
         Option<ResMut<crate::target_view::Autopilot>>,
-        ResMut<Frozen>,
+        (ResMut<Frozen>, ResMut<MenuHush>),
         ResMut<ReloadRequest>,
         Res<RunFolder>,
     ),
@@ -3750,12 +3810,20 @@ fn advance(
     let live = matches!(authority.source, Source::Live { .. });
     let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
-    let menu_up = live
+    // A menu that holds the world lets it run while an action the menu
+    // sent waits (a page turned to, an item equipped), so that the action
+    // lands. After the step its opening sends, its sounds stay paused all
+    // the same (`Frozen`, `MenuHush`): the one step a later action takes is
+    // not heard. In a game others can join, no menu holds the world, and
+    // none hushes it.
+    let menu_shown = live
         && matches!(authority.driver, Driver::Player(None))
         && ui
             .as_deref()
-            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
-        && !authority.solo.action_waiting();
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack));
+    let action_waiting = authority.solo.action_waiting();
+    let menu_up = menu_shown && !action_waiting;
+    let menu_hushed = menu_hush.step(menu_shown, action_waiting);
     let unseen = picture
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
@@ -3806,7 +3874,7 @@ fn advance(
     }
     let installing = authority.job.is_some();
     authority.solo.hold(waiting);
-    frozen.0 = waiting;
+    frozen.0 = waiting || menu_hushed;
     authority.solo.pump();
     let playing = authority.solo.playing();
     if !playing && authority.is_checked_in() {

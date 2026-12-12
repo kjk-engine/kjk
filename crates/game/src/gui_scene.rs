@@ -138,6 +138,7 @@ impl Plugin for GuiScenePlugin {
                 (
                     want,
                     hold_menu,
+                    turn_figures,
                     layer,
                     view_samples,
                     crate::emitter_view::step,
@@ -1596,6 +1597,15 @@ fn spawn(
             ViewRoot(layer),
         ))
         .id();
+    // The models hang from a pivot of their own under the root, so that a
+    // screen may turn the figure without its stage (`turn_figures`).
+    let pivot = commands
+        .spawn((Transform::IDENTITY, Visibility::Inherited))
+        .id();
+    commands
+        .entity(root)
+        .add_child(pivot)
+        .insert(ViewFigure(pivot));
     let (images, mut stores) = assets.split();
     // A staged figure is lit by its stage's lights and ambient (none on
     // the sheet: reone's GUI scenes have no ambient light); the other views
@@ -1611,7 +1621,7 @@ fn spawn(
             commands,
             &mut stores,
             (placed, usize::MAX - index, false),
-            (root, &nodes, 0),
+            (pivot, &nodes, 0),
         );
         // Not the scene's: the views that find models by index pass it by.
         commands.entity(model).remove::<SceneModel>();
@@ -1698,6 +1708,43 @@ fn spawn(
 /// A view's root: its meshes go on this layer.
 #[derive(Component)]
 struct ViewRoot(usize);
+
+/// A view's figure: the pivot under its root that its models hang from.
+#[derive(Component)]
+struct ViewFigure(Entity);
+
+/// Turns each shown view's figure about its upright axis (game space's Z)
+/// by what its screen asks (`DrawList::turns`), the character page's party
+/// member by a drag or the right stick. A view whose screen asks nothing
+/// faces as it was placed.
+fn turn_figures(
+    scenes: Res<GuiScenes>,
+    ui: Option<Res<Ui>>,
+    figures: Query<&ViewFigure>,
+    mut transforms: Query<&mut Transform>,
+) {
+    let Some(ui) = ui else {
+        return;
+    };
+    let turns: BTreeMap<u32, f32> = (ui.layers.iter())
+        .flat_map(|layer| &layer.turns)
+        .map(|(texture, turn)| (texture.0, *turn))
+        .collect();
+    for (id, live) in &scenes.views {
+        let State::Shown { root, .. } = live.state else {
+            continue;
+        };
+        let Ok(ViewFigure(pivot)) = figures.get(root) else {
+            continue;
+        };
+        let rotation = Quat::from_rotation_z(turns.get(id).copied().unwrap_or(0.0));
+        if let Ok(mut transform) = transforms.get_mut(*pivot)
+            && transform.rotation != rotation
+        {
+            transform.rotation = rotation;
+        }
+    }
+}
 
 /// A view's own lights (its stage's), for its materials.
 #[derive(Component)]
