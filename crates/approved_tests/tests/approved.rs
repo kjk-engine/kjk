@@ -12530,37 +12530,96 @@ fn computer_terminal_unvoiced_replies_immediate() {
     );
 }
 
-/// Constant rest-pose orientation keys baked onto supermodel nodes (such as
-/// `S_Male02`'s `teethUa`/`teethLa`) clear their orientations while keeping
-/// the `NodeTrack` bound, so `local()` falls back to the child head's own
-/// rest orientation without turning the node into a `held` node or dropping
-/// zero-length pose clips. Moving orientation tracks remain untouched. No
-/// installs (proposed 2026-12-07, awaiting approval).
+/// Some supermodel nodes are keyed at their own rest for a whole clip, such
+/// as `S_Male02`'s `teethUa` and `teethLa`. Those keys are dropped only on a
+/// target node that carries a rigid (unskinned) mesh of its own and whose
+/// rest is turned from the supermodel's (`asset_odyssey::anim::rigid_rest_turns`
+/// and `clip_holding_rigid_rest`). The track stays bound, so `local()` falls
+/// back to the child head's own rest orientation (https://github.com/kjk-engine/kjk/issues/1099).
+/// A skinned bone whose rest is turned from the supermodel's keeps the
+/// supermodel's keys, as the original game plays them. `N_Sullustan`'s arms
+/// rest held out, and `S_Female02`'s rest hanging down (https://github.com/kjk-engine/kjk/issues/1187).
+/// Orientation tracks that move are left as they are. No installs.
+/// Proposed 2026-12-07, changed 2026-12-12 for https://github.com/kjk-engine/kjk/issues/1187, awaiting approval.
 #[test]
-fn strip_rest_orientations_clears_constant_rest_keys_only() {
-    use asset_odyssey::anim::{AnimationIr, NodeTrack};
-    use asset_odyssey::model::{IDENTITY, NodeIr};
+fn rigid_rest_keys_hold_only_rigid_nodes() {
+    use asset_odyssey::anim::{AnimationIr, NodeTrack, clip_holding_rigid_rest, rigid_rest_turns};
+    use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
+
+    fn node(name: &str, rotation: [f32; 4]) -> NodeIr {
+        NodeIr {
+            name: name.into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation,
+            world: IDENTITY,
+            animated: true,
+        }
+    }
+
+    fn mesh(node: usize, skinned: bool) -> MeshIr {
+        MeshIr {
+            node,
+            positions: vec![[0.0, 0.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0]],
+            uv1: vec![[0.0, 0.0]],
+            uv2: Vec::new(),
+            indices: vec![0, 0, 0],
+            texture: None,
+            lightmap: None,
+            transparency_hint: 0,
+            skinned,
+            shadow: false,
+            self_illum: [0.0; 3],
+            alpha: 1.0,
+            ambient: [1.0; 3],
+            diffuse: [1.0; 3],
+            uv_scroll: None,
+            skin: None,
+            dangly: None,
+            referenced: false,
+        }
+    }
+
+    fn model(name: &str, nodes: Vec<NodeIr>, meshes: Vec<MeshIr>) -> ModelIr {
+        ModelIr {
+            name: name.into(),
+            supermodel: None,
+            nodes,
+            meshes,
+            lights: Vec::new(),
+            emitters: Vec::new(),
+            animations: Vec::new(),
+            animation_scale: 1.0,
+            affected_by_fog: true,
+            refusals: Vec::new(),
+            folded: Vec::new(),
+        }
+    }
 
     let rest_rot = [0.0, -0.7069, -0.7073, 0.0];
-    let nodes = vec![
-        NodeIr {
-            name: "teethUa".into(),
-            parent: None,
-            translation: [0.0; 3],
-            rotation: rest_rot,
-            world: IDENTITY,
-            animated: true,
-        },
-        NodeIr {
-            name: "head_g".into(),
-            parent: None,
-            translation: [0.0; 3],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            world: IDENTITY,
-            animated: true,
-        },
-    ];
-    let mut anim = AnimationIr {
+    let child_rest = [0.0, 0.0, 0.0, 1.0];
+    let parent = model(
+        "s_male02",
+        vec![
+            node("teethUa", rest_rot),
+            node("head_g", child_rest),
+            node("rbicep_g", rest_rot),
+        ],
+        Vec::new(),
+    );
+    // Both nodes rest turned from the supermodel's. Only the teeth carry a
+    // rigid mesh. The arm is a bone of a skinned mesh.
+    let child = model(
+        "n_admoffh",
+        vec![
+            node("teethUa", child_rest),
+            node("head_g", child_rest),
+            node("rbicep_g", child_rest),
+        ],
+        vec![mesh(0, false), mesh(2, true)],
+    );
+    let anim = AnimationIr {
         name: "nodno".into(),
         length: 1.0,
         transition: 0.25,
@@ -12579,19 +12638,29 @@ fn strip_rest_orientations_clears_constant_rest_keys_only() {
                     (0.5, [0.0, 0.0, 0.2588, 0.9659]),
                 ],
             },
+            NodeTrack {
+                node: "rbicep_g".into(),
+                positions: vec![],
+                orientations: vec![(0.0, rest_rot), (1.0, rest_rot)],
+            },
         ],
         settings: vec![],
         events: vec![],
     };
-    anim.strip_rest_orientations(&nodes);
-    assert_eq!(anim.tracks.len(), 2);
-    assert_eq!(anim.tracks[0].node, "teethUa");
-    assert!(anim.tracks[0].orientations.is_empty());
-    let child_rest = [0.0, 0.0, 0.0, 1.0];
-    let (_, turn) = anim.local(Some(0), ([0.0; 3], child_rest), 1.0, 0.5);
+    let turns = rigid_rest_turns(&child, &parent);
+    assert_eq!(turns.len(), 1);
+    assert!(turns.contains_key("teethua"));
+    let held = clip_holding_rigid_rest(&anim, &turns).expect("the teeth are held");
+    assert_eq!(held.tracks.len(), 3);
+    assert_eq!(held.tracks[0].node, "teethUa");
+    assert!(held.tracks[0].orientations.is_empty());
+    let (_, turn) = held.local(Some(0), ([0.0; 3], child_rest), 1.0, 0.5);
     assert_eq!(turn, child_rest);
-    assert_eq!(anim.tracks[1].node, "head_g");
-    assert_eq!(anim.tracks[1].orientations.len(), 2);
+    assert_eq!(held.tracks[1].node, "head_g");
+    assert_eq!(held.tracks[1].orientations.len(), 2);
+    assert_eq!(held.tracks[2].node, "rbicep_g");
+    assert_eq!(held.tracks[2].orientations.len(), 2);
+    assert!(rigid_rest_turns(&parent, &parent).is_empty());
 }
 
 /// Skinned meshes whose per-vertex bone weights sum slightly below 1.0 (such
