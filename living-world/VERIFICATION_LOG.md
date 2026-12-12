@@ -4,6 +4,23 @@ Audit trail of Neon's reviews of OpenCode batches, retargeting QA findings, and 
 
 ---
 
+## 2026-12-12 — Batch 3 Full KOTOR II (TSL) Sweep Verified (Qwen 4 Commits `a197aa042..91b80e980`)
+
+### Verdict: **APPROVED** (136/136 K1 + TSL modules valid, 0 errors, 0 warnings)
+
+- **Coverage & validation against local K1 + TSL installs:**
+  - `kjk living-world dump tsl --out living-world/modules`: all TSL modules dumped cleanly, 0 failed.
+  - `kjk living-world validate living-world/modules`: **136 valid, 0 failed, 0 warnings** (84 K1 + 52 TSL = **100% of playable K1 & TSL modules with eligible humanoid NPCs**, 0 missed).
+  - **Batch 3 TSL totals:** 1,483 NPC assignments (**718 active**, **765 `do_not_touch`**), including 37 `pair_conversation` pairs (74 NPCs), 12 `trio_huddle` trios (36 NPCs), 448 `guard_watch`, 54 `casual_idle_variety`, 42 `cantina_patron`, 20 `merchant_attend`, 16 `injured_or_exhausted`, 10 `meditate`, 9 `work_console`, 5 `inspect_prop`, 3 `sit_relax`, 1 `tinker_repair`.
+  - **Combined K1 + TSL totals:** **136 modules**, **2,970 NPC assignments** (**1,201 active**, **1,769 `do_not_touch`**).
+- **Spot-check & judgment-call highlights:**
+  - Spot-checked `304nar` (Nar Shaddaa — Jekk'Jekk Tarr): strong contextual reads (Gand `trio_huddle`, tense Aqualish/Twi'lek `pair_conversation`, Twi'lek spa attendants on `merchant_attend` with varied tones).
+  - Correctly left deactivated droids/corpses (`106per`, `152har`, `209tel`, `232tel`) and mobile non-humanoids (`204tel`) as `do_not_touch` even when tagged `[ELIGIBLE]`.
+  - Honestly flagged subtle edge cases for future visual review (`154har` Darth Sion `{cut scene}`, `222tel` bridge officers in room-geometry chairs, `261tel` Bao-Dur `{Fake}`, `262tel` Handmaiden Sisters).
+- **Next:** Both KOTOR 1 and KOTOR II choreography sweeps are 100% complete! Next major focus is on Neon's engine side: wiring verified CC0/Mixamo retargeted clips + upper-body blending into the M2 Director, and optionally smoothing/replacing Bioware's `k_ptar_ambcom_sp` random-flipping ambient scripts.
+
+---
+
 ## 2026-12-11 — Batch 2 Full KOTOR 1 Sweep Verified (Qwen 4 Commits `f204ab254..ecac46878`)
 
 ### Verdict: **APPROVED** (84/84 K1 modules valid, 0 errors, 0 warnings)
