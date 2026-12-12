@@ -1,0 +1,105 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "262tel",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_sister5",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Handmaiden Sister 5 stands watch over the academy halls as a disciplined sentinel."
+                        },
+                        {
+                            "npc_id":  "c01_atris",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.85,
+                            "rationale":  "Atris, the Jedi Master of the Secret Academy, meditates in the quiet contemplative halls she guards."
+                        },
+                        {
+                            "npc_id":  "c02_sister1",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Handmaiden Sister 1 keeps watch near the academy entrance, tense at the Exile\u0027s return."
+                        },
+                        {
+                            "npc_id":  "c03_sister2",
+                            "preset":  "guard_watch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Handmaiden Sister 2 stands watch in the academy chamber with a calm, watchful stance."
+                        },
+                        {
+                            "npc_id":  "c04_handmaiden",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c05_sister3",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c06_sister4"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Handmaiden Sister 3 speaks quietly with Sister 4, the two sisters facing each other at close range."
+                        },
+                        {
+                            "npc_id":  "c06_sister4",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c05_sister3"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.8,
+                            "rationale":  "Handmaiden Sister 4 answers Sister 3 in a quiet exchange between the two facing sisters."
+                        }
+                    ]
+}
