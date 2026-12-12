@@ -535,9 +535,9 @@ fn stand_exile(
         (at.to_array(), -std::f32::consts::FRAC_PI_2),
         models,
     )?;
-    for model in &mut models[first..] {
-        if let Some(evil) = viewer::clip(cache, resolver, game, &model.ir, "evil")? {
-            model.clip = Some(evil);
+    for at in first..models.len() {
+        if let Some(evil) = viewer::placed_clip(cache, resolver, game, (models, at), "evil")? {
+            models[at].clip = Some(evil);
         }
     }
     Ok(())
@@ -702,9 +702,11 @@ fn class_figure(
         let idle = CLASS_IDLES[micros as usize % CLASS_IDLES.len()];
         if idle != CLASS_IDLES[0] {
             let mut cache = BTreeMap::new();
-            for model in &mut models {
-                if let Some(clip) = viewer::clip(&mut cache, &resolver, game, &model.ir, idle)? {
-                    model.clip = Some(clip);
+            for at in 0..models.len() {
+                if let Some(clip) =
+                    viewer::placed_clip(&mut cache, &resolver, game, (&models, at), idle)?
+                {
+                    models[at].clip = Some(clip);
                 }
             }
         }
@@ -910,8 +912,15 @@ fn on_stage(
     alignment: u8,
 ) -> Result<Ready, String> {
     let mut cache = BTreeMap::new();
-    for (at, model) in ready.models.iter_mut().enumerate() {
-        let side = viewer::clip(&mut cache, resolver, game, &model.ir, stance(alignment))?;
+    for at in 0..ready.models.len() {
+        let side = viewer::placed_clip(
+            &mut cache,
+            resolver,
+            game,
+            (&ready.models, at),
+            stance(alignment),
+        )?;
+        let model = &mut ready.models[at];
         model.clip = match side {
             Some(clip) => Some(clip),
             None if at == 0 && model.clip.is_none() => {

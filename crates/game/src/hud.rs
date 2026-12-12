@@ -345,6 +345,18 @@ pub(crate) const MINE_ICON: &str = "g_i_trapkit001";
 /// mode slot shows.
 const STEALTH_ICON: &str = "i_mistealth";
 
+/// The kit the character whose own sheet is `sheet` lays next, as the lay
+/// picks it (`sim::traps::next_kit`), under the session's rule book.
+pub(crate) fn laid_kit(
+    snapshot: &sim::Snapshot,
+    level: &sim::Level,
+    sheets: (&sim::combat::Sheet, &sim::combat::Fighter),
+    active: Option<&crate::profile::ActiveRules>,
+) -> Option<sim::traps::LaidKit> {
+    let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
+    sim::traps::next_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
+}
+
 /// The icon of the first of `templates` that names an item.
 pub(crate) fn item_icon<'a>(
     assets: &mut ui::assets::GuiAssets,
@@ -1004,9 +1016,10 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut hud_model, hud_layouts): (
+    (mut hud_model, hud_layouts, active_rules): (
         ResMut<crate::kotor_hud_model::KotorHudModel>,
         Option<Res<crate::kotor_hud_model::KotorHudLayouts>>,
+        Option<Res<crate::profile::ActiveRules>>,
     ),
     (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
 ) {
@@ -1166,7 +1179,10 @@ fn show(
         library,
         picking.as_deref(),
     );
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let mine = swap.as_ref().and_then(|swap| {
+        let rules = active_rules.as_deref();
+        laid_kit(snapshot, &swap.level, (&sheet, &fighter), rules)
+    });
     // How each bar slot stands, from what the character can use now, and
     // the devices the party carries.
     let (now, devices) = swap

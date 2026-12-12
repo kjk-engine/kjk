@@ -136,42 +136,6 @@ impl AnimationIr {
             events: animation.events.clone(),
         }
     }
-
-    /// Clears orientation keys from tracks whose every key equals the clip's
-    /// own source model rest orientation for that node, while keeping the
-    /// `NodeTrack` in `self.tracks`.
-    ///
-    /// Keeping the track ensures `bind`, `held_nodes`, and zero-length pose
-    /// clips continue to bind the node and reset it to the target model's own
-    /// rest pose via `local()`, rather than leaving the node held or snapping a
-    /// child model's differently-oriented rest node (such as `teethUa`/
-    /// `teethLa` on `n_admoffh` and `pmhc01` under `S_Male02`) to the
-    /// supermodel's pivot.
-    pub fn strip_rest_orientations(&mut self, nodes: &[crate::model::NodeIr]) {
-        // 0.9995 (~1.8°) tolerates 10-bit compressed quaternion rounding
-        // while leaving genuine small rotations intact.
-        const REST_COS: f32 = 0.999_5;
-        for track in &mut self.tracks {
-            if track.orientations.is_empty() {
-                continue;
-            }
-            let Some(rest) = nodes
-                .iter()
-                .find(|node| node.name.eq_ignore_ascii_case(&track.node))
-                .map(|node| normalised(node.rotation))
-            else {
-                continue;
-            };
-            let rest_only = track.orientations.iter().all(|&(_, q)| {
-                let q = normalised(q);
-                let dot = q[0] * rest[0] + q[1] * rest[1] + q[2] * rest[2] + q[3] * rest[3];
-                dot.abs() >= REST_COS
-            });
-            if rest_only {
-                track.orientations.clear();
-            }
-        }
-    }
 }
 
 impl AnimationIr {
@@ -318,8 +282,8 @@ fn world_rotation(model: &ModelIr, node: usize) -> [f32; 4] {
 /// Cosine of half the maximum rest-pose orientation difference (`cos(60° / 2) =
 /// cos(30°) = sqrt(3) / 2`) tolerated on an animated node that drives a rigid
 /// (unskinned) mesh in its subtree before a borrowed supermodel clip is
-/// rejected or stripped (avoiding platform `libm` `acos`, matching
-/// `strip_rest_orientations`'s `REST_COS`).
+/// rejected or stripped (avoiding platform `libm` `acos`, as `REST_COS`
+/// does).
 ///
 /// Full-install census across all 473 bodies and 298 heads in KOTOR 1 and
 /// KOTOR 2 shows:
@@ -386,7 +350,7 @@ pub fn clip_avoids_nodes(
 /// Returns a copy of `clip` with orientation keys cleared on every track whose
 /// node is in `unsafe_nodes`, keeping the `NodeTrack` in place so `bind` and
 /// `local` hold those nodes at the target model's own rest orientation
-/// (mirroring `AnimationIr::strip_rest_orientations`).
+/// (as `clip_holding_rigid_rest` does).
 pub fn clip_without_node_orientations(
     clip: &AnimationIr,
     unsafe_nodes: &std::collections::HashSet<String>,
@@ -408,6 +372,85 @@ pub fn clip_without_node_orientations(
 pub fn clip_fits_model(target: &ModelIr, parent: &ModelIr, clip: &AnimationIr) -> bool {
     let unsafe_nodes = unsafe_rigid_nodes(target, parent);
     unsafe_nodes.is_empty() || clip_avoids_nodes(clip, &unsafe_nodes)
+}
+
+/// How near two rotations must be to count as the same rest (their
+/// quaternions' dot product): 0.9995, about 1.8°. It allows for the rounding
+/// of compressed orientation keys and still tells a real small turn apart.
+pub const REST_COS: f32 = 0.999_5;
+
+/// The animated nodes of `target` that carry a rigid (unskinned) mesh of
+/// their own and whose rest is turned from the rest of `parent`'s node of
+/// the same name. Each lowercase node name comes with the rest rotation of
+/// `parent`'s node, in a list so that rests from several models can be
+/// gathered under one name.
+///
+/// A supermodel can key such a node at its own rest for a whole clip. In
+/// both games, `S_Male02` keys `teethUa` and `teethLa` at their rest in every
+/// frame. A head hung on a body of that chain, such as `n_admoffh` or
+/// `pmhc01`, has teeth meshes of its own that rest turned another way. If
+/// those teeth take the supermodel's keys, they stick out of the mouth like
+/// prongs (https://github.com/kjk-engine/kjk/issues/1099).
+///
+/// Skinned bones are left out. A body's arms take the supermodel's keys,
+/// as the original game sets them, even when the body's rest pose differs.
+/// `N_Sullustan`'s arms rest held out, while `S_Female02`'s rest hanging
+/// down (https://github.com/kjk-engine/kjk/issues/1187).
+pub fn rigid_rest_turns(
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> std::collections::HashMap<String, Vec<[f32; 4]>> {
+    let mut own_rigid = vec![false; target.nodes.len()];
+    for mesh in target.meshes.iter().filter(|mesh| !mesh.skinned) {
+        if let Some(flag) = own_rigid.get_mut(mesh.node) {
+            *flag = true;
+        }
+    }
+    let mut turns = std::collections::HashMap::new();
+    for (index, own) in target.nodes.iter().enumerate() {
+        if !own.animated || !own_rigid[index] {
+            continue;
+        }
+        let Some(shared) = parent.node_index(&own.name).map(|at| &parent.nodes[at]) else {
+            continue;
+        };
+        if quat_abs_dot(own.rotation, shared.rotation) < REST_COS {
+            turns.insert(own.name.to_ascii_lowercase(), vec![shared.rotation]);
+        }
+    }
+    turns
+}
+
+/// A copy of `clip` without the orientation keys of some tracks. A track
+/// loses them when its node is in `turns` (`rigid_rest_turns`) and every key
+/// equals one of the rests listed for that node, the rest of the node in
+/// the clip's own model. The track itself stays,
+/// so `bind` still binds its node and `local` holds the node at the target's
+/// own rest. Returns `None` when no track loses its keys, and the clip then
+/// plays unchanged.
+pub fn clip_holding_rigid_rest(
+    clip: &AnimationIr,
+    turns: &std::collections::HashMap<String, Vec<[f32; 4]>>,
+) -> Option<AnimationIr> {
+    let holds = |track: &NodeTrack| {
+        let Some(rests) = turns.get(&track.node.to_ascii_lowercase()) else {
+            return false;
+        };
+        !track.orientations.is_empty()
+            && rests.iter().any(|&rest| {
+                (track.orientations.iter()).all(|&(_, key)| quat_abs_dot(key, rest) >= REST_COS)
+            })
+    };
+    if !clip.tracks.iter().any(holds) {
+        return None;
+    }
+    let mut held = clip.clone();
+    for track in &mut held.tracks {
+        if holds(track) {
+            track.orientations.clear();
+        }
+    }
+    Some(held)
 }
 
 fn normalised(q: [f32; 4]) -> [f32; 4] {

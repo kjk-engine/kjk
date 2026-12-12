@@ -32,6 +32,7 @@ struct OdysseyParams {
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
+    sides: vec4<f32>,
 }
 
 // Flags: see `material.rs`.
@@ -82,10 +83,17 @@ fn coverage(in: VertexOutput) -> f32 {
     return alpha;
 }
 
-// Leaves out what the surface's main pass does not draw.
-fn cut(in: VertexOutput) {
+// Leaves out what the surface's main pass does not draw. The texture is
+// read before anything is discarded, as the main pass reads it.
+fn cut(in: VertexOutput, front: bool) {
+@if(TWO_SIDED) {
+    let moving = animated[min(params.slot, 1023u)];
+    let side_off = select(moving.sides.y, moving.sides.x, front) <= 0.0;
+} @else {
+    let side_off = false;
+}
 @if(MOTION_PROXY) {
-    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 {
+    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || side_off {
         discard;
     }
 } @else {
@@ -97,14 +105,18 @@ fn cut(in: VertexOutput) {
         0.0,
         1.0,
     );
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
+    if side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
 } @else {
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+    if side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
         discard;
     }
 }
+} @else {
+    if side_off {
+        discard;
+    }
 }
 }
 }
@@ -134,7 +146,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // Before the cut, so the slopes are taken where every fragment runs.
     let normal = seen_normal(in, front);
 }
-    cut(in);
+    cut(in, front);
     var out: FragmentOutput;
 @if(NORMAL_PREPASS) {
     out.normal = vec4<f32>(normal * 0.5 + vec3<f32>(0.5), 1.0);
@@ -154,7 +166,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 } @else {
 // A prepass of depth alone.
 @fragment
-fn fragment(in: VertexOutput) {
-    cut(in);
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) {
+    cut(in, front);
 }
 }

@@ -363,8 +363,11 @@ fn sheet_of(
 
 /// Whether `entity` (placed with `facts`) is hostile to the player: a
 /// creature by its faction, as the standings scripts left are (Tatooine's
-/// Sand People at peace with the party are not), or a trap by its own
-/// faction. The target block draws such a target red, and the interaction
+/// Sand People at peace with the party are not), or a trap the sim marks
+/// hostile to the party (`sim::trap::HOSTILE`). The sim judges a trap by
+/// its real faction, which for a laid or script-made mine is its maker's
+/// and not its template's. The target block draws such a target red, and
+/// the interaction
 /// reticle round it is the combat reticle. A party member is never hostile,
 /// whatever its faction says, as lock-on and aim assist take it
 /// (`lock_on::enemy`): a companion under a script's hostile faction is not
@@ -392,7 +395,9 @@ fn hostile_to_player(
         level
             .module()
             .is_some_and(|module| module.traps.get(usize::from(trap.row)).is_some())
-    }) && against(facts.faction);
+    }) && entity
+        .object
+        .is_some_and(|object| object.trap & sim::trap::HOSTILE != 0);
     creature || trap
 }
 
@@ -2371,8 +2376,7 @@ fn target(
         let facts = instances.of_entity(entity)?;
         let fighter = entity.fighter.as_ref();
         // By the standings as scripts left them: Tatooine's Sand People at
-        // peace with the party are talked to, not fought. A trap is hostile
-        // by its own faction.
+        // peace with the party are talked to, not fought.
         let hostile = hostile_to_player(snapshot, level, entity, facts);
         // A door's or container's once blows have told on it (bashing,
         // `sim::objects`), over what it was placed with: KOTOR's doors are

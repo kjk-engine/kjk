@@ -147,8 +147,8 @@ pub mod buttons {
     pub const STIM: u16 = 1 << 3;
     /// Turn stealth mode on or off, on a press (`world::covert`, spec S11).
     pub const STEALTH: u16 = 1 << 1;
-    /// Lay the best trap kit the party carries at the player's feet, on a
-    /// press (`traps::best_kit`, spec S9).
+    /// Lay the best trap kit the party carries that the character can set
+    /// at the character's feet, on a press (`traps::best_kit`, spec S9).
     pub const LAY_MINE: u16 = 1 << 2;
 }
 

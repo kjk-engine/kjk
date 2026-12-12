@@ -218,6 +218,31 @@ const GLOW_RADIUS: f32 = 4.0;
 const GLOW_STRENGTH: f32 = 0.5;
 const GLOW_FULL: f32 = 10.0;
 
+/// A bubble round the main character, like Breath Control's and the
+/// energy shields' spheres (`Shell`), keeps its full size, and the camera
+/// can go into it. Its back faces are culled, as KOTOR culls them. With the
+/// camera just outside it, its nearest facets covered the whole screen
+/// (https://github.com/kjk-engine/kjk/issues/1176). Over the last
+/// `SHELL_FADE_M` before the camera reaches its surface, its outside fades
+/// out and its inside fades in, to `SHELL_TINT` times its own alpha. With
+/// the camera further away it is drawn as KOTOR draws it, and so at the
+/// original's camera distance of 3.2 m (`camerastyle.2da` row 0).
+const SHELL_FADE_M: f32 = 0.5;
+/// Seen from inside, only the far wall of the bubble shows. It tints the
+/// room behind the character, and never the character, who stands in
+/// front of it. At full strength the far wall looks as the near wall does
+/// from outside, so the whole room turns as blue as the character does
+/// from 3.2 m away. At 0.3 the tint could hardly be seen. At 0.6 it is
+/// plainly blue, and lighter than the bubble seen from outside.
+const SHELL_TINT: f32 = 0.6;
+/// A model counts as such a bubble when every vertex lies at least this
+/// share of its radius from its centre, its box is as deep and as tall as
+/// it is wide to within `SHELL_ROUND`, and its radius is at least
+/// `SHELL_MIN_M`. A flat ring or an open tube is not a bubble.
+const SHELL_THICKNESS: f32 = 0.75;
+const SHELL_ROUND: f32 = 0.8;
+const SHELL_MIN_M: f32 = 1.0;
+
 pub struct ScriptFxPlugin;
 
 impl Plugin for ScriptFxPlugin {
@@ -497,6 +522,12 @@ struct Live {
     glows: bool,
     /// Emitted along its character's aim (`Row::aimed`).
     aimed: bool,
+    /// The bubble round its character that it makes, if it is one.
+    shell: Option<Shell>,
+    /// The alphas its meshes' front and back faces were last drawn at,
+    /// from materials of their own (`Drawing::sides`). None while they are
+    /// drawn as the model has them.
+    sides: Option<(f32, f32)>,
 }
 
 /// What the executable does to the player's own screen, as of the frame
@@ -1806,7 +1837,12 @@ fn spawn(
                 commands: &mut commands,
             };
             let spawned = spawning.spawn(model.copy(), true);
+            let on_feet = node == Node::Root && beam.is_none() && !asked.row.aimed;
             view.live.push(Live {
+                shell: on_feet
+                    .then(|| Shell::of(&spawned.model.placed.ir))
+                    .flatten(),
+                sides: None,
                 spawned,
                 anchor: asked.anchor,
                 hung: hooked.is_some(),
@@ -1953,10 +1989,11 @@ fn draw(
         ResMut<crate::scene::CarriedLights>,
         Res<crate::ambience::Ambience>,
     ),
-    (swap, hitboxes, doors): (
+    (swap, hitboxes, doors, own): (
         Res<SceneSwap>,
         Res<crate::cast::Hitboxes>,
         Res<crate::sim_host::PresentedDoors>,
+        Option<Res<OwnSeat>>,
     ),
     (lighting, room_light): (
         Option<Res<crate::rolloff::LightingMode>>,
@@ -2069,9 +2106,14 @@ fn draw(
                 crate::scene::game_to_bevy().inverse() * node.translation()
             })
     };
+    let me = crate::cast::me(current, own.map_or(sim::Seat(0), |own| own.0));
+    let eye = (cameras.iter().next())
+        .and_then(|(camera, ..)| globals.get(camera).ok())
+        .map(|camera| crate::scene::game_to_bevy().inverse() * camera.translation());
+    let mut shell_sides = vec![None; view.live.len()];
     {
         let mut transforms = posing.p0();
-        for live in &mut view.live {
+        for (live, sides) in view.live.iter_mut().zip(&mut shell_sides) {
             // One hung from its character's node stays where it hangs.
             if let Some(at) = base(live.anchor).filter(|_| !live.hung)
                 && let Ok(mut transform) = transforms.get_mut(live.spawned.root)
@@ -2113,6 +2155,11 @@ fn draw(
                     (None, None, None) => (Quat::IDENTITY, stands),
                 };
                 *transform = Transform::from_translation(stands).with_rotation(turn);
+                if let (Some(shell), Some(eye), Anchor::On(id)) = (live.shell, eye, live.anchor)
+                    && Some(id) == me
+                {
+                    *sides = Some(shell.sides(eye.distance(stands + turn * shell.centre)));
+                }
             }
             // Its clips begin as it is first shown: a burst at its clip's
             // start (KOTOR's sparks detonate at 0) is not spent hidden.
@@ -2246,8 +2293,8 @@ fn draw(
     let meets = |from: Vec3, to: Vec3| {
         crate::particle_surfaces::meets(&swap.level, states.as_deref(), &bodies, (from, to))
     };
-    let mut begun: Vec<_> = (view.live.iter_mut())
-        .map(|live| {
+    let mut begun: Vec<_> = (view.live.iter_mut().zip(shell_sides))
+        .map(|(live, sides)| {
             // Hidden until its materials are its own; shown while a clip plays
             // or a lasting one lasts; then its particles live out.
             let lasts = live.lasting && live.until.is_none_or(|until| now_ms < until as f64);
@@ -2265,6 +2312,14 @@ fn draw(
                 visibility.set_if_neq(shown);
             }
             let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
+            // Another character's bubble, or one the camera no longer
+            // follows, is drawn as KOTOR draws it.
+            let sides = sides.or(live.sides.map(|_| (1.0, 0.0)));
+            if let Some(sides) = sides.filter(|sides| live.sides != Some(*sides))
+                && drawing.sides(begun.spawned(), live.sides.is_none(), sides)
+            {
+                live.sides = Some(sides);
+            }
             begun.light(&room_light, &globals, dt);
             begun
         })
@@ -2392,6 +2447,46 @@ fn glow(
         live.glow.play(seconds, &mut materials);
         true
     });
+}
+
+/// A bubble round a character: a model whose meshes make one round, closed
+/// shell about the body, as the shields' spheres do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shell {
+    /// In the model's space (metres).
+    centre: Vec3,
+    radius: f32,
+}
+
+impl Shell {
+    fn of(ir: &asset_odyssey::model::ModelIr) -> Option<Shell> {
+        let points: Vec<Vec3> = (ir.meshes.iter())
+            .flat_map(|mesh| {
+                let world = crate::scene::to_mat4(&ir.nodes[mesh.node].world);
+                (mesh.positions.iter()).map(move |at| world.transform_point3(Vec3::from_array(*at)))
+            })
+            .collect();
+        let (low, high) = (points.iter()).fold((Vec3::MAX, Vec3::MIN), |(low, high), at| {
+            (low.min(*at), high.max(*at))
+        });
+        let (centre, size) = ((low + high) / 2.0, high - low);
+        let (near, radius) = (points.iter()).fold((f32::MAX, 0.0f32), |(near, far), at| {
+            let away = at.distance(centre);
+            (near.min(away), far.max(away))
+        });
+        let round = size.min_element() >= SHELL_ROUND * size.max_element();
+        (round && radius >= SHELL_MIN_M && near >= SHELL_THICKNESS * radius)
+            .then_some(Shell { centre, radius })
+    }
+
+    /// What its front faces' and its back faces' alpha are multiplied by
+    /// with the camera `distance` metres from its centre
+    /// (`material::GpuAnimated::sides`).
+    fn sides(self, distance: f32) -> (f32, f32) {
+        let t = ((self.radius + SHELL_FADE_M - distance) / SHELL_FADE_M).clamp(0.0, 1.0);
+        let inside = t * t * (3.0 - 2.0 * t);
+        (1.0 - inside, SHELL_TINT * inside)
+    }
 }
 
 /// The scene entity rooting `id`'s drawn model: a creature's `BodyRoots`

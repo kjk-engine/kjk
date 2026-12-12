@@ -606,7 +606,7 @@ pub struct ObjectState {
     /// damage (`world::objects`); what it had is its data's.
     pub damage: u16,
     /// A trap's state the views need (`trap::DISABLED`,
-    /// `trap::PARTY_SEES`); 0 for the rest.
+    /// `trap::PARTY_SEES`, `trap::HOSTILE`); 0 for the rest.
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
@@ -631,8 +631,14 @@ pub mod trap {
     /// The party detected it, or laid it: drawn for the players, and
     /// theirs to disarm or recover.
     pub const PARTY_SEES: u8 = 2;
+    /// The party sees the trap, and the trap is hostile to the party
+    /// (`crate::traps::hostile`). The sim judges this by the trap's real
+    /// faction. A mine that a character laid or a script made has the
+    /// faction of its maker, which its template does not hold. The party
+    /// may disarm only a trap with this bit.
+    pub const HOSTILE: u8 = 4;
     /// Every bit there is.
-    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES;
+    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES | HOSTILE;
 }
 
 /// `ObjectState::lock`'s values.
