@@ -109,13 +109,15 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   foot. The thumb stands inside the frame, in from its edges by the
   frame's dimension, and it is as long as the share of the rows that
   shows. A list of rows to pick, such as the save list, shows its bar at
-  all times, also while every row shows, and the thumb then fills the
-  frame. A list of words to read, such as a description or a popup's
-  message, shows its bar only while its words do not fit. Both arrows show
-  whenever the bar does, and they pulse at the alpha of KOTOR's pulsing
-  borders (`Stack::pulsing`). The conversation's replies, the console's
-  log and the rows of the `scroll` component show their bars only while
-  they do not fit.
+  all times while it has rows, also while every row shows, and the thumb then
+  fills the frame; an empty list has no bar. A list of words to read, such as
+  a description or a popup's message, shows its bar only while its words do
+  not fit. Both arrows show whenever the bar does, and they pulse at the alpha
+  of KOTOR's pulsing borders (`Stack::pulsing`). Clicking a scroll bar's
+  arrow steps the list one row (or line, for read lists), and holding the
+  button down over the arrow repeats after a short delay. The conversation's
+  replies, the console's log and the rows of the `scroll` component show their
+  bars only while they do not fit.
 - KOTOR 2's full screens are opaque 800 × 600 frames, black round them in
   a larger window. The in-game bar shows the party member the pages show:
   portrait, vitality and force, name, and each class it has with its

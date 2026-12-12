@@ -274,9 +274,14 @@ bar whose rows all show still shows, with its frame between its arrows
 and its thumb filling the track inside the frame. Both arrows show, the
 lower one upside down, at the pulsing alpha, and they are kept as pulsing
 quads. With more rows than show, the thumb is as long as the share that
-shows and stands where the first row shown is. A list that shows no row
-has no bar. A bar of words to read is not drawn while every row shows,
-and is drawn while some rows do not.
+shows and stands where the first row shown is. A list with no rows, or
+that shows no row, has no bar. A bar of words to read is not drawn while
+every row shows, and is drawn while some rows do not.
+The check `scrollbar_arrows_scroll` was added to `gui_layouts` on
+2026-12-12 and awaits approval. It checks that clicking a list's
+scrollbar arrows steps the scroll by one row, holding the pointer over an
+arrow repeats after the initial delay, moving off the arrow while held
+pauses scrolling, releasing stops it, and the selected row stays unchanged.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the

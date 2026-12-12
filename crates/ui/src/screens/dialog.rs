@@ -221,18 +221,15 @@ impl Dialog {
                 .saturating_sub(if rows.is_empty() { 0 } else { padding })
         };
         let mut overflows = answering && needed(&rows) > room;
-        if let Some(bar) = &mut list.scrollbar {
-            if overflows {
-                bar.extent.left = left + width - bar.extent.width;
-                bar.extent.top = floor + PAD;
-                bar.extent.height = (bottom - 2 * PAD).max(1);
-                proto.extent.width = (proto.extent.width - bar.extent.width - PAD).max(1);
-                rows = measure(textures, &proto);
-                overflows = needed(&rows) > room;
-            } else {
-                bar.extent.left += dx;
-                bar.extent.top += dy;
-            }
+        if let Some(bar) = &mut list.scrollbar
+            && overflows
+        {
+            bar.extent.left = left + width - bar.extent.width;
+            bar.extent.top = floor + PAD;
+            bar.extent.height = (bottom - 2 * PAD).max(1);
+            proto.extent.width = (proto.extent.width - bar.extent.width - PAD).max(1);
+            rows = measure(textures, &proto);
+            overflows = needed(&rows) > room;
         }
         // The replies' bar shows only while they overflow, though the bar of
         // a list of rows to pick shows at all times.

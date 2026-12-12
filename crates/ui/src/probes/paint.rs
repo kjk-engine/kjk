@@ -777,6 +777,7 @@ pub(super) fn scroll_bar_look() -> Vec<Check> {
     let (fits, fits_pulses) = drawn((3, 3, 0), true);
     let (scrolls, _) = drawn((20, 5, 10), true);
     let (none, _) = drawn((3, 0, 0), true);
+    let (empty, _) = drawn((0, 3, 0), true);
     let (read_fits, _) = drawn((3, 3, 0), false);
     let (read_scrolls, _) = drawn((20, 5, 10), false);
     let named = |out: &DrawList, name: &str| -> Vec<crate::draw::Quad> {
@@ -829,7 +830,12 @@ pub(super) fn scroll_bar_look() -> Vec<Check> {
             )
         })
         .and_then(|()| expect("both arrows while it scrolls", arrows_scrolling.len() == 2))
-        .and_then(|()| expect("no bar for a list showing no row", none.quads.is_empty()))
+        .and_then(|()| {
+            expect(
+                "no bar for a list with no rows or showing no row",
+                none.quads.is_empty() && empty.quads.is_empty(),
+            )
+        })
         .and_then(|()| {
             expect(
                 &format!(

@@ -1751,7 +1751,9 @@ impl<'a> Painter<'a> {
                 }
             }
         }
-        if let Some(bar) = list.scrollbar.as_deref() {
+        if view.roll.is_none()
+            && let Some(bar) = list.scrollbar.as_deref()
+        {
             if view.reads() {
                 // Read words: the bar measures them in layout pixels.
                 let heights: Vec<i32> = view
@@ -1970,8 +1972,8 @@ impl<'a> Painter<'a> {
     /// With `always`, the bar shows also while every row shows, as a list of
     /// rows to pick shows it in KOTOR 2 (the save list). Without it, the bar
     /// shows only while some rows do not show, as a list of words to read
-    /// (a description, a popup's message) shows it. A list that shows no row
-    /// has no bar.
+    /// (a description, a popup's message) shows it. A list with no rows, or
+    /// that shows no row, has no bar.
     pub(crate) fn scrollbar(
         &mut self,
         bar: &Control,
@@ -1979,7 +1981,7 @@ impl<'a> Painter<'a> {
         always: bool,
         out: &mut DrawList,
     ) {
-        if shown == 0 || (!always && count <= shown) {
+        if count == 0 || shown == 0 || (!always && count <= shown) {
             return;
         }
         let parts = bar_parts(&mut *self.textures, self.source, bar);
@@ -1987,9 +1989,7 @@ impl<'a> Painter<'a> {
             let tint = rgba(self.color(border.color), 1.0);
             self.frame(border, None, parts.frame, tint, out);
         }
-        if let Some(thumb) = bar.thumb.as_ref().map(|image| image.image.clone())
-            && count > 0
-        {
+        if let Some(thumb) = bar.thumb.as_ref().map(|image| image.image.clone()) {
             let [left, top, width, track] = parts.track;
             let size = track * (shown as f32 / count as f32).min(1.0);
             let at = if count > shown {
@@ -2133,8 +2133,15 @@ pub(crate) fn bar_parts(textures: &mut dyn Textures, source: Source, bar: &Contr
         .and_then(|dir| textures.texture(source, &dir.image))
         .map(|id| textures.size(id))
         .filter(|(wide, tall)| *wide > 0 && *tall > 0)
-        .map_or(w, |(wide, tall)| w * tall as f32 / wide as f32);
-    let inset = textured(&bar.border).map_or(2.0, |border| dimension(&*textures, border));
+        .map_or(w, |(wide, tall)| w * tall as f32 / wide as f32)
+        .min((h / 2.0).max(0.0));
+    let inset = textured(&bar.border).map_or(2.0, |border| {
+        if border.edge.is_empty() && border.corner.is_empty() {
+            0.0
+        } else {
+            dimension(&*textures, border)
+        }
+    });
     let frame = [l, t + arrow, w, (h - 2.0 * arrow).max(0.0)];
     let track = [
         l + inset,
