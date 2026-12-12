@@ -392,10 +392,10 @@ fn item_text(
     fitted: &[ItemLook],
     bao_dur_met: bool,
 ) -> ItemText {
-    let added = fitted.iter().flat_map(|upgrade| &upgrade.requirements);
-    let requirements = if added.clone().next().is_none() {
+    let requirements = if fitted.iter().all(|upgrade| upgrade.requirements.is_empty()) {
         look.requirements.clone()
     } else {
+        let added = fitted.iter().flat_map(|upgrade| &upgrade.requirements);
         let order = assets.requirement_headings();
         ui::assets::with_fitted_requirements(&look.requirements, added, &order)
     };
