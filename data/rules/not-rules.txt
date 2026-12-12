@@ -711,6 +711,7 @@ crates/sim/src/snapshot.rs CLOSED  # snapshot field value
 crates/sim/src/snapshot.rs DEAD  # snapshot field value
 crates/sim/src/snapshot.rs DEFAULT  # snapshot field value
 crates/sim/src/snapshot.rs DISABLED  # bit flag
+crates/sim/src/snapshot.rs HOSTILE  # bit flag
 crates/sim/src/snapshot.rs KEPT_MS  # transport: how long a status waits for every view
 crates/sim/src/snapshot.rs LOCKED  # snapshot field value
 crates/sim/src/snapshot.rs OFF  # snapshot field value
