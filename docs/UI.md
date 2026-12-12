@@ -132,6 +132,11 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
 - The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
   campaign). The loading screen is the campaign's own layout, so it shows
   the campaign's own logo.
+- On the main menu, Up and Down go round at the ends of the buttons. Up
+  on Solo moves the focus to Exit, and Down on Exit moves it to Solo
+  (`Screen::focus_wraps`). A screen that goes round so moves the focus
+  round only when nothing takes it that way, by the layout's links or by
+  the controls' places.
 - The main menu is in the game played last (`game::menu_figure`): the
   newer of the newest save (one's own or a copy of a host's) and the note
   every machine keeps beside the saves of the module it last played, how

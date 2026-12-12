@@ -86,21 +86,30 @@ pub(super) fn all() -> Vec<Check> {
     let mut path = Vec::new();
     let mut labels = Vec::new();
     stack.step(&mut assets, &vm, &keys(&[]));
-    for _ in 0..5 {
+    for step in 0..5 {
         let tag = stack.focused().unwrap_or("none").to_string();
         labels.push(
             String::from_utf8_lossy(&stack.text_of(&tag, &vm).unwrap_or(Vec::new())).into_owned(),
         );
         path.push(tag);
-        stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        if step < 4 {
+            stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
     }
     let hidden = ["BTN_WARP", "LB_MODULES", "BTN_EXIT"]
         .iter()
         .all(|tag| stack.hidden(tag, &vm));
-    // Down from the last shown button (Exit) goes nowhere shown.
     let quit = stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
         .intents;
+    // Down from the last shown button (Exit) goes round to Solo, and Up
+    // from Solo goes round to Exit. Exit's own link down names KOTOR 2's
+    // exit, which is hidden.
+    let mut wraps = Vec::new();
+    for key in [Key::Down, Key::Up] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        wraps.push(stack.focused().unwrap_or("none").to_string());
+    }
     let backdrop = stack
         .state_of("LBL_3DVIEW", &vm)
         .and_then(|state| state.scene);
@@ -164,6 +173,12 @@ pub(super) fn all() -> Vec<Check> {
                 .and_then(|()| expect(&format!("Exit quits: {quit:?}"), quit == vec![Intent::Quit]))
                 .and_then(|()| {
                     expect(
+                        &format!("Down on Exit and Up on Solo go round: {wraps:?}"),
+                        wraps == ["BTN_NEWGAME", "BTN_OPTIONS"],
+                    )
+                })
+                .and_then(|()| {
+                    expect(
                         &format!("Solo opens its new-or-load step: {solo:?}"),
                         solo == Some("solo"),
                     )
@@ -175,7 +190,7 @@ pub(super) fn all() -> Vec<Check> {
                         backdrop == Some(crate::vm::SceneView::MainMenu),
                     )
                 })
-                .map(|()| "five buttons, ours, the model behind".into())
+                .map(|()| "five buttons, ours, going round at the ends, the model behind".into())
         }),
         check("main_menu_campaign_switch", {
             expect(

@@ -424,6 +424,11 @@ before, that the saves' screenshots are let go while the given picture
 stays, and which picture the save screens show for a save with a
 screenshot, an older save, and a new save with and without the picture
 taken as the screens opened.
+The check `main_menu_buttons` of `gui_layouts` now also checks that
+Down on the main menu's last button, Exit, moves the focus round to
+Solo, and that Up on Solo moves it round to Exit. Exit's own link down
+names KOTOR 2's exit, which is hidden. That change was made on 2026-12-13
+and awaits approval.
 The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
 awaits approval. It checks that a list row with the look `over_frame`
 shows both its lines in a row whose frame has room inside it for one

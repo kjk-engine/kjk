@@ -303,6 +303,13 @@ pub trait Screen: Send + Sync {
     fn takes_focus(&self, _tag: &str, _vm: &ViewModel) -> bool {
         true
     }
+    /// Whether Up and Down go round at the ends of the screen's controls.
+    /// When nothing takes the focus that way, Up on the top control moves
+    /// the focus to the bottom one, and Down on the bottom control moves it
+    /// to the top one. The title screen's buttons go round so.
+    fn focus_wraps(&self) -> bool {
+        false
+    }
     /// A rolling list's last row has gone (`ListView::roll`); heard each
     /// frame from then on.
     fn rolled(&mut self, _list: &str, _out: &mut Vec<Intent>) {}
@@ -1176,6 +1183,29 @@ fn toward<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g C
             (along > 0.0).then_some((along + 2.0 * across, *control))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, control)| control)
+}
+
+/// Where Up or Down moves the focus from `from` round the end, when nothing
+/// is that way (`Screen::focus_wraps`). Up goes to the target farthest
+/// down, and Down to the target farthest up, each nearest across among
+/// those. Left and Right never go round.
+fn round<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g Control> {
+    let back = match key {
+        Key::Up => 1.0,
+        Key::Down => -1.0,
+        _ => return None,
+    };
+    let [x, y] = centre(from);
+    targets
+        .iter()
+        .filter(|control| control.tag != from.tag)
+        .filter_map(|control| {
+            let [cx, cy] = centre(control);
+            let far = (cy - y) * back;
+            (far > 0.0).then_some((far - 2.0 * (cx - x).abs(), *control))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, control)| control)
 }
 
@@ -3566,7 +3596,12 @@ impl Entry {
         let Some(from) = self.focus.as_deref().and_then(|tag| gui.find(tag)) else {
             return;
         };
-        if let Some(to) = toward(from, targets, key) {
+        let to = toward(from, targets, key).or_else(|| {
+            (self.screen.focus_wraps())
+                .then(|| round(from, targets, key))
+                .flatten()
+        });
+        if let Some(to) = to {
             self.focus = Some(to.tag.clone());
         }
     }
