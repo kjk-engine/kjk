@@ -1577,7 +1577,10 @@ the save loaded. A save from before saves kept their time played shows
 when it was saved there instead, and so does a save of a game loaded
 from such a save. Each save's row shows when it was saved on a second
 line under its name, "13:41:07 - 20, 08, 2024". That time is local on
-Unix systems, and in UTC with "UTC" after it elsewhere. The three boxes
+Unix systems, and in UTC with "UTC" after it elsewhere. The inside of a
+row's frame has room for one line only, so the two lines use the row's
+whole height and run over the frame's top and bottom edges, as KOTOR 2
+draws them (`paint::Look::over_frame`). The three boxes
 under the picture show the portraits of the save's party members, the
 leader's in `LBL_PM1` (`saves::Meta::party`). For a new save, the Save
 screen's boxes show the party playing now. A box with no member stays

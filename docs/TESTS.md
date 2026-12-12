@@ -424,6 +424,11 @@ before, that the saves' screenshots are let go while the given picture
 stays, and which picture the save screens show for a save with a
 screenshot, an older save, and a new save with and without the picture
 taken as the screens opened.
+The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
+awaits approval. It checks that a list row with the look `over_frame`
+shows both its lines in a row whose frame has room inside it for one
+line only, and that the same row without that look shows the first line
+alone.
 `photo_camera` (photo mode) was proposed 2026-11-24 and awaits approval. It
 checks the photo camera's speeds, its ease to a stop, its zoom, tilt and
 pitch limits, and that it stays within 40 metres of the player's character

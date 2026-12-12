@@ -221,12 +221,15 @@ impl Browse {
     /// is, and a picked save's row is drawn in red. With no rows, one dimmed
     /// row says there are no saves. The row `pointed` is lit.
     pub fn list(&self, first: Option<&str>, vm: &ViewModel, pointed: usize) -> ControlState {
+        // A save's two lines may run over its row's frame, as KOTOR 2's
+        // do.
         let row = |words: String, mark: Option<String>, dimmed: bool, refused: bool| Row {
             text: strings::bytes(&words),
             mark,
             look: Look {
                 dimmed,
                 refused,
+                over_frame: true,
                 ..Look::default()
             },
             ..Row::default()

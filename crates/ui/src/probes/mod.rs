@@ -72,6 +72,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(paint::toggle_pictures());
     checks.extend(paint::target_column_frames());
     checks.extend(paint::whole_lines());
+    checks.extend(paint::row_over_frame());
     checks.extend(tree::all());
     checks.extend(stack::all());
     checks.extend(stack::mod_layouts());

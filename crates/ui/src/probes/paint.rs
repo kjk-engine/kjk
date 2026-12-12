@@ -558,6 +558,75 @@ pub(super) fn all() -> Vec<Check> {
     ]
 }
 
+/// A save row's two lines, its name and when it was made, both show in a
+/// row whose frame leaves room inside it for one line only
+/// (`Look::over_frame`), as KOTOR 2's save rows show them. Without that
+/// look, the second line is dropped.
+pub(super) fn row_over_frame() -> Vec<Check> {
+    let mut fake = Fake::new();
+    // Letters 8 wide and 16 high, on lines 18 apart. A row 40 high with a
+    // frame 10 deep has 20 inside it, room for one line.
+    fake.font = Arc::new(Font {
+        texture: "grid".into(),
+        glyphs: vec![
+            asset_odyssey::font::Glyph {
+                uv: [0.0, 0.0, 1.0, 1.0],
+                width: 8.0,
+                height: 16.0,
+            };
+            256
+        ],
+        height: 16.0,
+        spacing_r: 1.0,
+        spacing_b: 2.0,
+    });
+    let mut painter = Painter::new(&mut fake, Palette::k1());
+    let mut list = button("LB_GAMES", [0, 0, 200, 100], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(Control {
+        border: Some(Border {
+            dimension: 10,
+            ..frame("c")
+        }),
+        ..button("PROTOITEM", [0, 0, 200, 40], b"")
+    }));
+    // The letters drawn in the row, and how many lines they stand on.
+    let mut drawn = |over_frame: bool| {
+        let state = ControlState {
+            list: Some(crate::paint::ListView {
+                rows: vec![crate::paint::Row {
+                    text: b"aaaa\nbbbbbbbb".to_vec(),
+                    look: crate::paint::Look {
+                        over_frame,
+                        ..crate::paint::Look::default()
+                    },
+                    ..crate::paint::Row::default()
+                }],
+                ..crate::paint::ListView::default()
+            }),
+            ..ControlState::default()
+        };
+        let mut out = DrawList::default();
+        painter.control(&list, &state, &mut out);
+        let letters: Vec<f32> = (out.quads.iter())
+            .filter(|quad| quad.texture == TextureId(99))
+            .map(|quad| quad.rect[1])
+            .collect();
+        let mut lines = letters.clone();
+        lines.dedup();
+        (letters.len(), lines.len())
+    };
+    let (plain, over) = (drawn(false), drawn(true));
+    vec![check(
+        "row_over_frame",
+        expect(
+            &format!("letters and lines {plain:?} inside the frame, {over:?} over it"),
+            plain == (4, 1) && over == (12, 2),
+        )
+        .map(|()| "both lines over the frame, the first alone inside it".into()),
+    )]
+}
+
 /// A read list that shows whole lines only (`ListView::whole_lines`), such
 /// as the graphics menu's description, cuts no line through at its foot,
 /// where the same list without it does.

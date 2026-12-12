@@ -442,6 +442,12 @@ pub struct Look {
     /// does not have the focus, shows a thin bar under its words in the
     /// highlight colour, so it does not rest on its colour alone.
     pub tab: bool,
+    /// Its words use the control's whole height, so a second line can run
+    /// over the top and bottom edges of its frame. Inside the frame there
+    /// is room for one line only. KOTOR 2's save rows show a save's name
+    /// and, on a line under it, when the save was made, and the two lines
+    /// are taller than the inside of the row's frame.
+    pub over_frame: bool,
 }
 
 /// What a screen says of a control this frame.
@@ -1409,6 +1415,13 @@ impl<'a> Painter<'a> {
             let font = text.font.clone();
             let size = control.own.text_size.unwrap_or(1.0);
             let inner = self.inside_frame(control);
+            // Across, the words keep inside the frame. Down, they may run
+            // over it (`Look::over_frame`).
+            let inner = if state.look.over_frame {
+                [inner[0], rect[1], inner[2], rect[3]]
+            } else {
+                inner
+            };
             if let Some(hint) = control.own.hint.as_ref().filter(|_| state.empty) {
                 self.hint(control, (&font, size), hint, inner, out);
             }
