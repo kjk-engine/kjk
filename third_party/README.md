@@ -111,11 +111,19 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
      working, and leaves Bevy's normal direct swapchain path untouched when no
      presenter is active.
+4. `bevy_render/src/settings.rs`: keeps wgpu's `VALIDATION_INDIRECT_CALL`
+   flag only on Windows. Bevy keeps the flag whenever the backends include
+   DX12, and `Backends::all()` names DX12 on every system. So the flag stayed
+   on for Metal and for Vulkan on Linux, where it adds a pre-pass to every
+   render pass. On Metal that pre-pass also gives each render pass a Metal
+   command buffer of its own (see the wgpu-core entry below).
 
 The `pipeline_cache` and `shader_cache` patches can be removed once upstream
 Bevy supports persistent `wgpu::PipelineCache` and parallel `ShaderCache`
 compilation; the `view/window/frame_gen.rs` seam is maintained as a small
 isolated submodule across Bevy upgrades.
+The `settings.rs` patch can be removed once upstream Bevy keeps the flag
+only where DX12 can run.
 
 ## wgpu-core 30.0.1
 
@@ -130,9 +138,26 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    queue submission re-locks and walks every BLAS dependency for each duplicate
    entry, adding several milliseconds of CPU time to `graph_ms` in scenes with
    many TLAS instances.
+2. `src/command/render.rs`, `src/command/compute.rs`,
+   `src/command/memory_init.rs` and `src/device/queue.rs`: on Metal, passes
+   share one Metal command buffer. wgpu closes the open command buffer before
+   every render or compute pass and opens a new one, so that it can put a
+   pre-pass buffer in front of the pass for barriers, query resets and
+   clears. On Metal, barriers and query resets record nothing, so these
+   buffers are mostly empty. Each Metal command buffer still takes one of a
+   small number of slots, and Metal blocks the CPU while every slot waits on
+   the GPU. With the change, a pass goes into the command buffer that is
+   already open, unless a surface that was discarded earlier in the same
+   command buffer needs a clear, or indirect draw validation is on. A pass
+   that has no pre-pass work after all records its barriers and returns
+   without opening a pre-pass buffer. At submit, the "Transit" buffer is
+   opened only when memory initialisation records a clear. Other backends
+   are unchanged.
 
-The copy can be removed once upstream `wgpu-core` deduplicates repeated
-`AsAction::UseTlas` tracking within a command encoder.
+The first change can be removed once upstream `wgpu-core` deduplicates
+repeated `AsAction::UseTlas` tracking within a command encoder. The second
+can be removed once upstream `wgpu-core` stops opening empty pre-pass and
+transit command buffers on Metal.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
