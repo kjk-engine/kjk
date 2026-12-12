@@ -1,0 +1,161 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "209tel",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_203_b4d4",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c01_203_lorso",
+                            "preset":  "work_console",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p004_computerpanel4",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Jana Lorso runs the Czerka Offices and is working at the computer panel on her desk, pulling up maintenance records on the T1 unit."
+                        },
+                        {
+                            "npc_id":  "c02_203_t1n1",
+                            "preset":  "work_console",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  "p001_203_mainframe",
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The T1 unit stands at the Czerka mainframe and works at its console while its maintenance records are reviewed."
+                        },
+                        {
+                            "npc_id":  "c03_czerka_employee",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c04_203_merc1",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The mercenary loiters in the Czerka Offices and idles while talking about Azkul hiring mercenaries for Dantooine."
+                        },
+                        {
+                            "npc_id":  "c05_203_merc2",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The mercenary keeps to himself in the office area and idles quietly between jobs."
+                        },
+                        {
+                            "npc_id":  "c06_203_merc3",
+                            "preset":  "casual_idle_variety",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The mercenary wanders the Czerka Offices and idles while weighing whether Azkul is a good employer."
+                        },
+                        {
+                            "npc_id":  "c07_czerka_employee",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c08_dead_duck_1",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c09_dead_duck_2",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        },
+                        {
+                            "npc_id":  "c10_drdastro",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.0,
+                            "rationale":  "Non-humanoid rig; Living World humanoid idle does not apply."
+                        }
+                    ]
+}

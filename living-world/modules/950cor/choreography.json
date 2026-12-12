@@ -1,0 +1,77 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "950cor",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_atristemp",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c01_jedimaster3",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Master Kavar meditates quietly in the Ebon Hawk\u0027s cabin, one of the four Jedi Masters aboard."
+                        },
+                        {
+                            "npc_id":  "c02_jedimaster1",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Master Vash meditates in deep contemplation aboard the Ebon Hawk."
+                        },
+                        {
+                            "npc_id":  "c03_jedimaster2",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Master Vrook meditates quietly in the ship\u0027s cabin."
+                        },
+                        {
+                            "npc_id":  "c04_jedimaster4",
+                            "preset":  "meditate",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "Master Zez-Kai Ell meditates in the Ebon Hawk\u0027s interior."
+                        }
+                    ]
+}

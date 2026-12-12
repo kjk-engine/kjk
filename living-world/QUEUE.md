@@ -126,19 +126,19 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `204tel` | Citadel Station - Residential 082 West | Queued for Batch 3 (3 eligible NPCs). |
 | `[ ]` | `tsl` | `207tel` | Citadel Station - Cantina | Queued for Batch 3 (11 eligible NPCs). |
 | `[x]` | `tsl` | `208tel` | Citadel Station - Bumani Exchange Corp. | Choreographed (6 eligible). Validator OK, 0 warnings; 6 active, 1 pair. Text-only batch, screenshots skipped. |
-| `[ ]` | `tsl` | `209tel` | Czerka Offices | Queued for Batch 3 (8 eligible NPCs). |
+| `[x]` | `tsl` | `209tel` | Czerka Offices | Choreographed (8 eligible). Validator OK, 0 warnings; 5 active, 2 corpses left to the engine. Text-only batch, screenshots skipped. |
 | `[x]` | `tsl` | `220tel` | Citadel Station - Suburban | Choreographed (12 eligible). Validator OK, 0 warnings; 12 active. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `221tel` | Citadel Station - Suburban | Queued for Batch 3 (12 eligible NPCs). |
 | `[ ]` | `tsl` | `222tel` | Citadel Station - Entertainment Module 081 | Queued for Batch 3 (24 eligible NPCs). |
 | `[ ]` | `tsl` | `231tel` | Telos - Restoration Zone | Queued for Batch 3 (11 eligible NPCs). |
 | `[ ]` | `tsl` | `232tel` | Telos - Underground Base | Queued for Batch 3 (5 eligible NPCs). |
-| `[ ]` | `tsl` | `233tel` | Telos - Czerka Site | Queued for Batch 3 (14 eligible NPCs). |
+| `[x]` | `tsl` | `233tel` | Telos - Czerka Site | Choreographed (14 eligible). Validator OK, 0 warnings; 14 active, 2 pairs. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `261tel` | Telos - Polar Plateau | Queued for Batch 3 (4 eligible NPCs). |
 | `[ ]` | `tsl` | `262tel` | Telos - Secret Academy | Queued for Batch 3 (6 eligible NPCs). |
 | `[ ]` | `tsl` | `301nar` | Nar Shaddaa - Refugee Landing Pad | Queued for Batch 3 (23 eligible NPCs). |
 | `[ ]` | `tsl` | `302nar` | Nar Shaddaa - Refugee Quad | Queued for Batch 3 (19 eligible NPCs). |
 | `[ ]` | `tsl` | `303nar` | Nar Shaddaa - Docks | Queued for Batch 3 (15 eligible NPCs). |
-| `[ ]` | `tsl` | `304nar` | Nar Shaddaa - Jekk'Jekk Tarr | Queued for Batch 3 (71 eligible NPCs). |
+| `[x]` | `tsl` | `304nar` | Nar Shaddaa - Jekk'Jekk Tarr | Choreographed (71 eligible). Validator OK, 0 warnings; 71 active, 14 pairs, 3 trios. Text-only batch, screenshots skipped. |
 | `[ ]` | `tsl` | `305nar` | Nar Shaddaa - Jekk'Jekk Tarr Tunnels | Queued for Batch 3 (35 eligible NPCs). |
 | `[ ]` | `tsl` | `306nar` | Nar Shaddaa - Entertainment Promenade | Queued for Batch 3 (13 eligible NPCs). |
 | `[ ]` | `tsl` | `351nar` | Nar Shaddaa - Goto's Yacht | Queued for Batch 3 (15 eligible NPCs). |
@@ -164,5 +164,5 @@ eligible NPCs were skipped and are not listed here.
 | `[ ]` | `tsl` | `852nih` | Ravager - Bridge | Queued for Batch 3 (28 eligible NPCs). |
 | `[ ]` | `tsl` | `903mal` | Malachor V - Trayus Academy | Queued for Batch 3 (69 eligible NPCs). |
 | `[ ]` | `tsl` | `905mal` | Malachor V - Trayus Crescent | Queued for Batch 3 (34 eligible NPCs). |
-| `[ ]` | `tsl` | `906mal` | Malachor V - Trayus Proving Grounds  | Queued for Batch 3 (51 eligible NPCs). |
-| `[ ]` | `tsl` | `950cor` | Ebon Hawk - Interior | Queued for Batch 3 (4 eligible NPCs). |
+| `[x]` | `tsl` | `906mal` | Malachor V - Trayus Proving Grounds | Choreographed (51 eligible). Validator OK, 0 warnings; 51 active. Text-only batch, screenshots skipped. |
+| `[x]` | `tsl` | `950cor` | Ebon Hawk - Interior | Choreographed (4 eligible). Validator OK, 0 warnings; 4 active. Text-only batch, screenshots skipped. |

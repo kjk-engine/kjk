@@ -1,0 +1,1150 @@
+{
+    "schema_version":  1,
+    "game":  "tsl",
+    "module":  "304nar",
+    "assignments":  [
+                        {
+                            "npc_id":  "c00_devthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Devaronian patron stands easy near the dispenser, remarking on the pressure suits in the bar."
+                        },
+                        {
+                            "npc_id":  "c01_aquathug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c15_aquathug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek thug talks in a tense exchange with the thug facing him at close range."
+                        },
+                        {
+                            "npc_id":  "c02_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c25_gandthug",
+                                                "c26_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "Three Gands huddle in a tight circle and talk over each other in a lively, crowded murmur."
+                        },
+                        {
+                            "npc_id":  "c03_twilekatt",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek attendant tends the body spa services at the entrance, offering steam baths to arriving guests."
+                        },
+                        {
+                            "npc_id":  "c04_twilekatt",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek attendant keeps a quiet, wary posture while offering the spa services to guests."
+                        },
+                        {
+                            "npc_id":  "c05_weeqthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Weequay thug stands easy in the hall, keeping his distance from the noise."
+                        },
+                        {
+                            "npc_id":  "c06_twilekdomo",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.75,
+                            "rationale":  "The Twi\u0027lek domo hosts the Jekk\u0027Jekk Tarr and serves the room in a careful, subdued manner."
+                        },
+                        {
+                            "npc_id":  "c07_barpatronrod",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron stands easy at the edge of the bar, watching the hall."
+                        },
+                        {
+                            "npc_id":  "c08_barpatronrod",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c24_barpatronrod"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "drunk",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron talks with a drunken slant to the patron facing him in the bar."
+                        },
+                        {
+                            "npc_id":  "c09_barpatronrod",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c14_barpatronrod"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron keeps the conversation lively with the patron facing him."
+                        },
+                        {
+                            "npc_id":  "c10_visquis",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Visquis, the Quarren crime boss, holds court in the Jekk\u0027Jekk Tarr and watches the arrivals with tension."
+                        },
+                        {
+                            "npc_id":  "c11_hanharr",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c12_tranthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c13_tranthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug talks in a tense exchange with the thug facing him in the hall."
+                        },
+                        {
+                            "npc_id":  "c13_tranthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c12_tranthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug answers his partner with a focused, guarded manner."
+                        },
+                        {
+                            "npc_id":  "c14_barpatronrod",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c09_barpatronrod"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "drunk",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron talks with a drunken slant beside the dispenser, close to his partner."
+                        },
+                        {
+                            "npc_id":  "c15_aquathug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c01_aquathug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek thug answers his partner with a focused, guarded manner near the dispenser."
+                        },
+                        {
+                            "npc_id":  "c16_aquathug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c17_aquathug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek thug talks in a tense exchange with the thug facing him in the hall."
+                        },
+                        {
+                            "npc_id":  "c17_aquathug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c16_aquathug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek thug answers his partner with a focused, watchful manner."
+                        },
+                        {
+                            "npc_id":  "c18_tranthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug keeps a tense, ready posture in the smoky hall."
+                        },
+                        {
+                            "npc_id":  "c19_tranthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug keeps quiet beside the other thug, watching the room."
+                        },
+                        {
+                            "npc_id":  "c20_aquathug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek thug stands tense and watchful in the crowded hall."
+                        },
+                        {
+                            "npc_id":  "c21_aquathug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek thug keeps a quiet posture beside the other thug."
+                        },
+                        {
+                            "npc_id":  "c22_barpatronrod",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c23_barpatronrod"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "drunk",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron talks with a drunken slant to the patron facing him in the bar."
+                        },
+                        {
+                            "npc_id":  "c23_barpatronrod",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c22_barpatronrod"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron keeps the conversation lively while talking with the drunk patron beside him."
+                        },
+                        {
+                            "npc_id":  "c24_barpatronrod",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c08_barpatronrod"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Rodian patron keeps the conversation lively while talking with the drunk patron beside him."
+                        },
+                        {
+                            "npc_id":  "c25_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c02_gandthug",
+                                                "c26_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "drunk",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Gand leans into the huddle with two other Gands, carrying a drunken edge."
+                        },
+                        {
+                            "npc_id":  "c26_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c02_gandthug",
+                                                "c25_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Gand keeps the huddle easy and casual while the three stand close together."
+                        },
+                        {
+                            "npc_id":  "c27_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c28_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand talks in a tense exchange with the Gand facing him at close range."
+                        },
+                        {
+                            "npc_id":  "c28_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c27_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand listens with focus and answers his partner in a measured way."
+                        },
+                        {
+                            "npc_id":  "c29_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c30_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand talks quietly with the Gand facing him at close range in the crowded hall."
+                        },
+                        {
+                            "npc_id":  "c30_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c29_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand answers his partner in an easy way beside the chemical dispenser."
+                        },
+                        {
+                            "npc_id":  "c31_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c32_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron stands alone in the hall, drinking in an easy way."
+                        },
+                        {
+                            "npc_id":  "c33_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c34_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c35_gandthug",
+                                                "c36_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "Three Gands stand in a tight circle and huddle, talking in an easy, casual way."
+                        },
+                        {
+                            "npc_id":  "c35_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c34_gandthug",
+                                                "c36_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Gand brings a lively voice to the huddle of three Gands standing close together."
+                        },
+                        {
+                            "npc_id":  "c36_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c34_gandthug",
+                                                "c35_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Gand keeps his side of the huddle quiet while the three stand in a circle."
+                        },
+                        {
+                            "npc_id":  "c37_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c38_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand speaks in a tense, low exchange with the Gand standing right beside him."
+                        },
+                        {
+                            "npc_id":  "c38_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c37_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand answers his partner quietly while the two talk at close range."
+                        },
+                        {
+                            "npc_id":  "c39_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c40_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron keeps quiet and still in the back of the hall."
+                        },
+                        {
+                            "npc_id":  "c41_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c42_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron stands at the chemical dispenser and drinks in an easy, unhurried way."
+                        },
+                        {
+                            "npc_id":  "c43_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron keeps to himself and sips quietly beside the dispenser."
+                        },
+                        {
+                            "npc_id":  "c44_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c45_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c46_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand talks in a lively exchange with the Gand standing facing him at the dispenser."
+                        },
+                        {
+                            "npc_id":  "c46_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c45_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand answers his partner in an easy, casual conversation across the counter."
+                        },
+                        {
+                            "npc_id":  "c47_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c48_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron stands easy near the chemical dispenser, drinking slowly."
+                        },
+                        {
+                            "npc_id":  "c49_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c50_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c51_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand talks in a lively exchange with the Gand facing him in the crowded hall."
+                        },
+                        {
+                            "npc_id":  "c51_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c50_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand answers his partner in an easy, casual conversation at close range."
+                        },
+                        {
+                            "npc_id":  "c52_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c53_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "drunk",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand talks with a drunken slant to the Gand standing facing him just beside him."
+                        },
+                        {
+                            "npc_id":  "c53_gandthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c52_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand keeps the conversation lively while talking with the drunk Gand beside him."
+                        },
+                        {
+                            "npc_id":  "c54_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron keeps quiet and still in the smoky hall."
+                        },
+                        {
+                            "npc_id":  "c55_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c56_gandthug",
+                                                "c57_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "drunk",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "Three Gands huddle in a tight circle, sharing drinks and loose, drunken talk."
+                        },
+                        {
+                            "npc_id":  "c56_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c55_gandthug",
+                                                "c57_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Gand huddles with two other Gands, carrying a lively side of the conversation."
+                        },
+                        {
+                            "npc_id":  "c57_gandthug",
+                            "preset":  "trio_huddle",
+                            "partner_ids":  [
+                                                "c55_gandthug",
+                                                "c56_gandthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Gand keeps the huddle easy and casual while the three stand in a tight circle."
+                        },
+                        {
+                            "npc_id":  "c58_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron stands alone, drinking in an easy, unhurried way."
+                        },
+                        {
+                            "npc_id":  "c59_gandthug",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c60_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron keeps a quiet posture near the findsman who stands nearby."
+                        },
+                        {
+                            "npc_id":  "c61_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron drinks and stands easy in the crowded hall."
+                        },
+                        {
+                            "npc_id":  "c62_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "lively",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand patron stands at the chemical dispensing station with a lively air about him."
+                        },
+                        {
+                            "npc_id":  "c63_weeqthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Weequay thug keeps quiet in the crowded hall, watching the room."
+                        },
+                        {
+                            "npc_id":  "c64_weeqthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Weequay thug stands easy near the chemical dispenser, drinking slowly."
+                        },
+                        {
+                            "npc_id":  "c65_weeqthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Weequay thug keeps a tense posture in the hall, wary of the crowd."
+                        },
+                        {
+                            "npc_id":  "c66_weeqthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c77_redcaptain"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Weequay thug talks in an easy exchange with the Lunar Shadow Captain facing him."
+                        },
+                        {
+                            "npc_id":  "c67_tranthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c68_tranthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug talks in a tense exchange with the thug facing him in the bar."
+                        },
+                        {
+                            "npc_id":  "c68_tranthug",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c67_tranthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug answers his partner with a focused, watchful manner."
+                        },
+                        {
+                            "npc_id":  "c69_tranthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug keeps a tense, ready posture at the edge of the hall."
+                        },
+                        {
+                            "npc_id":  "c70_tranthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug stands quiet and still on his own in the hall."
+                        },
+                        {
+                            "npc_id":  "c71_weeqthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Weequay thug stands easy near the other thug, watching the room."
+                        },
+                        {
+                            "npc_id":  "c72_tranthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Trandoshan thug stands with a focused air beside the chemical dispensing station."
+                        },
+                        {
+                            "npc_id":  "c73_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand speaker keeps quiet and still, watching the hall without joining the noise."
+                        },
+                        {
+                            "npc_id":  "c74_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand speaker stands easy in the hall, keeping watch over the room."
+                        },
+                        {
+                            "npc_id":  "c75_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "Ossluk, the Gand war figure, keeps a tense, ready posture in the middle of the bar."
+                        },
+                        {
+                            "npc_id":  "c76_gandthug",
+                            "preset":  "cantina_patron",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "focused",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Gand speaker stands with a focused air, attending to the hall around him."
+                        },
+                        {
+                            "npc_id":  "c77_redcaptain",
+                            "preset":  "pair_conversation",
+                            "partner_ids":  [
+                                                "c66_weeqthug"
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "tense",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.65,
+                            "rationale":  "The Lunar Shadow Captain talks in a tense, irritable exchange with the Weequay thug facing him."
+                        },
+                        {
+                            "npc_id":  "c78_kreia",
+                            "preset":  "do_not_touch",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  null,
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  1.0,
+                            "rationale":  "Safety lock: existing script animation/movement."
+                        },
+                        {
+                            "npc_id":  "c79_twilekatt",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "subdued",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek attendant serves the body spa business in a quiet, careful manner."
+                        },
+                        {
+                            "npc_id":  "c80_twilekatt",
+                            "preset":  "merchant_attend",
+                            "partner_ids":  [
+
+                                            ],
+                            "target_placeable_id":  null,
+                            "tone":  "casual",
+                            "facing_override_deg":  null,
+                            "clip_override":  null,
+                            "allow_script_override":  false,
+                            "confidence":  0.7,
+                            "rationale":  "The Twi\u0027lek attendant greets guests and offers the spa services in an easy manner."
+                        }
+                    ]
+}
