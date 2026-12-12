@@ -42,6 +42,12 @@ impl Component for Scroll {
             return;
         };
         let number = |name: &str| state.value_named(name).unwrap_or(0.0).max(0.0) as usize;
-        painter.scrollbar(bar, number("count"), number("shown"), number("first"), out);
+        // The bar shows only while some rows do not show.
+        painter.scrollbar(
+            bar,
+            (number("count"), number("shown"), number("first")),
+            false,
+            out,
+        );
     }
 }

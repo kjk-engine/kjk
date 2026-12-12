@@ -268,6 +268,15 @@ that carries a blow stamped 5000 steps ahead of the current step starts no
 battle music, even with a hostile creature 12 m from the player. A load drops
 the fighters' events stamped after the loaded step, keeps the others, and keeps
 the events' sequence count.
+The check `scroll_bar_look` was added to `gui_layouts` on 2026-12-13
+and awaits approval. It checks a list's scroll bar as KOTOR 2 draws it. A
+bar whose rows all show still shows, with its frame between its arrows
+and its thumb filling the track inside the frame. Both arrows show, the
+lower one upside down, at the pulsing alpha, and they are kept as pulsing
+quads. With more rows than show, the thumb is as long as the share that
+shows and stands where the first row shown is. A list that shows no row
+has no bar. A bar of words to read is not drawn while every row shows,
+and is drawn while some rows do not.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the
