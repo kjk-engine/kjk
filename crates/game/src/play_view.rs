@@ -871,7 +871,11 @@ fn own_contacts(
     let (Some(was), Some(is)) = (cast::entity(before, me), cast::entity(now, me)) else {
         return Vec::new();
     };
-    let (Some(old), Some(f), Some(ps)) = (was.fighter, is.fighter, is.player) else {
+    let (Some(old), Some(f), Some(ps)) = (
+        was.fighter.as_ref(),
+        is.fighter.as_ref(),
+        is.player.as_ref(),
+    ) else {
         return Vec::new();
     };
     let same_swing = old.swing.saber_move == f.swing.saber_move && old.swing.flip == f.swing.flip;
@@ -887,7 +891,7 @@ fn own_contacts(
         return Vec::new();
     }
     let sheet = cast::sheet(is, &Instances::in_snapshot(level, now));
-    let cuts = sim::seen_cuts(level, doors, (&ps, &sheet), &old, &f, now.time_ms, &bodies);
+    let cuts = sim::seen_cuts(level, doors, (ps, &sheet), old, f, now.time_ms, &bodies);
     let mut contacts = Vec::new();
     for (victim, point, _) in cuts {
         if cut.contains(&victim) {
@@ -2240,7 +2244,9 @@ pub(crate) fn camera_subject(
         let party: Vec<SimId> = snapshot
             .entities
             .iter()
-            .filter(|entity| snapshot.in_party(entity) && entity.fighter.is_some_and(|f| f.alive()))
+            .filter(|entity| {
+                snapshot.in_party(entity) && entity.fighter.as_ref().is_some_and(|f| f.alive())
+            })
             .map(|entity| entity.id)
             .collect();
         (!party.is_empty()).then(|| party[follow % party.len()])

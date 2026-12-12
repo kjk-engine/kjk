@@ -222,7 +222,10 @@ pub fn bodies_and_blows(snapshot: &Snapshot, instances: &Instances) -> (Vec<Body
             at: entity.position.map(|v| v * collision::UNIT),
             seat: seats.contains(&entity.id.0),
             party: snapshot.in_party(entity),
-            alive: entity.fighter.is_some_and(|f| f.life == Life::Alive),
+            alive: entity
+                .fighter
+                .as_ref()
+                .is_some_and(|f| f.life == Life::Alive),
             faction: faction(entity, instances),
         })
         .collect();

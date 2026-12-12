@@ -1045,7 +1045,7 @@ fn show(
         }
         return;
     };
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return;
     };
     // The power used last, among those its sheet knows.
@@ -1091,7 +1091,7 @@ fn show(
     };
     // The bars count the most as effects and worn items leave it, as the
     // sim holds the points to it (Master Valor's Constitution raises both).
-    let most = sim::combat::effects::sheet_now(sheet, &fighter, snapshot.time_ms);
+    let most = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms);
     let health = fighter.hp as f32 / (f32::from(most.max_hp) * 100.0);
     set(
         hud.hp,
@@ -1129,7 +1129,7 @@ fn show(
     );
     let duel = gauges
         .stamina
-        .then(|| crate::duel_view::bars(&fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
+        .then(|| crate::duel_view::bars(fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
     let row = duel.as_ref().map(|duel| duel.points);
     let (shade, part) = hud.duel;
     set(shade, None, None, row.is_some());
@@ -1162,7 +1162,7 @@ fn show(
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     let (chosen, counts) = chosen_items(
         snapshot,
-        (entity.id, &sheet, &fighter),
+        (entity.id, &sheet, fighter),
         library,
         picking.as_deref(),
     );
@@ -1253,7 +1253,7 @@ fn show(
         let feat = feat_slot(
             ui,
             &sheet,
-            &fighter,
+            fighter,
             (
                 prompts.label(Action::NextFeat),
                 prompts.label(Action::DuelAltAttack),
@@ -1308,7 +1308,7 @@ fn show(
             ..kotor_view(
                 ui,
                 &most,
-                &fighter,
+                fighter,
                 bar,
                 (
                     sim::persona::of(&snapshot.personas, own.0),
@@ -1343,7 +1343,7 @@ fn show(
                 "feats_lit": sheet.bar.slots().iter().flatten()
                     .filter_map(|content| match content {
                         sim::combat::bar::Content::Feat(line)
-                            if crate::bar_view::lit(*content, &sheet, &fighter) =>
+                            if crate::bar_view::lit(*content, &sheet, fighter) =>
                         {
                             Some(format!("{line:?}"))
                         }
