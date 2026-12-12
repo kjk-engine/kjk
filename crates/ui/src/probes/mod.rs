@@ -65,6 +65,7 @@ fn near(a: f32, b: f32) -> bool {
 pub fn all() -> Vec<Check> {
     let mut checks = formats::layouts();
     checks.extend(formats::fonts());
+    checks.extend(formats::exe_cursor());
     checks.extend(layout_files::all());
     checks.extend(own_fields::all());
     checks.extend(draw::rasters());

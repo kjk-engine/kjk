@@ -310,3 +310,123 @@ pub(super) fn fonts() -> Vec<Check> {
         ),
     ]
 }
+
+/// A Windows executable made here, with one cursor group (group 1) of one
+/// cursor picture, as the games' executables hold their arrow. The picture
+/// is 2 by 2 pixels at 8 bits a pixel, with a palette of red and blue, its
+/// rows from the bottom, and a mask that clears its top right pixel. Its
+/// hotspot is (1, 0).
+fn tiny_exe() -> Vec<u8> {
+    let le16 = |value: u16| value.to_le_bytes();
+    let le32 = |value: u32| value.to_le_bytes();
+    let mut picture = Vec::new();
+    picture.extend(le16(1));
+    picture.extend(le16(0));
+    for value in [40u32, 2, 4] {
+        picture.extend(le32(value));
+    }
+    picture.extend(le16(1));
+    picture.extend(le16(8));
+    for value in [0u32, 0, 0, 0, 2, 0] {
+        picture.extend(le32(value));
+    }
+    // Red, then blue (blue, green, red, nothing).
+    picture.extend([0, 0, 255, 0, 255, 0, 0, 0]);
+    // The colours, the bottom row first: blue, blue; then red, red.
+    picture.extend([1, 1, 0, 0, 0, 0, 0, 0]);
+    // The mask, the bottom row first: nothing clear; then the right pixel.
+    picture.extend([0, 0, 0, 0, 0b0100_0000, 0, 0, 0]);
+    let mut group = Vec::new();
+    for value in [0u16, 2, 1, 2, 4, 1, 8] {
+        group.extend(le16(value));
+    }
+    group.extend(le32(picture.len() as u32));
+    group.extend(le16(1));
+    // The resource section, at address 0x1000 and at 0x200 in the file.
+    let base = 0x1000u32;
+    let directory = |entries: &[(u32, u32)]| {
+        let mut bytes = vec![0u8; 12];
+        bytes.extend(le16(0));
+        bytes.extend(le16(entries.len() as u16));
+        for (id, to) in entries {
+            bytes.extend(le32(*id));
+            bytes.extend(le32(*to));
+        }
+        bytes
+    };
+    let high = 0x8000_0000u32;
+    let mut section = directory(&[(1, high | 0x20), (12, high | 0x50)]);
+    section.extend(directory(&[(1, high | 0x38)]));
+    section.extend(directory(&[(1033, 0x80)]));
+    section.extend(directory(&[(1, high | 0x68)]));
+    section.extend(directory(&[(1033, 0x90)]));
+    for (at, size) in [(0xa0, picture.len()), (0xa0 + picture.len(), group.len())] {
+        section.extend(le32(base + at as u32));
+        section.extend(le32(size as u32));
+        section.extend([0; 8]);
+    }
+    section.extend(&picture);
+    section.extend(&group);
+    let mut exe = vec![0u8; 0x200];
+    exe[..2].copy_from_slice(b"MZ");
+    exe[0x3c..0x40].copy_from_slice(&le32(0x40));
+    exe[0x40..0x44].copy_from_slice(b"PE\0\0");
+    exe[0x46..0x48].copy_from_slice(&le16(1));
+    exe[0x54..0x56].copy_from_slice(&le16(224));
+    let optional = 0x58;
+    exe[optional..optional + 2].copy_from_slice(&le16(0x10b));
+    exe[optional + 92..optional + 96].copy_from_slice(&le32(16));
+    exe[optional + 112..optional + 116].copy_from_slice(&le32(base));
+    exe[optional + 116..optional + 120].copy_from_slice(&le32(section.len() as u32));
+    let header = optional + 224;
+    exe[header..header + 6].copy_from_slice(b".rsrc\0");
+    for (at, value) in [
+        (8, section.len() as u32),
+        (12, base),
+        (16, section.len() as u32),
+        (20, 0x200),
+    ] {
+        exe[header + at..header + at + 4].copy_from_slice(&le32(value));
+    }
+    exe.extend(section);
+    exe
+}
+
+/// The cursors of a game's executable (`fmt_odyssey::exe_cursor`), read
+/// from `tiny_exe`: group 1 is 2 by 2 pixels with its hotspot at (1, 0),
+/// its top row red with the right pixel clear, its bottom row blue. A group
+/// the executable lacks is none, and bytes that are not an executable are
+/// refused.
+pub(super) fn exe_cursor() -> Vec<Check> {
+    use fmt_odyssey::exe_cursor::cursor;
+    let exe = tiny_exe();
+    let read = cursor(&exe, 1);
+    let (red, clear, blue) = ([255, 0, 0, 255], [255, 0, 0, 0], [0, 0, 255, 255]);
+    let wanted: Vec<u8> = [red, clear, blue, blue].concat();
+    vec![check("exe_cursor", {
+        match &read {
+            Ok(Some(found)) => expect(
+                &format!(
+                    "{} by {}, hotspot {:?}, pixels {:?}",
+                    found.width, found.height, found.hotspot, found.rgba
+                ),
+                (found.width, found.height, found.hotspot) == (2, 2, (1, 0))
+                    && found.rgba == wanted,
+            ),
+            other => Err(format!("group 1 read as {other:?}")),
+        }
+        .and_then(|()| {
+            expect(
+                "a missing group is none",
+                matches!(cursor(&exe, 2), Ok(None)),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                "bytes that are not an executable are refused",
+                cursor(b"not an executable at all", 1).is_err(),
+            )
+        })
+        .map(|()| "the picture, its hotspot and its clear pixel".into())
+    })]
+}

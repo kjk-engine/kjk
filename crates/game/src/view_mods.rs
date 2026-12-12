@@ -840,7 +840,7 @@ impl Plugin for ViewModPlugin {
             .init_resource::<HudEvents>()
             .init_resource::<ModCursor>()
             .init_resource::<ModRigCamera>()
-            .add_systems(Update, show_mod_cursor.after(ViewModsStepped))
+            .add_systems(Update, show_cursor.after(ViewModsStepped))
             .add_systems(
                 Update,
                 step_view_mods
@@ -860,14 +860,28 @@ impl Plugin for ViewModPlugin {
 /// The largest cursor picture the game shows, in pixels on each side.
 const MAX_CURSOR_PX: u32 = 256;
 
-/// Shows the KOTOR cursor a view mod asked for (`ModCursor::icon`) while
-/// it frees the cursor. The picture is the game's own texture of that name,
-/// such as `gui_mp_defaultu`. When the texture is not found, or the mod
-/// names none, the window shows the system's arrow.
+/// The pressed form of KOTOR's arrow (`cursor_icon::DEFAULT`), whose ring
+/// glows.
+const DEFAULT_PRESSED: &str = "gui_mp_defaultd";
+
+/// Shows KOTOR's own cursor, from the game whose menus show
+/// (`ui::assets::GuiAssets::game`). KOTOR 1's arrow is blue and KOTOR 2's
+/// is teal. While the left or the right mouse button is held, the arrow's
+/// pressed form shows, whose ring glows. Both games draw these two from
+/// their Windows executable (`fmt_odyssey::exe_cursor`), and so does kjk.
+/// For an install without one, they are the textures `gui_mp_defaultu` and
+/// `gui_mp_defaultd` (`cursor_picture`). While a view mod frees the cursor
+/// and names one of KOTOR's cursors (`ModCursor::icon`), such as
+/// `gui_mp_talku`, that texture shows instead. When a cursor is not found,
+/// does not read or is too big, the window shows the system's arrow. Before
+/// the menus' files are open, the system's arrow shows too.
 #[allow(clippy::type_complexity)]
-fn show_mod_cursor(
+fn show_cursor(
     mod_cursor: Res<ModCursor>,
-    ui: Option<Res<crate::ui_view::Ui>>,
+    (ui, mouse): (
+        Option<Res<crate::ui_view::Ui>>,
+        Option<Res<ButtonInput<MouseButton>>>,
+    ),
     (screens, photo, overlay, replies, presented): (
         Option<Res<crate::ui_view::UiOpen>>,
         Option<Res<crate::photo_mode::PhotoMode>>,
@@ -879,10 +893,16 @@ fn show_mod_cursor(
     windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
     (mut loaded, mut shown): (
-        Local<BTreeMap<(Option<vfs::Game>, String), Option<Handle<Image>>>>,
-        Local<Option<(Option<vfs::Game>, String)>>,
+        Local<BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>>,
+        Local<Option<(vfs::Game, String)>>,
     ),
 ) {
+    let Some(game) = (ui.as_deref())
+        .and_then(|ui| ui.assets.as_ref())
+        .map(|assets| assets.game)
+    else {
+        return;
+    };
     let context = session::view_rig::CursorContext {
         overlay: overlay.is_some_and(|overlay| overlay.0),
         ui_open: screens.is_some_and(|s| s.0) || ui.as_deref().is_some_and(|u| u.stack.is_open()),
@@ -894,28 +914,33 @@ fn show_mod_cursor(
     };
     let owns_cursor =
         session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod;
-    let campaign = ui.as_deref().and_then(|u| u.vm.session.campaign);
-    let wanted = owns_cursor
-        .then(|| mod_cursor.icon.clone().map(|name| (campaign, name)))
-        .flatten();
+    let held =
+        mouse.is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right]));
+    let name = match mod_cursor.icon.clone().filter(|_| owns_cursor) {
+        Some(name) => name,
+        None if held => DEFAULT_PRESSED.to_string(),
+        None => mod_abi::view::cursor_icon::DEFAULT.to_string(),
+    };
+    let wanted = Some((game, name));
     if *shown == wanted {
         return;
     }
-    let handle = match (&wanted, images.as_deref_mut()) {
+    let picture = match (&wanted, images.as_deref_mut()) {
         (Some(key), Some(images)) => loaded
             .entry(key.clone())
-            .or_insert_with(|| cursor_image(ui.as_deref(), images, &key.1))
+            .or_insert_with(|| cursor_picture(ui.as_deref(), images, &key.1))
             .clone(),
         _ => None,
     };
     *shown = wanted;
-    let icon = match handle {
-        Some(handle) => bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
-            bevy::window::CustomCursorImage {
+    let icon = match picture {
+        Some((handle, hotspot)) => bevy::window::CursorIcon::Custom(
+            bevy::window::CustomCursor::Image(bevy::window::CustomCursorImage {
                 handle,
+                hotspot,
                 ..Default::default()
-            },
-        )),
+            }),
+        ),
         None => bevy::window::CursorIcon::System(bevy::window::SystemCursorIcon::Default),
     };
     for window in &windows {
@@ -938,6 +963,87 @@ pub fn resolve_cursor_texture<'a>(
     resolver.read_texture(alt).map(|found| (alt, found))
 }
 
+/// The cursor `name` as a picture, with its hotspot, the pixel that points.
+/// KOTOR's arrow and its pressed form come from the game's executable, as
+/// the games draw them (`exe_cursor_picture`). Any other cursor, and the
+/// arrow of an install without an executable, is the game's texture of
+/// that name, pointing from its top left (`cursor_image`).
+fn cursor_picture(
+    ui: Option<&crate::ui_view::Ui>,
+    images: &mut Assets<Image>,
+    name: &str,
+) -> Option<(Handle<Image>, (u16, u16))> {
+    use fmt_odyssey::exe_cursor::{ARROW, ARROW_PRESSED};
+    let group = if name.eq_ignore_ascii_case(mod_abi::view::cursor_icon::DEFAULT) {
+        Some(ARROW)
+    } else if name.eq_ignore_ascii_case(DEFAULT_PRESSED) {
+        Some(ARROW_PRESSED)
+    } else {
+        None
+    };
+    group
+        .and_then(|group| exe_cursor_picture(ui, images, group))
+        .or_else(|| cursor_image(ui, images, name).map(|handle| (handle, (0, 0))))
+}
+
+/// The cursor group `group` of the game's executable as a picture, with its
+/// hotspot. None when the install has no executable, or the executable
+/// does not read or has no such cursor.
+fn exe_cursor_picture(
+    ui: Option<&crate::ui_view::Ui>,
+    images: &mut Assets<Image>,
+    group: u32,
+) -> Option<(Handle<Image>, (u16, u16))> {
+    let path = ui?.assets.as_ref()?.executable()?;
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(why) => {
+            warn!(target: "mods", "the game's executable does not read: {why}");
+            return None;
+        }
+    };
+    let cursor = match fmt_odyssey::exe_cursor::cursor(&bytes, group) {
+        Ok(Some(cursor)) => cursor,
+        Ok(None) => return None,
+        Err(why) => {
+            warn!(target: "mods", group, "the game's cursor does not read: {why}");
+            return None;
+        }
+    };
+    let handle = rgba_image(images, cursor.width, cursor.height, cursor.rgba)?;
+    Some((handle, cursor.hotspot))
+}
+
+/// A picture of `width` by `height` pixels from `rgba` (RGBA8, rows from the
+/// top), or none when it is empty, larger than `MAX_CURSOR_PX`, or its
+/// pixels do not fill it.
+fn rgba_image(
+    images: &mut Assets<Image>,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> Option<Handle<Image>> {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    if width == 0 || height == 0 || width > MAX_CURSOR_PX || height > MAX_CURSOR_PX {
+        return None;
+    }
+    if rgba.len() != (width * height * 4) as usize {
+        return None;
+    }
+    let image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    Some(images.add(image))
+}
+
 /// The game's texture `name` as a cursor picture, or none when it is not
 /// found, does not read, or is larger than `MAX_CURSOR_PX`.
 fn cursor_image(
@@ -945,7 +1051,6 @@ fn cursor_image(
     images: &mut Assets<Image>,
     name: &str,
 ) -> Option<Handle<Image>> {
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let assets = ui?.assets.as_ref()?;
     let (resolved, result) = resolve_cursor_texture(assets.resolver(), name)?;
     let texture = match result {
@@ -962,22 +1067,7 @@ fn cursor_image(
     if width == 0 || height == 0 || width > MAX_CURSOR_PX || height > MAX_CURSOR_PX {
         return None;
     }
-    let rgba = texture.rgba(0, 0)?;
-    if rgba.len() != (width * height * 4) as usize {
-        return None;
-    }
-    let image = Image::new(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    Some(images.add(image))
+    rgba_image(images, width, height, texture.rgba(0, 0)?)
 }
 
 /// Projects `[view_wasm]` world-space markers through this frame's scene camera

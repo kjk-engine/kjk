@@ -1754,6 +1754,18 @@ impl GuiAssets {
         self.tlk.as_deref()
     }
 
+    /// The game's Windows executable in its install, which holds the game's
+    /// mouse cursors (`fmt_odyssey::exe_cursor`). None for an install that
+    /// has none, such as a port to macOS or Linux, and for Jedi Academy.
+    pub fn executable(&self) -> Option<&std::path::Path> {
+        let name = match self.game {
+            Game::Kotor1 => "swkotor.exe",
+            Game::Kotor2 => "swkotor2.exe",
+            Game::JediAcademy => return None,
+        };
+        self.index.get(name)
+    }
+
     /// The campaign's files (its module's own first, once one is set).
     pub fn resolver(&self) -> &Resolver {
         &self.resolver

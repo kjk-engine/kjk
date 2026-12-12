@@ -132,6 +132,17 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
 - The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
   campaign). The loading screen is the campaign's own layout, so it shows
   the campaign's own logo.
+- The mouse cursor is KOTOR's own arrow, from the game whose menus show
+  (`game::view_mods::show_cursor`). KOTOR 1's arrow is blue and KOTOR 2's
+  is teal. While the left or the right mouse button is held, the arrow's
+  pressed form shows, whose ring glows. Both games draw these two cursors
+  from their Windows executable, and so does kjk
+  (`fmt_odyssey::exe_cursor`). The arrow is the executable's cursor group
+  1, and the pressed arrow is group 2. An install without an executable,
+  such as a port to macOS or Linux, shows the textures `gui_mp_defaultu`
+  and `gui_mp_defaultd` instead. A view mod that frees the cursor may name
+  another of KOTOR's cursors, a texture. When a cursor is not found, the
+  system's arrow shows.
 - On the main menu, Up and Down go round at the ends of the buttons. Up
   on Solo moves the focus to Exit, and Down on Exit moves it to Solo
   (`Screen::focus_wraps`). A screen that goes round so moves the focus
