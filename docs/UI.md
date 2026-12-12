@@ -132,6 +132,22 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
 - The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
   campaign). The loading screen is the campaign's own layout, so it shows
   the campaign's own logo.
+- The mouse cursor is KOTOR's own arrow, from the game whose menus show
+  (`game::view_mods::show_cursor`). KOTOR 1's arrow is blue and KOTOR 2's
+  is teal. While the left or the right mouse button is held, the arrow's
+  pressed form shows, whose ring glows. Both games draw these two cursors
+  from their Windows executable, and so does kjk
+  (`fmt_odyssey::exe_cursor`). The arrow is the executable's cursor group
+  1, and the pressed arrow is group 2. An install without an executable,
+  such as a port to macOS or Linux, shows the textures `gui_mp_defaultu`
+  and `gui_mp_defaultd` instead. A view mod that frees the cursor may name
+  another of KOTOR's cursors, a texture. When a cursor is not found, the
+  system's arrow shows.
+- On the main menu, Up and Down go round at the ends of the buttons. Up
+  on Solo moves the focus to Exit, and Down on Exit moves it to Solo
+  (`Screen::focus_wraps`). A screen that goes round so moves the focus
+  round only when nothing takes it that way, by the layout's links or by
+  the controls' places.
 - The main menu is in the game played last (`game::menu_figure`): the
   newer of the newest save (one's own or a copy of a host's) and the note
   every machine keeps beside the saves of the module it last played, how
@@ -1516,6 +1532,111 @@ Saves created after using a cheat command outside test maps display
 **Cheats used** on the Load Game, Save Game, Solo, and Host screens (in
 KOTOR 2's unused time-played label). Bug reports include `console.txt`
 with the cheats flag and console log.
+
+**Characters, bookmarks, renames and select mode** on the Load Game,
+Save Game, Solo, and Host screens (`ui::screens::save_groups`). The list
+shows the saves of one character at a time, as KOTOR 2's does. Switch
+Characters shows the next character's saves. The characters come in the
+order of their latest saves. A screen opens on the saves of the
+character being played. On the main menu it opens on the character of
+the latest save. Each character made in character creation gets a number
+of its own as its new game starts, and every save of that game records
+it (`CharacterDesc::id`). Two characters with the same name therefore
+keep their saves apart. A character made before kjk gave out these
+numbers is told apart by everything else that was made in character
+creation: the class, the sex, the portrait, the attributes, the skills,
+the name and the feats (`saves::character_key`). Saves that recorded no
+character at all are listed together as "Old Save Game". The character's
+name shows above the save's picture.
+
+kjk adds no buttons to KOTOR 2's layout for these, and the list keeps
+its whole height. With the mouse and the keys, a right click on a save's
+row marks the save as one to keep, and its row then shows a small
+bookmark at its left end. The bookmark is in the interface's colour, as
+KOTOR 2's row arrows are, and in the colour of the row's words while the
+row is lit. The save's name stays centred in the row. A right click on
+that save again takes the bookmark away. A save written over a
+bookmarked save keeps the bookmark. A middle click on a save's row opens
+KOTOR's save name box with the save's name in it, titled Rename, and its
+OK gives the save the name typed. Bookmarking or renaming a save leaves
+the list where it was. A Ctrl+click on a save's row turns on select mode
+and picks that save (`UiInput::ctrl`, `Screen::other_click`). Ctrl+A
+turns on select mode and picks every save in the list that is not
+bookmarked (`Key::SelectAll`). In select mode, clicking a save picks it
+or lets it go, and a picked save's row is red. Delete then asks once,
+and deletes every picked save. In select mode the Back button reads
+Cancel. Cancel and Escape leave select mode, and Back closes the screen
+after that. While hosting, Delete is the seats button, so the Host
+screen has no select mode.
+
+With a pad (`ViewModel::pad_playing`), A loads the save the cursor is
+on, as before. X bookmarks it, or takes its bookmark away, and X never
+loads a save. Y turns on select mode, and in select mode A picks the
+save the cursor is on, Y picks every save that is not bookmarked, and B
+leaves select mode. The View button (Back, Select or Share on some pads,
+the left middle button of a Steam Deck) renames the save. LB shows the
+previous character's saves and RB the next character's, with a click.
+The pad's hints name each of these buttons by what it does. Y's hint
+reads Select Saves, and Select All in select mode, so it never reads the
+same as A's Select. The row the cursor is on has the focus's look while
+the list has the focus, and its words pulse, so the focus shows as it
+comes to the list, even with one save.
+
+**The save's details** follow KOTOR 2's save screens
+(`ui::screens::save_groups`). The area's name is split at its first " -
+". The planet stands in the label over the bottom of the save's picture,
+and the area stands under the picture (`save_groups::planet_and_area`).
+Under the area stands the time played, "Time: 1H 43M"
+(`saves::Meta::played`). The game counts it in real seconds while a
+world is played, from a new game's start or on from the time played of
+the save loaded. A save from before saves kept their time played shows
+when it was saved there instead, and so does a save of a game loaded
+from such a save. Each save's row shows when it was saved on a second
+line under its name, "13:41:07 - 20, 08, 2024". That time is local on
+Unix systems, and in UTC with "UTC" after it elsewhere. The inside of a
+row's frame has room for one line only, so the two lines use the row's
+whole height and run over the frame's top and bottom edges, as KOTOR 2
+draws them (`paint::Look::over_frame`). The three boxes
+under the picture show the portraits of the save's party members, the
+leader's in `LBL_PM1` (`saves::Meta::party`). For a new save, the Save
+screen's boxes show the party playing now. A box with no member stays
+empty, with its frame drawn. A new save and an autosave are named after
+the planet alone. The main menu's screen for a game alone is titled
+Single Player.
+
+**A save's screenshot** is taken as KOTOR 2 takes it
+(`game::save_shot`). As a menu opens during play, over the world or
+docked beside it, the window draws the world alone for that frame, with
+no interface over it, and the frame is captured. The world stays drawn
+under a menu that covers it for that frame (`ui_view::rest_scene`), and
+the interface is left out (`photo_mode::bare_shot`). The picture is made
+480 pixels wide and keeps the window's shape. A save made on the save
+screens keeps it, written as `screen.png` in the save's folder, and the
+Save screen's new save shows it (`ViewModel::shot_now`). A quick save
+waits for a picture of its own, taken on the frame after its key, and is
+made without one if none comes within 30 frames. An autosave keeps none.
+A save with no screenshot shows its area's loading picture. The screens
+draw a save's screenshot through the assets, by the name
+`kjkshot/<id>/<saved>` (`SaveView::shot`), and let the screenshots go
+once no save screen is open.
+
+**The pad's keyboard** (`ui::keyboard`) stands under the save rename
+box, the save name box and character creation's name box while a pad
+plays. Its keys are copies of the box's OK button, so they have the
+skin's frames, corners, font and colours, and the stack's sounds. Four
+rows of ten keys hold the digits, the letters and the marks ' , . and -.
+The row under them holds Caps, Space, Delete and Done. Caps makes the
+letters capitals, Delete takes away the last letter, and Done does what
+the box's OK does. The pad's X takes away a letter and its Y types a
+space, wherever the focus is. The rename box starts with its focus on
+the first letter key, and a key typed goes after the save's name.
+The save boxes are popups, so their keys stand under the box's root.
+KOTOR 2's name layout in character creation reaches past the box that
+it draws, so there the keys stand under the box's lowest buttons,
+Cancel and OK, and each key is at most four fifths as tall as OK.
+
+The bumpers switch the menu bar's tabs with the click that a press on a
+tab makes (`screens::tabs::key`).
 
 ## The minimap and the map page
 

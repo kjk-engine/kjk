@@ -121,6 +121,7 @@ const GROUPS: &[Group] = &[
     ("save refusals", saves::refusal_probes),
     ("save safety", saves::safety_probes),
     ("save story", saves::story_probes),
+    ("save bookmarks", saves::bookmark_probes),
     ("startup files", saves::startup_probes),
     ("checkpoint saves", saves::checkpoint_probes),
     ("settings file", kjk_game::settings::file_probes),

@@ -15,6 +15,7 @@ pub mod hud_layer;
 pub mod icons;
 pub mod input;
 pub mod intent;
+pub mod keyboard;
 pub mod layout_files;
 pub mod mod_sync;
 pub mod motion;

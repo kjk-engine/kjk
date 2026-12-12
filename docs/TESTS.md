@@ -373,6 +373,73 @@ row with no module visited, and that the hint rows go down their columns,
 start over at a blank cell and keep KOTOR 2's planets apart. Saves from
 before the hints were kept are read by `old_saves_load`. They are not
 approved tests, and they run only through `kjk sim probes --only "save story"`.
+The probe group "save bookmarks" was proposed 2026-12-12 and awaits
+approval. It checks that a bookmarked save keeps its bookmark when a save is
+written over it, and that the bookmark can be taken away again. It also
+checks that a renamed save has its new name and keeps everything else, its
+bookmark among it, and that a `meta.json` written before bookmarks reads as
+not bookmarked. Two more probes check the key that groups saves by
+character. A character with a number is keyed by that number, so two
+characters with the same name are told apart. A character made before
+characters had numbers is keyed by what was made in character creation, and
+the key read back from a save is the key it was written with. It is not an
+approved test, and it runs only through
+`kjk sim probes --only "save bookmarks"`.
+The checks `save_groups`, `save_groups_pad`, `chargen_name_keyboard` and
+`bar_bumper_click` were added to `gui_layouts` on 2026-12-12 and await
+approval. `save_groups` checks the save screens with the mouse and the
+keys: the saves of one character at a time, with two characters of the
+same name kept apart, the bookmark by a right click, the rename box by a
+middle click, select mode by a Ctrl+click and by Ctrl+A, in which Ctrl+A
+passes the bookmarked saves by and Delete asks once before it deletes
+every save picked, Back reading Cancel in select mode, no select mode
+while hosting, and no buttons added over the list. `save_groups_pad`
+checks them with a pad: the list at its whole height, the cursor's row
+shown as focused, X bookmarking without loading, Y and A in select mode,
+B leaving it, the pad's hints, and the View button's rename box with the
+pad's keyboard under it.
+`chargen_name_keyboard` checks the pad's keyboard under character
+creation's name box, in a name layout whose root is the whole screen, as
+KOTOR 2's is, and in one whose root is the box itself.
+`bar_bumper_click` checks that the bumpers switch the menu bar's tabs with a
+click. The check `pad_saves` of `gui_layouts` now checks that the pad's X
+bookmarks a save rather than loading it. That change also awaits approval.
+The check `save_party` was added to `gui_layouts` on 2026-12-12 and
+awaits approval. It checks the save screens' party boxes, with the
+leader's portrait in `LBL_PM1` and an empty box left shown, the party
+playing now in a new save's boxes, the time and day under each save's
+name, the planet over the picture and the area under it, the time
+played, an older save's day in the time played's place, the bumpers'
+character switch with its click and hint, and the Single Player title.
+The checks `save_load` and `save_cheats` now expect the time and day
+under each save's name and in the time played's place, and they await
+approval too. The probe `party_portraits_kept` of the group "save
+bookmarks" checks that a save's party portraits are read back in their
+order, and that a save with no party leaves them out of its `meta.json`.
+The check `save_shots` was added to `gui_layouts` on 2026-12-12 and
+awaits approval. It checks that a save's screenshot is read from
+`screen.png` in its folder, that a name reaching out of the saves'
+folder reads nothing, that a picture the game gives replaces the one
+before, that the saves' screenshots are let go while the given picture
+stays, and which picture the save screens show for a save with a
+screenshot, an older save, and a new save with and without the picture
+taken as the screens opened.
+The check `main_menu_buttons` of `gui_layouts` now also checks that
+Down on the main menu's last button, Exit, moves the focus round to
+Solo, and that Up on Solo moves it round to Exit. Exit's own link down
+names KOTOR 2's exit, which is hidden. That change was made on 2026-12-13
+and awaits approval.
+The check `exe_cursor` was added to `gui_layouts` on 2026-12-13 and
+awaits approval. It reads a cursor from a tiny executable made in the
+check, as the games' executables hold their arrow. It checks the
+picture's size, its hotspot, its colours and its clear pixel, that a
+cursor group the executable lacks is none, and that bytes that are not an
+executable are refused.
+The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
+awaits approval. It checks that a list row with the look `over_frame`
+shows both its lines in a row whose frame has room inside it for one
+line only, and that the same row without that look shows the first line
+alone.
 `photo_camera` (photo mode) was proposed 2026-11-24 and awaits approval. It
 checks the photo camera's speeds, its ease to a stop, its zoom, tilt and
 pitch limits, and that it stays within 40 metres of the player's character
@@ -438,6 +505,12 @@ do not divide evenly among the threads. Translucent, turned, clipped,
 additive and grey quads cross the bands, and its textures are drawn both
 enlarged and shrunk. With a band that skipped its first row, the check
 failed.
+The check `chargen_name_filled_in` was added to `gui_layouts` on 2026-12-12
+and awaits approval. It checks that the name step of character creation
+opens with a random name, as both games do, and that the button that
+starts the game is then usable. It also checks that going back and opening
+the name step again draws a new name, and that a name the player typed is
+the name the new game is played with.
 The checks `virtual_screen_seen_scale`, `virtual_screen_placement`,
 `virtual_screen_clicks_land` and `virtual_screen_round_trip` were added to
 `gui_layouts` for the catalogue in the game
@@ -454,6 +527,14 @@ approval. It checks that a pause of eight hours, as when a computer sleeps
 with the game running, moves the game by one frame at most, and that the
 next frame steps as many ticks as it would on a fresh clock. It is not an approved test, and it
 runs only through `kjk sim probes --only crash`.
+The probe `bark_voices_share_one_slot` of the group "sound pause" was
+proposed 2026-12-12 and awaits approval. It checks that a speech bubble's
+voice line stops when another character's speech bubble line starts, so
+that only the newest line plays. It also checks that stopping the speech
+bubbles' lines, as a conversation's line does when it begins, stops a line
+that plays and a line that waits to start, and leaves the conversation's
+voice playing. It is not an approved test, and it runs only through
+`kjk sim probes --only "sound pause"`.
 `untextured_mesh_drawn` (issue 441) was proposed 2026-11-16 and awaits
 approval. `stance_sets_sim` was changed 2026-11-16 for issue 514, and the
 change awaits approval. `sound_device_layouts` (issue 402) was proposed

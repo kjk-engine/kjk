@@ -168,6 +168,34 @@ pub trait Screen: Send + Sync {
     fn pad_x(&self) -> Option<&str> {
         None
     }
+    /// A click on row `index` of the list `list` other than a plain left
+    /// click (`RowClick`): on a save's row, a right click bookmarks the
+    /// save, a middle click renames it, and a Ctrl+click picks it. True
+    /// when the screen took it.
+    fn other_click(
+        &mut self,
+        _list: &str,
+        _index: usize,
+        _click: RowClick,
+        _vm: &ViewModel,
+        _out: &mut Vec<Intent>,
+    ) -> bool {
+        false
+    }
+    /// Whether the list `list` draws its cursor's row as focused while the
+    /// pad or the keys move the focus and the list has it. The player then
+    /// sees the focus come to the list, also when the cursor's row is the
+    /// row already chosen.
+    fn shows_cursor(&self, _list: &str) -> bool {
+        false
+    }
+    /// The pad's hints for the buttons that the screen takes itself in
+    /// `key` (X, Y and the pad's View button), each as its buttons and its
+    /// words. None keeps the stack's own hints for X and Y. Some drops
+    /// those and shows these after the hint for A.
+    fn pad_hints(&self, _vm: &ViewModel) -> Option<Vec<(&'static [&'static str], Vec<u8>)>> {
+        None
+    }
     /// Whether the list `list` chooses its row as the cursor moves to it
     /// (`select`: the save picked): Activate on a row then does its
     /// primary (Load), as a double click does, not choose it again.
@@ -296,6 +324,22 @@ pub trait Screen: Send + Sync {
     /// pazaak table), or one the player must not press by accident now.
     fn takes_focus(&self, _tag: &str, _vm: &ViewModel) -> bool {
         true
+    }
+    /// Whether Up and Down go round at the ends of the screen's controls.
+    /// When nothing takes the focus that way, Up on the top control moves
+    /// the focus to the bottom one, and Down on the bottom control moves it
+    /// to the top one. The title screen's buttons go round so.
+    fn focus_wraps(&self) -> bool {
+        false
+    }
+    /// Called when the stack rewinds this screen (`Stack::rewind`) because
+    /// the data behind it changed (for example saves deleted or refreshed).
+    fn rewind(&mut self) {}
+    /// Whether the stack should reset this screen's list scroll and cursor
+    /// positions on this step (for example after switching save character
+    /// groups). Checked and cleared once per step.
+    fn reset_lists(&mut self) -> bool {
+        false
     }
     /// A rolling list's last row has gone (`ListView::roll`); heard each
     /// frame from then on.
@@ -1179,6 +1223,29 @@ fn toward<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g C
         .map(|(_, control)| control)
 }
 
+/// Where Up or Down moves the focus from `from` round the end, when nothing
+/// is that way (`Screen::focus_wraps`). Up goes to the target farthest
+/// down, and Down to the target farthest up, each nearest across among
+/// those. Left and Right never go round.
+fn round<'g>(from: &Control, targets: &[&'g Control], key: Key) -> Option<&'g Control> {
+    let back = match key {
+        Key::Up => 1.0,
+        Key::Down => -1.0,
+        _ => return None,
+    };
+    let [x, y] = centre(from);
+    targets
+        .iter()
+        .filter(|control| control.tag != from.tag)
+        .filter_map(|control| {
+            let [cx, cy] = centre(control);
+            let far = (cy - y) * back;
+            (far > 0.0).then_some((far - 2.0 * (cx - x).abs(), *control))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, control)| control)
+}
+
 /// A control's tag, and the tags of the controls that up, down, left and
 /// right move the focus to from it.
 pub type FocusLink = (String, [Option<String>; 4]);
@@ -1345,6 +1412,7 @@ impl Stack {
                 entry.hovered = None;
                 entry.nav = true;
                 entry.lists.clear();
+                entry.screen.rewind();
             }
         }
     }
@@ -1512,6 +1580,15 @@ impl Stack {
     }
 
     /// The first row the top screen's list `tag` shows, and its cursor row.
+    /// The row the top screen's list `tag` draws as focused, when it is a
+    /// list of the select kind that shows its cursor
+    /// (`Screen::shows_cursor`).
+    pub fn cursor_shown(&self, tag: &str) -> Option<usize> {
+        let entry = self.entries.last()?;
+        let row = entry.lists.get(tag).map_or(0, |cursor| cursor.row);
+        entry.cursor_row(tag, entry.active_tag() == Some(tag), Some(row))
+    }
+
     pub fn list_at(&self, tag: &str) -> Option<(usize, usize)> {
         let cursor = self.entries.last()?.lists.get(tag)?;
         Some((cursor.first, cursor.row))
@@ -2160,6 +2237,22 @@ fn kept_in_frame(out: &mut DrawList, size: (f32, f32)) {
 
 /// The left mouse button's raw name (`UiInput::raw`).
 const LEFT_CLICK: &str = "MouseLeft";
+/// The right mouse button's name among a frame's raw keys.
+const RIGHT_CLICK: &str = "MouseRight";
+/// The middle button's press by name, as the game gives it (`UiInput::raw`).
+const MIDDLE_CLICK: &str = "MouseMiddle";
+
+/// A click on a list's row other than a plain left click
+/// (`Screen::other_click`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowClick {
+    /// The right button.
+    Right,
+    /// The middle button, the mouse wheel pressed.
+    Middle,
+    /// The left button with Ctrl held.
+    CtrlLeft,
+}
 
 /// A screen's OK or Done, as KOTOR's layouts name them, for the pad's
 /// Menu where the screen names none (`Screen::accept`; not `BTN_ACCEPT`,
@@ -2263,6 +2356,16 @@ impl Entry {
                     && self.screen.takes_focus(&control.tag, vm)
             })
             .collect()
+    }
+
+    /// The row a list of the select kind draws as focused: its cursor's
+    /// row (`row`) while the pad or the keys move the focus and the list
+    /// has it (`focused`), where the screen shows the cursor
+    /// (`Screen::shows_cursor`).
+    fn cursor_row(&self, tag: &str, focused: bool, row: Option<usize>) -> Option<usize> {
+        (self.nav && focused && self.screen.shows_cursor(tag))
+            .then_some(row)
+            .flatten()
     }
 
     /// Whether `tag` is one of the menu bar's tabs over an in-game page
@@ -2463,6 +2566,28 @@ impl Entry {
         };
         self.screen.pointer(pointer, vm, out);
         self.screen.stick(input.turn, input.dt, vm);
+        // A right click, a middle click or a Ctrl+click on a list's row is
+        // the row's own (a save bookmarked, renamed or picked), where the
+        // screen takes it.
+        let click = if input.raw.iter().any(|key| key == RIGHT_CLICK) {
+            Some(RowClick::Right)
+        } else if input.raw.iter().any(|key| key == MIDDLE_CLICK) {
+            Some(RowClick::Middle)
+        } else if input.click && input.ctrl {
+            Some(RowClick::CtrlLeft)
+        } else {
+            None
+        };
+        if let Some(click) = click
+            && let Some((tag, at)) = &under
+            && gui
+                .find(tag)
+                .is_some_and(|control| control.kind == Kind::ListBox)
+            && let Some((row, _)) = self.row_at(gui, textures, vm, tag, *at)
+            && self.screen.other_click(tag, row, click, vm, out)
+        {
+            return presses.len();
+        }
         // A left click on a control is the control's, not a press to bind.
         let raw = input
             .raw
@@ -2530,6 +2655,9 @@ impl Entry {
         }
         for key in &input.keys {
             if self.screen.key(*key, vm, out) {
+                if self.screen.reset_lists() {
+                    self.lists.clear();
+                }
                 continue;
             }
             match key {
@@ -2600,6 +2728,9 @@ impl Entry {
                 // took them (`Tab`), the triggers always.
                 Key::NextTab | Key::NextPage => self.step_tab(gui, vm, 1, out),
                 Key::PrevTab | Key::PrevPage => self.step_tab(gui, vm, -1, out),
+                // Only a screen that has a use for the View button or for
+                // Ctrl+A takes it (`Screen::key`).
+                Key::Third | Key::SelectAll => {}
             }
         }
         if !input.text.is_empty()
@@ -2714,7 +2845,13 @@ impl Entry {
                 self.hovered = None;
                 self.sound_click(gui, out);
                 self.activate(gui, vm, out);
+                if self.screen.reset_lists() {
+                    self.lists.clear();
+                }
             }
+        }
+        if self.screen.reset_lists() {
+            self.lists.clear();
         }
         presses.len()
     }
@@ -3438,6 +3575,16 @@ impl Entry {
         {
             hints.push(hint(&["Start"], words));
         }
+        if let Some(own) = self.screen.pad_hints(vm) {
+            hints.retain(|hint| hint.buttons != ["West"] && hint.buttons != ["North"]);
+            let after_a = hints
+                .iter()
+                .position(|hint| hint.buttons == ["South"])
+                .map_or(0, |at| at + 1);
+            for (at, (buttons, words)) in own.into_iter().enumerate() {
+                hints.insert(after_a + at, hint(buttons, words));
+            }
+        }
         let bar = self.screen.tab_bar(vm);
         if bar {
             hints.push(hint(
@@ -3589,7 +3736,12 @@ impl Entry {
         let steps: Vec<&Control> = (targets.iter().copied())
             .filter(|control| !self.bar_tab(&control.tag, vm))
             .collect();
-        if let Some(to) = toward(from, &steps, key) {
+        let to = toward(from, &steps, key).or_else(|| {
+            (self.screen.focus_wraps())
+                .then(|| round(from, &steps, key))
+                .flatten()
+        });
+        if let Some(to) = to {
             self.focus = Some(to.tag.clone());
         }
     }
@@ -3599,10 +3751,13 @@ impl Entry {
             return;
         };
         match self.rows(gui, vm, &tag) {
-            Some((count, _)) => {
-                let row = self.lists.get(&tag).map_or(0, |cursor| cursor.row);
-                if row < count
-                    && !self.is_section(gui, vm, &tag, row)
+            Some((count, _)) if count > 0 => {
+                let row = self
+                    .lists
+                    .get(&tag)
+                    .map_or(0, |cursor| cursor.row)
+                    .min(count - 1);
+                if !self.is_section(gui, vm, &tag, row)
                     && self.screen.list_mode(&tag) != ListMode::Scroll
                 {
                     // The screen knows the cell before it hears the row.
@@ -3612,6 +3767,7 @@ impl Entry {
                     self.screen.row(&tag, row, vm, out);
                 }
             }
+            Some(_) => {}
             None => {
                 if let Some(spec) = gui
                     .find(&tag)
@@ -3694,10 +3850,11 @@ impl Entry {
                     .unwrap_or(Cursor::default());
                 list.first = cursor.first.min(list.rows.len().saturating_sub(1));
                 list.follow &= !cursor.pinned;
-                let safe_row = if list.rows.get(cursor.row).is_some_and(|row| row.section) {
+                let clamped_row = cursor.row.min(list.rows.len().saturating_sub(1));
+                let safe_row = if list.rows.get(clamped_row).is_some_and(|row| row.section) {
                     list.rows.iter().position(|row| !row.section)
                 } else {
-                    (!list.rows.is_empty()).then_some(cursor.row)
+                    (!list.rows.is_empty()).then_some(clamped_row)
                 };
                 let hover_at = if top && !self.nav {
                     self.hovered
@@ -3717,7 +3874,7 @@ impl Entry {
                         };
                     }
                     ListMode::Select => {
-                        list.focused = None;
+                        list.focused = self.cursor_row(&control.tag, focused, safe_row);
                         if list.hover.is_none() {
                             list.hover = hover_at;
                         }

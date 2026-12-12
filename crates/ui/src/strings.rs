@@ -194,6 +194,8 @@ pub const CHEATS_HELP: &str = "Who can use cheat commands in the console: Off (n
 /// A save made after a console command changed the game, on the save
 /// screens.
 pub const CHEATS_USED: &str = "Cheats used";
+/// The save screens' time played, before its hours and minutes.
+pub const TIME_PLAYED: &str = "Time:";
 pub const COLLISION_RESTRICTED: &str = "Collision: Restricted";
 pub const COLLISION_LIMITED: &str = "Collision: Limited";
 pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world as in the original game. A jump cannot land on furniture or containers.\n\nLimited: A jump can land on tables, crates, containers and other objects.\n\nA change applies when you next start or load a game. In co-op, the host's collision applies.";
@@ -610,7 +612,7 @@ pub const KOTOR: &str = "KOTOR";
 pub const SITH_LORDS: &str = "The Sith Lords";
 pub const KOTOR_1: &str = "KOTOR 1";
 pub const KOTOR_2: &str = "KOTOR 2";
-pub const SOLO_TITLE: &str = "Play alone";
+pub const SOLO_TITLE: &str = "Single Player";
 pub const HOST_TITLE: &str = "Host a game";
 pub const PORT_HINT: &str = "Port: type to change";
 pub const CANCEL: &str = "Cancel";
@@ -629,6 +631,26 @@ pub const LOAD: &str = "Load";
 pub const RESTORE: &str = "Restore";
 pub const DELETE: &str = "Delete";
 pub const NO_SAVES: &str = "No saved games";
+/// The save screens' characters, bookmarks and select mode
+/// (`screens::save_groups`).
+pub const SWITCH_CHARACTERS: &str = "Switch Characters";
+pub const CHARACTERS: &str = "Characters";
+pub const OLD_SAVES: &str = "Old Save Game";
+pub const BOOKMARK: &str = "Bookmark";
+pub const REMOVE_BOOKMARK: &str = "Remove Bookmark";
+pub const UNBOOKMARK: &str = "Unbookmark";
+pub const SELECT_ALL: &str = "Select All";
+/// The pad's hint for Y on the save screens, apart from A's "Select".
+pub const SELECT_SAVES: &str = "Select Saves";
+pub const ALL: &str = "All";
+pub const RENAME: &str = "Rename";
+/// The pad's keyboard's keys (`keyboard`).
+pub const CAPS: &str = "Caps";
+pub const SPACE: &str = "Space";
+pub const DONE: &str = "Done";
+pub const DELETE_ONE_SAVE: &str = "Delete the selected saved game?";
+/// `{count}` is how many.
+pub const DELETE_SAVES: &str = "Delete the {count} selected saved games?";
 /// The loading screen's hint line while a new area waits for its shaders to
 /// compile for more than a second.
 pub const PREPARING_SHADERS: &str = "Preparing shaders. This takes longer the first time.";
