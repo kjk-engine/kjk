@@ -21,13 +21,14 @@
 //!   off the frame; seen across its longest side.
 //! - A party selection's companion: its `appearance.2da` body dressed by the
 //!   item in its body slot, as a creature in the world is
-//!   (`CreatureLoad::place_appearance`), standing at rest. In KOTOR 2 it
+//!   (`CreatureLoad::place_appearance`), standing at rest. In both games it
 //!   stands on the character sheet's stage with its alignment's cloud.
 //! - Character creation's class tiles: the body the tile's player portrait
 //!   gives its class (`portraits.2da`, reone's columns) in plain clothes,
 //!   idling on KOTOR 2's class selection stage with its smoke and lights
 //!   (`class_figure`); and the character being made, whole on its sheet and
-//!   its head on the portrait picker (`made_figure`).
+//!   its head on the portrait picker, each with its stage's smoke behind it
+//!   (`made_figure`).
 //! - A model by name (the galaxy map's planet and galaxy): its `default`
 //!   clip, seen from its `camerahook` (else its front), as tall as it is
 //!   drawn, with its own emitters, lit by its own lights (a planet's aurora
@@ -205,19 +206,6 @@ struct Stage {
     lights: Vec<GpuLight>,
     /// The light the view's moving meshes take from every side.
     ambient: [f32; 3],
-}
-
-impl Stage {
-    /// A stage of `lights` alone; none without lights (the view is lit
-    /// flat).
-    fn lit(lights: Vec<GpuLight>) -> Option<Stage> {
-        (!lights.is_empty()).then(|| Stage {
-            emitters: Vec::new(),
-            textures: BTreeMap::new(),
-            lights,
-            ambient: [0.0; 3],
-        })
-    }
 }
 
 /// A view's models and their textures, and how to see them.
@@ -724,11 +712,13 @@ fn class_figure(
 /// A creature of `appearance.2da` row `appearance` dressed in `armour` (its
 /// body slot's item; none: nothing) and for its alignment `good_evil` as
 /// the world dresses one, read on the task pool (the party selection's
-/// companion). In KOTOR 2 the companion stands on the character sheet's
-/// stage, facing its camera, with the cloud of its alignment behind it
-/// (`on_stage`). In KOTOR 1 the original shows a flat portrait there, so
-/// the companion faces +Y as a model does at rest, is framed whole, and
-/// has no stage and no cloud.
+/// companion). The companion stands on the character sheet's stage, facing
+/// its camera, with the cloud of its alignment behind it (`on_stage`), as
+/// in KOTOR 2. KOTOR 1's original shows a flat portrait there, but kjk
+/// draws KOTOR 2's party selection for both games, so a KOTOR 1 companion
+/// stands on the stage too. Where the campaign has no such stage, the
+/// companion faces +Y as a model does at rest, is framed whole, and has no
+/// stage and no cloud.
 fn creature_figure(
     resolver: Resolver,
     game: Game,
@@ -737,7 +727,8 @@ fn creature_figure(
 ) -> Task<Result<Ready, String>> {
     AsyncComputeTaskPool::get().spawn(async move {
         let mut models = Vec::new();
-        let on_the_stage = game == Game::Kotor2;
+        // The stage is read again in `on_stage`, from the models kept.
+        let on_the_stage = viewer::model_arc(&resolver, STAGE)?.is_some();
         // The stage's camera looks from +X.
         let facing = if on_the_stage {
             0.0
@@ -819,7 +810,8 @@ fn placed_body(
 /// `cgbody_light` seen from its `camerahook` 1.1 high each way; or its head
 /// on `cghead_light` from `camerahookm` (`camerahookf` for a woman) 0.2
 /// high, the body lowered by its own `camerahook`'s height. Lit by the
-/// stage's lights.
+/// stage's lights. The stage's smoke stands behind it in the stage's
+/// `default` pose, as behind the class tiles (`class_figure`).
 fn made_figure(
     resolver: Resolver,
     game: Game,
@@ -849,6 +841,11 @@ fn made_figure(
             .iter()
             .map(|light| posed_light(&stage, light, None))
             .collect();
+        let default = stage.animations.iter().find(|clip| clip.name == "default");
+        let smoke = Stage {
+            lights,
+            ..stage_of(&resolver, &stage, default)
+        };
         let (textures, _) = viewer::textures(&resolver, &models);
         Ok(Ready {
             models,
@@ -858,7 +855,7 @@ fn made_figure(
                 half,
                 lens: None,
             },
-            stage: Stage::lit(lights),
+            stage: (!smoke.emitters.is_empty() || !smoke.lights.is_empty()).then_some(smoke),
         })
     })
 }
