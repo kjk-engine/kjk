@@ -528,7 +528,14 @@ pub(crate) fn detect(
             }
         }
     }
-    party_sight(view, state, out, (&party[..], &found_now[..]), &standing, book);
+    party_sight(
+        view,
+        state,
+        out,
+        (&party[..], &found_now[..]),
+        &standing,
+        book,
+    );
 }
 
 /// Whether a creature of `looker` faction leaves a trap of `trap` faction
