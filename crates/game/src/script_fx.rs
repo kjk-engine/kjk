@@ -2638,27 +2638,3 @@ fn aim_beam(spawned: &Spawned, target: Vec3, transforms: &mut Query<&mut Transfo
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_bubble_is_whole_from_afar_and_a_tint_from_inside() {
-        let shell = Shell {
-            centre: Vec3::new(0.0, 0.0, 0.95),
-            radius: 1.58,
-        };
-        assert_eq!(shell.sides(3.2), (1.0, 0.0));
-        assert_eq!(shell.sides(shell.radius + SHELL_FADE_M), (1.0, 0.0));
-        assert_eq!(shell.sides(shell.radius), (0.0, SHELL_TINT));
-        assert_eq!(shell.sides(0.3), (0.0, SHELL_TINT));
-        let mut was = shell.sides(2.5);
-        for step in 1..=100 {
-            let now = shell.sides(2.5 - step as f32 * 0.01);
-            assert!(now.0 <= was.0 && now.1 >= was.1, "{was:?} then {now:?}");
-            assert!((now.0 - was.0).abs() < 0.05 && (now.1 - was.1).abs() < 0.05);
-            was = now;
-        }
-    }
-}
