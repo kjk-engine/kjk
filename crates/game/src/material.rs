@@ -3840,7 +3840,6 @@ pub struct OdysseyKey {
     blend: Option<BlendState>,
     depth_write: bool,
     culled: bool,
-    /// Drawn from both sides at alphas of their own (`OdysseyMaterial::sided`).
     sided: bool,
     particles: bool,
     listed_quads: bool,
