@@ -652,14 +652,56 @@ pub(crate) struct Tracker {
     pub query_sets: QuerySetTracker,
 }
 
+/// kjk: emptied buffer and texture trackers kept for new command buffers.
+/// A command buffer's trackers hold an entry for every buffer and texture of
+/// the device, so a new pair would be allocated and filled for each command
+/// buffer, and dropping it would pass over every entry. A tracker from this
+/// pool already has its tables and is emptied member by member.
+static TRACKER_POOL: parking_lot::Mutex<Vec<(BufferTracker, TextureTracker)>> =
+    parking_lot::const_mutex(Vec::new());
+
+/// The most trackers the pool keeps, about a frame's command buffers and
+/// compute passes.
+const TRACKER_POOL_CAP: usize = 96;
+
+impl Drop for Tracker {
+    fn drop(&mut self) {
+        let mut pool = TRACKER_POOL.lock();
+        if pool.len() < TRACKER_POOL_CAP {
+            let empty = (
+                BufferTracker::new(wgt::BufferUses::empty()),
+                TextureTracker::new(wgt::TextureUses::empty()),
+            );
+            let (mut buffers, mut textures) = (
+                mem::replace(&mut self.buffers, empty.0),
+                mem::replace(&mut self.textures, empty.1),
+            );
+            buffers.clear(wgt::BufferUses::empty());
+            textures.clear(wgt::TextureUses::empty());
+            pool.push((buffers, textures));
+        }
+    }
+}
+
 impl Tracker {
     pub fn new(
         ordered_buffer_usages: wgt::BufferUses,
         ordered_texture_usages: wgt::TextureUses,
     ) -> Self {
+        let (buffers, textures) = match TRACKER_POOL.lock().pop() {
+            Some((mut buffers, mut textures)) => {
+                buffers.clear(ordered_buffer_usages);
+                textures.clear(ordered_texture_usages);
+                (buffers, textures)
+            }
+            None => (
+                BufferTracker::new(ordered_buffer_usages),
+                TextureTracker::new(ordered_texture_usages),
+            ),
+        };
         Self {
-            buffers: BufferTracker::new(ordered_buffer_usages),
-            textures: TextureTracker::new(ordered_texture_usages),
+            buffers,
+            textures,
             blas_s: BlasTracker::new(),
             tlas_s: StatelessTracker::new(),
             views: StatelessTracker::new(),

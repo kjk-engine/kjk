@@ -163,6 +163,20 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    pass's start and one at its end, and is listed with its label. So the
    server times every pass with no timing code in the passes. While no range
    is open, a pass is left as it is, at the cost of one atomic load.
+4. `src/track/mod.rs`, `src/track/metadata.rs`, `src/track/buffer.rs` and
+   `src/track/texture.rs`: command buffers reuse their resource trackers.
+   A command buffer's tracker holds one entry for every buffer and every
+   texture of the device, not only for those it uses. Upstream, each new
+   command buffer allocates and fills these tables, and dropping it walks
+   every entry. The usage scope of each pass is cleared and filled again in
+   the same way. With the thousands of resources of an area and about 30
+   command buffers a frame, this was a large part of the render thread's
+   fixed cost on Vulkan. Now a dropped `Tracker` empties only the entries of
+   the resources it used and goes back to a pool of up to 96, and
+   `Tracker::new` takes one from that pool. A usage scope's `clear` also
+   resets only its members. `ResourceMetadata` drops only its members. The
+   entries of resources that are not members keep the value that `set_size`
+   gives new entries, as before, so trackers behave as new ones.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second
@@ -170,6 +184,8 @@ can be removed once upstream `wgpu-core` stops opening empty pre-pass and
 transit command buffers on Metal. The third has no upstream equivalent. It
 must be carried again with every wgpu upgrade for as long as kjk keeps its
 perf server.
+The fourth can be removed once upstream `wgpu-core` stops allocating and
+walking a full tracker for every command buffer.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
