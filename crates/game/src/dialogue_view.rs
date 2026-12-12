@@ -69,7 +69,7 @@ use crate::pad::{PadPresses, Prompts};
 use crate::scene::{Animator, SceneContent, SceneModel};
 use crate::settings::{Action as KeyAction, KeyMap};
 use crate::sim_host::{AuthoritySnapshot, OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
-use crate::sound::{Added, Cue, Cues, Forget, Hush};
+use crate::sound::{Added, Cue, Cues, Forget, Hush, HushAll};
 use crate::ui_view::{Ui, UiOpen};
 
 const DIGITS: [(KeyCode, KeyCode); 9] = [
@@ -108,6 +108,9 @@ pub(crate) struct ReplyInput {
     pub focus: u8,
     pub scroll: usize,
     pub pick: Option<Pick>,
+    /// The line (its conversation, entry and the moment it was shown) that
+    /// this player's last skip ends: its voice stops at once (`show`).
+    skipped: Option<(u32, u32, u64)>,
     line: Option<Line>,
     wheel_accum: f32,
     pointed: Option<(Line, u8)>,
@@ -838,6 +841,7 @@ fn show(
         ResMut<Forget>,
         ResMut<Hush>,
     ),
+    mut hush_all: ResMut<HushAll>,
     (input, watching, map): (Res<ReplyInput>, Res<Watching>, Prompts),
     mut logged: Local<Option<(u32, u32, bool)>>,
     mut logged_pick: Local<LoggedPick>,
@@ -1014,8 +1018,10 @@ fn show(
         return;
     };
     // A line played or skipped: its voice and lips stop, including any
-    // in-flight decode that has not yet started playing.
-    if talk.until_ms == u64::MAX {
+    // in-flight decode that has not yet started playing. A skip this player
+    // sent that ends the line stops them at once, before the world has
+    // ended the line and the next one arrives.
+    if talk.until_ms == u64::MAX || input.skipped == Some((talk.id, talk.entry, talk.shown_ms)) {
         stop_active_line(&mut screen, &mut hush.0);
     }
     if let Some(mut pending) = screen.pending_voice.take() {
@@ -1079,6 +1085,9 @@ fn show(
         return;
     }
     screen.showing = Some(key);
+    // A conversation's line cuts off a bark's voice when it begins, as in
+    // both games: the newest line is the one heard (`bark_view`).
+    hush_all.0.push(Channel::Bark);
     // The line's voice and lips.
     let speaker = SimId(talk.speaker.0);
     let voice = swap.level.scripts().and_then(|library| {
@@ -1264,7 +1273,11 @@ fn answer(
         With<bevy::window::PrimaryWindow>,
     >,
     (presented, authority): (Res<PresentedSnapshot>, Option<Res<AuthoritySnapshot>>),
-    (own, swap): (Option<Res<OwnSeat>>, Option<Res<SceneSwap>>),
+    (own, swap, rules): (
+        Option<Res<OwnSeat>>,
+        Option<Res<SceneSwap>>,
+        Option<Res<crate::profile::ActiveRules>>,
+    ),
     watching: Res<Watching>,
     map: Option<Res<KeyMap>>,
     (mut ui, open, mut intents): (
@@ -1400,6 +1413,27 @@ fn answer(
         if clicked || confirmed || (clicked && pointer_hit == Some(ui::over_play::DialogHit::Skip))
         {
             input.pick = Some(Pick::Skip);
+            // A skip the world will take stops the line's voice now, not
+            // when the next line arrives (`show`).
+            let skip_after_ms = rules
+                .as_deref()
+                .map_or(rules::DEFAULTS.dialogue.lines.skip_after_ms, |rules| {
+                    rules.0.dialogue.lines.skip_after_ms
+                });
+            let ends = swap
+                .as_deref()
+                .and_then(|swap| swap.level.scripts())
+                .is_some_and(|library| {
+                    sim::script::dialogue::skip_ends_line(
+                        library,
+                        talk,
+                        snapshot.time_ms,
+                        skip_after_ms,
+                    )
+                });
+            if ends {
+                input.skipped = Some((talk.id, talk.entry, talk.shown_ms));
+            }
             take(&mut swallowed);
         }
         return;

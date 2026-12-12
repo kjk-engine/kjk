@@ -79,10 +79,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
             continue;
         }
         let library = step.library;
-        let skippable = now >= c.shown_ms + skip_after_ms
-            && library
-                .dialogue(&c.dialog)
-                .is_some_and(|dlg| skippable(dlg, c.entry));
+        let skippable = super::skip_ends_line(library, c, now, skip_after_ms);
         // Its listener answers as soon as replies are offered (the line
         // played, `offer_replies`); another once the replies are up
         // (one sent for the line before, arriving late, takes nothing).
@@ -116,7 +113,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
                     step.mark(seat, answer.by, nth);
                 }
             }
-            Pick::Skip if !waiting && skippable && answer.by != ObjectId::INVALID => {
+            Pick::Skip if skippable && answer.by != ObjectId::INVALID => {
                 answered.push(id);
                 step.played(id);
             }

@@ -63,7 +63,9 @@ impl Bus {
 /// which only add. `Mod(tag, slot)` isolates each view mod's channels from
 /// base-game channels and from other view mods. `OneShot` is shared
 /// globally across all entities (matching K1/TSL's `m_pOneShotStream` for
-/// `c_`/`p_`/`n_` 3D scripted sounds).
+/// `c_`/`p_`/`n_` 3D scripted sounds). `Bark` is shared globally too: a
+/// bark's voice (a line over someone's head, outside a conversation) cuts
+/// off the bark voice playing, whoever said it, as both games do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -73,6 +75,7 @@ pub enum Channel {
     Body,
     Mod(u32, u8),
     OneShot,
+    Bark,
 }
 
 impl Channel {
@@ -86,7 +89,13 @@ impl Channel {
     }
 
     fn is_global(self) -> bool {
-        self == Channel::OneShot
+        matches!(self, Channel::OneShot | Channel::Bark)
+    }
+
+    /// Whether it is a voice: heard on the voice bus, and kept while out of
+    /// earshot, so that it is heard again when its speaker comes back.
+    fn is_voice(self) -> bool {
+        matches!(self, Channel::Voice | Channel::Bark)
     }
 }
 
@@ -526,6 +535,20 @@ impl Mixer {
         });
     }
 
+    /// Stops every sound in `channel` now, whoever's it is, and any waiting
+    /// to start there: the barks' voices when a conversation's line
+    /// begins.
+    pub fn stop_channel(&mut self, channel: Channel) {
+        self.queue.retain(|(_, sound)| sound.channel != channel);
+        self.voices.retain_mut(|voice| {
+            let stop = voice.channel == channel;
+            if stop {
+                voice.handle.stop(Tween::default());
+            }
+            !stop
+        });
+    }
+
     /// Who hears from now on.
     pub fn listen(&mut self, listener: Listener) {
         self.listener = listener;
@@ -735,9 +758,10 @@ impl Mixer {
             .volume(volume)
             .panning(panning)
             .playback_rate(PlaybackRate(sound.rate));
-        let bus = match sound.channel {
-            Channel::Voice => Bus::Voice,
-            _ => Bus::Effects,
+        let bus = if sound.channel.is_voice() {
+            Bus::Voice
+        } else {
+            Bus::Effects
         };
         let Ok(handle) = self.track(bus).play(data) else {
             return;
@@ -777,7 +801,7 @@ impl Mixer {
                 return false;
             }
             let (left, right) = spatial::gains(&listener, &voice.emitter);
-            if left == 0.0 && right == 0.0 && voice.channel != Channel::Voice {
+            if left == 0.0 && right == 0.0 && !voice.channel.is_voice() {
                 voice.handle.stop(Tween::default());
                 return false;
             }

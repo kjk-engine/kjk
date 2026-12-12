@@ -460,6 +460,14 @@ approval. It checks that a pause of eight hours, as when a computer sleeps
 with the game running, moves the game by one frame at most, and that the
 next frame steps as many ticks as it would on a fresh clock. It is not an approved test, and it
 runs only through `kjk sim probes --only crash`.
+The probe `bark_voices_share_one_slot` of the group "sound pause" was
+proposed 2026-12-12 and awaits approval. It checks that a speech bubble's
+voice line stops when another character's speech bubble line starts, so
+that only the newest line plays. It also checks that stopping the speech
+bubbles' lines, as a conversation's line does when it begins, stops a line
+that plays and a line that waits to start, and leaves the conversation's
+voice playing. It is not an approved test, and it runs only through
+`kjk sim probes --only "sound pause"`.
 `untextured_mesh_drawn` (issue 441) was proposed 2026-11-16 and awaits
 approval. `stance_sets_sim` was changed 2026-11-16 for issue 514, and the
 change awaits approval. `sound_device_layouts` (issue 402) was proposed

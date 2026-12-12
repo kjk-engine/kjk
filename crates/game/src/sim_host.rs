@@ -488,8 +488,10 @@ impl Waited {
     }
 }
 
-/// The world waits this frame (a movie up, a break): every sound but the
-/// beds is paused where it was (`sound`).
+/// The world waits this frame (a movie up, a break), or a menu that holds
+/// the world is on screen: every sound but the beds is paused where it was
+/// (`sound`). A menu pauses the sounds from the frame it opens, even while
+/// the world still steps to take an action that was waiting.
 #[derive(Resource, Default)]
 pub struct Frozen(pub bool);
 
@@ -3750,12 +3752,14 @@ fn advance(
     let live = matches!(authority.source, Source::Live { .. });
     let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
-    let menu_up = live
+    // A menu on screen pauses the sounds at once (`Frozen`). The world
+    // waits for it once no action waits to be taken.
+    let menu_shown = live
         && matches!(authority.driver, Driver::Player(None))
         && ui
             .as_deref()
-            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
-        && !authority.solo.action_waiting();
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack));
+    let menu_up = menu_shown && !authority.solo.action_waiting();
     let unseen = picture
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
@@ -3806,7 +3810,7 @@ fn advance(
     }
     let installing = authority.job.is_some();
     authority.solo.hold(waiting);
-    frozen.0 = waiting;
+    frozen.0 = waiting || menu_shown;
     authority.solo.pump();
     let playing = authority.solo.playing();
     if !playing && authority.is_checked_in() {

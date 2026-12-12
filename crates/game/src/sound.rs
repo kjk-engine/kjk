@@ -404,6 +404,11 @@ pub struct Sounding(pub BTreeSet<String>);
 #[derive(Resource, Default)]
 pub struct Hush(pub Vec<(SimId, Channel)>);
 
+/// Slots to silence now for everyone, before this frame's cues: the barks'
+/// voices when a conversation's line begins (`Channel::Bark`).
+#[derive(Resource, Default)]
+pub struct HushAll(pub Vec<Channel>);
+
 /// Each part of the mix's volume (0 silent, 1 as mixed), as the options
 /// set them (`settings`); all 1 where there are no options.
 #[derive(Resource, Debug, Clone, PartialEq)]
@@ -524,6 +529,11 @@ pub fn install(app: &mut World, bank: Bank) {
             },
             |w: &mut World| {
                 if let Some(mut r) = w.get_resource_mut::<Hush>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<HushAll>() {
                     r.0.clear();
                 }
             },
@@ -695,6 +705,7 @@ impl Plugin for SoundPlugin {
             .init_resource::<Sounding>()
             .init_resource::<Added>()
             .init_resource::<Hush>()
+            .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
             // After the views have asked, in `PostUpdate`.
@@ -721,7 +732,12 @@ fn mix(
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
-    (mut cues, mut loops, mut beds): (ResMut<Cues>, ResMut<Loops>, ResMut<Beds>),
+    (mut cues, mut loops, mut beds, mut hush_all): (
+        ResMut<Cues>,
+        ResMut<Loops>,
+        ResMut<Beds>,
+        ResMut<HushAll>,
+    ),
     (mut added, mut hush, mut forget, mut sounding): (
         ResMut<Added>,
         ResMut<Hush>,
@@ -766,6 +782,7 @@ fn mix(
         loops.0.clear();
         beds.0.clear();
         hush.0.clear();
+        hush_all.0.clear();
         heard_now.0.clear();
         return;
     };
@@ -776,6 +793,9 @@ fn mix(
     }
     for (who, channel) in hush.0.drain(..) {
         mixer.stop(who.0, channel);
+    }
+    for channel in hush_all.0.drain(..) {
+        mixer.stop_channel(channel);
     }
     // The game's time and what the world waited for movies and breaks; a
     // viewer's, its scene's; the menu's, real time. A movie up, or a break,
