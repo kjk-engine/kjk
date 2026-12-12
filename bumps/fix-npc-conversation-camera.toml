@@ -1,0 +1,9 @@
+sim = "a conversation between two non-players keeps its other party (`Conversation::partner`), and a line with no listener falls back to it"
+
+[formats]
+snapshot = "a conversation keeps its other party when two non-players converse (`Conversation::partner`)."
+save = "a conversation and a conversation asked for keep their other party when two non-players converse (`Conversation::partner`, `Start::partner`)."
+
+[migrations]
+snapshot = "an old snapshot's conversations read `partner = INVALID`: their lines fall back to the player, as they did when the snapshot was taken"
+save = "an old save's conversations and starts read `partner = INVALID`: their lines fall back to the player, as they did when the game was saved"

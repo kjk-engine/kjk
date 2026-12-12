@@ -824,6 +824,7 @@ fn talk_while_playing() -> Result<Result<String, String>, String> {
         owner: ObjectId(owner),
         pc: ObjectId(player),
         asker: ObjectId(player),
+        partner: ObjectId::INVALID,
         dialog: "probe_talk".into(),
         bark: false,
         cue: None,

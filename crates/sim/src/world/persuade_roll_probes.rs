@@ -109,6 +109,7 @@ fn shown(dialog: &str, roll: i32, altered: bool) -> Result<Vec<u32>, String> {
         owner: ObjectId(owner),
         pc: ObjectId(main_character),
         asker: ObjectId(main_character),
+        partner: ObjectId::INVALID,
         dialog: dialog.into(),
         bark: false,
         cue: None,

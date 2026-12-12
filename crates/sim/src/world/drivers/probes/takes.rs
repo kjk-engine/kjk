@@ -271,6 +271,7 @@ fn talk(world: &mut SimWorld, owner: SimId, pc: SimId, party: bool) -> bool {
         owner: ObjectId(owner.0),
         pc: ObjectId(pc.0),
         asker: ObjectId(pc.0),
+        partner: ObjectId::INVALID,
         dialog: DIALOG.into(),
         bark: false,
         cue: None,
