@@ -22,8 +22,11 @@ use bevy::winit::WinitPlugin;
 /// The schedules run on one thread: the main app's, the render
 /// schedule and the render graph's (measured 2026-11-07, 1920x1080 on a
 /// Ryzen 7 3700X: Harbinger 130 to 141 fps, the Dune Sea 219 to 230; the
-/// extract schedule on one thread was slower).
-const DEFAULT: &str = "main,render,graph";
+/// extract schedule on one thread was slower). `allmain` adds the main
+/// app's other schedules (2026-12-13, perf server: the Nar Shaddaa slice
+/// and the Taris cantina 0.04 to 0.48 ms a frame faster on an i7-8700K with
+/// Vulkan, the slice on an M4 Max the same to 0.13 ms faster).
+const DEFAULT: &str = "main,allmain,render,graph";
 
 /// Whether the window's surface must be made on the main thread, as Bevy
 /// has it for these.
