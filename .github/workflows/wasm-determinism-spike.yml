@@ -1,0 +1,78 @@
+name: wasm-determinism-spike
+
+# Manual 3-OS determinism verification for Spike #8 (also runs on PRs that touch
+# spikes/wasm-dogfood/** or this workflow file so docs/normal PRs stay untouched).
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths:
+      - "spikes/wasm-dogfood/**"
+      - ".github/workflows/wasm-determinism-spike.yml"
+
+concurrency:
+  group: wasm-spike-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  determinism:
+    name: wasm-dogfood (${{ matrix.os }})
+    if: github.event.action != 'closed'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Toolchain & WASM target
+        run: |
+          rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: wasm-dogfood-${{ matrix.os }}
+          workspaces: |
+            spikes/wasm-dogfood/guests
+            spikes/wasm-dogfood
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build Rust WASM guests
+        working-directory: spikes/wasm-dogfood/guests
+        run: >
+          cargo build --release --target wasm32-unknown-unknown
+          -p kjk-combat-core -p mod-force-crush -p mod-sith-bleed -p kjk-combat-wit
+
+      - name: Run Spike #8 host runner & record BLAKE3 digests
+        working-directory: spikes/wasm-dogfood
+        run: cargo run --release -- --write-digests digests-${{ matrix.os }}.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.os }}
+          path: spikes/wasm-dogfood/digests-${{ matrix.os }}.txt
+
+  cross-os-compare:
+    name: verify bit-exact cross-OS BLAKE3
+    needs: determinism
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: digests
+
+      - name: Assert identical BLAKE3 across Linux, Windows, macOS
+        run: |
+          cat digests/digests-ubuntu-latest/digests-ubuntu-latest.txt
+          diff -u digests/digests-ubuntu-latest/digests-ubuntu-latest.txt digests/digests-windows-latest/digests-windows-latest.txt
+          diff -u digests/digests-ubuntu-latest/digests-ubuntu-latest.txt digests/digests-macos-latest/digests-macos-latest.txt
+          echo "Cross-OS bit-exact BLAKE3 parity verified across ubuntu-latest, windows-latest, and macos-latest."
