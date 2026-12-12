@@ -20,8 +20,9 @@ use crate::paint::ControlState;
 use crate::screen::{Screen, ScreenId};
 use crate::screens::campaign;
 use crate::screens::main_menu::SEATS;
+use crate::screens::save_groups::planet_and_area;
 use crate::screens::save_groups::{self, Browse};
-use crate::screens::save_load::{cheats, pc_name, screenshot};
+use crate::screens::save_load::{pc_name, screenshot, time_played};
 use crate::screens::tab::{enabled, hidden, text};
 use crate::strings;
 use crate::vm::{SaveView, ViewModel};
@@ -76,6 +77,13 @@ impl NewOrLoad {
     fn save<'v>(&self, vm: &'v ViewModel) -> Option<&'v SaveView> {
         let index = self.pointed.checked_sub(1)?;
         self.browse.shown(vm).get(index).copied()
+    }
+
+    /// The area's name of the save pointed at, or of a new game's first
+    /// area.
+    fn area<'v>(&self, vm: &'v ViewModel) -> &'v str {
+        self.save(vm)
+            .map_or(vm.new_game.area.as_str(), |save| save.area.as_str())
     }
 
     /// A new game's character made (of the campaign picked when both
@@ -140,19 +148,21 @@ impl Screen for NewOrLoad {
                 disabled: self.refused.as_ref() == Some(&self.port.text),
                 ..ControlState::default()
             },
-            "LBL_PLANETNAME" => text(
-                self.save(vm)
-                    .map_or(vm.new_game.area.as_str(), |save| save.area.as_str()),
-            ),
+            "LBL_PLANETNAME" => text(planet_and_area(self.area(vm)).0),
             "LBL_AREANAME" if self.host => text(strings::PORT_HINT),
-            "LBL_AREANAME" => text(self.save(vm).map_or("", |save| save.when.as_str())),
+            "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
             "LBL_SCREENSHOT" => screenshot(Some(
                 self.save(vm)
                     .map_or(vm.new_game.module.as_str(), |save| save.module.as_str()),
             )),
-            "LBL_TIMEPLAYED" => cheats(self.save(vm)),
+            "LBL_TIMEPLAYED" => time_played(self.save(vm)),
             "LBL_PCNAME" => text(pc_name(&self.browse, self.save(vm), vm)),
-            "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "CB_CLOUDSAVE" => hidden(),
+            // The party in the save pointed at. A new game has none yet.
+            tag @ ("LBL_PM1" | "LBL_PM2" | "LBL_PM3") => save_groups::party_box(
+                tag,
+                self.save(vm).map_or(&[][..], |save| save.party.as_slice()),
+            ),
+            "CB_CLOUDSAVE" => hidden(),
             "BTN_DELETE" if self.host => text(format!("{} {}", strings::SEATS, self.seats)),
             "BTN_DELETE" if self.browse.selecting => self.browse.delete_state(vm),
             "BTN_DELETE" => ControlState {

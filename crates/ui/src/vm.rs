@@ -1170,6 +1170,14 @@ pub struct SaveView {
     pub pc: String,
     /// The player bookmarked it (`saves::Meta::bookmarked`).
     pub bookmarked: bool,
+    /// The portraits of the party members when it was saved, the leader's
+    /// first (`saves::Meta::party`). Empty for a save made before saves
+    /// recorded their party.
+    pub party: Vec<String>,
+    /// How long the game had been played when it was saved, in seconds
+    /// (`saves::Meta::played`). None for a save made before saves recorded
+    /// it.
+    pub played: Option<u64>,
 }
 
 /// One screen module of the UI catalogue as its list shows it: its status

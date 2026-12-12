@@ -51,7 +51,7 @@ use crate::keyboard::{self, Keyboard, Pressed, ShapedFor};
 use crate::paint::{ControlState, ListView, Look, Row};
 use crate::screen::{Screen, ScreenId};
 use crate::screens::message::Message;
-use crate::screens::tab::text;
+use crate::screens::tab::{image, text};
 use crate::skin::Source;
 use crate::strings;
 use crate::vm::{SaveView, ViewModel};
@@ -252,6 +252,12 @@ impl Browse {
             let words = match &save.from {
                 Some(from) => format!("{} (from {from})", save.name),
                 None => save.name.clone(),
+            };
+            // When it was saved, on a line under its name, as KOTOR 2's
+            // rows show it.
+            let words = match save.when.as_str() {
+                "" => words,
+                when => format!("{words}\n{when}"),
             };
             let mark = save.bookmarked.then(|| crate::icons::BOOKMARK.to_string());
             let picked = self.selecting && self.picked.contains(&save.id);
@@ -543,6 +549,42 @@ impl Browse {
             proto.own.pulse = Some(true);
         }
     }
+}
+
+/// An area's name split as KOTOR 2's save screens show it. The part before
+/// the first " - " is the planet, shown over the bottom of the save's
+/// picture. The rest is the area, shown under the picture. A name with no
+/// " - " is shown whole as the planet, and the area is left empty.
+pub fn planet_and_area(name: &str) -> (&str, &str) {
+    [" - ", " \u{2013} ", " \u{2022} "]
+        .iter()
+        .find_map(|between| name.split_once(between))
+        .map_or((name.trim(), ""), |(planet, area)| {
+            (planet.trim(), area.trim())
+        })
+}
+
+/// A party box under the save's picture (`LBL_PM1`, `LBL_PM2` or
+/// `LBL_PM3`), for `party`: the portraits of the party members, the
+/// leader's first. `LBL_PM1` shows the leader, as KOTOR 2's save screens
+/// do, and the other two show the companions. A box with no member stays
+/// empty, its frame drawn.
+pub fn party_box(tag: &str, party: &[String]) -> ControlState {
+    let at = match tag {
+        "LBL_PM1" => 0,
+        "LBL_PM2" => 1,
+        _ => 2,
+    };
+    image(party.get(at).cloned())
+}
+
+/// The portraits of the party playing now, the leader's first, as the
+/// save screens show them for a save about to be made.
+pub fn party_now(vm: &ViewModel) -> Vec<String> {
+    vm.party
+        .iter()
+        .filter_map(|member| member.portrait.clone())
+        .collect()
 }
 
 /// `list` moved down by `by` layout pixels and made shorter by as much,

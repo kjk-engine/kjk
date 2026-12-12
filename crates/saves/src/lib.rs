@@ -156,6 +156,19 @@ pub struct Meta {
     /// one keeps the bookmark.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bookmarked: bool,
+    /// The portraits of the party members when it was saved, the leader's
+    /// first, as the HUD drew them (`portraits.2da`'s textures). The save
+    /// screens show them under the save's picture. Empty in a save from
+    /// before it, and left out of `meta.json` then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub party: Vec<String>,
+    /// How long the game had been played when it was saved, in seconds,
+    /// counted from its new game across every save it was loaded from. The
+    /// save screens show it as "Time: 1H 43M". None in a save from before
+    /// it, and in a save of a game loaded from such a save, whose earlier
+    /// time is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played: Option<u64>,
 }
 
 /// The key the save screens group a save's character by: the number made

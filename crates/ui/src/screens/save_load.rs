@@ -21,7 +21,7 @@ use crate::keyboard::Pressed;
 use crate::paint::ControlState;
 use crate::screen::{Screen, ScreenId};
 use crate::screens::message::Message;
-use crate::screens::save_groups::{self, Browse, NameBox};
+use crate::screens::save_groups::{self, Browse, NameBox, planet_and_area};
 use crate::screens::tab::{enabled, hidden, image, text};
 use crate::skin::Source;
 use crate::strings;
@@ -30,13 +30,28 @@ use crate::vm::{SaveView, ViewModel};
 /// "Are you sure you want to overwrite the save game?"
 const OVERWRITE: u32 = 1591;
 
-/// KOTOR 2's time played label, which kjk does not fill: "Cheats used" for
-/// a save that a console command changed, hidden for any other.
-pub(crate) fn cheats(save: Option<&SaveView>) -> ControlState {
-    match save.is_some_and(|save| save.cheats) {
-        true => text(strings::CHEATS_USED),
-        false => hidden(),
-    }
+/// KOTOR 2's time played label: the save's time played in whole hours and
+/// minutes, "Time: 1H 43M", as KOTOR 2 shows it. A save from before saves
+/// recorded their time played shows when it was saved there instead.
+/// "Cheats used" follows either for a save that a console command changed.
+pub(crate) fn time_played(save: Option<&SaveView>) -> ControlState {
+    let Some(save) = save else {
+        return hidden();
+    };
+    let time = match save.played {
+        Some(seconds) => format!(
+            "{} {}H {}M",
+            strings::TIME_PLAYED,
+            seconds / 3600,
+            seconds / 60 % 60
+        ),
+        None => save.when.clone(),
+    };
+    text(match (save.cheats, time.is_empty()) {
+        (false, _) => time,
+        (true, true) => strings::CHEATS_USED.to_string(),
+        (true, false) => format!("{time}, {}", strings::CHEATS_USED),
+    })
 }
 
 /// A module's loading image, where the save's screenshot would be.
@@ -76,6 +91,14 @@ impl SaveLoad {
             self.pointed
         };
         self.browse.shown(vm).get(index).copied()
+    }
+
+    /// The area's name of the save pointed at, or of the place played for a
+    /// new save.
+    fn area<'v>(&self, vm: &'v ViewModel) -> &'v str {
+        self.save(vm)
+            .or(vm.here.as_ref().filter(|_| self.saving))
+            .map_or("", |save| save.area.as_str())
     }
 
     fn act(&mut self, vm: &ViewModel, out: &mut Vec<Intent>) {
@@ -135,18 +158,20 @@ impl Screen for SaveLoad {
                 self.browse
                     .list(self.saving.then_some(strings::NEW_SAVE), vm, self.pointed)
             }
-            "LBL_PLANETNAME" => text(
-                save.or(vm.here.as_ref().filter(|_| self.saving))
-                    .map_or("", |save| save.area.as_str()),
-            ),
-            "LBL_TIMEPLAYED" => cheats(save),
+            "LBL_PLANETNAME" => text(planet_and_area(self.area(vm)).0),
+            "LBL_AREANAME" => text(planet_and_area(self.area(vm)).1),
+            "LBL_TIMEPLAYED" => time_played(save),
             "LBL_PCNAME" => text(pc_name(&self.browse, save, vm)),
-            "LBL_PM1" | "LBL_PM2" | "LBL_PM3" | "CB_CLOUDSAVE" => hidden(),
-            "LBL_AREANAME" => match (save, &vm.here) {
-                (Some(save), _) => text(&save.when),
-                (None, Some(here)) if self.saving => text(&here.area),
-                _ => text(""),
+            // The party in the save pointed at, or the party now for a new
+            // save.
+            tag @ ("LBL_PM1" | "LBL_PM2" | "LBL_PM3") => match save {
+                Some(save) => save_groups::party_box(tag, &save.party),
+                None if self.saving && vm.here.is_some() => {
+                    save_groups::party_box(tag, &save_groups::party_now(vm))
+                }
+                None => save_groups::party_box(tag, &[]),
             },
+            "CB_CLOUDSAVE" => hidden(),
             "LBL_SCREENSHOT" => screenshot(
                 save.or(vm.here.as_ref().filter(|_| self.saving))
                     .map(|save| save.module.as_str()),

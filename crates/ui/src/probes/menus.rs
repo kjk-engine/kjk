@@ -378,11 +378,23 @@ fn saveload() -> Gui {
             },
             Control {
                 kind: Kind::Label,
+                ..button("LBL_PM2", [318, 320, 82, 82], b"")
+            },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_PM3", [502, 320, 82, 82], b"")
+            },
+            Control {
+                kind: Kind::Label,
                 ..button("LBL_SCREENSHOT", [317, 90, 272, 200], b"")
             },
             Control {
                 kind: Kind::Label,
                 ..button("LBL_TIMEPLAYED", [317, 296, 272, 20], b"")
+            },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_AREANAME", [317, 274, 272, 20], b"")
             },
             Control {
                 kind: Kind::Label,
@@ -940,6 +952,129 @@ pub(super) fn save_groups() -> Vec<Check> {
     })]
 }
 
+/// The picture a box of the top screen shows (`tab::image`), if it shows
+/// one: "" for an empty box.
+fn picture(stack: &Stack, vm: &ViewModel, tag: &str) -> Option<String> {
+    stack.state_of(tag, vm).and_then(|state| state.fill)
+}
+
+/// The save screens' party boxes and bumpers (`screens::save_groups`):
+/// - the three boxes under the save's picture show the portraits of the
+///   save's party, the leader's in `LBL_PM1`, and a box with no member
+///   stays empty and is not hidden;
+/// - for a new save, the Save screen's boxes show the party playing now;
+/// - the pad's bumpers show the next and the previous character's saves,
+///   with a click, and the pad's hints name them;
+/// - the main menu's screen for a game alone is titled Single Player.
+pub(super) fn save_party() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let mut vm = grouped_vm();
+    vm.saves[0].party = vec!["po_pmhc01".into(), "po_pcarth".into()];
+    vm.saves[0].played = Some(6180);
+    vm.saves[0].when = "13:41:07 - 20, 08, 2024".into();
+    vm.saves[0].area = "Peragus - Administration Level".into();
+    vm.saves[2].when = "21:46:51 - 05, 10, 2024".into();
+    vm.pad_playing = true;
+    let mut load = opened("load", &mut assets, &vm);
+    let boxes = ["LBL_PM1", "LBL_PM2", "LBL_PM3"].map(|tag| picture(&load, &vm, tag));
+    let rows = games(&load, &vm);
+    let panel =
+        ["LBL_PLANETNAME", "LBL_AREANAME", "LBL_TIMEPLAYED"].map(|tag| words(&load, &vm, tag));
+    // The save under it, made before saves kept their time played.
+    load.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let old_time = words(&load, &vm, "LBL_TIMEPLAYED");
+    let shown = !["LBL_PM1", "LBL_PM2", "LBL_PM3"]
+        .iter()
+        .any(|tag| hidden_on(&load, &vm, tag));
+    let hints: Vec<(String, String)> = load
+        .hints(&mut assets, &vm)
+        .into_iter()
+        .map(|hint| {
+            (
+                hint.buttons.join("+"),
+                String::from_utf8_lossy(&hint.words).into_owned(),
+            )
+        })
+        .collect();
+    let first = games(&load, &vm);
+    let clicked = load
+        .step(&mut assets, &vm, &keys(&[Key::NextTab]))
+        .sounds
+        .contains(&crate::intent::GuiSound::Clicked);
+    let next = games(&load, &vm);
+    load.step(&mut assets, &vm, &keys(&[Key::PrevTab]));
+    let back = games(&load, &vm);
+    // A new save: the party playing now.
+    let mut playing = grouped_vm();
+    playing.here = Some(crate::vm::SaveView {
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        ..crate::vm::SaveView::default()
+    });
+    playing.party = vec![crate::vm::MemberView {
+        portrait: Some("po_pmhc01".into()),
+        ..crate::vm::MemberView::default()
+    }];
+    let save = opened("save", &mut assets, &playing);
+    let now = picture(&save, &playing, "LBL_PM1");
+    let solo = opened("solo", &mut assets, &ViewModel::default());
+    let title = words(&solo, &ViewModel::default(), "LBL_PANELNAME");
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    vec![check(
+        "save_party",
+        expect(
+            &format!("the save's party in the boxes, the third empty: {boxes:?}, shown {shown}"),
+            boxes
+                == [
+                    Some("po_pmhc01".to_string()),
+                    Some("po_pcarth".to_string()),
+                    Some(String::new()),
+                ]
+                && shown,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a new save shows the party now: {now:?}"),
+                now.as_deref() == Some("po_pmhc01"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the time and day under each save's name: {rows:?}"),
+                rows.first().map(String::as_str)
+                    == Some("Upper City\n13:41:07 - 20, 08, 2024")
+                    && rows.get(1).map(String::as_str)
+                        == Some("Lower City\n21:46:51 - 05, 10, 2024"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the planet, the area and the time played, or an old save's day: \
+                     {panel:?} {old_time:?}"
+                ),
+                panel == ["Peragus", "Administration Level", "Time: 1H 43M"]
+                    && old_time == "21:46:51 - 05, 10, 2024",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("RB shows the next character, LB the one before: {first:?} {next:?} {back:?}, clicked {clicked}"),
+                first != next && !next.is_empty() && back == first && clicked,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the bumpers' hint: {hints:?}"),
+                hints.contains(&pair("LeftTrigger+RightTrigger", "Switch Characters")),
+            )
+        })
+        .and_then(|()| expect(&format!("the solo screen's title: {title:?}"), title == "Single Player"))
+        .map(|()| "the party's portraits, the bumpers and the title".into()),
+    )]
+}
+
 /// The save screens with a pad (`screens::save_groups`):
 /// - the row of buttons is left out, and the list keeps its whole height;
 /// - the row the pad's cursor is on shows as focused while the list has
@@ -1146,7 +1281,15 @@ pub(super) fn save_cheats() -> Vec<Check> {
         stack.step(&mut assets, &vm, &keys(moves));
         [first, shown(&stack)]
     };
-    let used = Some(Some(crate::strings::bytes(crate::strings::CHEATS_USED)));
+    // A save from before saves kept their time played shows when it was
+    // saved, and "Cheats used" after it when cheats were used. A new save
+    // and a new game show nothing there.
+    let when = "2026-10-02 18:25 UTC";
+    let used = Some(Some(crate::strings::bytes(&format!(
+        "{when}, {}",
+        crate::strings::CHEATS_USED
+    ))));
+    let plain = Some(Some(crate::strings::bytes(when)));
     // Saving and on the Solo screen, the list's first row is a new save or
     // a new game.
     let down = [Key::Down];
@@ -1156,7 +1299,7 @@ pub(super) fn save_cheats() -> Vec<Check> {
         told("solo", &[Key::Up, Key::Down]),
     ];
     let want = [
-        [used.clone(), Some(None)],
+        [used.clone(), plain],
         [Some(None), used.clone()],
         [Some(None), used],
     ];
@@ -1288,7 +1431,11 @@ pub(super) fn saves() -> Vec<Check> {
     vec![check("save_load", {
         expect(
             &format!("a new save, then the saves, a copy marked: {rows:?}"),
-            rows == ["New save", "Quick save", "First steps (from Ana)"],
+            rows == [
+                "New save",
+                "Quick save\n2026-10-02 18:25 UTC",
+                "First steps (from Ana)\n2026-10-02 18:25 UTC",
+            ],
         )
         .and_then(|()| {
             let name = |name: &str| ("save_name", name.to_string());
@@ -1336,7 +1483,12 @@ pub(super) fn saves() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("loading lists the saves and loads one: {load_rows:?} {loaded:?}"),
-                load_rows == ["Quick save", "First steps (from Ana)"] && loaded == load("quick"),
+                load_rows
+                    == [
+                        "Quick save\n2026-10-02 18:25 UTC",
+                        "First steps (from Ana)\n2026-10-02 18:25 UTC",
+                    ]
+                    && loaded == load("quick"),
             )
         })
         .and_then(|()| expect("with no saves, nothing to load", nothing))

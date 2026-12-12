@@ -404,6 +404,18 @@ checks that the pad's X bookmarks a save rather than loading it, and the
 check `save_load_click_select` now finds the list's rows from where the list
 is drawn, because the save screens put a row of buttons over the list. Those
 two changes also await approval.
+The check `save_party` was added to `gui_layouts` on 2026-12-12 and
+awaits approval. It checks the save screens' party boxes, with the
+leader's portrait in `LBL_PM1` and an empty box left shown, the party
+playing now in a new save's boxes, the time and day under each save's
+name, the planet over the picture and the area under it, the time
+played, an older save's day in the time played's place, the bumpers'
+character switch with its click and hint, and the Single Player title.
+The checks `save_load` and `save_cheats` now expect the time and day
+under each save's name and in the time played's place, and they await
+approval too. The probe `party_portraits_kept` of the group "save
+bookmarks" checks that a save's party portraits are read back in their
+order, and that a save with no party leaves them out of its `meta.json`.
 `photo_camera` (photo mode) was proposed 2026-11-24 and awaits approval. It
 checks the photo camera's speeds, its ease to a stop, its zoom, tilt and
 pitch limits, and that it stays within 40 metres of the player's character

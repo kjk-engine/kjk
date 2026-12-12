@@ -681,9 +681,10 @@ fn start(
         Option<Res<crate::sim_host::OwnSeat>>,
         Option<Res<crate::sim_host::WorldHere>>,
     ),
-    (mut reload, mut warp_mark): (
+    (mut reload, mut warp_mark, mut played): (
         ResMut<crate::sim_host::ReloadRequest>,
         Option<ResMut<crate::console_view::WarpMark>>,
+        Option<ResMut<crate::save_view::Played>>,
     ),
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
@@ -759,6 +760,25 @@ fn start(
                     made.id = Some(new_character_id());
                 }
                 info!(target: "session", ?session, "starting");
+                // The time played counts from a new game's start, or on from
+                // the time played of the save loaded. A save that did not
+                // record it leaves it unknown.
+                if let Some(played) = played.as_deref_mut() {
+                    let then = match &session {
+                        SessionIntent::Solo { save: None, .. }
+                        | SessionIntent::Host { save: None, .. } => Some(0),
+                        SessionIntent::Solo { save: Some(id), .. }
+                        | SessionIntent::Host { save: Some(id), .. }
+                        | SessionIntent::Restore { save: id } => ui
+                            .vm
+                            .saves
+                            .iter()
+                            .find(|save| save.id == *id)
+                            .and_then(|save| save.played),
+                        _ => None,
+                    };
+                    *played = crate::save_view::Played::from(then);
+                }
                 if !matches!(session, SessionIntent::Warp { .. })
                     && let Some(mark) = warp_mark.as_mut()
                 {

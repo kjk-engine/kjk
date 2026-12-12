@@ -194,6 +194,8 @@ pub const CHEATS_HELP: &str = "Who can use cheat commands in the console: Off (n
 /// A save made after a console command changed the game, on the save
 /// screens.
 pub const CHEATS_USED: &str = "Cheats used";
+/// The save screens' time played, before its hours and minutes.
+pub const TIME_PLAYED: &str = "Time:";
 pub const COLLISION_RESTRICTED: &str = "Collision: Restricted";
 pub const COLLISION_LIMITED: &str = "Collision: Limited";
 pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world as in the original game. A jump cannot land on furniture or containers.\n\nLimited: A jump can land on tables, crates, containers and other objects.\n\nA change applies when you next start or load a game. In co-op, the host's collision applies.";
@@ -610,7 +612,7 @@ pub const KOTOR: &str = "KOTOR";
 pub const SITH_LORDS: &str = "The Sith Lords";
 pub const KOTOR_1: &str = "KOTOR 1";
 pub const KOTOR_2: &str = "KOTOR 2";
-pub const SOLO_TITLE: &str = "Play alone";
+pub const SOLO_TITLE: &str = "Single Player";
 pub const HOST_TITLE: &str = "Host a game";
 pub const PORT_HINT: &str = "Port: type to change";
 pub const CANCEL: &str = "Cancel";

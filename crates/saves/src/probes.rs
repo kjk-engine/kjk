@@ -1415,6 +1415,8 @@ fn scales_creatures_by_pc_level() -> Result<String, String> {
 /// - a renamed save has its new name and keeps everything else, its
 ///   bookmark among it;
 /// - a `meta.json` written before bookmarks reads as not bookmarked;
+/// - a save's party portraits are read back in their order, and a save
+///   with no party leaves them out of its `meta.json`;
 /// - a character with a number is keyed by that number, so two characters
 ///   with the same name are told apart, and a renamed character is not;
 /// - a character made before characters had numbers is keyed by what was
@@ -1428,6 +1430,7 @@ pub fn bookmark_probes() -> sim::probe::Checks {
         ("bookmark_kept_over_a_write", bookmark_kept(&root)),
         ("rename_keeps_the_rest", rename_keeps_the_rest(&root)),
         ("meta_without_bookmark_reads", meta_without_bookmark()),
+        ("party_portraits_kept", party_kept(&root)),
         ("character_keyed_by_number", keyed_by_number()),
         ("character_keyed_by_what_was_made", keyed_by_what_was_made()),
     ];
@@ -1487,6 +1490,32 @@ fn rename_keeps_the_rest(root: &Path) -> Result<String, String> {
         format!(
             "{:?}, {}, saved {}, bookmarked {}",
             renamed.name, renamed.module, renamed.saved, renamed.bookmarked
+        ),
+    )
+}
+
+fn party_kept(root: &Path) -> Result<String, String> {
+    let party: Vec<String> = vec!["po_pmhc01".into(), "po_pcarth".into()];
+    let with = Meta {
+        name: "Upper City".into(),
+        party: party.clone(),
+        ..Meta::default()
+    };
+    let id = write_encoded(root, Some("0003"), b"world", &with, None)?;
+    let read = read_meta(&root.join(&id))?;
+    let without = Meta {
+        name: "Lower City".into(),
+        ..Meta::default()
+    };
+    let id = write_encoded(root, Some("0004"), b"world", &without, None)?;
+    let text = std::fs::read_to_string(root.join(&id).join("meta.json"))
+        .map_err(|error| error.to_string())?;
+    check(
+        read.party == party && !text.contains("party"),
+        format!(
+            "{:?}, the empty party left out {}",
+            read.party,
+            !text.contains("party")
         ),
     )
 }

@@ -29,6 +29,48 @@ pub struct Asked {
     pub name: String,
     pub area: String,
     pub on_screen: bool,
+    /// The portraits of the party members now, the leader's first
+    /// (`saves::Meta::party`).
+    pub party: Vec<String>,
+}
+
+/// How long the game in play has been played (`saves::Meta::played`): the
+/// time played of the save it was loaded from, or none for a new game, and
+/// the seconds played since. None when the save it was loaded from did not
+/// record its time played, so that a save of it records none either.
+#[derive(Resource, Debug, Default, Clone, Copy)]
+pub struct Played {
+    then: Option<u64>,
+    since: f64,
+    /// A game is being played: a new game was started, or a save loaded.
+    counting: bool,
+}
+
+impl Played {
+    /// A game whose earlier time played is `then`, in seconds, starting
+    /// now. A new game starts from `Some(0)`.
+    pub fn from(then: Option<u64>) -> Played {
+        Played {
+            then,
+            since: 0.0,
+            counting: true,
+        }
+    }
+
+    /// The time played now, in whole seconds. None when it is unknown.
+    pub fn now(&self) -> Option<u64> {
+        self.then
+            .filter(|_| self.counting)
+            .map(|then| then + self.since as u64)
+    }
+}
+
+/// The time played counts on while a world is played (`WorldHere`), menus
+/// and pauses included, in real seconds.
+fn count_played(time: Res<Time<Real>>, world: Option<Res<WorldHere>>, mut played: ResMut<Played>) {
+    if world.is_some() && played.counting {
+        played.since += time.delta_secs_f64();
+    }
 }
 
 /// The save the host makes next (`sim_host::save_world`).
@@ -84,15 +126,46 @@ pub fn date(saved: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
-/// When `saved` (Unix seconds) was, as the screens show it (UTC).
+/// When `saved` (Unix seconds) was, as KOTOR 2's save screens show it under
+/// a save's name: the time and then the day, month and year, "13:41:07 -
+/// 20, 08, 2024". It is in local time where the system gives the time
+/// zone. Elsewhere it is in UTC, and "UTC" follows it.
 fn when(saved: u64) -> String {
-    let (days, seconds) = (saved / 86_400, saved % 86_400);
-    let (year, month, day) = saves::civil_from_days(days as i64);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+    let offset = local_offset(saved);
+    let at = saved as i64 + offset.unwrap_or(0);
+    let (days, seconds) = (at.div_euclid(86_400), at.rem_euclid(86_400));
+    let (year, month, day) = saves::civil_from_days(days);
+    let time = format!(
+        "{:02}:{:02}:{:02} - {day:02}, {month:02}, {year:04}",
         seconds / 3600,
-        seconds / 60 % 60
-    )
+        seconds / 60 % 60,
+        seconds % 60
+    );
+    match offset {
+        Some(_) => time,
+        None => format!("{time} UTC"),
+    }
+}
+
+/// How far the local time zone is ahead of UTC at `at` (Unix seconds), in
+/// seconds, as the system tells it (`localtime_r`).
+#[cfg(unix)]
+fn local_offset(at: u64) -> Option<i64> {
+    let at = libc::time_t::try_from(at).ok()?;
+    // SAFETY: `tm` is plain data, valid when zeroed, and `localtime_r`
+    // only reads `at` and writes `tm`, both of which live through the call.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let done = unsafe { libc::localtime_r(&at, &mut tm) };
+    // `tm_gmtoff` is a C long, which is 32 bits wide on 32-bit systems.
+    #[allow(clippy::useless_conversion)]
+    let offset = i64::from(tm.tm_gmtoff);
+    (!done.is_null()).then_some(offset)
+}
+
+/// Other systems give no time zone here: the screens show UTC.
+#[cfg(not(unix))]
+fn local_offset(_: u64) -> Option<i64> {
+    None
 }
 
 /// A save's name as the lists show it: the autosaves as such, a damaged
@@ -196,6 +269,8 @@ fn read_all_saves() -> SavesLoaded {
                     .as_ref()
                     .map_or_else(String::new, |made| made.name.trim().to_string()),
                 bookmarked: meta.bookmarked,
+                party: meta.party,
+                played: meta.played,
             };
             (game, view)
         })
@@ -204,6 +279,12 @@ fn read_all_saves() -> SavesLoaded {
         unread: listing.unread,
         all_saves,
     }
+}
+
+/// The portraits of the party members now, the leader's first, as the HUD
+/// draws them: what a save made now records (`saves::Meta::party`).
+pub(crate) fn party_now(vm: &ui::vm::ViewModel) -> Vec<String> {
+    ui::screens::save_groups::party_now(vm)
 }
 
 /// The saves on disk, read again into `Ui::all_saves`, and the list of the
@@ -343,7 +424,9 @@ impl Plugin for SaveViewPlugin {
         // `SaveRequest`, `SaveOutcome` and `Autosaved` are the host's
         // (`SimHostPlugin`).
         app.init_resource::<Received>()
+            .init_resource::<Played>()
             .add_systems(Startup, start_saves)
+            .add_systems(Update, count_played)
             .add_systems(
                 Update,
                 (poll_saves, here, act, told)
@@ -401,7 +484,11 @@ fn here(
         return;
     }
     vm.here = module.map(|module| SaveView {
-        name: module.area_title.clone(),
+        // A new save is named after the planet alone, as the area's name
+        // shows under the save's picture.
+        name: ui::screens::save_groups::planet_and_area(&module.area_title)
+            .0
+            .to_string(),
         area: module.area_title.clone(),
         module: module.name.clone(),
         character: character.map(String::from),
@@ -440,6 +527,7 @@ fn act(
             },
             area: here.area.clone(),
             on_screen,
+            party: party_now(&ui.vm),
         })
     };
     let mut rest = Vec::new();

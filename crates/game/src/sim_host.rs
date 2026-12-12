@@ -2617,7 +2617,10 @@ fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
     mut outcome: ResMut<crate::save_view::SaveOutcome>,
-    made: Option<Res<crate::character::Made>>,
+    (made, played): (
+        Option<Res<crate::character::Made>>,
+        Option<Res<crate::save_view::Played>>,
+    ),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -2635,7 +2638,11 @@ fn save_world(
         Slot::Named(asked.slot),
         asked.name,
         asked.area,
-        character,
+        Recorded {
+            character,
+            party: asked.party,
+            played: played.and_then(|played| played.now()),
+        },
         movie,
         seat,
     )
@@ -2681,6 +2688,16 @@ enum Slot {
     Auto,
 }
 
+/// What a save records of the player's game beside the world: the
+/// character made in character creation, and the portraits of the party
+/// members, the leader's first (`saves::Meta::party`).
+struct Recorded {
+    character: Option<ui::intent::CharacterDesc>,
+    party: Vec<String>,
+    /// The time played, in seconds (`saves::Meta::played`).
+    played: Option<u64>,
+}
+
 /// The world saved into `slot`, named `name`, in the area called `area`,
 /// stamped with this build; its id, meta and bytes. Refused as KOTOR
 /// refuses (`saves::refusal` for `seat`), while a module loads and during a
@@ -2690,7 +2707,7 @@ fn store(
     slot: Slot,
     name: String,
     area: String,
-    character: Option<ui::intent::CharacterDesc>,
+    made: Recorded,
     movie: bool,
     seat: Seat,
 ) -> Result<(String, saves::Meta, Vec<u8>), String> {
@@ -2716,7 +2733,9 @@ fn store(
         area,
         saved: saves::now(),
         seats: snapshot.seats(),
-        character,
+        character: made.character,
+        party: made.party,
+        played: made.played,
         build: Some(env!("KJK_GIT_SHA").into()),
         version: Some(env!("KJK_VERSION").into()),
         game: snapshot
@@ -3071,6 +3090,10 @@ fn autosave(
         Option<Res<FromSave>>,
         Commands,
     ),
+    (ui, played): (
+        Option<Res<crate::ui_view::Ui>>,
+        Option<Res<crate::save_view::Played>>,
+    ),
 ) {
     // The newest module came from a save: the game's first, loaded from
     // the menu, or a save loaded in place.
@@ -3118,12 +3141,24 @@ fn autosave(
     let movie = showing.is_some_and(|showing| showing.0);
     let seat = own.map_or(Seat(0), |own| own.0);
     let character = made.and_then(|made| made.0.clone());
+    let party = ui
+        .as_deref()
+        .map_or_else(Vec::new, |ui| crate::save_view::party_now(&ui.vm));
+    // An autosave is named after the planet alone, as a save made on the
+    // screens is.
+    let name = ui::screens::save_groups::planet_and_area(&area)
+        .0
+        .to_string();
     match store(
         &mut authority,
         Slot::Auto,
-        area.clone(),
+        name,
         area,
-        character,
+        Recorded {
+            character,
+            party,
+            played: played.and_then(|played| played.now()),
+        },
         movie,
         seat,
     ) {
@@ -3145,9 +3180,14 @@ fn autosave(
 /// The reload of the save `id` starts: its module planned as an install
 /// for the session's seats and the players it was planned for; or why not,
 /// for the host (the save does not read or decode, a module is loading,
-/// this run plans none).
-fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> Result<(), String> {
-    let (save, _) =
+/// this run plans none). It gives the save's time played
+/// (`saves::Meta::played`), which the game counts on from.
+fn reload_start(
+    authority: &mut Authority,
+    id: &str,
+    loading: &mut Loading,
+) -> Result<Option<u64>, String> {
+    let (save, meta) =
         crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
     let request = authority
         .lifecycle
@@ -3174,7 +3214,7 @@ fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> R
     {
         job.reload = Some(Box::new(save));
     }
-    Ok(())
+    Ok(meta.played)
 }
 
 /// A save just written goes to every player as a copy (I30 P17), saying
@@ -3359,12 +3399,13 @@ fn advance(
         Option<ResMut<SelectedPower>>,
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
     ),
-    (mut waited, mut autopilot, mut frozen, mut reload, folder): (
+    (mut waited, mut autopilot, mut frozen, mut reload, folder, mut played): (
         ResMut<Waited>,
         Option<ResMut<crate::target_view::Autopilot>>,
         ResMut<Frozen>,
         ResMut<ReloadRequest>,
         Res<RunFolder>,
+        Option<ResMut<crate::save_view::Played>>,
     ),
     (
         mut outgoing,
@@ -3483,12 +3524,20 @@ fn advance(
     // A save loaded in place (the party fell, or a load during play): its
     // module planned as an install, the world made from the save at its
     // commit; or why not, in a message.
-    if let Some(id) = reload.0.take()
-        && let Err(why) = reload_start(authority, &id, &mut loading)
-    {
-        warn!(target: "saves", id, "not reloaded: {why}");
-        if let Some(ui) = ui.as_deref_mut() {
-            crate::save_view::refuse_on_screen(ui, why);
+    if let Some(id) = reload.0.take() {
+        match reload_start(authority, &id, &mut loading) {
+            // The time played counts on from the save's.
+            Ok(then) => {
+                if let Some(played) = played.as_deref_mut() {
+                    *played = crate::save_view::Played::from(then);
+                }
+            }
+            Err(why) => {
+                warn!(target: "saves", id, "not reloaded: {why}");
+                if let Some(ui) = ui.as_deref_mut() {
+                    crate::save_view::refuse_on_screen(ui, why);
+                }
+            }
         }
     }
     // A module being planned: its loading screen, then its commit.

@@ -1562,6 +1562,25 @@ same as A's Select. The row the cursor is on has the focus's look while
 the list has the focus, and its words pulse, so the focus shows as it
 comes to the list, even with one save.
 
+**The save's details** follow KOTOR 2's save screens
+(`ui::screens::save_groups`). The area's name is split at its first " -
+". The planet stands in the label over the bottom of the save's picture,
+and the area stands under the picture (`save_groups::planet_and_area`).
+Under the area stands the time played, "Time: 1H 43M"
+(`saves::Meta::played`). The game counts it in real seconds while a
+world is played, from a new game's start or on from the time played of
+the save loaded. A save from before saves kept their time played shows
+when it was saved there instead, and so does a save of a game loaded
+from such a save. Each save's row shows when it was saved on a second
+line under its name, "13:41:07 - 20, 08, 2024". That time is local on
+Unix systems, and in UTC with "UTC" after it elsewhere. The three boxes
+under the picture show the portraits of the save's party members, the
+leader's in `LBL_PM1` (`saves::Meta::party`). For a new save, the Save
+screen's boxes show the party playing now. A box with no member stays
+empty, with its frame drawn. A new save and an autosave are named after
+the planet alone. The main menu's screen for a game alone is titled
+Single Player.
+
 **The pad's keyboard** (`ui::keyboard`) stands under the save rename
 box, the save name box and character creation's name box while a pad
 plays. Its keys are copies of the box's OK button, so they have the
