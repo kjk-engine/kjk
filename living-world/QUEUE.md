@@ -106,3 +106,63 @@ with zero eligible NPCs were skipped and are not listed here.
 | `[x]` | `k1` | `unk_m42aa` | Unknown World - Elder Settlement | Choreographed (20 eligible). Validator OK, 0 warnings; 20 active, 1 pair, 8 locked. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `unk_m43aa` | Unknown World - Rakatan Settlement | Choreographed (27 eligible). Validator OK, 0 warnings; 27 active, 6 locked, 1 pair. Text-only batch, screenshots skipped. |
 | `[x]` | `k1` | `unk_m44aa` | Unknown World - Temple Main Floor | Choreographed (10 eligible). Validator OK, 0 warnings; 10 active, 21 locked. Text-only batch, screenshots skipped. |
+## Batch 3 - KOTOR II (TSL) full sweep (text-only pass)
+
+Every playable KOTOR II module with at least one [ELIGIBLE] NPC, from the full
+`living-world dump tsl` run. `stunt_*` cutscene modules and modules with zero
+eligible NPCs were skipped and are not listed here.
+
+| Status | Game | Module | Area Name | Notes |
+|---|---|---|---|---|
+| `[ ]` | `tsl` | `001ebo` | Ebon Hawk - Interior | Queued for Batch 3 (1 eligible NPCs). |
+| `[ ]` | `tsl` | `004ebo` | Ebon Hawk - Interior | Queued for Batch 3 (27 eligible NPCs). |
+| `[ ]` | `tsl` | `102per` | Peragus - Mining Tunnels | Queued for Batch 3 (1 eligible NPCs). |
+| `[ ]` | `tsl` | `106per` | Peragus - Hangar Bay | Queued for Batch 3 (1 eligible NPCs). |
+| `[ ]` | `tsl` | `152har` | Harbinger - Crew Quarters | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `154har` | Harbinger - Command Deck | Queued for Batch 3 (1 eligible NPCs). |
+| `[ ]` | `tsl` | `201tel` | Citadel Station - Dock Module | Queued for Batch 3 (7 eligible NPCs). |
+| `[ ]` | `tsl` | `202tel` | Citadel Station - Entertainment | Queued for Batch 3 (9 eligible NPCs). |
+| `[ ]` | `tsl` | `203tel` | Citadel Station - Residential 082 East | Queued for Batch 3 (10 eligible NPCs). |
+| `[ ]` | `tsl` | `204tel` | Citadel Station - Residential 082 West | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `207tel` | Citadel Station - Cantina | Queued for Batch 3 (11 eligible NPCs). |
+| `[ ]` | `tsl` | `208tel` | Citadel Station - Bumani Exchange Corp. | Queued for Batch 3 (6 eligible NPCs). |
+| `[ ]` | `tsl` | `209tel` | Czerka Offices | Queued for Batch 3 (8 eligible NPCs). |
+| `[ ]` | `tsl` | `220tel` | Citadel Station - Suburban | Queued for Batch 3 (12 eligible NPCs). |
+| `[ ]` | `tsl` | `221tel` | Citadel Station - Suburban | Queued for Batch 3 (12 eligible NPCs). |
+| `[ ]` | `tsl` | `222tel` | Citadel Station - Entertainment Module 081 | Queued for Batch 3 (24 eligible NPCs). |
+| `[ ]` | `tsl` | `231tel` | Telos - Restoration Zone | Queued for Batch 3 (11 eligible NPCs). |
+| `[ ]` | `tsl` | `232tel` | Telos - Underground Base | Queued for Batch 3 (5 eligible NPCs). |
+| `[ ]` | `tsl` | `233tel` | Telos - Czerka Site | Queued for Batch 3 (14 eligible NPCs). |
+| `[ ]` | `tsl` | `261tel` | Telos - Polar Plateau | Queued for Batch 3 (4 eligible NPCs). |
+| `[ ]` | `tsl` | `262tel` | Telos - Secret Academy | Queued for Batch 3 (6 eligible NPCs). |
+| `[ ]` | `tsl` | `301nar` | Nar Shaddaa - Refugee Landing Pad | Queued for Batch 3 (23 eligible NPCs). |
+| `[ ]` | `tsl` | `302nar` | Nar Shaddaa - Refugee Quad | Queued for Batch 3 (19 eligible NPCs). |
+| `[ ]` | `tsl` | `303nar` | Nar Shaddaa - Docks | Queued for Batch 3 (15 eligible NPCs). |
+| `[ ]` | `tsl` | `304nar` | Nar Shaddaa - Jekk'Jekk Tarr | Queued for Batch 3 (71 eligible NPCs). |
+| `[ ]` | `tsl` | `305nar` | Nar Shaddaa - Jekk'Jekk Tarr Tunnels | Queued for Batch 3 (35 eligible NPCs). |
+| `[ ]` | `tsl` | `306nar` | Nar Shaddaa - Entertainment Promenade | Queued for Batch 3 (13 eligible NPCs). |
+| `[ ]` | `tsl` | `351nar` | Nar Shaddaa - Goto's Yacht | Queued for Batch 3 (15 eligible NPCs). |
+| `[ ]` | `tsl` | `352nar` | Untitled | Queued for Batch 3 (11 eligible NPCs). |
+| `[ ]` | `tsl` | `401dxn` | Dxun - Jungle Landing | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `402dxn` | Dxun - Jungle | Queued for Batch 3 (5 eligible NPCs). |
+| `[ ]` | `tsl` | `403dxn` | Dxun - Mandalorian Ruins | Queued for Batch 3 (9 eligible NPCs). |
+| `[ ]` | `tsl` | `410dxn` | Dxun - Jungle Tomb | Queued for Batch 3 (12 eligible NPCs). |
+| `[ ]` | `tsl` | `411dxn` | Dxun - Sith Tomb | Queued for Batch 3 (5 eligible NPCs). |
+| `[ ]` | `tsl` | `501ond` | Onderon - Iziz Spaceport | Queued for Batch 3 (7 eligible NPCs). |
+| `[ ]` | `tsl` | `502ond` | Onderon - Merchant Quarter | Queued for Batch 3 (22 eligible NPCs). |
+| `[ ]` | `tsl` | `503ond` | Onderon - Iziz Cantina | Queued for Batch 3 (9 eligible NPCs). |
+| `[ ]` | `tsl` | `506ond` | Onderon - Royal Palace | Queued for Batch 3 (13 eligible NPCs). |
+| `[ ]` | `tsl` | `511ond` | Merchant Quarter | Queued for Batch 3 (6 eligible NPCs). |
+| `[ ]` | `tsl` | `512ond` | Iziz - Western Square | Queued for Batch 3 (12 eligible NPCs). |
+| `[ ]` | `tsl` | `601dan` | Dantooine - Khoonda Plains | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `605dan` | Dantooine - Enclave Courtyard | Queued for Batch 3 (2 eligible NPCs). |
+| `[ ]` | `tsl` | `610dan` | Dantooine - Enclave Sublevel | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `650dan` | Dantooine - Rebuilt Jedi Enclave | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `702kor` | Korriban - Sith Academy | Queued for Batch 3 (3 eligible NPCs). |
+| `[ ]` | `tsl` | `711kor` | Korriban - Secret Tomb | Queued for Batch 3 (1 eligible NPCs). |
+| `[ ]` | `tsl` | `851nih` | Ravager - Command Deck | Queued for Batch 3 (56 eligible NPCs). |
+| `[ ]` | `tsl` | `852nih` | Ravager - Bridge | Queued for Batch 3 (28 eligible NPCs). |
+| `[ ]` | `tsl` | `903mal` | Malachor V - Trayus Academy | Queued for Batch 3 (69 eligible NPCs). |
+| `[ ]` | `tsl` | `905mal` | Malachor V - Trayus Crescent | Queued for Batch 3 (34 eligible NPCs). |
+| `[ ]` | `tsl` | `906mal` | Malachor V - Trayus Proving Grounds  | Queued for Batch 3 (51 eligible NPCs). |
+| `[ ]` | `tsl` | `950cor` | Ebon Hawk - Interior | Queued for Batch 3 (4 eligible NPCs). |
