@@ -1277,7 +1277,7 @@ fn particle_limits() {
 /// first key, once the clip on the way there has played; one whose look was
 /// set when the scene was built keeps the animations' clock
 /// (`placeable_loop_starts_with_its_look`, issue 1167, proposed 2026-12-11,
-/// awaiting approval; no install).
+/// approved 2026-12-12; no install).
 #[test]
 fn script_room_clips() {
     #[cfg(not(feature = "rig"))]
@@ -12540,7 +12540,7 @@ fn computer_terminal_unvoiced_replies_immediate() {
 /// supermodel's keys, as the original game plays them. `N_Sullustan`'s arms
 /// rest held out, and `S_Female02`'s rest hanging down (https://github.com/kjk-engine/kjk/issues/1187).
 /// Orientation tracks that move are left as they are. No installs.
-/// Proposed 2026-12-07, changed 2026-12-12 for https://github.com/kjk-engine/kjk/issues/1187, awaiting approval.
+/// Proposed 2026-12-07, changed 2026-12-12 for https://github.com/kjk-engine/kjk/issues/1187, approved 2026-12-12.
 #[test]
 fn rigid_rest_keys_hold_only_rigid_nodes() {
     use asset_odyssey::anim::{AnimationIr, NodeTrack, clip_holding_rigid_rest, rigid_rest_turns};
