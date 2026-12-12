@@ -1636,7 +1636,10 @@ pub(crate) fn laying() -> Vec<(&'static str, Result<String, String>)> {
                 .filter(|(_, notice)| matches!(notice, Notice::Said(said) if said == "lost"))
                 .count();
             let mines = laid(&world, &done.last).len();
-            Ok((mines == 1 && told == 1, format!("{mines} laid, told {told}")))
+            Ok((
+                mines == 1 && told == 1,
+                format!("{mines} laid, told {told}"),
+            ))
         });
     }
     // A hostile walking onto it springs it; so after a snapshot and the

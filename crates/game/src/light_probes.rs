@@ -1615,7 +1615,7 @@ pub fn without_lamps(
         // grows past what the lightmaps hold.
         let strength = (lamp.color_multiplier.truncate()
             * (reach * lamp.color_multiplier.w * falloff).min(LAMP_MOST))
-            .max(Vec3::ZERO);
+        .max(Vec3::ZERO);
         let facing = if lamp.kind.x != 0 {
             1.0
         } else {
