@@ -345,15 +345,18 @@ impl AreaVisual {
                     range.0, range.1
                 );
             }
-            Some(v.clamp(range.0.max(f32::MIN_POSITIVE), range.1))
+            let low = if strength {
+                range.0.max(f32::MIN_POSITIVE)
+            } else {
+                range.0
+            };
+            Some(v.clamp(low, range.1))
         };
         if table.contains_key("tonemap") {
             warn!("look file: tonemap is left out, the tone mapping is the player's choice");
         }
         AreaVisual {
-            exposure_bias: crate::look_file::number(table, "exposure_bias")
-                .filter(|v| v.is_finite())
-                .map(|v| v.clamp(EXPOSURE_RANGE.0, EXPOSURE_RANGE.1)),
+            exposure_bias: value("exposure_bias", EXPOSURE_RANGE, false),
             bloom_strength: value("bloom_strength", BLOOM_RANGE, true),
             volumetrics_strength: value("volumetrics_strength", VOLUMETRICS_RANGE, true),
             ssr_strength: value("ssr_strength", STRENGTH_RANGE, true),

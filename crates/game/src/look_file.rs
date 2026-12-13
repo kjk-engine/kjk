@@ -154,7 +154,7 @@ pub fn vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
 }
 
 /// `value` as a finite number, whether written as a float or an integer.
-fn finite(value: &toml_edit::Value) -> Option<f32> {
+pub(crate) fn finite(value: &toml_edit::Value) -> Option<f32> {
     value
         .as_float()
         .map(|value| value as f32)
@@ -165,13 +165,7 @@ fn finite(value: &toml_edit::Value) -> Option<f32> {
 /// Two numbers `key` holds in `table`, such as a wind.
 pub fn vec2(table: &toml_edit::Table, key: &str) -> Option<[f32; 2]> {
     let array = table.get(key)?.as_array()?;
-    let at = |index: usize| {
-        let value = array.get(index)?;
-        value
-            .as_float()
-            .map(|v| v as f32)
-            .or_else(|| value.as_integer().map(|v| v as f32))
-    };
+    let at = |index: usize| finite(array.get(index)?);
     Some([at(0)?, at(1)?])
 }
 
