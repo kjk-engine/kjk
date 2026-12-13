@@ -5128,13 +5128,12 @@ const PLAIN_UNLIT_MASK: u32 = UNLIT | ROOM | ENVMAP | HAS_LIGHTMAP | WATER | OPA
 // Rain on the surfaces of an area whose look file has rain: puddles on the
 // floors and a film of water on everything under open sky.
 @if(WET_SURFACE) {
-// Smooth rotated, domain-warped noise for the shapes of rain puddles.
+// Smooth rotated, domain-warped noise for the shapes of rain puddles. The
+// corners' gradients come from an integer hash (`wet_hash22`): a hash of
+// `sin` loses its precision on many cards at the corners' size, some
+// hundred thousand a few hundred metres from the origin.
 fn puddle_hash22(p: vec2<f32>) -> vec2<f32> {
-    let p2 = vec2<f32>(
-        dot(p, vec2<f32>(127.1, 311.7)),
-        dot(p, vec2<f32>(269.5, 183.3)),
-    );
-    return -1.0 + 2.0 * fract(sin(p2) * 43758.5453123);
+    return wet_hash22(vec2<i32>(p));
 }
 
 // 2D gradient noise (Perlin-style with quintic C2 curve -> zero grid/square artifacts).
