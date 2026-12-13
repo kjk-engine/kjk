@@ -1165,6 +1165,13 @@ pub fn run() -> ExitCode {
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
     );
     let mut cli = parse_cli();
+    // A test switch: `KJK_PROFILE` names the profile when `--profile` does
+    // not, so the perf server's runs can load the test bed's mod folders.
+    if cli.profile.is_none() {
+        cli.profile = std::env::var_os("KJK_PROFILE")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from);
+    }
     let size = cli.size.unwrap_or(scene::HEADLESS_SIZE);
     if cli.playtest_links {
         lifecycle::open_playtest_links();
