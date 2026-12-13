@@ -43,7 +43,7 @@ When the area loads, the game draws a top-down map of every roof, awning and par
 
 ## Rain
 
-The `[rain]` table turns rain on. Rain falls only inside the `[[rain_zone]]` boxes, each given by its `min` and `max` corners. The game takes at most 8 zones. A `[rain]` table whose `count` is 0 has no rain: no drops, no rain map, no splashes, no runoff and no wet surfaces.
+The `[rain]` table turns rain on. Rain falls only inside the `[[rain_zone]]` boxes, each given by its `min` and `max` corners. The game takes at most 8 zones. A `[rain]` table whose `count` is 0 has no rain: no drops, no rain map, no splashes, no runoff and no wet surfaces. When the file sets no other weather or fog key, the area is drawn as an area without a look file.
 
 ### `[rain]`
 

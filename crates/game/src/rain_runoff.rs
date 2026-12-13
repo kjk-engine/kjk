@@ -61,10 +61,10 @@ use crate::viewer::LoadedScene;
 
 const SHADER: Handle<Shader> = uuid_handle!("8a2d6f13-4c7e-4b95-a1e8-9f3b5c7d2e61");
 
-/// The runoff's clock, which both its drops and its sheets bind
-/// (`tick_clock`): x the seconds of the animation clock, the clock the
-/// splashes are timed by, y how much of the water runs now, against the
-/// look file's rain (`RunoffShare`).
+/// The weather's clock, which the runoff's drops and sheets and the falling
+/// rain (`rain_fall`) bind (`tick_clock`): x the seconds of the animation
+/// clock, the clock the splashes are timed by, y how much of the water runs
+/// now, against the look file's rain (`RunoffShare`).
 pub const CLOCK: Handle<ShaderBuffer> = uuid_handle!("3f6c1a2e-8d47-4b09-9e5a-71c2d4b8f6a3");
 
 /// How much of the look file's water runs now, which the weather sets
@@ -1318,25 +1318,35 @@ fn spawn_runoff(
     ));
 }
 
-/// Writes the runoff's clock (`CLOCK`) each frame it changes, in an area
-/// with runoff. The materials are left alone, so their bind groups are not
-/// made again.
+/// Writes the weather's clock (`CLOCK`) each frame it changes, in an area
+/// with runoff or rain. The materials are left alone, so their bind groups are not
+/// made again. When no water runs, the runoff is hidden, so its sheets do
+/// not make the view copy the frame for their refraction.
 fn tick_clock(
-    runoff: Query<(), With<RunoffEntity>>,
+    mut runoff: Query<&mut Visibility, With<RunoffEntity>>,
+    rain: Query<(), With<crate::rain_fall::Cover>>,
     (time, held): (Res<Time>, Res<console::AnimationTime>),
     share: Res<RunoffShare>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
-    mut written: Local<Vec2>,
+    mut written: Local<Option<Vec2>>,
 ) {
-    if runoff.is_empty() {
+    if runoff.is_empty() && rain.is_empty() {
         return;
     }
     let clock = Vec2::new(crate::scene::animation_seconds(&time, &held), share.0);
-    if clock != *written
+    if *written != Some(clock)
         && let Some(mut buffer) = buffers.get_mut(&CLOCK)
     {
         crate::shader_data::set(&mut buffer, &clock.extend(0.0).extend(0.0));
-        *written = clock;
+        *written = Some(clock);
+    }
+    let shown = if share.0 > 0.001 {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    };
+    for mut visibility in &mut runoff {
+        visibility.set_if_neq(shown);
     }
 }
 
@@ -1359,12 +1369,10 @@ impl Plugin for RainRunoffPlugin {
             ))
             .add_systems(
                 Update,
-                (
-                    spawn_runoff
-                        .after(crate::rain::update_rain_map)
-                        .run_if(resource_exists_and_changed::<SceneContent>),
-                    tick_clock,
-                ),
-            );
+                spawn_runoff
+                    .after(crate::rain::update_rain_map)
+                    .run_if(resource_exists_and_changed::<SceneContent>),
+            )
+            .add_systems(PostUpdate, tick_clock.after(crate::weather_air::step));
     }
 }

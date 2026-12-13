@@ -1,8 +1,8 @@
 //! An area's look file (`game::look_file::Look`) gives the area air and
 //! weather only through the keys of `docs/WEATHER-AND-FOG.md`. A look file
 //! that tunes only texture maps leaves the area's fog, weather and
-//! materials alone. A `[rain]` table without drops has no rain and wets
-//! nothing. No key defaults to a value made for one area, such as the
+//! materials alone. A `[rain]` table without drops has no rain, wets
+//! nothing and gives the area no weather. No key defaults to a value made for one area, such as the
 //! Refugee Landing Pad's deck height.
 //!
 //! Proposed 2026-12-13, awaiting approval. Built only with `--features rig`,
@@ -27,7 +27,9 @@ fn texture_map_keys_alone_give_no_weather() {
 #[test]
 fn rain_without_drops_wets_nothing() {
     let dry = look("[rain]\ncount = 0\n");
-    let area = dry.area.expect("a [rain] table is a weather key");
+    assert!(dry.area.is_none(), "{:?}", dry.area);
+    let foggy_dry = look("fog_near = 20.0\n[rain]\ncount = 0\n");
+    let area = foggy_dry.area.expect("fog");
     assert!(area.rain.is_none());
     assert_eq!(area.wet.x, 0.0, "no rain, so nothing is wet");
     let wet = look("[rain]\ncount = 100\n");

@@ -6,7 +6,7 @@
 // fragment shader draws a soft streak, added to the linear scene, with the
 // light of the frame round the drop (`surround`).
 
-import bevy_pbr::render::mesh_view_bindings::{view, globals};
+import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 @if(DEPTH_PREPASS && !MULTISAMPLED) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
@@ -73,6 +73,9 @@ struct Rain {
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var air_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> air_params: air_light::AirLightParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> rain_map_params: rain_map::RainMapParams;
+// x the seconds of the animation clock (`rain_runoff::CLOCK`), which `anim`
+// holds still.
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<storage, read> clock: vec4<f32>;
 
 const SUN_RADIUS: f32 = 100.0;
 const MAX_LIGHTS: u32 = 32u;
@@ -296,7 +299,7 @@ fn vertex(vertex: Vertex) -> Out {
     // The drop's place in the box, from -0.5 to 0.5 of it along each axis.
     // The drops stand still in the world as the camera moves; the box
     // folds the ones it leaves back in on its far side.
-    let t = globals.time;
+    let t = clock.x;
     let folded = fract(r.xyz + fract(velocity * t / size) - eye / size + 0.5) - 0.5;
     let at = eye + folded * size;
 

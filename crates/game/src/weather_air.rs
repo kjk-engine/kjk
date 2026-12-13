@@ -573,7 +573,7 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
 /// Moves the rain toward the weather the roll gives, and hands what it
 /// sets to the surfaces, the rain, the splashes, the runoff and the air.
 #[allow(clippy::too_many_arguments)]
-fn step(
+pub(crate) fn step(
     time: Res<Time>,
     area: Res<AreaProfile>,
     weather: Res<crate::weather::WeatherNow>,

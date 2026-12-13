@@ -5372,6 +5372,7 @@ fn wet_surface(
 }
 }
 
+@if(WET_SURFACE) {
 // How strongly a surface asks the reflections pass to reflect, from its
 // `_rm` map or its roughness alone.
 fn plain_reflection(pbr: PbrProps) -> f32 {
@@ -5381,6 +5382,7 @@ fn plain_reflection(pbr: PbrProps) -> f32 {
         return clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
     }
     return 0.0;
+}
 }
 
 // The last steps of a surface's colour and alpha, after its light: the
@@ -5993,10 +5995,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
 }
     var pbr = PbrProps(0.82, 0.0, vec3<f32>(0.04), 1.0, 0.0);
+@if(WET_SURFACE) {
     // How much of a floor a puddle covers here, and whether the floor lies
     // where puddles may form (`wet_surface`).
     var puddle_mask = 0.0;
     var puddle_deck = 0.0;
+}
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
@@ -7612,7 +7616,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // sea's reflections use.
             var r_min = 0.0;
             var s_max = 15.0;
-@if(WET_SURFACE) {
             if puddle_deck > 0.1 {
                 r_min = 1.0;
                 s_max = 14.0;
@@ -7642,21 +7645,13 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             } else {
                 ssr_refl = plain_reflection(pbr);
             }
-} @else {
-            ssr_refl = plain_reflection(pbr);
-}
-@if(HAS_PAINT_COAT || WET_SURFACE) {
             // A coat mirrors what is around it, however rough the paint under
             // it is. Its reflection grows with its share, with no edge where
             // a soft paint mask crosses a threshold. On rain's film, the
             // paint's own coat counts.
-            var paint_coat = coat.x;
-@if(WET_SURFACE) {
-            paint_coat = select(coat.x, wet_film.z, wet_film.x > 0.0);
-}
+            let paint_coat = select(coat.x, wet_film.z, wet_film.x > 0.0);
             ssr_refl = max(ssr_refl, paint_coat * COAT_SSR);
             ssr_rough = mix(ssr_rough, min(ssr_rough, coat.y), smoothstep(0.05, 0.4, paint_coat));
-@if(WET_SURFACE) {
             if paint_coat <= 0.4 && wet_film.x > 0.0 && puddle_deck <= 0.1 {
                 // A rough surface reflects only through its film, however
                 // metal its `_rm` map says it is.
@@ -7668,8 +7663,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 }
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
             }
-}
-}
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));

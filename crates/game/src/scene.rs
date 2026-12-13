@@ -1039,8 +1039,8 @@ fn area_far_plane(
         .unwrap_or(PerspectiveProjection::default().far);
     AREA_FAR.store(far.to_bits(), std::sync::atomic::Ordering::Relaxed);
     for mut projection in &mut cameras {
-        if let Projection::Perspective(perspective) = &mut *projection
-            && perspective.far != far
+        if matches!(&*projection, Projection::Perspective(p) if p.far != far)
+            && let Projection::Perspective(perspective) = &mut *projection
         {
             perspective.far = far;
         }

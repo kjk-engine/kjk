@@ -612,6 +612,12 @@ impl Plugin for WeatherAndFogPlugin {
             crate::rain_runoff::RainRunoffPlugin,
         ))
         .init_resource::<AtmosphereAssets>()
-        .add_systems(Update, (spawn_atmosphere, animate_atmosphere).chain());
+        .add_systems(
+            Update,
+            // The grid's light texture is sized for the area this frame.
+            (spawn_atmosphere, animate_atmosphere)
+                .chain()
+                .before(crate::fog_grid::size_air_light),
+        );
     }
 }
