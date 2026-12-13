@@ -991,21 +991,26 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
 }
 
 /// A companion map of a texture pack, read and decoded by its whole name
-/// (`Resolver::read_mod_only_texture`). It is not kept in the texture cache,
-/// whose keys are found by the cut name.
+/// (`Resolver::read_mod_only_texture`), with the numbers its TXI sets to
+/// tune the texture it belongs to (`material_maps::tuning_of`). It is not
+/// kept in the texture cache, whose keys are found by the cut name.
 fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
-    let decoded = match resolver.read_mod_only_texture(name)? {
-        Ok((texture, txi)) => TextureIr::from_texture(&texture, txi.as_ref()),
+    let (texture, txi) = match resolver.read_mod_only_texture(name)? {
+        Ok(read) => read,
         Err(why) => {
             warn!("companion map {name} does not read: {why}");
             return None;
         }
     };
-    let Some(decoded) = decoded else {
+    let Some(decoded) = TextureIr::from_texture(&texture, txi.as_ref()) else {
         warn!("companion map {name} does not decode");
         return None;
     };
-    crate::scene::fit_to_gpu(&decoded, Some(name)).or(Some(decoded))
+    let mut fitted = crate::scene::fit_to_gpu(&decoded, Some(name)).unwrap_or(decoded);
+    if let Some(txi) = &txi {
+        fitted.facts.tuning = crate::material_maps::tuning_of(txi);
+    }
+    Some(fitted)
 }
 
 impl LoadedScene {

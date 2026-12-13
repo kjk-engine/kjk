@@ -53,3 +53,29 @@ The strength of each effect has a default that suits most textures. An area can 
 | `clear_coat_roughness` | 0.07 | The coat's roughness, from 0 to 1. The lights' highlights on the coat never get sharper than a roughness of 0.16, because the light fittings are lamps, not points. A lower value sharpens the coat's reflection alone. |
 | `paint_roughen` | 0.12 | How much rougher the paint under the coat is. |
 | `clear_coat_highlight` | 1.0 | How bright the lights' highlights on the coat are. A dark area may want more, such as 9 on the landing pad. |
+
+## Tuning one texture
+
+A texture pack can tune one texture with the same keys, so that each of its textures is drawn the way it was made. It writes them in the TXI of one of that texture's companion maps, with one key and its number per line. The TXI is a loose file named after the map, such as `per_eh1_h.txi` next to `per_eh1_h.tga`, or the TXI inside the map's TPC. For example, this `per_eh1_h.txi` makes the hull's relief deeper and its occlusion lighter:
+
+```
+parallax_depth 0.08
+height_occlusion 0.6
+```
+
+An area's look file can also tune one texture for that area alone, in a table named after the texture:
+
+```toml
+[texture.per_eh1]
+parallax_depth = 0.12
+emissive_strength = 2.0
+```
+
+The values are taken in this order, and a later one wins:
+
+1. The defaults in the table above.
+2. The keys at the top level of the area's look file.
+3. The keys in the TXI of the texture's companion maps, in the order `_n`, `_rm`, `_e`, `_h`.
+4. The keys in the area look file's table for the texture.
+
+A texture that no TXI and no table tunes is drawn with the area's values, and costs nothing more. A key that is not one of the keys above is left out, and the game reports it in its log.
