@@ -2373,6 +2373,21 @@ impl Snapshot {
         self.stands_in(seat).or_else(|| self.talk.party())
     }
 
+    /// Whether `talk` hears a skip that seat `seat` sends now, as the
+    /// conversations' pass hears one (`dialogue::advance`): `talk` is the
+    /// conversation the seat answers (`talk_for`, not one it only
+    /// watches), the seat drives a body, and the conversation is not held
+    /// (`Conversation::on_hold`: paused by a script, or waiting on a party
+    /// member). Whether the skip then ends the line is
+    /// `dialogue::skip_ends_line`'s. A view stops a line's voice on a skip
+    /// only where both hold, so a skip the world does not hear never
+    /// leaves the line waiting out its time in silence.
+    pub fn hears_skip(&self, seat: Seat, talk: &Conversation) -> bool {
+        self.body(seat).is_some()
+            && self.talk_for(seat).is_some_and(|mine| mine.id == talk.id)
+            && !talk.on_hold()
+    }
+
     /// The conversation `seat`'s body stands in (R3), if any.
     pub fn stands_in(&self, seat: Seat) -> Option<&Conversation> {
         self.body(seat)
