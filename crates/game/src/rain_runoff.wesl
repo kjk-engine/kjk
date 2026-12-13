@@ -47,10 +47,6 @@ struct Runoff {
     look: vec4<f32>,
     ambient: vec4<f32>,
     tint: vec4<f32>,
-    // x the splash pass's clock (seconds), so the drops land with their
-    // splashes; y how much of the water runs now, against the look file's
-    // rain (`weather_air.rs`).
-    clock: vec4<f32>,
     cones: array<RunoffCone, 8>,
     // x 1 when the water takes the fog grid's light, y its gain.
     grid: vec4<f32>,
@@ -64,6 +60,10 @@ struct Runoff {
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var air_texture: texture_3d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var air_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> air_params: air_light::AirLightParams;
+// x the animation clock's seconds, the clock the splashes are timed by, so
+// the drops land with their splashes; y how much of the water runs now,
+// against the look file's rain (`rain_runoff::CLOCK`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> clock: vec4<f32>;
 
 const SUN_RADIUS: f32 = 100.0;
 const MAX_LIGHTS: u32 = 32u;
@@ -281,7 +281,7 @@ fn vertex(vertex: Vertex) -> Out {
         return out;
     }
 
-    if runoff.clock.y <= 0.001 {
+    if clock.y <= 0.001 {
         return out;
     }
     let to_eye_o = eye - origin;
@@ -305,10 +305,10 @@ fn vertex(vertex: Vertex) -> Out {
         let wide = runoff.shape.y * heavy * thin;
         let width = max(wide, MIN_PIXELS * pixel_at(distance));
         let side = side_of(velocity / speed, normalize(eye - at));
-        let light = water_light(origin, to_eye_o / max(length(to_eye_o), 0.05)) * runoff.tint.rgb * runoff.look.x * runoff.clock.y;
+        let light = water_light(origin, to_eye_o / max(length(to_eye_o), 0.05)) * runoff.tint.rgb * runoff.look.x * clock.y;
         out.clip = position_world_to_clip(at + side * (corner.x * width));
         out.light = light * (wide / width) * 1.6;
-        out.extra = vec4<f32>(f32(STREAM), runoff.clock.x - u, smoothstep(0.06, 0.4, u), seed);
+        out.extra = vec4<f32>(f32(STREAM), clock.x - u, smoothstep(0.06, 0.4, u), seed);
         return out;
     }
 
@@ -317,7 +317,7 @@ fn vertex(vertex: Vertex) -> Out {
     let hang = min(0.5 * interval, 0.8);
     // Each slot lets one drop go a period, and the drop must land within it.
     let period = max(f32(slots) * interval, hang + fall_s + 0.05);
-    let t = fract(runoff.clock.x / period + seed + f32(slot) / f32(slots)) * period;
+    let t = fract(clock.x / period + seed + f32(slot) / f32(slots)) * period;
     if t < hang {
         let c = position_world_to_clip(origin);
         if c.w <= 0.05 || abs(c.x) > c.w * 1.35 || abs(c.y) > c.w * 1.35 {
@@ -330,7 +330,7 @@ fn vertex(vertex: Vertex) -> Out {
         let near = mix(runoff.flow.z, 1.0, smoothstep(4.0, 16.0, dist_o));
         let drawn = max(size, MIN_PIXELS * pixel_at(dist_o));
         let foot = origin - vec3<f32>(0.0, drawn * 0.9, 0.0);
-        let light = water_light(origin, to_eye_o / dist_o) * runoff.tint.rgb * runoff.look.x * runoff.clock.y;
+        let light = water_light(origin, to_eye_o / dist_o) * runoff.tint.rgb * runoff.look.x * clock.y;
         out.clip = position_world_to_clip(standing(foot, drawn, drawn * 1.3, corner));
         out.light = light * near * (size / drawn) * (size / drawn) * 0.8;
         out.extra.x = f32(BEAD);
@@ -352,7 +352,7 @@ fn vertex(vertex: Vertex) -> Out {
         let length_m = max(length(velocity) * runoff.shape.z, drawn_w * 1.5);
         let tail = at - velocity * runoff.shape.z;
         let head = select(at, tail + normalize(velocity) * length_m, length(velocity) * runoff.shape.z < length_m);
-        let light = water_light(origin, to_eye_o / dist_o) * runoff.tint.rgb * runoff.look.x * runoff.clock.y;
+        let light = water_light(origin, to_eye_o / dist_o) * runoff.tint.rgb * runoff.look.x * clock.y;
         out.clip = position_world_to_clip(streak(tail, head, drawn_w, corner));
         out.light = light * near * (drop_w / drawn_w) * clamp(drop_w * 3.0 / length_m, 0.12, 1.0);
         out.extra.x = f32(DROP);
@@ -414,7 +414,7 @@ fn sheet_vertex(vertex: Vertex) -> SheetOut {
     let corner = vertex.position.xy;
     let point = id / SHEET_ROWS;
     let row = id % SHEET_ROWS;
-    if point >= runoff.counts.x || runoff.clock.y <= 0.001 {
+    if point >= runoff.counts.x || clock.y <= 0.001 {
         return out;
     }
     let last = arrayLength(&points) - 1u;
@@ -464,7 +464,7 @@ fn sheet_fragment(in: SheetOut) -> @location(0) vec4<f32> {
     let seed = in.extra.x;
     let full = in.extra.y;
     let speed = max(in.extra.z, 0.3);
-    let time = runoff.clock.x;
+    let time = clock.x;
     let left = time - age;
     let heavy = (full - 1.0) * 0.5;
 
@@ -556,7 +556,7 @@ fn sheet_fragment(in: SheetOut) -> @location(0) vec4<f32> {
     let air = mix(0.25, 0.6, far) * streaks + rope * 0.9 + lip * 0.8;
     let bend = (0.002 + 0.006 * rope) * vec2<f32>(coarse * 2.0 - 1.0, 0.0) * (1.0 - far);
     let behind = frame_at(on_frame(in.clip.xy) + bend).rgb;
-    let glint = in.light * runoff.look.x * 0.12 * air * runoff.clock.y;
+    let glint = in.light * runoff.look.x * 0.12 * air * clock.y;
     let clear = mix(0.95, 0.8, rope);
-    return vec4<f32>(behind * clear * mix(vec3<f32>(1.0), runoff.tint.rgb, 0.2) + glint, cover * runoff.clock.y);
+    return vec4<f32>(behind * clear * mix(vec3<f32>(1.0), runoff.tint.rgb, 0.2) + glint, cover * clock.y);
 }

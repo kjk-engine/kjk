@@ -305,8 +305,8 @@ fn density_at(p: vec3<f32>) -> f32 {
     }
     let pockets = min(fog.counts.w, MAX_POCKETS);
     for (var i = 0u; i < pockets; i++) {
-        let foot = fog.pockets[i * 2u];
-        let shape = fog.pockets[i * 2u + 1u];
+        let foot = fog.pockets[min(i * 2u, 2u * MAX_POCKETS - 2u)];
+        let shape = fog.pockets[min(i * 2u + 1u, 2u * MAX_POCKETS - 1u)];
         let up = clamp(p.y - foot.y, 0.0, shape.x);
         // A plume widens as it rises.
         let r = foot.w * (1.0 + up / max(shape.x, 1e-3) * 0.8);
@@ -460,9 +460,9 @@ fn inject(
     let box_lo = vec3<f32>(lo_xy, -z1);
     let box_hi = vec3<f32>(hi_xy, -z0);
 
-    let count = fog.counts.x;
+    let count = min(fog.counts.x, arrayLength(&cull_lights));
     for (var i = local; i < count; i += BLOCK_CELLS) {
-        let cb = cull_lights[i];
+        let cb = cull_lights[min(i, arrayLength(&cull_lights) - 1u)];
         let bound = cb.w;
         if bound <= 0.0 {
             continue;
@@ -516,7 +516,7 @@ fn inject(
     var on_drop = vec3<f32>(0.0);
     for (var k = 0u; k < listed; k++) {
         let idx = block_lights[k];
-        let light = lights[idx];
+        let light = lights[min(idx, arrayLength(&lights) - 1u)];
         let rel = world - light.pos_radius.xyz;
         var along = 0.0;
         var d = rel;

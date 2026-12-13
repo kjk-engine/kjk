@@ -33,7 +33,6 @@ struct OdysseyParams {
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
-    tint: vec4<f32>,
 }
 
 // Flags: see `material.rs`.

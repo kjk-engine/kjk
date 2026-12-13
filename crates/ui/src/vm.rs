@@ -1884,6 +1884,10 @@ pub struct ViewModel {
     /// Shadows at Ultra is offered: the graphics card can trace rays
     /// (`display.shadows`).
     pub ultra_shadows: bool,
+    /// Volumetrics at Ultra is offered: the graphics card can trace rays,
+    /// and the area has a fog grid from its look file, which is the only
+    /// thing Ultra draws differently (`display.volumetrics`).
+    pub ultra_volumetrics: bool,
     /// Lighting at Enhanced Lightmaps is offered: a lighting download is
     /// installed for the game being played (`display.lighting`).
     pub baked_lighting: bool,

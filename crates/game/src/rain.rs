@@ -14,9 +14,6 @@
 //! not by a GPU render from above: the loader thread already holds every
 //! mesh, the CPU side needs the same heights with no read-back, and an area
 //! of 100 000 triangles draws in a few milliseconds.
-//!
-//! `KJK_RAIN_EXPOSURE_DEBUG=1` paints the exposure over every surface: red
-//! under cover, blue under open sky.
 
 use std::sync::Arc;
 
@@ -66,6 +63,60 @@ pub struct RainMap {
     pub depth: usize,
     /// Row by row along Z, `OPEN_SKY` where nothing stands.
     pub heights: Vec<f32>,
+    /// The exposure over the look file's rain zones, for the falling rain
+    /// (`rain_fall`), when the look file names zones.
+    pub cover: Option<RainCover>,
+}
+
+/// The rain's exposure over the box that holds every rain zone, on a grid
+/// of at most `COVER_CELLS` cells of about 0.75 m, which the falling rain
+/// reads as a 3D texture (`rain_fall`). Made on the loader thread with the
+/// rain map.
+#[derive(Debug)]
+pub struct RainCover {
+    /// The box's lowest corner and its size, Bevy space, metres.
+    pub min: Vec3,
+    pub size: Vec3,
+    /// The cells along Bevy x, y and z.
+    pub cells: UVec3,
+    /// Each cell's exposure, from 0 to 255, x first, then y, then z.
+    pub data: Vec<u8>,
+}
+
+/// The most cells the cover grid has along each axis (Bevy x, y, z).
+const COVER_CELLS: UVec3 = UVec3::new(160, 48, 160);
+
+impl RainMap {
+    /// The exposure over the box that holds every one of `zones` (Bevy
+    /// space), or none without zones.
+    fn cover(&self, zones: &[(Vec3, Vec3)]) -> Option<RainCover> {
+        let min = zones.iter().map(|zone| zone.0).reduce(Vec3::min)?;
+        let max = zones.iter().map(|zone| zone.1).reduce(Vec3::max)?;
+        if min.cmpgt(max).any() {
+            return None;
+        }
+        let size = (max - min).max(Vec3::splat(1.0));
+        let cells = (size / 0.75)
+            .ceil()
+            .as_uvec3()
+            .clamp(UVec3::ONE, COVER_CELLS);
+        let cell = size / cells.as_vec3();
+        let mut data = Vec::with_capacity((cells.x * cells.y * cells.z) as usize);
+        for z in 0..cells.z {
+            for y in 0..cells.y {
+                for x in 0..cells.x {
+                    let at = min + (UVec3::new(x, y, z).as_vec3() + 0.5) * cell;
+                    data.push((self.exposure(at).clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+            }
+        }
+        Some(RainCover {
+            min,
+            size,
+            cells,
+            data,
+        })
+    }
 }
 
 /// The shader's view of `RainMap` (`odyssey.wesl`'s `RainMapParams`).
@@ -73,7 +124,7 @@ pub struct RainMap {
 pub struct RainMapParams {
     /// `(min_x, min_z, 1 / cell, cell)`.
     pub bounds: Vec4,
-    /// `(width, depth, active, debug)`.
+    /// `(width, depth, active, 0)`.
     pub info: Vec4,
     /// `(cover_bias, soft_edge, 0, 0)`.
     pub extra: Vec4,
@@ -137,12 +188,7 @@ impl RainMap {
     fn params(&self) -> RainMapParams {
         RainMapParams {
             bounds: Vec4::new(self.min.x, self.min.y, 1.0 / self.cell, self.cell),
-            info: Vec4::new(
-                self.width as f32,
-                self.depth as f32,
-                1.0,
-                if debug_view() { 1.0 } else { 0.0 },
-            ),
+            info: Vec4::new(self.width as f32, self.depth as f32, 1.0, 0.0),
             extra: Vec4::new(COVER_BIAS_M, SOFT_EDGE_M, 0.0, 0.0),
             ..RainMapParams::unweathered()
         }
@@ -165,10 +211,6 @@ impl RainMap {
     }
 }
 
-fn debug_view() -> bool {
-    std::env::var("KJK_RAIN_EXPOSURE_DEBUG").is_ok_and(|v| v != "0" && !v.is_empty())
-}
-
 /// The rain map's params as last uploaded to `RAIN_MAP_PARAMS`, so the
 /// weather (`weather_air.rs`) can change its own fields and keep the map's.
 #[derive(Resource, Default, Clone, Copy)]
@@ -179,13 +221,23 @@ pub struct MapParams(pub RainMapParams);
 pub struct RainExposure(Option<Arc<RainMap>>);
 
 impl RainExposure {
+    /// The exposure under `map`, open sky everywhere without one.
+    pub fn of(map: Option<Arc<RainMap>>) -> RainExposure {
+        RainExposure(map)
+    }
+
     /// The share of the rain that reaches `world`, a point in Bevy space.
     pub fn at(&self, world: Vec3) -> f32 {
         self.0.as_ref().map_or(1.0, |map| map.exposure(world))
     }
+
+    /// The exposure over the rain zones, made with the map.
+    pub fn cover(&self) -> Option<&RainCover> {
+        self.0.as_ref()?.cover.as_ref()
+    }
 }
 
-/// How much rain falls in the loaded area (`remaster::LookFile::rain_amount`):
+/// How much rain falls in the loaded area (`look_file::rain_amount`):
 /// 1 in heavy rain, 2.5 in a downpour, 0 where it does not rain.
 #[derive(Resource, ExtractResource, Clone, Copy, Default)]
 #[extract_app(bevy::render::RenderApp)]
@@ -211,7 +263,7 @@ pub fn empty_image() -> Image {
 /// Draws the area's rain occlusion map from its rooms', doors' and
 /// placeables' solid meshes. `None` for a scene with no walkable room.
 pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
-    if !wanted(&scene.name) {
+    if !wanted(scene) {
         return None;
     }
     let started = std::time::Instant::now();
@@ -349,20 +401,37 @@ pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
         min.y,
         started.elapsed().as_secs_f64() * 1000.0
     );
-    Some(Arc::new(RainMap {
+    let mut map = RainMap {
         min,
         cell,
         width,
         depth,
         heights,
-    }))
+        cover: None,
+    };
+    let zones = crate::look_file::Look::area(scene.look.as_deref())
+        .and_then(|look| look.rain.as_ref())
+        .map(|rain| {
+            let mut zones = rain.zones_in_bevy();
+            zones.truncate(crate::rain_fall::MAX_ZONES);
+            zones
+        })
+        .unwrap_or(Vec::new());
+    let started = std::time::Instant::now();
+    map.cover = map.cover(&zones);
+    if let Some(cover) = &map.cover {
+        info!(
+            "rain cover: {} cells, made in {:.1} ms",
+            cover.data.len(),
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
+    Some(Arc::new(map))
 }
 
-/// Whether the area `name` has a rain map: its look file has rain.
-pub fn wanted(name: &str) -> bool {
-    !name.is_empty()
-        && crate::look_file::load(&crate::warmup::module_of(name))
-            .is_some_and(|doc| doc.as_table().contains_key("rain"))
+/// Whether `scene` has a rain map: its look file has rain, with drops.
+pub fn wanted(scene: &LoadedScene) -> bool {
+    crate::look_file::Look::area(scene.look.as_deref()).is_some_and(|look| look.rain.is_some())
 }
 
 /// Uploads the loaded area's rain map and hands it to `RainExposure`.
@@ -374,11 +443,10 @@ pub(crate) fn update_rain_map(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
 ) {
-    let module = crate::warmup::module_of(&scene.0.name);
-    let look = crate::look_file::area(&module).filter(|look| look.rain.is_some());
-    let map = look
-        .as_ref()
-        .and_then(|_| scene.0.rain_map.clone().or_else(|| build(&scene.0)));
+    let look =
+        crate::look_file::Look::area(scene.0.look.as_deref()).filter(|look| look.rain.is_some());
+    // The loader made the map off the main thread (`viewer::module_scene_with`).
+    let map = look.and_then(|_| scene.0.rain_map.clone());
     let (image, params) = match &map {
         Some(map) => (map.image(), map.params()),
         None => (empty_image(), RainMapParams::unweathered()),
@@ -392,17 +460,24 @@ pub(crate) fn update_rain_map(
     intensity.0 = look.map_or(0.0, |look| look.rain_amount());
 }
 
+/// Loads the rain map's and the ripples' shaders, which `odyssey.wesl`
+/// imports under `MATERIAL_WEATHER`.
+pub(crate) fn load_shaders(app: &mut App) {
+    load_internal_asset!(app, SHADER, "rain_map.wesl", crate::shader_checks::wesl);
+    load_internal_asset!(
+        app,
+        RIPPLES_SHADER,
+        "rain_ripples.wesl",
+        crate::shader_checks::wesl
+    );
+}
+
+/// The rain map and the rain's intensity, added by
+/// `atmosphere::WeatherAndFogPlugin`.
 pub struct RainPlugin;
 
 impl Plugin for RainPlugin {
     fn build(&self, app: &mut App) {
-        load_internal_asset!(app, SHADER, "rain_map.wesl", crate::shader_checks::wesl);
-        load_internal_asset!(
-            app,
-            RIPPLES_SHADER,
-            "rain_ripples.wesl",
-            crate::shader_checks::wesl
-        );
         app.init_resource::<RainExposure>()
             .init_resource::<RainIntensity>()
             .init_resource::<MapParams>()

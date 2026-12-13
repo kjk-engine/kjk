@@ -279,9 +279,9 @@ fn vertex(vertex: Vertex) -> Out {
     if place >= rain.live[layer] {
         return out;
     }
-    let shape = rain.layers[layer * 3u];
-    let fade = rain.layers[layer * 3u + 1u];
-    let fade_out = rain.layers[layer * 3u + 2u].xy;
+    let shape = rain.layers[min(layer * 3u, 6u)];
+    let fade = rain.layers[min(layer * 3u + 1u, 7u)];
+    let fade_out = rain.layers[min(layer * 3u + 2u, 8u)].xy;
     let size = vec3<f32>(shape.x, shape.y, shape.x);
 
     let r = random4(id);

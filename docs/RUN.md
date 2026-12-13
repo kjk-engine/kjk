@@ -18,7 +18,16 @@ KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for 
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
 KJK_SHADER_DIR=src kjk …              # kjk's shaders read from this checkout's crates/game/src instead of the copies built in (or from any folder named), and compiled again while kjk runs when a file changes (`game::shader_checks`)
-KJK_REMASTER=folder kjk …             # each area's look file is read from folder/looks/<module>.toml, which tunes how its texture maps are drawn (docs/TEXTURE-MAPS.md)
+KJK_REMASTER=folder kjk …             # each area's look file is read from folder/looks/<module>.toml, which tunes how its texture maps are drawn (docs/TEXTURE-MAPS.md) and can give the area its own fog, rain and weather (docs/WEATHER-AND-FOG.md)
+KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
+KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
+KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game::fog_grid`)
+KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game::fog_beams`)
+KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game::sky_haze`)
+KJK_FOG_GRID_DEBUG=1 kjk …            # the fog grid's light in the air drawn four times as bright in place of the frame
+KJK_FOG_BEAMS_DUMP=folder kjk …       # each beam's shadow map written to the folder as a grey picture when the area loads
+KJK_RAIN_DEBUG=2 kjk …                # the look file's raindrops show one light alone: 1 the ambient, 2 the area's lamps, 3 the light cones, 4 the frame round each drop (`game::rain_fall`)
+KJK_RAIN_RUNOFF_DEBUG=1 kjk …         # the drip edges of the rain's runoff drawn in place of the water, from blue for the odd drop to red for a stream (`game::rain_runoff`)
 KJK_PASS_TIMES=1 kjk …                # each timed pass's GPU time logged as a mean over 100 frames; KJK_PASS_TIMES_WINDOW=30 takes the mean over 30 (`game::pass_times`)
 KJK_PERF_SERVE=folder kjk …           # kjk runs as the perf server, taking jobs from that folder; KJK_PERF_PASSES=128 times up to 128 passes a frame (96 by default), and KJK_PERF_DUMP=10 logs the raw timestamps of 10 frames. The client is perf-job (crates/perf_job/README.md)
 KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)

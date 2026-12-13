@@ -770,16 +770,18 @@ impl LightList {
 }
 
 /// A slot of `ANIMATED`, over its material's own values: its UV offset
-/// added, its alpha times the tint's, its tint's colour times `tint`, its
-/// self-illumination in place of the material's where a clip keys it.
+/// added, its alpha times the tint's, its self-illumination in place of
+/// the material's where a clip keys it. A material tinted through its slot
+/// (`OdysseyMaterial::slot_tint`) takes the slot's rgb as a colour that
+/// multiplies its tint instead.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct GpuAnimated {
-    /// rgb: the self-illumination keyed, a: multiplies the tint's alpha.
+    /// rgb: the self-illumination keyed, or the colour that multiplies the
+    /// tint of a material tinted through its slot. a: multiplies the
+    /// tint's alpha.
     pub illum_alpha: Vec4,
     /// xy: added to the UVs, z: 1 where the self-illumination is keyed.
     pub uv: Vec4,
-    /// rgb: multiplies the tint's colour.
-    pub tint: Vec4,
 }
 
 impl GpuAnimated {
@@ -787,7 +789,6 @@ impl GpuAnimated {
     const NONE: GpuAnimated = GpuAnimated {
         illum_alpha: Vec4::new(0.0, 0.0, 0.0, 1.0),
         uv: Vec4::ZERO,
-        tint: Vec4::ONE,
     };
 }
 
@@ -897,7 +898,6 @@ impl Animated {
         let now = GpuAnimated {
             illum_alpha: illum.extend(alpha),
             uv: Vec4::new(slot.uv.x, slot.uv.y, 1.0, 0.0),
-            tint: slot.tint,
         };
         if *slot != now {
             *slot = now;
@@ -908,24 +908,26 @@ impl Animated {
 
     /// `material`'s tint colour times `colour` and its alpha times `alpha`,
     /// every frame, without changing the material: a changed material has
-    /// its bind group made again on the render thread. Its own alpha is set
-    /// aside for `alpha` as it takes its slot. False when no slot was left.
+    /// its bind group made again on the render thread. As it takes its
+    /// slot, its own alpha is set aside for `alpha`, and it is drawn tinted
+    /// through its slot (`slot_tint`). Such a material's self-illumination
+    /// is never keyed. False when no slot was left.
     pub fn tint(
         &mut self,
         material: AssetId<OdysseyMaterial>,
         (colour, alpha): (Vec3, f32),
         materials: &mut Assets<OdysseyMaterial>,
     ) -> bool {
-        let Some(slot) = self.slot(material, materials, |m| m.params.tint.w = 1.0) else {
+        let Some(slot) = self.slot(material, materials, |m| {
+            m.params.tint.w = 1.0;
+            m.slot_tint = true;
+        }) else {
             return false;
         };
         let slot = &mut self.slots[slot];
-        let (illum_alpha, tint) = (
-            slot.illum_alpha.truncate().extend(alpha),
-            colour.extend(1.0),
-        );
-        if slot.illum_alpha != illum_alpha || slot.tint != tint {
-            (slot.illum_alpha, slot.tint) = (illum_alpha, tint);
+        let illum_alpha = colour.extend(alpha);
+        if slot.illum_alpha != illum_alpha {
+            slot.illum_alpha = illum_alpha;
             self.changed = true;
         }
         true
@@ -1697,6 +1699,10 @@ pub struct OdysseyMaterial {
     /// sets the area's fog or rain. None in every other area. Boxed, as the
     /// maps are.
     pub weather: Option<Box<WeatherParams>>,
+    /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
+    /// (`Animated::tint`), such as a look file's steam puff lit by the fog
+    /// grid's lamps (`SLOT_TINT`).
+    pub slot_tint: bool,
     pub surface: Surface,
     /// Its back faces are not drawn (reone and xoreos cull a KOTOR mesh's
     /// back faces, a decal texture's excepted): a camera behind a wall or
@@ -1862,8 +1868,10 @@ pub struct WeatherBound {
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
 pub struct WeatherParams {
     /// x: how much of a floor under open sky the puddles cover, from 0 to
-    /// 1, on a room's floor only. z: how dense the fog of low ground is, 0
-    /// without it. w: the height in Bevy's Y, metres, where that fog starts.
+    /// 1, on a room's floor only. y: the least roughness of a room's floor
+    /// where no puddle lies, 0 to keep its own. z: how dense the fog of low
+    /// ground is, 0 without it. w: the height in Bevy's Y, metres, where
+    /// that fog starts.
     pub area: Vec4,
     /// How rain wets the surface: x how wet, from 0 (dry) to 1, y the share
     /// of its colour a porous surface keeps, z how bright the lights'
@@ -1874,6 +1882,10 @@ pub struct WeatherParams {
     /// downpour, which sets how many drops ring the puddles, y 1 where the
     /// look file has rain.
     pub rain: Vec4,
+    /// xyz: where the fog of low ground thins over the far sky, and the
+    /// most fog that sky keeps (`look_file::AreaLook::sky_fog`). w: how far
+    /// from the floor's height puddles still form, 0 at any height.
+    pub sky: Vec4,
 }
 
 impl WeatherParams {
@@ -2551,6 +2563,7 @@ impl OdysseyMaterial {
             dir_lightmap: None,
             maps: None,
             weather: None,
+            slot_tint: false,
             surface,
             culled: false,
             emitted: None,
@@ -4137,6 +4150,9 @@ pub struct OdysseyKey {
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
+    /// Its tint is multiplied by its `ANIMATED` slot's colour
+    /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
+    slot_tint: bool,
 }
 
 impl OdysseyKey {
@@ -4221,7 +4237,8 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 && material.params.flags & HAS_PBR_RM != 0
                 && material.maps.as_ref().is_some_and(|m| m.coat),
             weather: material.weather.is_some(),
-            wet: enhanced && !particles && material.weather.is_some_and(|w| w.wets()),
+            wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
+            slot_tint: material.slot_tint,
         }
     }
 }
@@ -4654,6 +4671,9 @@ impl Material for OdysseyMaterial {
             }
             if key.maps {
                 fragment.shader_defs.push("MATERIAL_MAPS".into());
+            }
+            if key.slot_tint {
+                fragment.shader_defs.push("SLOT_TINT".into());
             }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());

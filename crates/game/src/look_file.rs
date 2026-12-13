@@ -2,10 +2,13 @@
 //! texture pack or a remaster ships to tune how its area is drawn. Without
 //! `KJK_REMASTER`, or without a file for the area, every area is drawn with
 //! the defaults. Texture packs tune their maps in it (`material_maps`), and
-//! the area its air and weather (`AreaLook`). Never read by `sim`.
+//! the area its air and weather (`AreaLook`). The file is read once, on the
+//! loader thread, when its area loads (`Look::read`), and every part of the
+//! game reads it from the loaded scene (`viewer::LoadedScene::look`). Never
+//! read by `sim`.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use bevy::prelude::*;
 
@@ -46,6 +49,76 @@ pub fn load(module: &str) -> Option<toml_edit::DocumentMut> {
             warn!("look file {}: {error}", path.display());
             None
         }
+    }
+}
+
+/// The keys and tables of a look file that give its area air or weather.
+/// A file with none of them, such as one that tunes only texture maps
+/// (`docs/TEXTURE-MAPS.md`), leaves the area's air and weather alone.
+const WEATHER_KEYS: [&str; 18] = [
+    "fog_color",
+    "fog_colour",
+    "fog_near",
+    "fog_far",
+    "height_fog_density",
+    "water_amount",
+    "wetness",
+    "rain",
+    "rain_zone",
+    "rain_splashes",
+    "rain_runoff",
+    "weather",
+    "fog_grid",
+    "beam",
+    "sky_haze",
+    "steam",
+    "traffic",
+    "cone",
+];
+
+/// An area's look file, read and parsed once when its area loads.
+#[derive(Debug)]
+pub struct Look {
+    /// The file's whole table, which each part of the game reads its own
+    /// keys from.
+    pub table: toml_edit::Table,
+    /// Its air and weather, or none when it sets no key of them
+    /// (`WEATHER_KEYS`).
+    pub area: Option<AreaLook>,
+    /// The camera's far plane in the area, in metres (`view_far`), for a
+    /// sky that stands farther than Bevy's 1,000 m. None keeps 1,000 m.
+    pub view_far: Option<f32>,
+}
+
+impl Look {
+    /// The look file of `module`, read and parsed, when `KJK_REMASTER` is
+    /// set and the file exists.
+    pub fn read(module: &str) -> Option<Arc<Look>> {
+        let table = load(module)?.as_table().clone();
+        Some(Arc::new(Look::of(table)))
+    }
+
+    /// The look of a file whose text is `text`, or why it does not parse.
+    pub fn parse(text: &str) -> Result<Look, String> {
+        let document: toml_edit::DocumentMut = text.parse().map_err(|error| format!("{error}"))?;
+        Ok(Look::of(document.as_table().clone()))
+    }
+
+    /// The look of a file whose table is `table`.
+    pub fn of(table: toml_edit::Table) -> Look {
+        let weather = WEATHER_KEYS.iter().any(|key| table.contains_key(key));
+        let area = weather.then(|| area_of(&table));
+        let view_far = number(&table, "view_far").map(|far| far.clamp(100.0, 20_000.0));
+        Look {
+            table,
+            area,
+            view_far,
+        }
+    }
+
+    /// Its air and weather, when it sets them.
+    pub fn area(look: Option<&Look>) -> Option<&AreaLook> {
+        look?.area.as_ref()
     }
 }
 
@@ -151,6 +224,20 @@ pub struct LightCone {
     pub to_grid: bool,
 }
 
+impl LightCone {
+    /// The cone in Bevy space, as the rain and its runoff take it: its
+    /// apex, its unit way, its length, the cosine of its half angle, and
+    /// its colour.
+    pub fn in_bevy(&self) -> (Vec3, Vec3, f32, f32, Vec3) {
+        let to_bevy = crate::scene::game_to_bevy();
+        let at = to_bevy * Vec3::from_array(self.pos);
+        let way = (to_bevy * Vec3::from_array(self.dir)).normalize_or(Vec3::NEG_Y);
+        let half_angle = ((self.bottom_radius - self.top_radius) / self.length).atan();
+        let colour = Vec3::from_array(self.tint) * (self.alpha / 0.1);
+        (at, way, self.length, half_angle.cos(), colour)
+    }
+}
+
 /// The falling rain (`[rain]`, `rain_fall`), drawn only inside `zones`.
 #[derive(Clone, Debug)]
 pub struct RainConfig {
@@ -202,6 +289,19 @@ pub struct AreaLook {
     /// height in Bevy's Y, metres, where it starts. 0 without such fog.
     pub height_fog_density: f32,
     pub height_fog_floor_y: f32,
+    /// Where the fog of low ground gives way to a thinner fog over the far
+    /// sky, in metres from the camera: it starts at x and is whole at y,
+    /// and z is the most fog the far sky keeps. All 0 without such a sky
+    /// (`sky_fog_start`, `sky_fog_end` and `sky_fog_most`).
+    pub sky_fog: Vec3,
+    /// How far above or below `height_fog_floor_y` puddles still form, in
+    /// metres, with the fog of low ground. 0 lets them form at any height
+    /// (`puddle_band`).
+    pub puddle_band: f32,
+    /// The least roughness of a room's floor where no puddle lies, so the
+    /// floor between the puddles asks for no reflection. 0 keeps every
+    /// floor's own roughness (`dry_floor_roughness`).
+    pub dry_floor_roughness: f32,
     /// How much of the floor under open sky the puddles cover, from 0 to 1,
     /// at the look file's own rain.
     pub water_amount: f32,
@@ -227,42 +327,86 @@ pub struct AreaLook {
     pub sky_haze: Option<crate::sky_haze::SkyHazeLook>,
 }
 
+impl RainConfig {
+    /// The rain's boxes in Bevy space, each as its lowest and its highest
+    /// corner.
+    pub fn zones_in_bevy(&self) -> Vec<(Vec3, Vec3)> {
+        let to_bevy = crate::scene::game_to_bevy();
+        self.zones
+            .iter()
+            .map(|(min, max)| {
+                let a = to_bevy * Vec3::from_array(*min);
+                let b = to_bevy * Vec3::from_array(*max);
+                (a.min(b), a.max(b))
+            })
+            .collect()
+    }
+}
+
 impl AreaLook {
     /// How much rain falls against the look file's drop counts and splash
     /// rate: 1 at an intensity of 0.6 (heavy rain), 2.5 at 1 (a downpour)
     /// and 0.2 at 0.25 (light rain).
     pub fn rain_amount(&self) -> f32 {
-        2.5 * self.rain_intensity.powf(1.8)
+        rain_amount(self.rain_intensity)
     }
 }
 
-/// The air and weather that `module`'s look file sets, when it has one.
-pub fn area(module: &str) -> Option<AreaLook> {
-    let document = load(module)?;
-    Some(area_of(document.as_table()))
+/// How much rain falls at intensity `r`, from 0 (stopped) to 1 (a
+/// downpour), against a look file's drop counts and splash rate: 1 at 0.6
+/// (heavy rain), 2.5 at 1 and 0.2 at 0.25 (light rain).
+pub fn rain_amount(r: f32) -> f32 {
+    2.5 * r.max(0.0).powf(1.8)
+}
+
+/// How wet surfaces are at rain amount `amount`, against fully wet.
+/// Surfaces are soaked well before a downpour, and dry when no rain falls.
+pub fn wet_share(amount: f32) -> f32 {
+    (0.25 + amount).min(1.0) * (amount / 0.05).clamp(0.0, 1.0)
+}
+
+/// How full the puddles are at rain amount `amount`, against the look
+/// file's `water_amount`. They fill up to heavy rain and spread only a
+/// little past it.
+pub fn puddle_fill(amount: f32) -> f32 {
+    0.4 + 0.6 * amount.min(1.0) + 0.1 * (amount - 1.0).max(0.0)
 }
 
 /// The air and weather that a look file's `table` sets.
 pub fn area_of(table: &toml_edit::Table) -> AreaLook {
     let get = |key: &str| number(table, key);
-    let rain_table = table.get("rain").and_then(|v| v.as_table());
+    let rain = table
+        .get("rain")
+        .and_then(|v| v.as_table())
+        .and_then(|rain| Some((rain, rain_config(table, rain)?)));
     let mut look = AreaLook {
-        fog_color: vec3(table, "fog_color"),
+        fog_color: vec3(table, "fog_color").or_else(|| vec3(table, "fog_colour")),
         fog_near: get("fog_near"),
         fog_far: get("fog_far"),
         height_fog_density: get("height_fog_density").unwrap_or(0.0).max(0.0),
-        height_fog_floor_y: get("height_fog_floor_y").unwrap_or(9.6),
+        height_fog_floor_y: get("height_fog_floor_y").unwrap_or(0.0),
+        sky_fog: match (get("sky_fog_start"), get("sky_fog_end")) {
+            (Some(start), Some(end)) if end > start && start > 0.0 => Vec3::new(
+                start,
+                end,
+                get("sky_fog_most").unwrap_or(1.0).clamp(0.0, 1.0),
+            ),
+            _ => Vec3::ZERO,
+        },
+        puddle_band: get("puddle_band").unwrap_or(0.0).max(0.0),
+        dry_floor_roughness: get("dry_floor_roughness").unwrap_or(0.0).clamp(0.0, 1.0),
         water_amount: get("water_amount").unwrap_or(0.0).clamp(0.0, 1.0),
         wet: Vec4::new(
             get("wetness")
-                .unwrap_or(if rain_table.is_some() { 1.0 } else { 0.0 })
+                .unwrap_or(if rain.is_some() { 1.0 } else { 0.0 })
                 .clamp(0.0, 1.0),
             get("wet_darken").unwrap_or(0.40).clamp(0.1, 1.0),
             get("wet_highlight").unwrap_or(4.0).clamp(0.0, 16.0),
             get("wet_streaks").unwrap_or(1.0).clamp(0.0, 2.0),
         ),
-        rain_intensity: rain_table
-            .and_then(|rain| number(rain, "rain_intensity"))
+        rain_intensity: rain
+            .as_ref()
+            .and_then(|(rain, _)| number(rain, "rain_intensity"))
             .unwrap_or(1.0)
             .clamp(0.0, 1.0),
         fog_grid: crate::fog_grid::parse_look(table),
@@ -325,8 +469,11 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
                 .unwrap_or(false),
         });
     }
-    if let Some(rain) = rain_table {
-        look.rain = rain_config(table, rain);
+    look.rain = rain.map(|(_, config)| config);
+    // The fog grid works out the light of the drops in the air only for
+    // rain that takes it.
+    if let Some(grid) = look.fog_grid.as_mut() {
+        grid.drops = look.rain.as_ref().is_some_and(|rain| rain.lit.from_grid);
     }
     let amount = look.rain_amount();
     if let Some(rain) = look.rain.as_mut() {
@@ -334,11 +481,8 @@ pub fn area_of(table: &toml_edit::Table) -> AreaLook {
         rain.count = scaled(rain.count);
         rain.near_count = scaled(rain.near_count);
         rain.far_count = scaled(rain.far_count);
-        // Surfaces are soaked well before a downpour, and puddles fill up
-        // to heavy rain and spread only a little past it.
-        look.wet.x *= (0.25 + amount).min(1.0);
-        let fill = 0.4 + 0.6 * amount.min(1.0) + 0.1 * (amount - 1.0).max(0.0);
-        look.water_amount = (look.water_amount * fill).min(1.0);
+        look.wet.x *= wet_share(amount);
+        look.water_amount = (look.water_amount * puddle_fill(amount)).min(1.0);
     }
     look
 }
@@ -401,6 +545,7 @@ fn rain_config(table: &toml_edit::Table, rain: &toml_edit::Table) -> Option<Rain
             near_width: lit("near_width", base.near_width).max(0.1),
             grid_gain: lit("grid_light", base.grid_gain),
             grid_surround: lit("grid_surround", base.grid_surround).clamp(0.0, 1.0),
+            from_grid: rain.get("light").and_then(|v| v.as_str()).map(str::trim) != Some("screen"),
         },
         zones,
     })

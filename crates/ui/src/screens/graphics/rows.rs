@@ -494,7 +494,8 @@ pub(super) const SSRS: &[(&str, &str)] = &[
     ("full", strings::SSR_FULL),
 ];
 
-/// Volumetrics. Ultra is offered only on a card that traces rays (`offered`).
+/// Volumetrics. Ultra is offered only on a card that traces rays, in an area
+/// with a fog grid (`offered`).
 pub(super) const VOLUMETRICS: &[(&str, &str)] = &[
     ("off", strings::VOLUMETRICS_OFF),
     ("low", strings::VOLUMETRICS_LOW),

@@ -242,6 +242,7 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
 
 /// Every kjk shader, by its file name.
 pub const SHADERS: &[(&str, &str)] = &[
+    ("air_light.wesl", include_str!("air_light.wesl")),
     (
         "ambient_occlusion.wesl",
         include_str!("ambient_occlusion.wesl"),
@@ -250,6 +251,7 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("dangly.wesl", include_str!("dangly.wesl")),
     ("effects_quality.wesl", include_str!("effects_quality.wesl")),
     ("exposure.wesl", include_str!("exposure.wesl")),
+    ("fog_grid.wesl", include_str!("fog_grid.wesl")),
     ("glow_shell.wesl", include_str!("glow_shell.wesl")),
     ("grass.wesl", include_str!("grass.wesl")),
     ("heat_haze.wesl", include_str!("heat_haze.wesl")),
@@ -264,6 +266,11 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("odyssey.wesl", include_str!("odyssey.wesl")),
     ("odyssey_prepass.wesl", include_str!("odyssey_prepass.wesl")),
     ("particles.wesl", include_str!("particles.wesl")),
+    ("rain_fall.wesl", include_str!("rain_fall.wesl")),
+    ("rain_map.wesl", include_str!("rain_map.wesl")),
+    ("rain_ripples.wesl", include_str!("rain_ripples.wesl")),
+    ("rain_runoff.wesl", include_str!("rain_runoff.wesl")),
+    ("rain_splashes.wesl", include_str!("rain_splashes.wesl")),
     ("refraction.wesl", include_str!("refraction.wesl")),
     ("reshade_depth.wesl", include_str!("reshade_depth.wesl")),
     (
@@ -274,9 +281,11 @@ pub const SHADERS: &[(&str, &str)] = &[
     ("rolloff.wesl", include_str!("rolloff.wesl")),
     ("rt_direct.wesl", include_str!("rt_direct.wesl")),
     ("rt_gi.wesl", include_str!("rt_gi.wesl")),
+    ("saber_capsule.wesl", include_str!("saber_capsule.wesl")),
     ("screen_copy.wesl", include_str!("screen_copy.wesl")),
     ("shadow_tiles.wesl", include_str!("shadow_tiles.wesl")),
     ("shell.wesl", include_str!("shell.wesl")),
+    ("sky_haze.wesl", include_str!("sky_haze.wesl")),
     ("skin_once.wesl", include_str!("skin_once.wesl")),
     ("speed_blur.wesl", include_str!("speed_blur.wesl")),
     ("ssr.wesl", include_str!("ssr.wesl")),
@@ -344,6 +353,33 @@ const CLAMPED: &[(&str, &[&str])] = &[
     ),
     ("skin_once.wesl", &["sway["]),
     ("cloth.wesl", &["sway["]),
+    (
+        "fog_grid.wesl",
+        &[
+            "cull_lights[",
+            "lights[",
+            "fog.pockets[",
+            "beams.faces[",
+            "beams.slots[",
+        ],
+    ),
+    (
+        "rain_fall.wesl",
+        &[
+            "lights.lights[",
+            "rain.cones[",
+            "rain.zone_min[",
+            "rain.zone_max[",
+        ],
+    ),
+    (
+        "rain_runoff.wesl",
+        &["lights.lights[", "runoff.cones[", "points["],
+    ),
+    (
+        "rain_splashes.wesl",
+        &["splashes[", "extra[", "params.zones["],
+    ),
 ];
 
 /// The reads of `CLAMPED` whose index does not start with `min(`, as

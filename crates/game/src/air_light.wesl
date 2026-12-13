@@ -1,7 +1,5 @@
 // The light in the air (`air_light.rs`), read by the rain and the steam.
 
-const GRID_Z: f32 = 64.0;
-
 struct AirLightParams {
     view_from_world: mat4x4<f32>,
     proj: vec4<f32>,

@@ -14,7 +14,7 @@ import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
 struct SkyHaze {
     // clip_from_view[3][2], [2][2] and [3][3], to turn depth into distance;
-    // w: the brightest a far pixel counts as (encoded).
+    // w: the brightest a far pixel counts as, in the frame's values.
     depth_proj: vec4<f32>,
     // The viewport in pixels: x0, y0, x1, y1.
     bounds: vec4<u32>,
@@ -104,7 +104,10 @@ fn gather(@builtin(global_invocation_id) gid: vec3<u32>) {
                 continue;
             }
             let w = smoothstep(src_start, src_end, d);
-            // The frame holds encoded values; the light is summed linear.
+            // The far light is a power mean: each pixel is raised to 2.2
+            // here, and the blurred mean to 1 / 2.2 in `composite`, so lit
+            // windows weigh more than the dark walls round them. The
+            // frame's values are linear on the cameras that draw the haze.
             // A pixel brighter than `ceiling` counts as `ceiling`, so a few hot
             // pixels (a speeder's streak, a sign's core) do not outweigh
             // the many lit windows round them.
@@ -274,6 +277,8 @@ fn composite(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     // The light is the far pixels' average, but where few far pixels were
     // seen the rest count as dark, so one sign seen through a gap does not
     // colour the whole haze round it.
+    // The tint (the air's colour times `gain`) is taken inside the power
+    // mean, so it acts raised to 1 / 2.2.
     let light = b.rgb / max(b.a, sky.tint.w) * sky.tint.rgb;
     let haze = pow(max(light, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
     let share = cover;

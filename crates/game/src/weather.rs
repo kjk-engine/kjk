@@ -537,7 +537,13 @@ fn now(
         .as_ref()
         .and_then(|p| p.profile.as_ref())
         .map_or(scene.0.weather.area, |p| p.chances);
-    let epoch = held.ms as u64 / crate::weather_air::roll_ms();
+    // `KJK_WEATHER_ROLL_S` changes the roll of an area with a profile alone.
+    let roll_ms = if profile.as_ref().is_some_and(|p| p.profile.is_some()) {
+        crate::weather_air::roll_ms()
+    } else {
+        asset_odyssey::weather::ROLL_MS
+    };
+    let epoch = held.ms as u64 / roll_ms;
     let mut rolled = weather(&chances, draw(&scene.0.weather.resref, epoch));
     // `KJK_WEATHER` forces the weather of an area with a profile alone.
     if profile.as_ref().is_some_and(|p| p.profile.is_some())

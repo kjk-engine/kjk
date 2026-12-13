@@ -1,4 +1,4 @@
-//! Beams cut by what blocks them (`docs/FOG-AND-WEATHER-PLAN.md`, step 6).
+//! Beams cut by what blocks them (`docs/WEATHER-AND-FOG.md`, `[[beam]]`).
 //!
 //! The fog grid (`fog_grid.rs`) lights each cell from the lamps that reach
 //! it. Without help, a lamp lights the air on both sides of a wall or a hull
@@ -45,7 +45,7 @@
 //! the lamp's own light in the air as well, its glow round the lamp, at this
 //! share of its brightness (1 by default, 0 for the beam alone). The glow is
 //! not cut by the maps.
-//! `KJK_FOG_BEAMS=off` turns the maps and rays off.
+//! `KJK_FOG_BEAMS=off` turns the maps and rays off, for a benchmark.
 
 use asset_odyssey::texture::Blending;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
@@ -161,7 +161,10 @@ pub fn parse_marks(table: &toml_edit::Table) -> Vec<BeamMark> {
         .collect()
 }
 
-fn switched_off() -> bool {
+/// Whether `KJK_FOG_BEAMS=off` turns the beams' shadow maps off, for a
+/// benchmark that measures what they cost. The perf server can change it
+/// while kjk runs (`live_env`).
+pub(crate) fn switched_off() -> bool {
     static OFF: crate::live_env::Cached<bool> = crate::live_env::Cached::new();
     OFF.get(|| {
         matches!(
@@ -319,11 +322,13 @@ fn make_maps(
         return;
     };
     if marks.0 != grid.generation {
-        let module = crate::warmup::module_of(&scene.0.name);
-        let doc = crate::look_file::load(&module);
         *marks = (
             grid.generation,
-            doc.map_or_else(Vec::new, |doc| parse_marks(doc.as_table())),
+            scene
+                .0
+                .look
+                .as_deref()
+                .map_or_else(Vec::new, |look| parse_marks(&look.table)),
         );
     }
     let sun = scene
@@ -716,13 +721,15 @@ fn dump(dir: &std::path::Path, faces: &[Face], depths: &[f32]) {
     }
 }
 
-/// Draws every face's map, each on its own thread.
+/// Draws every face's map on Bevy's compute threads, so a machine with
+/// few cores, such as a Steam Deck, runs no more threads than it has.
 fn draw_faces(faces: &[Face], tris: &[[Vec3; 3]]) -> Vec<f32> {
     let texels = MAP_SIZE * MAP_SIZE;
     let mut depths = vec![OPEN; texels * faces.len()];
-    std::thread::scope(|scope| {
+    let pool = bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+    pool.scope(|scope| {
         for (face, out) in faces.iter().zip(depths.chunks_mut(texels)) {
-            scope.spawn(move || draw_face(face, tris, out));
+            scope.spawn(async move { draw_face(face, tris, out) });
         }
     });
     depths

@@ -10466,7 +10466,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 12] = [
+const PREPASS_READERS: [(&str, &str); 16] = [
     (
         "saber_capsule.rs",
         "While a lightsaber blade is lit and the depth prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass's depth texture for the blade's shader. It reads no prepass and declares nothing.",
@@ -10510,6 +10510,22 @@ const PREPASS_READERS: [(&str, &str); 12] = [
     (
         "volumetrics.rs",
         "Volumetrics reads full depth. `volumetrics::mark` declares `volumetrics` (`PrepassNeeds`) for it.",
+    ),
+    (
+        "fog_grid.rs",
+        "The fog grid reads full depth. It runs only on a camera with volumetrics, for which `volumetrics::mark` declares `volumetrics` (`PrepassNeeds`).",
+    ),
+    (
+        "sky_haze.rs",
+        "The sky haze reads full depth. It runs only on a camera with volumetrics, for which `volumetrics::mark` declares `volumetrics` (`PrepassNeeds`).",
+    ),
+    (
+        "rain_splashes.rs",
+        "The rain's splashes read full depth and normals. `rain_splashes::mark` declares `rain_splashes` (`PrepassNeeds`) for them while rain falls.",
+    ),
+    (
+        "rain_fall.wesl",
+        "A raindrop reads the depth and the normals round it for the light of the surfaces near it, only when the view has those prepasses (`DEPTH_PREPASS`, `NORMAL_PREPASS`). It declares nothing. While rain falls, `rain_splashes::mark` declares both on the camera that draws it.",
     ),
     (
         "frame_gen/render.rs",
@@ -13525,5 +13541,29 @@ fn saber_combat_overhaul() {
         "saber combat overhaul",
         &sim::trace::duel_probes::overhaul_probes(),
         3,
+    );
+}
+
+/// Every `.wesl` file of the game is listed in `shader_checks::SHADERS`, so
+/// the shader bounds probes (`kjk sim probes`, "shader bounds") read it and
+/// its buffer reads can be listed in `CLAMPED`. The weather and fog shaders
+/// were once left out.
+///
+/// Proposed 2026-12-13, awaiting approval.
+#[test]
+fn every_shader_listed_for_the_bounds_checks() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/src");
+    let checks = std::fs::read_to_string(src.join("shader_checks.rs")).expect("shader_checks.rs");
+    let mut missing: Vec<String> = std::fs::read_dir(&src)
+        .expect("the game's sources")
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|name| name.ends_with(".wesl"))
+        .filter(|name| !checks.contains(&format!("include_str!(\"{name}\")")))
+        .collect();
+    missing.sort();
+    assert!(
+        missing.is_empty(),
+        "not in shader_checks::SHADERS: {missing:?}"
     );
 }

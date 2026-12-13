@@ -2,7 +2,8 @@
 //! traffic, soft beams of lamp light and the falling rain, as its look file
 //! sets them (`look_file::AreaLook`). It also hands the fog grid the area's
 //! tuning. An area without a look file has none of it, and without
-//! `KJK_REMASTER` none of it runs. Never read by `sim`.
+//! `KJK_REMASTER` none of it runs (`WeatherAndFogPlugin`). Never read by
+//! `sim`.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -33,7 +34,7 @@ struct SteamPuff {
     material: Handle<OdysseyMaterial>,
 }
 
-/// View-only animated distant Coruscant/Nar Shaddaa speeder light-streak.
+/// A far speeder's glowing streak (`[[traffic]]`), drawn only for the view.
 #[derive(Component)]
 struct TrafficStreak {
     center_bevy: Vec3,
@@ -53,6 +54,9 @@ struct LightBeam {
     dir_bevy: Vec3,
     length: f32,
     width: f32,
+    /// The fog grid draws this lamp's light in the air instead, so the card
+    /// is hidden while the grid runs.
+    to_grid: bool,
 }
 
 /// The card and the textures the air is drawn with, made once.
@@ -233,23 +237,26 @@ fn spawn_atmosphere(
     for e in &old_atmos {
         commands.entity(e).despawn();
     }
-    let module = crate::warmup::module_of(&scene.0.name);
     let generation = fog_grid.generation.wrapping_add(1);
     *fog_grid = crate::fog_grid::FogGridArea {
         generation,
         ..default()
     };
-    let Some(look) = crate::look_file::area(&module) else {
+    let Some(look) = crate::look_file::Look::area(scene.0.look.as_deref()) else {
         return;
     };
     fog_grid.look = look.fog_grid.clone();
-    let grid_on = fog_grid.tuning().is_some();
-    let all_to_grid = fog_grid.hides_cones();
-    let cone_shown = |cone: &LightCone| !(grid_on && (all_to_grid || cone.to_grid));
+    // A cone handed to the grid is hidden only while the grid runs
+    // (`animate_atmosphere`). The grid leaves out the lamps of the others.
+    let all_to_grid = look
+        .fog_grid
+        .as_ref()
+        .is_some_and(|grid| grid.replace_cones);
+    let to_grid = |cone: &LightCone| all_to_grid || cone.to_grid;
     fog_grid.cone_spots = look
         .cones
         .iter()
-        .filter(|cone| cone_shown(cone))
+        .filter(|cone| !to_grid(cone))
         .map(|cone| game_to_bevy() * Vec3::from_array(cone.pos))
         .collect();
     let quad = steam_assets
@@ -323,7 +330,7 @@ fn spawn_atmosphere(
         }
     }
 
-    // 2. Animated distant Coruscant/Nar Shaddaa speeder traffic sky-lanes
+    // 2. Lanes of far speeder traffic
     if !look.traffic.is_empty() {
         let streak_tex = steam_assets
             .streak_tex
@@ -382,7 +389,7 @@ fn spawn_atmosphere(
             .cone_tex
             .get_or_insert_with(|| images.add(make_cone_texture()))
             .clone();
-        for cone in look.cones.iter().filter(|cone| cone_shown(cone)) {
+        for cone in &look.cones {
             let origin_bevy = to_bevy * Vec3::from_array(cone.pos);
             let dir_bevy = (to_bevy * Vec3::from_array(cone.dir)).normalize_or_zero();
             let dir_bevy = if dir_bevy.length_squared() > 1e-4 {
@@ -415,6 +422,7 @@ fn spawn_atmosphere(
                     dir_bevy,
                     length: cone.length,
                     width,
+                    to_grid: to_grid(cone),
                 },
             ));
         }
@@ -422,28 +430,10 @@ fn spawn_atmosphere(
 
     // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`)
     if let Some(rain) = &look.rain {
-        let zones = rain
-            .zones
-            .iter()
-            .map(|(mn, mx)| {
-                let a = to_bevy * Vec3::from_array(*mn);
-                let b = to_bevy * Vec3::from_array(*mx);
-                (a.min(b), a.max(b))
-            })
-            .collect();
-        let cones = look
-            .cones
-            .iter()
-            .map(|cone| {
-                let at = to_bevy * Vec3::from_array(cone.pos);
-                let way = (to_bevy * Vec3::from_array(cone.dir)).normalize_or(Vec3::NEG_Y);
-                let half_angle = ((cone.bottom_radius - cone.top_radius) / cone.length).atan();
-                let colour = Vec3::from_array(cone.tint) * (cone.alpha / 0.1);
-                (at, way, cone.length, half_angle.cos(), colour)
-            })
-            .collect();
+        let zones = rain.zones_in_bevy();
+        let cones = look.cones.iter().map(LightCone::in_bevy).collect();
         // Room for a downpour's drops beyond the look file's own.
-        let most = crate::weather_air::rain_amount(1.0);
+        let most = crate::look_file::rain_amount(1.0);
         let extra = |base: usize, now: usize| {
             ((base as f32 * most).round() as usize).saturating_sub(now) as u32
         };
@@ -488,11 +478,14 @@ fn spawn_atmosphere(
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn animate_atmosphere(
-    time: Res<Time>,
+    (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<&GlobalTransform, SceneCamera>,
     mut puffs: Query<(&SteamPuff, &mut Transform), (Without<TrafficStreak>, Without<LightBeam>)>,
     mut streaks: Query<(&TrafficStreak, &mut Transform), (Without<SteamPuff>, Without<LightBeam>)>,
-    mut beams: Query<(&LightBeam, &mut Transform), (Without<SteamPuff>, Without<TrafficStreak>)>,
+    mut beams: Query<
+        (&LightBeam, &mut Transform, &mut Visibility),
+        (Without<SteamPuff>, Without<TrafficStreak>),
+    >,
     (mut materials, mut animated): (
         ResMut<Assets<OdysseyMaterial>>,
         ResMut<crate::material::Animated>,
@@ -504,7 +497,8 @@ fn animate_atmosphere(
         return;
     };
     let cam_pos = cam_tf.translation();
-    let t = time.elapsed_secs();
+    // The animation clock, which `anim` holds still for a film.
+    let t = crate::scene::animation_seconds(&time, &held);
 
     // 1. Animate rising steam plumes
     for (puff, mut tf) in &mut puffs {
@@ -536,8 +530,9 @@ fn animate_atmosphere(
             .drop_light(pos, &beam_maps)
             .map_or(Vec3::ONE, |light| Vec3::ONE + light);
         // The light and the alpha go through the material's animated slot,
-        // so the 98 puffs of Nar Shaddaa do not rebuild their materials'
-        // bind groups every frame. The material keeps the plume's tint.
+        // so the many puffs of a look file's steam (98 on the Refugee
+        // Landing Pad) do not rebuild their materials' bind groups every
+        // frame. The material keeps the plume's tint.
         if !animated.tint(puff.material.id(), (lit, alpha), &mut materials)
             && let Some(mut mat) = materials.get_mut(&puff.material)
         {
@@ -545,7 +540,7 @@ fn animate_atmosphere(
         }
     }
 
-    // 2. Animate distant Coruscant/Nar Shaddaa speeder traffic streaks
+    // 2. Far speeder traffic
     for (s, mut tf) in &mut streaks {
         let ang = s.angle0 + s.omega * t;
         let (sa, ca) = ang.sin_cos();
@@ -566,7 +561,15 @@ fn animate_atmosphere(
     }
 
     // 3. Orient soft Gaussian volumetric light beams around their beam axis toward camera
-    for (beam, mut tf) in &mut beams {
+    for (beam, mut tf, mut visibility) in &mut beams {
+        // A cone handed to the grid shows whenever the grid does not run,
+        // such as with Volumetrics off, under Classic lighting or with MSAA.
+        let shown = if beam.to_grid && air.active() {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
+        visibility.set_if_neq(shown);
         let mid = beam.origin_bevy + beam.dir_bevy * (beam.length * 0.5);
         let to_cam = (cam_pos - mid).normalize_or_zero();
         // Unit quad +Y has V=0 (lamp apex) and -Y has V=1 (beam fadeout), so quad +Y = -dir_bevy.
@@ -583,34 +586,28 @@ fn animate_atmosphere(
     }
 }
 
-/// The passes that draw an area's air from its look file: the fog grid
-/// and its beams, the sky haze and the rain's splashes. Without
-/// `KJK_REMASTER` none of them is added, so no area pays for them.
-pub struct AirPlugins;
+/// The weather and fog of look files (`docs/WEATHER-AND-FOG.md`): the
+/// rain map and the weather profile, the fog grid and its beams, the sky
+/// haze, the falling rain with its splashes and runoff, and the steam,
+/// traffic and light cones. Look files are read only from the folder that
+/// `KJK_REMASTER` names, so without it none of this is added and no area
+/// pays for it. With it, an area without a look file that sets air or
+/// weather runs none of the per-frame work and keeps no GPU memory of it.
+pub struct WeatherAndFogPlugin;
 
-impl Plugin for AirPlugins {
+impl Plugin for WeatherAndFogPlugin {
     fn build(&self, app: &mut App) {
+        // `odyssey.wesl` imports these under `MATERIAL_WEATHER`.
+        crate::rain::load_shaders(app);
         if crate::look_file::root().is_none() {
             return;
         }
         app.add_plugins((
+            crate::rain::RainPlugin,
+            crate::weather_air::WeatherAirPlugin,
             crate::fog_grid::FogGridPlugin,
             crate::sky_haze::SkyHazePlugin,
             crate::rain_splashes::RainSplashesPlugin,
-        ));
-    }
-}
-
-/// The air drawn for the view: steam, traffic, light beams and the falling
-/// rain, with the rain's runoff.
-pub struct AtmospherePlugin;
-
-impl Plugin for AtmospherePlugin {
-    fn build(&self, app: &mut App) {
-        if crate::look_file::root().is_none() {
-            return;
-        }
-        app.add_plugins((
             crate::rain_fall::RainFallPlugin,
             crate::rain_runoff::RainRunoffPlugin,
         ))
