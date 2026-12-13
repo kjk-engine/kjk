@@ -483,6 +483,10 @@ pub struct BladeTufts {
     /// Each tuft's layer of the area's flora (`flora::Flora::layers`); 0
     /// for a prototype shape's.
     pub layer: Vec<u8>,
+    /// The texture drawn on the floor under each tuft and the tuft's place
+    /// on it (`grass::ground_texture`), when a kind of the flora takes the
+    /// floor's colour (`flora::Kind::floor`); empty otherwise.
+    pub floor: Vec<Option<(String, [f32; 2])>>,
 }
 
 /// The area's grass as drawn: its texture and quad size, its colours, the
@@ -3367,6 +3371,9 @@ struct GrassSetup<'a> {
     placing: Option<&'a AreaGrass>,
     /// The surfaces grass grows on; none when there is no grass to draw.
     grassy: Vec<bool>,
+    /// The walkable surfaces that are not water, which a flora layer that
+    /// grows on all walkable ground (`flora::Ground::Walk`) is placed on.
+    walkable: Vec<bool>,
     /// Whether the area draws grass: its texture is in the install and some
     /// surface grows it.
     has_grass: bool,
@@ -3397,11 +3404,20 @@ fn grass_setup<'a>(
         .grass
         .as_ref()
         .map(|grass| SceneGrass::of(resolver, grass, area.weather.wind));
-    let grassy = match &grass {
-        Some(drawn) if !drawn.missing_texture => Surfaces::read(&ResolverSource(resolver))
-            .map_or_else(Vec::new, |surfaces| surfaces.grass()),
-        _ => Vec::new(),
+    let surfaces = match &grass {
+        Some(drawn) if !drawn.missing_texture => Surfaces::read(&ResolverSource(resolver)),
+        _ => None,
     };
+    let grassy = surfaces
+        .as_ref()
+        .map_or_else(Vec::new, |surfaces| surfaces.grass());
+    let walkable = surfaces.as_ref().map_or_else(Vec::new, |surfaces| {
+        surfaces
+            .rows
+            .iter()
+            .map(|row| row.walk && !crate::grass_blades::is_water_label(&row.label))
+            .collect()
+    });
     let placing = area.grass.as_ref();
     let has_grass =
         grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
@@ -3415,6 +3431,7 @@ fn grass_setup<'a>(
     let setup = GrassSetup {
         placing,
         grassy,
+        walkable,
         has_grass,
         flora,
         prototype,
@@ -3447,11 +3464,15 @@ fn room_grass(
     let mut tufts = asset_odyssey::grass::tufts(&faces, placing, room.position);
     let blades = if let Some(flora) = &setup.flora {
         // Each layer's tufts, by KOTOR's rules from the layer's own seed, on
-        // the walkmesh's grass faces or on the drawn ground beside it.
+        // the walkmesh's grass faces, on all its walkable faces, or on the
+        // drawn ground beside it.
         let (mut blades, mut layer) = (Vec::new(), Vec::new());
         for (index, l) in flora.layers.iter().enumerate() {
             let beside = match &l.ground {
                 crate::flora::Ground::Walkmesh => None,
+                crate::flora::Ground::Walk => {
+                    Some(asset_odyssey::grass::faces(parsed, &setup.walkable))
+                }
                 crate::flora::Ground::Beside { textures, min_up } => Some(
                     asset_odyssey::grass::ground_faces(parsed, textures, *min_up),
                 ),
@@ -3509,13 +3530,27 @@ fn room_grass(
             })
     };
     let ground_lightmap = on_ground(&mut tufts);
+    let floor_wanted = setup
+        .flora
+        .as_ref()
+        .is_some_and(|flora| flora.kinds.iter().any(|k| k.floor > 0.0));
     let blades = blades.map(|(mut blades, layer)| {
         on_ground(&mut blades);
+        let floor = if floor_wanted {
+            let replaced = crate::replacement::draw_meshes(area_data, ir, true);
+            let under = replaced
+                .as_deref()
+                .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice());
+            crate::grass::ground_texture(ir, under, room.position, &blades)
+        } else {
+            Vec::new()
+        };
         BladeTufts {
             ground: crate::grass::ground_light(ir, room.position, &blades),
             tufts: blades,
             fields: Vec::new(),
             layer,
+            floor,
         }
     });
     Some((tufts, lightmap, ground, ground_lightmap, blades))

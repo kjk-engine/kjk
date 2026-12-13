@@ -18,7 +18,9 @@ use bevy::math::Vec2;
 
 /// The measures every expression can read, in the order `Measures` holds
 /// them.
-pub const MEASURES: [&str; 7] = ["water", "obstacle", "path", "up", "light", "walk", "gate"];
+pub const MEASURES: [&str; 8] = [
+    "water", "obstacle", "path", "up", "light", "walk", "gate", "track",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 enum Node {
