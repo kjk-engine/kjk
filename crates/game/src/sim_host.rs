@@ -1859,7 +1859,7 @@ impl PlayerInput<'_, '_> {
         // only by its commands (`ui key hold lock_on`), and follows too.
         let locked = (self.lock.as_deref())
             .and_then(|lock| lock.aim)
-            .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
+            .filter(|_| !self.movie_up() && self.photo().is_none())
             .and_then(|aim| {
                 let view = locked_view(snapshot, seat, look)?;
                 Some(crate::lock_on::follow(
