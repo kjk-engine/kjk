@@ -26,9 +26,9 @@
 //! open sky (the rain map, `rain.rs`, says where the sky is open).
 //!
 //! It replaces the local lights of the volumetrics pass (`volumetrics.rs`),
-//! which keeps drawing the sun's shafts. `KJK_FOG_GRID` chooses: `on` runs it
-//! in every area, `off` keeps the old pass everywhere, and `auto` (the default)
-//! runs it in areas whose look file has a `[fog_grid]` table.
+//! which keeps drawing the sun's shafts. It runs in an area whose look file
+//! has a `[fog_grid]` table. `KJK_FOG_GRID=off` keeps the old pass in every
+//! area, for a benchmark that measures what the grid costs.
 
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -136,8 +136,8 @@ pub struct FogGridLook {
     /// How much of the previous frame's grid each frame keeps, from 0 to 0.98.
     pub history: f32,
     /// Whether the grid draws every hand-placed cone's lamp itself, and the
-    /// cones are hidden (`replace_cones = true`, or `KJK_FOG_GRID_CONES=replace`).
-    /// A single cone hands its lamp to the grid with `fog_grid = true`.
+    /// cones are hidden while it runs (`replace_cones = true`). A single cone
+    /// hands its lamp to the grid with `fog_grid = true`.
     pub replace_cones: bool,
     /// The radius of a lamp's core in the light it shines on rain and steam
     /// (`air_light.rs`), in metres. A drop nearer the lamp than this is lit
@@ -146,6 +146,10 @@ pub struct FogGridLook {
     /// How much the lamps' light brightens the look file's steam plumes:
     /// a puff's colour is its tint times one plus this times the light.
     pub steam_light: f32,
+    /// Whether the area's rain takes the grid's light, so the grid works
+    /// out the light of the drops in the air (`air_light.rs`). Set from the
+    /// look file's rain, not read as a key.
+    pub drops: bool,
 }
 
 impl Default for FogGridLook {
@@ -164,22 +168,18 @@ impl Default for FogGridLook {
             replace_cones: false,
             drop_core: 0.5,
             steam_light: 0.0,
+            drops: false,
         }
     }
 }
 
-fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    item.as_float()
-        .map(|v| v as f32)
-        .or_else(|| item.as_integer().map(|v| v as f32))
-}
+use crate::look_file::number as get_f32;
 
 /// Reads a look file's `[fog_grid]` table.
 pub fn parse_look(table: &toml_edit::Table) -> Option<FogGridLook> {
     let grid = table.get("fog_grid")?.as_table()?;
     let base = FogGridLook::default();
-    let mut look = FogGridLook {
+    let look = FogGridLook {
         density: get_f32(grid, "density").unwrap_or(base.density).max(0.0),
         gain: get_f32(grid, "gain").unwrap_or(base.gain).max(0.0),
         reach: get_f32(grid, "reach")
@@ -210,43 +210,24 @@ pub fn parse_look(table: &toml_edit::Table) -> Option<FogGridLook> {
         steam_light: get_f32(grid, "steam_light")
             .unwrap_or(base.steam_light)
             .max(0.0),
+        drops: false,
     };
-    if let Some(cones) = cones_override() {
-        look.replace_cones = cones;
-    }
     Some(look)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Auto,
-    On,
-    Off,
-}
-
-fn mode() -> Mode {
-    static MODE: crate::live_env::Cached<Mode> = crate::live_env::Cached::new();
-    MODE.get(|| {
-        match crate::live_env::var("KJK_FOG_GRID")
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Some("on" | "1" | "true") => Mode::On,
-            Some("off" | "0" | "false") => Mode::Off,
-            _ => Mode::Auto,
-        }
+/// Whether `KJK_FOG_GRID=off` turns the grid off in every area, for a
+/// benchmark that measures what it costs. The perf server can change it
+/// while kjk runs (`live_env`).
+fn switched_off() -> bool {
+    static OFF: crate::live_env::Cached<bool> = crate::live_env::Cached::new();
+    OFF.get(|| {
+        matches!(
+            crate::live_env::var("KJK_FOG_GRID")
+                .map(|value| value.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("off" | "0" | "false")
+        )
     })
-}
-
-fn cones_override() -> Option<bool> {
-    match crate::live_env::var("KJK_FOG_GRID_CONES")
-        .map(|value| value.trim().to_ascii_lowercase())
-        .as_deref()
-    {
-        Some("replace") => Some(true),
-        Some("keep") => Some(false),
-        _ => None,
-    }
 }
 
 fn debug_mode() -> u32 {
@@ -259,7 +240,8 @@ fn debug_mode() -> u32 {
     })
 }
 
-/// The area's fog grid tuning, set when an area loads (`remaster.rs`).
+/// The area's fog grid tuning, set when an area loads
+/// (`atmosphere::spawn_atmosphere`).
 #[derive(Resource, Clone, Default)]
 pub struct FogGridArea {
     pub look: Option<FogGridLook>,
@@ -274,17 +256,10 @@ impl FogGridArea {
     /// The tuning the grid runs with in this area, or `None` when the old
     /// pass draws the lamps' light in the air.
     pub fn tuning(&self) -> Option<FogGridLook> {
-        match mode() {
-            Mode::Off => None,
-            Mode::On => {
-                let mut look = self.look.clone().unwrap_or_else(FogGridLook::default);
-                if let Some(cones) = cones_override() {
-                    look.replace_cones = cones;
-                }
-                Some(look)
-            }
-            Mode::Auto => self.look.clone(),
+        if switched_off() {
+            return None;
         }
+        self.look.clone()
     }
 
     /// Whether every one of the look file's cones should be hidden because
@@ -408,14 +383,11 @@ impl FogGridFrame {
 
     /// The light the grid's lamps shine on a wisp of steam at `p`, as
     /// `fog_grid.wesl`'s `drop_light` gives it to the rain, times the look
-    /// file's `steam_light`. None when the grid does not run or
-    /// `KJK_RAIN_LIGHT=screen`. A light with maps lights the wisp only where
+    /// file's `steam_light`. None when the grid does not run. A light with
+    /// maps lights the wisp only where
     /// its maps say it reaches it (`fog_beams::BeamMaps::lit`).
     pub(crate) fn drop_light(&self, p: Vec3, beams: &crate::fog_beams::BeamMaps) -> Option<Vec3> {
         let tuning = self.tuning.as_ref()?;
-        if crate::air_light::rain_light() != crate::air_light::RainLight::Grid {
-            return None;
-        }
         if tuning.steam_light <= 0.0 {
             return Some(Vec3::ZERO);
         }
@@ -445,6 +417,27 @@ impl FogGridFrame {
     }
 }
 
+/// The light in the air (`air_light::AIR_LIGHT`), the size of the grid in
+/// an area with a grid, and one texel in any other, so an area without a
+/// grid keeps none of its 7 MB.
+fn size_air_light(area: Res<FogGridArea>, mut images: ResMut<Assets<Image>>) {
+    let size = if area.look.is_some() {
+        UVec3::new(GRID_X, GRID_Y, GRID_Z)
+    } else {
+        UVec3::ONE
+    };
+    let now = images.get(&crate::air_light::AIR_LIGHT).map(|image| {
+        let extent = image.texture_descriptor.size;
+        UVec3::new(extent.width, extent.height, extent.depth_or_array_layers)
+    });
+    if now != Some(size) {
+        let _ = images.insert(
+            &crate::air_light::AIR_LIGHT,
+            crate::air_light::empty_grid(size),
+        );
+    }
+}
+
 pub struct FogGridPlugin;
 
 impl Plugin for FogGridPlugin {
@@ -456,16 +449,22 @@ impl Plugin for FogGridPlugin {
             "air_light.wesl",
             crate::shader_checks::wesl
         );
-        crate::air_light::init(app, UVec3::new(GRID_X, GRID_Y, GRID_Z));
+        // One texel until an area with a grid loads (`size_air_light`).
+        crate::air_light::init(app, UVec3::ONE);
         app.add_plugins(crate::fog_beams::FogBeamsPlugin)
             .init_resource::<FogGridArea>()
             .init_resource::<FogGridFrame>()
             .add_plugins(ExtractResourcePlugin::<FogGridFrame>::default())
+            .add_systems(
+                Update,
+                size_air_light.run_if(resource_changed::<FogGridArea>),
+            )
             .add_systems(Last, gather.after(crate::prepasses::DeclarePrepassNeeds));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
+            .init_resource::<ViewGrids>()
             .add_systems(RenderStartup, init)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             .add_systems(
@@ -566,13 +565,13 @@ fn gather(
     fitted: Res<FittedVolumeLights>,
     blades: Option<Res<BladeLights>>,
     air: Option<Res<crate::weather_air::AirNow>>,
-    time: Res<Time>,
+    (time, held): (Res<Time>, Res<console::AnimationTime>),
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     beam_maps: Res<crate::fog_beams::BeamMaps>,
     rays: Option<Res<crate::ray_structures::RayQueries>>,
     mut scored: Local<Vec<(f32, FogLight)>>,
     mut static_cache: Local<Option<StaticLightCache>>,
-    mut beam_cache: Local<Option<(u64, crate::visual_settings::VolumetricsQuality, bool)>>,
+    mut beam_cache: Local<Option<(u64, crate::visual_settings::VolumetricsQuality, bool, bool)>>,
     mut logged: Local<Option<(u32, usize)>>,
     mut frame: ResMut<FogGridFrame>,
     mut beams: ResMut<crate::fog_beams::FogBeamFrame>,
@@ -601,7 +600,12 @@ fn gather(
     let cam_pos = cam.translation();
     let cam_fwd = cam.forward().as_vec3();
     let traced = rays.as_deref().is_some_and(|rays| rays.traced);
-    let beam_key = (beam_maps.generation, visual.volumetrics_quality, traced);
+    let beam_key = (
+        beam_maps.generation,
+        visual.volumetrics_quality,
+        traced,
+        crate::fog_beams::switched_off(),
+    );
     if *beam_cache != Some(beam_key) {
         *beam_cache = Some(beam_key);
         *beams = crate::fog_beams::frame(&beam_maps, visual.volumetrics_quality, traced);
@@ -798,7 +802,9 @@ fn gather(
     frame.generation = area.generation;
     frame.tuning = Some(tuning);
     frame.air = air;
-    frame.time = time.elapsed_secs_wrapped();
+    // The animation clock, which `anim` holds still, wrapped as Bevy wraps
+    // its own (`Time::elapsed_secs_wrapped`).
+    frame.time = crate::scene::animation_seconds(&time, &held) % 3600.0;
     let report = (area.generation, fitted.0.len());
     if *logged != Some(report) {
         *logged = Some(report);
@@ -1055,6 +1061,11 @@ fn init(
     });
 }
 
+/// Each view's grid textures and buffers (`ViewGrid`), kept while the area
+/// has a fog grid and let go when it has none (`prepare`).
+#[derive(Resource, Default)]
+struct ViewGrids(HashMap<RetainedViewEntity, ViewGrid>);
+
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     mut commands: Commands,
@@ -1066,9 +1077,15 @@ fn prepare(
     shader_buffers: Res<
         bevy::render::render_asset::RenderAssets<bevy::render::storage::GpuShaderBuffer>,
     >,
+    beam_frame: Res<crate::fog_beams::FogBeamFrame>,
+    mut grids: ResMut<ViewGrids>,
     mut air_ready: Local<bool>,
 ) {
     if !frame.active() {
+        // An area without a grid lets the grids' textures go.
+        if !grids.0.is_empty() {
+            grids.0.clear();
+        }
         // The rain takes its light from the frame again.
         if std::mem::take(&mut *air_ready)
             && let Some(params) = shader_buffers.get(&crate::air_light::AIR_LIGHT_PARAMS)
@@ -1082,7 +1099,10 @@ fn prepare(
     let pipeline = &mut *pipeline;
     let debug = debug_mode() != 0;
     let low = frame.low;
+    // The ray-traced pipeline is built only once Volumetrics at Ultra
+    // traces rays (`fog_beams::frame`).
     if pipeline.inject_rays.is_none()
+        && beam_frame.rays
         && crate::ray_structures::available()
         && crate::rolloff::enhanced_in_shaders()
     {
@@ -1443,7 +1463,7 @@ fn pass(
     shader_buffers: Res<
         bevy::render::render_asset::RenderAssets<bevy::render::storage::GpuShaderBuffer>,
     >,
-    mut grids: Local<HashMap<RetainedViewEntity, ViewGrid>>,
+    mut grids: ResMut<ViewGrids>,
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, prepass, resolution, composite_id) = view.into_inner();
@@ -1499,7 +1519,10 @@ fn pass(
     let Some(rain_params) = shader_buffers.get(&crate::rain::RAIN_MAP_PARAMS) else {
         return;
     };
-    let Some(air_light) = images.get(&crate::air_light::AIR_LIGHT) else {
+    let Some(air_light) = images
+        .get(&crate::air_light::AIR_LIGHT)
+        .filter(|image| image.texture_descriptor.size.depth_or_array_layers == GRID_Z)
+    else {
         return;
     };
 
@@ -1513,8 +1536,13 @@ fn pass(
         ),
         None => UVec4::new(0, 0, tex_size.width, tex_size.height),
     };
+    // A minimised window has no pixels, and `bounds.zw - 1` would wrap.
+    if bounds.z <= bounds.x || bounds.w <= bounds.y {
+        return;
+    }
 
     let grid = grids
+        .0
         .entry(extracted.retained_view_entity)
         .or_insert_with(|| ViewGrid {
             uniform: device.create_buffer(&BufferDescriptor {
@@ -1655,11 +1683,9 @@ fn pass(
         );
         queue.write_buffer(&params.buffer, 0, &bytes);
     }
-    let drop_core = if crate::air_light::rain_light() == crate::air_light::RainLight::Grid {
-        tuning.drop_core
-    } else {
-        0.0
-    };
+    // Without rain that takes the grid's light, no froxel works out the
+    // light of the drops.
+    let drop_core = if tuning.drops { tuning.drop_core } else { 0.0 };
     let uniform = pack_uniform(
         world_from_view,
         view_from_world,

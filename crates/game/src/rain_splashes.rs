@@ -43,7 +43,7 @@ use bevy::render::render_resource::binding_types::{
 };
 use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
-    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferUsages,
+    BlendFactor, BlendOperation, BlendState, Buffer, BufferDescriptor, BufferId, BufferUsages,
     CachedComputePipelineId, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     ComputePassDescriptor, ComputePipelineDescriptor, Extent3d, FragmentState, LoadOp, Operations,
     PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor,
@@ -61,7 +61,7 @@ use bevy::shader::ShaderDefVal;
 
 use crate::lifecycle_view::SceneCamera;
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
-use crate::scene::{SceneContent, game_to_bevy};
+use crate::scene::SceneContent;
 use crate::ssr::SsrPass;
 
 const SHADER: Handle<Shader> = uuid_handle!("c4d1e8a2-5b7f-4e39-9a06-2f8b1d7c3e54");
@@ -142,55 +142,26 @@ impl SplashLook {
     }
 }
 
-fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    item.as_float()
-        .map(|v| v as f32)
-        .or_else(|| item.as_integer().map(|v| v as f32))
-}
+use crate::look_file::number as get_f32;
 
-fn get_vec3(table: &toml_edit::Table, key: &str) -> Option<Vec3> {
-    let arr = table.get(key)?.as_array()?;
-    let val = |i: usize| {
-        let v = arr.get(i)?;
-        v.as_float()
-            .map(|f| f as f32)
-            .or_else(|| v.as_integer().map(|i| i as f32))
-    };
-    Some(Vec3::new(val(0)?, val(1)?, val(2)?))
-}
-
-/// The splashes of `<KJK_REMASTER>/looks/<module>.toml`.
-fn read_look(module: &str) -> Option<SplashLook> {
-    let doc = crate::look_file::load(module)?;
-    let table = doc.as_table();
-    table.get("rain")?.as_table()?;
+/// The splashes of an area's look file `file`, which fall only with its
+/// rain (`[rain]` with drops).
+fn read_look(file: &crate::look_file::Look) -> Option<SplashLook> {
+    let area = file.area.as_ref()?;
+    let rain = area.rain.as_ref()?;
     let empty = toml_edit::Table::new();
-    let own = table
+    let own = file
+        .table
         .get("rain_splashes")
         .and_then(|v| v.as_table())
         .unwrap_or(&empty);
-    let to_bevy = game_to_bevy();
-    let zones = table
-        .get("rain_zone")
-        .and_then(|v| v.as_array_of_tables())
-        .map(|zones| {
-            zones
-                .iter()
-                .filter_map(|z| {
-                    let a = to_bevy * get_vec3(z, "min")?;
-                    let b = to_bevy * get_vec3(z, "max")?;
-                    Some((a.min(b), a.max(b)))
-                })
-                .take(MAX_ZONES)
-                .collect()
-        })
-        .unwrap_or(Vec::new());
+    let mut zones = rain.zones_in_bevy();
+    zones.truncate(MAX_ZONES);
     let look = SplashLook {
         on: true,
         rate: get_f32(own, "rate").unwrap_or(22.0).clamp(0.0, 200.0)
-            * crate::weather_air::rain_amount(1.0),
-        made_amount: crate::look_file::area(module).map_or(1.0, |look| look.rain_amount()),
+            * crate::look_file::rain_amount(1.0),
+        made_amount: area.rain_amount(),
         radius: get_f32(own, "radius").unwrap_or(14.0).clamp(4.0, 40.0),
         life: get_f32(own, "life").unwrap_or(0.24).clamp(0.05, 1.0),
         height: [
@@ -202,19 +173,28 @@ fn read_look(module: &str) -> Option<SplashLook> {
         ring: get_f32(own, "puddle_ring").unwrap_or(0.16).clamp(0.02, 1.0),
         brightness: get_f32(own, "brightness").unwrap_or(6.0).clamp(0.0, 40.0),
         least_light: get_f32(own, "least_light").unwrap_or(0.002).clamp(0.0, 1.0),
-        tint: get_vec3(own, "tint").unwrap_or(Vec3::new(0.85, 0.92, 1.0)),
+        tint: crate::look_file::vec3(own, "tint").map_or(Vec3::new(0.85, 0.92, 1.0), Vec3::from),
         zones,
     };
     (look.rate > 0.0).then_some(look)
 }
 
-fn load_on_scene(scene: Option<Res<SceneContent>>, mut look: ResMut<SplashLook>) {
+fn load_on_scene(
+    scene: Option<Res<SceneContent>>,
+    mut look: ResMut<SplashLook>,
+    mut images: ResMut<Assets<Image>>,
+) {
     let Some(scene) = scene else { return };
     if !scene.is_changed() {
         return;
     }
-    let module = crate::warmup::module_of(&scene.0.name);
-    *look = read_look(&module).unwrap_or(SplashLook::default());
+    *look = scene
+        .0
+        .look
+        .as_deref()
+        .and_then(read_look)
+        .unwrap_or(SplashLook::default());
+    load_sheet(look.on, &mut images);
     if look.on {
         info!(
             "rain splashes: {} slots, {:.1} per m² per second within {:.0} m",
@@ -225,7 +205,16 @@ fn load_on_scene(scene: Option<Res<SceneContent>>, mut look: ResMut<SplashLook>)
     }
 }
 
-fn load_sheet(mut images: ResMut<Assets<Image>>) {
+/// Decodes the splash sheet for an area with splashes, and lets it go in
+/// an area without them.
+fn load_sheet(on: bool, images: &mut Assets<Image>) {
+    if !on {
+        let _ = images.remove(&SHEET);
+        return;
+    }
+    if images.contains(&SHEET) {
+        return;
+    }
     match sheet_image() {
         Ok(image) => {
             let _ = images.insert(&SHEET, image);
@@ -301,9 +290,18 @@ fn sheet_image() -> Result<Image, image::ImageError> {
 #[extract_app(bevy::render::RenderApp)]
 pub struct SplashesEnabled;
 
+/// The animation clock's seconds, which the splashes are timed by, as the
+/// runoff's drops are (`rain_runoff::CLOCK`). `anim` holds it still.
+#[derive(Resource, ExtractResource, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct SplashClock(pub f32);
+
 #[allow(clippy::type_complexity)]
 fn mark(
     look: Res<SplashLook>,
+    (time, held, mut clock): (Res<Time>, Res<console::AnimationTime>, ResMut<SplashClock>),
+    intensity: Res<crate::rain::RainIntensity>,
+    lighting: Option<Res<crate::rolloff::LightingMode>>,
     mut needs: ResMut<PrepassNeeds>,
     cameras: Query<
         (Entity, Has<Hdr>, &Msaa, Has<SplashesEnabled>),
@@ -311,8 +309,16 @@ fn mark(
     >,
     mut commands: Commands,
 ) {
+    // The splashes draw in linear light, over the puddles' tags in the
+    // frame's alpha, which only Enhanced lighting writes. In dry weather no
+    // splash lands, so they ask for no prepass.
+    let enhanced = lighting.is_some_and(|mode| mode.enhanced());
+    let raining = intensity.0 > 0.0;
+    if look.on {
+        clock.0 = crate::scene::animation_seconds(&time, &held);
+    }
     for (camera, hdr, msaa, has) in &cameras {
-        let on = look.on && hdr && *msaa == Msaa::Off;
+        let on = look.on && raining && enhanced && hdr && *msaa == Msaa::Off;
         if on {
             needs.declare(
                 "rain_splashes",
@@ -344,18 +350,24 @@ impl Plugin for RainSplashesPlugin {
         );
         app.init_resource::<SplashLook>()
             .init_resource::<ExtraSplashes>()
+            .init_resource::<SplashClock>()
             .add_plugins((
                 ExtractComponentPlugin::<SplashesEnabled>::default(),
+                ExtractResourcePlugin::<SplashClock>::default(),
                 ExtractResourcePlugin::<SplashLook>::default(),
                 ExtractResourcePlugin::<ExtraSplashes>::default(),
             ))
-            .add_systems(Startup, load_sheet)
             .add_systems(Update, load_on_scene)
-            .add_systems(Last, mark.in_set(DeclarePrepassNeeds));
+            .add_systems(
+                Last,
+                mark.in_set(DeclarePrepassNeeds)
+                    .after(crate::temporal::Applied),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
+            .init_resource::<ViewCaches>()
             .add_systems(RenderStartup, init)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             .add_systems(
@@ -432,7 +444,12 @@ fn prepare(
     cache: Res<PipelineCache>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<SplashesEnabled>>,
+    mut caches: ResMut<ViewCaches>,
 ) {
+    // Without a view that draws splashes, the views' buffers are let go.
+    if views.is_empty() && !caches.0.is_empty() {
+        caches.0.clear();
+    }
     let pipeline = &mut *pipeline;
     for (entity, view) in &views {
         let layout = pipeline.draw_layout.clone();
@@ -476,7 +493,15 @@ fn prepare(
     }
 }
 
-type BindKey = [TextureViewId; 5];
+/// The views and buffers a bind group was made with: the frame, the depth,
+/// the normals, the rain map and the splash sheet, then the view's uniforms
+/// and the rain map's settings.
+type BindKey = ([TextureViewId; 5], BufferId, BufferId);
+
+/// Each view's splash buffers and bind groups (`ViewCache`), kept while a
+/// view draws splashes (`prepare`).
+#[derive(Resource, Default)]
+struct ViewCaches(HashMap<RetainedViewEntity, ViewCache>);
 
 struct ViewCache {
     params: Buffer,
@@ -521,7 +546,7 @@ fn pass(
     rain: Option<Res<crate::rain::RainIntensity>>,
     extra_splashes: Res<ExtraSplashes>,
     view_uniforms: Res<ViewUniforms>,
-    time: Res<Time>,
+    clock: Res<SplashClock>,
     compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -529,16 +554,17 @@ fn pass(
     pass_times: Option<Res<crate::pass_times::PassTimes>>,
     images: Res<RenderAssets<GpuImage>>,
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
-    mut view_cache: Local<HashMap<RetainedViewEntity, ViewCache>>,
+    mut view_cache: ResMut<ViewCaches>,
     mut ctx: RenderContext,
 ) {
     let (extracted, target, view_offset, prepass, draw_id) = view.into_inner();
     if !look.on {
         return;
     }
-    let (Some(pipeline), Some(view_binding), Some(depth), Some(normal)) = (
+    let (Some(pipeline), Some(view_binding), Some(view_buffer), Some(depth), Some(normal)) = (
         pipeline,
         view_uniforms.uniforms.binding(),
+        view_uniforms.uniforms.buffer(),
         &prepass.depth,
         &prepass.normal,
     ) else {
@@ -561,6 +587,7 @@ fn pass(
     let extra_count = extra_splashes.0.len() as u32;
     let slot_count = own_slots + extra_count;
     let entry = view_cache
+        .0
         .entry(extracted.retained_view_entity)
         .or_insert_with(|| ViewCache {
             params: device.create_buffer(&BufferDescriptor {
@@ -631,7 +658,7 @@ fn pass(
 
     let camera = extracted.world_from_view.translation();
     let mut words = [0f32; PARAMS_BYTES / 4];
-    words[0..4].copy_from_slice(&[camera.x, camera.y, camera.z, time.elapsed_secs()]);
+    words[0..4].copy_from_slice(&[camera.x, camera.y, camera.z, clock.0]);
     words[4..8].copy_from_slice(&[look.rate, look.radius, look.life, own_slots as f32]);
     words[8..12].copy_from_slice(&[look.height[0], look.brightness, look.height[1], look.ring]);
     words[12..16].copy_from_slice(&[look.tint.x, look.tint.y, look.tint.z, look.least_light]);
@@ -650,7 +677,7 @@ fn pass(
     // The share of the slots that land now: the rain now against a
     // downpour, and the runoff's drips against the look file's rain.
     let amount = rain.map_or(look.made_amount, |r| r.0);
-    let own_share = amount / crate::weather_air::rain_amount(1.0);
+    let own_share = amount / crate::look_file::rain_amount(1.0);
     let drip_share = if look.made_amount > 0.0 {
         (amount / look.made_amount).min(1.0)
     } else {
@@ -661,13 +688,17 @@ fn pass(
     queue.write_buffer(&entry.params, 0, &bytes);
 
     let scene = target.main_texture_view();
-    let key = [
-        scene.id(),
-        depth.texture.default_view.id(),
-        normal.texture.default_view.id(),
-        rain_map.texture_view.id(),
-        sheet.texture_view.id(),
-    ];
+    let key = (
+        [
+            scene.id(),
+            depth.texture.default_view.id(),
+            normal.texture.default_view.id(),
+            rain_map.texture_view.id(),
+            sheet.texture_view.id(),
+        ],
+        view_buffer.id(),
+        rain_map_params.buffer.id(),
+    );
     let place_group = cached(&mut entry.place, key, || {
         device.create_bind_group(
             "rain_splashes_place",
@@ -717,13 +748,7 @@ fn pass(
             .command_encoder()
             .begin_compute_pass(&ComputePassDescriptor {
                 label: Some("rain_splashes_place"),
-                timestamp_writes: pairs
-                    .as_ref()
-                    .map(|pairs| wgpu::ComputePassTimestampWrites {
-                        query_set: &pairs.set,
-                        beginning_of_pass_write_index: Some(pairs.first),
-                        end_of_pass_write_index: Some(pairs.first + 1),
-                    }),
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.compute(0)),
             });
         cpass.set_pipeline(place);
         cpass.set_bind_group(0, &place_group, &[view_offset.offset]);

@@ -349,11 +349,13 @@ pub struct LoadedScene {
     /// The area's surroundings for missed reflections, read and blurred off
     /// the main thread, when a texture pack has a picture of them.
     pub surroundings: Option<crate::surroundings::Surroundings>,
-    /// The area's look file from the profile's mods (`look_file`), read
-    /// once on the loader thread.
-    pub look: Option<Arc<toml_edit::DocumentMut>>,
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
+    /// The area's look file from the profile's mods (`look_file::Look`),
+    /// read once on the loader thread.
+    pub look: Option<Arc<crate::look_file::Look>>,
+    /// The drip points of the rain's runoff, made off the main thread.
+    pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -490,10 +492,15 @@ impl SceneGrass {
 }
 
 impl LoadedScene {
+    /// The area's light, with its fog as its look file sets it
+    /// (`weather_air::look_fog`).
     pub fn area_light(&self) -> AreaLight {
         AreaLight {
             ambient: self.ambient,
-            fog: self.fog,
+            fog: crate::weather_air::look_fog(
+                self.fog,
+                crate::look_file::Look::area(self.look.as_deref()),
+            ),
             shadowed: self.lit,
             probed: self.lit,
             dark_unlit: self.baked && self.dark_unlit,
@@ -3941,8 +3948,9 @@ pub fn module_scene_with(
         fitted_lights: None,
         water_sdf: None,
         surroundings: None,
-        look: None,
         rain_map: None,
+        look: crate::look_file::Look::read(resolver, module),
+        runoff: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -4018,12 +4026,17 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.look = crate::look_file::load(resolver, module).map(Arc::new);
-    scene.surroundings = crate::surroundings::read(resolver, module, scene.look.as_deref());
+    scene.surroundings = crate::surroundings::read(
+        resolver,
+        module,
+        scene.look.as_deref().map(|look| &look.table),
+    );
     laps.lap("surroundings");
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);
     laps.lap("rain map");
+    scene.runoff = crate::rain_runoff::prebuild(&scene);
+    laps.lap("rain runoff");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()
     {

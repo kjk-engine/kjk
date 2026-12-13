@@ -57,11 +57,11 @@ struct OdysseyParams {
 
 // What changes every frame, over a material's own values
 // (`material::GpuAnimated`): rgb the self-illumination keyed (where uv.z
-// is 1), a times the tint's alpha; uv.xy added to the UVs.
+// is 1), or the colour that multiplies the tint (`SLOT_TINT`), a times the
+// tint's alpha; uv.xy added to the UVs.
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
-    tint: vec4<f32>,
 }
 
 struct LightList {
@@ -440,15 +440,18 @@ struct MapParams {
 // of an area whose look file sets its fog or its rain.
 @if(MATERIAL_WEATHER) {
 // `material::WeatherParams`: area x how much of the floor the puddles
-// cover, z how dense the fog of low ground is, w the height where it
-// starts. wet x how wet the surface is, y the share of its colour a porous
+// cover, y the least roughness of a dry floor, z how dense the fog of low
+// ground is, w the height where it starts. wet x how wet the surface is, y the share of its colour a porous
 // surface keeps, z how bright the highlights on the water film are, w how
 // strongly water runs down in streaks. rain x the rain amount, 1 in heavy
-// rain and 2.5 in a downpour, y 1 where the look file has rain.
+// rain and 2.5 in a downpour, y 1 where the look file has rain. sky xyz
+// where the low fog thins over the far sky and the most fog it keeps there,
+// w how far from the floor's height puddles form.
 struct WeatherParams {
     area: vec4<f32>,
     wet: vec4<f32>,
     rain: vec4<f32>,
+    sky: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(36) var<uniform> weather: WeatherParams;
 // The area's rain occlusion map (`kjk::rain_map`).
@@ -4936,7 +4939,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     return overdraw_colour();
 }
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
-    let tint = vec4<f32>(params.tint.rgb * moving.tint.rgb, params.tint.a * moving.illum_alpha.a);
+@if(SLOT_TINT) {
+    // A material tinted through its slot (`material::Animated::tint`).
+    let tint = vec4<f32>(params.tint.rgb * moving.illum_alpha.rgb, params.tint.a * moving.illum_alpha.a);
+} @else {
+    let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a);
+}
 @if(VERTEX_UVS_A) {
     let uv = in.uv + params.uv_offset + moving.uv.xy;
 } @else {
@@ -5587,14 +5595,16 @@ fn finish_surface(
         // The fog that fills low ground, such as a pit, under the look
         // file's `height_fog_density`.
         if linear_output && weather.area.z > 0.001 {
-            let sky_t = smoothstep(220.0, 320.0, fog_dist);
+            // A look file can thin the fog over the far sky
+            // (`look_file::AreaLook::sky_fog`).
+            let sky_t = select(0.0, smoothstep(weather.sky.x, weather.sky.y, fog_dist), weather.sky.y > 0.0);
             let pit_depth = max(weather.area.w - in.world_position.y, 0.0);
             let pit_t = clamp(pit_depth / 14.0, 0.0, 1.0);
             let dist_t = smoothstep(24.0, 160.0, fog_dist);
             let density = weather.area.z * select(1.0, rain_map_params.fog.z, rain_map_params.weather.w > 0.5);
             let hf = 1.0 - exp(-density * (pit_t * pit_t * 2.6 + dist_t * 0.52));
             let near_fog = max(fog_amount, clamp(hf, 0.0, 0.82));
-            let sky_fog = min(fog_amount, 0.24);
+            let sky_fog = min(fog_amount, weather.sky.z);
             fog_amount = mix(near_fog, sky_fog, sky_t);
             hdr_keep = mix(1.0 - fog_amount * 0.35, 1.0, sky_t);
         }
@@ -5678,7 +5688,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // Its slot's values over its own (slot 0, none, leaves them).
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
-    let tint = vec4<f32>(params.tint.rgb * moving.tint.rgb, params.tint.a * moving.illum_alpha.a);
+@if(SLOT_TINT) {
+    // A material tinted through its slot (`material::Animated::tint`).
+    let tint = vec4<f32>(params.tint.rgb * moving.illum_alpha.rgb, params.tint.a * moving.illum_alpha.a);
+} @else {
+    let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a);
+}
     // `uv_surface` is where the fragment lies on the surface, and `uv` where
     // the view ray meets the height map under it (`parallax_uv`).
 @if(VERTEX_UVS_A) {
@@ -6007,9 +6022,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         var cached_rain_exp = -1.0;
         let cam_d_rain = length(view.world_position - in.world_position.xyz);
         if weather.area.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
-            // Puddles stay on the walkable floor's height, never down in a
-            // pit of low-ground fog.
-            let deck_band = select(1.0, 1.0 - smoothstep(0.9, 2.0, abs(in.world_position.y - weather.area.w)), weather.area.z > 0.001);
+            // A look file can keep puddles near the walkable floor's
+            // height (`look_file::AreaLook::puddle_band`), so none forms
+            // down in a pit of low-ground fog.
+            let band = weather.sky.w;
+            let deck_band = select(1.0, 1.0 - smoothstep(0.45 * band, band, abs(in.world_position.y - weather.area.w)), band > 0.0);
             puddle_deck = deck_band;
             if deck_band > 0.001 {
                 let exp_rain = rain_exposure(in.world_position.xyz);
@@ -6039,19 +6056,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         pool_n = normalize(pool_n + vec3<f32>(rip.x, 0.0, rip.y));
                     }
                     shade_normal = pool_n;
-                    // The floor between the puddles stays rough enough
-                    // (0.40) that its tiles never ask for reflections, and
-                    // a puddle smooth (0.045) but never as smooth as water.
-                    let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), 0.40);
+                    // The floor between the puddles can stay rough enough
+                    // that its tiles never ask for reflections
+                    // (`look_file::AreaLook::dry_floor_roughness`), and a
+                    // puddle is smooth (0.045) but never as smooth as water.
+                    let dry_rough = max(pbr.roughness * mix(1.0, 0.76, damp), weather.area.y);
                     pbr.roughness = mix(dry_rough, 0.045, puddle_mask);
                     pbr.f0 = mix(pbr.f0, vec3<f32>(0.04), puddle_mask * 0.75);
                     pbr.shiny = select(pbr.shiny, puddle_mask * 0.78, deck_band > 0.1);
-                } else {
-                    pbr.roughness = max(pbr.roughness, 0.40);
+                } else if weather.area.y > 0.0 {
+                    pbr.roughness = max(pbr.roughness, weather.area.y);
                     pbr.shiny = select(pbr.shiny, 0.0, deck_band > 0.1);
                 }
             } else {
-                pbr.roughness = max(pbr.roughness, 0.40);
+                pbr.roughness = max(pbr.roughness, weather.area.y);
             }
         }
         // Rain wets everything under it. The puddles keep their own look.

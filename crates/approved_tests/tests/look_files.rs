@@ -1,0 +1,85 @@
+//! An area's look file (`game::look_file::Look`) gives the area air and
+//! weather only through the keys of `docs/WEATHER-AND-FOG.md`. A look file
+//! that tunes only texture maps leaves the area's fog, weather and
+//! materials alone. A `[rain]` table without drops has no rain and wets
+//! nothing. No key defaults to a value made for one area, such as the
+//! Refugee Landing Pad's deck height.
+//!
+//! Proposed 2026-12-13, awaiting approval. Built only with `--features rig`,
+//! as it reads the game's library.
+
+use kjk_game::look_file::Look;
+
+fn look(text: &str) -> Look {
+    Look::parse(text).expect("a look file that parses")
+}
+
+#[test]
+fn texture_map_keys_alone_give_no_weather() {
+    let maps_only =
+        look("emissive_strength = 1.2\nparallax_depth = 0.03\nclear_coat_highlight = 4.0\n");
+    assert!(maps_only.area.is_none(), "{:?}", maps_only.area);
+    assert_eq!(maps_only.view_far, None);
+    let with_fog = look("parallax_depth = 0.03\nfog_near = 20.0\n");
+    assert!(with_fog.area.is_some());
+}
+
+#[test]
+fn rain_without_drops_wets_nothing() {
+    let dry = look("[rain]\ncount = 0\n");
+    let area = dry.area.expect("a [rain] table is a weather key");
+    assert!(area.rain.is_none());
+    assert_eq!(area.wet.x, 0.0, "no rain, so nothing is wet");
+    let wet = look("[rain]\ncount = 100\n");
+    let area = wet.area.expect("rain");
+    assert!(area.rain.is_some());
+    assert!(area.wet.x > 0.0);
+}
+
+#[test]
+fn no_default_is_made_for_one_area() {
+    let area = look("height_fog_density = 0.4\nwater_amount = 0.5\n")
+        .area
+        .expect("weather keys");
+    assert_eq!(area.height_fog_floor_y, 0.0);
+    assert_eq!(
+        area.sky_fog.to_array(),
+        [0.0; 3],
+        "no thinner fog over the sky"
+    );
+    assert_eq!(area.puddle_band, 0.0, "puddles at any height");
+    assert_eq!(
+        area.dry_floor_roughness, 0.0,
+        "every floor keeps its roughness"
+    );
+}
+
+#[test]
+fn both_spellings_of_colour_are_read() {
+    let british = look("fog_colour = [0.1, 0.2, 0.3]\n").area.expect("fog");
+    let american = look("fog_color = [0.1, 0.2, 0.3]\n").area.expect("fog");
+    assert_eq!(british.fog_color, Some([0.1, 0.2, 0.3]));
+    assert_eq!(american.fog_color, british.fog_color);
+}
+
+#[test]
+fn rain_light_comes_from_the_look_file() {
+    let screen = look("[rain]\ncount = 100\nlight = \"screen\"\n[fog_grid]\n")
+        .area
+        .expect("rain");
+    assert!(!screen.rain.expect("rain").lit.from_grid);
+    assert!(!screen.fog_grid.expect("grid").drops);
+    let grid = look("[rain]\ncount = 100\n[fog_grid]\n")
+        .area
+        .expect("rain");
+    assert!(grid.rain.expect("rain").lit.from_grid);
+    assert!(grid.fog_grid.expect("grid").drops);
+    let no_rain = look("[fog_grid]\n").area.expect("grid");
+    assert!(!no_rain.fog_grid.expect("grid").drops, "no drops to light");
+}
+
+#[test]
+fn far_plane_is_the_look_files() {
+    assert_eq!(look("view_far = 3000.0\n").view_far, Some(3000.0));
+    assert_eq!(look("view_far = 5\n").view_far, Some(100.0));
+}

@@ -276,15 +276,15 @@ impl AreaMaps {
     /// prepared (`prepare_height_aux`). `add` makes an image of a prepared
     /// map.
     pub fn of_area(
-        look: Option<&toml_edit::DocumentMut>,
+        look: Option<&toml_edit::Table>,
         models: &[crate::viewer::Placed],
         textures: &BTreeMap<String, TextureIr>,
         mut add: impl FnMut(&TextureIr) -> Handle<Image>,
     ) -> AreaMaps {
         let mut maps = AreaMaps::default();
-        if let Some(document) = look {
-            maps.look = MaterialLook::from_table(document.as_table());
-            maps.textures = texture_tables(document.as_table());
+        if let Some(table) = look {
+            maps.look = MaterialLook::from_table(table);
+            maps.textures = texture_tables(table);
         }
         let start = std::time::Instant::now();
         for (texture, per_metre) in height_uv_scales(models, textures) {

@@ -132,5 +132,11 @@ required-features = ["wasm"]
 name = "studio_baselines"
 required-features = ["rig"]
 
+# The look files' weather keys (`game::look_file`), run by hand with
+# `--features rig`, as they read the game's library.
+[[test]]
+name = "look_files"
+required-features = ["rig"]
+
 [lints]
 workspace = true

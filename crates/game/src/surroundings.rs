@@ -126,14 +126,14 @@ fn show_on_scene(
 pub fn read(
     resolver: &vfs::resolver::Resolver,
     module: &str,
-    look: Option<&toml_edit::DocumentMut>,
+    look: Option<&toml_edit::Table>,
 ) -> Option<Surroundings> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
         return None;
     }
     let relative = format!("env/{module}.png");
-    let table = look.map(|look| look.as_table());
+    let table = look;
     let number = |key: &str| table.and_then(|table| crate::look_file::number(table, key));
     let vec3 = |key: &str| table.and_then(|table| crate::look_file::vec3(table, key));
     let strength = number("env_strength").unwrap_or(1.0).max(0.0);
