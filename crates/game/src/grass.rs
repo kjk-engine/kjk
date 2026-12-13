@@ -614,6 +614,8 @@ fn chunk_range(bounds: &Aabb) -> VisibilityRange {
 fn spawn(
     mut commands: Commands,
     scene: Option<Res<SceneContent>>,
+    culling: Res<Culling>,
+    display: Option<Res<Display>>,
     lighting: Option<Res<crate::rolloff::LightingMode>>,
     roots: Query<Entity, With<SceneRoot>>,
     old: Query<Entity, With<GrassOf>>,
@@ -641,8 +643,17 @@ fn spawn(
     };
     let art = images.add(grass_art(art, enhanced));
     let side = chunk_side().filter(|_| enhanced);
+    let grass_on = display.is_none_or(|display| display.grass);
     let mut lightmaps = std::collections::BTreeMap::new();
     for patch in &grass.patches {
+        if patch.tufts.is_empty() {
+            continue;
+        }
+        let initial_visibility = if grass_on && culling.shows(patch.room) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        };
         let lightmap = patch.lightmap.as_ref().and_then(|name| {
             let texture = loaded.textures.get(name)?;
             Some(
@@ -686,6 +697,7 @@ fn spawn(
                     &patch.tufts,
                     colors.as_deref(),
                     grass,
+                    initial_visibility,
                     (&mut meshes, &material),
                 ))
                 .id();
@@ -702,6 +714,7 @@ fn spawn(
                 &tufts,
                 colors.as_deref(),
                 grass,
+                initial_visibility,
                 (&mut meshes, &material),
             );
             let range = chunk_range(&bundle.3);
@@ -714,15 +727,15 @@ fn spawn(
 /// The components of one grass entity: its room, its mesh of `tufts`, its
 /// material, and its box grown by the sway (`bounds`). The box is marked
 /// `NoAutoAabb`, because Bevy would otherwise replace it with the mesh's own
-/// box, which leaves out how far the wind pushes the blades' tops. The
-/// entity starts hidden. `option` and `show` then show it if the grass
-/// option is on and its room is shown. Grass made again when the lighting
-/// changes would otherwise show for one frame in every room.
+/// box, which leaves out how far the wind pushes the blades' tops. Initial
+/// visibility matches the grass option and room culling so rebuilt patches
+/// neither flash in hidden rooms nor disappear for a frame in shown ones.
 fn patch_bundle(
     room: usize,
     tufts: &[Tuft],
     colors: Option<&[[f32; 4]]>,
     grass: &SceneGrass,
+    visibility: Visibility,
     (meshes, material): (&mut Assets<Mesh>, &Handle<GrassMaterial>),
 ) -> (
     GrassOf,
@@ -740,7 +753,7 @@ fn patch_bundle(
         bounds(tufts, grass.quad_size, grass.wind),
         NoAutoAabb,
         Transform::IDENTITY,
-        Visibility::Hidden,
+        visibility,
     )
 }
 
@@ -884,6 +897,7 @@ fn twins(
         ),
         With<GrassOf>,
     >,
+    added_patches: Query<(), Added<GrassOf>>,
     twins: Query<(Entity, &ChildOf), With<GrassMotion>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
     mut commands: Commands,
@@ -892,6 +906,10 @@ fn twins(
         for (twin, _) in &twins {
             commands.entity(twin).despawn();
         }
+        return;
+    }
+    // Fast path on steady-state frames: every patch already has its motion twin.
+    if added_patches.is_empty() && twins.iter().len() == patches.iter().len() {
         return;
     }
     let twinned: std::collections::HashSet<Entity> =
@@ -1200,7 +1218,14 @@ fn kept_bounds_probe() -> Result<String, String> {
         });
     let world = app.world_mut();
     let bundle = world.resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {
-        patch_bundle(0, &tufts, None, &grass, (&mut meshes, &material))
+        patch_bundle(
+            0,
+            &tufts,
+            None,
+            &grass,
+            Visibility::Inherited,
+            (&mut meshes, &material),
+        )
     });
     let wanted = bundle.3;
     let range = chunk_range(&wanted);

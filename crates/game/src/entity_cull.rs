@@ -43,6 +43,7 @@ use std::sync::OnceLock;
 
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{VisibilitySystems, VisibleEntities};
+use bevy::ecs::entity::Entities;
 use bevy::ecs::system::SystemParam;
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
@@ -52,6 +53,7 @@ use crate::grass::GrassOf;
 use crate::motion_proxy::MotionProxy;
 use crate::play_view::OwnBody;
 use crate::scene::{Culling, FlyCamera, RoomOf, SceneContent, SceneModel, SceneRoot, game_to_bevy};
+use crate::sky_box::SkyBox;
 
 /// How far (metres) from a room's bounds an object still counts as
 /// standing in that room. An object against a wall or in a doorway then
@@ -123,18 +125,22 @@ type RoomParts = Or<(With<RoomOf>, With<GrassOf>)>;
 struct Owners<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     rooms: Query<'w, 's, (), RoomParts>,
+    skies: Query<'w, 's, (), With<SkyBox>>,
     roots: Query<'w, 's, (), With<SceneRoot>>,
 }
 
 impl Owners<'_, '_> {
     /// Walks up from `entity` to the scene's root. A mesh under a room's
-    /// model or a grass patch belongs to the rooms. Any other mesh belongs
-    /// to the topmost entity below the scene's root. A mesh that never
-    /// reaches the scene's root belongs to nothing (`Owner::Outside`).
+    /// model or a grass patch belongs to the rooms. A sky box or a mesh that
+    /// never reaches the scene's root belongs to nothing (`Owner::Outside`).
+    /// Any other mesh belongs to the topmost entity below the scene's root.
     fn of(&self, mut entity: Entity) -> Owner {
         loop {
             if self.rooms.contains(entity) {
                 return Owner::Room;
+            }
+            if self.skies.contains(entity) {
+                return Owner::Outside;
             }
             match self.parents.get(entity) {
                 Ok(parent) if self.roots.contains(parent.parent()) => return Owner::Object(entity),
@@ -143,6 +149,17 @@ impl Owners<'_, '_> {
             }
         }
     }
+}
+
+/// Whether `current` extended more than `move_m` past `found_for` on any axis.
+/// Shrinking strictly inside `found_for` (e.g. when sibling meshes are
+/// frustum-culled as the camera turns) does NOT trigger a recompute, preventing
+/// partially visible multi-mesh objects from popping out.
+fn expanded_beyond(found_for: (Vec3, Vec3), current: (Vec3, Vec3), move_m: f32) -> bool {
+    let (was_low, was_high) = found_for;
+    let (low, high) = current;
+    let pad = Vec3::splat(move_m);
+    low.cmplt(was_low - pad).any() || high.cmpgt(was_high + pad).any()
 }
 
 /// Whether an object that stands in the rooms `meeting` stands only in
@@ -156,11 +173,16 @@ fn abs(m: Mat3) -> Mat3 {
 }
 
 /// A mesh's box in game space: its own box placed by its transform.
-/// `to_game` turns Bevy's axes into the game's.
-fn game_box(to_game: Mat3, global: &GlobalTransform, aabb: &Aabb) -> (Vec3, Vec3) {
+/// `to_game` turns Bevy's axes into the game's; `abs_to_game` is `abs(to_game)`.
+fn game_box(
+    to_game: Mat3,
+    abs_to_game: Mat3,
+    global: &GlobalTransform,
+    aabb: &Aabb,
+) -> (Vec3, Vec3) {
     let affine = global.affine();
     let center = to_game * affine.transform_point3(Vec3::from(aabb.center));
-    let half = abs(to_game) * abs(Mat3::from(affine.matrix3)) * Vec3::from(aabb.half_extents);
+    let half = abs_to_game * abs(Mat3::from(affine.matrix3)) * Vec3::from(aabb.half_extents);
     (center - half, center + half)
 }
 
@@ -184,17 +206,33 @@ fn add_mesh((bounds, count): &mut Seen, mesh_box: Option<(Vec3, Vec3)>) {
     }
 }
 
+/// Hierarchy-change signals that invalidate the per-mesh `Owner` cache.
+#[derive(SystemParam)]
+struct HierarchyChanges<'w, 's> {
+    parents: Query<'w, 's, (), Changed<ChildOf>>,
+    markers: Query<'w, 's, (), Or<(Added<RoomOf>, Added<GrassOf>, Added<SkyBox>)>>,
+}
+
+impl HierarchyChanges<'_, '_> {
+    fn any(&self) -> bool {
+        !self.parents.is_empty() || !self.markers.is_empty()
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cull(
     scene: Option<Res<SceneContent>>,
     culling: Res<Culling>,
+    entities: &Entities,
     mut cameras: Query<(&mut VisibleEntities, &GlobalTransform), With<FlyCamera>>,
     meshes: Query<(&GlobalTransform, Option<&Aabb>, Option<&MotionProxy>)>,
     owners_of: Owners,
+    changes: HierarchyChanges,
     (models, own): (Query<&SceneModel>, Option<Res<OwnBody>>),
     mut tally: ResMut<Tally>,
     mut facts: ResMut<DumpFacts>,
     mut memberships: Local<HashMap<Entity, Membership>>,
+    mut owner_cache: Local<HashMap<Entity, Owner>>,
     mut seen: Local<HashMap<Entity, Seen>>,
     mut owners: Local<Vec<Owner>>,
     mut hidden: Local<HashSet<Entity>>,
@@ -205,28 +243,45 @@ fn cull(
     if scene.is_changed() {
         *tally = Tally::default();
         memberships.clear();
+        owner_cache.clear();
+    } else if changes.any() {
+        owner_cache.clear();
+    }
+    let any_room_hidden = culling.shown().iter().any(|&shown| !shown);
+    // When every room is shown, no object can be hidden; skip all per-mesh
+    // work unless telemetry or count-mode auditing is requested.
+    if !any_room_hidden && mode() == Mode::Prune && !facts.wanted() {
+        return;
     }
     seen.clear();
     owners.clear();
     let mut room_draws = 0u32;
     let to_game = Mat3::from_quat(game_to_bevy().inverse());
+    let abs_to_game = abs(to_game);
     for &entity in visible.get(TypeId::of::<Mesh3d>()) {
         let Ok((global, aabb, proxy)) = meshes.get(entity) else {
             owners.push(Owner::Room);
             continue;
         };
-        let found = owners_of.of(proxy.map_or(entity, MotionProxy::of));
+        let target = proxy.map_or(entity, MotionProxy::of);
+        let found = *owner_cache
+            .entry(target)
+            .or_insert_with(|| owners_of.of(target));
         owners.push(found);
         match found {
             Owner::Room => room_draws += 1,
             Owner::Outside => {}
             Owner::Object(root) => add_mesh(
                 seen.entry(root).or_insert((None, 0)),
-                aabb.map(|aabb| game_box(to_game, global, aabb)),
+                aabb.map(|aabb| game_box(to_game, abs_to_game, global, aabb)),
             ),
         }
     }
-    memberships.retain(|root, _| seen.contains_key(root));
+    // Keep cached room memberships across camera turns so panning back does
+    // not recompute `rooms_meeting`; only prune despawned entities lazily.
+    if memberships.len() > 2048 {
+        memberships.retain(|&root, _| entities.contains(root));
+    }
     let own = own.and_then(|own| own.0);
     let all = &scene.0.rooms;
     let mut hidden_draws = 0u32;
@@ -241,18 +296,14 @@ fn cull(
             continue;
         }
         let membership = memberships.entry(root).or_default();
-        let moved = membership.found_for.is_none_or(|(was_low, was_high)| {
-            (low - was_low)
-                .abs()
-                .max((high - was_high).abs())
-                .max_element()
-                > MOVE_M
-        });
+        let moved = membership
+            .found_for
+            .is_none_or(|was| expanded_beyond(was, (low, high), MOVE_M));
         if moved {
             culling.rooms_meeting(all, (low, high), MARGIN_M + MOVE_M, &mut membership.rooms);
             membership.found_for = Some((low, high));
         }
-        if only_hidden(&membership.rooms, |room| culling.shows(room)) {
+        if any_room_hidden && only_hidden(&membership.rooms, |room| culling.shows(room)) {
             hidden.insert(root);
             hidden_draws += count;
         }
@@ -362,14 +413,29 @@ pub fn probes() -> sim::probe::Checks {
                 ),
             ),
         ),
+        (
+            "entity_cull_partial_frustum_shrink_keeps_membership",
+            check(
+                !expanded_beyond(
+                    (Vec3::ZERO, Vec3::splat(10.0)),
+                    (Vec3::new(6.0, 0.0, 0.0), Vec3::splat(10.0)),
+                    MOVE_M,
+                ) && expanded_beyond(
+                    (Vec3::ZERO, Vec3::splat(10.0)),
+                    (Vec3::new(0.6, 0.0, 0.0), Vec3::new(10.6, 10.0, 10.0)),
+                    MOVE_M,
+                ),
+                "shrinking inside cached box keeps room list; translating past MOVE_M refreshes it"
+                    .into(),
+            ),
+        ),
         ("entity_cull_owner_is_topmost_object", owner_probe()),
     ]
 }
 
 /// A mesh two levels under an object belongs to that object, a mesh under
-/// a room's model belongs to the rooms, and a mesh outside the scene's root
-/// (the refraction batch Force Speed needs, a camera's own quad) belongs to
-/// nothing.
+/// a room's model belongs to the rooms, and a sky box or mesh outside the
+/// scene's root belongs to nothing.
 #[cfg(feature = "probes")]
 fn owner_probe() -> Result<String, String> {
     use bevy::ecs::system::RunSystemOnce;
@@ -381,23 +447,26 @@ fn owner_probe() -> Result<String, String> {
     let mesh = world.spawn(ChildOf(part)).id();
     let room = world.spawn((RoomOf(0), ChildOf(root))).id();
     let room_mesh = world.spawn(ChildOf(room)).id();
+    let sky = world.spawn((SkyBox, ChildOf(root))).id();
+    let sky_mesh = world.spawn(ChildOf(sky)).id();
     let loose = world.spawn_empty().id();
     let camera = world.spawn_empty().id();
     let camera_quad = world.spawn(ChildOf(camera)).id();
     let found = world.run_system_once(move |owners: Owners| {
-        [mesh, room_mesh, loose, camera_quad].map(|entity| owners.of(entity))
+        [mesh, room_mesh, sky_mesh, loose, camera_quad].map(|entity| owners.of(entity))
     });
-    let Ok([mesh_owner, room_owner, loose_owner, quad_owner]) = found else {
+    let Ok([mesh_owner, room_owner, sky_owner, loose_owner, quad_owner]) = found else {
         return sim::probe::check(false, "the system did not run".into());
     };
     sim::probe::check(
         mesh_owner == Owner::Object(object)
             && room_owner == Owner::Room
+            && sky_owner == Owner::Outside
             && loose_owner == Owner::Outside
             && quad_owner == Owner::Outside,
         format!(
             "mesh owner {mesh_owner:?} (object {object:?}), room mesh owner {room_owner:?}, \
-             loose mesh owner {loose_owner:?}, camera quad owner {quad_owner:?}"
+             sky mesh owner {sky_owner:?}, loose mesh owner {loose_owner:?}, camera quad owner {quad_owner:?}"
         ),
     )
 }

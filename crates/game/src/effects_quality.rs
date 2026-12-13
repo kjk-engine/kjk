@@ -55,17 +55,17 @@ use bevy::render::render_resource::binding_types::{
     texture_2d, texture_depth_2d, texture_depth_2d_multisampled, uniform_buffer,
 };
 use bevy::render::render_resource::{
-    BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
+    BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BlendComponent,
     BlendFactor, BlendOperation, BlendState, CachedRenderPipelineId, ColorTargetState, ColorWrites,
     CompareFunction, DepthStencilState, Extent3d, FragmentState, LoadOp, MultisampleState,
     Operations, PipelineCache, RenderPassColorAttachment, RenderPassDepthStencilAttachment,
     RenderPassDescriptor, RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDescriptor,
-    TextureDimension, TextureFormat, TextureSampleType, TextureUsages,
+    TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::sync_world::MainEntity;
 use bevy::render::texture::{CachedTexture, TextureCache};
-use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
+use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture, ViewTarget};
 use bevy::shader::ShaderDefVal;
 
 use crate::material::EMITTERS_LAST;
@@ -163,17 +163,24 @@ pub struct HalfResParticle {
 const HOLD_FRAMES: u8 = 15;
 
 /// An emitter is drawn at half size at High when its quads cover more than
-/// this part of the view's pixels...
+/// this part of the view's pixels (and stays half size while above
+/// `KEEP_SHARE` to avoid oscillating near the boundary)...
 const LARGE_SHARE: f64 = 0.35;
+const KEEP_SHARE: f64 = 0.28;
 
-/// ...and its quads cover at least this many pixels each on average, a
-/// square 48 pixels wide.
+/// ...and its quads cover at least this many pixels each on average: at
+/// least a 48-pixel square (for 720p) and at least `LARGE_QUAD_SHARE` of the
+/// view's pixels (so small sharp sparks/debris at 4K stay full size).
 const LARGE_QUAD_PX: f64 = 48.0 * 48.0;
+const LARGE_QUAD_SHARE: f64 = 0.002;
 
 /// Whether an emitter whose quads cover `pixels` of a view of `view_pixels`,
-/// over `quads` quads, is drawn at half size at High.
-fn wants_half(pixels: f64, quads: usize, view_pixels: f64) -> bool {
-    quads > 0 && pixels > LARGE_SHARE * view_pixels && pixels / quads as f64 >= LARGE_QUAD_PX
+/// over `quads` quads, is drawn at half size at High. `active` applies a
+/// lower exit threshold (`KEEP_SHARE`) for hysteresis.
+fn wants_half(pixels: f64, quads: usize, view_pixels: f64, active: bool) -> bool {
+    let share = if active { KEEP_SHARE } else { LARGE_SHARE };
+    let min_quad = LARGE_QUAD_PX.max(view_pixels * LARGE_QUAD_SHARE);
+    quads > 0 && pixels > share * view_pixels && pixels / quads as f64 >= min_quad
 }
 
 impl HalfResParticle {
@@ -326,6 +333,11 @@ fn list_pixels(list: &[u8], to_world: Mat4, clip_from_world: Mat4, size: Vec2) -
     let vertices = list.as_chunks::<{ crate::material::PARTICLE_BYTES }>().0;
     let (mut quads, mut pixels) = (0usize, 0.0f64);
     for quad in vertices.as_chunks::<4>().0 {
+        // Unused trailing slots past the live particle count are zeroed;
+        // skip degenerate quads before transforming and clipping.
+        if quad[0][..12] == quad[2][..12] {
+            continue;
+        }
         // A vertex starts with its place, three floats.
         let corners = quad.map(|vertex| {
             let [x, y, z] =
@@ -408,7 +420,7 @@ fn route(
                         .is_some_and(|list| {
                             let (pixels, quads) =
                                 list_pixels(list, place.to_matrix(), clip_from_world, size);
-                            wants_half(pixels, quads, f64::from(size.x * size.y))
+                            wants_half(pixels, quads, f64::from(size.x * size.y), half.active)
                         })
             }
         };
@@ -528,6 +540,18 @@ pub(crate) struct Passes {
     pub(crate) composite: CachedRenderPipelineId,
 }
 
+/// The full set of half-size pipelines used by `legacy_blend`: depth
+/// downsample, ping-pong composite, scissored in-place copy/composite, and
+/// reactive-mask variants for FSR 3.1 / DLSS.
+#[derive(Clone)]
+pub(crate) struct LegacyPasses {
+    pub(crate) base: Passes,
+    pub(crate) composite_reactive: CachedRenderPipelineId,
+    pub(crate) copy_touched: CachedRenderPipelineId,
+    pub(crate) inplace: CachedRenderPipelineId,
+    pub(crate) inplace_reactive: CachedRenderPipelineId,
+}
+
 /// At most this many runs of particles are drawn apart (`Run`). The
 /// particles after the last run's start all go into the last run.
 const RUNS: usize = 4;
@@ -596,22 +620,17 @@ impl HalfFrame {
     }
 
     /// The frame's depth made half size (`effects_quality.wesl`'s
-    /// `downsample`). Each texel keeps the nearest of the four pixels under it.
-    pub(crate) fn downsample_depth(
+    /// `downsample`) using a cached bind group. Each texel keeps the nearest
+    /// of the four pixels under it.
+    pub(crate) fn downsample_depth_with_bindings(
         &self,
         ctx: &mut RenderContext,
         cache: &PipelineCache,
-        device: &RenderDevice,
-        depth: &ViewDepthStencilTexture,
+        bindings: &BindGroup,
     ) {
         let Some(downsample) = cache.get_render_pipeline(self.passes.downsample) else {
             return;
         };
-        let bindings = device.create_bind_group(
-            "half_size_depth",
-            &cache.get_bind_group_layout(&self.passes.downsample_layout),
-            &BindGroupEntries::single(crate::prepasses::depth_view(depth)),
-        );
         let mut pass = ctx
             .command_encoder()
             .begin_render_pass(&RenderPassDescriptor {
@@ -630,7 +649,7 @@ impl HalfFrame {
                 multiview_mask: None,
             });
         pass.set_pipeline(downsample);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
     }
 
@@ -760,15 +779,92 @@ impl Variants {
 }
 
 /// The passes `legacy_blend` draws half-size particles with, for a frame of
-/// `format` and one sample a pixel. Its composite (`composite_legacy`)
-/// also binds a copy of the frame and the drawn frame's bounds, and writes
-/// each pixel anew rather than blending.
+/// `format` and one sample a pixel: ping-pong composite, scissored in-place
+/// copy/composite, and reactive-mask variants.
 pub(crate) fn legacy_passes(
     cache: &PipelineCache,
     fullscreen: &FullscreenShader,
     format: TextureFormat,
-) -> Passes {
-    make_passes(cache, fullscreen, 1, format, true)
+) -> LegacyPasses {
+    let base = make_passes(cache, fullscreen, 1, format, true);
+    let defs: Vec<ShaderDefVal> = vec!["COMPOSITE".into(), "LEGACY".into()];
+    let make = |label: &'static str, entry: &'static str| {
+        cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some(label.into()),
+            layout: vec![base.composite_layout.clone()],
+            vertex: fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                constants: Vec::new(),
+                shader: SHADER,
+                shader_defs: defs.clone(),
+                entry_point: Some(entry.into()),
+                targets: vec![Some(ColorTargetState {
+                    format,
+                    blend: None,
+                    write_mask: ColorWrites::ALL,
+                })],
+            }),
+            ..default()
+        })
+    };
+    let max_blend = BlendState {
+        color: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Max,
+        },
+        alpha: BlendComponent {
+            src_factor: BlendFactor::One,
+            dst_factor: BlendFactor::One,
+            operation: BlendOperation::Max,
+        },
+    };
+    let make_reactive = |label: &'static str, entry: &'static str| {
+        cache.queue_render_pipeline(RenderPipelineDescriptor {
+            label: Some(label.into()),
+            layout: vec![base.composite_layout.clone()],
+            vertex: fullscreen.to_vertex_state(),
+            fragment: Some(FragmentState {
+                constants: Vec::new(),
+                shader: SHADER,
+                shader_defs: defs.clone(),
+                entry_point: Some(entry.into()),
+                targets: vec![
+                    Some(ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: ColorWrites::ALL,
+                    }),
+                    Some(ColorTargetState {
+                        format: TextureFormat::R8Unorm,
+                        blend: Some(max_blend),
+                        write_mask: ColorWrites::RED,
+                    }),
+                ],
+            }),
+            ..default()
+        })
+    };
+    let composite_reactive = make_reactive(
+        "half_size_composite_legacy_reactive",
+        "composite_legacy_reactive",
+    );
+    let copy_touched = make("half_size_copy_touched_legacy", "copy_touched_legacy");
+    let inplace = make(
+        "half_size_composite_legacy_inplace",
+        "composite_legacy_inplace",
+    );
+    let inplace_reactive = make_reactive(
+        "half_size_composite_legacy_inplace_reactive",
+        "composite_legacy_inplace_reactive",
+    );
+    LegacyPasses {
+        base,
+        composite_reactive,
+        copy_touched,
+        inplace,
+        inplace_reactive,
+    }
 }
 
 fn make_passes(
@@ -1019,15 +1115,23 @@ fn hold_back(
 
 /// What `draw_half_size` reads of a view.
 type DrawnView = (
+    &'static ExtractedView,
     &'static ExtractedCamera,
     &'static ViewTarget,
     &'static ViewDepthStencilTexture,
     Option<&'static MainPassResolutionOverride>,
 );
 
+#[derive(Default)]
+struct ViewHalfSizeCache {
+    downsample: Vec<(TextureViewId, BindGroup)>,
+    composite: Vec<([TextureViewId; 3], BindGroup)>,
+}
+
 /// The depth made half size, then for each run its particles drawn into
 /// the half-size texture, the texture laid over the frame, and the
 /// see-through surfaces between this run and the next drawn over it.
+#[allow(clippy::too_many_arguments)]
 fn draw_half_size(
     world: &World,
     view: ViewQuery<
@@ -1040,10 +1144,11 @@ fn draw_half_size(
     held: Res<Held>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
+    mut bg_cache: Local<HashMap<RetainedViewEntity, ViewHalfSizeCache>>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
-    let (camera, target, depth, resolution) = view.into_inner();
+    let (extracted, camera, target, depth, resolution) = view.into_inner();
     let Some(frame) = &held.frame else {
         return;
     };
@@ -1051,17 +1156,56 @@ fn draw_half_size(
         return;
     };
     let viewport = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution);
-    frame.downsample_depth(&mut ctx, &cache, &device, depth);
+    let depth_view = crate::prepasses::depth_view(depth);
+    let entry = bg_cache.entry(extracted.retained_view_entity).or_default();
 
-    let bindings = device.create_bind_group(
-        "half_size_composite",
-        &cache.get_bind_group_layout(&frame.passes.composite_layout),
-        &BindGroupEntries::sequential((
-            crate::prepasses::depth_view(depth),
-            &frame.colour.default_view,
-            &frame.depth.default_view,
-        )),
-    );
+    let ds_key = depth_view.id();
+    let ds_idx = match entry.downsample.iter().position(|(k, _)| *k == ds_key) {
+        Some(pos) => pos,
+        None => {
+            if entry.downsample.len() >= 4 {
+                entry.downsample.remove(0);
+            }
+            entry.downsample.push((
+                ds_key,
+                device.create_bind_group(
+                    "half_size_depth",
+                    &cache.get_bind_group_layout(&frame.passes.downsample_layout),
+                    &BindGroupEntries::single(depth_view),
+                ),
+            ));
+            entry.downsample.len() - 1
+        }
+    };
+    frame.downsample_depth_with_bindings(&mut ctx, &cache, &entry.downsample[ds_idx].1);
+
+    let comp_key = [
+        depth_view.id(),
+        frame.colour.default_view.id(),
+        frame.depth.default_view.id(),
+    ];
+    let comp_idx = match entry.composite.iter().position(|(k, _)| *k == comp_key) {
+        Some(pos) => pos,
+        None => {
+            if entry.composite.len() >= 8 {
+                entry.composite.remove(0);
+            }
+            entry.composite.push((
+                comp_key,
+                device.create_bind_group(
+                    "half_size_composite",
+                    &cache.get_bind_group_layout(&frame.passes.composite_layout),
+                    &BindGroupEntries::sequential((
+                        depth_view,
+                        &frame.colour.default_view,
+                        &frame.depth.default_view,
+                    )),
+                ),
+            ));
+            entry.composite.len() - 1
+        }
+    };
+    let bindings = &entry.composite[comp_idx].1;
     for run in &held.runs[..held.used] {
         let mut pass = frame.particle_pass(&mut ctx, viewport.as_ref());
         if let Err(err) = run.particles.render(&mut pass, world, view_entity) {
@@ -1084,7 +1228,7 @@ fn draw_half_size(
             pass.set_camera_viewport(viewport);
         }
         pass.set_render_pipeline(composite);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, bindings, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
 
@@ -1156,22 +1300,32 @@ fn give_back(
 }
 
 /// At High, an emitter is drawn at half size only when its quads cover more
-/// than 35% of the view and are 48 pixels square or larger on average. It
+/// than 35% of the view (28% to stay half size) and are large enough relative
+/// to the view (at least 48x48 and 0.2% of view pixels on average). It
 /// changes size only after wanting the other size for 15 frames in a row.
 #[cfg(feature = "probes")]
 pub(crate) fn selective_probe() -> Result<String, String> {
     let view = 1920.0 * 1080.0;
+    let uhd = 3840.0 * 2160.0;
     let rule = [
         // Half the view in 100 quads of about 100 pixels square.
-        (view * 0.5, 100, true),
+        (view * 0.5, 100, view, false, true),
         // Half the view in 10 000 small quads, 14 pixels square.
-        (view * 0.5, 10_000, false),
+        (view * 0.5, 10_000, view, false, false),
         // A tenth of the view in large quads.
-        (view * 0.1, 10, false),
-        (0.0, 0, false),
+        (view * 0.1, 10, view, false, false),
+        // Hysteresis: 30% of the view keeps an active emitter half-size but
+        // does not newly switch an inactive one.
+        (view * 0.30, 50, view, false, false),
+        (view * 0.30, 50, view, true, true),
+        // 4K small sparks (~48x48 px at 4K = 16x16 at 720p) stay full size.
+        (uhd * 0.5, 1800, uhd, false, false),
+        // 4K large smoke quads (~200x200 px) route to half size.
+        (uhd * 0.5, 100, uhd, false, true),
+        (0.0, 0, view, false, false),
     ]
     .iter()
-    .all(|&(pixels, quads, want)| wants_half(pixels, quads, view) == want);
+    .all(|&(pixels, quads, v, active, want)| wants_half(pixels, quads, v, active) == want);
     let mut emitter = HalfResParticle::default();
     let mut after = Vec::new();
     for frame in 1..=HOLD_FRAMES + 3 {
@@ -1192,10 +1346,40 @@ pub(crate) fn selective_probe() -> Result<String, String> {
     }
     let still = emitter.active;
     emitter.step(false);
+    // Verify zero-allocation `emitter_view::covered`: identity clip-from-world
+    // maps [-1, 1] x [-1, 1] directly to the viewport of `size`.
+    let size = Vec2::new(1000.0, 500.0);
+    let id = Mat4::IDENTITY;
+    let full_quad = [
+        [-0.5, -0.5, 0.5],
+        [0.5, -0.5, 0.5],
+        [0.5, 0.5, 0.5],
+        [-0.5, 0.5, 0.5],
+    ];
+    let half_clipped = [
+        [0.0, -0.5, 0.5],
+        [2.0, -0.5, 0.5],
+        [2.0, 0.5, 0.5],
+        [0.0, 0.5, 0.5],
+    ];
+    let outside_quad = [
+        [2.0, -0.5, 0.5],
+        [3.0, -0.5, 0.5],
+        [3.0, 0.5, 0.5],
+        [2.0, 0.5, 0.5],
+    ];
+    let full_px = crate::emitter_view::covered(&full_quad, id, size);
+    let clip_px = crate::emitter_view::covered(&half_clipped, id, size);
+    let out_px = crate::emitter_view::covered(&outside_quad, id, size);
+    // [-0.5..0.5] x [-0.5..0.5] is 0.25 of 1000x500 = 125_000 px.
+    // [0.0..2.0] clipped to [0.0..1.0] x [-0.5..0.5] is 0.25 of 1000x500 = 125_000 px.
+    let covered_ok =
+        (full_px - 125_000.0).abs() < 1.0 && (clip_px - 125_000.0).abs() < 1.0 && out_px == 0.0;
+
     sim::probe::check(
-        rule && waited && on && still && !emitter.active,
+        rule && waited && on && still && !emitter.active && covered_ok,
         format!(
-            "rule={rule} first_active_frame={turned:?} on_after_15={on} on_after_14_off={still} off_after_15={}",
+            "rule={rule} first_active_frame={turned:?} on_after_15={on} on_after_14_off={still} off_after_15={} covered_ok={covered_ok} ({full_px:.1}/{clip_px:.1}/{out_px:.1})",
             !emitter.active
         ),
     )

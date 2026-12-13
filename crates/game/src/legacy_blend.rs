@@ -434,7 +434,7 @@ struct Variants {
     /// Composite fullscreen pipelines per `ViewTarget` format.
     composites: HashMap<TextureFormat, CompositePass>,
     /// The half runs' depth downsample and composite per `ViewTarget` format.
-    half_passes: HashMap<TextureFormat, crate::effects_quality::Passes>,
+    half_passes: HashMap<TextureFormat, crate::effects_quality::LegacyPasses>,
 }
 
 impl Variants {
@@ -497,16 +497,23 @@ impl Variants {
     /// they are needed.
     fn half_passes(
         &mut self,
+        compiled: &crate::warmup::Compiled,
         cache: &PipelineCache,
         fullscreen: &FullscreenShader,
         format: TextureFormat,
-    ) -> Option<crate::effects_quality::Passes> {
+        wants_mask: bool,
+    ) -> Option<crate::effects_quality::LegacyPasses> {
         let passes = self
             .half_passes
             .entry(format)
             .or_insert_with(|| crate::effects_quality::legacy_passes(cache, fullscreen, format));
-        let ready = cache.get_render_pipeline(passes.downsample).is_some()
-            && cache.get_render_pipeline(passes.composite).is_some();
+        let ready = compiled.render(cache, passes.base.downsample).is_some()
+            && compiled.render(cache, passes.base.composite).is_some()
+            && compiled.render(cache, passes.copy_touched).is_some()
+            && compiled.render(cache, passes.inplace).is_some()
+            && (!wants_mask
+                || (compiled.render(cache, passes.composite_reactive).is_some()
+                    && compiled.render(cache, passes.inplace_reactive).is_some()));
         ready.then(|| passes.clone())
     }
 
@@ -664,14 +671,16 @@ fn make_composite(
 }
 
 struct LegacyFrame {
-    accum: CachedTexture,
-    trans: CachedTexture,
+    /// Full-res MRT targets, allocated only when the frame has a full-size
+    /// `Kind::Legacy` run.
+    accum: Option<CachedTexture>,
+    trans: Option<CachedTexture>,
     bg_copy: CachedTexture,
     reactive: Option<CachedTexture>,
     bounds: [u32; 4],
     composite: CompositePass,
     /// The half runs' texture, depth and passes, when the frame has a half run.
-    half: Option<HalfFrame>,
+    half: Option<(HalfFrame, crate::effects_quality::LegacyPasses)>,
 }
 
 /// How a held item is drawn.
@@ -786,7 +795,7 @@ fn hold_back(
                     .is_some()));
 
     let half_passes = (half_view || selective)
-        .then(|| variants.half_passes(&cache, &fullscreen, format))
+        .then(|| variants.half_passes(&compiled, &cache, &fullscreen, format, wants_mask))
         .flatten();
     // On a view marked for selective half size, only the particles of
     // emitters routed to half size (`effects_quality::route`) are drawn so.
@@ -831,39 +840,12 @@ fn hold_back(
         return;
     }
 
-    let size = Extent3d {
-        width: extent.x,
-        height: extent.y,
-        depth_or_array_layers: 1,
-    };
-    let make_tex = |label: &'static str, tex_format: TextureFormat| TextureDescriptor {
-        label: Some(label),
-        size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: TextureDimension::D2,
-        format: tex_format,
-        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    };
-    let accum = textures.get(&device, make_tex("legacy_blend_accum", TARGET_FORMAT));
-    let trans = textures.get(
-        &device,
-        make_tex("legacy_blend_transmittance", TARGET_FORMAT),
-    );
-    let bg_copy = textures.get(&device, make_tex("legacy_blend_bg_copy", format));
-    let reactive = wants_mask.then(|| {
-        textures.get(
-            &device,
-            make_tex("legacy_blend_transparency_mask", TextureFormat::R8Unorm),
-        )
-    });
-
     held.order.clear();
     held.items.items.clear();
     held.item_entities.clear();
     held.runs.clear();
 
+    let mut has_legacy = false;
     let mut half_runs = 0;
     let mut last = Kind::Other;
     for (at, (key, mut item)) in std::mem::take(&mut phase.items).into_iter().enumerate() {
@@ -885,6 +867,7 @@ fn hold_back(
             }
         }
         last = kind;
+        has_legacy |= kind == Kind::Legacy;
         let pipeline = match kind {
             Kind::Other => None,
             Kind::Legacy => variants
@@ -914,15 +897,50 @@ fn hold_back(
         }
     }
 
+    let size = Extent3d {
+        width: extent.x,
+        height: extent.y,
+        depth_or_array_layers: 1,
+    };
+    let make_tex = |label: &'static str, tex_format: TextureFormat| TextureDescriptor {
+        label: Some(label),
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: TextureDimension::D2,
+        format: tex_format,
+        usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    };
+    let (accum, trans) = if has_legacy {
+        (
+            Some(textures.get(&device, make_tex("legacy_blend_accum", TARGET_FORMAT))),
+            Some(textures.get(
+                &device,
+                make_tex("legacy_blend_transmittance", TARGET_FORMAT),
+            )),
+        )
+    } else {
+        (None, None)
+    };
+    let bg_copy = textures.get(&device, make_tex("legacy_blend_bg_copy", format));
+    let reactive = wants_mask.then(|| {
+        textures.get(
+            &device,
+            make_tex("legacy_blend_transparency_mask", TextureFormat::R8Unorm),
+        )
+    });
+
     // The half-size textures cover the drawn frame's corner, so the
     // composite's edge clamp stops at its last texel.
     let half = half_passes.filter(|_| half_runs > 0).map(|passes| {
-        HalfFrame::new(
+        let frame = HalfFrame::new(
             &mut textures,
             &device,
             UVec2::new(bounds[2], bounds[3]),
-            passes,
-        )
+            passes.base.clone(),
+        );
+        (frame, passes)
     });
 
     held.frame = Some(LegacyFrame {
@@ -1054,6 +1072,80 @@ type DrawnView = (
 struct ViewLegacyBlendCache {
     bounds_buf: Buffer,
     bind_groups: Vec<([TextureViewId; 3], BindGroup)>,
+    half_downsample_bgs: Vec<(TextureViewId, BindGroup)>,
+    half_composite_bgs: Vec<([TextureViewId; 4], BindGroup)>,
+}
+
+fn get_or_create_half_downsample_bg<'a>(
+    entry: &'a mut ViewLegacyBlendCache,
+    device: &RenderDevice,
+    cache: &PipelineCache,
+    layout: &BindGroupLayoutDescriptor,
+    depth: &bevy::render::render_resource::TextureView,
+) -> &'a BindGroup {
+    let key = depth.id();
+    if let Some(pos) = entry
+        .half_downsample_bgs
+        .iter()
+        .position(|(k, _)| *k == key)
+    {
+        let last = entry.half_downsample_bgs.len() - 1;
+        if pos != last {
+            entry.half_downsample_bgs.swap(pos, last);
+        }
+        return &entry.half_downsample_bgs[last].1;
+    }
+    if entry.half_downsample_bgs.len() >= 4 {
+        entry.half_downsample_bgs.remove(0);
+    }
+    entry.half_downsample_bgs.push((
+        key,
+        device.create_bind_group(
+            "half_size_depth",
+            &cache.get_bind_group_layout(layout),
+            &BindGroupEntries::single(depth),
+        ),
+    ));
+    &entry.half_downsample_bgs[entry.half_downsample_bgs.len() - 1].1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn get_or_create_half_composite_bg<'a>(
+    entry: &'a mut ViewLegacyBlendCache,
+    device: &RenderDevice,
+    cache: &PipelineCache,
+    layout: &BindGroupLayoutDescriptor,
+    depth: &bevy::render::render_resource::TextureView,
+    effects: &bevy::render::render_resource::TextureView,
+    effects_depth: &bevy::render::render_resource::TextureView,
+    scene: &bevy::render::render_resource::TextureView,
+) -> &'a BindGroup {
+    let key = [depth.id(), effects.id(), effects_depth.id(), scene.id()];
+    if let Some(pos) = entry.half_composite_bgs.iter().position(|(k, _)| *k == key) {
+        let last = entry.half_composite_bgs.len() - 1;
+        if pos != last {
+            entry.half_composite_bgs.swap(pos, last);
+        }
+        return &entry.half_composite_bgs[last].1;
+    }
+    if entry.half_composite_bgs.len() >= 8 {
+        entry.half_composite_bgs.remove(0);
+    }
+    entry.half_composite_bgs.push((
+        key,
+        device.create_bind_group(
+            "legacy_blend_half_composite",
+            &cache.get_bind_group_layout(layout),
+            &BindGroupEntries::sequential((
+                depth,
+                effects,
+                effects_depth,
+                scene,
+                entry.bounds_buf.as_entire_binding(),
+            )),
+        ),
+    ));
+    &entry.half_composite_bgs[entry.half_composite_bgs.len() - 1].1
 }
 
 fn get_or_create_bind_group<'a>(
@@ -1149,6 +1241,8 @@ fn draw_legacy_blend(
                 mapped_at_creation: false,
             }),
             bind_groups: Vec::with_capacity(8),
+            half_downsample_bgs: Vec::with_capacity(4),
+            half_composite_bgs: Vec::with_capacity(8),
         });
     queue.write_buffer(&entry.bounds_buf, 0, &bound_bytes);
 
@@ -1167,15 +1261,35 @@ fn draw_legacy_blend(
             )
         };
         if run.kind == Kind::Half
-            && let Some(half) = &frame.half
+            && let Some((half, half_passes)) = &frame.half
         {
             // A half run whose particles are all off screen draws nothing,
-            // so it skips its full-screen composite.
-            if rect() == RunRect::Empty {
-                continue;
-            }
+            // so it skips its pass and composite.
+            let scissor = match rect() {
+                RunRect::Empty => continue,
+                RunRect::Scissor([x0, y0, x1, y1]) => {
+                    // Pad by 2 full-res pixels for the 2x2 bilateral upsample footprint.
+                    let x0 = x0.saturating_sub(2).max(frame.bounds[0]);
+                    let y0 = y0.saturating_sub(2).max(frame.bounds[1]);
+                    let x1 = x1.saturating_add(2).min(frame.bounds[2]);
+                    let y1 = y1.saturating_add(2).min(frame.bounds[3]);
+                    if x1 <= x0 || y1 <= y0 {
+                        continue;
+                    }
+                    Some([x0, y0, x1, y1])
+                }
+                RunRect::Full => None,
+            };
+            let depth_view = crate::prepasses::depth_view(depth);
             if !half_depth_made {
-                half.downsample_depth(&mut ctx, &cache, &device, depth);
+                let ds_bg = get_or_create_half_downsample_bg(
+                    entry,
+                    &device,
+                    &cache,
+                    &half.passes.downsample_layout,
+                    depth_view,
+                );
+                half.downsample_depth_with_bindings(&mut ctx, &cache, ds_bg);
                 half_depth_made = true;
             }
             let mut pass = half.particle_pass(&mut ctx, viewport.as_ref());
@@ -1186,13 +1300,28 @@ fn draw_legacy_blend(
                 error!("drawing half-size legacy particles: {err:?}");
             }
             drop(pass);
+            let use_full_ping_pong = match scissor {
+                Some([x0, y0, x1, y1]) => {
+                    let area = (x1 - x0) as u64 * (y1 - y0) as u64;
+                    area * 2 >= vp_area
+                }
+                None => true,
+            };
             composite_half_run(
                 &mut ctx,
                 (&cache, &device),
-                half,
-                depth,
+                entry,
+                (half, half_passes),
+                depth_view,
                 target,
-                &entry.bounds_buf,
+                &frame.bg_copy.default_view,
+                frame.reactive.as_ref(),
+                &mut mask_written,
+                if use_full_ping_pong {
+                    None
+                } else {
+                    Some(scissor.unwrap_or(frame.bounds))
+                },
             );
             continue;
         }
@@ -1216,6 +1345,10 @@ fn draw_legacy_blend(
             }
             continue;
         }
+
+        let (Some(accum_tex), Some(trans_tex)) = (&frame.accum, &frame.trans) else {
+            continue;
+        };
 
         let scissor = match rect() {
             RunRect::Empty => continue,
@@ -1251,7 +1384,7 @@ fn draw_legacy_blend(
                 label: Some("legacy_blend_mrt"),
                 color_attachments: &[
                     Some(RenderPassColorAttachment {
-                        view: &frame.accum.default_view,
+                        view: &accum_tex.default_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
@@ -1260,7 +1393,7 @@ fn draw_legacy_blend(
                         },
                     }),
                     Some(RenderPassColorAttachment {
-                        view: &frame.trans.default_view,
+                        view: &trans_tex.default_view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: Operations {
@@ -1298,8 +1431,8 @@ fn draw_legacy_blend(
                 &cache,
                 &frame.composite.layout,
                 post.source,
-                &frame.accum.default_view,
-                &frame.trans.default_view,
+                &accum_tex.default_view,
+                &trans_tex.default_view,
             );
             let main_attachment = Some(RenderPassColorAttachment {
                 view: post.destination,
@@ -1365,8 +1498,8 @@ fn draw_legacy_blend(
                     &cache,
                     &frame.composite.layout,
                     main_view,
-                    &frame.accum.default_view,
-                    &frame.trans.default_view,
+                    &accum_tex.default_view,
+                    &trans_tex.default_view,
                 );
                 let mut pass = ctx
                     .command_encoder()
@@ -1398,8 +1531,8 @@ fn draw_legacy_blend(
                     &cache,
                     &frame.composite.layout,
                     &frame.bg_copy.default_view,
-                    &frame.accum.default_view,
-                    &frame.trans.default_view,
+                    &accum_tex.default_view,
+                    &trans_tex.default_view,
                 );
                 let main_attachment = Some(RenderPassColorAttachment {
                     view: main_view,
@@ -1461,57 +1594,223 @@ fn draw_legacy_blend(
             }
         }
     }
-    if mask_written && let Some((mask_tex, _, _)) = reactive_pipelines {
+    if mask_written && let Some(mask_tex) = &frame.reactive {
         masks.set_view(extracted.retained_view_entity, mask_tex.texture.clone());
     }
     time_span.end(ctx.command_encoder());
 }
 
-/// The half-size texture laid over the frame (`composite_legacy`). The pass
-/// reads the frame and writes it whole into the view target's other
-/// texture. Nothing changes while the composite is still being compiled.
+/// The half-size texture laid over the frame (`composite_legacy`). Sparse
+/// bounded runs use scissored `copy_touched_legacy` + `composite_legacy_inplace`
+/// to avoid full-screen target copies; dense/unbounded runs use a single
+/// ping-pong pass. Both paths update the FSR 3.1 / DLSS reactive mask when
+/// `reactive` is present.
+#[allow(clippy::too_many_arguments)]
 fn composite_half_run(
     ctx: &mut RenderContext,
     (cache, device): (&PipelineCache, &RenderDevice),
-    half: &HalfFrame,
-    depth: &ViewDepthStencilTexture,
+    entry: &mut ViewLegacyBlendCache,
+    (half, passes): (&HalfFrame, &crate::effects_quality::LegacyPasses),
+    depth_view: &bevy::render::render_resource::TextureView,
     target: &ViewTarget,
-    bounds: &Buffer,
+    bg_copy: &bevy::render::render_resource::TextureView,
+    reactive: Option<&CachedTexture>,
+    mask_written: &mut bool,
+    inplace_scissor: Option<[u32; 4]>,
 ) {
+    if let Some([sx0, sy0, sx1, sy1]) = inplace_scissor {
+        let (Some(copy_touched), Some(inplace)) = (
+            cache.get_render_pipeline(passes.copy_touched),
+            cache.get_render_pipeline(passes.inplace),
+        ) else {
+            return;
+        };
+        let sw = sx1 - sx0;
+        let sh = sy1 - sy0;
+        let main_view = target.main_texture_view();
+        {
+            let copy_bindings = get_or_create_half_composite_bg(
+                entry,
+                device,
+                cache,
+                &half.passes.composite_layout,
+                depth_view,
+                &half.colour.default_view,
+                &half.depth.default_view,
+                main_view,
+            );
+            let mut pass = ctx
+                .command_encoder()
+                .begin_render_pass(&RenderPassDescriptor {
+                    label: Some("legacy_blend_half_copy_touched"),
+                    color_attachments: &[Some(RenderPassColorAttachment {
+                        view: bg_copy,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: LoadOp::Load,
+                            store: StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+            pass.set_scissor_rect(sx0, sy0, sw, sh);
+            pass.set_pipeline(copy_touched);
+            pass.set_bind_group(0, copy_bindings, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        {
+            let comp_bindings = get_or_create_half_composite_bg(
+                entry,
+                device,
+                cache,
+                &half.passes.composite_layout,
+                depth_view,
+                &half.colour.default_view,
+                &half.depth.default_view,
+                bg_copy,
+            );
+            let main_attachment = Some(RenderPassColorAttachment {
+                view: main_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Operations {
+                    load: LoadOp::Load,
+                    store: StoreOp::Store,
+                },
+            });
+            if let Some((mask_tex, inplace_reactive)) = reactive.and_then(|mask_tex| {
+                Some((
+                    mask_tex,
+                    cache.get_render_pipeline(passes.inplace_reactive)?,
+                ))
+            }) {
+                let mask_load = if *mask_written {
+                    LoadOp::Load
+                } else {
+                    *mask_written = true;
+                    LoadOp::Clear(LinearRgba::BLACK.into())
+                };
+                let mut pass = ctx
+                    .command_encoder()
+                    .begin_render_pass(&RenderPassDescriptor {
+                        label: Some("legacy_blend_half_composite_inplace_reactive"),
+                        color_attachments: &[
+                            main_attachment,
+                            Some(RenderPassColorAttachment {
+                                view: &mask_tex.default_view,
+                                depth_slice: None,
+                                resolve_target: None,
+                                ops: Operations {
+                                    load: mask_load,
+                                    store: StoreOp::Store,
+                                },
+                            }),
+                        ],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                pass.set_scissor_rect(sx0, sy0, sw, sh);
+                pass.set_pipeline(inplace_reactive);
+                pass.set_bind_group(0, comp_bindings, &[]);
+                pass.draw(0..3, 0..1);
+            } else {
+                let mut pass = ctx
+                    .command_encoder()
+                    .begin_render_pass(&RenderPassDescriptor {
+                        label: Some("legacy_blend_half_composite_inplace"),
+                        color_attachments: &[main_attachment],
+                        depth_stencil_attachment: None,
+                        timestamp_writes: None,
+                        occlusion_query_set: None,
+                        multiview_mask: None,
+                    });
+                pass.set_scissor_rect(sx0, sy0, sw, sh);
+                pass.set_pipeline(inplace);
+                pass.set_bind_group(0, comp_bindings, &[]);
+                pass.draw(0..3, 0..1);
+            }
+        }
+        return;
+    }
+
     let Some(composite) = cache.get_render_pipeline(half.passes.composite) else {
         return;
     };
     let post = target.post_process_write();
     let (source, destination) = (post.source, post.destination);
-    let bindings = device.create_bind_group(
-        "legacy_blend_half_composite",
-        &cache.get_bind_group_layout(&half.passes.composite_layout),
-        &BindGroupEntries::sequential((
-            crate::prepasses::depth_view(depth),
-            &half.colour.default_view,
-            &half.depth.default_view,
-            source,
-            bounds.as_entire_binding(),
-        )),
+    let bindings = get_or_create_half_composite_bg(
+        entry,
+        device,
+        cache,
+        &half.passes.composite_layout,
+        depth_view,
+        &half.colour.default_view,
+        &half.depth.default_view,
+        source,
     );
-    let mut pass = ctx
-        .command_encoder()
-        .begin_render_pass(&RenderPassDescriptor {
-            label: Some("legacy_blend_half_composite"),
-            color_attachments: &[Some(RenderPassColorAttachment {
-                view: destination,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Operations::default(),
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-    pass.set_pipeline(composite);
-    pass.set_bind_group(0, &bindings, &[]);
-    pass.draw(0..3, 0..1);
+    let main_attachment = Some(RenderPassColorAttachment {
+        view: destination,
+        depth_slice: None,
+        resolve_target: None,
+        ops: Operations::default(),
+    });
+    if let Some((mask_tex, composite_reactive)) = reactive.and_then(|mask_tex| {
+        Some((
+            mask_tex,
+            cache.get_render_pipeline(passes.composite_reactive)?,
+        ))
+    }) {
+        let mask_load = if *mask_written {
+            LoadOp::Load
+        } else {
+            *mask_written = true;
+            LoadOp::Clear(LinearRgba::BLACK.into())
+        };
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("legacy_blend_half_composite_reactive"),
+                color_attachments: &[
+                    main_attachment,
+                    Some(RenderPassColorAttachment {
+                        view: &mask_tex.default_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: Operations {
+                            load: mask_load,
+                            store: StoreOp::Store,
+                        },
+                    }),
+                ],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        pass.set_pipeline(composite_reactive);
+        pass.set_bind_group(0, bindings, &[]);
+        pass.draw(0..3, 0..1);
+    } else {
+        let mut pass = ctx
+            .command_encoder()
+            .begin_render_pass(&RenderPassDescriptor {
+                label: Some("legacy_blend_half_composite"),
+                color_attachments: &[main_attachment],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        pass.set_pipeline(composite);
+        pass.set_bind_group(0, bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
 }
 
 fn give_back(

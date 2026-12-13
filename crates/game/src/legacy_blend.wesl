@@ -3,18 +3,12 @@
 // preserving linear HDR background highlights above 1.0.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
-import kjk::lighting::legacy_over;
+import kjk::lighting::{legacy_over, legacy_reactivity};
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
 @group(0) @binding(1) var accum_colour: texture_2d<f32>;
 @group(0) @binding(2) var transmittance: texture_2d<f32>;
 @group(0) @binding(3) var<uniform> bounds: vec4<u32>;
-
-fn legacy_reactivity(accum: vec3<f32>, trans: vec3<f32>) -> f32 {
-    let accum_luma = dot(max(accum, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
-    let opacity = 1.0 - min(trans.r, min(trans.g, trans.b));
-    return clamp(max(accum_luma, opacity), 0.0, 1.0);
-}
 
 struct CompositeReactiveOut {
     @location(0) color: vec4<f32>,

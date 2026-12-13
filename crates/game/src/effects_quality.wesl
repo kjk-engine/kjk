@@ -23,7 +23,7 @@
 // a copy of the frame (`scene`) and writes every pixel of the drawn frame
 // (`bounds`) anew.
 
-@if(LEGACY) import kjk::lighting::legacy_over;
+@if(LEGACY) import kjk::lighting::{legacy_over, legacy_reactivity};
 
 @if(MULTISAMPLED) {
 @group(0) @binding(0) var scene_depth: texture_depth_multisampled_2d;
@@ -72,6 +72,17 @@ fn gap(a: f32, b: f32) -> f32 {
 // frame showing through.
 const EMPTY: vec4<f32> = vec4(0.0, 0.0, 0.0, 1.0);
 
+fn half_clamp_bounds() -> vec4<i32> {
+    let size = vec2<i32>(textureDimensions(effects));
+@if(LEGACY) {
+    let half_min = clamp(vec2<i32>(bounds.xy / 2u), vec2(0), size - 1);
+    let half_max = clamp(vec2<i32>((bounds.zw + 1u) / 2u) - 1, half_min, size - 1);
+    return vec4<i32>(half_min, half_max);
+} @else {
+    return vec4<i32>(vec2(0), size - 1);
+}
+}
+
 // The half-size texture at the frame pixel `position`, as the module's
 // notes above describe. Where none of the four texels has a particle, it
 // is `EMPTY`, and the depths are not read at all.
@@ -79,12 +90,12 @@ fn upsampled(position: vec2<f32>) -> vec4<f32> {
     let spot = position * 0.5 - 0.5;
     let base = vec2<i32>(floor(spot));
     let f = spot - floor(spot);
-    let size = vec2<i32>(textureDimensions(effects));
+    let hb = half_clamp_bounds();
     var at: array<vec2<i32>, 4>;
     var colours: array<vec4<f32>, 4>;
     var empty = true;
     for (var corner = 0; corner < 4; corner++) {
-        at[corner] = clamp(base + vec2(corner & 1, corner >> 1u), vec2(0), size - 1);
+        at[corner] = clamp(base + vec2(corner & 1, corner >> 1u), hb.xy, hb.zw);
         colours[corner] = textureLoad(effects, at[corner], 0);
         empty = empty && all(colours[corner] == EMPTY);
     }
@@ -117,6 +128,66 @@ fn composite(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 @if(LEGACY) {
+struct CompositeReactiveOut {
+    @location(0) color: vec4<f32>,
+    @location(1) mask: vec4<f32>,
+}
+
+// Copies the scene pixel into `bg_copy` only where at least one of the four
+// surrounding half-size texels was touched by a particle.
+@fragment
+fn copy_touched_legacy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(position.xy);
+    if any(pixel < bounds.xy) || any(pixel >= bounds.zw) {
+        discard;
+    }
+    let spot = position.xy * 0.5 - 0.5;
+    let base = vec2<i32>(floor(spot));
+    let hb = half_clamp_bounds();
+    var empty = true;
+    for (var corner = 0; corner < 4; corner++) {
+        let at = clamp(base + vec2(corner & 1, corner >> 1u), hb.xy, hb.zw);
+        empty = empty && all(textureLoad(effects, at, 0) == EMPTY);
+    }
+    if empty {
+        discard;
+    }
+    return textureLoad(scene, pixel, 0);
+}
+
+@fragment
+fn composite_legacy_inplace(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+    let pixel = vec2<u32>(position.xy);
+    if any(pixel < bounds.xy) || any(pixel >= bounds.zw) {
+        discard;
+    }
+    let half = upsampled(position.xy);
+    if all(half == EMPTY) {
+        discard;
+    }
+    let bg = textureLoad(scene, pixel, 0);
+    return vec4<f32>(legacy_over(bg.rgb, half.rgb, vec3<f32>(half.a)), bg.a);
+}
+
+@fragment
+fn composite_legacy_inplace_reactive(@builtin(position) position: vec4<f32>) -> CompositeReactiveOut {
+    let pixel = vec2<u32>(position.xy);
+    if any(pixel < bounds.xy) || any(pixel >= bounds.zw) {
+        discard;
+    }
+    let half = upsampled(position.xy);
+    if all(half == EMPTY) {
+        discard;
+    }
+    let bg = textureLoad(scene, pixel, 0);
+    let trans = vec3<f32>(half.a);
+    let reactive = legacy_reactivity(half.rgb, trans);
+    return CompositeReactiveOut(
+        vec4<f32>(legacy_over(bg.rgb, half.rgb, trans), bg.a),
+        vec4<f32>(reactive, 0.0, 0.0, 1.0),
+    );
+}
+
 @fragment
 fn composite_legacy(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(position.xy);
@@ -130,5 +201,24 @@ fn composite_legacy(@builtin(position) position: vec4<f32>) -> @location(0) vec4
         return bg;
     }
     return vec4<f32>(legacy_over(bg.rgb, half.rgb, vec3<f32>(half.a)), bg.a);
+}
+
+@fragment
+fn composite_legacy_reactive(@builtin(position) position: vec4<f32>) -> CompositeReactiveOut {
+    let pixel = vec2<u32>(position.xy);
+    let bg = textureLoad(scene, pixel, 0);
+    if any(pixel < bounds.xy) || any(pixel >= bounds.zw) {
+        return CompositeReactiveOut(bg, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    }
+    let half = upsampled(position.xy);
+    if all(half == EMPTY) {
+        return CompositeReactiveOut(bg, vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    }
+    let trans = vec3<f32>(half.a);
+    let reactive = legacy_reactivity(half.rgb, trans);
+    return CompositeReactiveOut(
+        vec4<f32>(legacy_over(bg.rgb, half.rgb, trans), bg.a),
+        vec4<f32>(reactive, 0.0, 0.0, 1.0),
+    );
 }
 }

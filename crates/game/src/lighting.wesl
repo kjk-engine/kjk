@@ -68,3 +68,11 @@ fn legacy_over(bg: vec3<f32>, accum: vec3<f32>, trans: vec3<f32>) -> vec3<f32> {
     let valid = (result >= vec3<f32>(0.0)) & (result < vec3<f32>(1e20));
     return select(vec3<f32>(0.0), clamp(result, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
 }
+
+// Reactive mask strength for FSR 3.1 / temporal upscalers from legacy
+// transparent accumulation (`accum`) and transmittance (`trans`).
+fn legacy_reactivity(accum: vec3<f32>, trans: vec3<f32>) -> f32 {
+    let accum_luma = dot(max(accum, vec3<f32>(0.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
+    let opacity = 1.0 - min(trans.r, min(trans.g, trans.b));
+    return clamp(max(accum_luma, opacity), 0.0, 1.0);
+}
