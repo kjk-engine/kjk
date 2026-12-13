@@ -453,7 +453,12 @@ impl Plugin for FogGridPlugin {
                 Update,
                 size_air_light.run_if(resource_changed::<FogGridArea>),
             )
-            .add_systems(Last, gather.after(crate::prepasses::DeclarePrepassNeeds));
+            .add_systems(
+                Last,
+                gather
+                    .after(crate::prepasses::DeclarePrepassNeeds)
+                    .run_if(crate::atmosphere::weather_on),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -473,7 +478,8 @@ impl Plugin for FogGridPlugin {
             )
             .add_systems(
                 Core3d,
-                pass.in_set(FogGridPass)
+                pass.run_if(crate::atmosphere::weather_drawn)
+                    .in_set(FogGridPass)
                     .after(Core3dSystems::MainPass)
                     .before(VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),

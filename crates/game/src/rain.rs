@@ -512,7 +512,7 @@ impl Plugin for RainPlugin {
                 ExtractResourcePlugin::<RainArea>::default(),
                 ExtractResourcePlugin::<RainClock>::default(),
             ))
-            .add_systems(PostUpdate, tick_clock)
+            .add_systems(PostUpdate, tick_clock.run_if(crate::atmosphere::weather_on))
             .init_resource::<MapParams>()
             .add_plugins(ExtractResourcePlugin::<RainIntensity>::default())
             .add_systems(

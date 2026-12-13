@@ -253,7 +253,12 @@ impl Plugin for FogBeamsPlugin {
             .add_systems(Startup, |mut images: ResMut<Assets<Image>>| {
                 let _ = images.insert(&BEAM_MAPS, map_image(1, vec![OPEN]));
             })
-            .add_systems(Update, make_maps.after(crate::scene::spawn_scene));
+            .add_systems(
+                Update,
+                make_maps
+                    .after(crate::scene::spawn_scene)
+                    .run_if(crate::atmosphere::weather_on),
+            );
     }
 }
 

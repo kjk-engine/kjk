@@ -338,7 +338,12 @@ impl Plugin for RainFallPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_fall.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<RainMaterial>::default())
-            .add_systems(Update, fill_cover.after(crate::rain::update_rain_map));
+            .add_systems(
+                Update,
+                fill_cover
+                    .after(crate::rain::update_rain_map)
+                    .run_if(crate::atmosphere::weather_on),
+            );
     }
 }
 

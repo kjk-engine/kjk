@@ -357,11 +357,12 @@ impl Plugin for RainSplashesPlugin {
                 ExtractResourcePlugin::<SplashLook>::default(),
                 ExtractResourcePlugin::<ExtraSplashes>::default(),
             ))
-            .add_systems(Update, load_on_scene)
+            .add_systems(Update, load_on_scene.run_if(crate::atmosphere::weather_on))
             .add_systems(
                 Last,
                 mark.in_set(DeclarePrepassNeeds)
-                    .after(crate::temporal::Applied),
+                    .after(crate::temporal::Applied)
+                    .run_if(crate::atmosphere::weather_on),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
@@ -382,7 +383,8 @@ impl Plugin for RainSplashesPlugin {
             )
             .add_systems(
                 Core3d,
-                pass.in_set(Core3dSystems::MainPass)
+                pass.run_if(crate::atmosphere::weather_drawn)
+                    .in_set(Core3dSystems::MainPass)
                     .after(main_opaque_pass_3d)
                     .before(SsrPass),
             );

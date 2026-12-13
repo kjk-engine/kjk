@@ -1374,6 +1374,11 @@ impl Plugin for RainRunoffPlugin {
                     .after(crate::rain::update_rain_map)
                     .run_if(resource_exists_and_changed::<SceneContent>),
             )
-            .add_systems(PostUpdate, tick_clock.after(crate::weather_air::step));
+            .add_systems(
+                PostUpdate,
+                tick_clock
+                    .after(crate::weather_air::step)
+                    .run_if(crate::atmosphere::weather_on),
+            );
     }
 }

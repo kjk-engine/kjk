@@ -527,7 +527,8 @@ impl Plugin for WeatherAirPlugin {
             .add_systems(
                 PostUpdate,
                 step.after(crate::weather::WeatherNowSet)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .run_if(crate::atmosphere::weather_on),
             );
     }
 }

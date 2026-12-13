@@ -600,6 +600,19 @@ fn follow_weather_wanted(scene: Res<SceneContent>, mut wanted: ResMut<WeatherWan
     }
 }
 
+/// Whether the weather's per-frame systems run: while the loaded area wants
+/// weather, and on the frame a new area arrives, so each can put itself
+/// away. A game without such an area runs none of them.
+pub(crate) fn weather_on(wanted: Res<WeatherWanted>, scene: Option<Res<SceneContent>>) -> bool {
+    wanted.0 || scene.is_some_and(|scene| scene.is_changed())
+}
+
+/// Whether the render world's weather passes run: while the loaded area
+/// wants weather (the extracted `WeatherWanted`).
+pub(crate) fn weather_drawn(wanted: Option<Res<WeatherWanted>>) -> bool {
+    wanted.is_some_and(|wanted| wanted.0)
+}
+
 /// Whether a weather pass should queue its pipelines (`P`) now: an area
 /// wants weather and they are not queued yet. Once queued, they stay.
 pub(crate) fn queue_weather_pipelines<P: Resource>(
@@ -645,7 +658,8 @@ impl Plugin for WeatherAndFogPlugin {
             // The grid's light texture is sized for the area this frame.
             (spawn_atmosphere, animate_atmosphere)
                 .chain()
-                .before(crate::fog_grid::size_air_light),
+                .before(crate::fog_grid::size_air_light)
+                .run_if(weather_on),
         );
     }
 }

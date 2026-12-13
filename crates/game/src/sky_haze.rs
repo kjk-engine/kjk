@@ -203,7 +203,7 @@ impl Plugin for SkyHazePlugin {
                 Update,
                 load.run_if(resource_exists_and_changed::<SceneContent>),
             )
-            .add_systems(Last, gather);
+            .add_systems(Last, gather.run_if(crate::atmosphere::weather_on));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -224,7 +224,8 @@ impl Plugin for SkyHazePlugin {
             )
             .add_systems(
                 Core3d,
-                pass.after(Core3dSystems::MainPass)
+                pass.run_if(crate::atmosphere::weather_drawn)
+                    .after(Core3dSystems::MainPass)
                     .before(crate::fog_grid::FogGridPass)
                     .before(VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),
