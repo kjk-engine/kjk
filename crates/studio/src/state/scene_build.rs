@@ -583,7 +583,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // A trigger's and an encounter's outline: a see-through floor of its
     // shape, a few centimetres up, moved with the object.
     for (entry_at, entry) in entries.iter().enumerate() {
-        if !matches!(entry.kind, Kind::Trigger | Kind::Encounter) {
+        if state.viewer || !matches!(entry.kind, Kind::Trigger | Kind::Encounter) {
             continue;
         }
         let outline = studio_core::git::outline(&state.editor.project.git, entry.kind, entry.index);
@@ -636,6 +636,10 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             .push((Target::Lamp(at), models.into_iter().collect()));
     }
     for (at, shape) in state.editor.project.area_file.boxes.iter().enumerate() {
+        if state.viewer {
+            drawn.things.push((Target::Box(at), Vec::new()));
+            continue;
+        }
         let local = CollisionBox {
             centre: [0.0; 3],
             yaw: 0.0,
@@ -673,7 +677,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     }
 
     // The collision overlay.
-    if state.show_collision {
+    if state.show_collision && !state.viewer {
         textures.extend([WALK_FILL, SOLID_FILL, WALL_FILL]);
         if let Some(built) = state.collision() {
             let mut walk = Vec::new();
@@ -756,7 +760,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // The navigation mesh, as play bakes it with the project's changes
     // (`studio_core::nav`).
     state.nav_facts = None;
-    if state.show_nav {
+    if state.show_nav && !state.viewer {
         textures.extend(NAV_ISLANDS);
         textures.extend([NAV_COVERED, NAV_HELD]);
         let boxes = state.editor.project.area_file.boxes.clone();
@@ -893,6 +897,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     state.built = state.editor.changes();
     state.followed = u64::MAX;
     state.shown_collision = state.show_collision;
+    state.shown_viewer = state.viewer;
     state.shown_nav = state.show_nav;
     state.redraws += 1;
     state.timings.redraw_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -1003,6 +1008,7 @@ pub(crate) fn redraw(
         || state.reload_asked
         || state.built != state.editor.changes()
         || state.shown_collision != state.show_collision
+        || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !stale || state.quiet < SETTLE_FRAMES || state.dragging {
@@ -1015,6 +1021,7 @@ pub(crate) fn redraw(
         || asked
         || state.reload_asked
         || state.shown_collision != state.show_collision
+        || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !others_stale && state.followed == state.editor.changes() {
@@ -1041,6 +1048,7 @@ pub(crate) fn redraw(
         state.show_nav,
         (state.light_view, state.bake.clone(), state.show_lights),
         measure,
+        state.viewer,
     );
     if !asked && state.draw_failed.as_ref() == Some(&wanted) {
         return;
@@ -1097,39 +1105,84 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
     Ok(format!("ok: changed {}; {how}", changed.names()))
 }
 
-/// The flora's fast path and its view: the plants of the drawn area placed
-/// again from the reloaded flora file (`kjk_game::viewer::rebuild_flora`),
-/// and the flora's view (`flora view`) put in place.
+/// The flora's placing in the background: the reload's area data, the
+/// number of redraws it started at, when it started, and the task.
+pub(crate) struct FloraTask {
+    data: std::sync::Arc<kjk_game::area_data::AreaData>,
+    redraws: u32,
+    started: std::time::Instant,
+    task: bevy::tasks::Task<Option<kjk_game::viewer::SceneGrass>>,
+}
+
+/// The flora's fast path and its view. The plants of the drawn area are
+/// placed again from the reloaded flora file on another thread
+/// (`kjk_game::viewer::FloraJob`), while the scene keeps drawing the old
+/// plants. When the new ones are ready they replace the old ones in one
+/// frame. A second reload asked for before the first is done replaces it.
 pub(crate) fn apply_flora(
     mut state: ResMut<EditorState>,
     scene: Option<ResMut<SceneContent>>,
     mut redraw: ResMut<kjk_game::grass::FloraRedraw>,
     mut view: ResMut<kjk_game::grass::FloraView>,
+    mut running: Local<Option<FloraTask>>,
 ) {
     view.set_if_neq(state.flora_view);
-    if !state.flora_asked {
-        return;
-    }
-    state.flora_asked = false;
-    let (Some(mut scene), Some(data)) = (scene, state.area_data.clone()) else {
+    let Some(mut scene) = scene else {
         return;
     };
-    let started = std::time::Instant::now();
-    // The scene stays: only the grass changes, and the grass is spawned
-    // again (`FloraRedraw`).
+    if state.flora_asked {
+        state.flora_asked = false;
+        if let Some(data) = state.area_data.clone() {
+            // The job copies the textures it needs, and the plants are
+            // placed on a thread of the compute pool.
+            let started = std::time::Instant::now();
+            match kjk_game::viewer::FloraJob::new(&scene.0, data.clone()) {
+                Ok(job) => {
+                    *running = Some(FloraTask {
+                        data,
+                        redraws: state.redraws,
+                        started,
+                        task: bevy::tasks::AsyncComputeTaskPool::get()
+                            .spawn(async move { job.run() }),
+                    });
+                    bevy::log::info!(
+                        "flora timing: job started after {} ms on the main thread",
+                        started.elapsed().as_millis()
+                    );
+                }
+                Err(why) => state.say(format!("Failed to place the flora again: {why}")),
+            }
+        }
+    }
+    let Some(FloraTask { redraws, .. }) = running.as_ref() else {
+        return;
+    };
+    if *redraws != state.redraws {
+        // The area was drawn again meanwhile, so these plants are for a
+        // scene that is gone.
+        *running = None;
+        return;
+    }
+    let Some(done) = running
+        .as_mut()
+        .and_then(|r| bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut r.task)))
+    else {
+        return;
+    };
+    let FloraTask { data, started, .. } = running.take().expect("checked above");
+    let swap = std::time::Instant::now();
     let loaded = &mut scene.bypass_change_detection().0;
     loaded.area_data = data;
-    let built = kjk_game::viewer::rebuild_flora(loaded);
-    match built {
-        Ok(()) => {
-            redraw.0 += 1;
-            state.say(format!(
-                "Flora placed again in {} ms",
-                started.elapsed().as_millis()
-            ));
-        }
-        Err(why) => state.say(format!("Failed to place the flora again: {why}")),
-    }
+    loaded.grass = done;
+    redraw.0 += 1;
+    state.say(format!(
+        "Flora placed again in {} ms",
+        started.elapsed().as_millis()
+    ));
+    bevy::log::info!(
+        "flora timing: swap took {} ms on the main thread",
+        swap.elapsed().as_millis()
+    );
 }
 
 pub(crate) fn follow(

@@ -293,6 +293,7 @@ type DrawWanted = (
     bool,
     (kjk_game::fitted_lights::Mode, Option<PathBuf>, bool),
     bool,
+    bool,
 );
 
 /// The editor's state.
@@ -325,6 +326,12 @@ pub struct EditorState {
     collision: Option<(u64, collision_odyssey::ModuleCollision)>,
     pub(crate) show_collision: bool,
     shown_collision: bool,
+    /// Viewer mode: the window draws only the view, with no panel, marker,
+    /// gizmo or editor overlay, for looking at a level as the game draws
+    /// it. `viewer_since` says when it was turned on, for its hint.
+    pub(crate) viewer: bool,
+    shown_viewer: bool,
+    pub(crate) viewer_since: Option<std::time::Instant>,
     /// How the view lights the rooms (`fitted_lights::Mode`), the bake the
     /// Baked view shows, and whether the lights are drawn; with what the
     /// scene was last drawn with.
@@ -575,6 +582,9 @@ impl EditorState {
             collision: None,
             show_collision: false,
             shown_collision: false,
+            viewer: false,
+            shown_viewer: false,
+            viewer_since: None,
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
@@ -991,6 +1001,15 @@ fn changes_talk(edit: &Edit) -> bool {
 }
 
 impl EditorState {
+    /// Turns viewer mode on or off (`viewer`). The scene is drawn again,
+    /// without or with the editor's boxes and outlines.
+    pub(crate) fn set_viewer(&mut self, on: bool) {
+        if on && !self.viewer {
+            self.viewer_since = Some(std::time::Instant::now());
+        }
+        self.viewer = on;
+    }
+
     fn area_index(ir: &ModuleIr, area: &str) -> Option<usize> {
         ir.areas
             .iter()
