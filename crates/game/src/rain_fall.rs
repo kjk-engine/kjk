@@ -248,6 +248,9 @@ pub struct RainMaterial {
     air_params: Handle<ShaderBuffer>,
     #[storage(7, read_only, visibility(vertex))]
     rain_map_params: Handle<ShaderBuffer>,
+    /// The weather's clock (`rain_runoff::CLOCK`), whose x the drops fall by.
+    #[storage(8, read_only, visibility(vertex))]
+    clock: Handle<ShaderBuffer>,
 }
 
 impl RainMaterial {
@@ -504,6 +507,7 @@ pub fn spawn(
         air: crate::air_light::AIR_LIGHT,
         air_params: crate::air_light::AIR_LIGHT_PARAMS,
         rain_map_params: crate::rain::RAIN_MAP_PARAMS,
+        clock: crate::rain_runoff::CLOCK,
     });
     (
         Mesh3d(meshes.add(drops_mesh(drops))),

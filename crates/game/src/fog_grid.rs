@@ -218,7 +218,7 @@ pub fn parse_look(table: &toml_edit::Table) -> Option<FogGridLook> {
 /// Whether `KJK_FOG_GRID=off` turns the grid off in every area, for a
 /// benchmark that measures what it costs. The perf server can change it
 /// while kjk runs (`live_env`).
-fn switched_off() -> bool {
+pub(crate) fn switched_off() -> bool {
     static OFF: crate::live_env::Cached<bool> = crate::live_env::Cached::new();
     OFF.get(|| {
         matches!(
@@ -260,12 +260,6 @@ impl FogGridArea {
             return None;
         }
         self.look.clone()
-    }
-
-    /// Whether every one of the look file's cones should be hidden because
-    /// the grid draws their lamps.
-    pub fn hides_cones(&self) -> bool {
-        self.tuning().is_some_and(|look| look.replace_cones)
     }
 }
 
@@ -420,7 +414,7 @@ impl FogGridFrame {
 /// The light in the air (`air_light::AIR_LIGHT`), the size of the grid in
 /// an area with a grid, and one texel in any other, so an area without a
 /// grid keeps none of its 7 MB.
-fn size_air_light(area: Res<FogGridArea>, mut images: ResMut<Assets<Image>>) {
+pub(crate) fn size_air_light(area: Res<FogGridArea>, mut images: ResMut<Assets<Image>>) {
     let size = if area.look.is_some() {
         UVec3::new(GRID_X, GRID_Y, GRID_Z)
     } else {
@@ -848,9 +842,10 @@ pub(crate) fn can_merge_sky_haze(
     pipeline: Option<&Pipeline>,
     compiled: &crate::warmup::Compiled,
     cache: &PipelineCache,
+    images: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
     format: TextureFormat,
 ) -> bool {
-    if !frame.active() || debug_mode() != 0 {
+    if !frame.active() || debug_mode() != 0 || !air_light_sized(images) {
         return false;
     }
     let Some(pipeline) = pipeline else {
@@ -865,6 +860,16 @@ pub(crate) fn can_merge_sky_haze(
             .get(&(format, frame.low))
             .and_then(|&id| compiled.render(cache, id))
             .is_some()
+}
+
+/// Whether the grid's light texture (`air_light::AIR_LIGHT`) has the grid's
+/// size yet (`size_air_light`). Until then the grid pass cannot run.
+fn air_light_sized(
+    images: &bevy::render::render_asset::RenderAssets<bevy::render::texture::GpuImage>,
+) -> bool {
+    images
+        .get(&crate::air_light::AIR_LIGHT)
+        .is_some_and(|image| image.texture_descriptor.size.depth_or_array_layers == GRID_Z)
 }
 
 #[derive(Component)]
@@ -1521,7 +1526,7 @@ fn pass(
     };
     let Some(air_light) = images
         .get(&crate::air_light::AIR_LIGHT)
-        .filter(|image| image.texture_descriptor.size.depth_or_array_layers == GRID_Z)
+        .filter(|_| air_light_sized(&images))
     else {
         return;
     };

@@ -125,37 +125,24 @@ pub fn parse_marks(table: &toml_edit::Table) -> Vec<BeamMark> {
     let Some(entries) = table.get("beam").and_then(|v| v.as_array_of_tables()) else {
         return Vec::new();
     };
-    let num = |item: &toml_edit::Item| {
-        item.as_float()
-            .map(|v| v as f32)
-            .or_else(|| item.as_integer().map(|v| v as f32))
-    };
+    use crate::look_file::{number, vec3};
     entries
         .iter()
         .filter_map(|entry| {
-            let near = entry.get("near")?.as_array()?;
-            let v: Vec<f32> = near
-                .iter()
-                .filter_map(|v| {
-                    v.as_float()
-                        .map(|f| f as f32)
-                        .or_else(|| v.as_integer().map(|i| i as f32))
-                })
-                .collect();
-            let [x, y, z] = v[..] else { return None };
-            let within = entry.get("within").and_then(num).unwrap_or(1.0).max(0.05);
+            let near = vec3(entry, "near");
+            if near.is_none() {
+                warn!("look file: a [[beam]] has no `near` of three numbers, so it is left out");
+            }
+            let [x, y, z] = near?;
             Some(BeamMark {
                 at: crate::scene::game_to_bevy() * Vec3::new(x, y, z),
-                within,
+                within: number(entry, "within").unwrap_or(1.0).max(0.05),
                 aimed: entry.get("aimed").and_then(|v| v.as_bool()).unwrap_or(true),
-                reach: entry
-                    .get("reach")
-                    .and_then(num)
-                    .map(|v| v.clamp(0.5, 200.0)),
-                cone: entry.get("cone").and_then(num).map(|v| v.clamp(0.0, 0.999)),
-                gain: entry.get("gain").and_then(num).unwrap_or(1.0).max(0.0),
-                width: entry.get("width").and_then(num).map(|v| v.max(0.0)),
-                glow: entry.get("glow").and_then(num).unwrap_or(1.0).max(0.0),
+                reach: number(entry, "reach").map(|v| v.clamp(0.5, 200.0)),
+                cone: number(entry, "cone").map(|v| v.clamp(0.0, 0.999)),
+                gain: number(entry, "gain").unwrap_or(1.0).max(0.0),
+                width: number(entry, "width").map(|v| v.max(0.0)),
+                glow: number(entry, "glow").unwrap_or(1.0).max(0.0),
             })
         })
         .collect()
@@ -305,9 +292,18 @@ fn make_maps(
     mut maps: ResMut<BeamMaps>,
     mut images: ResMut<Assets<Image>>,
     mut marks: Local<(u32, Vec<BeamMark>)>,
+    mut switches: Local<Option<(bool, bool)>>,
 ) {
     let Some(scene) = scene else { return };
-    if !(fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
+    // `KJK_FOG_BEAMS` and `KJK_FOG_GRID` can change while the game runs
+    // (`live_env`), as between a benchmark's variants.
+    let now = (
+        switched_off(),
+        grid.look.is_some() && !crate::fog_grid::switched_off(),
+    );
+    let switched = *switches != Some(now);
+    *switches = Some(now);
+    if !(switched || fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
         return;
     }
     let Some(tuning) = grid.tuning() else {

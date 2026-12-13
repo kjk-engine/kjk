@@ -97,8 +97,13 @@ impl Look {
 
     /// The look of a file whose table is `table`.
     pub fn of(table: toml_edit::Table) -> Look {
-        let weather = WEATHER_KEYS.iter().any(|key| table.contains_key(key));
-        let area = weather.then(|| area_of(&table));
+        // A `[rain]` table with no drops (`count = 0`) turns nothing on.
+        let area = Some(area_of(&table)).filter(|area| {
+            area.rain.is_some()
+                || WEATHER_KEYS
+                    .iter()
+                    .any(|key| *key != "rain" && table.contains_key(key))
+        });
         let view_far = number(&table, "view_far").map(|far| far.clamp(100.0, 20_000.0));
         Look {
             table,
@@ -325,7 +330,7 @@ pub struct AreaLook {
     pub cones: Vec<LightCone>,
     pub rain: Option<RainConfig>,
     /// The fog grid's tuning (`[fog_grid]`), which turns the grid on in the
-    /// area when `KJK_FOG_GRID` is `auto`.
+    /// area unless `KJK_FOG_GRID` is `off`.
     pub fog_grid: Option<crate::fog_grid::FogGridLook>,
     /// The sky's light in the far haze (`[sky_haze]`).
     pub sky_haze: Option<crate::sky_haze::SkyHazeLook>,
