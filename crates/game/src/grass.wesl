@@ -456,6 +456,15 @@ const FLOOR_SPAN_M: f32 = 0.25;
 const TOP_FROM: f32 = 0.2;
 const TOP_FULL: f32 = 0.55;
 
+/// `v` turned by the smallest turn that takes straight up (game space, Z
+/// up) to `up`, which need not be of unit length.
+fn onto_ground(v: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let n = normalize(up);
+    let k = vec3<f32>(-n.y, n.x, 0.0);
+    let c = n.z;
+    return v * c + cross(k, v) + k * (dot(k, v) / (1.0 + c));
+}
+
 /// A unit normal folded onto an octahedron (`grass_blades::octahedron_bits`).
 fn unfold(bits: u32) -> vec3<f32> {
     let f = unpack2x16snorm(bits);
@@ -536,17 +545,23 @@ fn vertex_of(a: Attributes) -> Vertex {
     let level = sqrt(max(1.0 - dot(slope, slope), 0.05));
     let floor_share = kind.reach.w * tuft.floor.w;
     if (flags & KIND_MESH) != 0u {
-        // A real mesh: its base on the ground, sheared to follow its slope;
-        // a piece that lies on the ground also without lean.
+        // A real mesh: its base on the ground, sheared to follow its slope.
+        // A piece that lies on the ground is turned onto it instead, with
+        // no lean.
         let up_m = corner.place.z * tall;
-        var drift = lean;
-        if (flags & KIND_LIE) != 0u {
-            drift = vec2<f32>(0.0);
-        }
-        v.position = tuft.base_yaw.xyz
-            + vec3<f32>(across + drift, up_m - MESH_SINK_M - dot(slope, across) / level);
         let own = unfold(bitcast<u32>(corner.uv.w));
-        let turned = vec3<f32>(own.x * c - own.y * s, own.x * s + own.y * c, own.z);
+        var turned = vec3<f32>(own.x * c - own.y * s, own.x * s + own.y * c, own.z);
+        if (flags & KIND_LIE) != 0u {
+            // A piece that lies down is turned so its up is the ground's
+            // normal: a shear on a steep face stood it on its edge.
+            let ground_up = vec3<f32>(slope, level);
+            let offset = onto_ground(vec3<f32>(across, up_m - MESH_SINK_M), ground_up);
+            v.position = tuft.base_yaw.xyz + offset;
+            turned = onto_ground(turned, ground_up);
+        } else {
+            v.position = tuft.base_yaw.xyz
+                + vec3<f32>(across + lean, up_m - MESH_SINK_M - dot(slope, across) / level);
+        }
         // In the tuft's own space; `vertex` turns it into the world's.
         v.normal = turned;
         var share = floor_share;
