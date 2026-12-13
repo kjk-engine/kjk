@@ -796,8 +796,61 @@ pub fn retarget_clip(
         if options.in_place {
             disp.x = 0.0;
             disp.y = 0.0;
-            // Guarantee neither boot (ankle, heel, or pitched toe) ever clips
-            // below the target KOTOR rig's floor plane (`z = 0`).
+            // Level pitched boots whose ankle is above the floor before
+            // computing floor clearance: Mixamo's ankle pitches sharply during
+            // toe-off (relying on its separate ToeBase bone), whereas KOTOR's
+            // boot is a rigid 17 cm plank. Leveling the foot bone directly
+            // prevents retargeting from injecting sharp +5..+8 cm vertical
+            // sawtooth spikes into the pelvis on every step.
+            for f_idx in [
+                kotor_slots.get(&Slot::FootL).copied(),
+                kotor_slots.get(&Slot::FootR).copied(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                let rest_ankle_z = kotor_rest[f_idx].0.z.max(0.0);
+                let rest_rot = kotor_rest[f_idx].1;
+                let (posed_pos, posed_rot) =
+                    resolve_kotor_node_pose(target, f_idx, k_travel, disp, &solved_slot);
+                let delta_rot = (posed_rot * rest_rot.inverse()).normalize();
+                let ankle_sole = posed_pos.z - rest_ankle_z;
+                let toe_z = posed_pos.z + (delta_rot * Vec3::new(0.0, 0.17, -rest_ankle_z)).z;
+                let heel_z = posed_pos.z + (delta_rot * Vec3::new(0.0, -0.07, -rest_ankle_z)).z;
+                if ankle_sole >= -0.008 && (toe_z < 0.0 || heel_z < 0.0) {
+                    let fwd = (delta_rot * Vec3::Y).normalize_or(Vec3::Y);
+                    let right = fwd.cross(Vec3::Z).normalize_or(Vec3::X);
+                    let pitch = if toe_z < 0.0 && toe_z <= heel_z {
+                        ((-toe_z) / 0.17).clamp(0.0, 0.99).asin() + 0.015
+                    } else if heel_z < 0.0 {
+                        -(((-heel_z) / 0.07).clamp(0.0, 0.99).asin() + 0.015)
+                    } else {
+                        0.0
+                    };
+                    if pitch.abs() > 1e-4 {
+                        let new_global =
+                            (Quat::from_axis_angle(right, pitch) * posed_rot).normalize();
+                        let parent_global =
+                            resolve_kotor_parent_rot(target, f_idx, &solved_slot, &kotor_rest);
+                        let mut local = (parent_global.inverse() * new_global).normalize();
+                        solved_slot.insert(f_idx, new_global);
+                        if let Some(track) = per_node_ori.get_mut(&f_idx) {
+                            if track.len() >= 2 {
+                                let prev = track[track.len() - 2].1;
+                                let pq = Quat::from_xyzw(prev[0], prev[1], prev[2], prev[3]);
+                                if pq.dot(local) < 0.0 {
+                                    local = -local;
+                                }
+                            }
+                            if let Some(last) = track.last_mut() {
+                                last.1 = [local.x, local.y, local.z, local.w];
+                            }
+                        }
+                    }
+                }
+            }
+            // Guarantee neither boot clips below the target KOTOR rig's floor
+            // plane (`z = 0`) after foot-pitch leveling.
             let min_sole = min_kotor_sole_z(
                 target,
                 k_travel,
@@ -819,6 +872,36 @@ pub fn retarget_clip(
             pelvis_pos.push((t, p_disp.to_array()));
             let t_disp = (k_torso_parent_rot.inverse() * disp) / anim_scale;
             torso_pos.push((t, t_disp.to_array()));
+        }
+    }
+
+    // Smooth high-frequency vertical root kinks (2-pass cyclic binomial filter)
+    // across in-place locomotion loops so step contacts never inject sharp d2z
+    // vertical stutters while preserving exact loop continuity (`end == start`).
+    if options.in_place && steps >= 6 {
+        let smooth_cyclic_pos = |keys: &mut [(f32, [f32; 3])]| {
+            let n = keys.len().saturating_sub(1);
+            if n < 6 {
+                return;
+            }
+            for _ in 0..2 {
+                let src: Vec<[f32; 3]> = keys[..n].iter().map(|k| k.1).collect();
+                for i in 0..n {
+                    let prev = src[(i + n - 1) % n];
+                    let cur = src[i];
+                    let next = src[(i + 1) % n];
+                    for axis in 0..3 {
+                        keys[i].1[axis] = 0.25 * prev[axis] + 0.50 * cur[axis] + 0.25 * next[axis];
+                    }
+                }
+                keys[n].1 = keys[0].1;
+            }
+        };
+        if travel_animated {
+            smooth_cyclic_pos(&mut travel_pos);
+        } else {
+            smooth_cyclic_pos(&mut pelvis_pos);
+            smooth_cyclic_pos(&mut torso_pos);
         }
     }
 

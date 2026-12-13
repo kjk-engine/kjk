@@ -1275,9 +1275,15 @@ impl View {
     /// doors by the camera's box. Nothing happens with no one to watch.
     fn third_person(&mut self, ms: f64, frame_ms: f32) {
         let own = self.own.at(self.me);
-        let Some(at) = self.subject(ms, own.as_ref()) else {
+        let Some(mut at) = self.subject(ms, own.as_ref()) else {
             return;
         };
+        if let Some(id) = self.watched {
+            let slope_dz = self.cast.slope_z_offset(id);
+            if slope_dz.abs() > 1e-5 {
+                at.origin[2] += slope_dz / UNIT;
+            }
+        }
         let walls = (&self.level, self.doors.as_deref());
         let trace = |from, to| stop_short(walls, from, to);
         // A gun readied in the watched hand (drawn for a fight, not only
@@ -2156,7 +2162,10 @@ fn draw(
         return;
     };
 
-    let soles = cast::soles(at.origin);
+    let mut soles = cast::soles(at.origin);
+    if let Some(id) = view.watched {
+        soles.z += view.cast.slope_z_offset(id);
+    }
     taken_shot.soles = soles;
     let camera_soles = side_camera_on_foe(&view.history, ms, (view.me, at.origin)).unwrap_or(soles);
     // The pose is made from where the body is drawn, lowered for its feet

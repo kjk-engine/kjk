@@ -2496,6 +2496,19 @@ struct Member {
     /// Where its drawn face stood last frame relative to its soles: where
     /// characters looking or glancing at it aim.
     last_head_offset: Option<Vec3>,
+    /// Last view-side vertical offset (`stands.z - soles.z`, metres) applied
+    /// for walkable slope continuity (before `foot_plant` drop), also shared
+    /// with the follow camera so the camera rides smoothly across ramp seams.
+    slope_z_offset: f32,
+    /// True while smoothly hugging a walkable slope crest (upslope-to-flat or
+    /// flat-to-downslope) where the sim AABB briefly loses ground at run speed
+    /// (suppresses false landing squash in `loco_weight` and keeps `foot_plant`
+    /// active).
+    cresting_slope: bool,
+    /// True on the previous frame when the character was grounded on or
+    /// cresting a walkable slope, so a tiny (< 10 cm) momentum hop onto the
+    /// adjacent top flat stays glued to the floor without affecting ledges.
+    was_on_slope: bool,
 }
 
 impl Body {
@@ -3124,6 +3137,14 @@ impl Cast {
             })
     }
 
+    /// The view-side vertical offset (`stands.z - soles.z`, metres) applied to
+    /// `id` for slope continuity (before `foot_plant` drop).
+    pub fn slope_z_offset(&self, id: SimId) -> f32 {
+        (self.members.get(&id))
+            .and_then(Option::as_ref)
+            .map_or(0.0, |member| member.slope_z_offset)
+    }
+
     /// The first seat's body rig (the trace follows it).
     pub fn player_rig(&self) -> Option<&BodyRig> {
         self.player_rigs.first().map(Arc::as_ref)
@@ -3219,6 +3240,9 @@ impl Cast {
                 gone: None,
                 floor: None,
                 last_head_offset: None,
+                slope_z_offset: 0.0,
+                cresting_slope: false,
+                was_on_slope: false,
             };
             self.members.insert(entity.id, Some(member));
         }
@@ -4945,9 +4969,15 @@ impl Placing<'_> {
         // slope there (`ground_lean::on_slope`), the leaning one as
         // its lean has it.
         let leans = matches!(&member.body.look, Look::Clips(clips) if clips.lean.is_some());
-        let floor = (leans || at.state.ground.is_some())
+        let cresting_check = !leans
+            && at.state.ground.is_none()
+            && at.state.velocity[2] <= 80.0
+            && (at.state.flags & sim::motion::motion_flags::JUMP_PRESSED) == 0
+            && foot_plant::on_feet(at.state.legs.anim.name());
+        let middle = Vec3::from_array(at.origin) * UNIT;
+        let raw_floor = (leans || at.state.ground.is_some() || cresting_check)
             .then(|| {
-                let from = (Vec3::from_array(at.origin) * UNIT, soles);
+                let from = (middle, soles);
                 match member.floor {
                     Some((found, floor)) if found == from => floor,
                     _ => {
@@ -4958,11 +4988,34 @@ impl Placing<'_> {
                 }
             })
             .flatten();
+        let cresting_slope = cresting_check
+            && raw_floor.is_some_and(|f| {
+                let gap = soles.z - f.z;
+                if f.normal.z < rules::creatures::ground::LEVEL_NORMAL_Z {
+                    (-0.02..=0.28).contains(&gap)
+                } else {
+                    // Glue tiny (< 10 cm) ramp-crest momentum hops onto the
+                    // adjacent top flat without affecting real ledge drops.
+                    member.was_on_slope && (-0.02..=0.10).contains(&gap)
+                }
+            });
+        member.cresting_slope = cresting_slope;
+        let floor = if leans || at.state.ground.is_some() || cresting_slope {
+            raw_floor
+        } else {
+            None
+        };
         let stands = if leans {
             soles
+        } else if cresting_slope {
+            floor.map_or(soles, |f| soles.with_z(f.z))
         } else {
-            ground_lean::on_slope(floor, soles)
+            ground_lean::on_slope_grounded(stage.level, stage.states, (middle, soles), floor)
         };
+        member.was_on_slope = floor
+            .is_some_and(|f| f.normal.z < rules::creatures::ground::LEVEL_NORMAL_Z)
+            || cresting_slope;
+        member.slope_z_offset = stands.z - soles.z;
         // A body whose feet are planted (`foot_plant`) is lowered before
         // it is posed, by as much as its planting last wanted.
         // Not in a staged cutscene, whose stunt clips put the bodies on
@@ -5978,7 +6031,7 @@ struct Grounding<'a> {
 /// it: alive, on the ground, not thrown by a blast nor in a grapple, its legs
 /// in no knockdown, kick, flip, jump or roll (`foot_plant::on_feet`), and
 /// no clip playing on it but one that stands (`foot_plant::standing_clip`).
-fn stands_on_feet(at: &Blended, acting: Option<Acting>, ms: f64) -> bool {
+fn stands_on_feet(at: &Blended, cresting_slope: bool, acting: Option<Acting>, ms: f64) -> bool {
     let clip_stands = |acting: Acting| {
         !acting.playing(ms.max(0.0) as u64)
             || acting.animation == acting::LOOPING_READY
@@ -5987,7 +6040,7 @@ fn stands_on_feet(at: &Blended, acting: Option<Acting>, ms: f64) -> bool {
                 .is_some_and(|(_, clip)| foot_plant::standing_clip(clip))
     };
     at.alive
-        && at.state.ground.is_some()
+        && (at.state.ground.is_some() || cresting_slope)
         && blasted(at, ms).is_none()
         && at.fighter.is_none_or(|f| f.grapple.is_none())
         && foot_plant::on_feet(at.state.legs.anim.name())
@@ -6078,6 +6131,7 @@ fn place<T: Transforms>(
         body,
         figure,
         heard,
+        cresting_slope,
         ..
     }: &mut Member,
     at: &Blended,
@@ -6137,7 +6191,7 @@ fn place<T: Transforms>(
             let gripping = gripped[usize::from(hand_out)].as_ref().filter(|_| armed);
             let rig = gripping.unwrap_or(&*rig);
             let acting = acting::or_talk(acting, talk, (acted, figure.breath.wield), ms);
-            let on_feet = stands_on_feet(at, acting, ms);
+            let on_feet = stands_on_feet(at, *cresting_slope, acting, ms);
             shows.follow(acting, (still, moving, at.alive, world_held), ms);
             hear(heard, shows, (acted, figure.breath.wield), ms);
             // A grapple finisher's pair plays the finisher's clips alone: no
@@ -6256,7 +6310,7 @@ fn place<T: Transforms>(
                         position: Vec3::from_array(at.origin) * UNIT,
                         velocity: Vec3::from_array(at.state.velocity) * UNIT,
                         facing_rad,
-                        on_ground: at.state.ground.is_some(),
+                        on_ground: at.state.ground.is_some() || *cresting_slope,
                         active: loco_active,
                         near: loco_near,
                         armed,
@@ -6765,7 +6819,7 @@ fn place<T: Transforms>(
         Look::Clips(clips) => {
             let wield = figure.breath.wield;
             let acting = acting::or_talk(acting, talk, (&clips.acted, wield), ms);
-            let on_feet = stands_on_feet(at, acting, ms);
+            let on_feet = stands_on_feet(at, *cresting_slope, acting, ms);
             clips
                 .shows
                 .follow(acting, (still, moving, at.alive, world_held), ms);

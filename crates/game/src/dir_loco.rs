@@ -82,10 +82,13 @@ const RUN_STRIDE_SIDE_M: f32 = 2.30;
 const RUN_STRIDE_BACK_M: f32 = 2.00;
 /// Direction-aware cadence ceilings (full 2-step cycles per second) so faster
 /// game movement relies on realistic athletic stride length rather than frantic
-/// pogo-hop foot speed.
+/// pogo-hop foot speed. Walk ceilings stay calm and unhurried.
 const MAX_CPS_FWD: f32 = 1.62;
 const MAX_CPS_SIDE: f32 = 1.48;
 const MAX_CPS_BACK: f32 = 1.40;
+const MAX_CPS_WALK_FWD: f32 = 0.90;
+const MAX_CPS_WALK_SIDE: f32 = 0.88;
+const MAX_CPS_WALK_BACK: f32 = 0.86;
 /// Maximum facing catch-up rate (degrees/s) while moving.
 const TURN_DEG_S: f32 = 720.0;
 /// Idle turn-in-place deadzone (degrees): inside this angle from the planted
@@ -498,8 +501,10 @@ struct TurnStep {
 
 /// Cached foot chains for sub-millimeter post-blend floor clearance.
 struct FloorGuard {
-    pelvis: Entity,
-    pelvis_parent_chain: Vec<Entity>,
+    /// Animated vertical root node(s) (`[travel_idx]` when `travel_root` is
+    /// animated, or `[pelvis_g, torso_g]` when it is not) plus each node's
+    /// parent chain.
+    roots: Vec<(Entity, Vec<Entity>)>,
     feet: Vec<(Vec<Entity>, f32, Quat)>,
 }
 
@@ -507,9 +512,10 @@ impl FloorGuard {
     fn from_model(ir: &ModelIr, nodes: &[Entity]) -> Option<Self> {
         let pelvis_idx = ir.node_index("pelvis_g")?;
         // Lift the lowest common ancestor of `pelvis_g` and `torso_g` (`rootdummy`
-        // on real KOTOR rigs) so lower and upper body never detach vertically.
+        // on real KOTOR rigs) when animated, else both `pelvis_g` and `torso_g`,
+        // matching `gltf_anim::retarget_clip` so damping/lifting always targets
+        // the actual animated vertical track(s).
         let travel_idx = crate::gltf_anim::travel_root(ir, pelvis_idx);
-        let pelvis = *nodes.get(travel_idx)?;
         let chain_entities = |mut idx: usize| -> Option<Vec<Entity>> {
             let mut chain = Vec::new();
             loop {
@@ -525,6 +531,29 @@ impl FloorGuard {
             chain.reverse();
             Some(chain)
         };
+        let mut roots = Vec::with_capacity(2);
+        let push_root = |idx: usize, roots: &mut Vec<(Entity, Vec<Entity>)>| {
+            if let Some(&ent) = nodes.get(idx) {
+                let pchain = ir.nodes[idx]
+                    .parent
+                    .and_then(&chain_entities)
+                    .unwrap_or_default();
+                roots.push((ent, pchain));
+            }
+        };
+        if ir.nodes[travel_idx].animated {
+            push_root(travel_idx, &mut roots);
+        } else {
+            push_root(pelvis_idx, &mut roots);
+            if let Some(torso_idx) = ir.node_index("torso_g")
+                && torso_idx != pelvis_idx
+            {
+                push_root(torso_idx, &mut roots);
+            }
+        }
+        if roots.is_empty() {
+            return None;
+        }
         let rest_pose = |mut idx: usize| -> (Vec3, Quat) {
             let mut chain = Vec::new();
             loop {
@@ -547,10 +576,6 @@ impl FloorGuard {
             }
             (pos, rot)
         };
-        let pelvis_parent_chain = ir.nodes[travel_idx]
-            .parent
-            .and_then(chain_entities)
-            .unwrap_or_default();
         let mut feet = Vec::with_capacity(2);
         for name in ["lfoot_g", "rfoot_g"] {
             if let Some(f_idx) = ir.node_index(name)
@@ -563,50 +588,69 @@ impl FloorGuard {
         if feet.is_empty() {
             return None;
         }
-        Some(FloorGuard {
-            pelvis,
-            pelvis_parent_chain,
-            feet,
-        })
+        Some(FloorGuard { roots, feet })
     }
 
-    /// Smoothly damps high-frequency vertical pelvis bounce during backpedaling
-    /// so upper-body/head bob stays low and composed (UE5 GASP style).
+    /// Shifts every animated vertical root node by `dz` metres in model space.
+    fn shift_roots_z(&self, dz: f32, transforms: &mut impl Transforms) {
+        if dz.abs() <= 1e-6 {
+            return;
+        }
+        for (ent, pchain) in &self.roots {
+            let mut parent_rot = Quat::IDENTITY;
+            for &pe in pchain {
+                if let Some(pt) = transforms.read(pe) {
+                    parent_rot = (parent_rot * pt.rotation).normalize();
+                }
+            }
+            let shift_local = parent_rot.inverse() * Vec3::new(0.0, 0.0, dz);
+            transforms.set(*ent, |now| {
+                let mut next = *now;
+                next.translation += shift_local;
+                next
+            });
+        }
+    }
+
+    /// Smoothly damps high-frequency vertical pelvis bounce during locomotion
+    /// so upper-body/head bob stays composed (UE5 GASP style). Returns the
+    /// applied model-space vertical shift (`dz`, metres); any resulting
+    /// stance-foot floor dip is absorbed by knee bend in
+    /// `FootLock::keep_feet_above_floor` rather than pushing the pelvis back up.
     fn damp_pelvis_bob(
         &self,
         pelvis_z_avg: &mut Option<f32>,
         damp_share: f32,
         dt: f32,
         transforms: &mut impl Transforms,
-    ) {
-        let Some(tr) = transforms.read(self.pelvis) else {
-            return;
+    ) -> f32 {
+        let Some((ent, pchain)) = self.roots.first() else {
+            return 0.0;
+        };
+        let Some(tr) = transforms.read(*ent) else {
+            return 0.0;
         };
         let mut parent_rot = Quat::IDENTITY;
-        for &ent in &self.pelvis_parent_chain {
-            if let Some(pt) = transforms.read(ent) {
+        for &pe in pchain {
+            if let Some(pt) = transforms.read(pe) {
                 parent_rot = (parent_rot * pt.rotation).normalize();
             }
         }
         let world_z = (parent_rot * tr.translation).z;
         let avg = match *pelvis_z_avg {
             Some(prev) if dt > 0.0 => {
-                let alpha = 1.0 - (-dt / 0.22).exp();
+                let alpha = 1.0 - (-dt / 0.35).exp();
                 prev + (world_z - prev) * alpha
             }
             _ => world_z,
         };
         *pelvis_z_avg = Some(avg);
         if damp_share <= 1e-3 {
-            return;
+            return 0.0;
         }
         let dz = (avg - world_z) * damp_share.clamp(0.0, 0.72);
-        let shift_local = parent_rot.inverse() * Vec3::new(0.0, 0.0, dz);
-        transforms.set(self.pelvis, |now| {
-            let mut next = *now;
-            next.translation += shift_local;
-            next
-        });
+        self.shift_roots_z(dz, transforms);
+        dz
     }
 
     fn enforce(&self, weight: f32, transforms: &mut impl Transforms) {
@@ -616,41 +660,64 @@ impl FloorGuard {
         }
         let mut min_sole = f32::INFINITY;
         for (chain, rest_ankle_z, rest_rot) in &self.feet {
+            let Some(&foot_ent) = chain.last() else {
+                continue;
+            };
             let mut pos = Vec3::ZERO;
             let mut rot = Quat::IDENTITY;
+            let mut parent_rot = Quat::IDENTITY;
             let mut ok = true;
-            for &ent in chain {
+            for (idx, &ent) in chain.iter().enumerate() {
                 let Some(tr) = transforms.read(ent) else {
                     ok = false;
                     break;
                 };
+                if idx + 1 == chain.len() {
+                    parent_rot = rot;
+                }
                 pos += rot * tr.translation;
                 rot = (rot * tr.rotation).normalize();
             }
             if !ok {
                 continue;
             }
-            let delta_rot = (rot * rest_rot.inverse()).normalize();
+            let mut delta_rot = (rot * rest_rot.inverse()).normalize();
             let ankle_sole = pos.z - *rest_ankle_z;
-            let toe_z = pos.z + (delta_rot * Vec3::new(0.0, 0.17, -*rest_ankle_z)).z;
-            let heel_z = pos.z + (delta_rot * Vec3::new(0.0, -0.07, -*rest_ankle_z)).z;
+            let mut toe_z = pos.z + (delta_rot * Vec3::new(0.0, 0.17, -*rest_ankle_z)).z;
+            let mut heel_z = pos.z + (delta_rot * Vec3::new(0.0, -0.07, -*rest_ankle_z)).z;
+            // When the ankle itself is above the floor and only the pitched toe
+            // or heel dips below z = 0 (e.g. toe-off push-off), level the foot
+            // bone directly instead of yanking the entire pelvis and head up.
+            if ankle_sole >= -0.002 && (toe_z < 0.0 || heel_z < 0.0) {
+                let fwd = (delta_rot * Vec3::Y).normalize_or(Vec3::Y);
+                let right = fwd.cross(Vec3::Z).normalize_or(Vec3::X);
+                let pitch = if toe_z < 0.0 && toe_z <= heel_z {
+                    ((-toe_z) / 0.17).clamp(0.0, 0.99).asin() + 0.015
+                } else if heel_z < 0.0 {
+                    -(((-heel_z) / 0.07).clamp(0.0, 0.99).asin() + 0.015)
+                } else {
+                    0.0
+                };
+                if pitch.abs() > 1e-4 {
+                    let q_level = Quat::from_axis_angle(right, pitch * w);
+                    let new_rot = (q_level * rot).normalize();
+                    let new_local = (parent_rot.inverse() * new_rot).normalize();
+                    transforms.set(foot_ent, |now| {
+                        let mut next = *now;
+                        next.rotation = new_local;
+                        next
+                    });
+                    delta_rot = (new_rot * rest_rot.inverse()).normalize();
+                    toe_z = pos.z + (delta_rot * Vec3::new(0.0, 0.17, -*rest_ankle_z)).z;
+                    heel_z = pos.z + (delta_rot * Vec3::new(0.0, -0.07, -*rest_ankle_z)).z;
+                }
+            }
             min_sole = min_sole.min(ankle_sole).min(toe_z).min(heel_z);
         }
         if !min_sole.is_finite() || min_sole >= 0.0 {
             return;
         }
-        let mut parent_rot = Quat::IDENTITY;
-        for &ent in &self.pelvis_parent_chain {
-            if let Some(tr) = transforms.read(ent) {
-                parent_rot = (parent_rot * tr.rotation).normalize();
-            }
-        }
-        let lift_local = parent_rot.inverse() * Vec3::new(0.0, 0.0, -min_sole * w);
-        transforms.set(self.pelvis, |now| {
-            let mut next = *now;
-            next.translation += lift_local;
-            next
-        });
+        self.shift_roots_z(-min_sole * w, transforms);
     }
 }
 
@@ -897,6 +964,54 @@ impl FootLock {
             if target.distance(ankle.translation) < 1e-4 {
                 continue;
             }
+            let forward = (ankle.rotation * leg.foot_rest.inverse()) * Vec3::Y;
+            if let Some([first, second]) = asset_ja::rig::two_bone(
+                [thigh.translation, shin.translation, ankle.translation],
+                target,
+                forward * PIN_KNEE_HANG_M,
+                None,
+            ) {
+                let new_thigh = (first * thigh.rotation).normalize();
+                let new_shin = (second * first * shin.rotation).normalize();
+                if let Some(t) = transforms.write(leg.thigh) {
+                    t.rotation = (parent.rotation.inverse() * new_thigh).normalize();
+                }
+                if let Some(t) = transforms.write(leg.shin) {
+                    t.rotation = (new_thigh.inverse() * new_shin).normalize();
+                }
+                if let Some(t) = transforms.write(leg.foot) {
+                    t.rotation = (new_shin.inverse() * ankle.rotation).normalize();
+                }
+            }
+        }
+    }
+
+    /// Absorbs small stance-ankle floor penetration caused by `damp_pelvis_bob`
+    /// via gentle 2-bone knee bend instead of letting `FloorGuard::enforce`
+    /// shove the pelvis back upward. Capped to `max_lift` (the downward bob
+    /// damping magnitude) so clip transitions never trigger sudden IK jumps.
+    fn keep_feet_above_floor(&self, weight: f32, max_lift: f32, transforms: &mut impl Transforms) {
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-3 || max_lift <= 1e-4 {
+            return;
+        }
+        for leg in &self.legs {
+            let Some((parent, thigh, shin, ankle)) = read_leg_chain(leg, transforms) else {
+                continue;
+            };
+            let min_ankle_z = leg.rest_ankle_z + 0.001;
+            if ankle.translation.z >= min_ankle_z {
+                continue;
+            }
+            let lift = ((min_ankle_z - ankle.translation.z) * w).min(max_lift);
+            if lift <= 1e-4 {
+                continue;
+            }
+            let target = Vec3::new(
+                ankle.translation.x,
+                ankle.translation.y,
+                ankle.translation.z + lift,
+            );
             let forward = (ankle.rotation * leg.foot_rest.inverse()) * Vec3::Y;
             if let Some([first, second]) = asset_ja::rig::two_bone(
                 [thigh.translation, shin.translation, ankle.translation],
@@ -1725,11 +1840,18 @@ impl DirLoco {
             // strafe <= 1.48, backpedal <= 1.40 cyc/s). Any residual speed delta
             // is absorbed cleanly by analytical Stride Warping rather than
             // frantic foot turnover.
-            let dir_max_cps = if dir_cos >= 0.0 {
+            let run_max_cps = if dir_cos >= 0.0 {
                 cos2 * MAX_CPS_FWD + sin2 * MAX_CPS_SIDE
             } else {
                 cos2 * MAX_CPS_BACK + sin2 * MAX_CPS_SIDE
             };
+            let walk_max_cps = if dir_cos >= 0.0 {
+                cos2 * MAX_CPS_WALK_FWD + sin2 * MAX_CPS_WALK_SIDE
+            } else {
+                cos2 * MAX_CPS_WALK_BACK + sin2 * MAX_CPS_WALK_SIDE
+            };
+            let dir_max_cps =
+                walk_max_cps + (run_max_cps - walk_max_cps) * self.effective_run_share;
             let max_cps = (native_cps * 1.25).min(dir_max_cps).max(native_cps * 0.70);
             let cps = desired_cps.clamp(native_cps * 0.60, max_cps);
             self.cadence_cps = cps;
@@ -1906,9 +2028,17 @@ impl DirLoco {
             warp.apply_upper_lead(self.idle_lead_rad, transforms);
             warp.apply_strafe_balance(self.strafe_roll_rad, transforms);
         }
+        let mut bob_dz = 0.0f32;
         if let Some(guard) = &self.floor_guard {
-            let back_damp = (-self.rel_dir.cos()).max(0.0) * self.move_share * self.weight * 0.65;
-            guard.damp_pelvis_bob(&mut self.pelvis_z_avg, back_damp, self.last_dt, transforms);
+            let walk_damp = 0.62 * (1.0 - self.effective_run_share);
+            let run_damp = 0.42 * self.effective_run_share;
+            let back_extra = (-self.rel_dir.cos()).max(0.0) * 0.20;
+            let bob_damp = (walk_damp + run_damp + back_extra).min(0.68)
+                * self.move_share
+                * self.weight
+                * self.weight;
+            bob_dz =
+                guard.damp_pelvis_bob(&mut self.pelvis_z_avg, bob_damp, self.last_dt, transforms);
         }
         if let Some(lock) = &self.foot_lock {
             let fwd_run_share =
@@ -1918,6 +2048,11 @@ impl DirLoco {
                 self.stride_scale,
                 fwd_run_share,
                 self.weight * self.move_share,
+                transforms,
+            );
+            lock.keep_feet_above_floor(
+                self.weight * self.weight * self.move_share,
+                (-bob_dz).max(0.0) + 0.004,
                 transforms,
             );
             // When executing an idle Turn-in-Place step on a pack that lacks a

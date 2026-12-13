@@ -108,3 +108,52 @@ pub fn on_slope(floor: Option<Floor>, soles: Vec3) -> Vec3 {
         _ => soles,
     }
 }
+
+/// True when the player's collision box at `(middle, soles)` is currently
+/// supported by a walkable sloping face (rather than a horizontal ledge).
+///
+/// Used at flat-to-upslope transitions: up to `HALF_WIDTH` (~0.38 m) before
+/// the body's center reaches a ramp, the leading edge of the sim AABB climbs
+/// the ramp and lifts `soles.z` above the flat floor under the center. Tracing
+/// the box down distinguishes that ramp contact (`normal.z < LEVEL_NORMAL_Z`)
+/// from overhanging a horizontal ledge (`normal.z >= LEVEL_NORMAL_Z`), keeping
+/// height continuous across the flat-to-ramp crease without sinking off ledges.
+pub fn box_on_slope(level: &sim::Level, states: Option<&[u8]>, middle: Vec3, soles: Vec3) -> bool {
+    let hw = collision::player::HALF_WIDTH * collision::UNIT;
+    let sole_z = (soles.z - middle.z).min(-0.05);
+    let ext = Extents {
+        mins: [-hw, -hw, sole_z],
+        maxs: [hw, hw, 0.2],
+    };
+    let start = middle + Vec3::Z * 0.02;
+    let end = middle - Vec3::Z * 0.08;
+    let trace = level.with_unremembered(states, |world| {
+        world.trace(start.to_array(), end.to_array(), &ext, Contents::SOLID)
+    });
+    !trace.start_solid
+        && trace.fraction < 1.0
+        && trace.plane.normal[2] >= WALKABLE_NORMAL_Z
+        && trace.plane.normal[2] < LEVEL_NORMAL_Z
+}
+
+/// Like [`on_slope`], plus handles the flat-to-upslope approach band where the
+/// sim AABB's leading edge is already climbing a ramp while the body center is
+/// still over the adjacent flat floor (`box_on_slope`).
+pub fn on_slope_grounded(
+    level: &sim::Level,
+    states: Option<&[u8]>,
+    (middle, soles): (Vec3, Vec3),
+    floor: Option<Floor>,
+) -> Vec3 {
+    let Some(floor) = floor else {
+        return soles;
+    };
+    if floor.normal.z < LEVEL_NORMAL_Z {
+        return soles.with_z(floor.z);
+    }
+    let gap = soles.z - floor.z;
+    if gap > 0.004 && gap <= 0.35 && box_on_slope(level, states, middle, soles) {
+        return soles.with_z(floor.z);
+    }
+    soles
+}
