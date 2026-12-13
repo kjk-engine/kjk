@@ -39,7 +39,8 @@ pub struct MapParams {
     pub paint: Vec4,
     /// What `prepare_height_aux` found: x the least depth in the height map,
     /// y the most (both as shares of `parallax.x`), z how many mips smaller
-    /// the prepared map is than the height map, w 1 when it is bound.
+    /// the prepared map is than the height map. w is unused. The shader knows
+    /// a prepared map is bound from `HAS_PACKED_HEIGHT`.
     pub height_bounds: Vec4,
 }
 
@@ -151,6 +152,13 @@ impl MaterialLook {
         }
     }
 
+    /// How far, in metres, the occlusion of a height map whose relief is
+    /// `relief` metres reaches: `height_occlusion_reach` times the relief,
+    /// from OCCLUSION_REACH_LEAST to OCCLUSION_REACH_MOST.
+    pub fn occlusion_reach(&self, relief: f32) -> f32 {
+        (relief * self.height_occlusion_reach).clamp(OCCLUSION_REACH_LEAST, OCCLUSION_REACH_MOST)
+    }
+
     /// The paint coat's values (`MapParams::paint`).
     pub fn paint(&self) -> Vec4 {
         Vec4::new(
@@ -162,12 +170,25 @@ impl MaterialLook {
     }
 }
 
-/// The names of a texture's companion maps that `viewer::textures` loads
-/// with it when they exist: its normal map, its roughness and metalness
-/// map, its glow map and its height map.
-pub fn companions(texture: &str) -> [String; 4] {
+/// The suffixes of a texture's companion maps: its normal map, its
+/// roughness and metalness map, its glow map and its height map.
+pub const COMPANION_SUFFIXES: [&str; 4] = ["_n", "_rm", "_e", "_h"];
+
+/// The companion maps of `texture` that `viewer::textures` loads with it
+/// when a mod's override folder holds them (`Resolver::mod_only_texture`):
+/// each one's file name, such as `<texture>_h`, and the key it is kept
+/// under in the area's textures (`companion_key`).
+pub fn companions(texture: &str) -> [(String, String); 4] {
     let lower = texture.to_ascii_lowercase();
-    ["_n", "_rm", "_e", "_h"].map(|suffix| format!("{lower}{suffix}"))
+    COMPANION_SUFFIXES.map(|suffix| (format!("{lower}{suffix}"), companion_key(&lower, suffix)))
+}
+
+/// The key a companion map of `texture` is kept under in an area's
+/// textures: `<texture>.kjk_h` for its height map. No texture's name holds
+/// `.kjk`, so a texture the game draws under the companion map's own name,
+/// such as Darth Bandon's head `n_darthband01_h`, is never taken for it.
+pub fn companion_key(texture: &str, suffix: &str) -> String {
+    format!("{}.kjk{suffix}", texture.to_ascii_lowercase())
 }
 
 /// The maps of one area's materials, kept by its `Spawner`.
@@ -177,6 +198,8 @@ pub struct AreaMaps {
     /// The area's prepared height maps (`prepare_height_aux`), by the
     /// height map's name.
     pub prepared: HashMap<String, (Handle<Image>, PreparedHeight)>,
+    /// The height maps that are one height everywhere, which are not drawn.
+    pub flat: std::collections::HashSet<String>,
     /// Whether each `_rm` map asked about has a paint coat (`rm_has_coat`).
     coats: std::cell::RefCell<HashMap<String, bool>>,
 }
@@ -200,12 +223,18 @@ impl AreaMaps {
         }
         let start = std::time::Instant::now();
         for (texture, per_metre) in height_uv_scales(models, textures) {
-            let height = format!("{texture}_h");
+            let height = companion_key(&texture, "_h");
             let Some(ir) = textures.get(&height) else {
                 continue;
             };
-            if let Some((aux, prepared)) = prepare_height_aux(ir, &maps.look, per_metre) {
-                maps.prepared.insert(height, (add(&aux), prepared));
+            match prepare_height_aux(ir, &maps.look, per_metre) {
+                HeightPrep::Packed(aux, prepared) => {
+                    maps.prepared.insert(height, (add(&aux), prepared));
+                }
+                HeightPrep::Flat => {
+                    maps.flat.insert(height);
+                }
+                HeightPrep::Unpacked => {}
             }
         }
         if !maps.prepared.is_empty() {
@@ -218,21 +247,35 @@ impl AreaMaps {
         maps
     }
 
+    /// The same look and prepared height maps, for another spawner in the
+    /// same area.
+    pub fn share(&self) -> AreaMaps {
+        AreaMaps {
+            look: self.look,
+            prepared: self.prepared.clone(),
+            flat: self.flat.clone(),
+            coats: Default::default(),
+        }
+    }
+
     /// The maps of a material whose diffuse texture is `texture`: its glow
     /// map and height map, found by `handle`, and its paint coat when it has
-    /// a `_rm` map (`with_rm`) whose texture `irs` holds. None when it has
-    /// none of them, or when `look` turns all of them off.
+    /// a `_rm` map (`with_rm`) whose texture `irs` holds. Its height map is
+    /// left out unless `relief` allows it. None when it has none of them, or
+    /// when `look` turns all of them off.
     pub fn of(
         &self,
         texture: &str,
         with_rm: bool,
+        relief: bool,
         handle: impl Fn(&str) -> Option<Handle<Image>>,
         irs: &BTreeMap<String, TextureIr>,
     ) -> Option<MaterialMaps> {
         let look = &self.look;
-        let [_, rm, glow, height] = companions(texture);
+        let [_, rm, glow, height] = COMPANION_SUFFIXES.map(|suffix| companion_key(texture, suffix));
         let emissive = handle(glow.as_str()).filter(|_| look.emissive_strength > 0.0);
-        let height_map = handle(height.as_str()).filter(|_| look.parallax_depth > 0.0);
+        let height_map = handle(height.as_str())
+            .filter(|_| relief && look.parallax_depth > 0.0 && !self.flat.contains(&height));
         let coat = with_rm
             && look.clear_coat > 0.0
             && *self
@@ -254,8 +297,7 @@ impl AreaMaps {
                 || irs.get(&height).and_then(height_relief).unwrap_or(0.25) * look.parallax_depth,
                 |(_, prepared)| prepared.relief,
             );
-            let reach = (relief * look.height_occlusion_reach)
-                .clamp(OCCLUSION_REACH_LEAST, OCCLUSION_REACH_MOST);
+            let reach = look.occlusion_reach(relief);
             params.glow.y = relief;
             params.parallax = Vec4::new(
                 look.parallax_depth,
@@ -275,7 +317,7 @@ impl AreaMaps {
                     prepared.min_depth,
                     prepared.max_depth,
                     prepared.aux_mip_offset,
-                    1.0,
+                    0.0,
                 );
             }
         }
@@ -318,7 +360,7 @@ fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
 /// it leaves the light whole.
 pub fn settle_rm_maps(textures: &mut BTreeMap<String, TextureIr>) {
     for (name, ir) in textures.iter_mut() {
-        if name.ends_with("_rm") && !ir.cube && rm_without_cavity(ir) {
+        if name.ends_with(".kjk_rm") && !ir.cube && rm_without_cavity(ir) {
             open_cavity(ir);
         }
     }
@@ -520,7 +562,7 @@ fn weighted_median(samples: &mut [(f32, f32)]) -> Option<f32> {
 }
 
 /// Computes the area-weighted median UV-per-metre scale `[u_per_m, v_per_m]`
-/// for every diffuse texture that has a companion `<name>_h` height map in
+/// for every diffuse texture that has a height map (`companion_key`) in
 /// `textures`.
 pub fn height_uv_scales(
     models: &[crate::viewer::Placed],
@@ -528,7 +570,7 @@ pub fn height_uv_scales(
 ) -> HashMap<String, [f32; 2]> {
     let height_bases: std::collections::HashSet<&str> = textures
         .keys()
-        .filter_map(|k| k.strip_suffix("_h"))
+        .filter_map(|k| k.strip_suffix(".kjk_h"))
         .collect();
     if height_bases.is_empty() {
         return HashMap::new();
@@ -774,30 +816,38 @@ fn downsample_avg_2x2(src: &[u8], pw: usize, ph: usize, w: usize, h: usize) -> V
     dst
 }
 
+/// What `prepare_height_aux` made of a height map.
+pub enum HeightPrep {
+    /// Its prepared companion, and what was found while making it.
+    Packed(Box<TextureIr>, PreparedHeight),
+    /// The height map is one height everywhere, so it shows no relief and
+    /// is not drawn.
+    Flat,
+    /// It is not stored as plain RGBA, so the shader reads it alone.
+    Unpacked,
+}
+
 /// Maximum side of a load-time auxiliary height texture (`height_aux`).
 /// Keeps 8192×8192 height maps at 4096×4096 (sub-pixel crisp at close range,
 /// 4× smaller VRAM and load-time cost) while 2048×2048 maps stay 1:1.
 const HEIGHT_AUX_MAX_SIDE: usize = 4096;
 
-/// Builds a companion auxiliary height texture (`height_aux`, binding 37) at
-/// area load time, leaving `<tex>_h` (`height_texture`, binding 33) untouched:
+/// Builds a companion auxiliary height texture (`height_aux_texture`, binding
+/// 35) at area load time, leaving the height map (`height_texture`, binding
+/// 34) untouched:
 /// - `R`: precomputed `parallax_occlusion().x` (`sky^3`) at `per_metre`.
 /// - `G`: precomputed `parallax_occlusion().y` (`sky_near^3`) at `per_metre`.
 /// - `B`: 3×3 dilated conservative max-height mip pyramid (`>= max_q h(q)`).
 /// - `A`: 3×3 dilated conservative min-height mip pyramid (`<= min_q h(q)`).
-pub fn prepare_height_aux(
-    ir: &TextureIr,
-    look: &MaterialLook,
-    per_metre: [f32; 2],
-) -> Option<(TextureIr, PreparedHeight)> {
+pub fn prepare_height_aux(ir: &TextureIr, look: &MaterialLook, per_metre: [f32; 2]) -> HeightPrep {
     if ir.cube || ir.encoding != Encoding::Rgba8 || ir.mips.is_empty() || look.parallax_depth <= 0.0
     {
-        return None;
+        return HeightPrep::Unpacked;
     }
     let w0 = ir.width as usize;
     let h0 = ir.height as usize;
     if w0 == 0 || h0 == 0 || ir.mips[0].len() != w0 * h0 * 4 {
-        return None;
+        return HeightPrep::Unpacked;
     }
     let relief = height_relief(ir).unwrap_or(0.25) * look.parallax_depth;
     let clamp_edge = ir.facts.clamp;
@@ -810,7 +860,7 @@ pub fn prepare_height_aux(
         let w = (w0 >> level).max(1);
         let h = (h0 >> level).max(1);
         if mip.len() != w * h * 4 {
-            return None;
+            return HeightPrep::Unpacked;
         }
         let mut plane = Vec::with_capacity(w * h);
         if level == 0 {
@@ -830,7 +880,20 @@ pub fn prepare_height_aux(
     let min_depth = height_depth_from_u8(max_h);
     let max_depth = height_depth_from_u8(min_h);
     if max_depth <= min_depth {
-        return None;
+        return HeightPrep::Flat;
+    }
+    // A height map stored with fewer mips than a full chain (`mipmap 0` in
+    // its TXI, or a TPC that stores few) gets the rest here. So the
+    // prepared map is still at most HEIGHT_AUX_MAX_SIDE wide, and its
+    // pyramid still ends at one texel.
+    loop {
+        let (w, h, ref plane) = h_mips[h_mips.len() - 1];
+        if w == 1 && h == 1 {
+            break;
+        }
+        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
+        let smaller = downsample_avg_2x2(plane, w, h, nw, nh);
+        h_mips.push((nw, nh, smaller));
     }
 
     // Build full raw max/min pyramids from height mip 0, then slice from `base_shift`
@@ -841,29 +904,29 @@ pub fn prepare_height_aux(
     {
         base_shift += 1;
     }
-    let mut raw_max: Vec<Vec<u8>> = Vec::with_capacity(h_mips.len());
-    let mut raw_min: Vec<Vec<u8>> = Vec::with_capacity(h_mips.len());
-    raw_max.push(h_mips[0].2.clone());
-    raw_min.push(h_mips[0].2.clone());
+    // Level 0 of both pyramids is the height map's own first mip, which is
+    // read in place and not copied.
+    let mut raw_max: Vec<Vec<u8>> = vec![Vec::new()];
+    let mut raw_min: Vec<Vec<u8>> = vec![Vec::new()];
     for level in 1..h_mips.len() {
         let (pw, ph, _) = h_mips[level - 1];
         let (w, h, _) = h_mips[level];
-        raw_max.push(downsample_extrema_2x2(
-            &raw_max[level - 1],
-            pw,
-            ph,
-            w,
-            h,
-            true,
-        ));
-        raw_min.push(downsample_extrema_2x2(
-            &raw_min[level - 1],
-            pw,
-            ph,
-            w,
-            h,
-            false,
-        ));
+        let (above_max, above_min) = if level == 1 {
+            (h_mips[0].2.as_slice(), h_mips[0].2.as_slice())
+        } else {
+            (raw_max[level - 1].as_slice(), raw_min[level - 1].as_slice())
+        };
+        let max = downsample_extrema_2x2(above_max, pw, ph, w, h, true);
+        let min = downsample_extrema_2x2(above_min, pw, ph, w, h, false);
+        raw_max.push(max);
+        raw_min.push(min);
+    }
+    fn level_of<'a>(first: &'a [u8], pyramid: &'a [Vec<u8>], level: usize) -> &'a [u8] {
+        if level == 0 {
+            first
+        } else {
+            pyramid[level].as_slice()
+        }
     }
     let aux_dims: Vec<(usize, usize)> = h_mips[base_shift..]
         .iter()
@@ -875,13 +938,25 @@ pub fn prepare_height_aux(
     let b_mips: Vec<Vec<u8>> = (0..aux_levels)
         .map(|i| {
             let (w, h) = aux_dims[i];
-            dilate_extrema_3x3(&raw_max[base_shift + i], w, h, clamp_edge, true)
+            dilate_extrema_3x3(
+                level_of(&h_mips[0].2, &raw_max, base_shift + i),
+                w,
+                h,
+                clamp_edge,
+                true,
+            )
         })
         .collect();
     let a_mips: Vec<Vec<u8>> = (0..aux_levels)
         .map(|i| {
             let (w, h) = aux_dims[i];
-            dilate_extrema_3x3(&raw_min[base_shift + i], w, h, clamp_edge, false)
+            dilate_extrema_3x3(
+                level_of(&h_mips[0].2, &raw_min, base_shift + i),
+                w,
+                h,
+                clamp_edge,
+                false,
+            )
         })
         .collect();
 
@@ -889,8 +964,7 @@ pub fn prepare_height_aux(
     let mut r0 = vec![255u8; aw0 * ah0];
     let mut g0 = vec![255u8; aw0 * ah0];
     if look.height_occlusion > 0.001 {
-        let reach = (relief * look.height_occlusion_reach)
-            .clamp(OCCLUSION_REACH_LEAST, OCCLUSION_REACH_MOST);
+        let reach = look.occlusion_reach(relief);
         let depth = look.parallax_depth;
         let grain = (relief * HEIGHT_AO_GRAIN).max(HEIGHT_AO_GRAIN_LEAST);
         let max_mip = h_mips.len() - 1;
@@ -1074,13 +1148,13 @@ pub fn prepare_height_aux(
         faces: Vec::new(),
         frame_mips: Vec::new(),
     };
-    Some((
-        aux_ir,
+    HeightPrep::Packed(
+        Box::new(aux_ir),
         PreparedHeight {
             relief,
             min_depth,
             max_depth,
             aux_mip_offset: base_shift as f32,
         },
-    ))
+    )
 }

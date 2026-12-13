@@ -2840,7 +2840,7 @@ pub(crate) fn textures<'m>(
     // (`BladeSpec::own`). A blade a mod ships is meshes its hilt grows from
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
-    let mut companions: Vec<String> = Vec::new();
+    let mut companions: Vec<(String, String)> = Vec::new();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
@@ -2868,7 +2868,11 @@ pub(crate) fn textures<'m>(
             .filter_map(|m| m.texture.as_deref())
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
-            companions.extend(crate::material_maps::companions(name));
+            companions.extend(
+                crate::material_maps::companions(name)
+                    .into_iter()
+                    .filter(|(file, _)| resolver.mod_only_texture(file)),
+            );
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
@@ -2889,14 +2893,22 @@ pub(crate) fn textures<'m>(
         })
         .collect();
     load_many(bumps, &mut textures, Some(&mut missing));
-    // Optional bump/normal maps for non-water surfaces, and the companion
-    // maps an override folder may hold (`material_maps::companions`).
+    // Optional bump/normal maps for non-water surfaces.
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
-        .chain(companions)
         .collect();
     load_many(all_bumps, &mut textures, None);
+    // The companion maps a mod's override folder holds, each under its own
+    // key (`material_maps::companions`).
+    companions.sort();
+    companions.dedup();
+    let decoded = par_map(&companions, |(file, _)| texture(resolver, file));
+    for ((_, key), tex) in companions.into_iter().zip(decoded) {
+        if let Some(tex) = tex {
+            textures.insert(key, tex);
+        }
+    }
     crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
 }

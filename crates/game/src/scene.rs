@@ -2175,6 +2175,10 @@ pub struct SharedImages {
     /// Cut-out images that spawns reserved and a material uses. The
     /// `build_cutouts` system builds them before the frame is drawn.
     cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+    /// The area's look of the maps and its prepared height maps
+    /// (`material_maps::AreaMaps::of_area`). Everything spawned in the area
+    /// later draws its maps with them too.
+    maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -2436,7 +2440,13 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        Self::with_images(textures, handles, area, images, Some(shared))
+        let mut spawner = Self::with_images(textures, handles, area, images, Some(shared));
+        spawner.maps = shared
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .share();
+        spawner
     }
 
     fn with_images(
@@ -3124,7 +3134,7 @@ impl<'t> Spawner<'t> {
                     let (bump_handle, bump_is_normal, bump_scale) = if water_opt.is_none() {
                         let scale = diffuse.and_then(|facts| facts.bump_scale);
                         if let Some((normal_handle, normal_ir)) = texture.and_then(|name| {
-                            let companion = format!("{}_n", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_n");
                             Some((
                                 textures.get(companion.as_str()).cloned()?,
                                 self.irs.get(companion.as_str()),
@@ -3153,7 +3163,7 @@ impl<'t> Spawner<'t> {
                     };
                     let rm_handle = if water_opt.is_none() {
                         texture.and_then(|name| {
-                            let companion = format!("{}_rm", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_rm");
                             textures.get(companion.as_str()).cloned()
                         })
                     } else {
@@ -3163,11 +3173,22 @@ impl<'t> Spawner<'t> {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
                     });
-                    // Water draws its own surface, with none of the maps.
-                    let maps = texture.filter(|_| water_opt.is_none()).and_then(|name| {
+                    // Water, including the opaque water and the shore that
+                    // modern water draws, has its own surface and none of the
+                    // maps. A surface whose texels' alpha cuts holes in it
+                    // takes no height map: the depth prepass cuts the holes
+                    // where the texture lies, not where the height map
+                    // shifts it.
+                    let any_water = water_opt.is_some()
+                        || material::is_opaque_water(texture, diffuse)
+                        || material::is_shore_water(texture, diffuse);
+                    let holes =
+                        !opaque && matches!(surface, Surface::Cutout | Surface::OpaqueAlpha);
+                    let maps = texture.filter(|_| !any_water).and_then(|name| {
                         self.maps.of(
                             name,
                             rm_handle.is_some(),
+                            !holes,
                             |companion| textures.get(companion).cloned(),
                             self.irs,
                         )
@@ -4003,6 +4024,11 @@ pub(crate) fn spawn_scene(
             &loaded.textures,
             |aux| images.add(material_image(aux)),
         );
+        *loaded
+            .images
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
     }
     spawner.in_scene_textures = true;
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
