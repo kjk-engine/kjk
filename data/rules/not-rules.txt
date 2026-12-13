@@ -367,6 +367,7 @@ crates/sim/src/combat/sheet.rs TWO_HANDED_MELEE  # baseitems.2da row(s)
 crates/sim/src/combat/sheet.rs TWO_WEAPON_FIGHTING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs UNARMED_SPECIALIST  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs UNCANNY_DODGE  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs WAR_VETERAN  # feat.2da row
 crates/sim/src/combat/sheet.rs WEAPON_FOCUS_BLASTER  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_FOCUS_BLASTER_RIFLE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_FOCUS_HEAVY_WEAPONS  # feat.2da row(s)

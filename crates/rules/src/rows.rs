@@ -711,6 +711,7 @@ pub mod feats {
         ("PERSONAL_CLOAKING_SHIELD", 201),
         ("MENTOR", 202),
         ("IMPLANT_SWITCHING", 203),
+        ("WAR_VETERAN", 206),
         ("ECHANI_STRIKE_I", 209),
         ("ECHANI_STRIKE_II", 210),
         ("ECHANI_STRIKE_III", 211),
