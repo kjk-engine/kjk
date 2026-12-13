@@ -100,6 +100,14 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+   - Adds `set_render_pipeline_hook`. The function it sets sees every render
+     pipeline's descriptor as `queue_render_pipeline` queues it, and may
+     change it. While a view has the normal prepass, kjk's main opaque pass
+     has a second colour target for the shading normals
+     (`crates/game/src/detail_normals.rs`). wgpu draws a pipeline only in a
+     pass with the same colour targets, so the hook gives that target to
+     every pipeline of the pass, Bevy's `StandardMaterial` ones included,
+     whose `specialize` kjk cannot change.
 3. `bevy_render/src/view/window/frame_gen.rs` (plus call-site hooks in
    `view/window/mod.rs` and `renderer/mod.rs`):
    - Adds the `WindowPresenter` trait and `PrimaryWindowPresenter` resource so

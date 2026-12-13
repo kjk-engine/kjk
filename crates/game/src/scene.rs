@@ -457,6 +457,7 @@ impl Plugin for ScenePlugin {
                 crate::prepasses::PrepassesPlugin,
                 crate::legacy_blend::LegacyBlendPlugin,
                 crate::ssr::SsrPlugin,
+                crate::detail_normals::DetailNormalsPlugin,
                 crate::volumetrics::VolumetricsPlugin,
                 crate::exposure::ExposurePlugin,
                 crate::rt_gi::RtGiPlugin,

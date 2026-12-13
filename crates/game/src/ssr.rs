@@ -4,8 +4,10 @@
 //! blend / transmissive passes (`heat_haze`, `legacy_blend`, `main_transparent_pass_3d`).
 //! Smooth / metallic / env-mapped opaque surfaces encode `(r_bin << 4 | s_bin) + 2.0`
 //! into `ViewTarget.a` inside `odyssey.wesl`; this pass raymarches only those pixels
-//! against `depth_prepass_texture`, reads HDR radiance and `normal_prepass_texture`,
-//! blends Fresnel reflections into `ViewTarget`, and restores `alpha = 1.0`.
+//! against `depth_prepass_texture`, reads HDR radiance and the main pass's own
+//! shading normals (`detail_normals`, falling back to `normal_prepass_texture`
+//! where no surface wrote one), blends Fresnel reflections into `ViewTarget`,
+//! and restores `alpha = 1.0`.
 //!
 //! Controlled via `KJK_SSR=off` (or `KJK_PHASE5=off`) and `KJK_SSR_DEBUG=1`.
 
@@ -46,6 +48,7 @@ use bevy::render::view::{
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
+use crate::detail_normals::{MainOpaquePass, ViewDetailNormals};
 use crate::lifecycle_view::SceneCamera;
 use crate::material::{AREA_LIGHTS, LightList};
 use crate::prepasses::{DeclarePrepassNeeds, DepthCoverage, DerivedPrepasses, Need, PrepassNeeds};
@@ -113,6 +116,7 @@ impl Plugin for SsrPlugin {
                 pass.in_set(Core3dSystems::MainPass)
                     .in_set(SsrPass)
                     .after(main_opaque_pass_3d)
+                    .after(MainOpaquePass)
                     .before(main_transparent_pass_3d),
             );
     }
@@ -162,6 +166,9 @@ struct Pipeline {
     layout: BindGroupLayoutDescriptor,
     rt_layout: Option<BindGroupLayoutDescriptor>,
     composite_layout: BindGroupLayoutDescriptor,
+    /// Group 1 of the trace: what the main pass knows of each pixel's
+    /// surface, its shading normal (`detail_normals`).
+    surface_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
     ids: HashMap<TextureFormat, CachedRenderPipelineId>,
@@ -186,6 +193,7 @@ struct ViewSsrCache {
     half_target: Option<(Texture, TextureView, UVec2)>,
     trace_bind_groups: Vec<(SsrTraceBindKey, BindGroup)>,
     comp_bind_groups: Vec<(SsrCompBindKey, BindGroup)>,
+    surface_bind_group: Option<(TextureViewId, BindGroup)>,
 }
 
 fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView, UVec2) {
@@ -260,6 +268,13 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ),
         ),
     );
+    let surface_layout = BindGroupLayoutDescriptor::new(
+        "ssr_surface",
+        &BindGroupLayoutEntries::single(
+            ShaderStages::FRAGMENT,
+            texture_2d(TextureSampleType::Float { filterable: false }),
+        ),
+    );
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("ssr_linear"),
         mag_filter: FilterMode::Linear,
@@ -270,6 +285,7 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         layout,
         rt_layout,
         composite_layout,
+        surface_layout,
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
@@ -319,7 +335,7 @@ fn prepare(
                 }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
-                    layout: vec![layout],
+                    layout: vec![layout, pipeline.surface_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         constants: Vec::new(),
@@ -387,7 +403,7 @@ fn prepare(
                 }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
-                    layout: vec![layout],
+                    layout: vec![layout, pipeline.surface_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         shader: SHADER,
@@ -419,6 +435,7 @@ type SsrView = (
     &'static ViewPrepassTextures,
     Option<&'static MainPassResolutionOverride>,
     &'static PipelineId,
+    &'static ViewDetailNormals,
 );
 
 type SsrRtRes<'w> = (
@@ -445,7 +462,8 @@ fn pass(
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, camera, target, view_offset, prepass, resolution, id) = view.into_inner();
+    let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals) =
+        view.into_inner();
     if crate::material::overdraw_debug() != 0 {
         return;
     }
@@ -535,6 +553,7 @@ fn pass(
             half_target: None,
             trace_bind_groups: Vec::with_capacity(4),
             comp_bind_groups: Vec::with_capacity(4),
+            surface_bind_group: None,
         });
     queue.write_buffer(&entry.param_buf, 0, &param_bytes);
 
@@ -619,7 +638,25 @@ fn pass(
         };
         entry.trace_bind_groups.push((trace_key, bg));
     }
+    let normals_view = &detail_normals.0.default_view;
+    if entry
+        .surface_bind_group
+        .as_ref()
+        .is_none_or(|(id, _)| *id != normals_view.id())
+    {
+        entry.surface_bind_group = Some((
+            normals_view.id(),
+            device.create_bind_group(
+                "ssr_surface",
+                &cache.get_bind_group_layout(&pipeline.surface_layout),
+                &BindGroupEntries::single(normals_view),
+            ),
+        ));
+    }
     let trace_bindings = &entry.trace_bind_groups[entry.trace_bind_groups.len() - 1].1;
+    let Some((_, surface_bindings)) = entry.surface_bind_group.as_ref() else {
+        return;
+    };
 
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
@@ -690,6 +727,7 @@ fn pass(
                 });
             pass.set_pipeline(ht_render);
             pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
+            pass.set_bind_group(1, surface_bindings, &[]);
             pass.draw(0..3, 0..1);
         }
         {
@@ -730,6 +768,7 @@ fn pass(
             });
         pass.set_pipeline(render);
         pass.set_bind_group(0, trace_bindings, &[view_offset.offset]);
+        pass.set_bind_group(1, surface_bindings, &[]);
         pass.draw(0..3, 0..1);
     }
     time_span.end(ctx.command_encoder());
