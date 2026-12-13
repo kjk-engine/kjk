@@ -32,16 +32,6 @@ const HELPLESS: u32 = cc_flags::STUNNED
     | cc_flags::CHOKE
     | cc_flags::WHIRLWIND;
 
-/// How long a stun from Critical Strike or Sniper Shot lasts: 6 seconds.
-const STUN_MS: u64 = 6000;
-/// How near (m) a chase brings a character to a target it cannot see. The
-/// round stops the walk as soon as the character sees the target, so the
-/// chase ends here only when the target stays hidden all the way.
-const OUT_OF_SIGHT_CHASE_M: f32 = 1.0;
-
-/// How long a TSL Power Attack / Power Blast critical knockback lasts: 3 seconds.
-const KNOCKDOWN_MS: u64 = 3000;
-
 /// What one step of the combat tick knows besides the characters.
 pub struct Cx {
     pub now: u64,
@@ -170,7 +160,7 @@ fn step(
     }
     let moving = me.actor_flags & actor_flags::MOVING != 0;
     let manual_move = me.actor_flags & actor_flags::MANUAL_MOVE != 0;
-    crate::queue::follow_nav(st, moving);
+    crate::queue::follow_nav(st, moving, host.rules().nav_patience);
     // The player walking the leader by hand (WASD / stick) empties its queue.
     // Passive velocity, knockback, or post-stop momentum never cancels it.
     if player && manual_move && (st.queue_len > 0 || st.has(flags::AUTO_ATTACK)) {
@@ -691,7 +681,7 @@ fn deal(
             if save.saved {
                 cmd::feedback(host, target, feedback_kind::SAVED, 0);
             } else {
-                cmd::stun(host, target, STUN_MS);
+                cmd::stun(host, target, host.rules().stun_ms);
             }
         }
     }
@@ -719,7 +709,7 @@ fn deal(
             if save.saved {
                 cmd::feedback(host, target, feedback_kind::SAVED, 0);
             } else {
-                cmd::knockdown(host, target, KNOCKDOWN_MS);
+                cmd::knockdown(host, target, host.rules().knockdown_ms);
             }
         }
     }
@@ -1144,7 +1134,7 @@ fn attack_round(
                 let range = if has_los {
                     (me.main_range_m * 0.9).max(0.5)
                 } else {
-                    OUT_OF_SIGHT_CHASE_M
+                    host.rules().out_of_sight_chase_m
                 };
                 cmd::chase(host, id, target, range);
                 st.start_nav();
@@ -1231,7 +1221,7 @@ fn attack_round(
     }
     let anim = host.round_anim(id, target, feat_row, answer_kind, (st.rounds & 0xFF) as u8);
     if let Some(a) = anim {
-        round.retime(a.hit_ms);
+        round.retime(a.hit_ms, host.rules().swing_ms);
     }
 
     begin(host, cx, id, target, slot.kind, slot, st);

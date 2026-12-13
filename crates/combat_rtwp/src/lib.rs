@@ -99,10 +99,12 @@ pub const RULE_KEYS: [&str; 61] = [
     "free_item_cooldown_ms",
 ];
 
-/// The numbers of `rules/rtwp.toml`, in the order of [`RULE_KEYS`].
+/// The Classic combat rule numbers, populated from `data/rules/rtwp.toml`
+/// (with optional legacy `mods.kjk.kotor.classic_rtwp` overrides).
 #[derive(Clone, Copy, Debug)]
 pub struct Rules {
     pub round_ms: u64,
+    pub swing_ms: u32,
     pub stagger_ms: u64,
     pub combat_hold_ms: u64,
     /// How far a character looks for its next target when its target falls
@@ -110,10 +112,17 @@ pub struct Rules {
     pub sighted_cm: i32,
     /// The most attacks in one round, in KOTOR and in KOTOR 2.
     pub apr_cap: [u8; 2],
+    /// Arrival distance when chasing a target without line of sight (m).
+    pub out_of_sight_chase_m: f32,
+    /// Number of stationary ticks waited before clearing an ordered walk.
+    pub nav_patience: u8,
     pub max_blow: i32,
     /// An enemy pauses the game when it is less than this far from a
     /// character that a player controls (cm).
     pub pause_sight_cm: i32,
+    /// Maximum distance at which a detected mine triggers Mine Sighted in
+    /// KOTOR 2 (cm), matching `targeting.classic.keep_other_m_tsl`.
+    pub tsl_mine_sight_cm: i32,
     /// How long the party remembers that it saw an enemy, after the last one
     /// went out of view (ms).
     pub enemy_seen_ms: u64,
@@ -133,7 +142,7 @@ pub struct Rules {
     /// The Defense bonus that dodge effects add to a character counts up to
     /// this number in both KOTOR 1 and KOTOR 2. A dodge penalty counts in full.
     pub dodge_cap: i32,
-    /// KOTOR 2 Juyo critical confirmation bonus (`+4`).
+    /// KOTOR 2 Juyo critical confirmation bonus.
     pub crit_confirm_juyo_bonus_tsl: i32,
     /// KOTOR 2 Ignore Pain / Inner Strength I–III percent reduction.
     pub ignore_pain_share: [i32; 3],
@@ -144,6 +153,10 @@ pub struct Rules {
     /// and duration (ms).
     pub special_attack_defense: [i32; 3],
     pub special_attack_defense_ms: u64,
+    /// Critical Strike and Sniper Shot stun duration (ms).
+    pub stun_ms: u64,
+    /// KOTOR 2 Power Attack and Power Blast critical knockback duration (ms).
+    pub knockdown_ms: u64,
     /// Rapid Shot Defense and Attack penalties (positive magnitudes) and
     /// Rapid Shot weapon property attack ease.
     pub rapid_shot_defense: [i32; 3],
@@ -185,123 +198,277 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Self::from_numbers(&[])
+        Self::from_rule_book(&rules::DEFAULTS)
     }
 }
 
 impl Rules {
-    /// Reads the Classic rule numbers from `book` under `mods.kjk.kotor.classic_rtwp`,
-    /// falling back to the built-in default for any missing or out-of-range value.
+    /// Reads the Classic rule numbers from `book.rtwp` (and
+    /// `book.targeting.classic.keep_other_m_tsl`), applying any legacy
+    /// `mods.kjk.kotor.classic_rtwp` overrides on top when present.
     pub fn from_rule_book(book: &rules::RuleBook) -> Self {
-        let mut numbers = [f64::NAN; RULE_KEYS.len()];
-        for (slot, key) in numbers.iter_mut().zip(RULE_KEYS) {
-            *slot = book.mod_number(MOD_ID, key).unwrap_or(f64::NAN);
-        }
-        Self::from_numbers(&numbers)
-    }
-
-    /// Builds `Rules` from an ordered slice matching [`RULE_KEYS`].
-    /// Missing or out-of-range entries keep their defaults.
-    pub fn from_numbers(init: &[f64]) -> Self {
-        let mut numbers = [f64::NAN; 64];
-        for (slot, &value) in numbers.iter_mut().zip(init) {
-            *slot = value;
-        }
-        let pick = |i: usize, least: f64, most: f64, default: f64| {
-            let n = numbers[i];
-            if n.is_finite() && (least..=most).contains(&n) {
-                n
-            } else {
-                default
-            }
-        };
-        Rules {
-            round_ms: pick(0, 500.0, 60_000.0, 3000.0) as u64,
-            stagger_ms: pick(1, 0.0, 30_000.0, 1500.0) as u64,
-            combat_hold_ms: pick(2, 0.0, 600_000.0, 3500.0) as u64,
-            sighted_cm: (pick(3, 0.0, 200.0, 20.0) * 100.0) as i32,
-            apr_cap: [pick(4, 1.0, 6.0, 5.0) as u8, pick(5, 1.0, 6.0, 6.0) as u8],
-            max_blow: pick(6, 1.0, 100_000.0, 999.0) as i32,
-            pause_sight_cm: (pick(7, 0.0, 200.0, 30.0) * 100.0) as i32,
-            enemy_seen_ms: pick(8, 0.0, 600_000.0, 10_000.0) as u64,
-            door_delay_ms: pick(9, 0.0, 60_000.0, 5000.0) as u64,
-            door_recheck_ms: pick(10, 0.0, 60_000.0, 1000.0) as u64,
+        let rounds = &book.rtwp.rounds;
+        let pauses = &book.rtwp.pauses;
+        let rolls = &book.rtwp.rolls;
+        let feats = &book.rtwp.feats;
+        let party = &book.rtwp.party;
+        let mut out = Rules {
+            round_ms: rounds.round_ms,
+            swing_ms: rounds.swing_ms,
+            stagger_ms: rounds.stagger_ms,
+            combat_hold_ms: rounds.combat_hold_ms,
+            sighted_cm: (pauses.enemy_sighted_m * 100.0) as i32,
+            apr_cap: [rounds.apr_cap_k1, rounds.apr_cap_tsl],
+            out_of_sight_chase_m: rounds.out_of_sight_chase_m,
+            nav_patience: rounds.nav_patience,
+            max_blow: rolls.max_blow_damage,
+            pause_sight_cm: (pauses.enemy_sighted_pause_m * 100.0) as i32,
+            tsl_mine_sight_cm: (book.targeting.classic.keep_other_m_tsl * 100.0) as i32,
+            enemy_seen_ms: pauses.enemy_seen_ms,
+            door_delay_ms: pauses.door_delay_ms,
+            door_recheck_ms: pauses.door_recheck_ms,
             ranged_close_cm: [
-                (pick(11, 0.0, 100.0, 5.0) * 100.0) as i32,
-                (pick(12, 0.0, 100.0, 5.0) * 100.0) as i32,
+                (rolls.ranged_close_m * 100.0) as i32,
+                (rolls.ranged_close_tsl_m * 100.0) as i32,
             ],
-            sneak_range_cm: (pick(13, 0.0, 100.0, 10.0) * 100.0) as i32,
-            sneak_facing_deg: pick(14, 0.0, 90.0, 45.0) as f32,
-            dodge_cap: pick(15, 0.0, 100.0, 10.0) as i32,
-            crit_confirm_juyo_bonus_tsl: pick(16, 0.0, 20.0, 4.0) as i32,
+            sneak_range_cm: (rolls.sneak_range_m * 100.0) as i32,
+            sneak_facing_deg: rolls.sneak_facing_deg,
+            dodge_cap: rolls.dodge_cap,
+            crit_confirm_juyo_bonus_tsl: rolls.crit_confirm_juyo_bonus_tsl,
             ignore_pain_share: [
-                pick(17, 0.0, 100.0, 5.0) as i32,
-                pick(18, 0.0, 100.0, 10.0) as i32,
-                pick(19, 0.0, 100.0, 15.0) as i32,
+                feats.ignore_pain_share_1,
+                feats.ignore_pain_share_2,
+                feats.ignore_pain_share_3,
             ],
             force_jump_attack: [
-                pick(20, 0.0, 20.0, 0.0) as i32,
-                pick(21, 0.0, 20.0, 2.0) as i32,
-                pick(22, 0.0, 20.0, 4.0) as i32,
+                feats.force_jump_attack_1,
+                feats.force_jump_attack_2,
+                feats.force_jump_attack_3,
             ],
             force_jump_damage: [
-                pick(23, 0.0, 50.0, 0.0) as i32,
-                pick(24, 0.0, 50.0, 2.0) as i32,
-                pick(25, 0.0, 50.0, 4.0) as i32,
+                feats.force_jump_damage_1,
+                feats.force_jump_damage_2,
+                feats.force_jump_damage_3,
             ],
             special_attack_defense: [
-                pick(26, 0.0, 50.0, 5.0) as i32,
-                pick(27, 0.0, 50.0, 5.0) as i32,
-                pick(28, 0.0, 50.0, 5.0) as i32,
+                feats.special_attack_defense_1,
+                feats.special_attack_defense_2,
+                feats.special_attack_defense_3,
             ],
-            special_attack_defense_ms: pick(29, 0.0, 60_000.0, 3000.0) as u64,
+            special_attack_defense_ms: feats.special_attack_defense_ms,
+            stun_ms: feats.stun_ms,
+            knockdown_ms: feats.knockdown_ms,
             rapid_shot_defense: [
-                pick(30, 0.0, 50.0, 4.0) as i32,
-                pick(31, 0.0, 50.0, 2.0) as i32,
-                pick(32, 0.0, 50.0, 1.0) as i32,
+                feats.rapid_shot_defense_1,
+                feats.rapid_shot_defense_2,
+                feats.rapid_shot_defense_3,
             ],
             rapid_shot_attack: [
-                pick(33, 0.0, 50.0, 4.0) as i32,
-                pick(34, 0.0, 50.0, 2.0) as i32,
-                pick(35, 0.0, 50.0, 1.0) as i32,
+                feats.rapid_shot_attack_1,
+                feats.rapid_shot_attack_2,
+                feats.rapid_shot_attack_3,
             ],
-            rapid_shot_property_ease: pick(36, 0.0, 10.0, 1.0) as i32,
+            rapid_shot_property_ease: feats.rapid_shot_property_ease,
             dual_strike_attack: [
-                pick(37, 0.0, 20.0, 2.0) as i32,
-                pick(38, 0.0, 20.0, 4.0) as i32,
-                pick(39, 0.0, 20.0, 6.0) as i32,
+                feats.dual_strike_attack_1,
+                feats.dual_strike_attack_2,
+                feats.dual_strike_attack_3,
             ],
-            strength_offhand_share: pick(40, 0.0, 200.0, 50.0) as i32,
-            strength_two_hand_share: pick(41, 0.0, 300.0, 150.0) as i32,
-            sniper_property_attack_tsl: pick(42, 0.0, 20.0, 4.0) as i32,
-            bbd_reflect_margin: pick(43, 0.0, 30.0, 6.0) as i32,
-            bbd_force_redirection_bonus_tsl: pick(44, 0.0, 20.0, 3.0) as i32,
-            attack_effect_cap: [
-                pick(45, 0.0, 200.0, 20.0) as i32,
-                pick(46, 0.0, 200.0, 60.0) as i32,
-            ],
-            damage_effect_cap: [
-                pick(47, 0.0, 500.0, 36.0) as i32,
-                pick(48, 0.0, 500.0, 108.0) as i32,
-            ],
+            strength_offhand_share: rolls.strength_offhand_share,
+            strength_two_hand_share: rolls.strength_two_hand_share,
+            sniper_property_attack_tsl: feats.sniper_property_attack_tsl,
+            bbd_reflect_margin: rolls.bbd_reflect_margin,
+            bbd_force_redirection_bonus_tsl: rolls.bbd_force_redirection_bonus_tsl,
+            attack_effect_cap: [rolls.attack_effect_cap_k1, rolls.attack_effect_cap_tsl],
+            damage_effect_cap: [rolls.damage_effect_cap_k1, rolls.damage_effect_cap_tsl],
             misc_damage_crit_mult: [
-                pick(49, 0.0, 1.0, 1.0) >= 0.5,
-                pick(50, 0.0, 1.0, 0.0) >= 0.5,
+                rolls.misc_damage_crit_mult_k1,
+                rolls.misc_damage_crit_mult_tsl,
             ],
-            helpless_ac_penalty: pick(51, 0.0, 20.0, 4.0) as i32,
-            power_attack_shield_drain_tsl: pick(52, 0.0, 10.0, 1.0) as i32,
+            helpless_ac_penalty: rolls.helpless_ac_penalty,
+            power_attack_shield_drain_tsl: feats.power_attack_shield_drain_tsl,
             crush_opposition_passive: [
-                pick(53, 0.0, 20.0, 1.0) as i32,
-                pick(54, 0.0, 20.0, 2.0) as i32,
+                party.crush_opposition_passive_1,
+                party.crush_opposition_passive_2,
             ],
             inspire_followers_passive: [
-                pick(55, 0.0, 20.0, 1.0) as i32,
-                pick(56, 0.0, 20.0, 2.0) as i32,
+                party.inspire_followers_passive_1,
+                party.inspire_followers_passive_2,
             ],
-            easy_min_pc_damage_pct: pick(57, 0.0, 100.0, 50.0) as u32,
-            easy_max_npc_damage_pct: pick(58, 0.0, 100.0, 50.0) as u32,
-            pc_cha_attack_bonus_tsl: pick(59, 0.0, 1.0, 1.0) >= 0.5,
-            free_item_cooldown_ms: pick(60, 0.0, 60_000.0, 3000.0) as u64,
+            easy_min_pc_damage_pct: rolls.easy_min_pc_damage_pct,
+            easy_max_npc_damage_pct: rolls.easy_max_npc_damage_pct,
+            pc_cha_attack_bonus_tsl: party.pc_cha_attack_bonus_tsl,
+            free_item_cooldown_ms: party.free_item_cooldown_ms,
+        };
+        let mut overrides = [f64::NAN; RULE_KEYS.len()];
+        let mut any = false;
+        for (slot, key) in overrides.iter_mut().zip(RULE_KEYS) {
+            if let Some(value) = book.mod_number(MOD_ID, key) {
+                *slot = value;
+                any = true;
+            }
+        }
+        if any {
+            out.apply_numbers(&overrides);
+        }
+        out
+    }
+
+    /// Builds `Rules` from the rulebook defaults with overrides from an
+    /// ordered slice matching [`RULE_KEYS`].
+    pub fn from_numbers(init: &[f64]) -> Self {
+        let mut out = Self::default();
+        out.apply_numbers(init);
+        out
+    }
+
+    fn apply_numbers(&mut self, init: &[f64]) {
+        let pick = |i: usize, least: f64, most: f64| -> Option<f64> {
+            let n = *init.get(i)?;
+            (n.is_finite() && (least..=most).contains(&n)).then_some(n)
+        };
+        if let Some(n) = pick(0, 500.0, 60_000.0) {
+            self.round_ms = n as u64;
+        }
+        if let Some(n) = pick(1, 0.0, 30_000.0) {
+            self.stagger_ms = n as u64;
+        }
+        if let Some(n) = pick(2, 0.0, 600_000.0) {
+            self.combat_hold_ms = n as u64;
+        }
+        if let Some(n) = pick(3, 0.0, 200.0) {
+            self.sighted_cm = (n * 100.0) as i32;
+        }
+        if let Some(n) = pick(4, 1.0, 6.0) {
+            self.apr_cap[0] = n as u8;
+        }
+        if let Some(n) = pick(5, 1.0, 6.0) {
+            self.apr_cap[1] = n as u8;
+        }
+        if let Some(n) = pick(6, 1.0, 100_000.0) {
+            self.max_blow = n as i32;
+        }
+        if let Some(n) = pick(7, 0.0, 200.0) {
+            self.pause_sight_cm = (n * 100.0) as i32;
+        }
+        if let Some(n) = pick(8, 0.0, 600_000.0) {
+            self.enemy_seen_ms = n as u64;
+        }
+        if let Some(n) = pick(9, 0.0, 60_000.0) {
+            self.door_delay_ms = n as u64;
+        }
+        if let Some(n) = pick(10, 0.0, 60_000.0) {
+            self.door_recheck_ms = n as u64;
+        }
+        if let Some(n) = pick(11, 0.0, 100.0) {
+            self.ranged_close_cm[0] = (n * 100.0) as i32;
+        }
+        if let Some(n) = pick(12, 0.0, 100.0) {
+            self.ranged_close_cm[1] = (n * 100.0) as i32;
+        }
+        if let Some(n) = pick(13, 0.0, 100.0) {
+            self.sneak_range_cm = (n * 100.0) as i32;
+        }
+        if let Some(n) = pick(14, 0.0, 90.0) {
+            self.sneak_facing_deg = n as f32;
+        }
+        if let Some(n) = pick(15, 0.0, 100.0) {
+            self.dodge_cap = n as i32;
+        }
+        if let Some(n) = pick(16, 0.0, 20.0) {
+            self.crit_confirm_juyo_bonus_tsl = n as i32;
+        }
+        for k in 0..3 {
+            if let Some(n) = pick(17 + k, 0.0, 100.0) {
+                self.ignore_pain_share[k] = n as i32;
+            }
+            if let Some(n) = pick(20 + k, 0.0, 20.0) {
+                self.force_jump_attack[k] = n as i32;
+            }
+            if let Some(n) = pick(23 + k, 0.0, 50.0) {
+                self.force_jump_damage[k] = n as i32;
+            }
+            if let Some(n) = pick(26 + k, 0.0, 50.0) {
+                self.special_attack_defense[k] = n as i32;
+            }
+            if let Some(n) = pick(30 + k, 0.0, 50.0) {
+                self.rapid_shot_defense[k] = n as i32;
+            }
+            if let Some(n) = pick(33 + k, 0.0, 50.0) {
+                self.rapid_shot_attack[k] = n as i32;
+            }
+            if let Some(n) = pick(37 + k, 0.0, 20.0) {
+                self.dual_strike_attack[k] = n as i32;
+            }
+        }
+        if let Some(n) = pick(29, 0.0, 60_000.0) {
+            self.special_attack_defense_ms = n as u64;
+        }
+        if let Some(n) = pick(36, 0.0, 10.0) {
+            self.rapid_shot_property_ease = n as i32;
+        }
+        if let Some(n) = pick(40, 0.0, 200.0) {
+            self.strength_offhand_share = n as i32;
+        }
+        if let Some(n) = pick(41, 0.0, 300.0) {
+            self.strength_two_hand_share = n as i32;
+        }
+        if let Some(n) = pick(42, 0.0, 20.0) {
+            self.sniper_property_attack_tsl = n as i32;
+        }
+        if let Some(n) = pick(43, 0.0, 30.0) {
+            self.bbd_reflect_margin = n as i32;
+        }
+        if let Some(n) = pick(44, 0.0, 20.0) {
+            self.bbd_force_redirection_bonus_tsl = n as i32;
+        }
+        if let Some(n) = pick(45, 0.0, 200.0) {
+            self.attack_effect_cap[0] = n as i32;
+        }
+        if let Some(n) = pick(46, 0.0, 200.0) {
+            self.attack_effect_cap[1] = n as i32;
+        }
+        if let Some(n) = pick(47, 0.0, 500.0) {
+            self.damage_effect_cap[0] = n as i32;
+        }
+        if let Some(n) = pick(48, 0.0, 500.0) {
+            self.damage_effect_cap[1] = n as i32;
+        }
+        if let Some(n) = pick(49, 0.0, 1.0) {
+            self.misc_damage_crit_mult[0] = n >= 0.5;
+        }
+        if let Some(n) = pick(50, 0.0, 1.0) {
+            self.misc_damage_crit_mult[1] = n >= 0.5;
+        }
+        if let Some(n) = pick(51, 0.0, 20.0) {
+            self.helpless_ac_penalty = n as i32;
+        }
+        if let Some(n) = pick(52, 0.0, 10.0) {
+            self.power_attack_shield_drain_tsl = n as i32;
+        }
+        if let Some(n) = pick(53, 0.0, 20.0) {
+            self.crush_opposition_passive[0] = n as i32;
+        }
+        if let Some(n) = pick(54, 0.0, 20.0) {
+            self.crush_opposition_passive[1] = n as i32;
+        }
+        if let Some(n) = pick(55, 0.0, 20.0) {
+            self.inspire_followers_passive[0] = n as i32;
+        }
+        if let Some(n) = pick(56, 0.0, 20.0) {
+            self.inspire_followers_passive[1] = n as i32;
+        }
+        if let Some(n) = pick(57, 0.0, 100.0) {
+            self.easy_min_pc_damage_pct = n as u32;
+        }
+        if let Some(n) = pick(58, 0.0, 100.0) {
+            self.easy_max_npc_damage_pct = n as u32;
+        }
+        if let Some(n) = pick(59, 0.0, 1.0) {
+            self.pc_cha_attack_bonus_tsl = n >= 0.5;
+        }
+        if let Some(n) = pick(60, 0.0, 60_000.0) {
+            self.free_item_cooldown_ms = n as u64;
         }
     }
 }

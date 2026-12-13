@@ -209,17 +209,12 @@ pub fn switch_on(host: &mut Host<'_>, now: u64, others: &[(u32, u16)]) {
     state::write_party(host, memory, &before, others, now);
 }
 
-/// How far away a detected mine triggers Mine Sighted in KOTOR 2, in
-/// centimetres (matches `targeting.classic.keep_other_m_tsl`, because a mine
-/// is never marked as a hostile creature or hostile placeable).
-const TSL_MINE_SIGHT_CM: i32 = 1000;
-
 /// Maximum distance in centimetres at which a detected mine triggers Mine
 /// Sighted (strict `<`). KOTOR 1 uses `pause_sight_cm`; KOTOR 2 uses
-/// `TSL_MINE_SIGHT_CM`.
+/// `tsl_mine_sight_cm` (`targeting.classic.keep_other_m_tsl`).
 fn mine_sight_range_cm(host: &Host<'_>, tsl: bool) -> i32 {
     if tsl {
-        TSL_MINE_SIGHT_CM
+        host.rules().tsl_mine_sight_cm
     } else {
         host.rules().pause_sight_cm
     }

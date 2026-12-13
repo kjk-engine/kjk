@@ -1,9 +1,10 @@
 //! What keeps the book whole (the approved test `rulebook`, `cargo xtask
 //! rulebook`): every rule read by the code, and no number the sim plays by
 //! kept outside the book. A literal constant in `crates/sim`,
-//! `crates/sim_core` or `crates/mod_abi` is either a rule's alias or listed in
-//! `data/rules/not-rules.txt` with why it is no rule (a table's row, a bit
-//! flag, a format's version).
+//! `crates/sim_core`, `crates/mod_abi`, `crates/combat_api`,
+//! `crates/combat_rtwp_types`, or `crates/combat_rtwp` is either a rule's
+//! alias or listed in `data/rules/not-rules.txt` with why it is no rule (a
+//! table's row, a bit flag, a format's version).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -18,6 +19,12 @@ pub const SIM: &str = "crates/sim/src";
 pub const SIM_CORE: &str = "crates/sim_core/src";
 /// Where the sources of the mods' value types are, below the workspace root.
 pub const MOD_ABI: &str = "crates/mod_abi/src";
+/// Where the sources of the combat mode contract crate are, below the workspace root.
+pub const COMBAT_API: &str = "crates/combat_api/src";
+/// Where the sources of the Classic combat types crate are, below the workspace root.
+pub const COMBAT_RTWP_TYPES: &str = "crates/combat_rtwp_types/src";
+/// Where the sources of the Classic combat mode are, below the workspace root.
+pub const COMBAT_RTWP: &str = "crates/combat_rtwp/src";
 /// The constants that are no rules, below the workspace root.
 pub const NOT_RULES: &str = "data/rules/not-rules.txt";
 /// The workspace's own manifest, below the workspace root.
@@ -122,14 +129,22 @@ fn is_probe(file: &str) -> bool {
     file.contains("probes")
 }
 
-/// The constants `crates/sim`, `crates/sim_core` and `crates/mod_abi` write
-/// as a literal number (or an array or tuple of them), their probes left
+/// The constants `crates/sim`, `crates/sim_core`, `crates/mod_abi`,
+/// `crates/combat_api`, `crates/combat_rtwp_types`, and `crates/combat_rtwp`
+/// write as a literal number (or an array or tuple of them), their probes left
 /// out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
-    for path in [SIM, SIM_CORE, MOD_ABI]
-        .iter()
-        .flat_map(|dir| sources(&root.join(dir)))
+    for path in [
+        SIM,
+        SIM_CORE,
+        MOD_ABI,
+        COMBAT_API,
+        COMBAT_RTWP_TYPES,
+        COMBAT_RTWP,
+    ]
+    .iter()
+    .flat_map(|dir| sources(&root.join(dir)))
     {
         let file = path
             .strip_prefix(root)

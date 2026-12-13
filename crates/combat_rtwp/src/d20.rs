@@ -658,11 +658,11 @@ pub struct Round {
 
 impl Round {
     /// Updates every blow's `due_ms` using the queried animation's `first_hit_ms`.
-    pub fn retime(&mut self, first_hit_ms: u16) {
+    pub fn retime(&mut self, first_hit_ms: u16, swing_ms: u32) {
         if self.len == 0 {
             return;
         }
-        let spacing = SWING_MS / self.len as u32;
+        let spacing = swing_ms / self.len as u32;
         let first = match u32::from(first_hit_ms) {
             0 => spacing,
             hit_ms => hit_ms.min(spacing),
@@ -673,11 +673,8 @@ impl Round {
     }
 }
 
-/// The half of a round in which the attacker swings, in milliseconds.
-const SWING_MS: u32 = 1500;
-
 /// Rolls every attack of one round of `att` against `target` (spec sections
-/// 2 to 5). The blows land spread over the first 1.5 seconds of the round.
+/// 2 to 5). The blows land spread across `rules.swing_ms`.
 pub fn roll_round(
     host: &mut Host<'_>,
     att: &Side,
@@ -699,7 +696,7 @@ pub fn roll_round(
         len: 0,
         mods,
     };
-    let spacing = SWING_MS / total as u32;
+    let spacing = rules.swing_ms / total as u32;
     let first = match u32::from(input.first_hit_ms) {
         0 => spacing,
         hit_ms => hit_ms.min(spacing),
