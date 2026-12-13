@@ -1443,6 +1443,7 @@ fn spawn(
     // The area's flora (`flora`) draws its layers from its sheet; without
     // a file, a prototype shape may be asked for, for a test.
     let flora = grass.flora.as_ref();
+    let clock = std::time::Instant::now();
     let (shapes, slots) = match flora {
         Some(flora) => match crate::grass_blades::Shapes::flora(flora, art, grass.quad_size) {
             Some(shapes) => {
@@ -1461,12 +1462,14 @@ fn spawn(
             Vec::new(),
         ),
     };
+    info!("flora timing: shapes {} ms (cumulative, spawn)", clock.elapsed().as_millis());
     // The flora's plants follow the ground (`flora::Layer::choose`): the
     // light under each tuft, ranked across the area, and its fields.
     let flora_kinds: Vec<Option<Vec<u8>>> = match (flora, &shapes) {
         (Some(flora), Some(_)) => choose_plants(loaded, grass, flora),
         _ => Vec::new(),
     };
+    info!("flora timing: choose {} ms (cumulative, spawn)", clock.elapsed().as_millis());
     // Each group of the flora's kinds (`grass_blades::Shapes::split`) is
     // drawn apart: the sheet's cards, and each kind that is a real mesh or
     // blades, with its own shapes and picture.
@@ -1491,6 +1494,7 @@ fn spawn(
             ))
         })
         .collect();
+    info!("flora timing: groups {} ms (cumulative, spawn)", clock.elapsed().as_millis());
     let mut floor_colours = crate::grass_blades::FloorColours::default();
     // A test (`KJK_FLORA_LOG`): each group's draws, plants and triangles.
     let mut drawn_counts = vec![(0usize, 0usize, 0usize); groups.len()];
@@ -1711,6 +1715,7 @@ fn spawn(
             commands.entity(root).add_child(entity);
         }
     }
+    info!("flora timing: spawned {} ms (cumulative, spawn)", clock.elapsed().as_millis());
     if std::env::var_os("KJK_FLORA_LOG").is_some() {
         for (group, (draws, plants, triangles)) in drawn_counts.iter().enumerate() {
             let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {

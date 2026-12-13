@@ -3629,7 +3629,9 @@ pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no grass", scene.name))?;
     let (resolver, area) = (&source.resolver, source.area.as_ref());
     let area_data = Arc::clone(&scene.area_data);
+    let clock = std::time::Instant::now();
     let (mut grass, mut setup) = grass_setup(resolver, area, &area_data);
+    bevy::log::info!("flora timing: setup {} ms", clock.elapsed().as_millis());
     if let Some(drawn) = grass.as_mut() {
         let rooms = par_map(&area.rooms, |room| {
             let parsed = parsed_or_left_out_arc(resolver, &room.model)?;
@@ -3642,6 +3644,7 @@ pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
             };
             Some((grass, walk))
         });
+        bevy::log::info!("flora timing: rooms {} ms (cumulative)", clock.elapsed().as_millis());
         let mut area_walk = Vec::new();
         for (index, (room, built)) in area.rooms.iter().zip(rooms).enumerate() {
             let Some((grass, walk)) = built else {
@@ -3663,6 +3666,7 @@ pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
         if setup.shaped() {
             place_flora(resolver, area, drawn, &area_walk, setup.flora.take());
         }
+        bevy::log::info!("flora timing: placed {} ms (cumulative)", clock.elapsed().as_millis());
     }
     scene.grass = grass;
     Ok(())

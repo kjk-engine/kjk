@@ -629,9 +629,11 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
 /// that does not `lie` darkens toward its root, as its leaves shade it, and
 /// moves with the wind by its height.
 fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<Vec<ShapeVertex>>> {
+    let clock = std::time::Instant::now();
     let text = std::fs::read_to_string(path)
         .inspect_err(|why| warn!("flora mesh {}: {why}", path.display()))
         .ok()?;
+    let read = clock.elapsed();
     let (mut points, mut uvs, mut normals) =
         (Vec::<Vec3>::new(), Vec::<Vec2>::new(), Vec::<Vec3>::new());
     let mut objects: Vec<Vec<ShapeVertex>> = Vec::new();
@@ -699,6 +701,12 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
         }
     }
     objects.retain(|o| !o.is_empty());
+    info!(
+        "flora timing: mesh {}: read {} ms, parse {} ms",
+        path.display(),
+        read.as_millis(),
+        (clock.elapsed() - read).as_millis()
+    );
     (!objects.is_empty()).then_some(objects)
 }
 
