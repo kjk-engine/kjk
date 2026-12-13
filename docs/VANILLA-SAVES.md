@@ -313,7 +313,7 @@ kjk keeps one XP pool, which the player and every available companion use (`sim:
 The current player character is in one of three places.
 
 1. While a companion is in control (`PT_CONTROLLED_NP` is 0 or more), the real player character is in `pc.utc`. The current module's `Mod_PlayerList` has the controlled companion's live body.
-2. Otherwise, in an autosave, the player is in `pifo.ifo`'s `Mod_PlayerList`.
+2. Otherwise, in an autosave, the player is the first entry of `pifo.ifo`'s `Mod_PlayerList`. No `pifo.ifo` in the census has the field `Mod_IsPrimaryPlr`, so the reader cannot look for that flag there.
 3. Otherwise, the player is the entry of the current module's `Mod_PlayerList` with `Mod_IsPrimaryPlr` set.
 
 The K1 code confirms this order.
