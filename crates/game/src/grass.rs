@@ -1492,6 +1492,8 @@ fn spawn(
         })
         .collect();
     let mut floor_colours = crate::grass_blades::FloorColours::default();
+    // A test (`KJK_FLORA_LOG`): each group's draws, plants and triangles.
+    let mut drawn_counts = vec![(0usize, 0usize, 0usize); groups.len()];
     let art = images.add(grass_art(art, enhanced));
     let side = chunk_side().filter(|_| enhanced);
     let grass_on = display.is_none_or(|display| display.grass);
@@ -1647,6 +1649,9 @@ fn spawn(
                             / grass.quad_size.max(0.1)
                     });
                     let wide = grass.quad_size * tallest.max(1.3);
+                    drawn_counts[group].0 += 1;
+                    drawn_counts[group].1 += tufts.len();
+                    drawn_counts[group].2 += tufts.len() * shapes.vertices / 3;
                     let mut entity = commands.spawn((
                         GrassOf(patch.room),
                         GrassShaped,
@@ -1704,6 +1709,21 @@ fn spawn(
             let range = chunk_range(&bundle.3);
             let entity = commands.spawn((bundle, range)).id();
             commands.entity(root).add_child(entity);
+        }
+    }
+    if std::env::var_os("KJK_FLORA_LOG").is_some() {
+        for (group, (draws, plants, triangles)) in drawn_counts.iter().enumerate() {
+            let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {
+                f.kinds
+                    .iter()
+                    .zip(&group_of)
+                    .filter(|(_, g)| **g == group)
+                    .map(|(k, _)| k.name.as_str())
+                    .collect()
+            });
+            info!(
+                "flora group {group} {names:?}: {draws} draws, {plants} plants, {triangles} triangles"
+            );
         }
     }
 }
