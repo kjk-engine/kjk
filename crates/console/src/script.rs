@@ -407,8 +407,7 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 of.to_ascii_lowercase(),
             ),
             ("film", [amount, name, fps]) => {
-                let usage =
-                    "a film on its own clock is film DURATION NAME FPSfps, like film 80s pad 30fps";
+                let usage = "a film on its own clock is film DURATION NAME FPSfps, with FPS from 16 to 120, like film 80s pad 30fps";
                 let Some(WaitFor::Time(duration)) = wait_for(amount) else {
                     return Err(error(usage));
                 };
@@ -417,7 +416,7 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 let fps = fps
                     .strip_suffix("fps")
                     .and_then(|fps| fps.parse::<u32>().ok())
-                    .filter(|fps| (1..=120).contains(fps))
+                    .filter(|fps| (FILM_FPS_LEAST..=120).contains(fps))
                     .ok_or_else(|| error(usage))?;
                 let frames = (duration.as_secs_f64() * f64::from(fps)).round().max(1.0) as u32;
                 Command::FilmFrames { name, frames, fps }
@@ -540,7 +539,7 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                     [fps] => fps
                         .parse()
                         .ok()
-                        .filter(|fps| (1..=120).contains(fps))
+                        .filter(|fps| (FILM_FPS_LEAST..=120).contains(fps))
                         .ok_or_else(|| error("record: fps is 1 to 120"))?,
                     _ => unreachable!("guarded"),
                 };
@@ -666,3 +665,9 @@ fn file_stem(name: &str) -> Option<String> {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ok.then(|| name.to_string())
 }
+
+/// The fewest frames a second a film on its own clock may have. The game
+/// catches up at most 8 of its 125 steps a second in one frame, which is
+/// 64 ms. A frame longer than that would leave the game behind the film's
+/// clock, so a frame must be at most 1/16 of a second.
+const FILM_FPS_LEAST: u32 = 16;

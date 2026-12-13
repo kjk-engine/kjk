@@ -44,10 +44,13 @@ impl CameraPath {
         if keys.windows(2).any(|pair| pair[1].at <= pair[0].at) {
             return Err("a path's keys must be in rising time".into());
         }
+        // Each yaw turns the short way from the one before. It moves by
+        // whole turns only, so two equal yaws stay exactly equal, and a
+        // held shot (`slope`) holds still.
         for index in 1..keys.len() {
             let before = keys[index - 1].yaw;
-            let turn = (keys[index].yaw - before + 180.0).rem_euclid(360.0) - 180.0;
-            keys[index].yaw = before + turn;
+            let turns = ((keys[index].yaw - before) / 360.0).round();
+            keys[index].yaw -= turns * 360.0;
         }
         Ok(CameraPath { keys })
     }
