@@ -515,18 +515,18 @@ fn feat_limits_unmet(facts: &ItemFacts, wearer: &Wearer, notice: &sim::notice::N
     if *notice != sim::notice::Notice::Line(refusals::FEAT) {
         return Vec::new();
     }
-    let feats: Vec<u16> = facts
-        .limits
-        .iter()
-        .filter_map(|limit| match limit {
-            Limit::Feat(feat) => Some(*feat),
-            _ => None,
-        })
+    let limits: Vec<Limit> = (facts.limits.iter())
+        .filter(|limit| matches!(limit, Limit::Feat(_)))
+        .cloned()
         .collect();
-    let limits: Vec<Limit> = feats.iter().copied().map(Limit::Feat).collect();
     match may_wear(&limits, wearer) {
         Ok(()) => Vec::new(),
-        Err(_) => feats,
+        Err(_) => (limits.iter())
+            .filter_map(|limit| match limit {
+                Limit::Feat(feat) => Some(*feat),
+                _ => None,
+            })
+            .collect(),
     }
 }
 
