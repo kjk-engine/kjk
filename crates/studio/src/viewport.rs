@@ -14,6 +14,34 @@ use crate::gizmos::gizmo_facing;
 use crate::state::{self, EditorState};
 use crate::ui::{Asset as StudioAsset, LABELS, Tool, UiState};
 
+/// Viewer mode's view (`EditorState::viewer`): the whole window, with no
+/// marker, label, gizmo or panel over it. For its first seconds a line
+/// says how to leave it.
+pub(crate) fn bare(root: &mut egui::Ui, state: &EditorState, ui_state: &mut UiState) {
+    egui::CentralPanel::default()
+        .frame(egui::Frame::NONE)
+        .show(root, |ui| {
+            let rect = ui.max_rect();
+            ui_state.viewport = rect;
+            ui.allocate_rect(rect, egui::Sense::click_and_drag());
+            if let Some(since) = state.viewer_since
+                && since.elapsed().as_secs_f32() < VIEWER_HINT_S
+            {
+                ui.painter().text(
+                    rect.center_top() + egui::vec2(0.0, 24.0),
+                    egui::Align2::CENTER_TOP,
+                    "Viewer mode. Press F11 to show the panels again.",
+                    egui::FontId::proportional(16.0),
+                    egui::Color32::WHITE,
+                );
+                ui.ctx().request_repaint();
+            }
+        });
+}
+
+/// How long viewer mode's hint shows, seconds.
+const VIEWER_HINT_S: f32 = 4.0;
+
 pub(crate) fn viewport(
     root: &mut egui::Ui,
     state: &mut EditorState,

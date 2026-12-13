@@ -678,6 +678,15 @@ pub(super) fn command_words(
             let by = (moved.as_vec3() - Vec3::from_array(middle)).to_array();
             state.apply_many(state.editor.moves_by(by));
         }
+        // Viewer mode: only the view, with no panel or editor overlay.
+        ["viewer", on @ ("on" | "off" | "toggle")] => {
+            let on = match *on {
+                "on" => true,
+                "off" => false,
+                _ => !state.viewer,
+            };
+            state.set_viewer(on);
+        }
         ["markers", kind, on @ ("on" | "off")] => {
             let kinds: Vec<Kind> = match *kind {
                 "all" => Kind::ALL.to_vec(),

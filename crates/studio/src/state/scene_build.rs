@@ -583,7 +583,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // A trigger's and an encounter's outline: a see-through floor of its
     // shape, a few centimetres up, moved with the object.
     for (entry_at, entry) in entries.iter().enumerate() {
-        if !matches!(entry.kind, Kind::Trigger | Kind::Encounter) {
+        if state.viewer || !matches!(entry.kind, Kind::Trigger | Kind::Encounter) {
             continue;
         }
         let outline = studio_core::git::outline(&state.editor.project.git, entry.kind, entry.index);
@@ -636,6 +636,10 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
             .push((Target::Lamp(at), models.into_iter().collect()));
     }
     for (at, shape) in state.editor.project.area_file.boxes.iter().enumerate() {
+        if state.viewer {
+            drawn.things.push((Target::Box(at), Vec::new()));
+            continue;
+        }
         let local = CollisionBox {
             centre: [0.0; 3],
             yaw: 0.0,
@@ -673,7 +677,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     }
 
     // The collision overlay.
-    if state.show_collision {
+    if state.show_collision && !state.viewer {
         textures.extend([WALK_FILL, SOLID_FILL, WALL_FILL]);
         if let Some(built) = state.collision() {
             let mut walk = Vec::new();
@@ -756,7 +760,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     // The navigation mesh, as play bakes it with the project's changes
     // (`studio_core::nav`).
     state.nav_facts = None;
-    if state.show_nav {
+    if state.show_nav && !state.viewer {
         textures.extend(NAV_ISLANDS);
         textures.extend([NAV_COVERED, NAV_HELD]);
         let boxes = state.editor.project.area_file.boxes.clone();
@@ -893,6 +897,7 @@ pub(super) fn draw(state: &mut EditorState) -> Result<LoadedScene, String> {
     state.built = state.editor.changes();
     state.followed = u64::MAX;
     state.shown_collision = state.show_collision;
+    state.shown_viewer = state.viewer;
     state.shown_nav = state.show_nav;
     state.redraws += 1;
     state.timings.redraw_ms = started.elapsed().as_secs_f32() * 1000.0;
@@ -1003,6 +1008,7 @@ pub(crate) fn redraw(
         || state.reload_asked
         || state.built != state.editor.changes()
         || state.shown_collision != state.show_collision
+        || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !stale || state.quiet < SETTLE_FRAMES || state.dragging {
@@ -1015,6 +1021,7 @@ pub(crate) fn redraw(
         || asked
         || state.reload_asked
         || state.shown_collision != state.show_collision
+        || state.shown_viewer != state.viewer
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
     if !others_stale && state.followed == state.editor.changes() {
@@ -1041,6 +1048,7 @@ pub(crate) fn redraw(
         state.show_nav,
         (state.light_view, state.bake.clone(), state.show_lights),
         measure,
+        state.viewer,
     );
     if !asked && state.draw_failed.as_ref() == Some(&wanted) {
         return;
