@@ -124,6 +124,9 @@ const ROW_END: f32 = 8.0;
 /// The outline of the chosen feat, in layout pixels.
 const FLOW_OUTLINE: f32 = 2.0;
 const FLOW_ARROW: f32 = 32.0;
+/// The frame KOTOR 2 draws round an item row's icon (its equip screen's
+/// `UIBIT_EQP_ITM1`), tinted as the row's border is.
+const ITEM_FRAME: &str = "uibit_eqp_itm1";
 const FLOW_BACK: &str = "uibit_abi_back";
 const FLOW_ARROW_IMAGE: &str = "uibit_abi_arrow";
 /// Both games' red (`CGuiInGame::COLOR_RED`): a feat that may not be
@@ -1865,14 +1868,20 @@ impl<'a> Painter<'a> {
         }
         let [l, t, w, h] = rect_of(proto);
         let mut gap = 0;
+        // An icon stands in KOTOR 2's own frame where the art has it, else
+        // in a square drawn as the row's border.
+        let shaped =
+            !item && row.icon.is_some() && self.textures.texture(self.source, ITEM_FRAME).is_some();
         if !item {
-            let mut square = proto.clone();
-            square.extent.width = h as i32;
-            let blank = ControlState {
-                text: Some(Vec::new()),
-                ..state.clone()
-            };
-            self.control(&square, &blank, out);
+            if !shaped {
+                let mut square = proto.clone();
+                square.extent.width = h as i32;
+                let blank = ControlState {
+                    text: Some(Vec::new()),
+                    ..state.clone()
+                };
+                self.control(&square, &blank, out);
+            }
             gap = ROW_GAP;
         }
         let lit = proto.hilight.as_ref().filter(|border| has_textures(border));
@@ -1889,6 +1898,9 @@ impl<'a> Painter<'a> {
                 base
             }
         };
+        if shaped {
+            self.image(self.source, ITEM_FRAME, [l, t, h, h], rgba(tint, 1.0), out);
+        }
         if let Some(frame) = &row.frame {
             self.image(Source::Campaign, frame, [l, t, h, h], rgba(tint, 1.0), out);
         }

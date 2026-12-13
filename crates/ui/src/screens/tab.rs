@@ -18,6 +18,9 @@ pub trait Page: Send + Sync {
     /// Its screen's name (as the bar's tabs name it).
     const NAME: &'static str;
     const LAYOUT: &'static str;
+    /// Its lists of items, whose rows are drawn as short as KOTOR 2's
+    /// (`screens::fit_item_rows`).
+    const ITEM_LISTS: &'static [&'static str] = &[];
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState;
     fn list_mode(&self, _list: &str) -> ListMode {
         ListMode::Select
@@ -268,6 +271,7 @@ impl<P: Page> Screen for Tab<P> {
     }
 
     fn fit_read(&mut self, gui: &mut Gui, _: &mut dyn Textures, _: Source) {
+        crate::screens::fit_item_rows(gui, P::ITEM_LISTS);
         self.page.fit_read(gui);
     }
 

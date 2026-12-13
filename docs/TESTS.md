@@ -485,6 +485,21 @@ check, as the games' executables hold their arrow. It checks the
 picture's size, its hotspot, its colours and its clear pixel, that a
 cursor group the executable lacks is none, and that bytes that are not an
 executable are refused.
+The check `item_rows_shorter` was added to `gui_layouts` on 2026-12-14
+and awaits approval. It checks that an item list's rows are made seven
+ninths as tall as the layout gives them, also when the list stands
+inside another control. It checks that a KOTOR 1 item row and a list that is not
+named keep their heights.
+The checks `equip_slot_hover` and `item_icon_frame` were added to
+`gui_layouts` on 2026-12-14 and await approval.
+`equip_slot_hover` checks that the slot under the pointer is named in the
+bar above the equip list, that the list shows only what that slot can
+equip (its "None" row with the `inone` icon, what it holds marked
+equipped), that it stays when the pointer leaves the slots, that a slot
+chosen shows the same list, and that an item for no slot looked at is
+never listed. `item_icon_frame` checks that an item row's icon is drawn in
+KOTOR 2's frame `uibit_eqp_itm1`, as tall and wide as the row, with no
+square, and that the square is drawn where the art lacks the frame.
 The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
 awaits approval. It checks that a list row with the look `over_frame`
 shows both its lines in a row whose frame has room inside it for one

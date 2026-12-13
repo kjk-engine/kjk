@@ -467,6 +467,213 @@ fn equip_double() -> Check {
     })
 }
 
+/// The equip page as KOTOR 2's: the slot under the pointer is
+/// named in the bar above the list (`LBL_SLOTNAME`), and the list shows
+/// what that slot can equip, never the whole inventory. Its list stays when
+/// the pointer leaves the slots. The "None" row shows KOTOR's slashed
+/// circle (`inone`).
+fn equip_slot_hover() -> Check {
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", root(640, 480, vec![]));
+    assets.layouts.insert(
+        "equip",
+        root(
+            640,
+            480,
+            vec![
+                button("BTN_INV_HEAD", [300, 100, 40, 40], b""),
+                button("BTN_INV_HANDS", [300, 200, 40, 40], b""),
+                super::vm_screens::label("LBL_SLOTNAME", 20),
+                list("LB_ITEMS", 200),
+                button("BTN_EQUIP", [0, 400, 80, 20], b""),
+            ],
+        ),
+    );
+    let owns = |item: u32, name: &[u8], slot: u32| Owned {
+        item,
+        slots: 1 << slot,
+        entry: Entry {
+            name: name.to_vec(),
+            icon: Some(format!("i{item}")),
+            ..Entry::default()
+        },
+        ..Owned::default()
+    };
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            id: 5,
+            worn: vec![(0, owns(9, b"Helmet", 0))],
+            owned: vec![
+                owns(10, b"Visor", 0),
+                owns(11, b"Gloves", 3),
+                owns(12, b"Robe", 1),
+            ],
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let seen = |stack: &Stack| {
+        let name = stack
+            .state_of("LBL_SLOTNAME", &vm)
+            .and_then(|state| state.strref);
+        let rows: Vec<(String, Option<String>)> = stack
+            .state_of("LB_ITEMS", &vm)
+            .and_then(|state| state.list)
+            .map(|list| {
+                list.rows
+                    .iter()
+                    .map(|row| {
+                        (
+                            String::from_utf8_lossy(&row.text).into_owned(),
+                            row.icon.clone(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or(Vec::new());
+        (name, rows)
+    };
+    let row = |name: &str, icon: &str| (name.to_string(), Some(icon.to_string()));
+    let mut stack = opened("equip", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &hover(320.0, 120.0));
+    let head = seen(&stack);
+    stack.step(&mut assets, &vm, &hover(320.0, 220.0));
+    let hands = seen(&stack);
+    stack.step(&mut assets, &vm, &hover(500.0, 420.0));
+    let away = seen(&stack);
+    stack.step(&mut assets, &vm, &click(320.0, 120.0));
+    let chosen = seen(&stack);
+    let robe = [&head, &hands, &away, &chosen]
+        .iter()
+        .any(|(_, rows)| rows.iter().any(|(name, _)| name == "Robe"));
+    check("equip_slot_hover", {
+        expect(
+            &format!("the head slot under the pointer: {head:?}"),
+            head == (
+                Some(31375),
+                vec![
+                    row("None", "inone"),
+                    row("Helmet\n(Equipped)", "i9"),
+                    row("Visor", "i10"),
+                ],
+            ),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the hands slot under the pointer: {hands:?}"),
+                hands == (Some(31383), vec![row("Gloves", "i11")]),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the pointer off the slots keeps the hands: {away:?}"),
+                away == hands,
+            )
+        })
+        .and_then(|()| expect(&format!("the head slot chosen: {chosen:?}"), chosen == head))
+        .and_then(|()| expect("the robe, for no slot looked at, never listed", !robe))
+        .map(|()| {
+            "a hovered slot is named and lists what it can equip, the None row with its icon".into()
+        })
+    })
+}
+
+/// An item row's icon stands in KOTOR 2's own frame (`uibit_eqp_itm1`), as
+/// tall and wide as the row, in place of a square drawn as the row's
+/// border; where the art lacks the frame, the square is drawn.
+fn item_icon_frame() -> Check {
+    use fmt_odyssey::gui::Border;
+    let drawn = |lacks: bool| {
+        let mut assets = Fake::new();
+        if lacks {
+            assets.missing.insert("uibit_eqp_itm1");
+        }
+        let mut items = list("LB_SHOPITEMS", 0);
+        if let Some(proto) = items.proto.as_deref_mut() {
+            proto.extent.height = 36;
+            proto.border = Some(Border {
+                corner: "sq_c".into(),
+                edge: "sq_e".into(),
+                fill: "sq_f".into(),
+                dimension: 2,
+                color: Some([1.0; 3]),
+                ..Border::default()
+            });
+        }
+        assets.layouts.insert(
+            "store",
+            root(
+                640,
+                480,
+                vec![
+                    items,
+                    list("LB_INVITEMS", 200),
+                    button("BTN_Accept", [0, 400, 80, 20], b""),
+                    button("BTN_Examine", [100, 400, 80, 20], b""),
+                    button("BTN_Cancel", [200, 400, 80, 20], b""),
+                ],
+            ),
+        );
+        let ware = Ware {
+            item: 1,
+            entry: Entry {
+                name: b"Medpac".to_vec(),
+                icon: Some("i_medpac".into()),
+                ..Entry::default()
+            },
+            price: 40,
+        };
+        let vm = ViewModel {
+            store: Some(StoreView {
+                store: 1,
+                stock: vec![ware],
+                credits: 500,
+                sells: true,
+                buys: true,
+                ..StoreView::default()
+            }),
+            ..ViewModel::default()
+        };
+        let mut stack = opened("store", &mut assets, &vm);
+        let frame = stack.step(&mut assets, &vm, &keys(&[]));
+        // The first row of the list at the top left: 28 tall, its icon's
+        // square 28 wide (the frame's quads are in the layout's pixels).
+        let quads: Vec<(String, [f32; 4])> = frame
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.quads)
+            .filter(|quad| quad.rect[1] >= -0.5 && quad.rect[1] < 28.0 && quad.rect[0] < 28.5)
+            .filter_map(|quad| Some((assets.named(quad.texture)?, quad.rect)))
+            .collect();
+        let shaped: Vec<[f32; 4]> = quads
+            .iter()
+            .filter(|(name, _)| name == "uibit_eqp_itm1")
+            .map(|(_, rect)| *rect)
+            .collect();
+        let square = quads.iter().any(|(name, _)| name.starts_with("sq_"));
+        let icon = quads.iter().any(|(name, _)| name == "i_medpac");
+        (shaped, square, icon)
+    };
+    let (framed, fallback) = (drawn(false), drawn(true));
+    check("item_icon_frame", {
+        expect(
+            &format!("the frame round the icon, no square: {framed:?}"),
+            framed.0.len() == 1
+                && (framed.0[0][2] - 28.0).abs() < 0.5
+                && (framed.0[0][3] - 28.0).abs() < 0.5
+                && !framed.1
+                && framed.2,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("without the frame's art, the square: {fallback:?}"),
+                fallback.0.is_empty() && fallback.1 && fallback.2,
+            )
+        })
+        .map(|()| "an item icon stands in KOTOR 2's frame, else in the square".into())
+    })
+}
+
 fn journal_opens_on_a_quest() -> Check {
     let mut assets = Fake::new();
     assets.layouts.insert("top", root(640, 480, vec![]));
@@ -599,6 +806,16 @@ fn store_vm() -> ViewModel {
     }
 }
 
+/// An item list at the top whose rows are 36 tall in the layout. The
+/// store draws them seven ninths as tall, 28 (`screens::fit_item_rows`).
+fn item_list(tag: &str) -> fmt_odyssey::gui::Control {
+    let mut list = list(tag, 0);
+    if let Some(proto) = list.proto.as_deref_mut() {
+        proto.extent.height = 36;
+    }
+    list
+}
+
 fn store_assets() -> Fake {
     let mut assets = Fake::new();
     let confirm = vec![
@@ -613,8 +830,8 @@ fn store_assets() -> Fake {
             640,
             480,
             vec![
-                list("LB_SHOPITEMS", 0),
-                list("LB_INVITEMS", 0),
+                item_list("LB_SHOPITEMS"),
+                item_list("LB_INVITEMS"),
                 button("BTN_Accept", [0, 400, 80, 20], b""),
                 button("BTN_Examine", [100, 400, 80, 20], b""),
                 button("BTN_Cancel", [200, 400, 80, 20], b""),
@@ -639,9 +856,9 @@ fn store_double() -> Check {
     let mut assets = store_assets();
     let vm = store_vm();
     let mut stack = opened("store", &mut assets, &vm);
-    // Row n of a list at the top: 20 high from 0.
+    // Row n of a list at the top: 28 high from 0.
     let twice = |stack: &mut Stack, assets: &mut Fake, row: f32| -> Vec<Frame> {
-        let at = click(50.0, 10.0 + 20.0 * row);
+        let at = click(50.0, 14.0 + 28.0 * row);
         vec![stack.step(assets, &vm, &at), stack.step(assets, &vm, &at)]
     };
     // The medpac, under the asking price: its first click only chooses
@@ -898,7 +1115,9 @@ fn save_load_click_select() -> Check {
 fn select_list_hover_tint() -> Check {
     use fmt_odyssey::gui::Border;
     let mut assets = Fake::new();
-    let mut proto = button("PROTOITEM", [0, 0, 200, 20], b"");
+    // 36 tall in the layout, drawn 28 tall as the store's item rows are
+    // (`screens::fit_item_rows`).
+    let mut proto = button("PROTOITEM", [0, 0, 200, 36], b"");
     proto.border = Some(Border {
         corner: "base_c".into(),
         edge: "base_e".into(),
@@ -962,7 +1181,7 @@ fn select_list_hover_tint() -> Check {
         .state_of("LB_SHOPITEMS", &vm)
         .and_then(|s| s.list)
         .and_then(|l| l.selected);
-    let hover_frame = stack.step(&mut assets, &vm, &hover(50.0, 30.0));
+    let hover_frame = stack.step(&mut assets, &vm, &hover(50.0, 42.0));
     let sel_after_hover = stack
         .state_of("LB_SHOPITEMS", &vm)
         .and_then(|s| s.list)
@@ -970,35 +1189,35 @@ fn select_list_hover_tint() -> Check {
     let last = hover_frame.layers.last();
     let row1_wash = last.is_some_and(|layer| {
         layer.quads.iter().any(|quad| {
-            quad.texture == TextureId::WHITE && quad.rect[1] >= 20.0 && quad.rect[1] < 40.0
+            quad.texture == TextureId::WHITE && quad.rect[1] >= 28.0 && quad.rect[1] < 56.0
         })
     });
     let row1_soft_glow = last.is_some_and(|layer| {
         layer.quads.iter().any(|quad| {
-            quad.rect[1] >= 20.0
-                && quad.rect[1] < 40.0
+            quad.rect[1] >= 28.0
+                && quad.rect[1] < 56.0
                 && assets.named(quad.texture).as_deref() == Some("hi_c")
                 && (quad.color[3] - 0.35).abs() < 1e-3
         })
     });
     let row1_full_hilight = last.is_some_and(|layer| {
         layer.quads.iter().any(|quad| {
-            quad.rect[1] >= 20.0
-                && quad.rect[1] < 40.0
+            quad.rect[1] >= 28.0
+                && quad.rect[1] < 56.0
                 && assets.named(quad.texture).as_deref() == Some("hi_c")
                 && quad.color[3] >= 0.99
         })
     });
     let row1_hi_fill = last.is_some_and(|layer| {
         layer.quads.iter().any(|quad| {
-            quad.rect[1] >= 20.0
-                && quad.rect[1] < 40.0
+            quad.rect[1] >= 28.0
+                && quad.rect[1] < 56.0
                 && assets.named(quad.texture).as_deref() == Some("hi_f")
         })
     });
     let row0_full = last.is_some_and(|layer| {
         layer.quads.iter().any(|quad| {
-            quad.rect[1] < 20.0
+            quad.rect[1] < 28.0
                 && assets.named(quad.texture).as_deref() == Some("hi_c")
                 && quad.color[3] >= 0.99
         })
@@ -1151,6 +1370,8 @@ pub(super) fn all() -> Vec<Check> {
         how_many(),
         terminal_click(),
         equip_double(),
+        equip_slot_hover(),
+        item_icon_frame(),
         journal_opens_on_a_quest(),
     ]
 }

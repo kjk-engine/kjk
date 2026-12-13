@@ -127,6 +127,16 @@ impl Screen for UpgradeSelect {
         "upgradesel"
     }
 
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[ITEMS]);
+    }
+
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
         let tag = control.tag.as_str();
         if let Some((_, kind)) = KINDS.iter().find(|(button, _)| *button == tag) {
@@ -494,6 +504,16 @@ impl Screen for Upgrade {
 
     fn layout(&self) -> &str {
         "upgrade"
+    }
+
+    /// Its item rows are as short as KOTOR 2's (`screens::fit_item_rows`).
+    fn fit_read(
+        &mut self,
+        gui: &mut fmt_odyssey::gui::Gui,
+        _: &mut dyn crate::draw::Textures,
+        _: crate::skin::Source,
+    ) {
+        crate::screens::fit_item_rows(gui, &[FITTING]);
     }
 
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {

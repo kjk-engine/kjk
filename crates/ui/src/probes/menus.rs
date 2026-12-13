@@ -4768,6 +4768,54 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
     )]
 }
 
+/// The rows of an item list made seven ninths as tall as the layout gives
+/// them (`screens::fit_item_rows`). The
+/// list may stand inside another control. A KOTOR 1 item row (`ProtoItem`)
+/// keeps its height, and so does a list that is not named.
+pub(super) fn item_rows_shorter() -> Vec<Check> {
+    let row = |kind: Kind| {
+        Box::new(Control {
+            kind,
+            ..button("PROTOITEM", [0, 0, 200, 64], b"")
+        })
+    };
+    let list = |tag: &str, kind: Kind| Control {
+        kind: Kind::ListBox,
+        proto: Some(row(kind)),
+        ..button(tag, [0, 0, 200, 300], b"")
+    };
+    let mut panel = button("PANEL", [0, 0, 640, 480], b"");
+    panel.children.push(list("LB_ITEMS", Kind::Button));
+    let mut layout = root(
+        640,
+        480,
+        vec![
+            panel,
+            list("LB_INVITEMS", Kind::ProtoItem),
+            list("LB_OTHER", Kind::Button),
+        ],
+    );
+    crate::screens::fit_item_rows(&mut layout, &["LB_ITEMS", "LB_INVITEMS"]);
+    let height = |tag: &str| {
+        layout
+            .find(tag)
+            .and_then(|list| list.proto.as_deref())
+            .map(|proto| proto.extent.height)
+    };
+    let heights = (
+        height("LB_ITEMS"),
+        height("LB_INVITEMS"),
+        height("LB_OTHER"),
+    );
+    vec![check("item_rows_shorter", {
+        expect(
+            &format!("rows of the item list, a KOTOR 1 item list and another list: {heights:?}"),
+            heights == (Some(50), Some(64), Some(64)),
+        )
+        .map(|()| "item rows 64 tall made 50 tall, seven ninths".into())
+    })]
+}
+
 /// The saves' screenshots (`assets::SHOT_PREFIX`):
 /// - a save's screenshot is read from `screen.png` in its folder, and a
 ///   name that reaches out of the saves' folder reads nothing;

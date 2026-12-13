@@ -152,8 +152,22 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   `Action::Watch`), where a click on the portrait beside it would
   make it lead; both name the member by its body (`MemberView::id`).
 - The inventory's and the store's filters sort items by kind
-  (`vm::ItemKind`, from the template). An item row shows its icon in a
-  square beside its name, as in KOTOR 2.
+  (`vm::ItemKind`, from the template). An item row shows its icon beside
+  its name in KOTOR 2's own frame (`uibit_eqp_itm1`, the frame its equip
+  screen draws round an item's icon), tinted as the row's border is: lit
+  with the row, warmer under the pointer, red where refused. Where the
+  layout's art lacks that frame, the icon stands in a square drawn as the
+  row's border.
+- The rows of the item lists are seven ninths as tall as their layout
+  gives them (`screens::fit_item_rows`). This covers the Equip and
+  Inventory pages, the store, the container, the upgrade screens and the
+  workbench. KOTOR 2 draws its save rows at about five ninths of the
+  height kjk's layout gives them, which made item rows too short, and the
+  full height looked too tall, so the share is halfway between. It has not
+  been measured on an item list. The icon beside each row's words is as
+  tall as its row, so it shrinks with it. A KOTOR 1 item row
+  (`ProtoItem`) keeps its height. The save list's rows keep the height
+  their layout gives them.
 - The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
   campaign). The loading screen is the campaign's own layout, so it shows
   the campaign's own logo.
@@ -1135,9 +1149,14 @@ Running and checking:
   (the key in the highlight colour, what it does, its state at the right:
   the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
-after "None" and, on a line of its own, what the slot holds marked
-"(Equipped)" (choosing that row changes nothing; the list's rows grow to
-their text, `ListView::fit` with `pick`); Escape (a pad's B) with a slot's list open goes back to the slots, as
+after "None" (with KOTOR's slashed circle, `inone`, as its icon) and, on a
+line of its own, what the slot holds marked "(Equipped)" (choosing that
+row changes nothing; the list's rows grow to their text, `ListView::fit`
+with `pick`). As in KOTOR 2, the slot under the pointer (or the pad's
+cursor) is named in the bar above the list (`LBL_SLOTNAME`), and while no
+slot is chosen the list shows what that slot can equip, never the whole
+inventory; it stays when the pointer leaves the slots, so it can be
+scrolled, and is empty until a slot has been looked at; Escape (a pad's B) with a slot's list open goes back to the slots, as
 the page's Back button does there, and leaves the menu open; on the slots it
 closes the menu, as Close does (`equip_back_key_returns_to_slots`). Equip wears the chosen one on the member the bar's portraits bring up
 (`GameAction::Equip { who, .. }` → `Action::EquipOn`) when the bar marks

@@ -45,6 +45,9 @@ pub(super) struct Fake {
     pub(super) recoloured_skin: bool,
     /// Every texture asked for, with the source it was read from, in order.
     pub(super) asked: Vec<(Source, String)>,
+    /// More texture names the art lacks, which a probe adds (beside every
+    /// name starting "missing").
+    pub(super) missing: BTreeSet<&'static str>,
 }
 
 impl Fake {
@@ -64,6 +67,7 @@ impl Fake {
             fonts: BTreeSet::new(),
             recoloured_skin: false,
             asked: Vec::new(),
+            missing: BTreeSet::new(),
         }
     }
 
@@ -78,7 +82,7 @@ impl Fake {
 impl Textures for Fake {
     fn texture(&mut self, source: Source, name: &str) -> Option<TextureId> {
         self.asked.push((source, name.to_string()));
-        if name.starts_with("missing") {
+        if name.starts_with("missing") || self.missing.contains(name) {
             return None;
         }
         let next = TextureId(self.names.len() as u32 + 1);
