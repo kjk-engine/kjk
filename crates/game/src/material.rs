@@ -38,8 +38,9 @@ use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResources, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction,
     OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
-    SamplerBindingType, ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureSampleType,
-    TextureViewDimension, UnpreparedBindingResource,
+    Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType,
+    SpecializedMeshPipelineError, TextureSampleType, TextureViewDimension,
+    UnpreparedBindingResource,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
@@ -1866,7 +1867,6 @@ pub struct WeatherBound {
     #[uniform(36)]
     params: WeatherParams,
     #[texture(37, filterable = false)]
-    #[sampler(39, sampler_type = "non_filtering")]
     rain_map: Handle<Image>,
     #[storage(38, read_only)]
     rain_map_params: Handle<ShaderBuffer>,
@@ -1962,6 +1962,23 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
     ]
 }
 
+/// The binding of the rain map's sampler (`odyssey.wesl`'s
+/// `rain_map_sampler`), which `as_bind_group` adds to `WeatherBound`'s.
+const RAIN_MAP_SAMPLER_BINDING: u32 = 39;
+
+/// The rain map's sampler: nearest, so it does not filter.
+fn rain_map_sampler(device: &RenderDevice) -> Sampler {
+    static SAMPLER: std::sync::OnceLock<Sampler> = std::sync::OnceLock::new();
+    SAMPLER
+        .get_or_init(|| {
+            device.create_sampler(&SamplerDescriptor {
+                label: Some("rain_map_sampler"),
+                ..Default::default()
+            })
+        })
+        .clone()
+}
+
 /// `WeatherBound`'s bindings, read by the fragment stage alone.
 fn weather_entries() -> [BindGroupLayoutEntry; 6] {
     [
@@ -1996,7 +2013,7 @@ fn weather_entries() -> [BindGroupLayoutEntry; 6] {
             count: None,
         },
         BindGroupLayoutEntry {
-            binding: 39,
+            binding: RAIN_MAP_SAMPLER_BINDING,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
             count: None,
@@ -2218,6 +2235,16 @@ impl AsBindGroup for OdysseyMaterial {
         }
         if let Some(weather) = weather {
             weather.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+            // The rain map's gathers take a sampler that does not filter.
+            // Bevy's `#[sampler]` would refuse one for a 32-bit float map on
+            // a card that can filter it, so it is bound here.
+            builder.binding_resources.0.push((
+                RAIN_MAP_SAMPLER_BINDING,
+                UnpreparedBindingResource::Sampler(
+                    SamplerBindingType::NonFiltering,
+                    rain_map_sampler(device),
+                ),
+            ));
         }
         // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
         // card yet, and makes the bind group anew once it is. This bind
