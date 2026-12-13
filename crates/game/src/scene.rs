@@ -464,6 +464,10 @@ impl Plugin for ScenePlugin {
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
             ))
+            .add_plugins((
+                crate::detail_normals::DetailNormalsPlugin,
+                crate::surroundings::SurroundingsPlugin,
+            ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
             .add_systems(
@@ -2148,6 +2152,8 @@ pub(crate) struct Spawner<'t> {
     /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
     mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
     rest_box: Option<(Vec3, Vec3)>,
+    /// The glow maps, height maps and paint coats of its materials.
+    pub(crate) maps: crate::material_maps::AreaMaps,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2173,6 +2179,10 @@ pub struct SharedImages {
     /// Cut-out images that spawns reserved and a material uses. The
     /// `build_cutouts` system builds them before the frame is drawn.
     cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+    /// The area's look of the maps and its prepared height maps
+    /// (`material_maps::AreaMaps::of_area`). Everything spawned in the area
+    /// later draws its maps with them too.
+    maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -2434,7 +2444,13 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        Self::with_images(textures, handles, area, images, Some(shared))
+        let mut spawner = Self::with_images(textures, handles, area, images, Some(shared));
+        spawner.maps = shared
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .share();
+        spawner
     }
 
     fn with_images(
@@ -2478,6 +2494,7 @@ impl<'t> Spawner<'t> {
             stunt_nodes: std::collections::HashSet::new(),
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
+            maps: crate::material_maps::AreaMaps::default(),
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -3140,7 +3157,7 @@ impl<'t> Spawner<'t> {
                     let (bump_handle, bump_is_normal, bump_scale) = if water_opt.is_none() {
                         let scale = diffuse.and_then(|facts| facts.bump_scale);
                         if let Some((normal_handle, normal_ir)) = texture.and_then(|name| {
-                            let companion = format!("{}_n", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_n");
                             Some((
                                 textures.get(companion.as_str()).cloned()?,
                                 self.irs.get(companion.as_str()),
@@ -3169,7 +3186,7 @@ impl<'t> Spawner<'t> {
                     };
                     let rm_handle = if water_opt.is_none() {
                         texture.and_then(|name| {
-                            let companion = format!("{}_rm", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_rm");
                             textures.get(companion.as_str()).cloned()
                         })
                     } else {
@@ -3178,6 +3195,34 @@ impl<'t> Spawner<'t> {
                     let dir_handle = lightmap.and_then(|name| {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
+                    });
+                    // Water, including the opaque water and the shore that
+                    // modern water draws, has its own surface and none of the
+                    // maps. A surface whose texels' alpha cuts holes in it
+                    // takes no height map: the depth prepass cuts the holes
+                    // where the texture lies, not where the height map
+                    // shifts it. A mesh that fades and whose animation
+                    // brings its alpha back to 1 is drawn whole with the
+                    // same maps, so its whole surface counts too.
+                    let any_water = water_opt.is_some()
+                        || material::is_opaque_water(texture, diffuse)
+                        || material::is_shore_water(texture, diffuse);
+                    let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
+                    let holes = !opaque
+                        && [Some(surface), whole, keyed_whole]
+                            .into_iter()
+                            .flatten()
+                            .any(|surface| {
+                                matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
+                            });
+                    let maps = texture.filter(|_| !any_water).and_then(|name| {
+                        self.maps.of(
+                            name,
+                            rm_handle.is_some(),
+                            !holes,
+                            |companion| textures.get(companion).cloned(),
+                            self.irs,
+                        )
                     });
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
@@ -3198,6 +3243,7 @@ impl<'t> Spawner<'t> {
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
+                    .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
@@ -4002,6 +4048,19 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
+    if !loaded.name.is_empty() {
+        spawner.maps = crate::material_maps::AreaMaps::of_area(
+            loaded.look.as_deref(),
+            &loaded.models,
+            &loaded.textures,
+            |aux| images.add(material_image(aux)),
+        );
+        *loaded
+            .images
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
+    }
     spawner.in_scene_textures = true;
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;

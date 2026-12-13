@@ -313,9 +313,19 @@ pub struct PipelineCache {
     pub(crate) synchronous_pipeline_compilation: bool,
     /// If `true`, the shader cache needs to be repopulated from the main world's `Assets<Shader>`.
     needs_shader_reload: bool,
+    /// kjk: the function every render pipeline of this cache passes through
+    /// when it is queued (`set_render_pipeline_hook`).
+    render_pipeline_hook: Option<fn(&mut RenderPipelineDescriptor)>,
 }
 
 impl PipelineCache {
+    /// kjk: sets a function that every render pipeline this cache queues
+    /// passes through, before it is cached and created. A later call
+    /// replaces it. Pipelines queued before the call are left as they are.
+    pub fn set_render_pipeline_hook(&mut self, hook: fn(&mut RenderPipelineDescriptor)) {
+        self.render_pipeline_hook = Some(hook);
+    }
+
     /// Sets the `wgpu::PipelineCache` passed to every render, compute and mesh
     /// pipeline created by this cache.
     pub fn set_wgpu_pipeline_cache(&self, cache: Option<Arc<wgpu::PipelineCache>>) {
@@ -378,6 +388,7 @@ impl PipelineCache {
             global_shader_defs,
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
+            render_pipeline_hook: None,
         }
     }
 
@@ -525,8 +536,11 @@ impl PipelineCache {
     /// [`get_render_pipeline()`]: PipelineCache::get_render_pipeline
     pub fn queue_render_pipeline(
         &self,
-        descriptor: RenderPipelineDescriptor,
+        mut descriptor: RenderPipelineDescriptor,
     ) -> CachedRenderPipelineId {
+        if let Some(hook) = self.render_pipeline_hook {
+            hook(&mut descriptor);
+        }
         let mut new_pipelines = self
             .new_pipelines
             .lock()
