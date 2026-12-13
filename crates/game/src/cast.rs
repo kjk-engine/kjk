@@ -6514,10 +6514,15 @@ fn place<T: Transforms>(
             // neck yaw (`heading: Some(0.0)`, `head_only: true`) and steer the
             // head smoothly onto the player's cursor / crosshair when no NPC
             // conversation or glance look is active.
+            // Keep ~72% gaze stabilization during directional mocap so sideways
+            // strafe neck twist is cancelled while ~28% of the clip's natural
+            // stride pitch nod, shoulder roll, and micro-yaw stays alive
+            // (real human VOR stabilizes the eyes rather than gimbal-locking
+            // the skull rigidly to 0°).
             let dl_active = dl_weight > under;
             let level = Hold {
                 heading: dl_active.then_some(0.0),
-                share: (under + dl_weight).min(1.0),
+                share: (under + dl_weight * 0.72).min(1.0),
                 alive: at.alive,
                 crouched: crouches(&at.state),
                 armed,

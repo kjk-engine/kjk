@@ -86,9 +86,9 @@ const RUN_STRIDE_BACK_M: f32 = 2.00;
 const MAX_CPS_FWD: f32 = 1.62;
 const MAX_CPS_SIDE: f32 = 1.48;
 const MAX_CPS_BACK: f32 = 1.40;
-const MAX_CPS_WALK_FWD: f32 = 0.90;
-const MAX_CPS_WALK_SIDE: f32 = 0.88;
-const MAX_CPS_WALK_BACK: f32 = 0.86;
+const MAX_CPS_WALK_FWD: f32 = 0.92;
+const MAX_CPS_WALK_SIDE: f32 = 0.90;
+const MAX_CPS_WALK_BACK: f32 = 0.88;
 /// Maximum facing catch-up rate (degrees/s) while moving.
 const TURN_DEG_S: f32 = 720.0;
 /// Idle turn-in-place deadzone (degrees): inside this angle from the planted
@@ -2030,10 +2030,10 @@ impl DirLoco {
         }
         let mut bob_dz = 0.0f32;
         if let Some(guard) = &self.floor_guard {
-            let walk_damp = 0.62 * (1.0 - self.effective_run_share);
-            let run_damp = 0.42 * self.effective_run_share;
-            let back_extra = (-self.rel_dir.cos()).max(0.0) * 0.20;
-            let bob_damp = (walk_damp + run_damp + back_extra).min(0.68)
+            let walk_damp = 0.25 * (1.0 - self.effective_run_share);
+            let run_damp = 0.16 * self.effective_run_share;
+            let back_extra = (-self.rel_dir.cos()).max(0.0) * 0.28;
+            let bob_damp = (walk_damp + run_damp + back_extra).min(0.55)
                 * self.move_share
                 * self.weight
                 * self.weight;
