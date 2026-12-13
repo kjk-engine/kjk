@@ -1464,7 +1464,7 @@ fn spawn(
         .iter()
         .map(|bytes| {
             buffers.add(ShaderBuffer::new(
-                bytes,
+                bytes.clone(),
                 RenderAssetUsages::RENDER_WORLD,
             ))
         })
@@ -1696,7 +1696,7 @@ fn spawn(
             let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {
                 f.kinds
                     .iter()
-                    .zip(&group_of)
+                    .zip(group_of.iter())
                     .filter(|(_, g)| **g == group)
                     .map(|(k, _)| k.name.as_str())
                     .collect()
