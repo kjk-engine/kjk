@@ -651,6 +651,21 @@ impl Story {
     /// leader's exact position are the write's, not the story's, and the
     /// arrival at a waypoint is a request to the restore, not a fact.
     pub fn compare(&self, other: &Story) -> (Vec<&'static str>, f32) {
+        let (before, after, off) = self.normalized(other);
+        (before.differing(&after), off)
+    }
+
+    /// The same as `compare`, with each entry that differs named on its
+    /// own (`Difference`), so that a check can tell one lost item from a
+    /// whole inventory changed.
+    pub fn differences(&self, other: &Story) -> (Vec<Difference>, f32) {
+        let (before, after, off) = self.normalized(other);
+        (before.entries_differing(&after), off)
+    }
+
+    /// `self` and `other` made ready to compare as `compare` describes, and
+    /// how far apart the leaders stand (metres).
+    fn normalized(&self, other: &Story) -> (Story, Story, f32) {
         let [a, b] = [self.place.position, other.place.position];
         let off = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         let [mut before, mut after] = [self.clone(), other.clone()];
@@ -663,11 +678,36 @@ impl Story {
         if self.schema < 2 {
             after.without_schema_2();
         }
+        // A story that kept nothing of the module the party is in (an
+        // original game's autosave made on the way into it) has it restored
+        // as the module places it, which loses nothing.
+        let place = self.place.module.to_ascii_lowercase();
+        if !self.visited.contains_key(&place) {
+            after.visited.remove(&place);
+        }
         // The destroyed are a set: a story of schema 1 listed the objects a
-        // restore made gone before the creatures.
+        // restore made gone before the creatures. The doors, locals,
+        // containers, stores, creatures and encounters of a module are sets
+        // too, as a translated story lists them in another order than
+        // `Story::of`.
         for story in [&mut before, &mut after] {
-            for kept in story.visited.values_mut() {
+            let place = story.place.module.clone();
+            let party = story.party.clone();
+            for (module, kept) in &mut story.visited {
                 kept.destroyed.sort();
+                // `Story::of` lists no door or placeable at state 0 and lock
+                // 0, as the module places it, and a translation may.
+                kept.doors
+                    .retain(|&(_, state, lock)| (state, lock) != (0, 0));
+                kept.doors.sort();
+                if *module == place {
+                    without_member_locals(&mut kept.locals, &party);
+                }
+                kept.locals.sort();
+                kept.contents.sort_by(|a, b| a.0.cmp(&b.0));
+                kept.stores.sort_by(|a, b| a.0.cmp(&b.0));
+                kept.creatures.sort_by(|a, b| a.key.cmp(&b.key));
+                kept.encounters.sort_by(|a, b| a.key.cmp(&b.key));
             }
         }
         // An item flag kept as none (a story from before the flags were
@@ -676,6 +716,19 @@ impl Story {
         for (holder, kept) in &before.items {
             if let Some(again) = after.items.get_mut(holder) {
                 blank_unkept(kept, again);
+            }
+        }
+        // `Story::of` writes no tag for an object made in a module the party
+        // has left, as it does not know it. A tag is compared only where
+        // both stories know it.
+        for (module, kept) in &mut before.visited {
+            let Some(again) = after.visited.get(module) else {
+                continue;
+            };
+            for (made, again) in kept.spawned.iter_mut().zip(&again.spawned) {
+                if again.tag.is_empty() {
+                    made.tag.clear();
+                }
             }
         }
         for (module, kept) in &before.visited {
@@ -700,9 +753,56 @@ impl Story {
             }
             for (made, again) in kept.spawned.iter().zip(again.spawned.iter_mut()) {
                 blank_unkept(&made.items, &mut again.items);
+                // A creature kept without its hit points has those its
+                // template places it with, which `Story::of` writes out.
+                if made.hp.is_none() {
+                    again.hp = None;
+                }
             }
         }
-        (before.differing(&after), off)
+        (before, after, off)
+    }
+
+    /// Each entry in which `self` and `other` differ, field by field as
+    /// `differing` names them. A global is named by its kind and name, a
+    /// character by its label (`player0`, `npc3`), an inventory by its
+    /// holder, and a module visited by its name and its part. A list
+    /// inside an entry, such as an inventory, says what one story has that
+    /// the other lacks.
+    pub fn entries_differing(&self, other: &Story) -> Vec<Difference> {
+        let json = |story: &Story| serde_json::to_value(story).unwrap_or_default();
+        let (a, b) = (json(self), json(other));
+        let mut out = Vec::new();
+        for field in self.differing(other) {
+            let (before, after) = (&a[field], &b[field]);
+            match field {
+                "globals" | "visited" => walk(&mut out, field, "", before, after, 2),
+                "items" | "place" => walk(&mut out, field, "", before, after, 1),
+                "party" => walk(&mut out, field, "", &by_label(before), &by_label(after), 2),
+                "journal" | "puppets" | "unescapable" | "unselectable" => {
+                    walk(&mut out, field, "", before, after, 0)
+                }
+                _ => {
+                    let values = |story: &Story| match field {
+                        "purse" => format!("{:?}", (story.gold, story.components, story.chemicals)),
+                        "reputation" => format!("{:?}", story.adjustments()),
+                        "hints" => format!("{:?}", story.hints.state()),
+                        "switched" => format!("{:?}", (story.switched, story.switched_xp)),
+                        "party settings" => {
+                            format!("{:?}", (story.solo, story.no_map, story.no_regen))
+                        }
+                        _ => json(story)[field].to_string(),
+                    };
+                    out.push(Difference {
+                        field,
+                        entry: String::new(),
+                        before: shortened(values(self)),
+                        after: shortened(values(other)),
+                    });
+                }
+            }
+        }
+        out
     }
 
     /// The top-level fields in which `self` and `other` differ.
@@ -765,6 +865,152 @@ impl Story {
             (kept.spawned, kept.contents, kept.stores, kept.encounters) = Default::default();
         }
     }
+}
+
+/// One entry in which two stories differ (`Story::entries_differing`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Difference {
+    /// The top-level field, as `Story::differing` names it.
+    pub field: &'static str,
+    /// The entry's name inside the field, its parts joined by dots, such
+    /// as `numbers.k_swg_helena` in `globals`, `npc3.hp` in `party` or
+    /// `end_m01aa.destroyed` in `visited`. Empty for a field compared
+    /// whole.
+    pub entry: String,
+    /// What each story has there. For a list, what each story has that
+    /// the other lacks.
+    pub before: String,
+    pub after: String,
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (field, entry) = (self.field, &self.entry);
+        let name = if entry.is_empty() {
+            field.to_string()
+        } else {
+            format!("{field} {entry}")
+        };
+        write!(f, "{name}: {} became {}", self.before, self.after)
+    }
+}
+
+/// The longest text a `Difference` keeps of a value, in characters.
+const DIFFERENCE_TEXT: usize = 300;
+
+fn shortened(text: String) -> String {
+    match text.char_indices().nth(DIFFERENCE_TEXT) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
+    }
+}
+
+/// The differences between `a` and `b` (the JSON of one field of two
+/// stories) at `path`, an object's keys followed `depth` levels down. A
+/// value missing on one side counts as empty.
+fn walk(
+    out: &mut Vec<Difference>,
+    field: &'static str,
+    path: &str,
+    a: &serde_json::Value,
+    b: &serde_json::Value,
+    depth: u8,
+) {
+    use serde_json::Value;
+    if a == b {
+        return;
+    }
+    let empty = Value::Null;
+    let object = |value: &Value| match value {
+        Value::Null => Some(serde_json::Map::new()),
+        _ => value.as_object().cloned(),
+    };
+    if depth > 0
+        && let (Some(left), Some(right)) = (object(a), object(b))
+    {
+        let mut keys: Vec<&String> = left.keys().chain(right.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        for key in keys {
+            let inner = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            let (a, b) = (
+                left.get(key).unwrap_or(&empty),
+                right.get(key).unwrap_or(&empty),
+            );
+            walk(out, field, &inner, a, b, depth - 1);
+        }
+        return;
+    }
+    let list = |value: &Value| match value {
+        Value::Null => Some(Vec::new()),
+        _ => value.as_array().cloned(),
+    };
+    let (before, after) = match (list(a), list(b)) {
+        (Some(left), Some(right)) => match (only_in(&left, &right), only_in(&right, &left)) {
+            (none, again) if none == "[]" && again == "[]" => (
+                format!("a list of {}", left.len()),
+                "the same list in another order".to_string(),
+            ),
+            lacking => lacking,
+        },
+        _ => (a.to_string(), b.to_string()),
+    };
+    out.push(Difference {
+        field,
+        entry: path.to_string(),
+        before: shortened(before),
+        after: shortened(after),
+    });
+}
+
+/// The elements of `a` that `b` lacks, counting copies, as JSON text.
+fn only_in(a: &[serde_json::Value], b: &[serde_json::Value]) -> String {
+    let mut left: Vec<&serde_json::Value> = b.iter().collect();
+    let mut lacking = Vec::new();
+    for value in a {
+        match left.iter().position(|other| *other == value) {
+            Some(at) => {
+                left.swap_remove(at);
+            }
+            None => lacking.push(value.to_string()),
+        }
+    }
+    format!("[{}]", lacking.join(", "))
+}
+
+/// A story's party (its JSON) as an object keyed by each character's label:
+/// `player<seat>`, `npc<number>`, or its template for neither.
+fn by_label(party: &serde_json::Value) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for character in party.as_array().into_iter().flatten() {
+        let label = match (character["seat"].as_u64(), character["npc"].as_u64()) {
+            (Some(seat), _) => format!("player{seat}"),
+            (None, Some(npc)) => format!("npc{npc}"),
+            _ => character["template"].as_str().unwrap_or("").to_string(),
+        };
+        out.insert(label, character.clone());
+    }
+    serde_json::Value::Object(out)
+}
+
+/// `locals` of the module the party is in, without those of a companion's
+/// own placement that its character in `party` lists too. A companion that
+/// the module places itself (Trask on the Endar Spire) is that placement's
+/// creature, so `Story::of` lists its locals twice, and a translation lists
+/// them once.
+fn without_member_locals(locals: &mut Vec<(OriginKey, u8, u32, i32)>, party: &[StoryCharacter]) {
+    locals.retain(|(key, kind, index, value)| {
+        !party.iter().any(|character| {
+            character.npc.is_some()
+                && key.kind == ObjectKind::Creature.name()
+                && character.template.eq_ignore_ascii_case(&key.template)
+                && character.locals.contains(&(*kind, *index, *value))
+        })
+    });
 }
 
 /// The flags of `again`'s items blanked where those of `kept`'s items, in

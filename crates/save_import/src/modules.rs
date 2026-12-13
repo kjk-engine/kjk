@@ -633,8 +633,8 @@ impl Maker<'_, '_, '_, '_> {
     }
 
     /// A door or placeable still standing that matched placement `number`:
-    /// its state and lock where they differ from the placement's, its
-    /// locals, and the items a container holds.
+    /// its state and lock where they differ from the placement's or are not
+    /// 0, its locals, and the items a container holds.
     fn door_or_placeable(&mut self, object: &AreaObject, number: usize, placed: &Placed) {
         let state = if placed.kind == ObjectKind::Door {
             object.raw.int("OpenState").unwrap_or(0).clamp(0, 2) as u8
@@ -651,16 +651,21 @@ impl Maker<'_, '_, '_, '_> {
             (false, true) => lock::UNLOCKED,
             _ => lock::PLACED,
         };
-        if state != placed.state || lock != lock::PLACED {
+        // A kjk story lists every door and placeable whose state or lock is
+        // not 0, as placed or not, so the translation lists them the same way.
+        if state != placed.state || lock != lock::PLACED || state != 0 {
             self.out
                 .module
                 .doors
                 .push((key(number, placed), state, lock));
         }
         self.keep_locals(number, &object.locals);
-        // Every container is kept, an empty one too: it was looted.
-        if placed.kind == ObjectKind::Placeable && object.raw.int("HasInventory").unwrap_or(0) != 0
-        {
+        // Every container is kept, an empty one too: it was looted. A
+        // placeable a script has made unusable (`HasInventory` 0) still
+        // holds the items it lists.
+        let container =
+            object.raw.int("HasInventory").unwrap_or(0) != 0 || !object.items.is_empty();
+        if placed.kind == ObjectKind::Placeable && container {
             let held = self.items.held(&[], &object.items, self.report);
             self.out.module.contents.push((key(number, placed), held));
         }

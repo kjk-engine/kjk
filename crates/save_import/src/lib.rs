@@ -4,11 +4,12 @@
 //!
 //! The import has three steps. The reader (`fmt_odyssey::save`) reads the
 //! save's files. This crate translates what it read into a story and a
-//! report, with kjk's install of the game (`Install`). A later step builds
-//! a kjk save from the story. Each part of the save is translated on its
+//! report, with kjk's install of the game (`Install`). The build step
+//! (`build`) makes a checked kjk save from the story. Each part of the save is translated on its
 //! own, and a broken part becomes a line of the report. Only a broken part
 //! the game cannot go on without refuses the import.
 
+pub mod build;
 mod characters;
 mod globals;
 pub mod install;

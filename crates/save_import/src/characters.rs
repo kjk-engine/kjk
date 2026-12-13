@@ -489,6 +489,12 @@ pub(crate) fn party(
                 .raw
                 .int("AIState")
                 .and_then(|style| i32::try_from(style).ok()),
+            // A story keeps the name, looks and portrait of a player only. A
+            // companion is made with those of its template.
+            name: String::new(),
+            appearance: 0,
+            gender: 0,
+            portrait: 0,
             ..character(creature, install, &who, report)
         };
         if character.leader {

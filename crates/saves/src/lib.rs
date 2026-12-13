@@ -169,6 +169,34 @@ pub struct Meta {
     /// time is unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub played: Option<u64>,
+    /// Where the save came from, when the save editor imported it from a
+    /// save of the original KOTOR or KOTOR 2. None for every save kjk made,
+    /// and left out of `meta.json` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
+}
+
+/// The record of a save imported from the original games
+/// (`docs/vanilla-save-import-plan.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Imported {
+    /// The game the original save is of, `k1` or `tsl`.
+    pub game: String,
+    /// The original save's name, as the original game listed it, and the
+    /// name of its folder.
+    pub save: String,
+    pub folder: String,
+    /// The mods the import found in the original save or in kjk's install,
+    /// by name.
+    pub mods: Vec<String>,
+    /// When the import ran, in Unix seconds.
+    pub date: u64,
+    /// The release of the save editor that imported it.
+    pub editor: String,
+    /// The file in kjk's `logs` folder that holds the import's full report.
+    /// Empty when the report was not written.
+    pub report: String,
 }
 
 /// The key the save screens group a save's character by: the number made
@@ -639,6 +667,51 @@ pub fn write_encoded(
         None => next_id_unlocked(root, "")?,
     };
     write_files_unlocked(root, &id, world, meta, story, None)?;
+    Ok(id)
+}
+
+/// `world` (a save as `sim::Save::encode` makes it) written as a new save
+/// with the number after the highest, with `meta`, the `story` of it, and
+/// the picture `shot` (a PNG, the save screens' `ui::assets::SHOT_FILE`) if
+/// there is one; its id. It never replaces a save: when a save of that
+/// number appears while it is written, nothing is written and it says so.
+pub fn write_new(
+    root: &Path,
+    world: &[u8],
+    meta: &Meta,
+    story: Option<&Story>,
+    shot: Option<&[u8]>,
+) -> Result<String, String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = next_id_unlocked(root, "")?;
+    let folder = checked(root, &id)?;
+    let fresh = beside(root, &id, FRESH);
+    let remove = |path: &Path| fs_retry(|| std::fs::remove_dir_all(path)).map_err(failed(path));
+    if fresh.exists() {
+        remove(&fresh)?;
+    }
+    std::fs::create_dir_all(&fresh).map_err(failed(&fresh))?;
+    let filled = fill(&fresh, world, meta, story, None).and_then(|()| match shot {
+        Some(bytes) => {
+            let path = fresh.join(ui::assets::SHOT_FILE);
+            std::fs::write(&path, bytes).map_err(failed(&path))
+        }
+        None => Ok(()),
+    });
+    // A save of this number made meanwhile, by another program, stays.
+    let filled = filled.and_then(|()| {
+        if folder.exists() {
+            Err(format!("save {id} appeared while the new save was written"))
+        } else {
+            fs_retry(|| std::fs::rename(&fresh, &folder)).map_err(failed(&folder))
+        }
+    });
+    if let Err(error) = filled {
+        let _ = remove(&fresh);
+        return Err(error);
+    }
     Ok(id)
 }
 

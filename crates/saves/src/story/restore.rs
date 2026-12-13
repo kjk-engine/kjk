@@ -545,6 +545,22 @@ impl Restore<'_> {
                 .unwrap_or_else(Sheet::commoner);
             let from = facts.map_or_else(Career::new, |facts| facts.classes.clone());
             let sheet = self.sheet(base, &from, &before, character, &label);
+            // The feats kjk grants a companion by its level
+            // (`catch_up_companion`), which the story did not list.
+            let granted: Vec<String> = sheet
+                .feats
+                .rows()
+                .filter(|feat| !character.feats.contains(feat))
+                .map(|feat| feat.to_string())
+                .collect();
+            if !granted.is_empty() {
+                self.lost.push(format!(
+                    "{label} ({}): given the feats {}, which kjk grants a companion of level {}",
+                    character.template,
+                    granted.join(", "),
+                    sheet.level
+                ));
+            }
             self.state.party.available.insert(
                 number,
                 Npc {
@@ -824,6 +840,30 @@ impl Restore<'_> {
         }
     }
 
+    /// Container or store `id`, of placement `key` in `module`, given the
+    /// `items` the story lists. The story does not say who emptied a
+    /// container it lists empty. The restore says the `leader` did, so a
+    /// story written again still keeps it empty.
+    fn hold(
+        &mut self,
+        module: &str,
+        key: &OriginKey,
+        id: u32,
+        items: &[StoryItem],
+        leader: Option<u32>,
+    ) {
+        self.give(
+            id,
+            items,
+            &format!("{module}: {} {}", key.kind, key.template),
+        );
+        if let (true, Some(leader)) = (items.is_empty(), leader) {
+            self.state
+                .last
+                .insert((id, sim::script::last::DISTURBED), leader);
+        }
+    }
+
     /// `items`, as the story lists them, made for `holder`, which `label`
     /// names in a line for an item neither the module nor the install has.
     fn give(&mut self, holder: u32, items: &[StoryItem], label: &str) {
@@ -947,6 +987,7 @@ impl Restore<'_> {
             let id = self.snapshot.entities[at].id.0;
             self.state.locals.insert((id, *kind, index), *value);
         }
+        let leader = self.leader_id();
         for (key, items) in kept.contents.iter().chain(&kept.stores) {
             let Some(at) = self.placement(key, moved) else {
                 self.unmatched(module, "container or store", key);
@@ -954,11 +995,7 @@ impl Restore<'_> {
             };
             let id = self.snapshot.entities[at].id.0;
             self.empty(id);
-            self.give(
-                id,
-                items,
-                &format!("{module}: {} {}", key.kind, key.template),
-            );
+            self.hold(module, key, id, items, leader);
         }
         let now = self.snapshot.time_ms;
         for encounter in &kept.encounters {
@@ -1209,18 +1246,7 @@ impl Restore<'_> {
             let Some(id) = self.left_holder(&mut left, module, "container or store", key) else {
                 continue;
             };
-            self.give(
-                id,
-                items,
-                &format!("{module}: {} {}", key.kind, key.template),
-            );
-            // The story does not say who emptied it. The restore says the
-            // leader did, so a story written again still keeps it empty.
-            if let (true, Some(leader)) = (items.is_empty(), leader) {
-                self.state
-                    .last
-                    .insert((id, sim::script::last::DISTURBED), leader);
-            }
+            self.hold(module, key, id, items, leader);
         }
         let now = self.snapshot.time_ms;
         for encounter in &kept.encounters {

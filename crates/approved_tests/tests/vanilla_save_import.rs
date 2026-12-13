@@ -12,6 +12,7 @@
 mod vanilla_gff;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use fmt_odyssey::ResType;
@@ -19,11 +20,12 @@ use fmt_odyssey::erf::ErfKind;
 use fmt_odyssey::gff::{GffStruct, GffValue, LocString};
 use save_import::{
     CreatureTemplate, Fact, Install, Library, ModuleFacts, ObjectTemplate, PAZAAK_CARDS, Placed,
-    Refusal, Report, TableRows, Translation,
+    Refusal, Report, TableRows, Translation, build,
 };
 use saves::story::{OriginKey, StoryCreature, StoryEncounter, StoryItem, StorySpawned};
+use sim::combat::Sheet;
 use sim::inventory::{Catalog, ItemFacts};
-use sim::module::{Global, ObjectKind, Repute};
+use sim::module::{Global, ObjectData, ObjectKind, Placement, Repute};
 use sim::pazaak::{Card, Decks};
 use sim::{lock, look};
 use vanilla_gff::*;
@@ -847,10 +849,15 @@ fn vanilla_save_translates_whole() {
             translation.header.name,
             format!("Test save{}", save_import::IMPORTED)
         );
-        // A module as the install places it has nothing to bring over.
+        // A module as the install places it has nothing to bring over. Its
+        // closed chest is listed only as a kjk story lists every door and
+        // placeable whose state is not 0.
         let module = &story.visited[here(game)];
         assert_eq!(module.destroyed, Vec::new());
-        assert_eq!(module.doors, Vec::new());
+        assert_eq!(
+            module.doors,
+            vec![(key(1, "placeable", "chest"), look::CLOSED, lock::PLACED)]
+        );
         assert_eq!(module.creatures, Vec::new());
         assert_eq!(module.roster.len(), module_facts().placements.len());
         // The report renders as plain text, grouped, with its warnings marked.
@@ -1949,5 +1956,290 @@ fn placements_listed_in_plan_order() {
             assert_eq!(listed, planned, "{module}");
             assert!(own <= listed.len(), "{module}");
         }
+    }
+}
+
+// --- The build step ------------------------------------------------------------
+//
+// The build step (`save_import::build`) restores a translated story in its
+// module, checks the restored world four ways, and writes a normal kjk save
+// into a new slot. Here the module is the proving ground named as the module
+// `here`, and the install's module places what that level places.
+
+/// The waypoint an autosave arrives at, one metre from the proving ground's
+/// entry.
+const ARRIVAL: &str = "start_point";
+
+/// The proving ground as the module `here` of `game`, with the waypoint
+/// `ARRIVAL` and the companion's template `p_comp0`.
+fn ground(game: Game) -> sim::Level {
+    let ground = sim::determinism::proving_ground_named(here(game));
+    let mut data = (**ground.module().expect("the proving ground has a module")).clone();
+    data.game = game.key().to_string();
+    let [x, y, z] = data.entry.position;
+    data.placements.push(Placement::Own(ObjectData {
+        kind: ObjectKind::Waypoint,
+        tag: ARRIVAL.into(),
+        ..ObjectData::unknown(ARRIVAL, [x + 1.0, y, z], 90.0)
+    }));
+    let companion = ObjectData::creature("comp0", "p_comp0", [0.0; 3], Sheet::dev_soldier());
+    let library =
+        sim::script::Library::new(Default::default(), Default::default(), Default::default())
+            .with_creatures([("p_comp0".to_string(), Arc::new(companion))].into());
+    ground.with_module(data).with_scripts(library)
+}
+
+/// The install of `game` whose module `here` places what `level` places.
+fn ground_setup(game: Game, level: &sim::Level) -> Setup {
+    let entry = &level.module().expect("the level has a module").entry;
+    let facts = ModuleFacts {
+        placements: level
+            .placed()
+            .iter()
+            .map(|facts| Placed {
+                template: facts.template.clone(),
+                yaw: facts.yaw,
+                state: facts.state,
+                ..placed(facts.kind, &facts.tag, facts.position)
+            })
+            .collect(),
+        entry: (entry.position, entry.yaw),
+        ..module_facts()
+    };
+    let mut setup = Setup::new(game);
+    setup.shelf.modules.insert(here(game).into(), facts);
+    setup
+}
+
+/// The default save of `game`, with the player at `level`'s entry and an
+/// area that lists the doors and triggers `level` places.
+fn ground_save(game: Game, level: &sim::Level) -> Save {
+    let mut save = Save::new(game);
+    let entry = level
+        .module()
+        .expect("the level has a module")
+        .entry
+        .position;
+    save.player = with(save.player.clone(), position(entry));
+    let of = |kind| {
+        level
+            .placed()
+            .iter()
+            .filter(move |facts| facts.kind == kind)
+    };
+    let doors = of(ObjectKind::Door)
+        .map(|facts| still(&facts.tag, facts.position, vec![]))
+        .collect();
+    let triggers = of(ObjectKind::Trigger)
+        .map(|facts| node(0, position(facts.position)[..3].to_vec()).with_tag(&facts.tag))
+        .collect();
+    save.area = vec![
+        ("Door List", list(doors)),
+        ("TriggerList", list(triggers)),
+        area_map(),
+    ];
+    save
+}
+
+/// An empty folder for the test `name`, of this run only.
+fn scratch(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kjk-import-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("the scratch folder is made");
+    dir
+}
+
+/// What the build step makes of `save` in `level`, with `setup`'s install,
+/// after `change` is made to the translation.
+fn build_of(
+    save: &Save,
+    setup: Setup,
+    level: &sim::Level,
+    change: impl FnOnce(&mut Translation),
+) -> Result<build::Built, build::Failure> {
+    let install = setup.install();
+    let vanilla = save.synthetic().read();
+    let mut translation = save_import::translate(&vanilla, &install);
+    assert_eq!(translation.report.refusal, None, "{}", translation.report);
+    change(&mut translation);
+    let editor = build::Editor {
+        build: Some("test".into()),
+        version: "0.0.0".into(),
+    };
+    build::build(&vanilla, &translation, &install, level, None, &editor)
+}
+
+/// The import of `save` into the saves folder `root`, with its log in
+/// `logs`: built, and written only when every check passed, as the save
+/// editor writes it.
+fn import(
+    save: &Save,
+    level: &sim::Level,
+    change: impl FnOnce(&mut Translation),
+    root: &std::path::Path,
+    logs: &std::path::Path,
+) -> Result<(build::Built, String), build::Failure> {
+    let built = build_of(save, ground_setup(save.game, level), level, change)?;
+    let id = build::write(&built, root, Some(logs), &built.text()).expect("the save is written");
+    Ok((built, id))
+}
+
+/// The names in `dir`, sorted.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A normal save, an autosave made on the way into the module, and a save
+/// made while a companion is in control are each built, checked and written
+/// as a new kjk save. The save holds the world, `meta.json` with the import's
+/// record, the story and the original save's picture. The report goes to the
+/// logs folder.
+#[test]
+fn build_writes_an_imported_save() {
+    type Change = fn(&mut Save, &sim::Level);
+    let cases: [(&str, Change); 3] = [
+        ("a normal save", |_, _| {}),
+        ("an autosave", |save, _| {
+            save.info = with(
+                save.info.clone(),
+                vec![
+                    ("PCAUTOSAVE", GffValue::Byte(1)),
+                    (
+                        "AUTOSAVEPARAMS",
+                        child(0, vec![("STARTWAYPOINT", text(ARRIVAL))]),
+                    ),
+                ],
+            );
+            save.pifo = Some(save.player.clone());
+        }),
+        ("a companion in control", |save, level| {
+            let entry = level.module().expect("a module").entry.position;
+            save.party = with(
+                save.party.clone(),
+                vec![("PT_CONTROLLED_NP", GffValue::Int(0))],
+            );
+            save.pc = Some(save.player.clone());
+            save.player = with(companion(), position(entry));
+        }),
+    ];
+    for game in GAMES {
+        let level = ground(game);
+        for (case, change) in cases {
+            let dir = scratch(&format!("{}-{}", game.key(), case.replace(' ', "-")));
+            let (root, logs) = (dir.join("saves"), dir.join("logs"));
+            let mut save = ground_save(game, &level);
+            change(&mut save, &level);
+            let (built, id) = import(&save, &level, |_| {}, &root, &logs)
+                .unwrap_or_else(|failure| panic!("{game:?}, {case}: {failure}"));
+            assert_eq!(id, "0001", "{case}");
+            let files = names_in(&root.join(&id));
+            for file in ["meta.json", "save.kjkv", "screen.png", "story.json"] {
+                assert!(files.iter().any(|name| name == file), "{case}: {files:?}");
+            }
+            let (_, meta) = saves::read(&root, &id).expect("the save reads back");
+            assert_eq!(meta.name, format!("Test save{}", save_import::IMPORTED));
+            assert_eq!(meta.game.as_deref(), Some(game.key()));
+            let character = meta.character.as_ref().expect("the made character");
+            assert_eq!(character.name, "Tester", "{case}");
+            let imported = meta.imported.as_ref().expect("the import's record");
+            assert_eq!(imported.folder, "000001 - Game0");
+            assert_eq!(imported.editor, "0.0.0");
+            assert_eq!(names_in(&logs), vec![imported.report.clone()], "{case}");
+            // Writing the story stamps it with the build and the time.
+            let story = saves::read_story(&root, &id).expect("the story reads back");
+            let unstamped = saves::story::Story {
+                build: String::new(),
+                saved: 0,
+                ..story.clone()
+            };
+            assert_eq!(unstamped, built.story, "{case}");
+            assert_eq!(story.gold, 1752, "{case}");
+            let shot = std::fs::read(root.join(&id).join("screen.png")).expect("the picture");
+            assert!(shot.starts_with(b"\x89PNG"), "{case}");
+            match case {
+                "an autosave" => {
+                    let waypoint = level
+                        .placed()
+                        .iter()
+                        .find(|facts| facts.tag == ARRIVAL)
+                        .expect("the waypoint")
+                        .position;
+                    let [a, b] = [story.place.position, save_import::box_of(waypoint)];
+                    let off = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt();
+                    assert!(off <= build::LEADER_SLACK_M, "{game:?}: {off} m away");
+                }
+                "a companion in control" => assert_eq!(story.switched, Some(0)),
+                _ => assert_eq!(story.switched, None),
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// A check that fails refuses the import and says which check and why, and
+/// nothing is written: neither a save nor a log.
+#[test]
+fn build_failure_writes_nothing() {
+    type Change = fn(&mut Translation);
+    let cases: [(Change, build::Check); 2] = [
+        // The rebuilt party holds other credits than the original save.
+        (
+            |translation| translation.story.gold += 5,
+            build::Check::Original,
+        ),
+        // The story is in another module than the one planned.
+        (
+            |translation| translation.story.place.module = "elsewhere".into(),
+            build::Check::Restore,
+        ),
+    ];
+    for game in GAMES {
+        let level = ground(game);
+        for (change, check) in cases {
+            let dir = scratch(&format!("{}-failure-{check:?}", game.key()));
+            let (root, logs) = (dir.join("saves"), dir.join("logs"));
+            let save = ground_save(game, &level);
+            let failure = match import(&save, &level, change, &root, &logs) {
+                Ok(_) => panic!("{game:?}: the check {check:?} passed"),
+                Err(failure) => failure,
+            };
+            assert_eq!(failure.check, check, "{failure}");
+            assert!(failure.to_string().contains(check.title()), "{failure}");
+            assert!(!root.exists() && !logs.exists(), "{check:?}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+/// An import never replaces a save. With the slots 0001 and 0003 taken, it
+/// writes 0004, and the saves there keep every byte.
+#[test]
+fn build_writes_a_new_slot() {
+    for game in GAMES {
+        let level = ground(game);
+        let dir = scratch(&format!("{}-slot", game.key()));
+        let (root, logs) = (dir.join("saves"), dir.join("logs"));
+        let taken = ["0001", "0003"];
+        for id in taken {
+            std::fs::create_dir_all(root.join(id)).expect("a slot");
+            std::fs::write(root.join(id).join("save.kjkv"), id).expect("a save");
+        }
+        let (_, id) = import(&ground_save(game, &level), &level, |_| {}, &root, &logs)
+            .unwrap_or_else(|failure| panic!("{game:?}: {failure}"));
+        assert_eq!(id, "0004");
+        assert_eq!(names_in(&root), vec!["0001", "0003", "0004"]);
+        for id in taken {
+            let bytes = std::fs::read(root.join(id).join("save.kjkv")).expect("the save");
+            assert_eq!(bytes, id.as_bytes());
+            assert_eq!(names_in(&root.join(id)), vec!["save.kjkv"]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

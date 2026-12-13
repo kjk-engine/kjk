@@ -9,6 +9,12 @@ description = "A save of the original KOTOR or KOTOR 2 turned into a kjk story, 
 
 [dependencies]
 asset_odyssey.workspace = true
+blake3.workspace = true
+# The build step (`build`): the module planned and the save checked as the
+# save editor checks an edited one, and the original picture as a PNG.
+edit.workspace = true
+image.workspace = true
+ui.workspace = true
 fmt_odyssey.workspace = true
 rules.workspace = true
 saves.workspace = true

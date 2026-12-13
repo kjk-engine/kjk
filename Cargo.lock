@@ -6607,12 +6607,14 @@ dependencies = [
  "fonts",
  "image",
  "rfd",
+ "save_import",
  "saves",
  "serde_json",
  "session",
  "sim",
  "store",
  "vfs",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6620,11 +6622,15 @@ name = "save_import"
 version = "0.0.0"
 dependencies = [
  "asset_odyssey",
+ "blake3",
+ "edit",
  "fmt_odyssey",
+ "image",
  "rules",
  "saves",
  "session",
  "sim",
+ "ui",
  "vfs",
 ]
 
