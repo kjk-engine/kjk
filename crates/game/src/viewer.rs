@@ -352,7 +352,7 @@ pub struct LoadedScene {
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
     /// The area's look file, read once off the main thread
-    /// (`look_file::Look`), when `KJK_REMASTER` names a folder that has one.
+    /// (`look_file::Look`), when a mod of the profile has one.
     pub look: Option<Arc<crate::look_file::Look>>,
     /// The drip points of the rain's runoff, made off the main thread.
     pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
@@ -4153,7 +4153,7 @@ pub fn module_scene_with(
         water_sdf: None,
         surroundings: None,
         rain_map: None,
-        look: crate::look_file::Look::read(module),
+        look: crate::look_file::Look::read(&level_data, module),
         runoff: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
@@ -4230,7 +4230,7 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = crate::surroundings::read(module);
+    scene.surroundings = crate::surroundings::read(&level_data, module);
     laps.lap("surroundings");
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);

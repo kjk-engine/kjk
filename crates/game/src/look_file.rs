@@ -1,52 +1,43 @@
-//! An area's look file: `<KJK_REMASTER>/looks/<module>.toml`, which a
-//! texture pack or a remaster ships to tune how its area is drawn. Without
-//! `KJK_REMASTER`, or without a file for the area, every area is drawn with
-//! the defaults. Texture packs tune their maps in it (`material_maps`), and
-//! the area its air and weather (`AreaLook`). The file is read once, on the
-//! loader thread, when its area loads (`Look::read`), and every part of the
-//! game reads it from the loaded scene (`viewer::LoadedScene::look`). Never
-//! read by `sim`.
+//! An area's look file: `looks/<area>.toml` in a mod of the profile
+//! (`LevelData::look_files`), which a texture pack or a remaster ships to
+//! tune how its area is drawn. The latest mod in the load order that has
+//! one wins. Without a file for the area, it is drawn with the defaults.
+//! Texture packs tune their maps in it (`material_maps`), and the area its
+//! air and weather (`AreaLook`). The file is read on the loader thread when
+//! its area loads (`Look::read`), and every part of the game reads it from
+//! the loaded scene (`viewer::LoadedScene::look`). Never read by `sim`.
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use bevy::prelude::*;
 
-/// The folder `KJK_REMASTER` names, when it is set and not empty.
-pub fn root() -> Option<&'static Path> {
-    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        std::env::var_os("KJK_REMASTER")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    })
-    .as_deref()
-}
+use crate::level_data::LevelData;
 
-/// The look file of `module`, read anew, when `KJK_REMASTER` is set and the
-/// file exists. A file that does not read or does not parse is reported and
+/// The look file of `module` in the profile's mods, read anew, when a mod
+/// has one. A file that does not read or does not parse is reported and
 /// left out.
-pub fn load(module: &str) -> Option<toml_edit::DocumentMut> {
+pub fn load(level_data: &LevelData, module: &str) -> Option<toml_edit::DocumentMut> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
         return None;
     }
-    let path = root()?.join("looks").join(format!("{module}.toml"));
-    let text = match std::fs::read_to_string(&path) {
+    let file = level_data.look_files.get(&module)?;
+    let text = match file.read().and_then(|bytes| {
+        String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())
+    }) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
-            warn!("look file {}: {error}", path.display());
+            warn!("look file {}: {error}", file.label());
             return None;
         }
     };
     match text.parse() {
         Ok(document) => {
-            info!("look file: {}", path.display());
+            info!("look file: {}", file.label());
             Some(document)
         }
         Err(error) => {
-            warn!("look file {}: {error}", path.display());
+            warn!("look file {}: {error}", file.label());
             None
         }
     }
@@ -93,10 +84,10 @@ pub struct Look {
 }
 
 impl Look {
-    /// The look file of `module`, read and parsed, when `KJK_REMASTER` is
-    /// set and the file exists.
-    pub fn read(module: &str) -> Option<Arc<Look>> {
-        let table = load(module)?.as_table().clone();
+    /// The look file of `module`, read and parsed, when a mod of the
+    /// profile has one.
+    pub fn read(level_data: &LevelData, module: &str) -> Option<Arc<Look>> {
+        let table = load(level_data, module)?.as_table().clone();
         Some(Arc::new(Look::of(table)))
     }
 

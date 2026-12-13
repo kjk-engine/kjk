@@ -1,9 +1,8 @@
 //! An area's air, drawn only for the view: rising steam, far speeder
 //! traffic, soft beams of lamp light and the falling rain, as its look file
 //! sets them (`look_file::AreaLook`). It also hands the fog grid the area's
-//! tuning. An area without a look file has none of it, and without
-//! `KJK_REMASTER` none of it runs (`WeatherAndFogPlugin`). Never read by
-//! `sim`.
+//! tuning. An area without a look file has none of it and runs none of it
+//! (`WeatherAndFogPlugin`). Never read by `sim`.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -589,19 +588,15 @@ fn animate_atmosphere(
 /// The weather and fog of look files (`docs/WEATHER-AND-FOG.md`): the
 /// rain map and the weather profile, the fog grid and its beams, the sky
 /// haze, the falling rain with its splashes and runoff, and the steam,
-/// traffic and light cones. Look files are read only from the folder that
-/// `KJK_REMASTER` names, so without it none of this is added and no area
-/// pays for it. With it, an area without a look file that sets air or
-/// weather runs none of the per-frame work and keeps no GPU memory of it.
+/// traffic and light cones. Look files are read from the profile's mods
+/// (`look_file`). An area without a look file that sets air or weather runs
+/// none of the per-frame work and keeps no GPU memory of it.
 pub struct WeatherAndFogPlugin;
 
 impl Plugin for WeatherAndFogPlugin {
     fn build(&self, app: &mut App) {
         // `odyssey.wesl` imports these under `MATERIAL_WEATHER`.
         crate::rain::load_shaders(app);
-        if crate::look_file::root().is_none() {
-            return;
-        }
         app.add_plugins((
             crate::rain::RainPlugin,
             crate::weather_air::WeatherAirPlugin,

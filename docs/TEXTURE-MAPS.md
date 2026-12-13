@@ -37,7 +37,7 @@ A texture whose alpha cuts holes in it, such as a grate or a leaf, takes no heig
 
 ## Tuning an area with a look file
 
-The strength of each effect has a default that suits most textures. An area can change them in its look file, `looks/<module>.toml`, in the folder that `KJK_REMASTER` names. For example, `looks/301nar.toml` tunes Nar Shaddaa's Refugee Landing Pad. Every key sits at the top level of the file, and a key that is left out keeps its default.
+The strength of each effect has a default that suits most textures. An area can change them in its look file, `looks/<module>.toml`, in a mod of the profile. The latest mod in the load order that has one wins. For example, `looks/301nar.toml` tunes Nar Shaddaa's Refugee Landing Pad. Every key sits at the top level of the file, and a key that is left out keeps its default.
 
 | Key | Default | What it sets |
 |---|---|---|
@@ -84,7 +84,7 @@ A texture that no TXI and no table tunes is drawn with the area's values, and co
 
 Screen-space reflections only show what is on screen. A texture pack can give an area a picture of its surroundings, which a reflection takes where it finds nothing on screen, such as a floor that reflects the sky behind the camera.
 
-The picture is `env/<module>.png`, in the folder that `KJK_REMASTER` names. It holds six square views, 90 degrees wide, taken from one point of the area and stacked top to bottom, in this order: along +X, -X, +Z and -Z of the engine's Bevy space, then up and down. `surroundings::FACES` in the game crate gives each view's yaw and pitch for the `camera` command. The game can shoot them with its `camera` and `screenshot` commands, with the interface hidden. Its height must be six times its width.
+The picture is `env/<module>.png`, in a mod of the profile. It holds six square views, 90 degrees wide, taken from one point of the area and stacked top to bottom, in this order: along +X, -X, +Z and -Z of the engine's Bevy space, then up and down. `surroundings::FACES` in the game crate gives each view's yaw and pitch for the `camera` command. The game can shoot them with its `camera` and `screenshot` commands, with the interface hidden. Its height must be six times its width.
 
 The area's look file tunes it with these keys at its top level.
 

@@ -286,6 +286,12 @@ pub struct LevelData {
     /// (`rooms/<room>.glb`, `models/<model>.glb`, `replacement`), keyed by
     /// that path in lower case.
     pub replacement_files: BTreeMap<String, ModFileRef>,
+    /// The latest mod's look file for each area (`looks/<area>.toml`,
+    /// `look_file::Look`), keyed by lowercase area name.
+    pub look_files: BTreeMap<String, ModFileRef>,
+    /// The latest mod's picture of each area's surroundings
+    /// (`env/<area>.png`, `surroundings`), keyed by lowercase area name.
+    pub surroundings_files: BTreeMap<String, ModFileRef>,
     /// Explicit Jedi Academy install supplied when opening this install.
     ja_install: Option<vfs::Install>,
     /// Lazily opened `JaStack` for `ja_install`, cached for the install's
@@ -318,6 +324,8 @@ impl LevelData {
         let mut flora_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut light_files: BTreeMap<String, String> = BTreeMap::new();
         let mut replacement_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
+        let mut look_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
+        let mut surroundings_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
 
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
@@ -425,6 +433,31 @@ impl LevelData {
                     continue;
                 };
                 light_files.insert(area.to_ascii_lowercase(), text);
+            }
+
+            // `looks/<area>.toml` and `env/<area>.png`. A later mod's file
+            // wins.
+            for (folder, ext, files) in [
+                ("looks", "toml", &mut look_files),
+                ("env", "png", &mut surroundings_files),
+            ] {
+                for rel in source.list_subdir(folder, ext)? {
+                    let Some(area) = rel
+                        .strip_prefix(folder)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .and_then(|name| name.strip_suffix(&format!(".{ext}")))
+                        .filter(|area| !area.is_empty() && !area.contains(['/', '.']))
+                    else {
+                        continue;
+                    };
+                    files.insert(
+                        area.to_ascii_lowercase(),
+                        ModFileRef {
+                            source: source.clone(),
+                            path: rel.clone(),
+                        },
+                    );
+                }
             }
 
             // `rooms/<room>.glb` and `models/<model>.glb`. A later mod's
@@ -569,6 +602,8 @@ impl LevelData {
             flora_roots,
             light_files,
             replacement_files,
+            look_files,
+            surroundings_files,
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };

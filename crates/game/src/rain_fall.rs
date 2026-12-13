@@ -1,4 +1,4 @@
-//! The remaster's falling rain (`KJK_REMASTER`, the look file's `[rain]`),
+//! The remaster's falling rain (the look file's `[rain]`),
 //! drawn on the GPU by `rain_fall.wesl`.
 //!
 //! The rain is one mesh of quads that the shader moves. Each quad is one

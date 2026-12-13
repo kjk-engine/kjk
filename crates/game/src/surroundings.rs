@@ -4,7 +4,8 @@
 //! sky, finds nothing on screen. With a picture of the area's surroundings it
 //! takes its colour from the picture instead of from nothing.
 //!
-//! The picture is `<KJK_REMASTER>/env/<module>.png`: six square views, 90
+//! The picture is `env/<module>.png` in a mod of the profile
+//! (`LevelData::surroundings_files`): six square views, 90
 //! degrees wide, taken from one point of the area and stacked top to bottom
 //! in the order of `FACES`. They can be shot with the game's own `camera`
 //! and `screenshot` commands, with the interface hidden. Each view is the
@@ -106,36 +107,32 @@ fn show_on_scene(
     };
 }
 
-/// The surroundings of `module`, when `KJK_REMASTER` names a folder with a
-/// picture for it, tuned by its look file. A picture that does not read, or
-/// whose height is not six times its width, is reported and left out.
-pub fn read(module: &str) -> Option<Surroundings> {
+/// The surroundings of `module`, when a mod of the profile has a picture
+/// of them, tuned by its look file. A picture that does not read, or whose
+/// height is not six times its width, is reported and left out.
+pub fn read(level_data: &crate::level_data::LevelData, module: &str) -> Option<Surroundings> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
         return None;
     }
-    let path = crate::look_file::root()?
-        .join("env")
-        .join(format!("{module}.png"));
-    if !path.exists() {
-        return None;
-    }
-    let picture = match image::open(&path) {
+    let file = level_data.surroundings_files.get(&module)?;
+    let path = file.label();
+    let picture = match file
+        .read()
+        .and_then(|bytes| image::load_from_memory(&bytes).map_err(|error| error.to_string()))
+    {
         Ok(picture) => picture.to_rgba8(),
         Err(error) => {
-            warn!("surroundings {}: {error}", path.display());
+            warn!("surroundings {path}: {error}");
             return None;
         }
     };
     let (width, height) = picture.dimensions();
     if height != width * 6 {
-        warn!(
-            "surroundings {}: {width}x{height} is not six square views stacked",
-            path.display()
-        );
+        warn!("surroundings {path}: {width}x{height} is not six square views stacked");
         return None;
     }
-    let look = crate::look_file::load(&module);
+    let look = crate::look_file::load(level_data, &module);
     let table = look.as_ref().map(|look| look.as_table());
     let number = |key: &str| table.and_then(|table| crate::look_file::number(table, key));
     let vec3 = |key: &str| table.and_then(|table| crate::look_file::vec3(table, key));
@@ -175,10 +172,7 @@ pub fn read(module: &str) -> Option<Surroundings> {
         }
         _ => Vec4::ZERO,
     };
-    info!(
-        "surroundings {}: missed reflections take them at strength {strength}",
-        path.display()
-    );
+    info!("surroundings {path}: missed reflections take them at strength {strength}");
     Some(Surroundings {
         image,
         strength,
