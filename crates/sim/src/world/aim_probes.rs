@@ -132,6 +132,10 @@ pub fn probes() -> Checks {
         ("feat_breaks_revive", feat_breaks_revive()),
         ("feat_attacking", feat_attacking()),
         ("feat_grenade_readied", feat_grenade_readied()),
+        (
+            "gun_comes_up_after_a_weapon_change",
+            gun_comes_up_after_a_weapon_change(),
+        ),
     ]
 }
 
@@ -326,6 +330,40 @@ impl Ground {
         self.hold(ms, command)?;
         Ok(math::flat_distance(self.ps.origin, from))
     }
+}
+
+/// The player's pistol is put away. One attack raises it, which also sets
+/// the off hand's timer (`Shooting::off_ms`). On the next step a weapon
+/// change begins raising the gun, as getting up or a switch does. After
+/// 1 s the change is over, and a held attack fires. A change once waited
+/// for the off hand's timer, which only the trigger's step ran, so the gun
+/// never came up and never fired (a player's report from TSL's Crystal
+/// Cave).
+fn gun_comes_up_after_a_weapon_change() -> Result<String, String> {
+    let mut ground = pistol()?;
+    ground.poke(|fighter, _| fighter.sheath = Sheath::Holstered);
+    ground.hold(MSEC, keys(buttons::ATTACK, 0))?;
+    let timer_set = ground.fighter.shooting.off_ms > 0;
+    // A weapon change raising the gun, as getting up or a switch begins one
+    // (`Move::raise_weapon`), while the off hand's timer still runs.
+    ground.poke(|fighter, _| fighter.saber.change = crate::combat::saber::Change::Raising);
+    ground.hold(1000, keys(0, 0))?;
+    let shots_before = ground.fired.len();
+    ground.hold(1000, keys(buttons::ATTACK, 0))?;
+    let change = ground.fighter.saber.change;
+    let shots = ground.fired.len() - shots_before;
+    check(
+        timer_set && change == crate::combat::saber::Change::None && shots > 0,
+        format!(
+            "the off hand's timer set by the raise {timer_set}; the change after {change:?}; \
+             bolts in 1 s of attack {shots}; hand {} wait {} off {} sheath {:?} torso {:?}",
+            ground.fighter.hand,
+            ground.fighter.weapon_wait_ms,
+            ground.fighter.shooting.off_ms,
+            ground.fighter.sheath,
+            ground.ps.torso.anim,
+        ),
+    )
 }
 
 fn armed(blaster: Blaster) -> Result<Ground, String> {

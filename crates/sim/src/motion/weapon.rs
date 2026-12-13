@@ -1264,6 +1264,14 @@ impl Move<'_, '_> {
         if timed_here && arms.fighter.weapon_wait_ms > 0 {
             arms.fighter.weapon_wait_ms -= self.ms;
         }
+        // The off hand's timer (`Shooting::off_ms`) runs here too. Raising
+        // a gun sets it (`pair::raise`), even with a single gun, and the
+        // trigger's step runs it only for a gun out and no change under way.
+        // Without this, a change begun before it ran out waited for it
+        // forever: the gun never came up and could not fire.
+        if timed_here && arms.fighter.shooting.off_ms > 0 {
+            arms.fighter.shooting.off_ms -= self.ms;
+        }
         if arms.fighter.weapon_wait_ms <= 0 || changing {
             self.lower_weapon(arms);
         }
