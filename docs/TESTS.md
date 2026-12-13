@@ -275,8 +275,16 @@ and its thumb filling the track inside the frame. Both arrows show, the
 lower one upside down, at the pulsing alpha, and they are kept as pulsing
 quads. With more rows than show, the thumb is as long as the share that
 shows and stands where the first row shown is. A list with no rows, or
-that shows no row, has no bar. A bar of words to read is not drawn while
-every row shows, and is drawn while some rows do not.
+that shows no row, has no bar. A bar of words to read outside a menu is
+not drawn while every row shows, and is drawn while some rows do not. The
+bar is drawn four fifths as wide as its place. The check
+`list_frame_leaves_bar` was added to `gui_layouts` on 2026-12-14 and
+awaits approval. It checks that a list box's frame stops before its scroll
+bar while the bar shows. It checks that a list of rows to pick shows its
+bar while every row shows, and that a menu's list of words to read does as
+well. It checks that any other list of words to read shows no bar while its
+words fit, and that its frame then takes the whole box. The check
+`description_wheels` now finds the thumb of the thinner bar.
 The check `scrollbar_arrows_scroll` was added to `gui_layouts` on
 2026-12-12 and awaits approval. It checks that clicking a list's
 scrollbar arrows steps the scroll by one row, holding the pointer over an

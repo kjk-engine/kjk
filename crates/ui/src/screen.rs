@@ -2100,6 +2100,10 @@ impl Stack {
             let mut painter = brush.painter(assets, entry.source);
             painter.bus = Some(&vm.bus);
             painter.pulse = pulse;
+            // A menu's descriptions show their scroll bars at all times. A
+            // popup's message shows its bar only while it does not fit.
+            painter.menu =
+                (entry.gui.as_ref()).is_some_and(|gui| !popup_named(gui, entry.screen.layout()));
             entry.draw(vm, at + 1 == count, blink, &mut painter, &mut out);
             out.left = entry.dock == Some(Dock::Left);
             out.centre = entry.beside;

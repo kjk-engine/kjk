@@ -663,6 +663,11 @@ pub struct Painter<'a> {
     marking: Option<usize>,
     /// Optional UI data bus for bus-aware components (`radial_wheel`).
     pub bus: Option<&'a crate::bus::UiDataBus>,
+    /// Whether it paints a menu that fills its frame, rather than a popup
+    /// or the HUD. A menu's lists of words to read, such as an item's
+    /// description, show their scroll bars at all times, as KOTOR 2's
+    /// menus do (`Painter::list`).
+    pub menu: bool,
 }
 
 /// A texture name that means "none".
@@ -740,6 +745,7 @@ impl<'a> Painter<'a> {
             marked: false,
             marking: None,
             bus: None,
+            menu: false,
         }
     }
 
@@ -1355,6 +1361,13 @@ impl<'a> Painter<'a> {
                 tint = mix(tint, self.palette.hilight, HOVER_MIX);
             }
             let mut border = border.clone();
+            // A list box's frame leaves its scroll bar outside it while the
+            // bar shows.
+            let rect = if control.kind == Kind::ListBox && self.bar_shows(control, state) {
+                self.list_frame(control, rect)
+            } else {
+                rect
+            };
             let (rect, tint) = match &control.text {
                 // KOTOR 2's mark is white art in its row's words' colour.
                 // A toggle with no words (the HUD's weapon swap, solo and
@@ -1767,7 +1780,11 @@ impl<'a> Painter<'a> {
                 let total = (heights.iter().sum::<i32>() - list.padding).max(0);
                 let above: i32 = heights.iter().take(first).sum::<i32>() + view.offset;
                 let last = (total - room).max(0);
-                // Words to read show their bar only while they do not fit.
+                // Words to read in a menu show their bar at all times, as
+                // KOTOR 2's descriptions do. Elsewhere, such as in a popup,
+                // they show it only while they do not fit, and so do words
+                // that take the bar's room while they fit (`bar_room`).
+                let always = self.menu && view.bar_room == 0;
                 self.scrollbar(
                     bar,
                     (
@@ -1775,11 +1792,12 @@ impl<'a> Painter<'a> {
                         room.max(0) as usize,
                         above.clamp(0, last) as usize,
                     ),
-                    false,
+                    always,
                     out,
                 );
             } else {
-                // Rows to pick show their bar at all times.
+                // Rows to pick show their bar at all times, as KOTOR 2's
+                // save list and item lists do.
                 self.scrollbar(bar, (view.rows.len(), shown, view.first), true, out);
             }
         }
@@ -1961,6 +1979,65 @@ impl<'a> Painter<'a> {
         }
     }
 
+    /// Where the list box `list`, whose box is `rect`, draws its frame: its
+    /// whole box, less the place of a scroll bar that stands inside the box
+    /// at its right or at its left, and 1 more (`BAR_GAP`). The bar then
+    /// stands outside the frame, as KOTOR 2 draws it. The frame leaves that
+    /// room only while the bar shows (`Painter::bar_shows`).
+    fn list_frame(&self, list: &Control, rect: [f32; 4]) -> [f32; 4] {
+        let Some(bar) = list.scrollbar.as_deref() else {
+            return rect;
+        };
+        let [l, t, w, h] = rect;
+        let [left, _, wide, _] = rect_of(bar);
+        let inside = left >= l - 0.5 && left + wide <= l + w + 0.5;
+        if !inside || wide <= 0.0 || wide >= w / 2.0 {
+            return rect;
+        }
+        if left + wide / 2.0 > l + w / 2.0 {
+            [l, t, (left - BAR_GAP - l).max(0.0), h]
+        } else {
+            let start = left + wide + BAR_GAP;
+            [start, t, (l + w - start).max(0.0), h]
+        }
+    }
+
+    /// Whether the list box `list` shows its scroll bar in `state`, as
+    /// `Painter::list` draws it. A list of rows to pick shows its bar at all
+    /// times while it shows a row, and so does a list of words to read in a
+    /// menu while it has words (`Painter::menu`). Any other list of words
+    /// to read shows its bar only while its words do not fit in its height.
+    /// Rising rows show no bar.
+    fn bar_shows(&mut self, list: &Control, state: &ControlState) -> bool {
+        if list.scrollbar.is_none() {
+            return false;
+        }
+        let told = state
+            .list
+            .is_none()
+            .then(|| words_view(&*self.textures, state))
+            .flatten();
+        let (Some(proto), Some(view)) =
+            (list.proto.as_deref(), state.list.as_ref().or(told.as_ref()))
+        else {
+            return false;
+        };
+        if view.roll.is_some() || view.rows.is_empty() {
+            return false;
+        }
+        if !view.reads() {
+            return view.fit || rows_that_fit(list, Some(view)) > 0;
+        }
+        let (proto, room) = read_proto(&mut *self.textures, self.source, list, proto, view);
+        let total: i32 = (view.rows.iter())
+            .map(|row| {
+                row_height(&mut *self.textures, self.source, &proto, true, &row.text) + list.padding
+            })
+            .sum();
+        let total = total - list.padding;
+        room > 0 && total > 0 && (total > room || (self.menu && view.bar_room == 0))
+    }
+
     /// A list's scroll bar `bar` for `count` rows, `shown` of them in view
     /// from `first`, as KOTOR 2 draws it (`bar_parts`). The bar's frame
     /// (`BORDER`) stands between its arrows. The thumb stands inside the
@@ -2006,7 +2083,7 @@ impl<'a> Painter<'a> {
             );
         }
         if let Some(arrow) = bar.dir.as_ref().map(|image| image.image.clone()) {
-            let [l, t, w, h] = rect_of(bar);
+            let [l, t, w, h] = parts.bar;
             let tall = parts.arrow;
             let color = [1.0, 1.0, 1.0, self.pulsing];
             let from = out.quads.len();
@@ -2108,9 +2185,18 @@ pub fn flow_cell_at(proto: &Control, x: f32, cells: usize) -> usize {
         .unwrap_or(0)
 }
 
+/// How much of the width its layout gives it a scroll bar is drawn at,
+/// about its middle. Four fifths matches KOTOR 2's thin bar on screen.
+const BAR_WIDTH: f32 = 0.8;
+/// The room between a list box's frame and its scroll bar's place, in
+/// layout pixels (`Painter::list_frame`).
+const BAR_GAP: f32 = 1.0;
+
 /// Where a list's scroll bar draws its parts, in layout pixels, as KOTOR
 /// 2 draws them (`bar_parts`).
 pub(crate) struct BarParts {
+    /// The bar as drawn, four fifths as wide as its place (`BAR_WIDTH`).
+    pub bar: [f32; 4],
     /// How tall each arrow is. An arrow is as wide as the bar.
     pub arrow: f32,
     /// The bar's frame, between its arrows.
@@ -2119,21 +2205,24 @@ pub(crate) struct BarParts {
     pub track: [f32; 4],
 }
 
-/// Where the scroll bar `bar`, read from `source`, draws its parts. Its
-/// arrows stand at its top and at its foot, each as wide as the bar. An
-/// arrow is as tall as its picture's own shape gives at that width, or as
-/// tall as the bar is wide when the bar has no arrow picture. The frame
-/// stands between the arrows. The thumb's track is inside the frame, in
-/// from its edges by the frame's dimension, or by 2 when the bar has no
-/// frame.
+/// Where the scroll bar `bar`, read from `source`, draws its parts. The
+/// bar is drawn four fifths as wide as its place, about the place's middle
+/// (`BAR_WIDTH`). Its arrows stand at its top and at its foot, each as wide
+/// as the bar is drawn. An arrow is as tall as its picture's own shape
+/// gives at that width, or as tall as the bar's place is wide when the bar
+/// has no arrow picture. The frame stands between the arrows. The thumb's
+/// track is inside the frame, in from its edges by the frame's dimension,
+/// or by 2 when the bar has no frame.
 pub(crate) fn bar_parts(textures: &mut dyn Textures, source: Source, bar: &Control) -> BarParts {
     let [l, t, w, h] = rect_of(bar);
+    let wide = w * BAR_WIDTH;
+    let left = l + (w - wide) / 2.0;
     let arrow = (bar.dir.as_ref())
         .filter(|dir| !none(&dir.image))
         .and_then(|dir| textures.texture(source, &dir.image))
         .map(|id| textures.size(id))
-        .filter(|(wide, tall)| *wide > 0 && *tall > 0)
-        .map_or(w, |(wide, tall)| w * tall as f32 / wide as f32)
+        .filter(|(across, tall)| *across > 0 && *tall > 0)
+        .map_or(w, |(across, tall)| wide * tall as f32 / across as f32)
         .min((h / 2.0).max(0.0));
     let inset = textured(&bar.border).map_or(2.0, |border| {
         if border.edge.is_empty() && border.corner.is_empty() {
@@ -2142,14 +2231,15 @@ pub(crate) fn bar_parts(textures: &mut dyn Textures, source: Source, bar: &Contr
             dimension(&*textures, border)
         }
     });
-    let frame = [l, t + arrow, w, (h - 2.0 * arrow).max(0.0)];
+    let frame = [left, t + arrow, wide, (h - 2.0 * arrow).max(0.0)];
     let track = [
-        l + inset,
+        left + inset,
         frame[1] + inset,
-        (w - 2.0 * inset).max(0.0),
+        (wide - 2.0 * inset).max(0.0),
         (frame[3] - 2.0 * inset).max(0.0),
     ];
     BarParts {
+        bar: [left, t, wide, h],
         arrow,
         frame,
         track,

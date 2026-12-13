@@ -104,20 +104,30 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   the item is carried, as KOTOR's save keeps the item whole
   (`GuiAssets::item`; issue 165).
 - A list's scroll bar is drawn as KOTOR 2 draws it, in both games, in
-  the skin's colours (`Painter::scrollbar`, `paint::bar_parts`). The bar's
-  frame (`BORDER`) stands between an arrow at its top and an arrow at its
-  foot. The thumb stands inside the frame, in from its edges by the
-  frame's dimension, and it is as long as the share of the rows that
-  shows. A list of rows to pick, such as the save list, shows its bar at
-  all times while it has rows, also while every row shows, and the thumb then
-  fills the frame; an empty list has no bar. A list of words to read, such as
-  a description or a popup's message, shows its bar only while its words do
-  not fit. Both arrows show whenever the bar does, and they pulse at the alpha
-  of KOTOR's pulsing borders (`Stack::pulsing`). Clicking a scroll bar's
-  arrow steps the list one row (or line, for read lists), and holding the
-  button down over the arrow repeats after a short delay. The conversation's
-  replies, the console's log and the rows of the `scroll` component show their
-  bars only while they do not fit.
+  the skin's colours (`Painter::scrollbar`, `paint::bar_parts`). The bar
+  is drawn four fifths as wide as its place in the layout, about the
+  place's middle. The bar's frame (`BORDER`) stands between an arrow at
+  its top and an arrow at its foot. The thumb stands inside the frame, in
+  from its edges by the frame's dimension, and it is as long as the share
+  of the rows that shows. A list of rows to pick, such as the save list,
+  shows its bar at all times while it has rows, also while every row
+  shows, and the thumb then fills the frame; an empty list has no bar. A
+  menu's list of words to read, such as an item's description, also shows
+  its bar at all times, as KOTOR 2's menus do (`Painter::menu`). A popup's
+  message, and words to read elsewhere, show their bar only while the
+  words do not fit. Both arrows show whenever the bar does, and they pulse
+  at the alpha of KOTOR's pulsing borders (`Stack::pulsing`). Clicking a
+  scroll bar's arrow steps the list one row (or line, for read lists), and
+  holding the button down over the arrow repeats after a short delay. Each
+  arrow takes clicks across the whole width of the bar's place, so the
+  thinner bar is as easy to hit. The conversation's replies, the console's
+  log and the rows of the `scroll` component show their bars only while
+  they do not fit.
+- A list box's frame stops 1 before the place of a scroll bar that stands
+  inside the box at its right or at its left (`Painter::list_frame`). The
+  bar then stands outside the frame, as in KOTOR 2. The frame leaves that
+  room only while the bar shows (`Painter::bar_shows`). A popup's message
+  whose words all fit has no bar, and its frame takes its whole box.
 - KOTOR 2's full screens are opaque 800 × 600 frames, black round them in
   a larger window. The in-game bar shows the party member the pages show:
   portrait, vitality and force, name, and each class it has with its
