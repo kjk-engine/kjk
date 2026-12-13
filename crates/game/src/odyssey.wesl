@@ -631,7 +631,10 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
                 covered = true;
                 out.colour = piece.colour;
                 out.normal = piece.data.rg * 2.0 - 1.0;
-                out.roughness = ground.cover_look.x;
+                // Dark, wet pieces are glossier and pale, dry ones rougher,
+                // around the cover's roughness.
+                let pale = smoothstep(0.04, 0.2, dot(piece.colour, LUMA));
+                out.roughness = clamp(ground.cover_look.x + (pale - 0.5) * 0.4, 0.05, 1.0);
                 // A piece lying low, under others, sees less of the light.
                 out.occlusion = mix(0.5, 1.0, sqrt(piece.data.b));
             } else {
@@ -684,7 +687,10 @@ fn ground_cover_tile(game: vec2<f32>, share: f32, tile: u32, across: vec2<f32>, 
     // How much of the cover lies within a few centimetres, from the level's
     // blurred alpha.
     let fill = clamp(share / ground.cover_levels[upper], 0.0, 1.0);
-    piece.around = textureSampleLevel(ground_cover, ground_surface_sampler, at, first + upper, 5.0).a * fill;
+    // Near (about 5 cm) and wider (about 15 cm), the wider one softer.
+    let near = textureSampleLevel(ground_cover, ground_surface_sampler, at, first + upper, 5.0).a;
+    let wide = textureSampleLevel(ground_cover, ground_surface_sampler, at, first + upper, 6.5).a;
+    piece.around = max(near, 0.6 * wide) * fill;
     var colour = textureSampleGrad(ground_cover, ground_surface_sampler, at, first + upper, dx, dy);
     var data = textureSampleGrad(ground_cover_data, ground_surface_sampler, at, first + upper, dx, dy);
     if !(colour.a > 0.5 && data.a < share) && upper > 0u {

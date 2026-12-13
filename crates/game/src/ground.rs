@@ -108,7 +108,7 @@ pub const GROUND_PARAMS: Handle<ShaderBuffer> =
 /// so together they cover it all.
 const COVER_TILE_SHARE: f32 = 0.55;
 /// How dark the ground is next to a cover's pieces, under their edges.
-const COVER_CONTACT: f32 = 0.5;
+const COVER_CONTACT: f32 = 0.7;
 /// The most layers a ground file may have: one per channel of the mask.
 pub const MAX_LAYERS: usize = 4;
 /// The most cells a side of the mask may have; a bigger area gets bigger
