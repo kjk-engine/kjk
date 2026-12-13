@@ -10,10 +10,14 @@
 //! supplies (or, a `Loopback`, with a time passed to `recv_at`); `SimNet`'s
 //! time moves only when its owner calls `advance_to`.
 
+#[cfg(feature = "relay")]
+pub mod relay;
 #[cfg(feature = "steam")]
 pub mod steam;
 mod udp;
 
+#[cfg(feature = "relay")]
+pub use relay::{DEFAULT_RELAY_URL, RELAY_ENABLE_ENV, RELAY_URL_ENV, Relay, RelayConfig};
 #[cfg(feature = "steam")]
 pub use steam::{Steam, SteamLinkInfo, SteamStats};
 pub use udp::{
@@ -37,16 +41,18 @@ pub type Clock = Arc<dyn Fn() -> NetTime + Send + Sync>;
 #[cfg(feature = "steam")]
 const STEAM_POLL: Duration = Duration::from_millis(1);
 
-/// A session's socket: UDP, Steam's messages, or both at once (a host that
-/// takes players by address and through Steam alike). A datagram leaves by
-/// its peer's kind; receiving takes from each in turn.
+/// A session's socket: UDP, Steam's messages, join-code relay, or all at once
+/// (a host that takes players by address, through Steam, and by join code
+/// alike). A datagram leaves by its peer's kind; receiving takes from each in
+/// turn.
 pub struct Socket {
     udp: Option<Udp>,
     #[cfg(feature = "steam")]
     steam: Option<Steam>,
-    /// Steam is read first next (they take turns).
-    #[cfg(feature = "steam")]
-    steam_next: bool,
+    #[cfg(feature = "relay")]
+    relay: Option<Relay>,
+    /// Which transport is read first next (round-robin fairness).
+    next_source: u8,
     waker: Waker,
 }
 
@@ -57,8 +63,9 @@ impl Socket {
             udp: Some(udp),
             #[cfg(feature = "steam")]
             steam: None,
-            #[cfg(feature = "steam")]
-            steam_next: false,
+            #[cfg(feature = "relay")]
+            relay: None,
+            next_source: 0,
             waker: Waker::new(),
         }
     }
@@ -69,7 +76,22 @@ impl Socket {
         Socket {
             udp: None,
             steam: Some(steam),
-            steam_next: true,
+            #[cfg(feature = "relay")]
+            relay: None,
+            next_source: 1,
+            waker: Waker::new(),
+        }
+    }
+
+    /// Relay alone (a player joining a host by join code).
+    #[cfg(feature = "relay")]
+    pub fn relay(relay: Relay) -> Socket {
+        Socket {
+            udp: None,
+            #[cfg(feature = "steam")]
+            steam: None,
+            relay: Some(relay),
+            next_source: 2,
             waker: Waker::new(),
         }
     }
@@ -88,6 +110,15 @@ impl Socket {
         }
     }
 
+    /// This socket with a join-code relay beside its UDP (and Steam).
+    #[cfg(feature = "relay")]
+    pub fn with_relay(self, relay: Relay) -> Socket {
+        Socket {
+            relay: Some(relay),
+            ..self
+        }
+    }
+
     /// The UDP end, where it has one.
     pub fn udp_end(&self) -> Option<&Udp> {
         self.udp.as_ref()
@@ -97,6 +128,28 @@ impl Socket {
     #[cfg(feature = "steam")]
     pub fn steam_end(&self) -> Option<&Steam> {
         self.steam.as_ref()
+    }
+
+    /// The join-code relay end, where it has one.
+    #[cfg(feature = "relay")]
+    pub fn relay_end(&self) -> Option<&Relay> {
+        self.relay.as_ref()
+    }
+
+    /// The room's short join code (`XXX-XXX`), where a relay is beside the socket.
+    pub fn relay_code(&self) -> Option<&str> {
+        #[cfg(feature = "relay")]
+        return self.relay.as_ref().map(Relay::code);
+        #[cfg(not(feature = "relay"))]
+        None
+    }
+
+    /// Shared handle reporting whether the hosted relay room is still alive.
+    pub fn relay_room_alive(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        #[cfg(feature = "relay")]
+        return self.relay.as_ref().map(Relay::room_alive_handle);
+        #[cfg(not(feature = "relay"))]
+        None
     }
 
     /// The UDP receive buffer the OS gave, where it was asked.
@@ -132,8 +185,16 @@ impl Socket {
         false
     }
 
-    /// Waits until a datagram is ready on the UDP end, `waker` fires, or
-    /// `timeout` passes; with Steam beside it, `STEAM_POLL` at most.
+    /// Whether a join-code relay is open beside the socket.
+    pub fn has_relay(&self) -> bool {
+        #[cfg(feature = "relay")]
+        return self.relay.is_some();
+        #[cfg(not(feature = "relay"))]
+        false
+    }
+
+    /// Waits until a datagram is ready on the UDP or relay socket, `waker`
+    /// fires, or `timeout` passes; with Steam beside it, `STEAM_POLL` at most.
     pub fn wait(&self, timeout: Duration) {
         #[cfg(feature = "steam")]
         let timeout = if self.has_steam() {
@@ -141,9 +202,30 @@ impl Socket {
         } else {
             timeout
         };
+        #[cfg(feature = "relay")]
+        let timeout = match self.relay.as_ref().and_then(Relay::next_timeout) {
+            Some(next) => timeout.min(next),
+            None => timeout,
+        };
+        #[cfg(feature = "relay")]
+        let relay_sock = self.relay.as_ref().map(Relay::raw_socket);
         match &self.udp {
-            Some(udp) => udp.wait_with(timeout, Some(&self.waker)),
-            None => self.waker.wait_alone(timeout),
+            Some(udp) => {
+                #[cfg(feature = "relay")]
+                if let Some(sock) = relay_sock {
+                    udp.wait_with_extra(&[sock], timeout, Some(&self.waker));
+                    return;
+                }
+                udp.wait_with(timeout, Some(&self.waker));
+            }
+            None => {
+                #[cfg(feature = "relay")]
+                if let Some(sock) = relay_sock {
+                    self.waker.wait_sockets_with(&[sock], timeout);
+                    return;
+                }
+                self.waker.wait_alone(timeout);
+            }
         }
     }
 
@@ -155,10 +237,19 @@ impl Socket {
     fn recv_steam(&mut self) -> Option<Datagram> {
         self.steam.as_mut()?.recv()
     }
+
+    #[cfg(feature = "relay")]
+    fn recv_relay(&mut self) -> Option<Datagram> {
+        self.relay.as_mut()?.recv()
+    }
 }
 
 impl Transport for Socket {
     fn local(&self) -> Peer {
+        #[cfg(feature = "relay")]
+        if let (None, Some(relay)) = (&self.udp, &self.relay) {
+            return relay.local();
+        }
         #[cfg(feature = "steam")]
         if let (None, Some(steam)) = (&self.udp, &self.steam) {
             return steam.local();
@@ -174,6 +265,12 @@ impl Transport for Socket {
                     steam.send(to, bytes);
                 }
             }
+            #[cfg(feature = "relay")]
+            Peer::Relay(_) => {
+                if let Some(relay) = &mut self.relay {
+                    relay.send(to, bytes);
+                }
+            }
             _ => {
                 if let Some(udp) = &mut self.udp {
                     udp.send(to, bytes);
@@ -183,19 +280,37 @@ impl Transport for Socket {
     }
 
     fn recv(&mut self) -> Option<Datagram> {
-        if !self.has_steam() {
-            return self.recv_udp();
-        }
-        #[cfg(feature = "steam")]
-        {
-            let steam_first = self.steam_next;
-            self.steam_next = !steam_first;
-            if steam_first {
-                return self.recv_steam().or_else(|| self.recv_udp());
+        let start = self.next_source;
+        self.next_source = (self.next_source + 1) % 3;
+        for step in 0..3 {
+            let slot = (start + step) % 3;
+            let got = match slot {
+                0 => self.recv_udp(),
+                1 => {
+                    #[cfg(feature = "steam")]
+                    {
+                        self.recv_steam()
+                    }
+                    #[cfg(not(feature = "steam"))]
+                    {
+                        None
+                    }
+                }
+                _ => {
+                    #[cfg(feature = "relay")]
+                    {
+                        self.recv_relay()
+                    }
+                    #[cfg(not(feature = "relay"))]
+                    {
+                        None
+                    }
+                }
+            };
+            if got.is_some() {
+                return got;
             }
-            self.recv_udp().or_else(|| self.recv_steam())
         }
-        #[cfg(not(feature = "steam"))]
         None
     }
 }

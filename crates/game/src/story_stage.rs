@@ -750,7 +750,8 @@ fn saved_lobby(discovery: &Discovery, id: String) -> Result<ui::vm::LobbyView, S
     lobby.join("Kalle".into());
     outln!("lobby facts {}", lobby_facts(&chosen, &lobby));
     Ok(ui::vm::LobbyView {
-        address: "192.168.1.20 : 7777".into(),
+        address: "192.168.1.20:7777".into(),
+        join_code: Some("K4P-9TX".into()),
         steam: true,
         ..crate::lobby_host::view(&lobby, 0)
     })
@@ -967,7 +968,8 @@ fn stand_in_lobby(
     }
     ui::vm::LobbyView {
         host: own == 0,
-        address: "192.168.1.20 : 7777".into(),
+        address: "192.168.1.20:7777".into(),
+        join_code: (own == 0).then(|| "K4P-9TX".into()),
         steam: own == 0,
         ..crate::lobby_host::view(&lobby, own)
     }
