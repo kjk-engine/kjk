@@ -6,8 +6,10 @@
 //! A material whose texture has none of them is drawn as it always was,
 //! and binds nothing more (`material::MapsBound`).
 //!
-//! How strong each one is comes from `MaterialLook`: its defaults, or an
-//! area's look file (`look_file`).
+//! How strong each one is comes from `MaterialLook`, in three layers: its
+//! defaults, under the area's look file (`look_file`), under what the
+//! texture's own companion maps' TXI set, under the area look file's table
+//! for that one texture (`AreaMaps::look_of`).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -58,7 +60,7 @@ pub struct MaterialMaps {
 }
 
 /// How the maps are drawn. Each value is a key of the area's look file at
-/// its top level, with the same name.
+/// its top level, with the same name (`KEYS`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MaterialLook {
     /// How bright a glow map is: its colour times this is added to the lit
@@ -113,20 +115,70 @@ impl Default for MaterialLook {
     }
 }
 
-impl MaterialLook {
-    /// The look of the maps in `module`: its look file's values over the
-    /// defaults.
-    pub fn of_module(module: &str) -> MaterialLook {
-        match crate::look_file::load(module) {
-            Some(document) => MaterialLook::from_table(document.as_table()),
-            None => MaterialLook::default(),
-        }
-    }
+/// The keys of `MaterialLook`, as a look file and a companion map's TXI
+/// write them.
+pub const KEYS: [&str; 13] = [
+    "emissive_strength",
+    "parallax_depth",
+    "parallax_shadow",
+    "parallax_fade_near",
+    "parallax_fade_far",
+    "height_occlusion",
+    "height_occlusion_reach",
+    "height_occlusion_specular",
+    "height_lamp_shadows",
+    "clear_coat",
+    "clear_coat_roughness",
+    "paint_roughen",
+    "clear_coat_highlight",
+];
 
+/// Numbers that tune how one texture is drawn, as key (one of `KEYS`) and
+/// value: what a companion map's TXI sets (`TextureFacts::tuning`), or a
+/// `[texture.<name>]` table of the area's look file. A later key wins.
+pub type Tuning = [(String, f32)];
+
+/// The numbers `txi` sets for `MaterialLook`'s keys, in its order.
+pub fn tuning_of(txi: &fmt_odyssey::txi::Txi) -> Vec<(String, f32)> {
+    (txi.settings.iter())
+        .filter(|(key, _)| KEYS.contains(&key.as_str()))
+        .filter_map(|(key, values)| {
+            let value = values
+                .first()?
+                .parse::<f32>()
+                .ok()
+                .filter(|v| v.is_finite());
+            if value.is_none() {
+                warn!("TXI: {key} is not a number, it is left out");
+            }
+            Some((key.clone(), value?))
+        })
+        .collect()
+}
+
+/// The value the last entry of `tuning` for `key` sets.
+fn tuned(tuning: &Tuning, key: &str) -> Option<f32> {
+    (tuning.iter().rev())
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| *value)
+}
+
+impl MaterialLook {
     /// The values `table` sets, over the defaults.
     pub fn from_table(table: &toml_edit::Table) -> MaterialLook {
-        let base = MaterialLook::default();
-        let get = |key: &str, default: f32| crate::look_file::number(table, key).unwrap_or(default);
+        MaterialLook::default().with(|key| crate::look_file::number(table, key))
+    }
+
+    /// This look with the values `tuning` sets over it.
+    pub fn tuned(&self, tuning: &Tuning) -> MaterialLook {
+        self.with(|key| tuned(tuning, key))
+    }
+
+    /// This look with the values `value` gives over it, each kept in its
+    /// range.
+    fn with(&self, value: impl Fn(&str) -> Option<f32>) -> MaterialLook {
+        let base = *self;
+        let get = |key: &str, default: f32| value(key).unwrap_or(default);
         let unit = |key: &str, default: f32| get(key, default).clamp(0.0, 1.0);
         let near = get("parallax_fade_near", base.parallax_fade[0]).max(0.0);
         MaterialLook {
@@ -195,6 +247,9 @@ pub fn companion_key(texture: &str, suffix: &str) -> String {
 #[derive(Debug, Default)]
 pub struct AreaMaps {
     pub look: MaterialLook,
+    /// The `[texture.<name>]` tables of the area's look file, by the
+    /// texture's name in lower case.
+    pub textures: HashMap<String, Vec<(String, f32)>>,
     /// The area's prepared height maps (`prepare_height_aux`), by the
     /// height map's name.
     pub prepared: HashMap<String, (Handle<Image>, PreparedHeight)>,
@@ -214,12 +269,10 @@ impl AreaMaps {
         textures: &BTreeMap<String, TextureIr>,
         mut add: impl FnMut(&TextureIr) -> Handle<Image>,
     ) -> AreaMaps {
-        let mut maps = AreaMaps {
-            look: MaterialLook::of_module(module),
-            ..AreaMaps::default()
-        };
-        if maps.look.parallax_depth <= 0.0 {
-            return maps;
+        let mut maps = AreaMaps::default();
+        if let Some(document) = crate::look_file::load(module) {
+            maps.look = MaterialLook::from_table(document.as_table());
+            maps.textures = texture_tables(document.as_table());
         }
         let start = std::time::Instant::now();
         for (texture, per_metre) in height_uv_scales(models, textures) {
@@ -227,7 +280,11 @@ impl AreaMaps {
             let Some(ir) = textures.get(&height) else {
                 continue;
             };
-            match prepare_height_aux(ir, &maps.look, per_metre) {
+            let look = maps.look_of(&texture, textures);
+            if look.parallax_depth <= 0.0 {
+                continue;
+            }
+            match prepare_height_aux(ir, &look, per_metre) {
                 HeightPrep::Packed(aux, prepared) => {
                     maps.prepared.insert(height, (add(&aux), prepared));
                 }
@@ -252,9 +309,30 @@ impl AreaMaps {
     pub fn share(&self) -> AreaMaps {
         AreaMaps {
             look: self.look,
+            textures: self.textures.clone(),
             prepared: self.prepared.clone(),
             flat: self.flat.clone(),
             coats: Default::default(),
+        }
+    }
+
+    /// How the maps of `texture` are drawn: the area's look, under what its
+    /// companion maps' TXI set (`TextureFacts::tuning`, in the order of
+    /// `COMPANION_SUFFIXES`), under the area look file's table for it. A
+    /// texture that neither tunes takes the area's look as it is.
+    pub fn look_of(&self, texture: &str, irs: &BTreeMap<String, TextureIr>) -> MaterialLook {
+        let lower = texture.to_ascii_lowercase();
+        let mut look = self.look;
+        for suffix in COMPANION_SUFFIXES {
+            if let Some(ir) = irs.get(&companion_key(&lower, suffix))
+                && !ir.facts.tuning.is_empty()
+            {
+                look = look.tuned(&ir.facts.tuning);
+            }
+        }
+        match self.textures.get(&lower) {
+            Some(tuning) => look.tuned(tuning),
+            None => look,
         }
     }
 
@@ -271,7 +349,7 @@ impl AreaMaps {
         handle: impl Fn(&str) -> Option<Handle<Image>>,
         irs: &BTreeMap<String, TextureIr>,
     ) -> Option<MaterialMaps> {
-        let look = &self.look;
+        let look = &self.look_of(texture, irs);
         let [_, rm, glow, height] = COMPANION_SUFFIXES.map(|suffix| companion_key(texture, suffix));
         let emissive = handle(glow.as_str()).filter(|_| look.emissive_strength > 0.0);
         let height_map = handle(height.as_str())
@@ -332,6 +410,33 @@ impl AreaMaps {
             coat,
         })
     }
+}
+
+/// The `[texture.<name>]` tables of a look file's `table`: each texture's
+/// numbers for `MaterialLook`'s keys, by its name in lower case. A key
+/// that is not one of `KEYS` is reported and left out.
+fn texture_tables(table: &toml_edit::Table) -> HashMap<String, Vec<(String, f32)>> {
+    let Some(textures) = table.get("texture").and_then(toml_edit::Item::as_table) else {
+        return HashMap::new();
+    };
+    (textures.iter())
+        .filter_map(|(name, item)| {
+            let Some(own) = item.as_table() else {
+                warn!("look file: texture.{name} is not a table, it is left out");
+                return None;
+            };
+            let tuning = (own.iter())
+                .filter_map(|(key, _)| {
+                    if !KEYS.contains(&key) {
+                        warn!("look file: texture.{name}.{key} is not a material key");
+                        return None;
+                    }
+                    Some((key.to_string(), crate::look_file::number(own, key)?))
+                })
+                .collect();
+            Some((name.to_ascii_lowercase(), tuning))
+        })
+        .collect()
 }
 
 /// The least and the most reach of a height map's occlusion, in metres
