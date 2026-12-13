@@ -172,17 +172,21 @@ pub struct Creature {
     pub first_name: Option<LocString>,
     /// `LastName`.
     pub last_name: Option<LocString>,
-    /// `SubraceIndex`: 1 is a Wookiee and 2 is a beast.
+    /// `SubraceIndex`, a row of `subrace.2da`. 1 is a Wookiee, 2 is a
+    /// beast, and in KOTOR 2, 3 is Bao-Dur. The hit point rule is the same
+    /// for every subrace.
     pub subrace: i64,
     /// `HitPoints`, `CurrentHitPoints` and `MaxHitPoints`.
     pub hit_points: Points,
     /// `ForcePoints`, `CurrentForce` and `MaxForcePoints`.
     pub force_points: Points,
-    /// `BonusForcePoints`, which only KOTOR 2 writes.
+    /// `BonusForcePoints`, which only KOTOR 2 writes. Whether
+    /// `MaxForcePoints` already counts it is not known.
     pub bonus_force_points: Option<i64>,
     /// `XPosition`, `YPosition` and `ZPosition`.
     pub position: [f32; 3],
-    /// `XOrientation`, `YOrientation` and `ZOrientation`.
+    /// `XOrientation`, `YOrientation` and `ZOrientation`: the direction the
+    /// creature faces, as a vector. It is not an angle.
     pub orientation: [f32; 3],
     /// `SWVarTable`.
     pub locals: Locals,
@@ -224,17 +228,14 @@ impl Creature {
         }
     }
 
-    /// The creature's hit points now. They are stored relative to a base:
-    /// `MaxHitPoints + CurrentHitPoints - HitPoints`. A Wookiee or a beast
-    /// (`SubraceIndex` 1 or 2) has `HitPoints + CurrentHitPoints`, as
-    /// KotOR.js reads them (`CreatureStatsService.getHP`). The K1 player at
-    /// full health stores 0, 0 and 13, which is 13 hit points.
+    /// The creature's hit points now: `MaxHitPoints + CurrentHitPoints -
+    /// HitPoints`. `CurrentHitPoints` is counted against the base
+    /// `HitPoints`, so a creature at full health has the two equal. The rule
+    /// is the same for every creature, Wookiees and beasts included. The K1
+    /// player at the start of the game stores 0, 0 and 13, which is 13 hit
+    /// points. A dead creature comes out at -11.
     pub fn current_hp(&self) -> i64 {
-        let points = self.hit_points;
-        match self.subrace {
-            1 | 2 => points.base.saturating_add(points.current),
-            _ => relative(points),
-        }
+        relative(self.hit_points)
     }
 
     /// The creature's Force points now, counted from their base as hit
@@ -271,8 +272,9 @@ pub struct ModuleInfo {
     pub players: Vec<Player>,
     /// The module's own locals, `SWVarTable`.
     pub locals: Locals,
-    /// How many delayed script commands `EventQueue` has.
-    pub events: usize,
+    /// `EventQueue`, the module's pending events, in the order of the
+    /// queue.
+    pub events: Vec<Event>,
     pub raw: Gff,
 }
 
@@ -289,9 +291,56 @@ impl ModuleInfo {
                 })
                 .collect(),
             locals: Locals::read(root),
-            events: root.list("EventQueue").len(),
+            events: root.list("EventQueue").iter().map(Event::read).collect(),
             raw: gff,
         })
+    }
+
+    /// The first player in `Mod_PlayerList` with `Mod_IsPrimaryPlr` set.
+    pub fn primary_player(&self) -> Option<&Creature> {
+        self.players
+            .iter()
+            .find(|player| player.primary)
+            .map(|player| &player.creature)
+    }
+}
+
+/// A pending event in a module's `EventQueue`, such as a delayed script
+/// command.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    /// `Day`, the game's day when the event is due.
+    pub day: u32,
+    /// `Time`, the game's time of day when the event is due.
+    pub time: u32,
+    /// `ObjectId`, the object the event is for.
+    pub object: u32,
+    /// `CallerId`, the object that made the event.
+    pub caller: u32,
+    /// `EventId`, the kind of event. 1 is a delayed or assigned script
+    /// command, and 5 applies an effect. Events of kind 11 have no
+    /// `EventData`.
+    pub kind: u32,
+    pub raw: GffStruct,
+}
+
+impl Event {
+    fn read(node: &GffStruct) -> Event {
+        let number = |label| node.uint(label).unwrap_or(0);
+        Event {
+            day: number("Day"),
+            time: number("Time"),
+            object: number("ObjectId"),
+            caller: number("CallerId"),
+            kind: number("EventId"),
+            raw: node.clone(),
+        }
+    }
+
+    /// `EventData`, whose layout depends on the kind, or `None` for an
+    /// event without it.
+    pub fn data(&self) -> Option<&GffStruct> {
+        self.raw.child("EventData")
     }
 }
 
@@ -367,13 +416,18 @@ pub struct AreaState {
     pub stores: Vec<AreaObject>,
     /// `List`: items lying on the ground.
     pub items: Vec<Item>,
+    /// `AreaMap`, the explored part of the area's map. It is `None` when
+    /// the `.git` has none, as for an area without a map. A map that does
+    /// not decode fails alone, and the rest of the `.git` still reads.
+    pub map: Option<Part<AreaMap>>,
     pub raw: Gff,
 }
 
 impl AreaState {
-    pub(crate) fn read(_file: &str, gff: Gff) -> Part<AreaState> {
+    pub(crate) fn read(file: &str, gff: Gff) -> Part<AreaState> {
         let root = &gff.root;
         Ok(AreaState {
+            map: root.child("AreaMap").map(|node| AreaMap::read(file, node)),
             locals: Locals::read(root),
             properties: root.child("AreaProperties").map(|node| AreaProperties {
                 unescapable: flag(node, "Unescapable"),
@@ -392,6 +446,105 @@ impl AreaState {
             stores: AreaObject::list(root, "StoreList"),
             items: Item::list(root, "List"),
             raw: gff,
+        })
+    }
+}
+
+/// The explored part of an area's map: a `.git`'s `AreaMap`.
+///
+/// The map is a grid of `(w + 1) × (h + 1)` cells with one bit each. Here
+/// `w` is `AreaMapResX` and `h` is `AreaMapResY`. Cell `(x, y)` is bit
+/// number `(w + 1) × y + x`. The bits are kept in 32-bit words, the lowest
+/// bit of each word first, and there are `(w + 1) × (h + 1) / 32 + 1`
+/// words. The game uses the saved bits only when the width, the height and
+/// the number of words equal what it computes from the area's `.are`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AreaMap {
+    /// `AreaMapResX`, the width `w`. The grid has `w + 1` columns.
+    pub width: u32,
+    /// `AreaMapResY`, the height `h`. The grid has `h + 1` rows.
+    pub height: u32,
+    /// `AreaMapData`, as 32-bit words.
+    pub words: Vec<u32>,
+}
+
+impl AreaMap {
+    /// The grid's columns, `w + 1`.
+    pub fn columns(&self) -> u64 {
+        u64::from(self.width) + 1
+    }
+
+    /// The grid's rows, `h + 1`.
+    pub fn rows(&self) -> u64 {
+        u64::from(self.height) + 1
+    }
+
+    /// Whether cell `(x, y)` is explored. A cell outside the grid is not.
+    pub fn explored(&self, x: u64, y: u64) -> bool {
+        if x >= self.columns() || y >= self.rows() {
+            return false;
+        }
+        let bit = self.columns() * y + x;
+        usize::try_from(bit / 32)
+            .ok()
+            .and_then(|word| self.words.get(word))
+            .is_some_and(|word| word & (1 << (bit % 32)) != 0)
+    }
+
+    /// Reads the map, and checks that `AreaMapData` has exactly the words
+    /// the grid needs and that `AreaMapDataSize` counts its bytes.
+    fn read(file: &str, node: &GffStruct) -> Part<AreaMap> {
+        let size = |label: &str| -> Part<u32> {
+            let value = node
+                .int(label)
+                .ok_or_else(|| SaveError::field(file, label, Problem::Missing))?;
+            u32::try_from(value).map_err(|_| {
+                SaveError::field(
+                    file,
+                    label,
+                    Problem::FieldType {
+                        expected: "a size of 0 or more",
+                    },
+                )
+            })
+        };
+        let width = size("AreaMapResX")?;
+        let height = size("AreaMapResY")?;
+        let data = void(file, node, "AreaMapData")?
+            .ok_or_else(|| SaveError::field(file, "AreaMapData", Problem::Missing))?;
+        let cells = (u64::from(width) + 1).saturating_mul(u64::from(height) + 1);
+        let expected = (cells / 32 + 1) * 4;
+        let found = data.len() as u64;
+        if found != expected {
+            return Err(SaveError::field(
+                file,
+                "AreaMapData",
+                Problem::Length {
+                    unit: "bytes",
+                    expected,
+                    found,
+                    exact: true,
+                },
+            ));
+        }
+        if let Some(declared) = node.int("AreaMapDataSize")
+            && u64::try_from(declared).ok() != Some(found)
+        {
+            return Err(SaveError::field(
+                file,
+                "AreaMapDataSize",
+                Problem::Count { declared, found },
+            ));
+        }
+        Ok(AreaMap {
+            width,
+            height,
+            words: data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|word| u32::from_le_bytes(*word))
+                .collect(),
         })
     }
 }
@@ -470,7 +623,8 @@ pub struct SaveInfo {
     pub last_module: String,
     /// `TIMEPLAYED`, in seconds.
     pub time_played: i64,
-    /// `CHEATUSED`.
+    /// `CHEATUSED`. K1 writes 0 or 1. KOTOR 2 after Aspyr's update of 2015
+    /// writes 2 in many saves, and what 2 means is not known.
     pub cheat_used: i64,
     /// `PCAUTOSAVE`: whether the game made the save on arriving in a module.
     pub autosave: bool,
@@ -500,7 +654,8 @@ pub struct SaveInfo {
 /// An autosave's `AUTOSAVEPARAMS`: how to arrive in the module.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutosaveParams {
-    /// `STARTWAYPOINT`, the waypoint to arrive at, or `None` when empty.
+    /// `STARTWAYPOINT`, the tag of the waypoint to arrive at, as stored, or
+    /// `None` when empty. The K1 code does not use the value `*`.
     pub start_waypoint: Option<String>,
     /// `LOADMUSIC`.
     pub load_music: Option<String>,
@@ -545,7 +700,8 @@ impl SaveInfo {
             timestamp: root.int("TIMESTAMP"),
             save_number: root.int("SAVENUMBER"),
             autosave_params: root.child("AUTOSAVEPARAMS").map(|node| AutosaveParams {
-                start_waypoint: node.resref("STARTWAYPOINT"),
+                start_waypoint: Some(text(node, "STARTWAYPOINT"))
+                    .filter(|waypoint| !waypoint.is_empty()),
                 load_music: node.resref("LOADMUSIC"),
                 movies: ["MOVIE1", "MOVIE2", "MOVIE3", "MOVIE4", "MOVIE5", "MOVIE6"]
                     .iter()
@@ -558,30 +714,50 @@ impl SaveInfo {
     }
 }
 
-/// A global location: a position and an orientation.
+/// A global location: a position and a facing. It has no area.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Location {
+    /// x, y and z, in metres.
     pub position: [f32; 3],
-    /// A direction the location faces.
-    pub orientation: [f32; 3],
+    /// The facing as a direction vector: x, y and z. It is not an angle. A
+    /// script's `Location` call stores the angle `a` as `(cos a, sin a, 0)`,
+    /// so a location that was set has a vector of length 1. An unused slot
+    /// is all zero. A script's `GetFacingFromLocation` turns the vector
+    /// back into an angle with `atan2(y, x)`.
+    pub facing: [f32; 3],
 }
 
-/// `GLOBALVARS.res`: every global variable's name and value, in the file's
-/// order. The game writes every global its `globalcat.2da` declares, and a
-/// mod that edits the table moves the positions, so a global is found by
-/// its name.
+/// `GLOBALVARS.res`: every global variable's name and value.
+///
+/// The game writes every global its `globalcat.2da` declares. It writes
+/// them in the order of the slots of its own hash table. That order is not
+/// the table's order and not alphabetical, and a mod that adds globals
+/// changes it. So the reader pairs value number `i` with name number `i`
+/// of the same kind in this file's own catalog. A global must be found by
+/// its name, never by its position.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
     /// `CatBoolean` and `ValBoolean`. The values are packed eight to a
     /// byte, and the first name is the highest bit of the first byte.
+    /// `ValBoolean` has exactly `count / 8 + 1` bytes, rounded down before
+    /// the 1 is added. So a count that is a multiple of 8 has one unused
+    /// byte at the end. Any other size is a fault.
     pub booleans: Vec<(String, bool)>,
-    /// `CatNumber` and `ValNumber`, one signed byte each.
+    /// `CatNumber` and `ValNumber`, exactly one byte for each name. A
+    /// script reads the byte as a signed number, so a stored 254 is -2.
     pub numbers: Vec<(String, i8)>,
-    /// `CatLocation` and `ValLocation`, 24 bytes each: three floats of
-    /// position and three of orientation. `ValLocation` has room for 100.
+    /// `CatLocation` and `ValLocation`. Each location has 24 bytes, three
+    /// floats of position and three of facing. `ValLocation` has room for
+    /// 100 locations, which is 2,400 bytes.
     pub locations: Vec<(String, Location)>,
-    /// `CatString` and `ValString`.
+    /// `CatString` and `ValString`, exactly one string for each name.
     pub strings: Vec<(String, String)>,
+}
+
+/// How many bytes a VOID field of values must have.
+enum Size {
+    Exactly(usize),
+    AtLeast(usize),
 }
 
 /// The bytes of one global location.
@@ -597,25 +773,40 @@ impl Globals {
                 .collect()
         };
         let booleans = names("CatBoolean");
-        let bits = values(file, root, "ValBoolean", booleans.len().div_ceil(8))?;
+        let bits = values(
+            file,
+            root,
+            "ValBoolean",
+            booleans.len(),
+            Size::Exactly(booleans.len() / 8 + 1),
+        )?;
         let numbers = names("CatNumber");
-        let bytes = values(file, root, "ValNumber", numbers.len())?;
+        let bytes = values(
+            file,
+            root,
+            "ValNumber",
+            numbers.len(),
+            Size::Exactly(numbers.len()),
+        )?;
         let locations = names("CatLocation");
         let places = values(
             file,
             root,
             "ValLocation",
-            locations.len().saturating_mul(LOCATION_BYTES),
+            locations.len(),
+            Size::AtLeast(locations.len().saturating_mul(LOCATION_BYTES)),
         )?;
         let strings = names("CatString");
         let texts = root.list("ValString");
-        if texts.len() < strings.len() {
+        if texts.len() != strings.len() {
             return Err(SaveError::field(
                 file,
                 "ValString",
-                Problem::Short {
-                    needed: strings.len() as u64,
+                Problem::Length {
+                    unit: "strings",
+                    expected: strings.len() as u64,
                     found: texts.len() as u64,
+                    exact: true,
                 },
             ));
         }
@@ -639,7 +830,7 @@ impl Globals {
                     };
                     let location = Location {
                         position: [float(0), float(4), float(8)],
-                        orientation: [float(12), float(16), float(20)],
+                        facing: [float(12), float(16), float(20)],
                     };
                     (name, location)
                 })
@@ -653,20 +844,37 @@ impl Globals {
     }
 }
 
-/// The bytes of VOID field `label`, which must have at least `needed`.
-/// A field that is missing reads as empty.
-fn values<'a>(file: &str, node: &'a GffStruct, label: &str, needed: usize) -> Part<&'a [u8]> {
-    let bytes = void(file, node, label)?.unwrap_or(&[]);
-    if bytes.len() < needed {
-        let problem = if node.get(label).is_none() {
-            Problem::Missing
-        } else {
-            Problem::Short {
-                needed: needed as u64,
-                found: bytes.len() as u64,
-            }
+/// The bytes of VOID field `label`, which has the values of `names` names
+/// and must have the size `size`. A missing field is a fault, unless there
+/// are no names and so no values to read.
+fn values<'a>(
+    file: &str,
+    node: &'a GffStruct,
+    label: &str,
+    names: usize,
+    size: Size,
+) -> Part<&'a [u8]> {
+    let Some(bytes) = void(file, node, label)? else {
+        return match names {
+            0 => Ok(&[]),
+            _ => Err(SaveError::field(file, label, Problem::Missing)),
         };
-        return Err(SaveError::field(file, label, problem));
+    };
+    let (expected, exact, fits) = match size {
+        Size::Exactly(expected) => (expected, true, bytes.len() == expected),
+        Size::AtLeast(expected) => (expected, false, bytes.len() >= expected),
+    };
+    if !fits {
+        return Err(SaveError::field(
+            file,
+            label,
+            Problem::Length {
+                unit: "bytes",
+                expected: expected as u64,
+                found: bytes.len() as u64,
+                exact,
+            },
+        ));
     }
     Ok(bytes)
 }
@@ -783,21 +991,44 @@ pub struct PartyTable {
     pub follow_state: i64,
     /// `GlxyMap`.
     pub galaxy_map: Option<GalaxyMap>,
-    /// `PT_PAZAAKCARDS`'s `PT_PAZAAKCOUNT`, how many of each card the
-    /// player has.
+    /// `PT_PAZAAKCARDS`'s `PT_PAZAAKCOUNT`: how many of each pazaak card
+    /// the player has, the cards the player started with included. Entries
+    /// 0 to 5 are +1 to +6, 6 to 11 are -1 to -6, and 12 to 17 are ±1 to
+    /// ±6. KOTOR 2 adds 18 Tie Breaker, 19 Double, 20 Flip 2 and 4, 21 Flip
+    /// 3 and 6, and 22 ±1 or ±2. The list's last entry is not a card, and
+    /// it is left out here (`pazaak_cheat_used`).
     pub pazaak_cards: Vec<i64>,
-    /// `PT_PAZSIDELIST`'s `PT_PAZSIDECARD`, the side deck.
+    /// The last entry of `PT_PAZAAKCARDS`. It is a BYTE where the other
+    /// entries are INTs, and it is not a card. The K1 code writes the
+    /// party's cheat flag there, the same flag as `PT_CHEAT_USED`.
+    pub pazaak_cheat_used: bool,
+    /// `PT_PAZSIDELIST`'s `PT_PAZSIDECARD`: the last side deck the player
+    /// chose, with -1 for an empty place.
     pub pazaak_side_deck: Vec<i64>,
+    /// `FORFEITVIOL`, a pazaak forfeit setting. KOTOR 2 writes it into the
+    /// last struct of `PT_PAZSIDELIST`, and the reader reads it there.
+    pub forfeit_violation: Option<i64>,
+    /// `FORFEITCONDS`, a pazaak forfeit setting. KOTOR 2 writes it into the
+    /// last struct of `PT_PAZSIDELIST`, and the reader reads it there.
+    pub forfeit_conditions: Option<i64>,
     /// `PT_TUT_WND_SHOWN`: 6 bytes in K1 and 33 in KOTOR 2.
     pub tutorials: Vec<u8>,
     /// `PT_LAST_GUI_PNL`.
     pub last_gui_panel: i64,
     /// `PT_COST_MULT_LIS`'s `PT_COST_MULT_VAL`. The label is cut short at
     /// 16 characters in the files.
+    ///
+    /// KOTOR 2 writes several single values into the last struct of this
+    /// list, and never into the root. They are `PT_DISABLEMAP`,
+    /// `PT_DISABLEREGEN`, and the messages and sounds that wait to be shown
+    /// (`XP`, `CREDITS`, `JOURNAL` and others). The reader reads the first
+    /// two, and the others stay in `raw`.
     pub cost_multipliers: Vec<f32>,
-    /// `PT_DISABLEMAP`.
+    /// `PT_DISABLEMAP`, from the last struct of `PT_COST_MULT_LIS`. Only
+    /// KOTOR 2 writes it.
     pub disable_map: Option<bool>,
-    /// `PT_DISABLEREGEN`, which only KOTOR 2 writes.
+    /// `PT_DISABLEREGEN`, from the last struct of `PT_COST_MULT_LIS`. Only
+    /// KOTOR 2 writes it.
     pub disable_regen: Option<bool>,
     /// `JNL_Entries`.
     pub journal: Vec<JournalEntry>,
@@ -842,6 +1073,14 @@ impl PartyTable {
                 .map(|node| int(node, field))
                 .collect()
         };
+        let (cheat, cards) = match root.list("PT_PAZAAKCARDS").split_last() {
+            Some((last, cards)) => (Some(last), cards),
+            None => (None, &[][..]),
+        };
+        let costs_last = root.list(COST_MULTIPLIERS).last();
+        let side_last = root.list("PT_PAZSIDELIST").last();
+        let last_int =
+            |last: Option<&GffStruct>, label: &str| last.and_then(|node| node.int(label));
         Ok(PartyTable {
             pc_name: root.bytes("PT_PCNAME").map(code_page),
             gold: int(root, "PT_GOLD"),
@@ -867,8 +1106,14 @@ impl PartyTable {
                 mask: node.uint("GlxyMapPlntMsk").unwrap_or(0),
                 selected: node.int("GlxyMapSelPnt").unwrap_or(-1),
             }),
-            pazaak_cards: numbers("PT_PAZAAKCARDS", "PT_PAZAAKCOUNT"),
+            pazaak_cards: cards
+                .iter()
+                .map(|node| int(node, "PT_PAZAAKCOUNT"))
+                .collect(),
+            pazaak_cheat_used: cheat.is_some_and(|node| flag(node, "PT_PAZAAKCOUNT")),
             pazaak_side_deck: numbers("PT_PAZSIDELIST", "PT_PAZSIDECARD"),
+            forfeit_violation: last_int(side_last, "FORFEITVIOL"),
+            forfeit_conditions: last_int(side_last, "FORFEITCONDS"),
             tutorials: void(file, root, "PT_TUT_WND_SHOWN")?
                 .unwrap_or(&[])
                 .to_vec(),
@@ -878,8 +1123,8 @@ impl PartyTable {
                 .iter()
                 .map(|node| node.float("PT_COST_MULT_VAL").unwrap_or(1.0))
                 .collect(),
-            disable_map: root.int("PT_DISABLEMAP").map(|value| value != 0),
-            disable_regen: root.int("PT_DISABLEREGEN").map(|value| value != 0),
+            disable_map: last_int(costs_last, "PT_DISABLEMAP").map(|value| value != 0),
+            disable_regen: last_int(costs_last, "PT_DISABLEREGEN").map(|value| value != 0),
             journal: root
                 .list("JNL_Entries")
                 .iter()

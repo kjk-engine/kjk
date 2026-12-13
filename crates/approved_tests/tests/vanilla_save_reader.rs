@@ -246,14 +246,26 @@ fn availability(prefix: &str, count: usize, available: &[usize]) -> GffValue {
 }
 
 fn party_fields(tutorials: usize) -> Fields {
-    let numbers = |label: &'static str, values: &[i32]| {
-        list(
-            values
-                .iter()
-                .map(|&value| node(0, vec![(label, GffValue::Int(value))]))
-                .collect(),
-        )
+    let numbers = |label: &'static str, values: &[i32]| -> Vec<GffStruct> {
+        values
+            .iter()
+            .map(|&value| node(0, vec![(label, GffValue::Int(value))]))
+            .collect()
     };
+    // KOTOR 2 writes some single values into the last struct of a list.
+    let with_last = |mut nodes: Vec<GffStruct>, extra: Fields| {
+        if let Some(last) = nodes.last_mut() {
+            last.fields.extend(node(0, extra).fields);
+        }
+        list(nodes)
+    };
+    let mut cards = numbers("PT_PAZAAKCOUNT", &[2, 0, 1]);
+    // The last entry is not a card. It is the cheat flag, a BYTE.
+    cards.push(node(0, vec![("PT_PAZAAKCOUNT", GffValue::Byte(1))]));
+    let costs = vec![
+        node(0, vec![("PT_COST_MULT_VAL", float(1.0))]),
+        node(0, vec![("PT_COST_MULT_VAL", float(1.5))]),
+    ];
     vec![
         ("PT_PCNAME", text("Tester")),
         ("PT_GOLD", GffValue::Dword(1752)),
@@ -285,15 +297,15 @@ fn party_fields(tutorials: usize) -> Fields {
             ]),
         ),
         ("PT_NUM_PUPPETS", GffValue::Byte(1)),
-        ("PT_PUPPETS", numbers("PT_PUPPET_ID", &[0])),
+        ("PT_PUPPETS", list(numbers("PT_PUPPET_ID", &[0]))),
         ("PT_AVAIL_PUPS", availability("PUP", 3, &[0])),
         ("PT_AVAIL_NPCS", availability("NPC", 12, &[0, 1])),
         (
             "PT_INFLUENCE",
-            numbers(
+            list(numbers(
                 "PT_NPC_INFLUENCE",
                 &[58, 50, -1, -1, -1, -1, 50, -1, 66, -1, -1, -1],
-            ),
+            )),
         ),
         ("PT_AISTATE", GffValue::Int(0)),
         ("PT_FOLLOWSTATE", GffValue::Int(0)),
@@ -308,15 +320,32 @@ fn party_fields(tutorials: usize) -> Fields {
                 ],
             ),
         ),
-        ("PT_PAZAAKCARDS", numbers("PT_PAZAAKCOUNT", &[2, 0, 1])),
-        ("PT_PAZSIDELIST", numbers("PT_PAZSIDECARD", &[6, 7, -1])),
+        ("PT_PAZAAKCARDS", list(cards)),
+        (
+            "PT_PAZSIDELIST",
+            with_last(
+                numbers("PT_PAZSIDECARD", &[6, 7, -1]),
+                vec![
+                    ("FORFEITVIOL", GffValue::Int(2)),
+                    ("FORFEITCONDS", GffValue::Int(3)),
+                ],
+            ),
+        ),
         ("PT_TUT_WND_SHOWN", GffValue::Void(vec![0xfd; tutorials])),
         ("PT_LAST_GUI_PNL", GffValue::Int(7)),
         (
             "PT_COST_MULT_LIS",
-            list(vec![node(0, vec![("PT_COST_MULT_VAL", float(1.5))])]),
+            with_last(
+                costs,
+                vec![
+                    ("PT_DISABLEMAP", GffValue::Int(1)),
+                    ("PT_DISABLEREGEN", GffValue::Int(0)),
+                    ("XP", GffValue::Int(5)),
+                ],
+            ),
         ),
-        ("PT_DISABLEMAP", GffValue::Byte(1)),
+        // A value in the root, where the game never writes it, is not read.
+        ("PT_DISABLEMAP", GffValue::Int(0)),
         (
             "JNL_Entries",
             list(vec![node(
@@ -332,17 +361,61 @@ fn party_fields(tutorials: usize) -> Fields {
     ]
 }
 
+/// A pending event of kind `kind`, with `EventData` when `data` is given.
+fn event(kind: u32, data: Option<Fields>) -> GffStruct {
+    let mut fields: Fields = vec![
+        ("Day", GffValue::Dword(3)),
+        ("Time", GffValue::Dword(1000 + kind)),
+        ("ObjectId", GffValue::Dword(7)),
+        ("CallerId", GffValue::Dword(8)),
+        ("EventId", GffValue::Dword(kind)),
+    ];
+    fields.extend(data.map(|data| ("EventData", child(0, data))));
+    node(0xABCD, fields)
+}
+
 fn module_ifo() -> Vec<u8> {
     let mut player = creature("", 0, [54, 54, 105], [40, 40, 112]);
     player.push(("Mod_IsPrimaryPlr", GffValue::Byte(1)));
+    let script = vec![
+        ("CodeSize", GffValue::Int(4)),
+        ("Code", GffValue::Void(vec![1, 2, 3, 4])),
+    ];
     gff(
         b"IFO ",
         vec![
-            ("Mod_PlayerList", list(vec![node(0, player)])),
+            ("Mod_PlayerList", list(vec![node(0xBEAD, player)])),
             var_table(&[1 << 9], &[]),
-            ("EventQueue", list(vec![node(0, vec![])])),
+            // A delayed script command, and an event of kind 11, which never
+            // has `EventData`.
+            (
+                "EventQueue",
+                list(vec![event(1, Some(script)), event(11, None)]),
+            ),
         ],
     )
+}
+
+/// An `AreaMap` with these sizes and data.
+fn area_map(width: i32, height: i32, size: u32, data: Vec<u8>) -> (&'static str, GffValue) {
+    (
+        "AreaMap",
+        child(
+            0,
+            vec![
+                ("AreaMapResX", GffValue::Int(width)),
+                ("AreaMapResY", GffValue::Int(height)),
+                ("AreaMapDataSize", GffValue::Dword(size)),
+                ("AreaMapData", GffValue::Void(data)),
+            ],
+        ),
+    )
+}
+
+/// A map 3 wide and 1 high: a grid of 4 by 2 cells, which fit in one word.
+/// Cells (0, 0) and (1, 1) are explored, bits 0 and 5.
+fn explored_map() -> (&'static str, GffValue) {
+    area_map(3, 1, 4, 0b10_0001u32.to_le_bytes().to_vec())
 }
 
 fn git() -> Vec<u8> {
@@ -400,6 +473,7 @@ fn git() -> Vec<u8> {
             ("Encounter List", list(vec![])),
             ("StoreList", list(vec![])),
             ("List", list(vec![item(0, "dropped", None)])),
+            explored_map(),
         ],
     )
 }
@@ -683,6 +757,8 @@ fn global_numbers_are_signed_bytes() {
     assert_eq!(globals.strings, [("s0".to_string(), "hello".to_string())]);
 }
 
+/// A global location is a position and a facing vector, 24 bytes in all.
+/// The facing of the first is 90 degrees, `(cos 90, sin 90, 0)`.
 #[test]
 fn global_locations_take_24_bytes() {
     let save = Synthetic::new().read();
@@ -691,13 +767,108 @@ fn global_locations_take_24_bytes() {
         panic!("two locations, found {:?}", globals.locations);
     };
     assert_eq!(
-        (first.as_str(), a.position, a.orientation),
+        (first.as_str(), a.position, a.facing),
         ("l0", [1.0, 2.0, 3.0], [0.0, 1.0, 0.0])
     );
     assert_eq!(
-        (second.as_str(), b.position, b.orientation),
+        (second.as_str(), b.position, b.facing),
         ("l1", [4.0, 5.0, 6.0], [1.0, 0.0, 0.0])
     );
+}
+
+/// The game writes the globals in the order of its hash table, not in
+/// `globalcat.2da`'s order. Each value belongs to the name at the same
+/// position in the file's own catalog, whatever the names' order.
+#[test]
+fn global_names_pair_by_position() {
+    let catalog = |names: &[&str]| {
+        list(
+            names
+                .iter()
+                .map(|name| node(0, vec![("Name", text(name))]))
+                .collect(),
+        )
+    };
+    let mut fields = globals_fields();
+    fields.retain(|(label, _)| !matches!(*label, "CatBoolean" | "CatNumber"));
+    fields.push((
+        "CatBoolean",
+        catalog(&["zeta", "alpha", "K_MID", "b", "a", "c", "e", "d", "f"]),
+    ));
+    fields.push(("CatNumber", catalog(&["n_last", "n_first", "n_mid"])));
+    let mut synthetic = Synthetic::new();
+    *synthetic.file("GLOBALVARS.res") = gff(b"GVT ", fields);
+    let save = synthetic.read();
+    let globals = save.globals.as_ref().expect("GLOBALVARS.res");
+    let set: Vec<&str> = globals
+        .booleans
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(set, ["zeta", "K_MID", "f"]);
+    let numbers: Vec<(&str, i8)> = globals
+        .numbers
+        .iter()
+        .map(|(name, value)| (name.as_str(), *value))
+        .collect();
+    assert_eq!(numbers, [("n_last", -2), ("n_first", 127), ("n_mid", -128)]);
+}
+
+/// `ValBoolean` has exactly `count / 8 + 1` bytes, so a count that is a
+/// multiple of 8 has one byte more than its bits need. Any other size is a
+/// fault.
+#[test]
+fn global_booleans_take_count_over_8_plus_1_bytes() {
+    for count in [0, 1, 7, 8, 9, 16, 160] {
+        let expected = count / 8 + 1;
+        for size in [expected - 1, expected, expected + 1] {
+            let mut fields = globals_fields();
+            fields.retain(|(label, _)| !matches!(*label, "CatBoolean" | "ValBoolean"));
+            fields.push(("CatBoolean", names("b", count)));
+            fields.push(("ValBoolean", GffValue::Void(vec![0xff; size])));
+            let mut synthetic = Synthetic::new();
+            *synthetic.file("GLOBALVARS.res") = gff(b"GVT ", fields);
+            let save = synthetic.read();
+            if size == expected {
+                let globals = save.globals.as_ref().expect("the expected size reads");
+                assert_eq!(globals.booleans.len(), count);
+                assert!(globals.booleans.iter().all(|(_, on)| *on), "{count}");
+                continue;
+            }
+            let error = save.globals.expect_err("another size is a fault");
+            assert_eq!(
+                (error.field.as_deref(), error.problem),
+                (
+                    Some("ValBoolean"),
+                    Problem::Length {
+                        unit: "bytes",
+                        expected: expected as u64,
+                        found: size as u64,
+                        exact: true,
+                    }
+                ),
+                "{count} booleans in {size} bytes"
+            );
+        }
+    }
+}
+
+/// The K1 code asks for the GFF version `V2.0` when it writes
+/// `GLOBALVARS.res`. A save whose GFF files have that version reads.
+#[test]
+fn gff_version_2_reads() {
+    let plain = Synthetic::new().read();
+    let mut synthetic = Synthetic::new();
+    for (name, bytes) in &mut synthetic.files {
+        if name.ends_with(".res") {
+            bytes[4..8].copy_from_slice(b"V2.0");
+        }
+    }
+    let save = synthetic.read();
+    assert!(failing(&save).is_empty(), "{:?}", failing(&save));
+    assert_eq!(save.globals, plain.globals);
+    assert_eq!(save.party, plain.party);
 }
 
 #[test]
@@ -715,38 +886,37 @@ fn counts_that_do_not_match() {
         fields.push((label, value));
         ("PARTYTABLE.res", gff(b"PT  ", fields))
     };
+    let length = |unit, expected, found, exact| Problem::Length {
+        unit,
+        expected,
+        found,
+        exact,
+    };
     let cases = [
         (
             globals("ValBoolean", GffValue::Void(vec![0xff])),
             "ValBoolean",
-            Problem::Short {
-                needed: 2,
-                found: 1,
-            },
+            length("bytes", 2, 1, true),
         ),
         (
             globals("ValNumber", GffValue::Void(vec![1, 2])),
             "ValNumber",
-            Problem::Short {
-                needed: 3,
-                found: 2,
-            },
+            length("bytes", 3, 2, true),
+        ),
+        (
+            globals("ValNumber", GffValue::Void(vec![1, 2, 3, 4])),
+            "ValNumber",
+            length("bytes", 3, 4, true),
         ),
         (
             globals("ValLocation", GffValue::Void(vec![0; 47])),
             "ValLocation",
-            Problem::Short {
-                needed: 48,
-                found: 47,
-            },
+            length("bytes", 48, 47, false),
         ),
         (
             globals("ValString", list(vec![])),
             "ValString",
-            Problem::Short {
-                needed: 1,
-                found: 0,
-            },
+            length("strings", 1, 0, true),
         ),
         (
             globals("ValNumber", text("not bytes")),
@@ -808,11 +978,15 @@ fn hit_points_count_from_their_base() {
         // The KOTOR 2 Telos player, 105 of 105.
         (0, [54, 54, 105], [40, 40, 112], 105, 112),
         (0, [10, 4, 20], [40, 10, 112], 14, 82),
-        // A Wookiee and a beast add the base and the current value.
-        (1, [30, 5, 99], [0, 0, 0], 35, 0),
-        (2, [8, -2, 50], [0, 0, 0], 6, 0),
-        // A droid's subrace (3) counts from its base like a human's.
+        // A Wookiee (subrace 1) and a beast (subrace 2) follow the same
+        // rule. A Wookiee at full health has exactly its maximum.
+        (1, [48, 48, 90], [0, 0, 0], 90, 0),
+        (1, [30, 5, 99], [0, 0, 0], 74, 0),
+        (2, [8, -2, 50], [0, 0, 0], 40, 0),
+        // Bao-Dur's subrace (3), with stray Force points and a maximum of 0.
         (3, [54, 54, 72], [48, 428, 0], 72, 0),
+        // A dead creature comes out at -11.
+        (0, [20, -11, 20], [0, 0, 0], -11, 0),
     ];
     for (subrace, hit, force, hp, fp) in cases {
         let fields = creature("x", subrace, hit, force);
@@ -836,7 +1010,7 @@ fn party_table_reads_labels_cut_short() {
         assert_eq!(party.components, Some(100));
         assert_eq!(party.chemicals, Some(6));
         assert_eq!(party.controlled_npc, -1);
-        assert_eq!(party.cost_multipliers, [1.5]);
+        assert_eq!(party.cost_multipliers, [1.0, 1.5]);
     }
     let save = Synthetic::new().read();
     let party = save.party.as_ref().expect("PARTYTABLE.res");
@@ -849,11 +1023,171 @@ fn party_table_reads_labels_cut_short() {
     assert_eq!(party.available_npcs.len(), 12);
     assert!(party.available_npcs[1].available && !party.available_npcs[2].available);
     assert_eq!(party.influence.as_ref().map(|i| i[8]), Some(66));
-    assert_eq!(party.pazaak_side_deck, [6, 7, -1]);
-    assert_eq!(party.disable_map, Some(true));
-    assert_eq!(party.disable_regen, None);
     assert_eq!(party.journal[0].plot_id, "tutorial_fix_ebo");
     assert_eq!(party.journal[0].time, 574_481);
+}
+
+/// KOTOR 2 writes some single values into the last struct of a list, and
+/// never into the root.
+#[test]
+fn party_table_fields_in_the_last_struct_of_a_list() {
+    let save = Synthetic::new().read();
+    let party = save.party.as_ref().expect("PARTYTABLE.res");
+    assert_eq!(
+        (party.disable_map, party.disable_regen),
+        (Some(true), Some(false)),
+        "from the last struct of PT_COST_MULT_LIS"
+    );
+    assert_eq!(
+        (party.forfeit_violation, party.forfeit_conditions),
+        (Some(2), Some(3)),
+        "from the last struct of PT_PAZSIDELIST"
+    );
+    assert_eq!(party.pazaak_side_deck, [6, 7, -1]);
+
+    // K1 writes none of them.
+    let mut fields = party_fields(6);
+    for (label, value) in &mut fields {
+        if matches!(*label, "PT_COST_MULT_LIS" | "PT_PAZSIDELIST") {
+            *value = list(vec![node(0, vec![])]);
+        }
+    }
+    let mut synthetic = Synthetic::new();
+    *synthetic.file("PARTYTABLE.res") = gff(b"PT  ", fields);
+    let save = synthetic.read();
+    let party = save.party.as_ref().expect("PARTYTABLE.res");
+    assert_eq!((party.disable_map, party.forfeit_violation), (None, None));
+}
+
+/// The last entry of `PT_PAZAAKCARDS` is a BYTE with the cheat flag, not a
+/// card.
+#[test]
+fn pazaak_cards_end_with_the_cheat_flag() {
+    let save = Synthetic::new().read();
+    let party = save.party.as_ref().expect("PARTYTABLE.res");
+    assert_eq!(party.pazaak_cards, [2, 0, 1]);
+    assert!(party.pazaak_cheat_used);
+
+    let mut fields = party_fields(33);
+    fields.retain(|(label, _)| *label != "PT_PAZAAKCARDS");
+    let mut synthetic = Synthetic::new();
+    *synthetic.file("PARTYTABLE.res") = gff(b"PT  ", fields);
+    let save = synthetic.read();
+    let party = save.party.as_ref().expect("PARTYTABLE.res");
+    assert!(party.pazaak_cards.is_empty() && !party.pazaak_cheat_used);
+}
+
+/// A module's pending events, an event of kind 11 without `EventData`
+/// included.
+#[test]
+fn event_queue_reads_every_event() {
+    let save = Synthetic::new().read();
+    let game = save.game.as_ref().expect("SAVEGAME.sav");
+    let archive = game.modules[0].archive.as_ref().expect("testmod.sav");
+    let module = archive.info.as_ref().expect("module.ifo");
+    let events: Vec<(u32, u32, u32, u32, bool)> = module
+        .events
+        .iter()
+        .map(|e| (e.kind, e.day, e.time, e.object, e.data().is_some()))
+        .collect();
+    assert_eq!(events, [(1, 3, 1001, 7, true), (11, 3, 1011, 7, false)]);
+    let script = module.events[0].data().expect("EventData");
+    assert!(matches!(script.get("Code"), Some(GffValue::Void(code)) if code == &[1, 2, 3, 4]));
+    assert_eq!(script.int("CodeSize"), Some(4));
+    assert_eq!(module.events[1].caller, 8);
+}
+
+/// The explored part of an area's map: a grid of `(w + 1) × (h + 1)` bits,
+/// row by row, lowest bit of each word first.
+#[test]
+fn area_map_grid() {
+    let save = Synthetic::new().read();
+    let game = save.game.as_ref().expect("SAVEGAME.sav");
+    let archive = game.modules[0].archive.as_ref().expect("testmod.sav");
+    let area = archive.git.as_ref().expect("testarea.git");
+    let map = area.map.as_ref().expect("AreaMap").as_ref().expect("reads");
+    assert_eq!((map.columns(), map.rows(), map.words.len()), (4, 2, 1));
+    let explored: Vec<(u64, u64)> = (0..3)
+        .flat_map(|y| (0..5).map(move |x| (x, y)))
+        .filter(|&(x, y)| map.explored(x, y))
+        .collect();
+    assert_eq!(explored, [(0, 0), (1, 1)]);
+
+    // (the map, the field at fault, the problem)
+    let cases = [
+        (
+            area_map(3, 1, 8, vec![0; 8]),
+            "AreaMapData",
+            Problem::Length {
+                unit: "bytes",
+                expected: 4,
+                found: 8,
+                exact: true,
+            },
+        ),
+        (
+            area_map(3, 1, 8, vec![0; 4]),
+            "AreaMapDataSize",
+            Problem::Count {
+                declared: 8,
+                found: 4,
+            },
+        ),
+        (
+            area_map(-1, 1, 4, vec![0; 4]),
+            "AreaMapResX",
+            Problem::FieldType {
+                expected: "a size of 0 or more",
+            },
+        ),
+    ];
+    for (map, field, problem) in cases {
+        let mut fields = vec![("Tag", text("x"))];
+        fields.push(map);
+        let mut synthetic = Synthetic::new();
+        *synthetic.module_entry("othermod", "testarea.git") = gff(b"GIT ", fields);
+        let save = synthetic.read();
+        assert_eq!(
+            failing(&save),
+            [format!("SAVEGAME.sav/othermod.sav/testarea.git: {field}")]
+        );
+        let error = save.problems()[0];
+        assert_eq!(error.problem, problem, "{field}");
+        let game = save.game.as_ref().expect("SAVEGAME.sav");
+        let archive = game.modules[1].archive.as_ref().expect("othermod.sav");
+        assert!(archive.git.is_ok(), "the rest of the .git still reads");
+    }
+
+    // An area without a map.
+    let mut synthetic = Synthetic::new();
+    *synthetic.module_entry("othermod", "testarea.git") = gff(b"GIT ", vec![]);
+    let save = synthetic.read();
+    let game = save.game.as_ref().expect("SAVEGAME.sav");
+    let archive = game.modules[1].archive.as_ref().expect("othermod.sav");
+    assert_eq!(archive.git.as_ref().map(|git| git.map.is_none()), Ok(true));
+}
+
+/// The player character is `pc.utc` only while a companion is in control.
+/// Otherwise it is the primary player of the current module, or of
+/// `pifo.ifo` in an autosave. KOTOR 2 writes `pc.utc` in every save.
+#[test]
+fn player_character_found_where_the_game_keeps_it() {
+    // The synthetic save's `pc.utc` has 89 hit points at most, and the
+    // current module's primary player has 105.
+    let player_max = |save: &VanillaSave| save.player().map(|player| player.hit_points.max);
+    let controlled = |npc: i32| {
+        let mut fields = party_fields(33);
+        fields.retain(|(label, _)| *label != "PT_CONTROLLED_NP");
+        fields.push(("PT_CONTROLLED_NP", GffValue::Int(npc)));
+        let mut synthetic = Synthetic::new();
+        *synthetic.file("PARTYTABLE.res") = gff(b"PT  ", fields);
+        synthetic
+    };
+    assert_eq!(player_max(&Synthetic::new().read()), Some(105));
+    assert_eq!(player_max(&controlled(0).read()), Some(89));
+    let mut without_pc = controlled(0);
+    without_pc.game.retain(|(name, _, _)| name != "pc");
+    assert_eq!(player_max(&without_pc.read()), None);
 }
 
 #[test]
@@ -902,7 +1236,6 @@ fn locals_lowest_bit_first() {
     let archive = game.modules[0].archive.as_ref().expect("testmod.sav");
     let module = archive.info.as_ref().expect("module.ifo");
     assert_eq!(module.locals.set_booleans(), [9], "the module's locals");
-    assert_eq!(module.events, 1);
     let [player] = &module.players[..] else {
         panic!("one player");
     };
@@ -969,6 +1302,20 @@ fn file_names_in_any_case() {
     let save = save::read_files("save", files);
     let error = save.globals.expect_err("two GLOBALVARS.res");
     assert_eq!(error.problem, Problem::Duplicate);
+
+    // The screenshot is found by its name without the extension. One K1
+    // save names it `Screen.`.
+    for name in ["Screen.", "screen", "SCREEN.TGA"] {
+        let mut synthetic = Synthetic::new();
+        synthetic.files.iter_mut().for_each(|(file, _)| {
+            if file == "Screen.tga" {
+                *file = name.into();
+            }
+        });
+        let save = synthetic.read();
+        assert!(save.screen.is_ok(), "{name}: {:?}", failing(&save));
+    }
+    assert_eq!(save::save_file("screenshot.tga"), None);
 }
 
 #[test]
@@ -1077,6 +1424,12 @@ fn zip_contains_a_save() {
     let save = save::read_zip(&zip(&entries), "saves").expect("the zip reads");
     assert_eq!(save.folder, "000005 - Game6");
 
+    // A screenshot alone does not make a folder a save.
+    let mut entries = inside("000005 - Game6/");
+    entries.push(("pictures/screen.png".into(), b"not a save".to_vec()));
+    let save = save::read_zip(&zip(&entries), "saves").expect("the zip reads");
+    assert_eq!(save.folder, "000005 - Game6");
+
     // (entries, what is refused)
     let mut two = inside("a/");
     two.extend(inside("b/"));
@@ -1106,8 +1459,8 @@ fn zip_contains_a_save() {
 #[test]
 fn autosave_player_in_pifo() {
     let mut synthetic = Synthetic::new();
-    let mut player = creature("", 0, [0, 0, 13], [0, 0, 0]);
-    player.push(("Mod_IsPrimaryPlr", GffValue::Byte(1)));
+    // A real `pifo.ifo` does not mark its player with `Mod_IsPrimaryPlr`.
+    let player = creature("", 0, [0, 0, 13], [0, 0, 0]);
     synthetic.files.push((
         "PIFO.IFO".into(),
         gff(
@@ -1126,7 +1479,7 @@ fn autosave_player_in_pifo() {
         child(
             0,
             vec![
-                ("STARTWAYPOINT", resref("")),
+                ("STARTWAYPOINT", text("ArrivalPoint")),
                 ("LOADMUSIC", resref("mus_loadscreen")),
                 ("MOVIE1", resref("permov01")),
                 ("MOVIE2", resref("")),
@@ -1141,7 +1494,11 @@ fn autosave_player_in_pifo() {
     assert_eq!(info.screenshot.as_deref(), Some("load_101per"));
     assert_eq!(info.story_hint, Some(25));
     let params = info.autosave_params.as_ref().expect("AUTOSAVEPARAMS");
-    assert_eq!(params.start_waypoint, None);
+    assert_eq!(
+        params.start_waypoint.as_deref(),
+        Some("ArrivalPoint"),
+        "a waypoint's tag keeps its case"
+    );
     assert_eq!(params.movies, ["permov01"]);
     let pifo = save
         .pifo
@@ -1150,6 +1507,11 @@ fn autosave_player_in_pifo() {
         .as_ref()
         .expect("reads");
     assert_eq!(pifo.players[0].creature.current_hp(), 13);
+    assert_eq!(
+        save.player().map(|player| player.hit_points.max),
+        Some(13),
+        "an autosave's player character is in pifo.ifo"
+    );
 }
 
 // --- Failing part by part ---------------------------------------------------
@@ -1576,7 +1938,7 @@ fn fuzz(seed_value: u64, seeds: &[Seed], until: Option<Instant>, rounds: usize) 
             tree.leaves(&mut gffs);
         }
     }
-    gffs.retain(|bytes| bytes.get(4..8) == Some(b"V3.2"));
+    gffs.retain(|bytes| matches!(bytes.get(4..8), Some(b"V3.2" | b"V2.0")));
     let mut count = 0;
     loop {
         let done = match until {
@@ -1620,9 +1982,11 @@ fn fuzz(seed_value: u64, seeds: &[Seed], until: Option<Instant>, rounds: usize) 
 }
 
 fn synthetic_seeds() -> Vec<Seed> {
+    // A K1 autosave, with its globals in the GFF version `V2.0`.
     let k1 = {
         let mut synthetic = Synthetic::new();
         *synthetic.file("PARTYTABLE.res") = gff(b"PT  ", party_fields(6));
+        synthetic.file("GLOBALVARS.res")[4..8].copy_from_slice(b"V2.0");
         synthetic.files.push(("pifo.ifo".into(), module_ifo()));
         synthetic
     };
@@ -1677,11 +2041,12 @@ fn find_saves(root: &Path, out: &mut Vec<PathBuf>) {
     };
     let mut entries: Vec<PathBuf> = listing.flatten().map(|entry| entry.path()).collect();
     entries.sort();
+    // A screenshot alone does not make a folder a save.
     let has_save_file = entries.iter().any(|path| {
         path.is_file()
-            && path
-                .file_name()
-                .is_some_and(|name| save::save_file(&name.to_string_lossy()).is_some())
+            && path.file_name().is_some_and(|name| {
+                save::save_file(&name.to_string_lossy()).is_some_and(|known| known != "Screen.tga")
+            })
     });
     if has_save_file {
         out.push(root.to_path_buf());
@@ -1724,38 +2089,52 @@ fn describe(save: &VanillaSave) -> String {
         ));
     }
     if let Ok(game) = &save.game {
+        let archives = || game.modules.iter().filter_map(|m| m.archive.as_ref().ok());
+        let areas = || archives().filter_map(|archive| archive.git.as_ref().ok());
         parts.push(format!(
-            "modules {}, companions {}, puppets {}, inventory {}",
+            "modules {}, companions {}, puppets {}, inventory {}, events {}, maps {}",
             game.modules.len(),
             game.companions.len(),
             game.puppets.len(),
-            game.inventory.as_ref().map_or(0, Vec::len)
+            game.inventory.as_ref().map_or(0, Vec::len),
+            archives()
+                .filter_map(|archive| archive.info.as_ref().ok())
+                .map(|info| info.events.len())
+                .sum::<usize>(),
+            areas().filter(|area| area.map.is_some()).count()
         ));
-        let current = save.info.as_ref().ok().and_then(|info| {
-            game.modules
-                .iter()
-                .find(|module| module.name == info.last_module)
-        });
-        let player = current
-            .and_then(|module| module.archive.as_ref().ok())
-            .and_then(|archive| archive.info.as_ref().ok())
-            .or_else(|| save.pifo.as_ref().and_then(|pifo| pifo.as_ref().ok()))
-            .and_then(|info| {
-                info.players
-                    .iter()
-                    .find(|p| p.primary)
-                    .or(info.players.first())
-            });
-        if let Some(player) = player {
-            let creature = &player.creature;
-            parts.push(format!(
-                "player hp {}/{} fp {}/{}",
-                creature.current_hp(),
-                creature.hit_points.max,
-                creature.current_fp(),
-                creature.force_points.max
-            ));
+        // Checks of two facts of docs/VANILLA-SAVES.md, shown only when a
+        // save breaks them.
+        let above = game
+            .companions
+            .iter()
+            .filter_map(|numbered| numbered.creature.as_ref().ok())
+            .filter(|creature| creature.current_hp() > creature.hit_points.max)
+            .count();
+        if above > 0 {
+            parts.push(format!("{above} companions above their maximum hit points"));
         }
+    }
+    if let Ok(party) = &save.party {
+        let last = party.raw.root.list("PT_PAZAAKCARDS").last();
+        if last.is_some_and(|node| !matches!(node.get("PT_PAZAAKCOUNT"), Some(GffValue::Byte(_)))) {
+            parts.push("the last pazaak entry is not a BYTE".into());
+        }
+    }
+    if let Ok(party) = &save.party
+        && party.controlled_npc >= 0
+    {
+        parts.push(format!("companion {} in control", party.controlled_npc));
+    }
+    match save.player() {
+        Some(player) => parts.push(format!(
+            "player hp {}/{} fp {}/{}",
+            player.current_hp(),
+            player.hit_points.max,
+            player.current_fp(),
+            player.force_points.max
+        )),
+        None => parts.push("no player character".into()),
     }
     if save.compressed {
         parts.push("compressed".into());

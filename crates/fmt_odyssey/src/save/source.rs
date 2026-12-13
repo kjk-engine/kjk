@@ -5,8 +5,8 @@ use std::io::{Cursor, Read};
 use std::path::Path;
 
 use crate::save::{
-    MAX_FILE, MAX_ZIP, MAX_ZIP_ENTRIES, Part, Problem, SaveError, VanillaSave, assemble, is_zip,
-    save_file,
+    MAX_FILE, MAX_ZIP, MAX_ZIP_ENTRIES, Part, Problem, SCREEN_FILE, SaveError, VanillaSave,
+    assemble, is_zip, save_file,
 };
 
 /// Reads the save at `path`: a save folder, or a `.zip` that contains one.
@@ -80,7 +80,8 @@ fn read_limited(path: &Path, shown: &str, limit: u64) -> Part<Vec<u8>> {
 }
 
 /// Reads the save in the `.zip` `bytes`. The save is the shallowest folder
-/// in the zip that contains one of a save's files. `name` names the save when
+/// in the zip that contains one of a save's files other than the
+/// screenshot. `name` names the save when
 /// its files lie at the zip's root. Refused when the zip does not read, has
 /// more than `MAX_ZIP_ENTRIES` entries, has a path that leaves the zip
 /// with `..`, contains no save, or contains two saves at the shallowest level.
@@ -103,8 +104,10 @@ pub fn read_zip(bytes: &[u8], name: &str) -> Result<VanillaSave, SaveError> {
         }));
     }
     // Each entry that is one of a save's files: its index, its folder's
-    // parts and its file name.
-    let mut found: Vec<(usize, Vec<String>, String)> = Vec::new();
+    // parts, its file name, and whether it is the screenshot. A screenshot
+    // alone does not make a folder a save, because the screenshot is found
+    // by its name without the extension and `screen.png` is a common name.
+    let mut found: Vec<(usize, Vec<String>, String, bool)> = Vec::new();
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(zip_error)?;
         let path = entry.name().map_err(zip_error)?;
@@ -124,18 +127,20 @@ pub fn read_zip(bytes: &[u8], name: &str) -> Result<VanillaSave, SaveError> {
         let Some(file) = parts.pop() else {
             continue;
         };
-        if save_file(&file).is_some() {
-            found.push((index, parts, file));
+        if let Some(known) = save_file(&file) {
+            found.push((index, parts, file, known == SCREEN_FILE));
         }
     }
-    let Some(depth) = found.iter().map(|(_, folder, _)| folder.len()).min() else {
+    let saves = || {
+        found
+            .iter()
+            .filter(|(_, _, _, screen)| !screen)
+            .map(|(_, folder, _, _)| folder)
+    };
+    let Some(depth) = saves().map(Vec::len).min() else {
         return Err(refused(Problem::Zip("it contains no save".into())));
     };
-    let mut folders: Vec<&Vec<String>> = found
-        .iter()
-        .filter(|(_, folder, _)| folder.len() == depth)
-        .map(|(_, folder, _)| folder)
-        .collect();
+    let mut folders: Vec<&Vec<String>> = saves().filter(|folder| folder.len() == depth).collect();
     folders.sort();
     folders.dedup();
     let [folder] = folders[..] else {
@@ -147,7 +152,7 @@ pub fn read_zip(bytes: &[u8], name: &str) -> Result<VanillaSave, SaveError> {
     let folder = folder.clone();
     let mut total = 0u64;
     let mut files = Vec::new();
-    for (index, parts, file) in &found {
+    for (index, parts, file, _) in &found {
         if *parts != folder {
             continue;
         }
