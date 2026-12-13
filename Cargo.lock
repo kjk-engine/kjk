@@ -312,6 +312,7 @@ dependencies = [
  "replay_corpus",
  "rules",
  "save_editor",
+ "save_import",
  "saves",
  "script_host",
  "script_ncs",

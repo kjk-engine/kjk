@@ -38,6 +38,8 @@ pub struct Placed {
     pub state: u8,
     /// Whether a door or placeable is placed locked.
     pub locked: bool,
+    /// Whether an encounter is placed active.
+    pub active: bool,
     /// A creature's conversation, lowercase, and its template's
     /// `Appearance_Type` and `FactionID`.
     pub conversation: String,
@@ -70,7 +72,8 @@ pub struct ModuleFacts {
     pub entry: ([f32; 3], f32),
 }
 
-/// A creature template, as an import finds a companion's.
+/// A creature template, as an import finds a companion's, or the template
+/// of a creature that a script made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreatureTemplate {
     /// The resref, lowercase. A template of one module's own archives has
@@ -80,7 +83,29 @@ pub struct CreatureTemplate {
     pub tag: String,
     pub conversation: String,
     pub appearance: Option<u16>,
+    /// Its `FactionID`.
+    pub faction: Option<u8>,
 }
+
+/// The template of a placeable, a store or a waypoint, as an import finds
+/// the template of one that a script made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectTemplate {
+    pub kind: ObjectKind,
+    /// The resref and the tag, lowercase.
+    pub template: String,
+    pub tag: String,
+    /// A placeable's `Appearance`, a row of `placeables.2da`.
+    pub appearance: Option<u16>,
+}
+
+/// The template types of the objects other than creatures that scripts
+/// make.
+const OBJECT_TYPES: [(ObjectKind, ResType); 3] = [
+    (ObjectKind::Placeable, ResType::UTP),
+    (ObjectKind::Store, ResType::UTM),
+    (ObjectKind::Waypoint, ResType::UTW),
+];
 
 /// The rows of tables a save names by number, as the install has them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -107,6 +132,10 @@ pub trait Library: Send + Sync {
     fn creatures(&self) -> Vec<CreatureTemplate>;
     /// The creature templates module `name`'s own archives hold.
     fn own_creatures(&self, name: &str) -> Vec<CreatureTemplate>;
+    /// The templates of placeables, stores and waypoints of the shared
+    /// data, and those module `name`'s own archives hold.
+    fn objects(&self) -> Vec<ObjectTemplate>;
+    fn own_objects(&self, name: &str) -> Vec<ObjectTemplate>;
     /// For each resref of `restype` that only modules' own archives hold,
     /// the first module by name that holds it.
     fn owners(&self, restype: ResType) -> BTreeMap<String, String>;
@@ -118,6 +147,7 @@ struct Kept {
     modules: BTreeMap<String, Arc<Result<ModuleFacts, String>>>,
     own_items: BTreeMap<String, Arc<Catalog>>,
     own_creatures: BTreeMap<String, Arc<Vec<CreatureTemplate>>>,
+    own_objects: BTreeMap<String, Arc<Vec<ObjectTemplate>>>,
 }
 
 /// kjk's install of one game, as an import reads it.
@@ -137,9 +167,13 @@ pub struct Install {
     /// How the install's `feat.2da` and `spells.2da` rows map to kjk's.
     pub rows: RowMaps,
     pub tables: TableRows,
+    /// The placeable appearance of each `bodybag.2da` row, a backpack where
+    /// a row has none. A saved body bag has only its appearance.
+    pub bags: Vec<u16>,
     library: Box<dyn Library>,
     kept: Mutex<Kept>,
     creatures: OnceLock<Vec<CreatureTemplate>>,
+    objects: OnceLock<Vec<ObjectTemplate>>,
     item_owners: OnceLock<BTreeMap<String, String>>,
     creature_owners: OnceLock<BTreeMap<String, String>>,
 }
@@ -168,9 +202,11 @@ impl Install {
             decks,
             rows,
             tables,
+            bags: Vec::new(),
             library,
             kept: Mutex::new(Kept::default()),
             creatures: OnceLock::new(),
+            objects: OnceLock::new(),
             item_owners: OnceLock::new(),
             creature_owners: OnceLock::new(),
         }
@@ -221,7 +257,17 @@ impl Install {
             base_items: count("baseitems"),
             planets: count("planetary"),
         };
-        Ok(Install::new(
+        let bags = table("bodybag").map_or(Vec::new(), |table| {
+            (0..table.cells.len())
+                .map(|row| {
+                    table
+                        .int(row, "appearance")
+                        .and_then(|appearance| u16::try_from(appearance).ok())
+                        .unwrap_or(sim::remains::BACKPACK)
+                })
+                .collect()
+        });
+        let install = Install::new(
             game,
             session::global_catalog(&source),
             items,
@@ -231,7 +277,8 @@ impl Install {
             session::rows::row_maps(&source),
             tables,
             Box::new(Disk { game, index, base }),
-        ))
+        );
+        Ok(Install { bags, ..install })
     }
 
     /// `k1` or `tsl`.
@@ -288,6 +335,35 @@ impl Install {
         self.creatures.get_or_init(|| self.library.creatures())
     }
 
+    /// The templates of placeables, stores and waypoints of the shared
+    /// data, read once.
+    pub fn objects(&self) -> &[ObjectTemplate] {
+        self.objects.get_or_init(|| self.library.objects())
+    }
+
+    /// The templates of placeables, stores and waypoints of module
+    /// `name`'s own archives, read once.
+    pub fn own_objects(&self, name: &str) -> Arc<Vec<ObjectTemplate>> {
+        if let Some(kept) = self.kept().own_objects.get(name) {
+            return Arc::clone(kept);
+        }
+        let read = Arc::new(self.library.own_objects(name));
+        self.kept()
+            .own_objects
+            .insert(name.to_string(), Arc::clone(&read));
+        read
+    }
+
+    /// The `bodybag.2da` row of a body bag of placeable appearance
+    /// `appearance`: the first row of that appearance, else row 0.
+    pub fn bag_row(&self, appearance: Option<u16>) -> u8 {
+        self.bags
+            .iter()
+            .position(|&row| Some(row) == appearance)
+            .and_then(|row| u8::try_from(row).ok())
+            .unwrap_or(0)
+    }
+
     /// The module whose own archives hold each item or creature template
     /// the shared data lacks, read once.
     pub fn owners(&self, restype: ResType) -> &BTreeMap<String, String> {
@@ -332,10 +408,9 @@ impl Disk {
         }
         let bytes = std::fs::read(self.index.get(&rim)?).ok()?;
         let archive = fmt_odyssey::rim::Rim::parse(&bytes).ok()?;
-        let entry = archive
-            .entries
-            .iter()
-            .find(|entry| entry.restype == ResType::GIT && entry.resref.eq_ignore_ascii_case(area))?;
+        let entry = archive.entries.iter().find(|entry| {
+            entry.restype == ResType::GIT && entry.resref.eq_ignore_ascii_case(area)
+        })?;
         let start = usize::try_from(entry.offset).ok()?;
         let end = start.checked_add(usize::try_from(entry.size).ok()?)?;
         let git = Gff::parse(bytes.get(start..end)?).ok()?;
@@ -389,8 +464,12 @@ pub(crate) fn stock_placements(git: &GffStruct) -> Vec<Stock> {
         .flat_map(|&(kind, list)| {
             git.list(list).iter().map(move |entry| Stock {
                 kind,
-                template: entry.resref("TemplateResRef").map_or_else(String::new, lower),
-                tag: entry.bytes("Tag").map(|tag| lower(fmt_odyssey::code_page(tag))),
+                template: entry
+                    .resref("TemplateResRef")
+                    .map_or_else(String::new, lower),
+                tag: entry
+                    .bytes("Tag")
+                    .map(|tag| lower(fmt_odyssey::code_page(tag))),
                 position: git_position(entry),
             })
         })
@@ -400,7 +479,12 @@ pub(crate) fn stock_placements(git: &GffStruct) -> Vec<Stock> {
 /// Where a GIT entry stands: doors and placeables write `X`, `Y` and `Z`,
 /// the rest `XPosition` and the like.
 pub(crate) fn git_position(entry: &GffStruct) -> [f32; 3] {
-    let axis = |short: &str, long: &str| entry.float(short).or_else(|| entry.float(long)).unwrap_or(0.0);
+    let axis = |short: &str, long: &str| {
+        entry
+            .float(short)
+            .or_else(|| entry.float(long))
+            .unwrap_or(0.0)
+    };
     [
         axis("X", "XPosition"),
         axis("Y", "YPosition"),
@@ -421,7 +505,8 @@ impl Library for Disk {
         let resolver = self.opened(name)?;
         let source = Files(&resolver);
         let request = session::Request::new(self.game.key(), name, None, 1);
-        let (data, own) = session::placements(&source, &request).map_err(|error| error.to_string())?;
+        let (data, own) =
+            session::placements(&source, &request).map_err(|error| error.to_string())?;
         let stock = self.stock(&resolver, name, &data.area);
         let map = source
             .read(&data.area, ResType::ARE)
@@ -451,8 +536,14 @@ impl Library for Disk {
                     yaw: facts.yaw,
                     state: facts.state,
                     locked: facts.opens == sim::module::Opens::Locked,
+                    active: facts
+                        .encounter
+                        .as_ref()
+                        .is_some_and(|encounter| encounter.active),
                     conversation: facts.conversation.to_ascii_lowercase(),
-                    appearance: utc.as_ref().and_then(|utc| small(utc.int("Appearance_Type"))),
+                    appearance: utc
+                        .as_ref()
+                        .and_then(|utc| small(utc.int("Appearance_Type"))),
                     faction: utc.as_ref().and_then(|utc| small(utc.int("FactionID"))),
                     mod_added: mod_added && number < own,
                     kjk_added: number >= own,
@@ -481,10 +572,7 @@ impl Library for Disk {
 
     fn creatures(&self) -> Vec<CreatureTemplate> {
         let source = Files(&self.base);
-        let mut names = source.names(ResType::UTC);
-        names.sort();
-        names.dedup();
-        names
+        sorted(source.names(ResType::UTC))
             .iter()
             .filter_map(|name| creature_template(&source, name, None))
             .collect()
@@ -495,13 +583,23 @@ impl Library for Disk {
             return Vec::new();
         };
         let source = Files(&resolver);
-        let mut names = source.own_names(ResType::UTC);
-        names.sort();
-        names.dedup();
-        names
+        sorted(source.own_names(ResType::UTC))
             .iter()
             .filter_map(|template| creature_template(&source, template, Some(name)))
             .collect()
+    }
+
+    fn objects(&self) -> Vec<ObjectTemplate> {
+        let source = Files(&self.base);
+        object_templates(&source, |restype| source.names(restype))
+    }
+
+    fn own_objects(&self, name: &str) -> Vec<ObjectTemplate> {
+        let Ok(resolver) = self.opened(name) else {
+            return Vec::new();
+        };
+        let source = Files(&resolver);
+        object_templates(&source, |restype| source.own_names(restype))
     }
 
     fn owners(&self, restype: ResType) -> BTreeMap<String, String> {
@@ -511,21 +609,59 @@ impl Library for Disk {
 
 /// Creature template `name` as `source` has it, of `module`'s own archives
 /// when one is named.
-fn creature_template(source: &dyn Source, name: &str, module: Option<&str>) -> Option<CreatureTemplate> {
+fn creature_template(
+    source: &dyn Source,
+    name: &str,
+    module: Option<&str>,
+) -> Option<CreatureTemplate> {
     let root = read_gff(source, name, ResType::UTC)?;
-    let text = |label: &str| {
-        root.bytes(label)
-            .map(|bytes| fmt_odyssey::code_page(bytes).to_ascii_lowercase())
-            .or_else(|| root.resref(label).map(|name| name.to_ascii_lowercase()))
-            .unwrap_or(String::new())
-    };
     Some(CreatureTemplate {
         template: name.to_ascii_lowercase(),
         module: module.map(str::to_string),
-        tag: text("Tag"),
-        conversation: text("Conversation"),
+        tag: lower_text(&root, "Tag"),
+        conversation: lower_text(&root, "Conversation"),
         appearance: small(root.int("Appearance_Type")),
+        faction: small(root.int("FactionID")),
     })
+}
+
+/// The templates of placeables, stores and waypoints `source` has, named
+/// by `names` for each template type.
+fn object_templates(
+    source: &dyn Source,
+    names: impl Fn(ResType) -> Vec<String>,
+) -> Vec<ObjectTemplate> {
+    OBJECT_TYPES
+        .iter()
+        .flat_map(|&(kind, restype)| {
+            sorted(names(restype)).into_iter().filter_map(move |name| {
+                let root = read_gff(source, &name, restype)?;
+                Some(ObjectTemplate {
+                    kind,
+                    template: name.to_ascii_lowercase(),
+                    tag: lower_text(&root, "Tag"),
+                    appearance: (kind == ObjectKind::Placeable)
+                        .then(|| small(root.int("Appearance")))
+                        .flatten(),
+                })
+            })
+        })
+        .collect()
+}
+
+/// `names` sorted, each once.
+fn sorted(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// A text or resref field of `root`, lowercase; empty where it has none.
+fn lower_text(root: &GffStruct, label: &str) -> String {
+    root.bytes(label)
+        .map(|bytes| fmt_odyssey::code_page(bytes).to_ascii_lowercase())
+        .or_else(|| root.resref(label).map(|name| name.to_ascii_lowercase()))
+        .unwrap_or(String::new())
 }
 
 /// GFF `name` of `restype`'s root, if it reads.

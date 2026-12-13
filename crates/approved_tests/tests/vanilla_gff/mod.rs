@@ -186,6 +186,15 @@ impl Synthetic {
             .2
     }
 
+    /// Cuts module `name`'s archive in half, so it no longer reads.
+    pub fn break_archive(&mut self, name: &str) {
+        let inner = self.inner(name);
+        if let Inner::Module(kind, entries) = inner {
+            *inner = Inner::Bytes(erf::write(*kind, entries).expect("a module archive writes"));
+        }
+        cut(self.inner_bytes(name));
+    }
+
     pub fn inner_bytes(&mut self, name: &str) -> &mut Vec<u8> {
         match self.inner(name) {
             Inner::Bytes(bytes) => bytes,

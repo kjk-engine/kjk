@@ -1,6 +1,6 @@
-//! The template behind each saved item and companion. A save records no
-//! template names, so the import finds each in kjk's install by the tag,
-//! the base item, the name and the like.
+//! The template behind each saved item, companion and object that a script
+//! made. A save records no template names, so the import finds each in
+//! kjk's install by the tag, the base item, the name and the like.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -8,8 +8,9 @@ use std::sync::Arc;
 use fmt_odyssey::ResType;
 use fmt_odyssey::save::{Creature, Item};
 use sim::inventory::{Catalog, ItemFacts};
+use sim::module::ObjectKind;
 
-use crate::install::{CreatureTemplate, Install};
+use crate::install::{CreatureTemplate, Install, ObjectTemplate};
 
 /// How an item's template was found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,7 +99,12 @@ impl<'a> ItemIndex<'a> {
         let same_base = |facts: &ItemFacts| facts.base_item == base;
         // 1. A template named as the tag, of the shared data or else of the
         // one module that holds it.
-        if let Some(facts) = self.install.items.get(&tag).filter(|facts| same_base(facts)) {
+        if let Some(facts) = self
+            .install
+            .items
+            .get(&tag)
+            .filter(|facts| same_base(facts))
+        {
             return Some(Resolved {
                 template: tag,
                 facts: facts.clone(),
@@ -107,7 +113,12 @@ impl<'a> ItemIndex<'a> {
         }
         if let Some(module) = self.install.owners(ResType::UTI).get(&tag).cloned() {
             let own = fmt_odyssey::own_template(&tag, &module);
-            if let Some(facts) = self.own(&module).0.get(&own).filter(|facts| same_base(facts)) {
+            if let Some(facts) = self
+                .own(&module)
+                .0
+                .get(&own)
+                .filter(|facts| same_base(facts))
+            {
                 return Some(Resolved {
                     template: own,
                     facts: facts.clone(),
@@ -198,7 +209,10 @@ impl<'a> ItemIndex<'a> {
 fn tie_score(item: &Item, facts: &ItemFacts) -> u8 {
     let name = item.name.as_ref().map_or(u32::MAX, |name| name.strref);
     let properties = item.raw.list("PropertiesList").len();
-    let cost = item.raw.int("Cost").and_then(|cost| u32::try_from(cost).ok());
+    let cost = item
+        .raw
+        .int("Cost")
+        .and_then(|cost| u32::try_from(cost).ok());
     4 * u8::from(name == facts.name)
         + 2 * u8::from(properties == facts.properties.len())
         + u8::from(cost == Some(facts.cost))
@@ -275,6 +289,77 @@ pub fn companion(
         )
     };
     let best = candidates.into_iter().min_by_key(rank)?;
-    let kin = if exact(&best) { Kin::Exact } else { Kin::TagOnly };
+    let kin = if exact(&best) {
+        Kin::Exact
+    } else {
+        Kin::TagOnly
+    };
     Some((best, kin))
+}
+
+/// The template of `creature`, which a script made in module `module`.
+/// kjk makes such a creature again from a template of the shared data or
+/// of the module's own archives, so only those count. A template with the
+/// creature's conversation comes first, then one with its appearance, then
+/// the module's own templates.
+pub fn made_creature(
+    install: &Install,
+    module: &str,
+    creature: &Creature,
+) -> Option<CreatureTemplate> {
+    let tag = creature.tag.to_ascii_lowercase();
+    let conversation = creature
+        .raw
+        .resref("Conversation")
+        .unwrap_or(String::new())
+        .to_ascii_lowercase();
+    let appearance = creature
+        .raw
+        .int("Appearance_Type")
+        .and_then(|value| u16::try_from(value).ok());
+    let own = install.own_creatures(module);
+    install
+        .creatures()
+        .iter()
+        .chain(own.iter())
+        .filter(|template| template.tag == tag)
+        .min_by_key(|template| {
+            (
+                template.conversation != conversation,
+                template.appearance != appearance,
+                template.module.is_none(),
+                template.template.clone(),
+            )
+        })
+        .cloned()
+}
+
+/// The template of a placeable, store or waypoint of `kind` tagged `tag`,
+/// which a script made in module `module`. Only the templates of the
+/// shared data and of the module's own archives count. A placeable's
+/// template of the saved `appearance` comes first, then the module's own
+/// templates, then one named as the tag.
+pub fn made_object(
+    install: &Install,
+    module: &str,
+    kind: ObjectKind,
+    tag: &str,
+    appearance: Option<u16>,
+) -> Option<String> {
+    let tag = tag.to_ascii_lowercase();
+    let own = install.own_objects(module);
+    let rank = |template: &ObjectTemplate, owned: bool| {
+        (
+            template.appearance != appearance,
+            !owned,
+            template.template != tag,
+            template.template.clone(),
+        )
+    };
+    let shared = install.objects().iter().map(|template| (template, false));
+    shared
+        .chain(own.iter().map(|template| (template, true)))
+        .filter(|(template, _)| template.kind == kind && template.tag == tag)
+        .min_by_key(|&(template, owned)| rank(template, owned))
+        .map(|(template, _)| template.template.clone())
 }

@@ -27,7 +27,12 @@ pub(crate) fn text(name: Option<&fmt_odyssey::gff::LocString>) -> Option<String>
 
 impl Items<'_, '_> {
     /// The story items of `equipped` and `carried`, one holder's.
-    pub fn held(&mut self, equipped: &[Equipped], carried: &[Item], report: &mut Report) -> Vec<StoryItem> {
+    pub fn held(
+        &mut self,
+        equipped: &[Equipped],
+        carried: &[Item],
+        report: &mut Report,
+    ) -> Vec<StoryItem> {
         let mut out = Vec::new();
         // An item worn in a slot kjk does not know is carried instead.
         for worn in equipped {
@@ -41,21 +46,22 @@ impl Items<'_, '_> {
 
     /// The story item of `item`, worn in `slot` or carried; none when no
     /// template fits it.
-    pub fn item(&mut self, item: &Item, slot: Option<u8>, report: &mut Report) -> Option<StoryItem> {
+    pub fn item(
+        &mut self,
+        item: &Item,
+        slot: Option<u8>,
+        report: &mut Report,
+    ) -> Option<StoryItem> {
         let Some(resolved) = self.index.resolve(item) else {
-            report.push(Fact::UnknownItem {
-                name: text(item.name.as_ref()).unwrap_or_else(|| item.tag.clone()),
-                tag: item.tag.clone(),
-                plot: item.plot,
-            });
+            report.unknown_item(
+                text(item.name.as_ref()).unwrap_or_else(|| item.tag.clone()),
+                &item.tag,
+                item.plot,
+            );
             return None;
         };
         if let Found::Tie(others) = &resolved.found {
-            report.push(Fact::ItemTie {
-                tag: item.tag.clone(),
-                chosen: resolved.template.clone(),
-                others: others.clone(),
-            });
+            report.tie(&item.tag, &resolved.template, others);
         }
         let facts = &resolved.facts;
         let mut template = resolved.template.clone();
@@ -111,8 +117,20 @@ impl Items<'_, '_> {
                 template = recolour;
             }
         }
-        let stack = clamp(report, || format!("The stack of the item {}", item.tag), item.stack_size, 1, i64::from(u16::MAX));
-        let charges = clamp(report, || format!("The charges of the item {}", item.tag), item.charges, 0, i64::from(u8::MAX));
+        let stack = clamp(
+            report,
+            || format!("The stack of the item {}", item.tag),
+            item.stack_size,
+            1,
+            i64::from(u16::MAX),
+        );
+        let charges = clamp(
+            report,
+            || format!("The charges of the item {}", item.tag),
+            item.charges,
+            0,
+            i64::from(u8::MAX),
+        );
         self.count += 1;
         Some(StoryItem {
             template,
@@ -125,6 +143,8 @@ impl Items<'_, '_> {
             droppable: Some(item.droppable),
             identified: Some(item.identified),
             non_equippable: Some(item.non_equippable),
+            // Only a store's stock has `Infinite`. Every other item runs out.
+            infinite: Some(item.raw.int("Infinite").is_some_and(|flag| flag != 0)),
         })
     }
 
@@ -142,7 +162,13 @@ pub(crate) fn slot_of(id: u32) -> Option<u8> {
 }
 
 /// `value` held to `low..=high`; a value outside is reported as `what`.
-pub(crate) fn clamp(report: &mut Report, what: impl FnOnce() -> String, value: i64, low: i64, high: i64) -> i64 {
+pub(crate) fn clamp(
+    report: &mut Report,
+    what: impl FnOnce() -> String,
+    value: i64,
+    low: i64,
+    high: i64,
+) -> i64 {
     let to = value.clamp(low, high);
     if to != value {
         report.push(Fact::Clamped {

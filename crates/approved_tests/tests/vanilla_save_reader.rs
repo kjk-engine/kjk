@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use fmt_odyssey::ResType;
 use fmt_odyssey::erf::{self, Erf, ErfKind};
-use fmt_odyssey::gff::{Gff, GffField, GffStruct, GffValue, LocString};
+use fmt_odyssey::gff::{Gff, GffStruct, GffValue};
 use fmt_odyssey::save::{self, Problem, SWITCH_MARK, VanillaSave};
 
 // --- Building synthetic saves ----------------------------------------------
@@ -508,7 +508,6 @@ fn failing(save: &VanillaSave) -> Vec<String> {
         })
         .collect()
 }
-
 
 // --- What the reader reads ---------------------------------------------------
 

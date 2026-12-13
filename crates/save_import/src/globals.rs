@@ -63,11 +63,15 @@ pub(crate) fn globals(saved: &Globals, install: &Install, report: &mut Report) -
     });
     // The save's globals the install lacks, by the mod that adds them.
     let mut by_mod: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
+    let mut unknown = Vec::new();
     for name in undeclared {
         match mods::of_global(&name) {
             Some(by) => by_mod.entry(by).or_default().push(name),
-            None => report.push(Fact::UndeclaredGlobal { name }),
+            None => unknown.push(name),
         }
+    }
+    if !unknown.is_empty() {
+        report.push(Fact::UndeclaredGlobals { names: unknown });
     }
     for (by, names) in &by_mod {
         report.push(Fact::SaveMod {

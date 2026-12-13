@@ -27,13 +27,26 @@ pub const PAZAAK_CARDS: [u8; 23] = [
 ];
 
 /// Fills `story` with what the party table keeps beside its characters.
-pub(crate) fn party_table(party: &PartyTable, install: &Install, story: &mut Story, report: &mut Report) {
+pub(crate) fn party_table(
+    party: &PartyTable,
+    install: &Install,
+    story: &mut Story,
+    report: &mut Report,
+) {
     let money = |report: &mut Report, what: &str, value: i64| {
         clamp(report, || what.to_string(), value, 0, i64::from(i32::MAX)) as i32
     };
     story.gold = money(report, "The party's credits", party.gold);
-    story.components = money(report, "The party's components", party.components.unwrap_or(0));
-    story.chemicals = money(report, "The party's chemicals", party.chemicals.unwrap_or(0));
+    story.components = money(
+        report,
+        "The party's components",
+        party.components.unwrap_or(0),
+    );
+    story.chemicals = money(
+        report,
+        "The party's chemicals",
+        party.chemicals.unwrap_or(0),
+    );
     story.party_ai = i32::try_from(party.ai_state).unwrap_or(0);
     story.solo = party.solo_mode;
     story.no_map = party.disable_map.unwrap_or(false);
@@ -45,7 +58,12 @@ pub(crate) fn party_table(party: &PartyTable, install: &Install, story: &mut Sto
         .filter(|(_, npc)| npc.available && !npc.selectable)
         .filter_map(|(number, _)| u8::try_from(number).ok())
         .collect();
-    let mut tutorials: Vec<u8> = party.tutorials.iter().copied().take(TUTORIAL_BYTES).collect();
+    let mut tutorials: Vec<u8> = party
+        .tutorials
+        .iter()
+        .copied()
+        .take(TUTORIAL_BYTES)
+        .collect();
     while tutorials.last() == Some(&0) {
         tutorials.pop();
     }
@@ -55,7 +73,8 @@ pub(crate) fn party_table(party: &PartyTable, install: &Install, story: &mut Sto
             (0..16u8)
                 .filter(|&planet| {
                     of(u32::from(planet))
-                        && (install.tables.planets == 0 || usize::from(planet) < install.tables.planets)
+                        && (install.tables.planets == 0
+                            || usize::from(planet) < install.tables.planets)
                 })
                 .collect()
         };
@@ -69,7 +88,12 @@ pub(crate) fn party_table(party: &PartyTable, install: &Install, story: &mut Sto
     journal.sort_by_key(|entry| (entry.date, entry.time));
     story.journal = journal
         .into_iter()
-        .map(|entry| (entry.plot_id.to_ascii_lowercase(), i32::try_from(entry.state).unwrap_or(0)))
+        .map(|entry| {
+            (
+                entry.plot_id.to_ascii_lowercase(),
+                i32::try_from(entry.state).unwrap_or(0),
+            )
+        })
         .collect();
     report.push(Fact::Journal {
         quests: story.journal.len(),
@@ -91,14 +115,11 @@ pub(crate) fn party_table(party: &PartyTable, install: &Install, story: &mut Sto
     if logs {
         report.push(Fact::Logs);
     }
-    let pending = raw
-        .list("PT_COST_MULT_LIS")
-        .last()
-        .is_some_and(|last| {
-            ["DISPLAYSPENDING", "SOUNDPENDING"]
-                .iter()
-                .any(|label| last.int(label).unwrap_or(0) != 0)
-        });
+    let pending = raw.list("PT_COST_MULT_LIS").last().is_some_and(|last| {
+        ["DISPLAYSPENDING", "SOUNDPENDING"]
+            .iter()
+            .any(|label| last.int(label).unwrap_or(0) != 0)
+    });
     if pending {
         report.push(Fact::PendingMessages);
     }

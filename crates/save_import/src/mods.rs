@@ -198,13 +198,18 @@ impl Mod {
     fn adds(&self, global: &str) -> bool {
         let global = global.to_ascii_lowercase();
         self.globals.contains(&global.as_str())
-            || self.prefixes.iter().any(|prefix| global.starts_with(prefix))
+            || self
+                .prefixes
+                .iter()
+                .any(|prefix| global.starts_with(prefix))
     }
 }
 
 /// The mod that probably added global `name`, if a known mod adds it.
 pub fn of_global(name: &str) -> Option<&'static str> {
-    MODS.iter().find(|known| known.adds(name)).map(|known| known.name)
+    MODS.iter()
+        .find(|known| known.adds(name))
+        .map(|known| known.name)
 }
 
 /// The mod that probably added module `name`, if a known mod adds it.

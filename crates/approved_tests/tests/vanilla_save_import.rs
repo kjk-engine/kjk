@@ -18,10 +18,10 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::erf::ErfKind;
 use fmt_odyssey::gff::{GffStruct, GffValue, LocString};
 use save_import::{
-    CreatureTemplate, Fact, Install, Library, ModuleFacts, PAZAAK_CARDS, Placed, Refusal,
-    TableRows, Translation,
+    CreatureTemplate, Fact, Install, Library, ModuleFacts, ObjectTemplate, PAZAAK_CARDS, Placed,
+    Refusal, Report, TableRows, Translation,
 };
-use saves::story::{OriginKey, StoryCreature, StoryItem};
+use saves::story::{OriginKey, StoryCreature, StoryEncounter, StoryItem, StorySpawned};
 use sim::inventory::{Catalog, ItemFacts};
 use sim::module::{Global, ObjectKind, Repute};
 use sim::pazaak::{Card, Decks};
@@ -67,6 +67,7 @@ fn placed(kind: ObjectKind, tag: &str, position: [f32; 3]) -> Placed {
         yaw: 0.0,
         state: 0,
         locked: false,
+        active: false,
         conversation: String::new(),
         appearance: None,
         faction: None,
@@ -113,11 +114,13 @@ fn module_facts() -> ModuleFacts {
 }
 
 /// The parts of a test install that an import reads module by module.
+/// Every template is of the shared data.
 #[derive(Default)]
 struct Shelf {
     modules: BTreeMap<String, ModuleFacts>,
     own_items: BTreeMap<String, Vec<ItemFacts>>,
     creatures: Vec<CreatureTemplate>,
+    objects: Vec<ObjectTemplate>,
 }
 
 impl Library for Shelf {
@@ -137,7 +140,7 @@ impl Library for Shelf {
     }
 
     fn own_items(&self, name: &str) -> Vec<ItemFacts> {
-        self.own_items.get(name).cloned().unwrap_or_default()
+        self.own_items.get(name).cloned().unwrap_or(Vec::new())
     }
 
     fn creatures(&self) -> Vec<CreatureTemplate> {
@@ -145,6 +148,14 @@ impl Library for Shelf {
     }
 
     fn own_creatures(&self, _: &str) -> Vec<CreatureTemplate> {
+        Vec::new()
+    }
+
+    fn objects(&self) -> Vec<ObjectTemplate> {
+        self.objects.clone()
+    }
+
+    fn own_objects(&self, _: &str) -> Vec<ObjectTemplate> {
         Vec::new()
     }
 
@@ -173,17 +184,29 @@ struct Setup {
 }
 
 impl Setup {
-    /// An install whose module `here` is `module_facts`, with a companion's
-    /// template, two item templates and four declared globals.
+    /// An install whose module `here` is `module_facts`, with the templates
+    /// of a companion, a thug and a crate, two item templates and four
+    /// declared globals.
     fn new(game: Game) -> Setup {
         let mut shelf = Shelf::default();
         shelf.modules.insert(here(game).into(), module_facts());
-        shelf.creatures.push(CreatureTemplate {
-            template: "p_comp0".into(),
+        let creature = |template: &str, tag: &str, appearance: u16, faction: u8| CreatureTemplate {
+            template: template.into(),
             module: None,
-            tag: "comp0".into(),
-            conversation: "comp0".into(),
-            appearance: Some(7),
+            tag: tag.into(),
+            conversation: tag.into(),
+            appearance: Some(appearance),
+            faction: Some(faction),
+        };
+        shelf.creatures = vec![
+            creature("p_comp0", "comp0", 7, 0),
+            creature("n_thug", "thug", 9, 1),
+        ];
+        shelf.objects.push(ObjectTemplate {
+            kind: ObjectKind::Placeable,
+            template: "plc_crate".into(),
+            tag: "crate_x".into(),
+            appearance: None,
         });
         Setup {
             game,
@@ -278,18 +301,24 @@ fn creature(tag: &str, at: [f32; 3], hit: [i16; 3]) -> Fields {
     fields
 }
 
-/// A saved guard, as the placement `guard` places it.
-fn saved_guard(at: [f32; 3], hit: [i16; 3]) -> GffStruct {
-    let mut fields = creature("guard", at, hit);
+/// A saved creature whose conversation is named as its tag, of appearance
+/// `appearance` and in faction `faction`.
+fn saved_creature(tag: &str, appearance: u16, faction: u16, at: [f32; 3], hit: [i16; 3]) -> Fields {
+    let mut fields = creature(tag, at, hit);
     fields.extend([
-        ("Appearance_Type", GffValue::Word(5)),
-        ("Conversation", resref("guard")),
-        ("FactionID", GffValue::Word(2)),
+        ("Appearance_Type", GffValue::Word(appearance)),
+        ("Conversation", resref(tag)),
+        ("FactionID", GffValue::Word(faction)),
     ]);
-    node(0, fields)
+    fields
 }
 
-/// A saved door or placeable at `at`, with `more` fields.
+/// A saved guard, as the placement `guard` places it.
+fn saved_guard(at: [f32; 3], hit: [i16; 3]) -> GffStruct {
+    node(0, saved_creature("guard", 5, 2, at, hit))
+}
+
+/// A saved object that does not move, at `at`, with `more` fields.
 fn still(tag: &str, at: [f32; 3], more: Fields) -> GffStruct {
     let mut fields = vec![
         ("Tag", text(tag)),
@@ -366,7 +395,11 @@ fn player(at: [f32; 3]) -> Fields {
         ),
         (
             "SkillList",
-            list((0u8..8).map(|rank| node(0, vec![("Rank", byte(rank))])).collect()),
+            list(
+                (0u8..8)
+                    .map(|rank| node(0, vec![("Rank", byte(rank))]))
+                    .collect(),
+            ),
         ),
         (
             "Equip_ItemList",
@@ -512,14 +545,17 @@ fn party(game: Game) -> Fields {
             ),
         ),
         ("PT_PAZAAKCARDS", list(cards)),
+        ("PT_PAZSIDELIST", list(numbers("PT_PAZSIDECARD", &[-1; 10]))),
         (
-            "PT_PAZSIDELIST",
-            list(numbers("PT_PAZSIDECARD", &[-1; 10])),
+            "PT_TUT_WND_SHOWN",
+            GffValue::Void(vec![0xfd, 0x01, 0, 0, 0, 0]),
         ),
-        ("PT_TUT_WND_SHOWN", GffValue::Void(vec![0xfd, 0x01, 0, 0, 0, 0])),
         (
             "JNL_Entries",
-            list(vec![journal("Later_Quest", 20, 9), journal("First_Quest", 10, 2)]),
+            list(vec![
+                journal("Later_Quest", 20, 9),
+                journal("First_Quest", 10, 2),
+            ]),
         ),
     ];
     match game {
@@ -528,10 +564,7 @@ fn party(game: Game) -> Fields {
             ("PT_ITEM_COMPONEN", GffValue::Dword(100)),
             ("PT_ITEM_CHEMICAL", GffValue::Dword(6)),
             ("PT_AVAIL_NPCS", availability(12, &[0])),
-            (
-                "PT_INFLUENCE",
-                list(numbers("PT_NPC_INFLUENCE", &[58; 12])),
-            ),
+            ("PT_INFLUENCE", list(numbers("PT_NPC_INFLUENCE", &[58; 12]))),
             ("PT_NUM_PUPPETS", GffValue::Byte(0)),
             ("PT_PUPPETS", list(vec![])),
             ("PT_AVAIL_PUPS", list(vec![])),
@@ -561,7 +594,10 @@ fn area_map() -> (&'static str, GffValue) {
                 ("AreaMapResX", GffValue::Int(3)),
                 ("AreaMapResY", GffValue::Int(1)),
                 ("AreaMapDataSize", GffValue::Dword(4)),
-                ("AreaMapData", GffValue::Void(0b10u32.to_le_bytes().to_vec())),
+                (
+                    "AreaMapData",
+                    GffValue::Void(0b10u32.to_le_bytes().to_vec()),
+                ),
             ],
         ),
     )
@@ -582,11 +618,15 @@ fn area() -> Fields {
                 vec![("Locked", GffValue::Byte(1))],
             )]),
         ),
-        ("Placeable List", list(vec![still("chest", [5.0, 5.0, 0.0], vec![])])),
+        (
+            "Placeable List",
+            list(vec![still("chest", [5.0, 5.0, 0.0], vec![])]),
+        ),
         (
             "TriggerList",
-            list(vec![node(0, position([3.0, 3.0, 0.0])[..3].to_vec())
-                .with_tag("trap_a")]),
+            list(vec![
+                node(0, position([3.0, 3.0, 0.0])[..3].to_vec()).with_tag("trap_a"),
+            ]),
         ),
         area_map(),
     ]
@@ -616,8 +656,8 @@ struct Save {
     inventory: Vec<GffStruct>,
     /// `repute.fac`'s standings: who, of whom, how.
     standings: Vec<(u32, u32, u32)>,
-    /// Other modules visited; each has an empty area.
-    visited: Vec<&'static str>,
+    /// Other modules visited, each with its area.
+    visited: Vec<(&'static str, Fields)>,
     /// An autosave's `pifo.ifo` player.
     pifo: Option<Fields>,
     /// `pc.utc`, which the game writes while a companion is in control.
@@ -675,8 +715,12 @@ impl Save {
             ResType::SAV,
             self.module(self.area.clone(), Some(&self.player)),
         )];
-        for name in &self.visited {
-            game.push((name.to_string(), ResType::SAV, self.module(vec![], None)));
+        for (name, area) in &self.visited {
+            game.push((
+                name.to_string(),
+                ResType::SAV,
+                self.module(area.clone(), None),
+            ));
         }
         for (number, fields) in &self.companions {
             game.push((
@@ -702,7 +746,10 @@ impl Save {
             (
                 "inventory".to_string(),
                 ResType::RES,
-                Inner::Bytes(gff(b"INV ", vec![("ItemList", list(self.inventory.clone()))])),
+                Inner::Bytes(gff(
+                    b"INV ",
+                    vec![("ItemList", list(self.inventory.clone()))],
+                )),
             ),
             (
                 "repute".to_string(),
@@ -711,15 +758,24 @@ impl Save {
                     b"FAC ",
                     vec![
                         ("FactionList", list(vec![])),
-                        ("RepList", list(self.standings.iter().map(standing).collect())),
+                        (
+                            "RepList",
+                            list(self.standings.iter().map(standing).collect()),
+                        ),
                     ],
                 )),
             ),
         ]);
         let mut files = vec![
             ("savenfo.res".to_string(), gff(b"NFO ", self.info.clone())),
-            ("GLOBALVARS.res".to_string(), gff(b"GVT ", self.globals.clone())),
-            ("PARTYTABLE.res".to_string(), gff(b"PT  ", self.party.clone())),
+            (
+                "GLOBALVARS.res".to_string(),
+                gff(b"GVT ", self.globals.clone()),
+            ),
+            (
+                "PARTYTABLE.res".to_string(),
+                gff(b"PT  ", self.party.clone()),
+            ),
             ("Screen.tga".to_string(), tga(4, 2)),
         ];
         if let Some(player) = &self.pifo {
@@ -747,9 +803,15 @@ fn translate(synthetic: &Synthetic, install: &Install) -> Translation {
 
 /// The translation of the default save of `game` with `change` made to it.
 fn translated(game: Game, change: impl FnOnce(&mut Save)) -> Translation {
-    let mut save = Save::new(game);
+    translated_with(Setup::new(game), change)
+}
+
+/// The translation into `setup`'s install of the default save of its game
+/// with `change` made to it.
+fn translated_with(setup: Setup, change: impl FnOnce(&mut Save)) -> Translation {
+    let mut save = Save::new(setup.game);
     change(&mut save);
-    save.translate(&Setup::new(game).install())
+    save.translate(&setup.install())
 }
 
 fn has(translation: &Translation, fact: impl Fn(&Fact) -> bool) -> bool {
@@ -781,7 +843,10 @@ fn vanilla_save_translates_whole() {
         assert_eq!(story.party.len(), 2, "the player and companion 0");
         assert_eq!(story.leader, "player0");
         assert!(story.visited.contains_key(here(game)));
-        assert_eq!(translation.header.name, format!("Test save{}", save_import::IMPORTED));
+        assert_eq!(
+            translation.header.name,
+            format!("Test save{}", save_import::IMPORTED)
+        );
         // A module as the install places it has nothing to bring over.
         let module = &story.visited[here(game)];
         assert_eq!(module.destroyed, Vec::new());
@@ -814,14 +879,17 @@ fn globals_taken_by_name() {
             BTreeMap::from([("b_known".into(), true), ("cut_bao_g0t0_3".into(), false)])
         );
         assert_eq!(globals.numbers, BTreeMap::from([("n_known".into(), -2)]));
-        assert_eq!(globals.strings, BTreeMap::from([("s_known".into(), "hello".into())]));
+        assert_eq!(
+            globals.strings,
+            BTreeMap::from([("s_known".into(), "hello".into())])
+        );
         assert_eq!(
             globals.places,
             BTreeMap::from([("l_known".into(), ([1.0, 2.0, 3.0], 90.0))])
         );
         let facts = &translation.report.facts;
-        assert!(facts.contains(&Fact::UndeclaredGlobal {
-            name: "mystery".into()
+        assert!(facts.contains(&Fact::UndeclaredGlobals {
+            names: vec!["mystery".into()]
         }));
         assert!(facts.contains(&Fact::SaveMod {
             by: save_import::mods::K1CP,
@@ -853,7 +921,10 @@ fn party_table_facts() {
             "by date, lowercase"
         );
         let tsl = game == Game::Kotor2;
-        assert_eq!((story.components, story.chemicals), if tsl { (100, 6) } else { (0, 0) });
+        assert_eq!(
+            (story.components, story.chemicals),
+            if tsl { (100, 6) } else { (0, 0) }
+        );
         assert_eq!(story.no_map, tsl);
         assert_eq!(story.party[1].influence, tsl.then_some(58));
     }
@@ -877,7 +948,10 @@ fn character_sheet_and_points() {
         assert_eq!(player.alignment, 70);
         assert_eq!(player.xp, 1234);
         assert_eq!(player.unspent, 2);
-        assert_eq!((player.appearance, player.gender, player.portrait), (5, 1, 3));
+        assert_eq!(
+            (player.appearance, player.gender, player.portrait),
+            (5, 1, 3)
+        );
         let companion = &translation.story.party[1];
         assert_eq!(companion.template, "p_comp0");
         assert_eq!(companion.npc, Some(0));
@@ -892,7 +966,10 @@ fn character_sheet_and_points() {
 fn experience_while_a_companion_is_in_control() {
     let game = Game::Kotor2;
     let translation = translated(game, |save| {
-        save.party = with(save.party.clone(), vec![("PT_CONTROLLED_NP", GffValue::Int(0))]);
+        save.party = with(
+            save.party.clone(),
+            vec![("PT_CONTROLLED_NP", GffValue::Int(0))],
+        );
         save.pc = Some(with(
             save.player.clone(),
             vec![("Experience", GffValue::Dword(5000))],
@@ -911,6 +988,15 @@ fn experience_while_a_companion_is_in_control() {
 fn items_and_equipment() {
     for game in GAMES {
         let translation = translated(game, |save| {
+            let plot_thing = || {
+                node(
+                    0,
+                    with(
+                        item(0, "plot_thing", 99).fields_vec(),
+                        vec![("Plot", GffValue::Byte(1))],
+                    ),
+                )
+            };
             save.player = with(
                 save.player.clone(),
                 vec![(
@@ -923,13 +1009,8 @@ fn items_and_equipment() {
                                 vec![("StackSize", GffValue::Word(0))],
                             ),
                         ),
-                        node(
-                            0,
-                            with(
-                                item(0, "plot_thing", 99).fields_vec(),
-                                vec![("Plot", GffValue::Byte(1))],
-                            ),
-                        ),
+                        plot_thing(),
+                        plot_thing(),
                     ]),
                 )],
             );
@@ -943,20 +1024,48 @@ fn items_and_equipment() {
         // unknown slot carried, and a stack of 0 held to 1.
         assert_eq!(
             held,
-            vec![("w_blaster", Some(4), 1), ("a_robe", None, 1), ("w_blaster", None, 1)]
+            vec![
+                ("w_blaster", Some(4), 1),
+                ("a_robe", None, 1),
+                ("w_blaster", None, 1)
+            ]
         );
-        assert_eq!(story.items["party"][0].template, "a_robe");
+        // Every flag of an item is brought over. Only a store's stock never
+        // runs out.
+        assert_eq!(story.items["party"][0], kept("a_robe", false));
+        // Both copies of the unknown plot item share one fact.
         let facts = &translation.report.facts;
-        assert!(facts.contains(&Fact::UnknownItem {
-            name: "plot_thing".into(),
-            tag: "plot_thing".into(),
-            plot: true,
-        }));
+        let unknown: Vec<&Fact> = facts
+            .iter()
+            .filter(|fact| matches!(fact, Fact::UnknownItem { .. }))
+            .collect();
+        assert_eq!(
+            unknown,
+            vec![&Fact::UnknownItem {
+                name: "plot_thing".into(),
+                tag: "plot_thing".into(),
+                plot: true,
+                copies: 2,
+            }]
+        );
+        assert_eq!(
+            unknown[0].to_string(),
+            "The item \"plot_thing\" (plot_thing) has no template in kjk's install. Both copies of it were left out. It is a plot item, so a quest may need it."
+        );
         assert!(facts.iter().any(|fact| matches!(
             fact,
-            Fact::Clamped { value: 0, to: 1, .. }
+            Fact::Clamped {
+                value: 0,
+                to: 1,
+                ..
+            }
         )));
-        assert!(translation.report.warnings().any(|fact| matches!(fact, Fact::UnknownItem { .. })));
+        assert!(
+            translation
+                .report
+                .warnings()
+                .any(|fact| matches!(fact, Fact::UnknownItem { .. }))
+        );
     }
 }
 
@@ -982,7 +1091,9 @@ impl FieldsOf for GffStruct {
         self.fields
             .into_iter()
             .filter_map(|field| {
-                let label = LABELS.iter().find(|label| label.as_bytes() == field.label)?;
+                let label = LABELS
+                    .iter()
+                    .find(|label| label.as_bytes() == field.label)?;
                 Some((*label, field.value))
             })
             .collect()
@@ -1041,32 +1152,53 @@ fn item_templates_and_ties() {
         named("lev_key", 50, 1),
     ];
     let translation = save.translate(&install);
-    let templates: Vec<&str> = translation.story.items["party"]
+    let templates: Vec<String> = translation.story.items["party"]
         .iter()
-        .map(|item| item.template.as_str())
+        .map(|item| item.template.clone())
         .collect();
+    let own = fmt_odyssey::own_template;
     assert_eq!(
         templates,
-        vec!["pad_b@202bbb", "keycard@201aaa", "lev_key@201aaa"]
-            .into_iter()
-            .map(|name| name.replace('@', fmt_odyssey::OWN))
-            .collect::<Vec<_>>()
+        vec![
+            own("pad_b", "202bbb"),
+            own("keycard", "201aaa"),
+            own("lev_key", "201aaa")
+        ]
     );
     // The datapads differ in name: a tie, reported. The two keycards are
     // copies equal apart from their module: no tie.
-    let ties: Vec<&Fact> = translation
-        .report
-        .facts
-        .iter()
-        .filter(|fact| matches!(fact, Fact::ItemTie { .. }))
-        .collect();
+    let ties = |report: &Report| -> Vec<Fact> {
+        report
+            .facts
+            .iter()
+            .filter(|fact| matches!(fact, Fact::ItemTie { .. }))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(
+        ties(&translation.report),
+        vec![Fact::ItemTie {
+            tag: "datapad_x".into(),
+            chosen: vec![own("pad_b", "202bbb")],
+            others: vec![own("pad_a", "201aaa")],
+        }]
+    );
+    // Copies of one tag that fit different templates share one line.
+    save.inventory
+        .extend([named("datapad_x", 50, 100), named("datapad_x", 50, 200)]);
+    let report = save.translate(&install).report;
+    let ties = ties(&report);
     assert_eq!(
         ties,
-        vec![&Fact::ItemTie {
+        vec![Fact::ItemTie {
             tag: "datapad_x".into(),
-            chosen: fmt_odyssey::own_template("pad_b", "202bbb"),
-            others: vec![fmt_odyssey::own_template("pad_a", "201aaa")],
+            chosen: vec![own("pad_b", "202bbb"), own("pad_a", "201aaa")],
+            others: vec![],
         }]
+    );
+    assert_eq!(
+        ties[0].to_string(),
+        "Several templates fit the item datapad_x. The copies differ, and each copy was given the template that fits it best. The templates pad_b of the module 202bbb and pad_a of the module 201aaa were chosen."
     );
 }
 
@@ -1118,10 +1250,12 @@ fn reputation_as_changes_against_the_table() {
         ];
         let translation = save.translate(&setup.install());
         assert_eq!(translation.story.standings, vec![(0, 3, 30), (1, 2, 30)]);
-        assert!(translation
-            .report
-            .facts
-            .contains(&Fact::UnknownFaction { faction: 9 }));
+        assert!(
+            translation
+                .report
+                .facts
+                .contains(&Fact::UnknownFaction { faction: 9 })
+        );
     }
 }
 
@@ -1182,7 +1316,11 @@ fn autosave_arrives_at_its_waypoint() {
                 save.pifo = Some(save.player.clone());
             });
             let place = &translation.story.place;
-            assert_eq!(place.position, save_import::box_of(at), "{game:?} {waypoint}");
+            assert_eq!(
+                place.position,
+                save_import::box_of(at),
+                "{game:?} {waypoint}"
+            );
             assert_eq!((place.facing, place.at_waypoint), (facing, at_waypoint));
             assert_eq!(place.waypoint, "start_point");
             let facts = &translation.report.facts;
@@ -1197,8 +1335,9 @@ fn autosave_arrives_at_its_waypoint() {
 
 // --- Matching saved objects with placements ---------------------------------
 
-/// The module of the matching tests: three guards, a second door, and a
-/// placement each that a mod and that kjk added.
+/// The module of the matching tests: three guards, a second door, a
+/// locker, a store, two encounters, and a placement each that a mod and
+/// that kjk added.
 fn matching_facts() -> ModuleFacts {
     let mut facts = module_facts();
     facts.placements.extend([
@@ -1213,21 +1352,82 @@ fn matching_facts() -> ModuleFacts {
             kjk_added: true,
             ..placed(ObjectKind::Placeable, "crate_kjk", [60.0, 0.0, 0.0])
         },
+        placed(ObjectKind::Placeable, "locker", [8.0, 0.0, 0.0]),
+        placed(ObjectKind::Store, "shop", [70.0, 0.0, 0.0]),
+        Placed {
+            active: true,
+            ..placed(ObjectKind::Encounter, "enc_a", [80.0, 0.0, 0.0])
+        },
+        Placed {
+            active: true,
+            ..placed(ObjectKind::Encounter, "enc_b", [85.0, 0.0, 0.0])
+        },
     ]);
     facts
 }
 
-/// The area of the matching tests. Door A is open and unlocked, door B was
-/// bashed, the chest is open. Of the guards of the same tag, one stands
-/// hurt at its place, one moved a metre, and the third is gone. A body bag
-/// and a crate that a script made are no placements.
+/// An encounter's saved state: active, started, alive, resets done, most
+/// resets, and the day it last set off.
+fn saved_encounter(
+    tag: &str,
+    at: [f32; 3],
+    state: [u8; 2],
+    counts: [i32; 3],
+    day: u32,
+) -> GffStruct {
+    still(
+        tag,
+        at,
+        vec![
+            ("Active", GffValue::Byte(state[0])),
+            ("Started", GffValue::Byte(state[1])),
+            ("NumberSpawned", GffValue::Int(counts[0])),
+            ("CurrentSpawns", GffValue::Int(counts[1])),
+            ("Respawns", GffValue::Int(counts[2])),
+            ("Reset", GffValue::Byte(1)),
+            ("LastSpawnDay", GffValue::Dword(day)),
+            ("LastSpawnTime", GffValue::Dword(0)),
+            ("Difficulty", GffValue::Int(4)),
+            // The games write it without setting it.
+            ("Exhausted", GffValue::Byte(48)),
+        ],
+    )
+}
+
+/// The area of the matching tests.
+/// - Door A is open and unlocked. Door B was bashed.
+/// - The chest is open and holds a blaster. The locker was emptied.
+/// - Of the guards of the same tag, one stands hurt at its place, one moved
+///   a metre, and the third is gone.
+/// - A thug that a script made carries a blaster.
+/// - A body bag holds a robe. A crate and a box that a script made are no
+///   placements, and the install has no template for the box.
+/// - The shop sells blasters without end.
+/// - Encounter A ran out and waits to reset. Encounter B is as placed.
 fn matching_area() -> Fields {
+    let has_items = |items: Vec<GffStruct>| -> Fields {
+        vec![
+            ("HasInventory", GffValue::Byte(1)),
+            ("ItemList", list(items)),
+        ]
+    };
+    let mut thug = saved_creature("thug", 9, 3, [33.3334, 1.0, 0.0], [12, 6, 12]);
+    thug.push(("ItemList", list(vec![item(0, "w_blaster", 12)])));
+    let mut bag = has_items(vec![item(0, "a_robe", 30)]);
+    bag.push(("IsBodyBag", GffValue::Byte(1)));
+    let mut chest = has_items(vec![item(0, "w_blaster", 12)]);
+    chest.push(("Open", GffValue::Byte(1)));
+    let mut stock = item(0, "w_blaster", 12);
+    stock
+        .fields
+        .extend(node(0, vec![("Infinite", GffValue::Byte(1))]).fields);
     vec![
         (
             "Creature List",
             list(vec![
                 saved_guard([20.0, 0.0, 0.0], [10, 5, 10]),
                 saved_guard([29.0, 0.0, 0.0], [10, 10, 10]),
+                node(0, thug),
             ]),
         ),
         (
@@ -1248,9 +1448,34 @@ fn matching_area() -> Fields {
         (
             "Placeable List",
             list(vec![
-                still("chest", [5.0, 5.0, 0.0], vec![("Open", GffValue::Byte(1))]),
-                still("bodybag", [6.0, 6.0, 0.0], vec![("IsBodyBag", GffValue::Byte(1))]),
+                still("chest", [5.0, 5.0, 0.0], chest),
+                still("bodybag", [6.0, 6.0, 0.0], bag),
                 still("spawned_box", [7.0, 7.0, 0.0], vec![]),
+                still(
+                    "crate_x",
+                    [7.5, 7.5, 0.0],
+                    vec![("Locked", GffValue::Byte(1))],
+                ),
+                still("locker", [8.0, 0.0, 0.0], has_items(vec![])),
+            ]),
+        ),
+        (
+            "TriggerList",
+            list(vec![still("trap_a", [3.0, 3.0, 0.0], vec![])]),
+        ),
+        (
+            "StoreList",
+            list(vec![still(
+                "shop",
+                [70.0, 0.0, 0.0],
+                vec![("ItemList", list(vec![stock]))],
+            )]),
+        ),
+        (
+            "Encounter List",
+            list(vec![
+                saved_encounter("enc_a", [80.0, 0.0, 0.0], [0, 0], [0, 1, 2], 5),
+                saved_encounter("enc_b", [85.0, 0.0, 0.0], [1, 0], [0, 0, 2], 0),
             ]),
         ),
     ]
@@ -1259,9 +1484,21 @@ fn matching_area() -> Fields {
 fn matched(game: Game, facts: ModuleFacts) -> Translation {
     let mut setup = Setup::new(game);
     setup.shelf.modules.insert(here(game).into(), facts);
-    let mut save = Save::new(game);
-    save.area = matching_area();
-    save.translate(&setup.install())
+    translated_with(setup, |save| save.area = matching_area())
+}
+
+/// A story item of `template` as the save's `item` builds it.
+fn kept(template: &str, infinite: bool) -> StoryItem {
+    StoryItem {
+        template: template.into(),
+        stack: 1,
+        plot: Some(false),
+        droppable: Some(true),
+        identified: Some(true),
+        non_equippable: Some(false),
+        infinite: Some(infinite),
+        ..StoryItem::default()
+    }
 }
 
 #[test]
@@ -1303,12 +1540,112 @@ fn matching_moved_creatures_bags_bashed_doors_and_mods() {
             module: here(game).into(),
             count: 1,
         }));
-        assert!(!has(&translation, |fact| matches!(fact, Fact::PartlyReset { .. })));
+        assert!(!has(&translation, |fact| matches!(
+            fact,
+            Fact::PartlyReset { .. }
+        )));
+    }
+}
+
+/// Containers, empty ones too, and stores keep their items. Only the
+/// encounter that play woke is kept.
+#[test]
+fn matching_contents_stores_and_encounters() {
+    for game in GAMES {
+        let translation = matched(game, matching_facts());
+        let module = &translation.story.visited[here(game)];
+        assert_eq!(
+            module.contents,
+            vec![
+                (key(1, "placeable", "chest"), vec![kept("w_blaster", false)]),
+                (key(10, "placeable", "locker"), vec![]),
+            ]
+        );
+        assert_eq!(
+            module.stores,
+            vec![(key(11, "store", "shop"), vec![kept("w_blaster", true)])]
+        );
+        assert_eq!(
+            module.encounters,
+            vec![StoryEncounter {
+                key: key(12, "encounter", "enc_a"),
+                active: false,
+                started: false,
+                respawns: 2,
+                current_spawns: 1,
+                difficulty: 4,
+                number_spawned: 0,
+                list: Vec::new(),
+                resetting: true,
+            }]
+        );
+        let facts = &translation.report.facts;
+        assert!(facts.contains(&Fact::EncounterMemory {
+            count: 1,
+            resetting: 1
+        }));
+        assert!(facts.contains(&Fact::Objects {
+            containers: 2,
+            stores: 1,
+            made: 3,
+            encounters: 1,
+        }));
+    }
+}
+
+/// The objects scripts made: a creature from its template, a crate from
+/// the template with its tag, and the body bag as kjk's remains. The box
+/// has no template, and the report says so.
+#[test]
+fn matching_objects_scripts_made() {
+    for game in GAMES {
+        let translation = matched(game, matching_facts());
+        let module = &translation.story.visited[here(game)];
+        let made = |kind: &str, template: &str, tag: &str, position: [f32; 3]| StorySpawned {
+            kind: kind.into(),
+            template: template.into(),
+            tag: tag.into(),
+            position,
+            ..StorySpawned::default()
+        };
+        assert_eq!(
+            module.spawned,
+            vec![
+                StorySpawned {
+                    hp: Some(600),
+                    faction: Some(3),
+                    ..made("creature", "n_thug", "thug", [33.333, 1.0, 0.0])
+                },
+                StorySpawned {
+                    state: look::DEFAULT,
+                    lock: lock::LOCKED,
+                    ..made("placeable", "plc_crate", "crate_x", [7.5, 7.5, 0.0])
+                },
+                StorySpawned {
+                    lock: lock::UNLOCKED,
+                    items: vec![kept("a_robe", false)],
+                    ..made(
+                        "placeable",
+                        &sim::remains::bag_template(0),
+                        "bodybag",
+                        [6.0, 6.0, 0.0]
+                    )
+                },
+            ]
+        );
+        let facts = &translation.report.facts;
+        assert!(facts.contains(&Fact::Unmade {
+            module: here(game).into(),
+            count: 1,
+            tags: vec!["spawned_box".into()],
+        }));
+        assert!(facts.contains(&Fact::CreatureItems { count: 1 }));
     }
 }
 
 /// When too few saved doors and placeables match, the module's data differs
-/// from the save's, and nothing counts as destroyed.
+/// from the save's. Nothing counts as destroyed, and only the creatures
+/// and body bags that scripts made are kept.
 #[test]
 fn matching_untrusted_marks_nothing_destroyed() {
     for game in GAMES {
@@ -1317,11 +1654,116 @@ fn matching_untrusted_marks_nothing_destroyed() {
         let translation = matched(game, facts);
         let module = &translation.story.visited[here(game)];
         assert_eq!(module.destroyed, Vec::new());
+        let made: Vec<&str> = module
+            .spawned
+            .iter()
+            .map(|made| made.tag.as_str())
+            .collect();
+        assert_eq!(made, vec!["thug", "bodybag"]);
         assert!(translation.report.facts.contains(&Fact::PartlyReset {
             module: here(game).into(),
-            matched: 2,
-            saved: 3,
+            matched: 3,
+            saved: 4,
         }));
+    }
+}
+
+/// A placeable that a mod moved matches its placement by its tag alone. It
+/// is neither destroyed nor made again.
+#[test]
+fn matching_placement_a_mod_moved() {
+    for game in GAMES {
+        let lamps: Vec<String> = (0..10).map(|n| format!("lamp{n}")).collect();
+        let at = |n: usize| [100.0 + n as f32, 0.0, 0.0];
+        let mut facts = module_facts();
+        facts.placements = lamps
+            .iter()
+            .enumerate()
+            .map(|(n, tag)| placed(ObjectKind::Placeable, tag, at(n)))
+            .chain([placed(
+                ObjectKind::Placeable,
+                "lamp_moved",
+                [90.0, 0.0, 0.0],
+            )])
+            .collect();
+        let saved = lamps
+            .iter()
+            .enumerate()
+            .map(|(n, tag)| still(tag, at(n), vec![]))
+            .chain([still(
+                "lamp_moved",
+                [95.0, 0.0, 0.0],
+                vec![("Open", GffValue::Byte(1))],
+            )]);
+        let mut setup = Setup::new(game);
+        setup.shelf.modules.insert(here(game).into(), facts);
+        let translation = translated_with(setup, |save| {
+            save.area = vec![("Placeable List", list(saved.collect()))];
+        });
+        let module = &translation.story.visited[here(game)];
+        assert_eq!(module.destroyed, Vec::new());
+        assert_eq!(module.spawned, Vec::new());
+        assert_eq!(
+            module.doors,
+            vec![(key(10, "placeable", "lamp_moved"), look::OPEN, lock::PLACED)]
+        );
+    }
+}
+
+/// A companion in the party keeps its placement in the module the party is
+/// in, and the matching leaves it alone. In a module the party has left,
+/// the companion went with the party, so the placement there is destroyed.
+/// A creature of that module that was hurt stands at its placement again
+/// with full health, and the report says so.
+#[test]
+fn companions_and_creatures_of_modules_left() {
+    for game in GAMES {
+        let companion_placed = Placed {
+            appearance: Some(7),
+            conversation: "comp0".into(),
+            ..placed(ObjectKind::Creature, "comp0", [2.0, 3.0, 0.0])
+        };
+        let mut setup = Setup::new(game);
+        let mut current = module_facts();
+        current.placements.push(companion_placed.clone());
+        setup.shelf.modules.insert(here(game).into(), current);
+        let left = ModuleFacts {
+            placements: vec![companion_placed, guard([20.0, 0.0, 0.0])],
+            ..ModuleFacts::default()
+        };
+        setup.shelf.modules.insert(there(game).into(), left);
+        let translation = translated_with(setup, |save| {
+            let companion = with(companion(), position([2.5, 2.0, 0.0]));
+            save.area = with(
+                area(),
+                vec![(
+                    "Creature List",
+                    list(vec![
+                        saved_guard([20.0, 0.0, 0.0], [10, 10, 10]),
+                        node(0, companion),
+                    ]),
+                )],
+            );
+            let hurt_guard = vec![(
+                "Creature List",
+                list(vec![saved_guard([20.0, 0.0, 0.0], [10, 4, 10])]),
+            )];
+            save.visited.push((there(game), hurt_guard));
+        });
+        let story = &translation.story;
+        let current = &story.visited[here(game)];
+        assert_eq!(current.destroyed, Vec::new());
+        assert_eq!(current.creatures, Vec::new());
+        assert_eq!(current.spawned, Vec::new());
+        let left = &story.visited[there(game)];
+        assert_eq!(left.destroyed, vec![key(0, "creature", "comp0")]);
+        assert_eq!(left.creatures, Vec::new());
+        assert!(
+            translation
+                .report
+                .facts
+                .contains(&Fact::LeftCreatures { count: 1 })
+        );
     }
 }
 
@@ -1334,9 +1776,9 @@ fn matching_untrusted_marks_nothing_destroyed() {
 fn failing_part_by_part() {
     type Break = fn(&mut Synthetic, Game);
     type Check = fn(&Translation, Game) -> bool;
-    let refused = |translation: &Translation, part: &str| {
+    fn refused(translation: &Translation, part: &str) -> bool {
         matches!(&translation.report.refusal, Some(Refusal::Broken { part: broken, .. }) if broken == part)
-    };
+    }
     let rows: [(&str, Break, Check); 10] = [
         (
             "GLOBALVARS.res",
@@ -1350,13 +1792,8 @@ fn failing_part_by_part() {
         ),
         (
             "the current module",
-            |save, game| match save.inner(here(game)) {
-                Inner::Module(_, entries) => entries.clear(),
-                Inner::Bytes(bytes) => cut(bytes),
-            },
-            |translation, game| {
-                matches!(&translation.report.refusal, Some(Refusal::Broken { part, .. }) if part.contains(here(game)))
-            },
+            |save, game| save.break_archive(here(game)),
+            |translation, game| matches!(&translation.report.refusal, Some(Refusal::Broken { part, .. }) if part.contains(here(game))),
         ),
         (
             "the player character",
@@ -1375,15 +1812,13 @@ fn failing_part_by_part() {
         ),
         (
             "a visited module",
-            |save, game| match save.inner(there(game)) {
-                Inner::Module(_, entries) => entries.clear(),
-                Inner::Bytes(bytes) => cut(bytes),
-            },
+            |save, game| save.break_archive(there(game)),
             |translation, game| {
                 translation.report.refusal.is_none()
-                    && has(translation, |fact| {
-                        matches!(fact, Fact::ModuleLeftOut { module, .. } if module == there(game))
-                    })
+                    && has(
+                        translation,
+                        |fact| matches!(fact, Fact::ModuleLeftOut { module, .. } if module == there(game)),
+                    )
             },
         ),
         (
@@ -1391,7 +1826,9 @@ fn failing_part_by_part() {
             |save, _| cut(save.inner_bytes("repute")),
             |translation, _| {
                 translation.report.refusal.is_none()
-                    && has(translation, |fact| matches!(fact, Fact::NoReputation { .. }))
+                    && has(translation, |fact| {
+                        matches!(fact, Fact::NoReputation { .. })
+                    })
             },
         ),
         (
@@ -1425,10 +1862,13 @@ fn failing_part_by_part() {
     ];
     for game in GAMES {
         let mut setup = Setup::new(game);
-        setup.shelf.modules.insert(there(game).into(), ModuleFacts::default());
+        setup
+            .shelf
+            .modules
+            .insert(there(game).into(), ModuleFacts::default());
         let install = setup.install();
         let mut save = Save::new(game);
-        save.visited.push(there(game));
+        save.visited.push((there(game), Vec::new()));
         let whole = save.translate(&install);
         assert_eq!(whole.report.refusal, None, "{game:?}:\n{}", whole.report);
         for (part, breaks, check) in rows {
@@ -1448,7 +1888,11 @@ fn failing_part_by_part() {
 #[test]
 fn wrong_game_refused() {
     for game in GAMES {
-        let other = if game == Game::Kotor1 { Game::Kotor2 } else { Game::Kotor1 };
+        let other = if game == Game::Kotor1 {
+            Game::Kotor2
+        } else {
+            Game::Kotor1
+        };
         let translation = Save::new(game).translate(&Setup::new(other).install());
         assert_eq!(
             translation.report.refusal,
@@ -1475,7 +1919,11 @@ fn placements_listed_in_plan_order() {
         (Game::Kotor2, ["101per", "203tel", "601dan"]),
     ] {
         if discovery.get(game).is_none() {
-            println!("{} skipped: no install (set {} in .env)", game.key(), game.env_var());
+            println!(
+                "{} skipped: no install (set {} in .env)",
+                game.key(),
+                game.env_var()
+            );
             continue;
         }
         for module in modules {
@@ -1484,10 +1932,20 @@ fn placements_listed_in_plan_order() {
             let (data, own) = session::placements(&source, &request).expect("it lists");
             let plan = session::plan(&source, &request, anims.clone()).expect("it plans");
             let facts = |object: &sim::module::ObjectData| {
-                (object.kind, object.template.clone(), object.tag.clone(), object.position)
+                (
+                    object.kind,
+                    object.template.clone(),
+                    object.tag.clone(),
+                    object.position,
+                )
             };
             let listed: Vec<_> = data.objects().map(|object| facts(&object)).collect();
-            let planned: Vec<_> = plan.level.placed().iter().map(|object| facts(object)).collect();
+            let planned: Vec<_> = plan
+                .level
+                .placed()
+                .iter()
+                .map(|object| facts(object))
+                .collect();
             assert_eq!(listed, planned, "{module}");
             assert!(own <= listed.len(), "{module}");
         }

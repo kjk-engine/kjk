@@ -36,7 +36,8 @@ fn save_folders(root: &Path, found: &mut Vec<PathBuf>) {
         let path = entry.path();
         if path.is_dir() {
             inner.push(path);
-        } else if SAVE_FILES.contains(&entry.file_name().to_string_lossy().to_lowercase().as_str()) {
+        } else if SAVE_FILES.contains(&entry.file_name().to_string_lossy().to_lowercase().as_str())
+        {
             is_save = true;
         }
     }
@@ -55,7 +56,7 @@ fn kind(debug: String) -> String {
     debug
         .split([' ', '(', '{'])
         .next()
-        .unwrap_or_default()
+        .unwrap_or("")
         .to_string()
 }
 
@@ -138,7 +139,11 @@ fn main() {
                         for fact in &report.facts {
                             *kinds.entry(kind(format!("{fact:?}"))).or_default() += 1;
                         }
-                        format!("{}: {}\n\n{report}", report.game.unwrap_or("?"), path.display())
+                        format!(
+                            "{}: {}\n\n{report}",
+                            report.game.unwrap_or("?"),
+                            path.display()
+                        )
                     }
                 }
             }
@@ -154,7 +159,10 @@ fn main() {
     }
     std::fs::write(out.join("index.tsv"), index).expect("write the index");
 
-    println!("{} saves, {unread} not read, {panics} panicked", saves.len());
+    println!(
+        "{} saves, {unread} not read, {panics} panicked",
+        saves.len()
+    );
     println!("Refusals:");
     for (name, count) in &refusals {
         println!("  {name}: {count}");

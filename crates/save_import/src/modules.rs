@@ -4,34 +4,49 @@
 //!
 //! - An object matches a placement only if both have the same kind and the
 //!   same tag, ignoring case.
-//! - Doors, placeables and triggers do not move. A match also needs the
-//!   same place on the ground, within `STILL_M`. The height is left out,
-//!   because kjk may set an object on the floor below it. When two
-//!   placements tie, the nearer bearing and then the earlier placement
-//!   decide.
+//! - Doors, placeables, triggers, stores, encounters and waypoints do not
+//!   move. They match first with a placement at the same place on the
+//!   ground, within `STILL_M`. The height is left out, because kjk may set
+//!   an object on the floor below it. When two placements tie, the nearer
+//!   facing and then the earlier placement decide. The objects left then
+//!   match with the placements left of their tag, the nearest first,
+//!   because a mod of the save's game or of kjk's install may have moved
+//!   the placement.
 //! - A creature matches a placement only if its appearance and its
 //!   conversation are the placement's. Among those, saved creatures and
 //!   placements are paired so that the total distance is the smallest, with
 //!   no pair further apart than `REACH_M`.
-//! - Body bags are not placements.
+//! - Body bags are not placements. kjk makes each again as the remains of
+//!   a creature, with the items it held.
 //!
 //! The matching of a module is trusted when at least `TRUSTED` of its
-//! saved doors and placeables match. A saved object whose tag no placement
-//! of its kind has was made by a script, such as the air taxis of Nar
-//! Shaddaa, so it is left out of that count.
+//! saved doors and placeables match a placement at their place. A saved
+//! object whose tag no placement of its kind has was made by a script, such
+//! as the air taxis of Nar Shaddaa, so it is left out of that count.
+//!
+//! A saved object that no placement matches was made by a script. The
+//! story keeps it in `spawned`, made again from a template with its tag.
+//! A placeable, store or waypoint is kept so only when the matching is
+//! trusted. Otherwise it may be a placement the matching failed to find.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
+use fmt_odyssey::gff::GffStruct;
 use fmt_odyssey::save::{AreaObject, AreaState, Creature, ModuleArchive};
-use saves::story::{MOVED_M, OriginKey, StoryCreature, StoryModule, StoryPlacement, TURNED_DEG};
+use saves::story::{
+    MOVED_M, OriginKey, StoryCreature, StoryEncounter, StoryModule, StoryPlacement, StorySpawned,
+    TURNED_DEG,
+};
 use sim::module::ObjectKind;
 use sim::{lock, look};
 
 use crate::characters::{in_combat, story_locals};
-use crate::install::{Install, ModuleFacts, Placed};
+use crate::install::{ModuleFacts, Placed};
+use crate::items::Items;
 use crate::report::{Fact, Report};
+use crate::templates;
 
-/// How far (metres, along the ground) a saved door, placeable or trigger
+/// How far (metres, along the ground) a saved object that does not move
 /// may stand from its placement.
 pub const STILL_M: f32 = 0.05;
 /// How far (metres) a saved creature may stand from its placement.
@@ -40,6 +55,20 @@ pub const REACH_M: f32 = 20.0;
 /// for its destroyed placements to be trusted.
 pub const TRUSTED: f32 = 0.9;
 
+/// A module of the save, as the import matches it.
+pub(crate) struct Visit<'a> {
+    pub name: &'a str,
+    pub archive: &'a ModuleArchive,
+    pub git: &'a AreaState,
+    pub facts: &'a ModuleFacts,
+    /// Set for the module the party is in, with the tags of the party's
+    /// creatures, which the matching leaves alone.
+    pub here: Option<&'a [String]>,
+    /// The tags of every companion and puppet available. kjk makes them
+    /// itself, so none of them is kept as an object that a script made.
+    pub companions: &'a [String],
+}
+
 /// What a module's matching found, beside its story entry.
 #[derive(Debug, Default)]
 pub(crate) struct Matched {
@@ -47,28 +76,40 @@ pub(crate) struct Matched {
     /// The doors and placeables saved, and how many of them matched.
     pub saved: usize,
     pub matched: usize,
-    /// Facts kjk keeps no story field for yet.
-    pub spawned: usize,
-    pub contents: usize,
-    pub encounters: usize,
-    pub stores: usize,
     /// The placements a mod in kjk's install added or changed.
     pub mod_added: usize,
     /// Whether a creature of the party in the module was in a combat
     /// round.
     pub combat: bool,
+    /// The tags of objects that scripts made whose template the install
+    /// lacks.
+    pub unmade: Vec<String>,
+    /// The creatures of a module the party has left that were hurt, had
+    /// moved or were put in another faction.
+    pub left_changed: usize,
+    /// The living creatures that carried items of their own.
+    pub creature_items: usize,
+    /// The encounters kept that waited to reset.
+    pub resetting: usize,
 }
 
 /// Whether a saved placeable is a body bag, which the game makes when a
-/// creature dies with items. The games write `GroundPile` 1 on every saved
-/// placeable, so it tells nothing.
+/// creature dies with items. `GroundPile` tells nothing, because the games
+/// write it on placeables of every sort.
 fn is_bag(object: &AreaObject) -> bool {
     object.raw.int("IsBodyBag").unwrap_or(0) != 0
 }
 
-/// A saved door's or placeable's bearing, in degrees.
-fn bearing(object: &AreaObject) -> f32 {
-    object.raw.float("Bearing").unwrap_or(0.0).to_degrees()
+/// Which way a saved object faces, in degrees from +X: a door's or
+/// placeable's `Bearing`, and the others' orientation.
+fn facing_of(node: &GffStruct) -> f32 {
+    match node.float("Bearing") {
+        Some(bearing) => bearing.to_degrees(),
+        None => sim::math::atan2_deg(
+            node.float("YOrientation").unwrap_or(0.0),
+            node.float("XOrientation").unwrap_or(1.0),
+        ),
+    }
 }
 
 /// How far apart two angles in degrees are, 0 to 180.
@@ -80,6 +121,41 @@ fn flat(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1])
 }
 
+/// A place to the millimetre, as a story keeps places, so a story written
+/// again after a restore reads the same.
+fn mm(at: [f32; 3]) -> [f32; 3] {
+    at.map(|metres| (metres * 1000.0).round() / 1000.0)
+}
+
+/// A saved object that does not move: its tag, lowercase, its place and
+/// its facing in degrees.
+struct Still {
+    tag: String,
+    position: [f32; 3],
+    facing: f32,
+}
+
+impl Still {
+    fn of(object: &AreaObject) -> Still {
+        Still {
+            tag: object.tag.to_ascii_lowercase(),
+            position: object.position,
+            facing: facing_of(&object.raw),
+        }
+    }
+
+    /// A saved waypoint, which the reader keeps only as a GFF struct.
+    fn of_node(node: &GffStruct) -> Still {
+        Still {
+            tag: node.bytes("Tag").map_or(String::new(), |tag| {
+                fmt_odyssey::code_page(tag).to_ascii_lowercase()
+            }),
+            position: crate::install::git_position(node),
+            facing: facing_of(node),
+        }
+    }
+}
+
 /// The placements of `kind`, by number.
 fn of_kind(placements: &[Placed], kind: ObjectKind) -> Vec<usize> {
     (0..placements.len())
@@ -87,29 +163,51 @@ fn of_kind(placements: &[Placed], kind: ObjectKind) -> Vec<usize> {
         .collect()
 }
 
-/// For each of `saved` (doors, placeables or triggers), the placement it
-/// matches, if any.
-fn match_still(saved: &[&AreaObject], placements: &[Placed], kind: ObjectKind) -> Vec<Option<usize>> {
+/// For each of `saved`, objects of `kind` that do not move, the placement
+/// it matches, if any. The first pass matches the objects that stand at
+/// their placement's place, by the nearest facing. The second pass matches
+/// those left with a placement of their tag that stands somewhere else,
+/// the nearest first: a mod of the save's game or of kjk's install moved
+/// it.
+fn match_still(saved: &[Still], placements: &[Placed], kind: ObjectKind) -> Vec<Option<usize>> {
     let mut free: BTreeSet<usize> = of_kind(placements, kind).into_iter().collect();
-    saved
-        .iter()
-        .map(|object| {
-            let tag = object.tag.to_ascii_lowercase();
+    let mut out = vec![None; saved.len()];
+    for in_place in [true, false] {
+        for (at, object) in saved.iter().enumerate() {
+            if out[at].is_some() {
+                continue;
+            }
+            let apart = |number: usize| flat(placements[number].position, object.position);
+            let off = |number: usize| match in_place {
+                true => turned(placements[number].yaw, object.facing),
+                false => apart(number),
+            };
             let best = free
                 .iter()
                 .copied()
                 .filter(|&number| {
-                    let placed = &placements[number];
-                    placed.tag == tag && flat(placed.position, object.position) <= STILL_M
+                    placements[number].tag == object.tag && (!in_place || apart(number) <= STILL_M)
                 })
-                .min_by(|&a, &b| {
-                    let off = |number: usize| turned(placements[number].yaw, bearing(object));
-                    off(a).total_cmp(&off(b)).then(a.cmp(&b))
-                })?;
-            free.remove(&best);
-            Some(best)
+                .min_by(|&a, &b| off(a).total_cmp(&off(b)).then(a.cmp(&b)));
+            if let Some(best) = best {
+                free.remove(&best);
+                out[at] = Some(best);
+            }
+        }
+    }
+    out
+}
+
+/// How many of `objects` matched a placement that stands at their place.
+fn in_place(objects: &[&AreaObject], matches: &[Option<usize>], placements: &[Placed]) -> usize {
+    objects
+        .iter()
+        .zip(matches)
+        .filter(|(object, number)| {
+            number
+                .is_some_and(|number| flat(placements[number].position, object.position) <= STILL_M)
         })
-        .collect()
+        .count()
 }
 
 /// The facing of a saved creature, in degrees from +X.
@@ -139,9 +237,13 @@ fn match_creatures(saved: &[&Creature], placements: &[Placed]) -> Vec<Option<usi
     };
     // Each tag pairs on its own, as an assignment problem.
     let mut out = vec![None; saved.len()];
-    let mut tags: BTreeMap<String, (Vec<usize>, Vec<usize>)> = BTreeMap::new();
+    let mut tags: std::collections::BTreeMap<String, (Vec<usize>, Vec<usize>)> =
+        std::collections::BTreeMap::new();
     for (at, creature) in saved.iter().enumerate() {
-        tags.entry(creature.tag.to_ascii_lowercase()).or_default().0.push(at);
+        tags.entry(creature.tag.to_ascii_lowercase())
+            .or_default()
+            .0
+            .push(at);
     }
     for &number in &free {
         if let Some(group) = tags.get_mut(&placements[number].tag) {
@@ -266,17 +368,13 @@ fn key(number: usize, placed: &Placed) -> OriginKey {
     }
 }
 
-/// The story entry of a module, its saved `archive` matched with the
-/// install's `facts`. `here` is set for the module the party is in, with
-/// the tags of the party's creatures, which the matching leaves alone.
-pub(crate) fn module(
-    archive: &ModuleArchive,
-    git: &AreaState,
-    facts: &ModuleFacts,
-    install: &Install,
-    here: Option<&[String]>,
-) -> Matched {
-    let placements = &facts.placements;
+/// The story entry of a module of the save, its saved objects matched
+/// with the install's placements. `items` brings over the items that
+/// containers, stores and objects that scripts made hold.
+pub(crate) fn module(visit: &Visit, items: &mut Items, report: &mut Report) -> Matched {
+    let install = items.install;
+    let git = visit.git;
+    let placements = &visit.facts.placements;
     let mut out = Matched {
         module: StoryModule {
             spawns_ran: true,
@@ -288,7 +386,8 @@ pub(crate) fn module(
                     tag: placed.tag.clone(),
                 })
                 .collect(),
-            module_locals: archive
+            module_locals: visit
+                .archive
                 .info
                 .as_ref()
                 .map_or(Vec::new(), |info| story_locals(&info.locals, install)),
@@ -297,15 +396,32 @@ pub(crate) fn module(
         },
         ..Matched::default()
     };
-    let party = here.unwrap_or(&[]);
+    let party = visit.here.unwrap_or(&[]);
     // The saved objects of each kind and the placement each matches.
     let doors: Vec<&AreaObject> = git.doors.iter().collect();
-    let placeables: Vec<&AreaObject> = git.placeables.iter().filter(|object| !is_bag(object)).collect();
+    let (bags, placeables): (Vec<&AreaObject>, Vec<&AreaObject>) =
+        git.placeables.iter().partition(|object| is_bag(object));
     let triggers: Vec<&AreaObject> = git.triggers.iter().collect();
+    let stores: Vec<&AreaObject> = git.stores.iter().collect();
+    let encounters: Vec<&AreaObject> = git.encounters.iter().collect();
+    let waypoints: Vec<Still> = git
+        .raw
+        .root
+        .list("WaypointList")
+        .iter()
+        .map(Still::of_node)
+        .collect();
     let creatures: Vec<&Creature> = git.creatures.iter().collect();
-    let door_matches = match_still(&doors, placements, ObjectKind::Door);
-    let placeable_matches = match_still(&placeables, placements, ObjectKind::Placeable);
-    let trigger_matches = match_still(&triggers, placements, ObjectKind::Trigger);
+    let still = |objects: &[&AreaObject], kind: ObjectKind| {
+        let saved: Vec<Still> = objects.iter().map(|object| Still::of(object)).collect();
+        match_still(&saved, placements, kind)
+    };
+    let door_matches = still(&doors, ObjectKind::Door);
+    let placeable_matches = still(&placeables, ObjectKind::Placeable);
+    let trigger_matches = still(&triggers, ObjectKind::Trigger);
+    let store_matches = still(&stores, ObjectKind::Store);
+    let encounter_matches = still(&encounters, ObjectKind::Encounter);
+    let waypoint_matches = match_still(&waypoints, placements, ObjectKind::Waypoint);
     let creature_matches = match_creatures(&creatures, placements);
     // The score counts the saved objects whose tag the module places.
     let placed_tags: BTreeSet<(ObjectKind, &str)> = placements
@@ -315,23 +431,27 @@ pub(crate) fn module(
     let placed_tag = |kind: ObjectKind, object: &&AreaObject| {
         placed_tags.contains(&(kind, object.tag.to_ascii_lowercase().as_str()))
     };
-    out.saved = doors.iter().filter(|door| placed_tag(ObjectKind::Door, door)).count()
+    out.saved = doors
+        .iter()
+        .filter(|door| placed_tag(ObjectKind::Door, door))
+        .count()
         + placeables
             .iter()
             .filter(|placeable| placed_tag(ObjectKind::Placeable, placeable))
             .count();
-    out.matched = door_matches.iter().chain(&placeable_matches).flatten().count();
+    out.matched = in_place(&doors, &door_matches, placements)
+        + in_place(&placeables, &placeable_matches, placements);
     let trusted = out.saved == 0 || out.matched as f32 >= TRUSTED * out.saved as f32;
+    let mut maker = Maker {
+        visit,
+        items,
+        report,
+        out: &mut out,
+    };
     // What became of each placement: matched and gone, or matched and
     // still there.
     let mut found = vec![false; placements.len()];
     let mut gone = vec![false; placements.len()];
-    let keep_locals = |number: usize, locals: &fmt_odyssey::save::Locals, out: &mut Matched| {
-        let key = key(number, &placements[number]);
-        for (kind, index, value) in story_locals(locals, install) {
-            out.module.locals.push((key.clone(), kind, index, value));
-        }
-    };
     for (objects, matches) in [(&doors, &door_matches), (&placeables, &placeable_matches)] {
         for (object, number) in objects.iter().zip(matches) {
             let Some(number) = *number else {
@@ -343,70 +463,139 @@ pub(crate) fn module(
                 gone[number] = true;
                 continue;
             }
-            let state = if placed.kind == ObjectKind::Door {
-                object.raw.int("OpenState").unwrap_or(0).clamp(0, 2) as u8
-            } else if object.raw.int("Open").unwrap_or(0) != 0 {
-                look::OPEN
-            } else if placed.state == look::OPEN {
-                look::CLOSED
-            } else {
-                placed.state
-            };
-            let locked = object.raw.int("Locked").unwrap_or(0) != 0;
-            let lock = match (locked, placed.locked) {
-                (true, false) => lock::LOCKED,
-                (false, true) => lock::UNLOCKED,
-                _ => lock::PLACED,
-            };
-            if state != placed.state || lock != lock::PLACED {
-                out.module.doors.push((key(number, placed), state, lock));
-            }
-            keep_locals(number, &object.locals, &mut out);
-            if placed.kind == ObjectKind::Placeable && !object.items.is_empty() {
-                out.contents += 1;
-            }
+            maker.door_or_placeable(object, number, placed);
         }
     }
     for (object, number) in triggers.iter().zip(&trigger_matches) {
         if let Some(number) = *number {
             found[number] = true;
-            keep_locals(number, &object.locals, &mut out);
+            maker.keep_locals(number, &object.locals);
+        }
+    }
+    for (object, number) in stores.iter().zip(&store_matches) {
+        if let Some(number) = *number {
+            maker.keep_locals(number, &object.locals);
+            let held = maker.items.held(&[], &object.items, maker.report);
+            maker
+                .out
+                .module
+                .stores
+                .push((key(number, &placements[number]), held));
+        }
+    }
+    for (object, number) in encounters.iter().zip(&encounter_matches) {
+        if let Some(number) = *number
+            && let Some(encounter) = encounter(
+                object,
+                key(number, &placements[number]),
+                &placements[number],
+            )
+        {
+            maker.out.resetting += usize::from(encounter.resetting);
+            maker.out.module.encounters.push(encounter);
         }
     }
     for (creature, number) in creatures.iter().zip(&creature_matches) {
+        let tag = creature.tag.to_ascii_lowercase();
         // Only the party's own fights count. Creatures of a module also
         // fight each other in scenes, such as the duel of two Jedi on the
         // Endar Spire.
-        let tag = creature.tag.to_ascii_lowercase();
         if party.contains(&tag) {
-            out.combat |= in_combat(&creature.raw);
+            maker.out.combat |= in_combat(&creature.raw);
+        }
+        let alive = creature.current_hp() > 0;
+        let ours = party.contains(&tag) || visit.companions.contains(&tag);
+        if alive && !ours && !creature.items.is_empty() {
+            maker.out.creature_items += 1;
         }
         let Some(number) = *number else {
-            if !party.contains(&tag) {
-                out.spawned += 1;
+            if alive && !ours {
+                maker.made_creature(creature);
             }
             continue;
         };
         found[number] = true;
         let placed = &placements[number];
-        if creature.current_hp() <= 0 {
+        if !alive {
             gone[number] = true;
             continue;
         }
-        keep_locals(number, &creature.locals, &mut out);
-        if here.is_some()
-            && !party.contains(&placed.tag)
-            && let Some(changed) = changed(creature, placed, key(number, placed))
-        {
-            out.module.creatures.push(changed);
+        maker.keep_locals(number, &creature.locals);
+        if party.contains(&placed.tag) {
+            continue;
+        }
+        if let Some(changed) = changed(creature, placed, key(number, placed)) {
+            // kjk keeps how a creature differs from its placement only in
+            // the module the party is in.
+            if visit.here.is_some() {
+                maker.out.module.creatures.push(changed);
+            } else {
+                maker.out.left_changed += 1;
+            }
         }
     }
-    out.spawned += placeable_matches.iter().filter(|number| number.is_none()).count();
-    out.encounters = git.encounters.len();
-    out.stores = git.stores.iter().filter(|store| !store.items.is_empty()).count();
+    // The objects no placement matched, in the order the save has them.
+    // When too few doors and placeables matched, an unmatched placeable,
+    // store or waypoint may be a placement the matching failed to find.
+    for (object, number) in placeables.iter().zip(&placeable_matches) {
+        let tag = object.tag.to_ascii_lowercase();
+        if trusted && number.is_none() && object.current_hp.is_none_or(|hp| hp > 0) {
+            let appearance = object
+                .raw
+                .int("Appearance")
+                .and_then(|row| u16::try_from(row).ok());
+            let template = templates::made_object(
+                install,
+                visit.name,
+                ObjectKind::Placeable,
+                &tag,
+                appearance,
+            );
+            maker.made_thing(ObjectKind::Placeable, template, object);
+        }
+    }
+    for bag in &bags {
+        let appearance = bag
+            .raw
+            .int("Appearance")
+            .and_then(|row| u16::try_from(row).ok());
+        let template = sim::remains::bag_template(install.bag_row(appearance));
+        maker.made_thing(ObjectKind::Placeable, Some(template), bag);
+    }
+    for (object, number) in stores.iter().zip(&store_matches) {
+        let tag = object.tag.to_ascii_lowercase();
+        if trusted && number.is_none() {
+            let template =
+                templates::made_object(install, visit.name, ObjectKind::Store, &tag, None);
+            maker.made_thing(ObjectKind::Store, template, object);
+        }
+    }
+    for (waypoint, number) in waypoints.iter().zip(&waypoint_matches) {
+        if trusted && number.is_none() {
+            match templates::made_object(
+                install,
+                visit.name,
+                ObjectKind::Waypoint,
+                &waypoint.tag,
+                None,
+            ) {
+                Some(template) => maker.out.module.spawned.push(StorySpawned {
+                    kind: ObjectKind::Waypoint.name().to_string(),
+                    template,
+                    tag: waypoint.tag.clone(),
+                    position: mm(waypoint.position),
+                    facing: waypoint.facing,
+                    ..StorySpawned::default()
+                }),
+                None => maker.out.unmade.push(waypoint.tag.clone()),
+            }
+        }
+    }
     // A placement nothing matched is destroyed, but not one of a kind the
     // matching leaves alone, one that kjk or a mod in kjk's install added,
-    // or one of the party's own creatures.
+    // or one of the party's own creatures. A companion who left a module
+    // with the party is gone from it, so their placement there is
+    // destroyed.
     for (number, placed) in placements.iter().enumerate() {
         out.mod_added += usize::from(placed.mod_added);
         let matchable = matches!(
@@ -424,15 +613,168 @@ pub(crate) fn module(
     out
 }
 
-/// How a living creature of the module the party is in differs from its
-/// placement, if it does: moved, turned, hurt or put in another faction.
+/// What fills a module's story entry, object by object.
+struct Maker<'v, 'i, 'x, 'a> {
+    visit: &'v Visit<'v>,
+    items: &'i mut Items<'x, 'a>,
+    report: &'i mut Report,
+    out: &'i mut Matched,
+}
+
+impl Maker<'_, '_, '_, '_> {
+    fn keep_locals(&mut self, number: usize, locals: &fmt_odyssey::save::Locals) {
+        let key = key(number, &self.visit.facts.placements[number]);
+        for (kind, index, value) in story_locals(locals, self.items.install) {
+            self.out
+                .module
+                .locals
+                .push((key.clone(), kind, index, value));
+        }
+    }
+
+    /// A door or placeable still standing that matched placement `number`:
+    /// its state and lock where they differ from the placement's, its
+    /// locals, and the items a container holds.
+    fn door_or_placeable(&mut self, object: &AreaObject, number: usize, placed: &Placed) {
+        let state = if placed.kind == ObjectKind::Door {
+            object.raw.int("OpenState").unwrap_or(0).clamp(0, 2) as u8
+        } else if object.raw.int("Open").unwrap_or(0) != 0 {
+            look::OPEN
+        } else if placed.state == look::OPEN {
+            look::CLOSED
+        } else {
+            placed.state
+        };
+        let locked = object.raw.int("Locked").unwrap_or(0) != 0;
+        let lock = match (locked, placed.locked) {
+            (true, false) => lock::LOCKED,
+            (false, true) => lock::UNLOCKED,
+            _ => lock::PLACED,
+        };
+        if state != placed.state || lock != lock::PLACED {
+            self.out
+                .module
+                .doors
+                .push((key(number, placed), state, lock));
+        }
+        self.keep_locals(number, &object.locals);
+        // Every container is kept, an empty one too: it was looted.
+        if placed.kind == ObjectKind::Placeable && object.raw.int("HasInventory").unwrap_or(0) != 0
+        {
+            let held = self.items.held(&[], &object.items, self.report);
+            self.out.module.contents.push((key(number, placed), held));
+        }
+    }
+
+    /// A living creature that a script made, if the install has a template
+    /// with its tag.
+    fn made_creature(&mut self, creature: &Creature) {
+        let install = self.items.install;
+        let tag = creature.tag.to_ascii_lowercase();
+        let Some(template) = templates::made_creature(install, self.visit.name, creature) else {
+            self.out.unmade.push(tag);
+            return;
+        };
+        let faction = creature
+            .raw
+            .int("FactionID")
+            .and_then(|faction| u8::try_from(faction).ok())
+            .filter(|&faction| template.faction != Some(faction));
+        self.out.module.spawned.push(StorySpawned {
+            kind: ObjectKind::Creature.name().to_string(),
+            template: template.template,
+            tag,
+            position: mm(creature.position),
+            facing: short_facing(creature),
+            hp: hurt(creature),
+            faction,
+            locals: story_locals(&creature.locals, install),
+            ..StorySpawned::default()
+        });
+    }
+
+    /// A placeable or store that a script made, made again from `template`,
+    /// with its state, its lock, its locals and its items.
+    fn made_thing(&mut self, kind: ObjectKind, template: Option<String>, object: &AreaObject) {
+        let tag = object.tag.to_ascii_lowercase();
+        let Some(template) = template else {
+            self.out.unmade.push(tag);
+            return;
+        };
+        let opened = object.raw.int("Open").unwrap_or(0) != 0;
+        let locked = object.raw.int("Locked").unwrap_or(0) != 0;
+        let items = self.items.held(&[], &object.items, self.report);
+        self.out.module.spawned.push(StorySpawned {
+            kind: kind.name().to_string(),
+            template,
+            tag,
+            position: mm(object.position),
+            facing: facing_of(&object.raw),
+            state: if opened { look::OPEN } else { look::DEFAULT },
+            lock: if locked { lock::LOCKED } else { lock::UNLOCKED },
+            locals: story_locals(&object.locals, self.items.install),
+            items,
+            ..StorySpawned::default()
+        });
+    }
+}
+
+/// A creature's hit points (hundredths) when it is hurt.
+fn hurt(creature: &Creature) -> Option<i32> {
+    (creature.current_hp() < creature.hit_points.max)
+        .then(|| (creature.current_hp().clamp(1, i64::from(u16::MAX)) * 100) as i32)
+}
+
+/// A creature's facing as a short angle keeps it, so a story written again
+/// reads the same.
+fn short_facing(creature: &Creature) -> f32 {
+    sim::math::short_to_degrees(sim::math::degrees_to_short(facing(creature)))
+}
+
+/// The state of a saved encounter that matched `placed`, when play has
+/// woken it. The games write `Exhausted` and often `LastEntered` without
+/// setting them, so neither is read. An encounter ran out when it is
+/// neither active nor started and none of its creatures is alive. It waits
+/// to reset when it has set off before, has `Reset` set and has resets
+/// left. Its list of creatures still to make is empty in every save seen,
+/// so it is not read.
+fn encounter(object: &AreaObject, key: OriginKey, placed: &Placed) -> Option<StoryEncounter> {
+    let int = |label: &str| object.raw.int(label).unwrap_or(0);
+    let number = |label: &str| i32::try_from(int(label)).unwrap_or(0);
+    let (active, started) = (int("Active") != 0, int("Started") != 0);
+    let (respawns, current_spawns, number_spawned) = (
+        number("Respawns"),
+        number("CurrentSpawns"),
+        number("NumberSpawned"),
+    );
+    let set_off = (int("LastSpawnDay"), int("LastSpawnTime")) != (0, 0);
+    let resets_left = int("Reset") != 0 && (respawns < 0 || current_spawns < respawns);
+    let resetting = !active && !started && number_spawned == 0 && set_off && resets_left;
+    let woken = active != placed.active
+        || started
+        || number_spawned != 0
+        || current_spawns != 0
+        || resetting;
+    woken.then(|| StoryEncounter {
+        key,
+        active,
+        started,
+        respawns,
+        current_spawns,
+        difficulty: number("Difficulty"),
+        number_spawned,
+        list: Vec::new(),
+        resetting,
+    })
+}
+
+/// How a living creature differs from its placement, if it does: moved,
+/// turned, hurt or put in another faction.
 fn changed(creature: &Creature, placed: &Placed, key: OriginKey) -> Option<StoryCreature> {
     let feet = creature.position;
     let moved = flat(feet, placed.position) > MOVED_M;
-    // As a short angle keeps it, so a story written again reads the same.
-    let facing = sim::math::short_to_degrees(sim::math::degrees_to_short(facing(creature)));
+    let facing = short_facing(creature);
     let turned = turned(facing, placed.yaw) > TURNED_DEG;
-    let hurt = creature.current_hp() < creature.hit_points.max;
     let faction = creature
         .raw
         .int("FactionID")
@@ -440,11 +782,64 @@ fn changed(creature: &Creature, placed: &Placed, key: OriginKey) -> Option<Story
         .filter(|&faction| placed.faction.is_some_and(|placed| placed != faction));
     let out = StoryCreature {
         key,
-        at: (moved || turned).then(|| (feet.map(|metres| (metres * 1000.0).round() / 1000.0), facing)),
-        hp: hurt.then(|| (creature.current_hp().clamp(1, i64::from(u16::MAX)) * 100) as i32),
+        at: (moved || turned).then(|| (mm(feet), facing)),
+        hp: hurt(creature),
         faction,
     };
     (out.at.is_some() || out.hp.is_some() || out.faction.is_some()).then_some(out)
+}
+
+/// What the matching of every module found, for the report.
+#[derive(Debug, Default)]
+pub(crate) struct Totals {
+    containers: usize,
+    stores: usize,
+    made: usize,
+    encounters: usize,
+    resetting: usize,
+    left_changed: usize,
+    creature_items: usize,
+}
+
+impl Totals {
+    pub fn add(&mut self, matched: &Matched) {
+        let module = &matched.module;
+        self.containers += module.contents.len();
+        self.stores += module.stores.len();
+        self.made += module.spawned.len();
+        self.encounters += module.encounters.len();
+        self.resetting += matched.resetting;
+        self.left_changed += matched.left_changed;
+        self.creature_items += matched.creature_items;
+    }
+
+    /// Pushes the report's facts of every module's matching.
+    pub fn report(&self, report: &mut Report) {
+        if self.containers + self.stores + self.made + self.encounters > 0 {
+            report.push(Fact::Objects {
+                containers: self.containers,
+                stores: self.stores,
+                made: self.made,
+                encounters: self.encounters,
+            });
+        }
+        if self.encounters > 0 {
+            report.push(Fact::EncounterMemory {
+                count: self.encounters,
+                resetting: self.resetting,
+            });
+        }
+        if self.left_changed > 0 {
+            report.push(Fact::LeftCreatures {
+                count: self.left_changed,
+            });
+        }
+        if self.creature_items > 0 {
+            report.push(Fact::CreatureItems {
+                count: self.creature_items,
+            });
+        }
+    }
 }
 
 /// Pushes the report's facts of a module's matching.
@@ -460,6 +855,16 @@ pub(crate) fn report_module(name: &str, matched: &Matched, report: &mut Report) 
         report.push(Fact::ModPlacements {
             module: name.to_string(),
             count: matched.mod_added,
+        });
+    }
+    if !matched.unmade.is_empty() {
+        let mut tags = matched.unmade.clone();
+        tags.sort();
+        tags.dedup();
+        report.push(Fact::Unmade {
+            module: name.to_string(),
+            count: matched.unmade.len(),
+            tags,
         });
     }
 }

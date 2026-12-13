@@ -24,7 +24,8 @@ pub(crate) fn story_locals(locals: &Locals, install: &Install) -> saves::story::
     } else {
         (slots.k1_booleans, slots.k1_numbers)
     };
-    let within = |index: usize, slots| i64::try_from(index).is_ok_and(|index| index < i64::from(slots));
+    let within =
+        |index: usize, slots| i64::try_from(index).is_ok_and(|index| index < i64::from(slots));
     let booleans = locals
         .set_booleans()
         .into_iter()
@@ -77,7 +78,12 @@ pub(crate) fn in_combat(creature: &GffStruct) -> bool {
 
 /// The classes `creature` took, in the order taken: the order of their
 /// first level in `LvlStatList`, with the classes it has no record of first.
-fn classes(creature: &GffStruct, install: &Install, who: &str, report: &mut Report) -> Vec<(u8, u8)> {
+fn classes(
+    creature: &GffStruct,
+    install: &Install,
+    who: &str,
+    report: &mut Report,
+) -> Vec<(u8, u8)> {
     let taken: Vec<i64> = creature
         .list("LvlStatList")
         .iter()
@@ -137,7 +143,13 @@ fn canonical(
 
 /// A row number of a table with `rows` rows (none known: 0), as the story
 /// keeps it; a row the install lacks is reported and becomes 0.
-fn row_of(value: Option<i64>, rows: usize, table: &'static str, who: &str, report: &mut Report) -> u16 {
+fn row_of(
+    value: Option<i64>,
+    rows: usize,
+    table: &'static str,
+    who: &str,
+    report: &mut Report,
+) -> u16 {
     let Some(value) = value else {
         return 0;
     };
@@ -156,20 +168,42 @@ fn row_of(value: Option<i64>, rows: usize, table: &'static str, who: &str, repor
 
 /// What a story keeps of `creature`'s sheet, its points and its locals.
 /// `who` names it in the report.
-pub(crate) fn character(creature: &Creature, install: &Install, who: &str, report: &mut Report) -> StoryCharacter {
+pub(crate) fn character(
+    creature: &Creature,
+    install: &Install,
+    who: &str,
+    report: &mut Report,
+) -> StoryCharacter {
     let raw = &creature.raw;
     let byte = |label: &str, report: &mut Report| {
-        clamp(report, || format!("{label} of {who}"), raw.int(label).unwrap_or(0), 0, 255) as u8
+        clamp(
+            report,
+            || format!("{label} of {who}"),
+            raw.int(label).unwrap_or(0),
+            0,
+            255,
+        ) as u8
     };
     let classes = classes(raw, install, who, report);
-    let level = classes.iter().map(|&(_, levels)| u32::from(levels)).sum::<u32>();
+    let level = classes
+        .iter()
+        .map(|&(_, levels)| u32::from(levels))
+        .sum::<u32>();
     let abilities = ["Str", "Dex", "Con", "Int", "Wis", "Cha"].map(|label| byte(label, report));
     let mut skills = [0u8; 8];
     for (rank, skill) in skills.iter_mut().zip(raw.list("SkillList")) {
-        *rank = clamp(report, || format!("A skill of {who}"), skill.int("Rank").unwrap_or(0), 0, 255) as u8;
+        *rank = clamp(
+            report,
+            || format!("A skill of {who}"),
+            skill.int("Rank").unwrap_or(0),
+            0,
+            255,
+        ) as u8;
     }
     let feats = canonical(
-        raw.list("FeatList").iter().filter_map(|feat| feat.int("Feat")),
+        raw.list("FeatList")
+            .iter()
+            .filter_map(|feat| feat.int("Feat")),
         Table::Feats,
         install,
         who,
@@ -186,24 +220,78 @@ pub(crate) fn character(creature: &Creature, install: &Install, who: &str, repor
         report,
     );
     let max_fp = creature.force_points.max;
-    let fp = if max_fp <= 0 { 0 } else { creature.current_fp() };
+    let fp = if max_fp <= 0 {
+        0
+    } else {
+        creature.current_fp()
+    };
     StoryCharacter {
-        appearance: row_of(raw.int("Appearance_Type"), install.tables.appearances, "appearance", who, report),
+        appearance: row_of(
+            raw.int("Appearance_Type"),
+            install.tables.appearances,
+            "appearance",
+            who,
+            report,
+        ),
         gender: byte("Gender", report),
-        portrait: row_of(raw.int("PortraitId"), install.tables.portraits, "portraits", who, report),
+        portrait: row_of(
+            raw.int("PortraitId"),
+            install.tables.portraits,
+            "portraits",
+            who,
+            report,
+        ),
         level: level.min(255) as u8,
         classes,
         abilities,
         skills,
         feats,
         powers,
-        max_hp: clamp(report, || format!("The most hit points of {who}"), creature.hit_points.max, 0, i64::from(u16::MAX)) as u16,
-        hp: clamp(report, || format!("The hit points of {who}"), creature.current_hp(), -i64::from(u16::MAX), i64::from(u16::MAX)) as i32 * 100,
-        max_fp: clamp(report, || format!("The most Force points of {who}"), max_fp, 0, i64::from(u16::MAX)) as u16,
-        fp: clamp(report, || format!("The Force points of {who}"), fp, -i64::from(u16::MAX), i64::from(u16::MAX)) as i32 * 100,
-        alignment: clamp(report, || format!("The alignment of {who}"), raw.int("GoodEvil").unwrap_or(50), 0, 100) as u8,
+        max_hp: clamp(
+            report,
+            || format!("The most hit points of {who}"),
+            creature.hit_points.max,
+            0,
+            i64::from(u16::MAX),
+        ) as u16,
+        hp: clamp(
+            report,
+            || format!("The hit points of {who}"),
+            creature.current_hp(),
+            -i64::from(u16::MAX),
+            i64::from(u16::MAX),
+        ) as i32
+            * 100,
+        max_fp: clamp(
+            report,
+            || format!("The most Force points of {who}"),
+            max_fp,
+            0,
+            i64::from(u16::MAX),
+        ) as u16,
+        fp: clamp(
+            report,
+            || format!("The Force points of {who}"),
+            fp,
+            -i64::from(u16::MAX),
+            i64::from(u16::MAX),
+        ) as i32
+            * 100,
+        alignment: clamp(
+            report,
+            || format!("The alignment of {who}"),
+            raw.int("GoodEvil").unwrap_or(50),
+            0,
+            100,
+        ) as u8,
         locals: story_locals(&creature.locals, install),
-        unspent: clamp(report, || format!("The unspent skill points of {who}"), raw.int("SkillPoints").unwrap_or(0), 0, 255) as u8,
+        unspent: clamp(
+            report,
+            || format!("The unspent skill points of {who}"),
+            raw.int("SkillPoints").unwrap_or(0),
+            0,
+            255,
+        ) as u8,
         ..StoryCharacter::default()
     }
 }
@@ -231,8 +319,13 @@ pub(crate) struct Party {
     pub switched_xp: Option<i32>,
     pub puppets: Vec<StoryPuppet>,
     /// The tags of the party's creatures, lowercase, which the matching of
-    /// the module the party is in leaves alone.
+    /// the module the party is in leaves alone. The puppets in the party
+    /// are among them.
     pub tags: Vec<String>,
+    /// The tags of every companion and puppet available, lowercase. kjk
+    /// makes those that are not in the party itself, so the import never
+    /// makes them as objects that scripts made.
+    pub companions: Vec<String>,
     /// How many effects were dropped, and whether anyone was in combat.
     pub effects: usize,
     pub combat: bool,
@@ -259,7 +352,10 @@ fn experience(creature: &Creature) -> i32 {
 
 /// The saved creature of companion `number`, or why there is none.
 fn companion_file(numbered: &[Numbered], number: u8) -> Result<&Creature, String> {
-    match numbered.iter().find(|file| file.number == u32::from(number)) {
+    match numbered
+        .iter()
+        .find(|file| file.number == u32::from(number))
+    {
         Some(Numbered {
             creature: Ok(creature),
             ..
@@ -305,6 +401,7 @@ pub(crate) fn party(
         switched_xp: None,
         puppets: Vec::new(),
         tags: vec![player.tag.to_ascii_lowercase()],
+        companions: Vec::new(),
         effects: dropped_effects(player),
         combat: in_combat(&player.raw),
     };
@@ -379,8 +476,19 @@ pub(crate) fn party(
                 .is_tsl()
                 .then(|| creature.raw.int("BaseCNPCAlignmen"))
                 .flatten()
-                .map(|value| clamp(report, || format!("The base alignment of {who}"), value, 0, 100) as u8),
-            ai_style: creature.raw.int("AIState").and_then(|style| i32::try_from(style).ok()),
+                .map(|value| {
+                    clamp(
+                        report,
+                        || format!("The base alignment of {who}"),
+                        value,
+                        0,
+                        100,
+                    ) as u8
+                }),
+            ai_style: creature
+                .raw
+                .int("AIState")
+                .and_then(|style| i32::try_from(style).ok()),
             ..character(creature, install, &who, report)
         };
         if character.leader {
@@ -394,6 +502,7 @@ pub(crate) fn party(
             out.switched_xp = Some(player_character.xp);
             player_character.xp = experience(creature);
         }
+        out.companions.push(creature.tag.to_ascii_lowercase());
         if character.member || switched == Some(number) {
             out.tags.push(creature.tag.to_ascii_lowercase());
             out.effects += dropped_effects(creature);
@@ -417,6 +526,16 @@ pub(crate) fn party(
         report.push(Fact::CompanionXp);
     }
     out.puppets = puppets(party, game, install, visited, report);
+    for puppet in &out.puppets {
+        let Ok(creature) = companion_file(&game.puppets, puppet.number) else {
+            continue;
+        };
+        let tag = creature.tag.to_ascii_lowercase();
+        if puppet.joined {
+            out.tags.push(tag.clone());
+        }
+        out.companions.push(tag);
+    }
     out
 }
 

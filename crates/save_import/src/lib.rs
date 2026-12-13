@@ -28,9 +28,11 @@ use sim::fog::Explored;
 use sim::module::ObjectKind;
 use vfs::Game;
 
-pub use install::{CreatureTemplate, Install, Library, ModuleFacts, Placed, TableRows};
+pub use install::{
+    CreatureTemplate, Install, Library, ModuleFacts, ObjectTemplate, Placed, TableRows,
+};
 pub use party::PAZAAK_CARDS;
-pub use report::{Fact, Group, Refusal, Report, Unkept};
+pub use report::{Fact, Group, Refusal, Report};
 
 /// What is added to a save's name to show it was imported.
 pub const IMPORTED: &str = " (from KOTOR)";
@@ -119,7 +121,10 @@ fn module_by_player(save: &VanillaSave) -> Option<String> {
         .filter_map(|module| {
             let info = module.archive.as_ref().ok()?.info.as_ref().ok()?;
             let player = info.primary_player()?;
-            Some((player.raw.int("Experience").unwrap_or(0), module.name.as_str()))
+            Some((
+                player.raw.int("Experience").unwrap_or(0),
+                module.name.as_str(),
+            ))
         })
         .collect();
     found.sort();
@@ -157,7 +162,11 @@ fn broken(part: &str, why: impl ToString) -> Refusal {
     }
 }
 
-fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) -> Result<(), Refusal> {
+fn translate_into(
+    save: &VanillaSave,
+    install: &Install,
+    out: &mut Translation,
+) -> Result<(), Refusal> {
     let game = game_of(save)?;
     out.report.game = Some(game.key());
     if game != install.game {
@@ -167,9 +176,18 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
         });
     }
     let report = &mut out.report;
-    let saved_globals = save.globals.as_ref().map_err(|error| broken("GLOBALVARS.res", error))?;
-    let party = save.party.as_ref().map_err(|error| broken("PARTYTABLE.res", error))?;
-    let archive = save.game.as_ref().map_err(|error| broken("SAVEGAME.sav", error))?;
+    let saved_globals = save
+        .globals
+        .as_ref()
+        .map_err(|error| broken("GLOBALVARS.res", error))?;
+    let party = save
+        .party
+        .as_ref()
+        .map_err(|error| broken("PARTYTABLE.res", error))?;
+    let archive = save
+        .game
+        .as_ref()
+        .map_err(|error| broken("SAVEGAME.sav", error))?;
     let info = save.info.as_ref().ok();
     if let Err(error) = &save.info {
         report.push(Fact::NoSaveInfo {
@@ -197,12 +215,23 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
         }
     };
     let saved_current = archive.modules.iter().find(|module| module.name == current);
-    let current_archive: Option<&ModuleArchive> = match saved_current.map(|module| &module.archive) {
+    let current_archive: Option<&ModuleArchive> = match saved_current.map(|module| &module.archive)
+    {
         Some(Ok(archive)) => Some(archive),
-        Some(Err(error)) if !autosave => return Err(broken(&format!("SAVEGAME.sav/{current}.sav"), error)),
-        _ if !autosave => return Err(broken(&format!("SAVEGAME.sav/{current}.sav"), "it is missing")),
+        Some(Err(error)) if !autosave => {
+            return Err(broken(&format!("SAVEGAME.sav/{current}.sav"), error));
+        }
+        _ if !autosave => {
+            return Err(broken(
+                &format!("SAVEGAME.sav/{current}.sav"),
+                "it is missing",
+            ));
+        }
         _ => None,
     };
+    if !autosave && let Some(Err(error)) = current_archive.map(|archive| &archive.git) {
+        return Err(broken(&format!("SAVEGAME.sav/{current}.sav"), error));
+    }
     // The player character, and the companion in control's live body.
     let player = match info {
         Some(_) => save.player(),
@@ -224,7 +253,11 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
             .and_then(|info| info.primary_player())
     };
     let controlled = (party.controlled_npc >= 0).then_some(in_world).flatten();
-    let visited: Vec<String> = archive.modules.iter().map(|module| module.name.clone()).collect();
+    let visited: Vec<String> = archive
+        .modules
+        .iter()
+        .map(|module| module.name.clone())
+        .collect();
 
     let story = &mut out.story;
     story.schema = STORY_SCHEMA;
@@ -236,7 +269,9 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
         install,
         count: 0,
     };
-    let party_facts = characters::party(party, archive, player, controlled, install, &mut items, &visited, report);
+    let party_facts = characters::party(
+        party, archive, player, controlled, install, &mut items, &visited, report,
+    );
     story.party = party_facts.characters;
     story.items = party_facts.items;
     story.leader = party_facts.leader;
@@ -265,7 +300,7 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
 
     // The modules visited, the one the party is in among them.
     let mut explored: BTreeMap<String, Explored> = BTreeMap::new();
-    let mut totals = modules::Matched::default();
+    let mut totals = modules::Totals::default();
     let mut combat = party_facts.combat;
     for module in &archive.modules {
         let name = module.name.as_str();
@@ -284,7 +319,9 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
                 report.push(Fact::ModuleLeftOut {
                     module: name.to_string(),
                     why: match mods::of_module(name) {
-                        Some(by) => format!("kjk's install does not have it. It probably comes from {by}"),
+                        Some(by) => {
+                            format!("kjk's install does not have it. It probably comes from {by}")
+                        }
                         None => format!("kjk's install does not have it ({why})"),
                     },
                 });
@@ -301,13 +338,18 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
                 continue;
             }
         };
-        let matched = modules::module(saved, git, facts, install, here.then_some(party_facts.tags.as_slice()));
+        let visit = modules::Visit {
+            name,
+            archive: saved,
+            git,
+            facts,
+            here: here.then_some(party_facts.tags.as_slice()),
+            companions: &party_facts.companions,
+        };
+        let matched = modules::module(&visit, &mut items, report);
         modules::report_module(name, &matched, report);
         combat |= here && matched.combat;
-        totals.spawned += matched.spawned;
-        totals.contents += matched.contents;
-        totals.encounters += matched.encounters;
-        totals.stores += matched.stores;
+        totals.add(&matched);
         // The area's properties: the `.git`'s values win over the `.are`'s.
         let properties = git.properties.as_ref();
         if properties.map_or(facts.unescapable, |properties| properties.unescapable) {
@@ -318,7 +360,12 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
         {
             story.transit.insert(name.to_string(), transit);
         }
-        if let Some(info) = saved.info.as_ref().ok().filter(|info| !info.events.is_empty()) {
+        if let Some(info) = saved
+            .info
+            .as_ref()
+            .ok()
+            .filter(|info| !info.events.is_empty())
+        {
             report.push(Fact::Events {
                 module: name.to_string(),
                 count: info.events.len(),
@@ -345,18 +392,7 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
         maps: explored.len(),
     });
     out.explored = explored.into_values().collect();
-    for (what, count) in [
-        (report::Unkept::Spawned, totals.spawned),
-        (report::Unkept::Contents, totals.contents),
-        (report::Unkept::Encounters, totals.encounters),
-    ] {
-        if count > 0 {
-            report.push(Fact::NotKeptYet { what, count });
-        }
-    }
-    if totals.stores > 0 {
-        report.push(Fact::Stores { count: totals.stores });
-    }
+    totals.report(report);
     if party_facts.effects > 0 {
         report.push(Fact::Effects {
             count: party_facts.effects,
@@ -372,7 +408,13 @@ fn translate_into(save: &VanillaSave, install: &Install, out: &mut Translation) 
     }
 
     // Where the party stands.
-    story.place = place(&current, current_facts, in_world.unwrap_or(player), info, report);
+    story.place = place(
+        &current,
+        current_facts,
+        in_world.unwrap_or(player),
+        info,
+        report,
+    );
     out.header = header(save, party, &current, out.story.place.module.as_str());
     Ok(())
 }
@@ -412,7 +454,12 @@ fn tokens(archive: &ModuleArchive) -> Vec<(u32, String)> {
 
 /// How the factions stand, as changes against the install's table. Each
 /// saved pair says how its first faction regards its second.
-fn reputation(archive: &fmt_odyssey::save::SaveGame, install: &Install, story: &mut Story, report: &mut Report) {
+fn reputation(
+    archive: &fmt_odyssey::save::SaveGame,
+    install: &Install,
+    story: &mut Story,
+    report: &mut Report,
+) {
     let saved = match &archive.reputation {
         Ok(saved) => saved,
         Err(error) => {
@@ -470,11 +517,18 @@ fn place(
     info: Option<&fmt_odyssey::save::SaveInfo>,
     report: &mut Report,
 ) -> StoryPlace {
-    let waypoints = || facts.placements.iter().filter(|placed| placed.kind == ObjectKind::Waypoint);
+    let waypoints = || {
+        facts
+            .placements
+            .iter()
+            .filter(|placed| placed.kind == ObjectKind::Waypoint)
+    };
     let nearest = |at: [f32; 3]| {
         waypoints()
             .min_by(|a, b| {
-                let apart = |placed: &&Placed| (placed.position[0] - at[0]).hypot(placed.position[1] - at[1]);
+                let apart = |placed: &&Placed| {
+                    (placed.position[0] - at[0]).hypot(placed.position[1] - at[1])
+                };
                 apart(a).total_cmp(&apart(b))
             })
             .map_or_else(String::new, |placed| placed.tag.clone())
@@ -529,7 +583,12 @@ pub fn box_of(feet: [f32; 3]) -> [f32; 3] {
 }
 
 /// The header of `meta.json`.
-fn header(save: &VanillaSave, party: &fmt_odyssey::save::PartyTable, current: &str, module: &str) -> Header {
+fn header(
+    save: &VanillaSave,
+    party: &fmt_odyssey::save::PartyTable,
+    current: &str,
+    module: &str,
+) -> Header {
     let info = save.info.as_ref().ok();
     let name = info
         .map(|info| info.save_name.clone())
@@ -548,7 +607,9 @@ fn header(save: &VanillaSave, party: &fmt_odyssey::save::PartyTable, current: &s
         cheats: cheat_used == 1 || party.cheat_used,
         cheat_used,
         party_cheat_used: party.cheat_used,
-        portraits: info.map_or(Vec::new(), |info| info.portraits.iter().flatten().cloned().collect()),
+        portraits: info.map_or(Vec::new(), |info| {
+            info.portraits.iter().flatten().cloned().collect()
+        }),
         xp_pool: party.xp_pool,
         timestamp: info.and_then(|info| info.timestamp),
         autosave: info.is_some_and(|info| info.autosave),
