@@ -69,6 +69,32 @@ launcher --all-targets` from 4.7 s to 2.1 s; a change to the game
 (`scene.rs`) from 36 s to 28 s, clippy 7.3 s either way (the game is
 still one crate, which the verbs then build on).
 
+Measured on 2026-12-13 on the 12-core Mac at commit `11f866516`, from a
+warm seeded `target/` with `cargo build --release --timings -p launcher
+--bin kjk`. Each run changed one string literal inside a function body and
+reverted it afterwards.
+
+- **One-line change in `sim` (`crates/sim/src/rate.rs`), default features
+  (load average 5.10 25.22 24.13):** 54.20 s total. Cargo rebuilt `sim`
+  (16.56 s), `game` build script (0.38 s), `launcher` build script (0.60 s),
+  `commands` (0.31 s), `saves` (0.91 s), `session` (1.15 s), `net` (1.14 s),
+  `game` (35.30 s), `launcher` library (33.78 s), and the `kjk` binary
+  (2.83 s). Because Cargo pipelines metadata, `game` started at 7.35 s and
+  `launcher` started at 17.57 s, so the critical path ran through `sim`,
+  `session`, `net`, `game`, `launcher`, and the `kjk` binary.
+- **Same change in `sim`, built with `--no-default-features --features
+  steam,wasm-mods` to leave out the probes (load average 4.97 17.16
+  21.08):** 40.88 s total. Leaving out `probes` cut `sim` from 16.56 s to
+  4.39 s and the `launcher` library from 33.78 s to 5.70 s. The other
+  rebuilt crates were `game` build script (0.59 s), `launcher` build script
+  (0.41 s), `commands` (0.32 s), `saves` (0.66 s), `session` (1.02 s),
+  `net` (0.67 s), `game` (33.22 s), and the `kjk` binary (2.54 s).
+- **One-line change in `studio` (`crates/studio/src/main.rs`), default
+  features (load average 5.62 13.47 18.42):** 36.81 s total. Neither `game`
+  nor `launcher` depends on `studio`, but `crates/game/build.rs` watches
+  `crates/studio` and reran in 0.35 s, which rebuilt `game` (32.87 s),
+  the `launcher` library (4.88 s), and the `kjk` binary (2.67 s).
+
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made
 from `origin/main`, kept in `~/Library/Caches/kjk-seed/target`. On macOS
