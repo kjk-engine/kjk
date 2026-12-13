@@ -93,7 +93,7 @@ impl CameraPath {
                 cut,
             });
         }
-        CameraPath::new(keys).map_err(|why| why.to_string())
+        CameraPath::new(keys)
     }
 
     pub fn keys(&self) -> &[PathKey] {

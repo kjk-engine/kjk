@@ -355,6 +355,8 @@ struct Stepped {
     recording: Recording,
     /// Frames asked for so far.
     shot: u32,
+    /// The frames written when that count last changed, and when.
+    progress: (usize, Instant),
 }
 
 impl Recording {
@@ -558,7 +560,7 @@ fn run_queue(
             Command::Camera(pose) => camera.0 = Some(*pose),
             Command::Path(playing) => {
                 path.0 = playing.clone();
-                timeline.0.get_or_insert(0.0);
+                timeline.0 = playing.as_ref().map(|_| 0.0);
             }
             Command::Ui(words) => screens.0.push(words.clone()),
             Command::Vfx(words) => visuals.0.push(words.clone()),
@@ -806,6 +808,7 @@ fn run_queue(
                     active.stepped = Some(Stepped {
                         recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
                         shot: 0,
+                        progress: (0, Instant::now()),
                     });
                     false
                 }
@@ -841,6 +844,9 @@ fn run_queue(
                 Some(stepped) => {
                     let recording = &stepped.recording;
                     let written = recording.written.load(Ordering::Acquire);
+                    if written != stepped.progress.0 {
+                        stepped.progress = (written, Instant::now());
+                    }
                     if written >= recording.times.len() {
                         let size = recording.size.lock().expect("the recording's size");
                         let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
@@ -855,6 +861,10 @@ fn run_queue(
                         }
                         true
                     } else {
+                        if stepped.progress.1.elapsed() > CAPTURE_LIMIT * 3 {
+                            let command = active.command.clone();
+                            fail(&mut exit, &command, "no frame was written for 30 s");
+                        }
                         false
                     }
                 }
