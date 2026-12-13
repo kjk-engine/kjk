@@ -1,0 +1,1495 @@
+//! The translator of saves from the original games into kjk's stories
+//! (`save_import`), proposed 2026-12-13 for the vanilla save import's third
+//! phase (`docs/vanilla-save-import-plan.md`), awaiting approval.
+//!
+//! Every save and every install here is synthetic, so no player's data is
+//! in the repository. The saves are built with the GFF and ERF writers of
+//! `fmt_odyssey`. An install is built from its parts, with a `Library` that
+//! gives each module's placements directly. Only
+//! `placements_listed_in_plan_order` reads kjk's installs of the games, and
+//! it passes without them.
+
+mod vanilla_gff;
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use fmt_odyssey::ResType;
+use fmt_odyssey::erf::ErfKind;
+use fmt_odyssey::gff::{GffStruct, GffValue, LocString};
+use save_import::{
+    CreatureTemplate, Fact, Install, Library, ModuleFacts, PAZAAK_CARDS, Placed, Refusal,
+    TableRows, Translation,
+};
+use saves::story::{OriginKey, StoryCreature, StoryItem};
+use sim::inventory::{Catalog, ItemFacts};
+use sim::module::{Global, ObjectKind, Repute};
+use sim::pazaak::{Card, Decks};
+use sim::{lock, look};
+use vanilla_gff::*;
+use vfs::Game;
+
+const GAMES: [Game; 2] = [Game::Kotor1, Game::Kotor2];
+
+/// The module the party stands in, named as each game names its modules.
+fn here(game: Game) -> &'static str {
+    match game {
+        Game::Kotor1 => "tst_m01aa",
+        _ => "101tst",
+    }
+}
+
+/// A second module the party has visited.
+fn there(game: Game) -> &'static str {
+    match game {
+        Game::Kotor1 => "tst_m02aa",
+        _ => "102tst",
+    }
+}
+
+// --- A synthetic install ---------------------------------------------------
+
+/// An item template with a tag and a base item.
+fn template(template: &str, tag: &str, base: u16) -> ItemFacts {
+    ItemFacts {
+        tag: tag.into(),
+        base_item: base,
+        ..ItemFacts::plain(template)
+    }
+}
+
+fn placed(kind: ObjectKind, tag: &str, position: [f32; 3]) -> Placed {
+    Placed {
+        kind,
+        template: tag.into(),
+        tag: tag.into(),
+        position,
+        yaw: 0.0,
+        state: 0,
+        locked: false,
+        conversation: String::new(),
+        appearance: None,
+        faction: None,
+        mod_added: false,
+        kjk_added: false,
+    }
+}
+
+/// A guard placement, as the saved guards are made.
+fn guard(at: [f32; 3]) -> Placed {
+    Placed {
+        appearance: Some(5),
+        conversation: "guard".into(),
+        faction: Some(2),
+        ..placed(ObjectKind::Creature, "guard", at)
+    }
+}
+
+/// The module the party stands in: a locked door, a closed chest, a guard,
+/// a waypoint and a trigger, and a map 3 cells wide.
+fn module_facts() -> ModuleFacts {
+    ModuleFacts {
+        placements: vec![
+            Placed {
+                locked: true,
+                ..placed(ObjectKind::Door, "door_a", [10.0, 0.0, 0.0])
+            },
+            Placed {
+                state: look::CLOSED,
+                ..placed(ObjectKind::Placeable, "chest", [5.0, 5.0, 0.0])
+            },
+            guard([20.0, 0.0, 0.0]),
+            Placed {
+                yaw: 90.0,
+                ..placed(ObjectKind::Waypoint, "start_point", [1.0, 1.0, 0.0])
+            },
+            placed(ObjectKind::Trigger, "trap_a", [3.0, 3.0, 0.0]),
+        ],
+        map_res_x: Some(3),
+        cells: Some([6, 2]),
+        entry: ([7.0, 8.0, 0.0], 45.0),
+        ..ModuleFacts::default()
+    }
+}
+
+/// The parts of a test install that an import reads module by module.
+#[derive(Default)]
+struct Shelf {
+    modules: BTreeMap<String, ModuleFacts>,
+    own_items: BTreeMap<String, Vec<ItemFacts>>,
+    creatures: Vec<CreatureTemplate>,
+}
+
+impl Library for Shelf {
+    fn modules(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.modules.keys().cloned().collect();
+        names.extend(self.own_items.keys().cloned());
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    fn module(&self, name: &str) -> Result<ModuleFacts, String> {
+        self.modules
+            .get(name)
+            .cloned()
+            .ok_or(format!("the install has no module {name}"))
+    }
+
+    fn own_items(&self, name: &str) -> Vec<ItemFacts> {
+        self.own_items.get(name).cloned().unwrap_or_default()
+    }
+
+    fn creatures(&self) -> Vec<CreatureTemplate> {
+        self.creatures.clone()
+    }
+
+    fn own_creatures(&self, _: &str) -> Vec<CreatureTemplate> {
+        Vec::new()
+    }
+
+    fn owners(&self, restype: ResType) -> BTreeMap<String, String> {
+        let mut out = BTreeMap::new();
+        if restype == ResType::UTI {
+            for (module, items) in &self.own_items {
+                for facts in items {
+                    let resref = fmt_odyssey::resref_of(&facts.template).to_string();
+                    out.entry(resref).or_insert(module.clone());
+                }
+            }
+        }
+        out
+    }
+}
+
+/// A test install of one game, built from its parts.
+struct Setup {
+    game: Game,
+    globals: Vec<(&'static str, Global)>,
+    items: Vec<ItemFacts>,
+    factions: Repute,
+    decks: Decks,
+    shelf: Shelf,
+}
+
+impl Setup {
+    /// An install whose module `here` is `module_facts`, with a companion's
+    /// template, two item templates and four declared globals.
+    fn new(game: Game) -> Setup {
+        let mut shelf = Shelf::default();
+        shelf.modules.insert(here(game).into(), module_facts());
+        shelf.creatures.push(CreatureTemplate {
+            template: "p_comp0".into(),
+            module: None,
+            tag: "comp0".into(),
+            conversation: "comp0".into(),
+            appearance: Some(7),
+        });
+        Setup {
+            game,
+            globals: vec![
+                ("b_known", Global::Boolean),
+                ("n_known", Global::Number),
+                ("s_known", Global::String),
+                ("l_known", Global::Location),
+            ],
+            items: vec![
+                template("w_blaster", "w_blaster", 12),
+                template("a_robe", "a_robe", 30),
+            ],
+            factions: Repute {
+                rows: vec![vec![50; 5]; 5],
+            },
+            decks: Decks::default(),
+            shelf,
+        }
+    }
+
+    fn install(self) -> Install {
+        Install::new(
+            self.game,
+            self.globals
+                .into_iter()
+                .map(|(name, kind)| (name.to_string(), kind))
+                .collect(),
+            Catalog::new(self.items),
+            self.factions,
+            Vec::new(),
+            self.decks,
+            rules::rows::RowMaps::default(),
+            TableRows::default(),
+            Box::new(self.shelf),
+        )
+    }
+}
+
+// --- A synthetic save ------------------------------------------------------
+
+/// A saved item: a GFF struct whose id is its slot's bit when worn.
+fn item(slot: u32, tag: &str, base: i32) -> GffStruct {
+    node(
+        slot,
+        vec![
+            ("BaseItem", GffValue::Int(base)),
+            ("Tag", text(tag)),
+            ("LocalizedName", name(tag)),
+            ("StackSize", GffValue::Word(1)),
+            ("Charges", GffValue::Byte(0)),
+            ("Plot", GffValue::Byte(0)),
+            ("Dropable", GffValue::Byte(1)),
+            ("Identified", GffValue::Byte(1)),
+            ("NonEquippable", GffValue::Byte(0)),
+        ],
+    )
+}
+
+/// `fields` with each of `changes` set, replacing a field of the same label.
+fn with(mut fields: Fields, changes: Fields) -> Fields {
+    for (label, value) in changes {
+        fields.retain(|(other, _)| *other != label);
+        fields.push((label, value));
+    }
+    fields
+}
+
+fn position(at: [f32; 3]) -> Fields {
+    vec![
+        ("XPosition", float(at[0])),
+        ("YPosition", float(at[1])),
+        ("ZPosition", float(at[2])),
+        ("XOrientation", float(1.0)),
+        ("YOrientation", float(0.0)),
+        ("ZOrientation", float(0.0)),
+    ]
+}
+
+/// A creature standing at `at`, with hit points `[base, current, max]`.
+fn creature(tag: &str, at: [f32; 3], hit: [i16; 3]) -> Fields {
+    let mut fields = vec![
+        ("Tag", text(tag)),
+        ("HitPoints", GffValue::Short(hit[0])),
+        ("CurrentHitPoints", GffValue::Short(hit[1])),
+        ("MaxHitPoints", GffValue::Short(hit[2])),
+        ("ForcePoints", GffValue::Short(0)),
+        ("CurrentForce", GffValue::Short(0)),
+        ("MaxForcePoints", GffValue::Short(0)),
+    ];
+    fields.extend(position(at));
+    fields
+}
+
+/// A saved guard, as the placement `guard` places it.
+fn saved_guard(at: [f32; 3], hit: [i16; 3]) -> GffStruct {
+    let mut fields = creature("guard", at, hit);
+    fields.extend([
+        ("Appearance_Type", GffValue::Word(5)),
+        ("Conversation", resref("guard")),
+        ("FactionID", GffValue::Word(2)),
+    ]);
+    node(0, fields)
+}
+
+/// A saved door or placeable at `at`, with `more` fields.
+fn still(tag: &str, at: [f32; 3], more: Fields) -> GffStruct {
+    let mut fields = vec![
+        ("Tag", text(tag)),
+        ("X", float(at[0])),
+        ("Y", float(at[1])),
+        ("Z", float(at[2])),
+        ("Bearing", float(0.0)),
+        ("CurrentHP", GffValue::Short(10)),
+        // The games write it on every placeable.
+        ("GroundPile", GffValue::Byte(1)),
+    ];
+    fields.extend(more);
+    node(0, fields)
+}
+
+/// The player character: a sheet with two classes, feats, a power and
+/// skills, at `at`.
+fn player(at: [f32; 3]) -> Fields {
+    let mut fields = creature("", at, [20, 15, 30]);
+    let byte = GffValue::Byte;
+    fields.extend([
+        ("FirstName", name("Tester")),
+        ("Appearance_Type", GffValue::Word(5)),
+        ("Gender", byte(1)),
+        ("PortraitId", GffValue::Word(3)),
+        ("Str", byte(14)),
+        ("Dex", byte(12)),
+        ("Con", byte(10)),
+        ("Int", byte(16)),
+        ("Wis", byte(8)),
+        ("Cha", byte(18)),
+        ("GoodEvil", byte(70)),
+        ("Experience", GffValue::Dword(1234)),
+        ("SkillPoints", byte(2)),
+        (
+            "ClassList",
+            list(vec![
+                node(
+                    2,
+                    vec![
+                        ("Class", GffValue::Int(1)),
+                        ("ClassLevel", GffValue::Short(2)),
+                        (
+                            "KnownList0",
+                            list(vec![node(3, vec![("Spell", GffValue::Word(5))])]),
+                        ),
+                    ],
+                ),
+                node(
+                    2,
+                    vec![
+                        ("Class", GffValue::Int(0)),
+                        ("ClassLevel", GffValue::Short(3)),
+                    ],
+                ),
+            ]),
+        ),
+        // Class 0 was taken first.
+        (
+            "LvlStatList",
+            list(
+                [0u8, 1]
+                    .map(|class| node(0, vec![("LvlStatClass", byte(class))]))
+                    .to_vec(),
+            ),
+        ),
+        (
+            "FeatList",
+            list(
+                [9u16, 4]
+                    .map(|feat| node(1, vec![("Feat", GffValue::Word(feat))]))
+                    .to_vec(),
+            ),
+        ),
+        (
+            "SkillList",
+            list((0u8..8).map(|rank| node(0, vec![("Rank", byte(rank))])).collect()),
+        ),
+        (
+            "Equip_ItemList",
+            list(vec![
+                item(16, "w_blaster", 12),
+                // A slot bit kjk does not know: the item is carried.
+                item(3, "a_robe", 30),
+            ]),
+        ),
+        ("ItemList", list(vec![item(0, "w_blaster", 12)])),
+    ]);
+    fields
+}
+
+/// A companion's file: tag `comp0`, as the install's template `p_comp0`.
+fn companion() -> Fields {
+    let mut fields = creature("comp0", [0.0; 3], [30, 30, 30]);
+    fields.extend([
+        ("Appearance_Type", GffValue::Word(7)),
+        ("Conversation", resref("comp0")),
+        ("Experience", GffValue::Dword(4000)),
+    ]);
+    fields
+}
+
+fn info(game: Game) -> Fields {
+    let mut fields: Fields = vec![
+        ("SAVEGAMENAME", text("Test save")),
+        ("AREANAME", text("Test area")),
+        ("LASTMODULE", text(here(game))),
+        ("TIMEPLAYED", GffValue::Dword(4321)),
+        ("CHEATUSED", GffValue::Byte(0)),
+        ("PCAUTOSAVE", GffValue::Byte(0)),
+        ("GAMEPLAYHINT", GffValue::Byte(3)),
+        ("PORTRAIT0", resref("po_ptest")),
+    ];
+    match game {
+        Game::Kotor1 => fields.push(("STORYHINT", GffValue::Byte(2))),
+        _ => fields.extend([
+            ("PCNAME", text("Tester")),
+            ("TIMESTAMP", GffValue::Dword64(131_134_130_252_970_000)),
+        ]),
+    }
+    fields
+}
+
+/// Booleans `B_Known`, the TSLRCM global `cut_bao_g0t0_3`, the K1CP global
+/// `k1cp_test` and the unknown `mystery`; the number `N_Known` as 254, the
+/// string `S_Known` and the location `L_Known`.
+fn globals() -> Fields {
+    vec![
+        (
+            "CatBoolean",
+            catalog(&["B_Known", "cut_bao_g0t0_3", "k1cp_test", "mystery"]),
+        ),
+        ("ValBoolean", GffValue::Void(vec![0b1011_0000])),
+        ("CatNumber", catalog(&["N_Known"])),
+        ("ValNumber", GffValue::Void(vec![254])),
+        ("CatLocation", catalog(&["L_Known"])),
+        (
+            "ValLocation",
+            GffValue::Void(locations(&[[1.0, 2.0, 3.0, 0.0, 1.0, 0.0]])),
+        ),
+        ("CatString", catalog(&["S_Known"])),
+        (
+            "ValString",
+            list(vec![node(0, vec![("String", text("hello"))])]),
+        ),
+    ]
+}
+
+/// A list of nodes, each with one integer field.
+fn numbers(label: &'static str, values: &[i32]) -> Vec<GffStruct> {
+    values
+        .iter()
+        .map(|&value| node(0, vec![(label, GffValue::Int(value))]))
+        .collect()
+}
+
+fn availability(count: usize, available: &[usize]) -> GffValue {
+    list(
+        (0..count)
+            .map(|n| {
+                let on = u8::from(available.contains(&n));
+                node(
+                    0,
+                    vec![
+                        ("PT_NPC_AVAIL", GffValue::Byte(on)),
+                        ("PT_NPC_SELECT", GffValue::Byte(on)),
+                    ],
+                )
+            })
+            .collect(),
+    )
+}
+
+/// The party: the player leads, companion 0 is available and in the party.
+fn party(game: Game) -> Fields {
+    let mut cards = numbers("PT_PAZAAKCOUNT", &[12, 1, 3]);
+    cards.extend(numbers("PT_PAZAAKCOUNT", &[0; 20]));
+    cards.push(node(0, vec![("PT_PAZAAKCOUNT", GffValue::Byte(0))]));
+    let member = |id: i32, leader: u8| {
+        node(
+            0,
+            vec![
+                ("PT_MEMBER_ID", GffValue::Int(id)),
+                ("PT_IS_LEADER", GffValue::Byte(leader)),
+            ],
+        )
+    };
+    let journal = |plot: &str, state: i32, date: u32| {
+        node(
+            0,
+            vec![
+                ("JNL_PlotID", text(plot)),
+                ("JNL_State", GffValue::Int(state)),
+                ("JNL_Date", GffValue::Dword(date)),
+                ("JNL_Time", GffValue::Dword(0)),
+            ],
+        )
+    };
+    let mut fields: Fields = vec![
+        ("PT_PCNAME", text("Tester")),
+        ("PT_GOLD", GffValue::Dword(1752)),
+        ("PT_XP_POOL", GffValue::Dword(0)),
+        ("PT_PLAYEDSECONDS", GffValue::Dword(4321)),
+        ("PT_CONTROLLED_NP", GffValue::Int(-1)),
+        ("PT_SOLOMODE", GffValue::Byte(1)),
+        ("PT_CHEAT_USED", GffValue::Byte(0)),
+        ("PT_NUM_MEMBERS", GffValue::Byte(1)),
+        ("PT_MEMBERS", list(vec![member(0, 0)])),
+        ("PT_AISTATE", GffValue::Int(0)),
+        ("PT_FOLLOWSTATE", GffValue::Int(0)),
+        (
+            "GlxyMap",
+            child(
+                0,
+                vec![
+                    ("GlxyMapNumPnts", GffValue::Int(16)),
+                    ("GlxyMapPlntMsk", GffValue::Dword(0x0004_0006)),
+                    ("GlxyMapSelPnt", GffValue::Int(2)),
+                ],
+            ),
+        ),
+        ("PT_PAZAAKCARDS", list(cards)),
+        (
+            "PT_PAZSIDELIST",
+            list(numbers("PT_PAZSIDECARD", &[-1; 10])),
+        ),
+        ("PT_TUT_WND_SHOWN", GffValue::Void(vec![0xfd, 0x01, 0, 0, 0, 0])),
+        (
+            "JNL_Entries",
+            list(vec![journal("Later_Quest", 20, 9), journal("First_Quest", 10, 2)]),
+        ),
+    ];
+    match game {
+        Game::Kotor1 => fields.push(("PT_AVAIL_NPCS", availability(9, &[0]))),
+        _ => fields.extend([
+            ("PT_ITEM_COMPONEN", GffValue::Dword(100)),
+            ("PT_ITEM_CHEMICAL", GffValue::Dword(6)),
+            ("PT_AVAIL_NPCS", availability(12, &[0])),
+            (
+                "PT_INFLUENCE",
+                list(numbers("PT_NPC_INFLUENCE", &[58; 12])),
+            ),
+            ("PT_NUM_PUPPETS", GffValue::Byte(0)),
+            ("PT_PUPPETS", list(vec![])),
+            ("PT_AVAIL_PUPS", list(vec![])),
+            (
+                "PT_COST_MULT_LIS",
+                list(vec![node(
+                    0,
+                    vec![
+                        ("PT_COST_MULT_VAL", float(1.0)),
+                        ("PT_DISABLEMAP", GffValue::Int(1)),
+                    ],
+                )]),
+            ),
+        ]),
+    }
+    fields
+}
+
+/// A saved map 3 wide and 1 high, a grid of 4 by 2 cells in one word, with
+/// the cell (1, 0) explored.
+fn area_map() -> (&'static str, GffValue) {
+    (
+        "AreaMap",
+        child(
+            0,
+            vec![
+                ("AreaMapResX", GffValue::Int(3)),
+                ("AreaMapResY", GffValue::Int(1)),
+                ("AreaMapDataSize", GffValue::Dword(4)),
+                ("AreaMapData", GffValue::Void(0b10u32.to_le_bytes().to_vec())),
+            ],
+        ),
+    )
+}
+
+/// The area as `module_facts` places it, untouched.
+fn area() -> Fields {
+    vec![
+        (
+            "Creature List",
+            list(vec![saved_guard([20.0, 0.0, 0.0], [10, 10, 10])]),
+        ),
+        (
+            "Door List",
+            list(vec![still(
+                "door_a",
+                [10.0, 0.0, 0.0],
+                vec![("Locked", GffValue::Byte(1))],
+            )]),
+        ),
+        ("Placeable List", list(vec![still("chest", [5.0, 5.0, 0.0], vec![])])),
+        (
+            "TriggerList",
+            list(vec![node(0, position([3.0, 3.0, 0.0])[..3].to_vec())
+                .with_tag("trap_a")]),
+        ),
+        area_map(),
+    ]
+}
+
+trait Tagged {
+    fn with_tag(self, tag: &str) -> GffStruct;
+}
+
+impl Tagged for GffStruct {
+    fn with_tag(mut self, tag: &str) -> GffStruct {
+        self.fields.extend(node(0, vec![("Tag", text(tag))]).fields);
+        self
+    }
+}
+
+/// A synthetic save of `game`, standing in the module `here`. Each field is
+/// a part a test may change before the save is built.
+struct Save {
+    game: Game,
+    info: Fields,
+    globals: Fields,
+    party: Fields,
+    player: Fields,
+    area: Fields,
+    companions: Vec<(u32, Fields)>,
+    inventory: Vec<GffStruct>,
+    /// `repute.fac`'s standings: who, of whom, how.
+    standings: Vec<(u32, u32, u32)>,
+    /// Other modules visited; each has an empty area.
+    visited: Vec<&'static str>,
+    /// An autosave's `pifo.ifo` player.
+    pifo: Option<Fields>,
+    /// `pc.utc`, which the game writes while a companion is in control.
+    pc: Option<Fields>,
+}
+
+impl Save {
+    fn new(game: Game) -> Save {
+        Save {
+            game,
+            info: info(game),
+            globals: globals(),
+            party: party(game),
+            player: player([2.0, 2.0, 0.0]),
+            area: area(),
+            companions: vec![(0, companion())],
+            inventory: vec![item(0, "a_robe", 30)],
+            standings: Vec::new(),
+            visited: Vec::new(),
+            pifo: None,
+            pc: None,
+        }
+    }
+
+    fn module(&self, area: Fields, primary: Option<&Fields>) -> Inner {
+        let players = primary
+            .map(|player| {
+                let mut player = player.clone();
+                player.push(("Mod_IsPrimaryPlr", GffValue::Byte(1)));
+                node(0xBEAD, player)
+            })
+            .into_iter()
+            .collect();
+        let ifo = gff(
+            b"IFO ",
+            vec![
+                ("Mod_PlayerList", list(players)),
+                var_table(&[1], &[]),
+                ("EventQueue", list(vec![])),
+            ],
+        );
+        Inner::Module(
+            ErfKind::Mod,
+            vec![
+                entry("module", ResType::IFO, ifo),
+                entry("area01", ResType::GIT, gff(b"GIT ", area)),
+                entry("area01", ResType::ARE, gff(b"ARE ", vec![])),
+            ],
+        )
+    }
+
+    fn synthetic(&self) -> Synthetic {
+        let mut game = vec![(
+            here(self.game).to_string(),
+            ResType::SAV,
+            self.module(self.area.clone(), Some(&self.player)),
+        )];
+        for name in &self.visited {
+            game.push((name.to_string(), ResType::SAV, self.module(vec![], None)));
+        }
+        for (number, fields) in &self.companions {
+            game.push((
+                format!("availnpc{number}"),
+                ResType::UTC,
+                Inner::Bytes(utc(fields.clone())),
+            ));
+        }
+        if let Some(pc) = &self.pc {
+            game.push(("pc".into(), ResType::UTC, Inner::Bytes(utc(pc.clone()))));
+        }
+        let standing = |&(from, to, value): &(u32, u32, u32)| {
+            node(
+                0,
+                vec![
+                    ("FactionID1", GffValue::Dword(from)),
+                    ("FactionID2", GffValue::Dword(to)),
+                    ("FactionRep", GffValue::Dword(value)),
+                ],
+            )
+        };
+        game.extend([
+            (
+                "inventory".to_string(),
+                ResType::RES,
+                Inner::Bytes(gff(b"INV ", vec![("ItemList", list(self.inventory.clone()))])),
+            ),
+            (
+                "repute".to_string(),
+                ResType::FAC,
+                Inner::Bytes(gff(
+                    b"FAC ",
+                    vec![
+                        ("FactionList", list(vec![])),
+                        ("RepList", list(self.standings.iter().map(standing).collect())),
+                    ],
+                )),
+            ),
+        ]);
+        let mut files = vec![
+            ("savenfo.res".to_string(), gff(b"NFO ", self.info.clone())),
+            ("GLOBALVARS.res".to_string(), gff(b"GVT ", self.globals.clone())),
+            ("PARTYTABLE.res".to_string(), gff(b"PT  ", self.party.clone())),
+            ("Screen.tga".to_string(), tga(4, 2)),
+        ];
+        if let Some(player) = &self.pifo {
+            let player = node(0xBEAD, player.clone());
+            files.push((
+                "pifo.ifo".to_string(),
+                gff(b"IFO ", vec![("Mod_PlayerList", list(vec![player]))]),
+            ));
+        }
+        Synthetic {
+            files,
+            game_kind: ErfKind::Mod,
+            game,
+        }
+    }
+
+    fn translate(&self, install: &Install) -> Translation {
+        translate(&self.synthetic(), install)
+    }
+}
+
+fn translate(synthetic: &Synthetic, install: &Install) -> Translation {
+    save_import::translate(&synthetic.read(), install)
+}
+
+/// The translation of the default save of `game` with `change` made to it.
+fn translated(game: Game, change: impl FnOnce(&mut Save)) -> Translation {
+    let mut save = Save::new(game);
+    change(&mut save);
+    save.translate(&Setup::new(game).install())
+}
+
+fn has(translation: &Translation, fact: impl Fn(&Fact) -> bool) -> bool {
+    translation.report.facts.iter().any(fact)
+}
+
+fn key(index: u32, kind: &str, tag: &str) -> OriginKey {
+    OriginKey {
+        index,
+        template: tag.into(),
+        kind: kind.into(),
+        tag: tag.into(),
+    }
+}
+
+// --- The whole save --------------------------------------------------------
+
+#[test]
+fn vanilla_save_translates_whole() {
+    for game in GAMES {
+        let translation = translated(game, |_| {});
+        let report = &translation.report;
+        assert_eq!(report.refusal, None, "{game:?}:\n{report}");
+        assert_eq!(report.game, Some(game.key()));
+        let story = &translation.story;
+        assert_eq!(story.schema, saves::STORY_SCHEMA);
+        assert_eq!(story.game, game.key());
+        assert_eq!(story.place.module, here(game));
+        assert_eq!(story.party.len(), 2, "the player and companion 0");
+        assert_eq!(story.leader, "player0");
+        assert!(story.visited.contains_key(here(game)));
+        assert_eq!(translation.header.name, format!("Test save{}", save_import::IMPORTED));
+        // A module as the install places it has nothing to bring over.
+        let module = &story.visited[here(game)];
+        assert_eq!(module.destroyed, Vec::new());
+        assert_eq!(module.doors, Vec::new());
+        assert_eq!(module.creatures, Vec::new());
+        assert_eq!(module.roster.len(), module_facts().placements.len());
+        // The report renders as plain text, grouped, with its warnings marked.
+        let text = report.to_string();
+        for line in ["Brought over as it was", "Not brought over"] {
+            assert!(text.contains(line), "{game:?}: {line}\n{text}");
+        }
+        assert!(has(&translation, |fact| matches!(fact, Fact::Calendar)));
+    }
+}
+
+// --- Each mapping table ----------------------------------------------------
+
+#[test]
+fn globals_taken_by_name() {
+    for game in GAMES {
+        let mut setup = Setup::new(game);
+        setup.globals.extend([
+            ("cut_bao_g0t0_3", Global::Boolean),
+            ("262tel_hand_send", Global::Boolean),
+        ]);
+        let translation = Save::new(game).translate(&setup.install());
+        let globals = &translation.story.globals;
+        assert_eq!(
+            globals.booleans,
+            BTreeMap::from([("b_known".into(), true), ("cut_bao_g0t0_3".into(), false)])
+        );
+        assert_eq!(globals.numbers, BTreeMap::from([("n_known".into(), -2)]));
+        assert_eq!(globals.strings, BTreeMap::from([("s_known".into(), "hello".into())]));
+        assert_eq!(
+            globals.places,
+            BTreeMap::from([("l_known".into(), ([1.0, 2.0, 3.0], 90.0))])
+        );
+        let facts = &translation.report.facts;
+        assert!(facts.contains(&Fact::UndeclaredGlobal {
+            name: "mystery".into()
+        }));
+        assert!(facts.contains(&Fact::SaveMod {
+            by: save_import::mods::K1CP,
+            names: vec!["k1cp_test".into()],
+        }));
+        // The install has a TSLRCM global the save lacks, and the save has
+        // another: an older TSLRCM.
+        assert!(facts.contains(&Fact::InstallMod {
+            by: Some(save_import::mods::TSLRCM),
+            globals: 1,
+            older: true,
+        }));
+    }
+}
+
+#[test]
+fn party_table_facts() {
+    for game in GAMES {
+        let story = translated(game, |_| {}).story;
+        assert_eq!(story.gold, 1752);
+        assert!(story.solo);
+        assert_eq!(story.tutorials, vec![0xfd, 0x01], "trailing zeros trimmed");
+        assert_eq!(story.galaxy.available, vec![1, 2]);
+        assert_eq!(story.galaxy.selectable, vec![2]);
+        assert_eq!(story.galaxy.selected, Some(2));
+        assert_eq!(
+            story.journal,
+            vec![("first_quest".into(), 10), ("later_quest".into(), 20)],
+            "by date, lowercase"
+        );
+        let tsl = game == Game::Kotor2;
+        assert_eq!((story.components, story.chemicals), if tsl { (100, 6) } else { (0, 0) });
+        assert_eq!(story.no_map, tsl);
+        assert_eq!(story.party[1].influence, tsl.then_some(58));
+    }
+}
+
+#[test]
+fn character_sheet_and_points() {
+    for game in GAMES {
+        let translation = translated(game, |_| {});
+        let player = &translation.story.party[0];
+        assert_eq!(player.name, "Tester");
+        assert_eq!(player.classes, vec![(0, 3), (1, 2)], "in the order taken");
+        assert_eq!(player.level, 5);
+        assert_eq!(player.abilities, [14, 12, 10, 16, 8, 18]);
+        assert_eq!(player.skills, [0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(player.feats, vec![4, 9]);
+        assert_eq!(player.powers, vec![5]);
+        // 30 + 15 - 20 hit points, in hundredths. No Force points.
+        assert_eq!((player.hp, player.max_hp), (2500, 30));
+        assert_eq!((player.fp, player.max_fp), (0, 0));
+        assert_eq!(player.alignment, 70);
+        assert_eq!(player.xp, 1234);
+        assert_eq!(player.unspent, 2);
+        assert_eq!((player.appearance, player.gender, player.portrait), (5, 1, 3));
+        let companion = &translation.story.party[1];
+        assert_eq!(companion.template, "p_comp0");
+        assert_eq!(companion.npc, Some(0));
+        assert_eq!(companion.xp, 0, "companions use the party's XP");
+        assert!(has(&translation, |fact| matches!(fact, Fact::CompanionXp)));
+    }
+}
+
+/// While companion 0 is in control, the party's XP is the companion's, and
+/// the player character's own waits in `switched_xp`.
+#[test]
+fn experience_while_a_companion_is_in_control() {
+    let game = Game::Kotor2;
+    let translation = translated(game, |save| {
+        save.party = with(save.party.clone(), vec![("PT_CONTROLLED_NP", GffValue::Int(0))]);
+        save.pc = Some(with(
+            save.player.clone(),
+            vec![("Experience", GffValue::Dword(5000))],
+        ));
+        save.player = with(companion(), position([2.0, 2.0, 0.0]));
+    });
+    let story = &translation.story;
+    assert_eq!(translation.report.refusal, None, "{}", translation.report);
+    assert_eq!(story.switched, Some(0));
+    assert_eq!(story.switched_xp, Some(5000));
+    assert_eq!(story.party[0].xp, 4000);
+    assert_eq!(story.party[0].name, "Tester");
+}
+
+#[test]
+fn items_and_equipment() {
+    for game in GAMES {
+        let translation = translated(game, |save| {
+            save.player = with(
+                save.player.clone(),
+                vec![(
+                    "ItemList",
+                    list(vec![
+                        node(
+                            0,
+                            with(
+                                item(0, "w_blaster", 12).fields_vec(),
+                                vec![("StackSize", GffValue::Word(0))],
+                            ),
+                        ),
+                        node(
+                            0,
+                            with(
+                                item(0, "plot_thing", 99).fields_vec(),
+                                vec![("Plot", GffValue::Byte(1))],
+                            ),
+                        ),
+                    ]),
+                )],
+            );
+        });
+        let story = &translation.story;
+        let held: Vec<(&str, Option<u8>, u16)> = story.items["player0"]
+            .iter()
+            .map(|item| (item.template.as_str(), item.slot, item.stack))
+            .collect();
+        // The blaster in the right hand (bit 16, slot 4), the robe of an
+        // unknown slot carried, and a stack of 0 held to 1.
+        assert_eq!(
+            held,
+            vec![("w_blaster", Some(4), 1), ("a_robe", None, 1), ("w_blaster", None, 1)]
+        );
+        assert_eq!(story.items["party"][0].template, "a_robe");
+        let facts = &translation.report.facts;
+        assert!(facts.contains(&Fact::UnknownItem {
+            name: "plot_thing".into(),
+            tag: "plot_thing".into(),
+            plot: true,
+        }));
+        assert!(facts.iter().any(|fact| matches!(
+            fact,
+            Fact::Clamped { value: 0, to: 1, .. }
+        )));
+        assert!(translation.report.warnings().any(|fact| matches!(fact, Fact::UnknownItem { .. })));
+    }
+}
+
+trait FieldsOf {
+    fn fields_vec(self) -> Fields;
+}
+
+impl FieldsOf for GffStruct {
+    /// The fields again as a builder's list. Only the labels the builders
+    /// use come back.
+    fn fields_vec(self) -> Fields {
+        const LABELS: [&str; 9] = [
+            "BaseItem",
+            "Tag",
+            "LocalizedName",
+            "StackSize",
+            "Charges",
+            "Plot",
+            "Dropable",
+            "Identified",
+            "NonEquippable",
+        ];
+        self.fields
+            .into_iter()
+            .filter_map(|field| {
+                let label = LABELS.iter().find(|label| label.as_bytes() == field.label)?;
+                Some((*label, field.value))
+            })
+            .collect()
+    }
+}
+
+/// A saved item with a name of strref `strref`.
+fn named(tag: &str, base: i32, strref: u32) -> GffStruct {
+    let mut item = item(0, tag, base);
+    item.fields.retain(|field| field.label != b"LocalizedName");
+    item.fields.extend(
+        node(
+            0,
+            vec![(
+                "LocalizedName",
+                GffValue::LocString(LocString {
+                    strref,
+                    strings: Vec::new(),
+                }),
+            )],
+        )
+        .fields,
+    );
+    item
+}
+
+/// Templates found by name, by tag among modules' own, and ties.
+#[test]
+fn item_templates_and_ties() {
+    let game = Game::Kotor2;
+    let own = |module: &str, resref: &str, tag: &str, strref: u32| ItemFacts {
+        name: strref,
+        ..template(&fmt_odyssey::own_template(resref, module), tag, 50)
+    };
+    let mut setup = Setup::new(game);
+    setup.shelf.own_items.insert(
+        "201aaa".into(),
+        vec![
+            own("201aaa", "pad_a", "datapad_x", 100),
+            own("201aaa", "keycard", "keycard", 7),
+            own("201aaa", "lev_key", "lev_key", 1),
+        ],
+    );
+    setup.shelf.own_items.insert(
+        "202bbb".into(),
+        vec![
+            own("202bbb", "pad_b", "datapad_x", 200),
+            own("202bbb", "keycard", "keycard", 7),
+        ],
+    );
+    let install = setup.install();
+    let mut save = Save::new(game);
+    save.inventory = vec![
+        named("datapad_x", 50, 200),
+        named("keycard", 50, 7),
+        named("lev_key", 50, 1),
+    ];
+    let translation = save.translate(&install);
+    let templates: Vec<&str> = translation.story.items["party"]
+        .iter()
+        .map(|item| item.template.as_str())
+        .collect();
+    assert_eq!(
+        templates,
+        vec!["pad_b@202bbb", "keycard@201aaa", "lev_key@201aaa"]
+            .into_iter()
+            .map(|name| name.replace('@', fmt_odyssey::OWN))
+            .collect::<Vec<_>>()
+    );
+    // The datapads differ in name: a tie, reported. The two keycards are
+    // copies equal apart from their module: no tie.
+    let ties: Vec<&Fact> = translation
+        .report
+        .facts
+        .iter()
+        .filter(|fact| matches!(fact, Fact::ItemTie { .. }))
+        .collect();
+    assert_eq!(
+        ties,
+        vec![&Fact::ItemTie {
+            tag: "datapad_x".into(),
+            chosen: fmt_odyssey::own_template("pad_b", "202bbb"),
+            others: vec![fmt_odyssey::own_template("pad_a", "201aaa")],
+        }]
+    );
+}
+
+#[test]
+fn pazaak_cards_less_the_starting_deck() {
+    for game in GAMES {
+        let card = |variation| Card::of(variation).expect("a card");
+        let mut setup = Setup::new(game);
+        setup.decks = Decks {
+            // Row 0, which every player has, holds ten +1 cards.
+            rows: vec![[card(PAZAAK_CARDS[0]); sim::pazaak::SIDE_DECK]],
+            cards: BTreeMap::from([
+                ("pazaak_p1".into(), card(PAZAAK_CARDS[0])),
+                ("pazaak_p2".into(), card(PAZAAK_CARDS[1])),
+            ]),
+        };
+        let translation = Save::new(game).translate(&setup.install());
+        let cards: Vec<StoryItem> = translation.story.items["party"]
+            .iter()
+            .filter(|item| item.template.starts_with("pazaak"))
+            .cloned()
+            .collect();
+        // 12 + 1 cards and 3 of a card without a template: 2 + 1 remain.
+        let stacks: Vec<(&str, u16)> = cards
+            .iter()
+            .map(|item| (item.template.as_str(), item.stack))
+            .collect();
+        assert_eq!(stacks, vec![("pazaak_p1", 2), ("pazaak_p2", 1)]);
+    }
+}
+
+#[test]
+fn reputation_as_changes_against_the_table() {
+    for game in GAMES {
+        let mut setup = Setup::new(game);
+        setup.factions.rows[1][2] = 0;
+        setup.factions.rows[2][1] = 100;
+        let mut save = Save::new(game);
+        save.standings = vec![
+            // Faction 1 regards faction 2 at 30: 30 more than the table.
+            (1, 2, 30),
+            // As the table has it: no change.
+            (2, 1, 100),
+            // Faction 3's view of the player wins over the player's view.
+            (3, 0, 80),
+            (0, 3, 20),
+            // A faction the install lacks.
+            (1, 9, 10),
+        ];
+        let translation = save.translate(&setup.install());
+        assert_eq!(translation.story.standings, vec![(0, 3, 30), (1, 2, 30)]);
+        assert!(translation
+            .report
+            .facts
+            .contains(&Fact::UnknownFaction { faction: 9 }));
+    }
+}
+
+/// kjk's grid of 6 by 2 cells over a saved map 3 wide: each kjk cell takes
+/// the game's cell under its middle.
+#[test]
+fn explored_map_in_kjk_grid() {
+    for game in GAMES {
+        let translation = translated(game, |_| {});
+        let [grid] = translation.explored.as_slice() else {
+            panic!("{game:?}: one module's map");
+        };
+        let explored: Vec<[usize; 2]> = (0..2)
+            .flat_map(|row| (0..6).map(move |column| [column, row]))
+            .filter(|&[column, row]| grid.explored(column, row))
+            .collect();
+        assert_eq!(explored, vec![[2, 0], [3, 0], [2, 1], [3, 1]]);
+        // A map of another width starts unexplored.
+        let mut setup = Setup::new(game);
+        let module = setup.shelf.modules.get_mut(here(game)).expect("the module");
+        module.map_res_x = Some(4);
+        let translation = Save::new(game).translate(&setup.install());
+        assert!(translation.explored.is_empty());
+        assert!(translation.report.facts.contains(&Fact::MapWidth {
+            module: here(game).into(),
+            saved: 3,
+            install: 4,
+        }));
+    }
+}
+
+/// An autosave arrives at its start waypoint, or at the module's entry
+/// point when it names none.
+#[test]
+fn autosave_arrives_at_its_waypoint() {
+    for game in GAMES {
+        for (waypoint, at, facing, at_waypoint) in [
+            ("Start_Point", [1.0, 1.0, 0.0], 90.0, true),
+            ("*", [7.0, 8.0, 0.0], 45.0, false),
+        ] {
+            let translation = translated(game, |save| {
+                save.info = with(
+                    save.info.clone(),
+                    vec![
+                        ("PCAUTOSAVE", GffValue::Byte(1)),
+                        (
+                            "AUTOSAVEPARAMS",
+                            child(
+                                0,
+                                vec![
+                                    ("STARTWAYPOINT", text(waypoint)),
+                                    ("MOVIE1", resref("intro")),
+                                ],
+                            ),
+                        ),
+                    ],
+                );
+                save.pifo = Some(save.player.clone());
+            });
+            let place = &translation.story.place;
+            assert_eq!(place.position, save_import::box_of(at), "{game:?} {waypoint}");
+            assert_eq!((place.facing, place.at_waypoint), (facing, at_waypoint));
+            assert_eq!(place.waypoint, "start_point");
+            let facts = &translation.report.facts;
+            assert!(facts.contains(&Fact::Movies { count: 1 }));
+            assert!(facts.contains(&Fact::Arrival {
+                module: here(game).into(),
+                waypoint: at_waypoint.then(|| "start_point".into()),
+            }));
+        }
+    }
+}
+
+// --- Matching saved objects with placements ---------------------------------
+
+/// The module of the matching tests: three guards, a second door, and a
+/// placement each that a mod and that kjk added.
+fn matching_facts() -> ModuleFacts {
+    let mut facts = module_facts();
+    facts.placements.extend([
+        guard([30.0, 0.0, 0.0]),
+        guard([40.0, 0.0, 0.0]),
+        placed(ObjectKind::Door, "door_b", [12.0, 0.0, 0.0]),
+        Placed {
+            mod_added: true,
+            ..placed(ObjectKind::Placeable, "crate_mod", [50.0, 0.0, 0.0])
+        },
+        Placed {
+            kjk_added: true,
+            ..placed(ObjectKind::Placeable, "crate_kjk", [60.0, 0.0, 0.0])
+        },
+    ]);
+    facts
+}
+
+/// The area of the matching tests. Door A is open and unlocked, door B was
+/// bashed, the chest is open. Of the guards of the same tag, one stands
+/// hurt at its place, one moved a metre, and the third is gone. A body bag
+/// and a crate that a script made are no placements.
+fn matching_area() -> Fields {
+    vec![
+        (
+            "Creature List",
+            list(vec![
+                saved_guard([20.0, 0.0, 0.0], [10, 5, 10]),
+                saved_guard([29.0, 0.0, 0.0], [10, 10, 10]),
+            ]),
+        ),
+        (
+            "Door List",
+            list(vec![
+                still(
+                    "door_a",
+                    [10.0, 0.0, 0.0],
+                    vec![("OpenState", GffValue::Byte(1)), var_table(&[1], &[])],
+                ),
+                still(
+                    "door_b",
+                    [12.0, 0.0, 0.0],
+                    vec![("CurrentHP", GffValue::Short(-3))],
+                ),
+            ]),
+        ),
+        (
+            "Placeable List",
+            list(vec![
+                still("chest", [5.0, 5.0, 0.0], vec![("Open", GffValue::Byte(1))]),
+                still("bodybag", [6.0, 6.0, 0.0], vec![("IsBodyBag", GffValue::Byte(1))]),
+                still("spawned_box", [7.0, 7.0, 0.0], vec![]),
+            ]),
+        ),
+    ]
+}
+
+fn matched(game: Game, facts: ModuleFacts) -> Translation {
+    let mut setup = Setup::new(game);
+    setup.shelf.modules.insert(here(game).into(), facts);
+    let mut save = Save::new(game);
+    save.area = matching_area();
+    save.translate(&setup.install())
+}
+
+#[test]
+fn matching_moved_creatures_bags_bashed_doors_and_mods() {
+    for game in GAMES {
+        let translation = matched(game, matching_facts());
+        let module = &translation.story.visited[here(game)];
+        // The third guard and the bashed door are destroyed. The placements
+        // a mod and kjk added are not, though nothing matched them.
+        assert_eq!(
+            module.destroyed,
+            vec![key(6, "creature", "guard"), key(7, "door", "door_b")]
+        );
+        assert_eq!(
+            module.doors,
+            vec![
+                (key(0, "door", "door_a"), 1, lock::UNLOCKED),
+                (key(1, "placeable", "chest"), look::OPEN, lock::PLACED),
+            ]
+        );
+        assert_eq!(module.locals, vec![(key(0, "door", "door_a"), 0, 0, 1)]);
+        assert_eq!(
+            module.creatures,
+            vec![
+                StoryCreature {
+                    key: key(2, "creature", "guard"),
+                    hp: Some(500),
+                    ..StoryCreature::default()
+                },
+                StoryCreature {
+                    key: key(5, "creature", "guard"),
+                    at: Some(([29.0, 0.0, 0.0], 0.0)),
+                    ..StoryCreature::default()
+                },
+            ]
+        );
+        let facts = &translation.report.facts;
+        assert!(facts.contains(&Fact::ModPlacements {
+            module: here(game).into(),
+            count: 1,
+        }));
+        assert!(!has(&translation, |fact| matches!(fact, Fact::PartlyReset { .. })));
+    }
+}
+
+/// When too few saved doors and placeables match, the module's data differs
+/// from the save's, and nothing counts as destroyed.
+#[test]
+fn matching_untrusted_marks_nothing_destroyed() {
+    for game in GAMES {
+        let mut facts = matching_facts();
+        facts.placements[0].position = [100.0, 0.0, 0.0];
+        let translation = matched(game, facts);
+        let module = &translation.story.visited[here(game)];
+        assert_eq!(module.destroyed, Vec::new());
+        assert!(translation.report.facts.contains(&Fact::PartlyReset {
+            module: here(game).into(),
+            matched: 2,
+            saved: 3,
+        }));
+    }
+}
+
+// --- Failing part by part ----------------------------------------------------
+
+/// One check for each translator row of the plan's table "Failing part by
+/// part": the parts the game cannot go on without refuse the import, and
+/// every other broken part becomes a line of the report.
+#[test]
+fn failing_part_by_part() {
+    type Break = fn(&mut Synthetic, Game);
+    type Check = fn(&Translation, Game) -> bool;
+    let refused = |translation: &Translation, part: &str| {
+        matches!(&translation.report.refusal, Some(Refusal::Broken { part: broken, .. }) if broken == part)
+    };
+    let rows: [(&str, Break, Check); 10] = [
+        (
+            "GLOBALVARS.res",
+            |save, _| cut(save.file("GLOBALVARS.res")),
+            |translation, _| refused(translation, "GLOBALVARS.res"),
+        ),
+        (
+            "PARTYTABLE.res",
+            |save, _| cut(save.file("PARTYTABLE.res")),
+            |translation, _| refused(translation, "PARTYTABLE.res"),
+        ),
+        (
+            "the current module",
+            |save, game| match save.inner(here(game)) {
+                Inner::Module(_, entries) => entries.clear(),
+                Inner::Bytes(bytes) => cut(bytes),
+            },
+            |translation, game| {
+                matches!(&translation.report.refusal, Some(Refusal::Broken { part, .. }) if part.contains(here(game)))
+            },
+        ),
+        (
+            "the player character",
+            |save, game| cut(save.module_entry(here(game), "module.ifo")),
+            |translation, _| translation.report.refusal == Some(Refusal::NoPlayer),
+        ),
+        (
+            "a companion's file",
+            |save, _| cut(save.inner_bytes("availnpc0")),
+            |translation, _| {
+                translation.report.refusal.is_none()
+                    && has(translation, |fact| {
+                        matches!(fact, Fact::CompanionLeftOut { npc: 0, .. })
+                    })
+            },
+        ),
+        (
+            "a visited module",
+            |save, game| match save.inner(there(game)) {
+                Inner::Module(_, entries) => entries.clear(),
+                Inner::Bytes(bytes) => cut(bytes),
+            },
+            |translation, game| {
+                translation.report.refusal.is_none()
+                    && has(translation, |fact| {
+                        matches!(fact, Fact::ModuleLeftOut { module, .. } if module == there(game))
+                    })
+            },
+        ),
+        (
+            "repute.fac",
+            |save, _| cut(save.inner_bytes("repute")),
+            |translation, _| {
+                translation.report.refusal.is_none()
+                    && has(translation, |fact| matches!(fact, Fact::NoReputation { .. }))
+            },
+        ),
+        (
+            "inventory.res",
+            |save, _| cut(save.inner_bytes("inventory")),
+            |translation, _| {
+                translation.report.refusal.is_none()
+                    && translation
+                        .report
+                        .warnings()
+                        .any(|fact| matches!(fact, Fact::NoInventory { .. }))
+            },
+        ),
+        (
+            "savenfo.res",
+            |save, _| cut(save.file("savenfo.res")),
+            |translation, game| {
+                translation.report.refusal.is_none()
+                    && translation.story.place.module == here(game)
+                    && has(translation, |fact| matches!(fact, Fact::NoSaveInfo { .. }))
+            },
+        ),
+        (
+            "Screen.tga",
+            |save, _| cut(save.file("Screen.tga")),
+            |translation, _| {
+                translation.report.refusal.is_none()
+                    && has(translation, |fact| matches!(fact, Fact::NoScreenshot))
+            },
+        ),
+    ];
+    for game in GAMES {
+        let mut setup = Setup::new(game);
+        setup.shelf.modules.insert(there(game).into(), ModuleFacts::default());
+        let install = setup.install();
+        let mut save = Save::new(game);
+        save.visited.push(there(game));
+        let whole = save.translate(&install);
+        assert_eq!(whole.report.refusal, None, "{game:?}:\n{}", whole.report);
+        for (part, breaks, check) in rows {
+            let mut synthetic = save.synthetic();
+            breaks(&mut synthetic, game);
+            let translation = translate(&synthetic, &install);
+            assert!(
+                check(&translation, game),
+                "{game:?}, broken {part}:\n{}",
+                translation.report
+            );
+        }
+    }
+}
+
+/// A save of one game refuses to import into an install of the other.
+#[test]
+fn wrong_game_refused() {
+    for game in GAMES {
+        let other = if game == Game::Kotor1 { Game::Kotor2 } else { Game::Kotor1 };
+        let translation = Save::new(game).translate(&Setup::new(other).install());
+        assert_eq!(
+            translation.report.refusal,
+            Some(Refusal::WrongGame {
+                save: game.key(),
+                install: other.key(),
+            })
+        );
+        assert_eq!(translation.story, saves::story::Story::default());
+    }
+}
+
+// --- The order of a module's placements ---------------------------------------
+
+/// `session::placements` lists a module's placements in the order a full
+/// plan numbers them (`Level::placed`), without building the area. It
+/// passes without kjk's installs of the games.
+#[test]
+fn placements_listed_in_plan_order() {
+    let discovery = approved_tests::discovery();
+    let anims = Arc::new(sim::motion::AnimTable::stand_in());
+    for (game, modules) in [
+        (Game::Kotor1, ["end_m01aa", "tar_m02aa", "danm14aa"]),
+        (Game::Kotor2, ["101per", "203tel", "601dan"]),
+    ] {
+        if discovery.get(game).is_none() {
+            println!("{} skipped: no install (set {} in .env)", game.key(), game.env_var());
+            continue;
+        }
+        for module in modules {
+            let source = approved_tests::module_source(&discovery, game, module).expect("it opens");
+            let request = session::Request::new(game.key(), module, None, 1);
+            let (data, own) = session::placements(&source, &request).expect("it lists");
+            let plan = session::plan(&source, &request, anims.clone()).expect("it plans");
+            let facts = |object: &sim::module::ObjectData| {
+                (object.kind, object.template.clone(), object.tag.clone(), object.position)
+            };
+            let listed: Vec<_> = data.objects().map(|object| facts(&object)).collect();
+            let planned: Vec<_> = plan.level.placed().iter().map(|object| facts(object)).collect();
+            assert_eq!(listed, planned, "{module}");
+            assert!(own <= listed.len(), "{module}");
+        }
+    }
+}

@@ -6615,6 +6615,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "save_import"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_odyssey",
+ "rules",
+ "saves",
+ "session",
+ "sim",
+ "vfs",
+]
+
+[[package]]
 name = "saves"
 version = "0.0.0"
 dependencies = [

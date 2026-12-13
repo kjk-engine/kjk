@@ -1,0 +1,178 @@
+//! Translates every original KOTOR or KOTOR 2 save under some folders and
+//! writes each save's import report to an output folder. It prints how
+//! long each save took and a count of each refusal and each kind of fact.
+//!
+//! `cargo run --release -p save_import --example translate_saves -- <out> <folder>...`
+//!
+//! A save folder is a folder with `GLOBALVARS.res`, `PARTYTABLE.res`,
+//! `savenfo.res` or `SAVEGAME.sav` in it. The tool only reads the saves.
+//! It finds the games' installs as kjk does, from the `KJK_*` environment
+//! variables and then the usual install folders.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use save_import::{Install, Refusal, Report};
+use vfs::Game;
+
+/// The files that make a folder a save folder, in lowercase.
+const SAVE_FILES: [&str; 4] = [
+    "globalvars.res",
+    "partytable.res",
+    "savenfo.res",
+    "savegame.sav",
+];
+
+/// Every save folder under `root`, `root` itself included, sorted.
+fn save_folders(root: &Path, found: &mut Vec<PathBuf>) {
+    let Ok(listing) = std::fs::read_dir(root) else {
+        return;
+    };
+    let mut is_save = false;
+    let mut inner = Vec::new();
+    for entry in listing.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            inner.push(path);
+        } else if SAVE_FILES.contains(&entry.file_name().to_string_lossy().to_lowercase().as_str()) {
+            is_save = true;
+        }
+    }
+    if is_save {
+        found.push(root.to_path_buf());
+    }
+    inner.sort();
+    for folder in inner {
+        save_folders(&folder, found);
+    }
+}
+
+/// The name of a fact's or a refusal's kind: its debug text up to the
+/// first space or bracket.
+fn kind(debug: String) -> String {
+    debug
+        .split([' ', '(', '{'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn main() {
+    let args: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).collect();
+    let Some((out, roots)) = args.split_first() else {
+        eprintln!("usage: translate_saves <out folder> <save folder>...");
+        std::process::exit(2);
+    };
+    std::fs::create_dir_all(out).expect("create the output folder");
+    let discovery = vfs::discover(|name| std::env::var(name).ok());
+    let installs: Vec<(Game, Result<Install, String>)> = [Game::Kotor1, Game::Kotor2]
+        .into_iter()
+        .map(|game| {
+            let started = Instant::now();
+            let install = Install::open(&discovery, game);
+            println!(
+                "{game:?} install: {} in {} ms",
+                if install.is_ok() { "read" } else { "missing" },
+                started.elapsed().as_millis()
+            );
+            (game, install)
+        })
+        .collect();
+
+    let mut saves = Vec::new();
+    for root in roots {
+        save_folders(root, &mut saves);
+    }
+
+    let mut index = String::new();
+    let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
+    let mut refusals: BTreeMap<String, usize> = BTreeMap::new();
+    let mut times: Vec<(Duration, usize)> = Vec::new();
+    let mut panics = 0;
+    let mut unread = 0;
+    for (number, path) in saves.iter().enumerate() {
+        let started = Instant::now();
+        let report = match fmt_odyssey::save::read_path(path) {
+            Err(error) => {
+                unread += 1;
+                format!("The save could not be read. {error}\n")
+            }
+            Ok(save) => {
+                let outcome = catch_unwind(AssertUnwindSafe(|| {
+                    let mut report = Report::default();
+                    match save_import::game_of(&save) {
+                        Err(refusal) => {
+                            report.refusal = Some(refusal);
+                            report
+                        }
+                        Ok(game) => {
+                            let install = installs
+                                .iter()
+                                .find(|(of, _)| *of == game)
+                                .map(|(_, install)| install);
+                            match install {
+                                Some(Ok(install)) => save_import::translate(&save, install).report,
+                                Some(Err(why)) => {
+                                    report.refusal = Some(Refusal::Broken {
+                                        part: "the install".into(),
+                                        why: why.clone(),
+                                    });
+                                    report
+                                }
+                                None => unreachable!("both games' installs are opened"),
+                            }
+                        }
+                    }
+                }));
+                match outcome {
+                    Err(_) => {
+                        panics += 1;
+                        "The translation panicked.\n".to_string()
+                    }
+                    Ok(report) => {
+                        if let Some(refusal) = &report.refusal {
+                            *refusals.entry(kind(format!("{refusal:?}"))).or_default() += 1;
+                        }
+                        for fact in &report.facts {
+                            *kinds.entry(kind(format!("{fact:?}"))).or_default() += 1;
+                        }
+                        format!("{}: {}\n\n{report}", report.game.unwrap_or("?"), path.display())
+                    }
+                }
+            }
+        };
+        let took = started.elapsed();
+        times.push((took, number));
+        index.push_str(&format!(
+            "{number:04}\t{}\t{}\n",
+            took.as_millis(),
+            path.display()
+        ));
+        std::fs::write(out.join(format!("{number:04}.txt")), report).expect("write a report");
+    }
+    std::fs::write(out.join("index.tsv"), index).expect("write the index");
+
+    println!("{} saves, {unread} not read, {panics} panicked", saves.len());
+    println!("Refusals:");
+    for (name, count) in &refusals {
+        println!("  {name}: {count}");
+    }
+    println!("Facts:");
+    for (name, count) in &kinds {
+        println!("  {name}: {count}");
+    }
+    times.sort();
+    if let (Some(first), Some(last)) = (times.first(), times.last()) {
+        let total: Duration = times.iter().map(|(took, _)| *took).sum();
+        println!(
+            "Times: least {} ms, median {} ms, most {} ms (save {:04}), total {} s",
+            first.0.as_millis(),
+            times[times.len() / 2].0.as_millis(),
+            last.0.as_millis(),
+            last.1,
+            total.as_secs_f32()
+        );
+    }
+}

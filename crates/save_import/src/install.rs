@@ -1,0 +1,585 @@
+//! What an import reads of kjk's install of the game: the scripts'
+//! globals, the item and creature templates, the factions' table, a few
+//! other tables, and each module's placements in kjk's own order.
+//!
+//! An `Install` reads the tables it always needs when it is opened. It
+//! reads a module's placements and a module's own templates only when an
+//! import asks for them, and keeps what it read, so one `Install` serves
+//! many imports of the same game.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+use asset_odyssey::module::Source;
+use fmt_odyssey::ResType;
+use fmt_odyssey::gff::{Gff, GffStruct};
+use fmt_odyssey::twoda::TwoDa;
+use rules::rows::RowMaps;
+use sim::inventory::{Catalog, ItemFacts};
+use sim::module::{Global, ObjectKind, Repute};
+use sim::pazaak::Decks;
+use vfs::resolver::{Resolver, TextureQuality};
+use vfs::{DirIndex, Discovery, Game};
+
+/// A placement of a module as an import matches saved objects with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Placed {
+    pub kind: ObjectKind,
+    /// The template and the tag, as kjk's roster names the placement
+    /// (`sim::reconcile::roster`). The tag is lowercase.
+    pub template: String,
+    pub tag: String,
+    /// Game space, metres. A creature's position is at its feet.
+    pub position: [f32; 3],
+    /// Degrees from +X.
+    pub yaw: f32,
+    /// A door's state (0 closed, 1 and 2 open) or a placeable's look, as
+    /// the module places it (`sim::snapshot::ObjectState::state`).
+    pub state: u8,
+    /// Whether a door or placeable is placed locked.
+    pub locked: bool,
+    /// A creature's conversation, lowercase, and its template's
+    /// `Appearance_Type` and `FactionID`.
+    pub conversation: String,
+    pub appearance: Option<u16>,
+    pub faction: Option<u8>,
+    /// Whether a mod in kjk's install added the placement, or changed its
+    /// template, its tag or its place. The original game's own data for
+    /// the module does not have it as it is.
+    pub mod_added: bool,
+    /// Whether kjk's own encounter overrides added the placement. The
+    /// original games never had it.
+    pub kjk_added: bool,
+}
+
+/// A module of the install as an import needs it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModuleFacts {
+    /// Its placements, in the order a plan of the module numbers them
+    /// (`sim::Level::placed`).
+    pub placements: Vec<Placed>,
+    /// Its area's `MapResX`, where the area has a map. kjk's grid of
+    /// explored cells is `cells` columns by rows.
+    pub map_res_x: Option<i32>,
+    pub cells: Option<[u8; 2]>,
+    /// The area's `Unescapable` and `DisableTransit` as the `.are` sets them.
+    pub unescapable: bool,
+    pub disable_transit: bool,
+    /// The module's entry point (`Mod_Entry_X` and the rest): a place in
+    /// metres and a facing in degrees.
+    pub entry: ([f32; 3], f32),
+}
+
+/// A creature template, as an import finds a companion's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CreatureTemplate {
+    /// The resref, lowercase. A template of one module's own archives has
+    /// its module in `module`.
+    pub template: String,
+    pub module: Option<String>,
+    pub tag: String,
+    pub conversation: String,
+    pub appearance: Option<u16>,
+}
+
+/// The rows of tables a save names by number, as the install has them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TableRows {
+    pub appearances: usize,
+    pub portraits: usize,
+    pub classes: usize,
+    pub base_items: usize,
+    pub planets: usize,
+}
+
+/// The parts of an install that an import reads only when it needs them.
+/// The real install reads them from the game's files. A test gives them
+/// directly.
+pub trait Library: Send + Sync {
+    /// Every module the install has, lowercase.
+    fn modules(&self) -> Vec<String>;
+    /// Module `name`'s placements and area, or why they do not read.
+    fn module(&self, name: &str) -> Result<ModuleFacts, String>;
+    /// The item templates module `name`'s own archives hold, each named for
+    /// the module (`fmt_odyssey::own_template`).
+    fn own_items(&self, name: &str) -> Vec<ItemFacts>;
+    /// The creature templates of the shared data.
+    fn creatures(&self) -> Vec<CreatureTemplate>;
+    /// The creature templates module `name`'s own archives hold.
+    fn own_creatures(&self, name: &str) -> Vec<CreatureTemplate>;
+    /// For each resref of `restype` that only modules' own archives hold,
+    /// the first module by name that holds it.
+    fn owners(&self, restype: ResType) -> BTreeMap<String, String>;
+}
+
+/// What the import reads once and keeps.
+#[derive(Default)]
+struct Kept {
+    modules: BTreeMap<String, Arc<Result<ModuleFacts, String>>>,
+    own_items: BTreeMap<String, Arc<Catalog>>,
+    own_creatures: BTreeMap<String, Arc<Vec<CreatureTemplate>>>,
+}
+
+/// kjk's install of one game, as an import reads it.
+pub struct Install {
+    pub game: Game,
+    /// The globals `globalcat.2da` declares, by lowercase name.
+    pub globals: BTreeMap<String, Global>,
+    /// The item templates of the shared data.
+    pub items: Catalog,
+    /// `repute.2da`.
+    pub factions: Repute,
+    /// `upgrade.2da`'s `template` column by row, lowercase; empty where a
+    /// row has none.
+    pub upgrades: Vec<String>,
+    /// Pazaak's opponent decks and the card each item template is.
+    pub decks: Decks,
+    /// How the install's `feat.2da` and `spells.2da` rows map to kjk's.
+    pub rows: RowMaps,
+    pub tables: TableRows,
+    library: Box<dyn Library>,
+    kept: Mutex<Kept>,
+    creatures: OnceLock<Vec<CreatureTemplate>>,
+    item_owners: OnceLock<BTreeMap<String, String>>,
+    creature_owners: OnceLock<BTreeMap<String, String>>,
+}
+
+impl Install {
+    /// An install of `game` made of the parts given; tests build one this
+    /// way.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        game: Game,
+        globals: BTreeMap<String, Global>,
+        items: Catalog,
+        factions: Repute,
+        upgrades: Vec<String>,
+        decks: Decks,
+        rows: RowMaps,
+        tables: TableRows,
+        library: Box<dyn Library>,
+    ) -> Install {
+        Install {
+            game,
+            globals,
+            items,
+            factions,
+            upgrades,
+            decks,
+            rows,
+            tables,
+            library,
+            kept: Mutex::new(Kept::default()),
+            creatures: OnceLock::new(),
+            item_owners: OnceLock::new(),
+            creature_owners: OnceLock::new(),
+        }
+    }
+
+    /// `game`'s install as kjk's discovery found it (the save editor's
+    /// `discovery`), or why it does not open.
+    pub fn open(discovery: &Discovery, game: Game) -> Result<Install, String> {
+        let install = discovery.get(game).ok_or(format!(
+            "{}: no install found (set {})",
+            game.key(),
+            game.env_var()
+        ))?;
+        let index = DirIndex::of_install(install).map_err(|error| error.to_string())?;
+        let mut base = Resolver::base(game, &index, TextureQuality::High)
+            .map_err(|error| error.to_string())?;
+        // As the game opens KOTOR 1: KOTOR 2's powers are lent where this
+        // machine has KOTOR 2, so the rows of the powers read as in play.
+        if game == Game::Kotor1
+            && let Some(tsl) = discovery.get(Game::Kotor2)
+            && let Ok(tsl) = DirIndex::of_install(tsl)
+            && let Ok(tsl) = Resolver::base(Game::Kotor2, &tsl, TextureQuality::High)
+        {
+            let _ = base.lend(&tsl);
+        }
+        let source = Files(&base);
+        let (items, _) = session::item_catalog(&source);
+        let decks = session::pazaak_decks(&source, &items);
+        let table = |name: &str| {
+            source
+                .read(name, ResType::TWO_DA)
+                .and_then(|bytes| TwoDa::parse(&bytes).ok())
+        };
+        let count = |name: &str| table(name).map_or(0, |table| table.cells.len());
+        let upgrades = table("upgrade").map_or(Vec::new(), |table| {
+            (0..table.cells.len())
+                .map(|row| {
+                    table
+                        .resref(row, "template")
+                        .map_or_else(String::new, |name| name.to_ascii_lowercase())
+                })
+                .collect()
+        });
+        let tables = TableRows {
+            appearances: count("appearance"),
+            portraits: count("portraits"),
+            classes: count("classes"),
+            base_items: count("baseitems"),
+            planets: count("planetary"),
+        };
+        Ok(Install::new(
+            game,
+            session::global_catalog(&source),
+            items,
+            session::faction_table(&source),
+            upgrades,
+            decks,
+            session::rows::row_maps(&source),
+            tables,
+            Box::new(Disk { game, index, base }),
+        ))
+    }
+
+    /// `k1` or `tsl`.
+    pub fn key(&self) -> &'static str {
+        self.game.key()
+    }
+
+    pub fn is_tsl(&self) -> bool {
+        self.game == Game::Kotor2
+    }
+
+    pub fn modules(&self) -> Vec<String> {
+        self.library.modules()
+    }
+
+    /// Module `name`'s placements and area, read once.
+    pub fn module(&self, name: &str) -> Arc<Result<ModuleFacts, String>> {
+        if let Some(kept) = self.kept().modules.get(name) {
+            return Arc::clone(kept);
+        }
+        let read = Arc::new(self.library.module(name));
+        self.kept()
+            .modules
+            .insert(name.to_string(), Arc::clone(&read));
+        read
+    }
+
+    /// The item templates of module `name`'s own archives, read once.
+    pub fn own_items(&self, name: &str) -> Arc<Catalog> {
+        if let Some(kept) = self.kept().own_items.get(name) {
+            return Arc::clone(kept);
+        }
+        let read = Arc::new(Catalog::new(self.library.own_items(name)));
+        self.kept()
+            .own_items
+            .insert(name.to_string(), Arc::clone(&read));
+        read
+    }
+
+    /// The creature templates of module `name`'s own archives, read once.
+    pub fn own_creatures(&self, name: &str) -> Arc<Vec<CreatureTemplate>> {
+        if let Some(kept) = self.kept().own_creatures.get(name) {
+            return Arc::clone(kept);
+        }
+        let read = Arc::new(self.library.own_creatures(name));
+        self.kept()
+            .own_creatures
+            .insert(name.to_string(), Arc::clone(&read));
+        read
+    }
+
+    /// The creature templates of the shared data, read once.
+    pub fn creatures(&self) -> &[CreatureTemplate] {
+        self.creatures.get_or_init(|| self.library.creatures())
+    }
+
+    /// The module whose own archives hold each item or creature template
+    /// the shared data lacks, read once.
+    pub fn owners(&self, restype: ResType) -> &BTreeMap<String, String> {
+        let cell = if restype == ResType::UTC {
+            &self.creature_owners
+        } else {
+            &self.item_owners
+        };
+        cell.get_or_init(|| self.library.owners(restype))
+    }
+
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// The install on disk.
+struct Disk {
+    game: Game,
+    index: DirIndex,
+    base: Resolver,
+}
+
+impl Disk {
+    fn opened(&self, module: &str) -> Result<Resolver, String> {
+        self.base
+            .with_module(&self.index, module)
+            .map_err(|error| error.to_string())
+    }
+
+    /// The placements of the stock module archive `modules/<module>.rim`'s
+    /// area `area`, when the area kjk reads comes from somewhere else (a
+    /// mod). `None` when it is the stock one, or when the install has no
+    /// stock archive of the module.
+    fn stock(&self, resolver: &Resolver, module: &str, area: &str) -> Option<Vec<Stock>> {
+        let rim = format!("modules/{module}.rim");
+        let winner = resolver.find(area, ResType::GIT)?;
+        if winner.layer.name.eq_ignore_ascii_case(&rim) {
+            return None;
+        }
+        let bytes = std::fs::read(self.index.get(&rim)?).ok()?;
+        let archive = fmt_odyssey::rim::Rim::parse(&bytes).ok()?;
+        let entry = archive
+            .entries
+            .iter()
+            .find(|entry| entry.restype == ResType::GIT && entry.resref.eq_ignore_ascii_case(area))?;
+        let start = usize::try_from(entry.offset).ok()?;
+        let end = start.checked_add(usize::try_from(entry.size).ok()?)?;
+        let git = Gff::parse(bytes.get(start..end)?).ok()?;
+        Some(stock_placements(&git.root))
+    }
+}
+
+/// The GIT lists of each kind of placement.
+const GIT_LISTS: [(ObjectKind, &str); 8] = [
+    (ObjectKind::Creature, "Creature List"),
+    (ObjectKind::Door, "Door List"),
+    (ObjectKind::Placeable, "Placeable List"),
+    (ObjectKind::Trigger, "TriggerList"),
+    (ObjectKind::Waypoint, "WaypointList"),
+    (ObjectKind::Sound, "SoundList"),
+    (ObjectKind::Encounter, "Encounter List"),
+    (ObjectKind::Store, "StoreList"),
+];
+
+/// A placement of a module's stock GIT.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Stock {
+    pub kind: ObjectKind,
+    /// `TemplateResRef`, lowercase.
+    pub template: String,
+    /// `Tag`, lowercase, where the GIT entry has one. Creatures' entries
+    /// have none, because their tag comes from the template.
+    pub tag: Option<String>,
+    pub position: [f32; 3],
+}
+
+impl Stock {
+    /// Whether `placed` is this stock placement as the original game has
+    /// it: the same kind, template and tag, at the same place on the
+    /// ground. The height is left out, because kjk may set an object on
+    /// the floor below it.
+    fn is(&self, placed: &sim::module::ObjectData) -> bool {
+        let [x, y, _] = sim::math::sub(self.position, placed.position);
+        self.kind == placed.kind
+            && self.template == fmt_odyssey::resref_of(&placed.template)
+            && self.tag.as_ref().is_none_or(|tag| *tag == placed.tag)
+            && x.hypot(y) <= SAME_PLACE_M
+    }
+}
+
+/// Every placement of a GIT.
+pub(crate) fn stock_placements(git: &GffStruct) -> Vec<Stock> {
+    let lower = |text: String| text.to_ascii_lowercase();
+    GIT_LISTS
+        .iter()
+        .flat_map(|&(kind, list)| {
+            git.list(list).iter().map(move |entry| Stock {
+                kind,
+                template: entry.resref("TemplateResRef").map_or_else(String::new, lower),
+                tag: entry.bytes("Tag").map(|tag| lower(fmt_odyssey::code_page(tag))),
+                position: git_position(entry),
+            })
+        })
+        .collect()
+}
+
+/// Where a GIT entry stands: doors and placeables write `X`, `Y` and `Z`,
+/// the rest `XPosition` and the like.
+pub(crate) fn git_position(entry: &GffStruct) -> [f32; 3] {
+    let axis = |short: &str, long: &str| entry.float(short).or_else(|| entry.float(long)).unwrap_or(0.0);
+    [
+        axis("X", "XPosition"),
+        axis("Y", "YPosition"),
+        axis("Z", "ZPosition"),
+    ]
+}
+
+/// How far apart (metres) a placement may stand from its stock copy and
+/// still be the same.
+const SAME_PLACE_M: f32 = 0.05;
+
+impl Library for Disk {
+    fn modules(&self) -> Vec<String> {
+        self.base.all_modules()
+    }
+
+    fn module(&self, name: &str) -> Result<ModuleFacts, String> {
+        let resolver = self.opened(name)?;
+        let source = Files(&resolver);
+        let request = session::Request::new(self.game.key(), name, None, 1);
+        let (data, own) = session::placements(&source, &request).map_err(|error| error.to_string())?;
+        let stock = self.stock(&resolver, name, &data.area);
+        let map = source
+            .read(&data.area, ResType::ARE)
+            .and_then(|bytes| Gff::parse(&bytes).ok())
+            .and_then(|are| asset_odyssey::map::AreaMap::read(&are.root));
+        let mut templates: BTreeMap<String, Option<GffStruct>> = BTreeMap::new();
+        let placements = data
+            .objects()
+            .enumerate()
+            .map(|(number, facts)| {
+                let utc = (facts.kind == ObjectKind::Creature)
+                    .then(|| {
+                        templates
+                            .entry(facts.template.clone())
+                            .or_insert_with(|| read_gff(&source, &facts.template, ResType::UTC))
+                            .clone()
+                    })
+                    .flatten();
+                let mod_added = stock
+                    .as_ref()
+                    .is_some_and(|stock| !stock.iter().any(|stock| stock.is(&facts)));
+                Placed {
+                    kind: facts.kind,
+                    template: facts.template.clone(),
+                    tag: facts.tag.clone(),
+                    position: facts.position,
+                    yaw: facts.yaw,
+                    state: facts.state,
+                    locked: facts.opens == sim::module::Opens::Locked,
+                    conversation: facts.conversation.to_ascii_lowercase(),
+                    appearance: utc.as_ref().and_then(|utc| small(utc.int("Appearance_Type"))),
+                    faction: utc.as_ref().and_then(|utc| small(utc.int("FactionID"))),
+                    mod_added: mod_added && number < own,
+                    kjk_added: number >= own,
+                }
+            })
+            .collect();
+        Ok(ModuleFacts {
+            placements,
+            map_res_x: map.map(|map| map.res_x),
+            cells: data.map.map(|chart| chart.cells),
+            unescapable: data.unescapable,
+            disable_transit: data.disable_transit,
+            entry: (data.entry.position, data.entry.yaw),
+        })
+    }
+
+    fn own_items(&self, name: &str) -> Vec<ItemFacts> {
+        let Ok(resolver) = self.opened(name) else {
+            return Vec::new();
+        };
+        session::module_item_catalog(&Files(&resolver), name)
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn creatures(&self) -> Vec<CreatureTemplate> {
+        let source = Files(&self.base);
+        let mut names = source.names(ResType::UTC);
+        names.sort();
+        names.dedup();
+        names
+            .iter()
+            .filter_map(|name| creature_template(&source, name, None))
+            .collect()
+    }
+
+    fn own_creatures(&self, name: &str) -> Vec<CreatureTemplate> {
+        let Ok(resolver) = self.opened(name) else {
+            return Vec::new();
+        };
+        let source = Files(&resolver);
+        let mut names = source.own_names(ResType::UTC);
+        names.sort();
+        names.dedup();
+        names
+            .iter()
+            .filter_map(|template| creature_template(&source, template, Some(name)))
+            .collect()
+    }
+
+    fn owners(&self, restype: ResType) -> BTreeMap<String, String> {
+        self.base.module_owners(&self.index, restype)
+    }
+}
+
+/// Creature template `name` as `source` has it, of `module`'s own archives
+/// when one is named.
+fn creature_template(source: &dyn Source, name: &str, module: Option<&str>) -> Option<CreatureTemplate> {
+    let root = read_gff(source, name, ResType::UTC)?;
+    let text = |label: &str| {
+        root.bytes(label)
+            .map(|bytes| fmt_odyssey::code_page(bytes).to_ascii_lowercase())
+            .or_else(|| root.resref(label).map(|name| name.to_ascii_lowercase()))
+            .unwrap_or(String::new())
+    };
+    Some(CreatureTemplate {
+        template: name.to_ascii_lowercase(),
+        module: module.map(str::to_string),
+        tag: text("Tag"),
+        conversation: text("Conversation"),
+        appearance: small(root.int("Appearance_Type")),
+    })
+}
+
+/// GFF `name` of `restype`'s root, if it reads.
+fn read_gff(source: &dyn Source, name: &str, restype: ResType) -> Option<GffStruct> {
+    let bytes = source.read(name, restype)?;
+    Gff::parse(&bytes).ok().map(|gff| gff.root)
+}
+
+/// `value` if it fits the narrower number.
+fn small<T: TryFrom<i64>>(value: Option<i64>) -> Option<T> {
+    value.and_then(|value| T::try_from(value).ok())
+}
+
+/// A resolver as a module reader's source, as the game opens one.
+pub(crate) struct Files<'a>(pub &'a Resolver);
+
+impl Source for Files<'_> {
+    fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
+        self.0.find(resref, restype)?.location.read().ok()
+    }
+
+    fn exists(&self, resref: &str, restype: ResType) -> bool {
+        self.0.find(resref, restype).is_some()
+    }
+
+    fn names(&self, restype: ResType) -> Vec<String> {
+        self.0.names(restype)
+    }
+
+    fn own_names(&self, restype: ResType) -> Vec<String> {
+        self.0.module_names(restype)
+    }
+
+    fn override_names(&self, restype: ResType) -> Vec<String> {
+        self.0.override_names(restype)
+    }
+
+    fn talk(&self) -> Option<Arc<fmt_odyssey::tlk::Tlk>> {
+        self.0.talk.get()
+    }
+
+    fn lent_script(&self, resref: &str) -> bool {
+        vfs::lent::lent_script(self.0, resref)
+    }
+
+    fn door_tag_from_git(&self) -> bool {
+        self.0.game == Game::Kotor2
+    }
+
+    fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
+        self.0.lent_icon_map()
+    }
+
+    fn power_shapes(&self) -> Vec<(String, String, u8)> {
+        self.0.power_shape_rows()
+    }
+}

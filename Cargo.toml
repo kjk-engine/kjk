@@ -45,6 +45,7 @@ studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
+save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
