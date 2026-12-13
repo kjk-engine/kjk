@@ -5219,6 +5219,10 @@ const WET_SSR: f32 = 0.30;
 // pass blurs a reflection by its roughness, so this stays low enough for
 // the deck to mirror the ship and the lights.
 const WET_DECK_SSR_ROUGH: f32 = 0.10;
+// What a puddle adds to its roughness bin in the SSR tag. Every other
+// surface asks for a bin of 10 or less (roughness under 0.34), so bins 11
+// to 15 mean a puddle with bin 1 to 5 (`ssr.wesl`, `rain_splashes.wesl`).
+const PUDDLE_TAG: u32 = 10u;
 
 fn wet_u32_hash(v: u32) -> u32 {
     var x = v;
@@ -7645,6 +7649,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // sea's reflections use.
             var r_min = 0.0;
             var s_max = 15.0;
+            // What a puddle asks the reflections for, while it is what this
+            // pixel reflects through.
+            var puddle_refl = 0.0;
             if puddle_deck > 0.1 {
                 r_min = 1.0;
                 s_max = 14.0;
@@ -7660,6 +7667,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // it mirrors.
                     let unrest = 1.0 - 0.3 * min(select(0.0, rain_map::drops_now(rain_map_params, weather.rain.xy), weather.rain.y > 0.5), 1.0);
                     ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86 * unrest, 0.0, 0.84);
+                    puddle_refl = ssr_refl;
                 }
                 // The film between the puddles gives a dimmer, blurred
                 // reflection, strongest at a grazing view.
@@ -7693,7 +7701,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
             }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
-                let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
+                var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
+                // A puddle is tagged with its bin plus `PUDDLE_TAG`, which
+                // no other surface reaches, so the rain's rings in the
+                // reflections (`ssr.wesl`) and the splashes
+                // (`rain_splashes.wesl`) find puddles alone.
+                if puddle_refl > 0.0 && ssr_refl == puddle_refl && r_bin <= 5u {
+                    r_bin += PUDDLE_TAG;
+                }
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);
             } else {
