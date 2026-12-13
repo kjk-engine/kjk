@@ -367,8 +367,8 @@ fn sheet_of(
 /// hostile when the sim marks it hostile to the party (`sim::trap::HOSTILE`).
 /// The sim judges a mine by its real faction, which for a laid or
 /// script-made mine is its maker's and not its template's. A trapped door or
-/// placeable is hostile by its own faction, as a creature is: a trapped
-/// neutral container is still opened. The target block draws such a target
+/// placeable is hostile by its own faction, as a creature is, so a trapped
+/// neutral container can still be opened. The target block draws such a target
 /// red, and the interaction reticle round it is the combat reticle. A party member is never hostile,
 /// whatever its faction says, as lock-on and aim assist take it
 /// (`lock_on::enemy`): a companion under a script's hostile faction is not
@@ -400,7 +400,11 @@ fn hostile_to_player(
         sim::Kind::Object(ObjectKind::Trigger, _) => entity
             .object
             .is_some_and(|object| object.trap & sim::trap::HOSTILE != 0),
-        _ => against(facts.faction),
+        _ => against(
+            (entity.object)
+                .and_then(|object| object.faction)
+                .unwrap_or(facts.faction),
+        ),
     };
     creature || trap
 }

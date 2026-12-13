@@ -528,6 +528,8 @@ struct Live {
     /// from materials of their own (`Drawing::sides`). None while they are
     /// drawn as the model has them.
     sides: Option<(f32, f32)>,
+    /// Its meshes took materials of their own for their sides.
+    own_materials: bool,
 }
 
 /// What the executable does to the player's own screen, as of the frame
@@ -1843,6 +1845,7 @@ fn spawn(
                     .then(|| Shell::of(&spawned.model.placed.ir))
                     .flatten(),
                 sides: None,
+                own_materials: false,
                 spawned,
                 anchor: asked.anchor,
                 hung: hooked.is_some(),
@@ -2320,10 +2323,12 @@ fn draw(
                 None => *sides != (1.0, 0.0),
                 Some(was) => was != *sides,
             };
-            if let Some(sides) = sides.filter(changes)
-                && drawing.sides(begun.spawned(), live.sides.is_none(), sides)
-            {
-                live.sides = Some(sides);
+            if let Some(sides) = sides.filter(changes) {
+                let (stood, all) = drawing.sides(begun.spawned(), !live.own_materials, sides);
+                live.own_materials |= stood;
+                if all {
+                    live.sides = Some(sides);
+                }
             }
             begun.light(&room_light, &globals, dt);
             begun

@@ -24,9 +24,9 @@
 //!
 //! Disarming and recovering (S7, S8): a seat's `Action::Disarm` or
 //! `Recover` on a trap the party sees, within reach, with Demolitions,
-//! takes `traps::DISARM_MS`. A disarm is refused on a trap that is not
-//! hostile to the party (`disarmable`), which may only be recovered; moving off, attacking or falling ends it with
-//! no check. Then `traps::disarm` or `recover` (out of combat taking
+//! takes `traps::DISARM_MS`. A trap that is not hostile to the party may
+//! only be recovered, and a disarm of it is refused (`disarmable`).
+//! Moving off, attacking or falling ends the attempt with no check. Then `traps::disarm` or `recover` (out of combat taking
 //! `rules::interaction::checks::TAKEN`) decides: done, the trap gone (a disarm runs its `OnDisarm`, a recover
 //! gives the party its kit); failed; or sprung on whoever tried.
 //!
