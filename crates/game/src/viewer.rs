@@ -357,6 +357,9 @@ pub struct LoadedScene {
     pub surroundings: Option<crate::surroundings::Surroundings>,
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
+    /// The area's ground and its mask (`ground`), when a mod of the profile
+    /// has a ground file for it. Made off the main thread.
+    pub ground: Option<Arc<crate::ground::AreaGround>>,
     /// The area's look file (`look_file::Look`), when a mod of the profile
     /// has one (`area_data`).
     pub look: Option<Arc<crate::look_file::Look>>,
@@ -3600,9 +3603,15 @@ fn place_flora(
     flora: Option<crate::flora::Flora>,
 ) {
     let surfaces = Surfaces::read(&ResolverSource(resolver));
-    // Plants above the hip keep clear of the doors and trigger zones.
-    let gates: Vec<crate::grass_blades::Gate> = area
-        .instances
+    let gates = area_gates(area);
+    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
+    drawn.flora = flora.map(crate::flora::Shared::new);
+}
+
+/// The area's doors and trigger zones, which plants above the hip keep
+/// clear of (`grass_blades::Gate`).
+fn area_gates(area: &asset_odyssey::module::AreaIr) -> Vec<crate::grass_blades::Gate> {
+    area.instances
         .iter()
         .filter_map(|i| match i.kind {
             asset_odyssey::module::Kind::Door => Some(crate::grass_blades::Gate::Door(i.position)),
@@ -3616,9 +3625,22 @@ fn place_flora(
             }
             _ => None,
         })
-        .collect();
-    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
-    drawn.flora = flora.map(crate::flora::Shared::new);
+        .collect()
+}
+
+/// The area's ground (`ground`): its file and the mask of its layers over
+/// the walkmesh `area_walk`, when a mod has a ground file for the area.
+fn area_ground(
+    resolver: &Resolver,
+    area: &asset_odyssey::module::AreaIr,
+    area_data: &crate::area_data::AreaData,
+    area_walk: &[(u32, [[f32; 3]; 3])],
+) -> Option<Arc<crate::ground::AreaGround>> {
+    let ground = area_data.ground()?;
+    let surfaces = Surfaces::read(&ResolverSource(resolver));
+    let mask =
+        crate::ground::GroundMask::build(&ground, area_walk, surfaces.as_ref(), &area_gates(area))?;
+    Some(Arc::new(crate::ground::AreaGround { ground, mask }))
 }
 
 /// The fast path of a flora file's reload (`area_data::AreaData::reload`):
@@ -3804,7 +3826,7 @@ pub fn module_scene_with(
             // Builds the room's replacement off the main thread, so the
             // scene's spawn finds it built.
             let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
-            let walk = if grass_setup.shaped() {
+            let walk = if grass_setup.shaped() || area_data.has_ground() {
                 room_walk(&parsed, room)
             } else {
                 Vec::new()
@@ -3911,6 +3933,7 @@ pub fn module_scene_with(
     {
         place_flora(resolver, area, drawn, &area_walk, grass_setup.flora.take());
     }
+    let ground = area_ground(resolver, area, &area_data, &area_walk);
     laps.lap("rooms");
     // Doors and placeables at their GIT position and bearing (as xoreos places them): doors in their rest pose, placeables posed by
     // their state's clip with their emitters (`own_fx`).
@@ -4417,6 +4440,7 @@ pub fn module_scene_with(
         water_sdf: None,
         surroundings: None,
         rain_map: None,
+        ground,
         look: area_data.look(),
         runoff: None,
         default_envmap: creatures.default_envmap,

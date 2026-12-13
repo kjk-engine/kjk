@@ -464,6 +464,16 @@ impl Link {
                             }
                         }
                     }
+                    ["ground", "view", view] => match kjk_game::ground::GroundView::parse(view) {
+                        Some(chosen) => {
+                            state.ground_view = chosen;
+                            format!("ok: the ground is drawn as {view}")
+                        }
+                        None => {
+                            self.link_state.record_error(line);
+                            "ground view takes masks or off".to_string()
+                        }
+                    },
                     // A picture of the view alone, with no panel over it.
                     ["shot", "view"] => {
                         let path = self.folder.join("view.png");

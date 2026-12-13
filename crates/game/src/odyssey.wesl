@@ -474,6 +474,56 @@ fn fog_colour_now() -> vec3<f32> {
     return params.fog_color.rgb + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
 }
 }
+// The area's ground (`ground.rs`, `material::GroundBound`), bound only for
+// a room's floor face whose texture the ground takes over, under Enhanced
+// lighting.
+@if(GROUND_LAYERS) {
+// `ground::GroundParams`: bounds xy the mask's corner (game X and Y), z 1
+// over its cell's side; info xy its cells across and along, z the view
+// (0 off, 1 the map of the layers), w how many layers there are. Each
+// layer's colour in the map (w 1 for a cover layer), and its shade: x, y
+// the lightmap's brightness where it grows fully and where it stops, z 1
+// when it grows only in shade.
+struct GroundParams {
+    bounds: vec4<f32>,
+    info: vec4<f32>,
+    colours: array<vec4<f32>, 4>,
+    shade: array<vec4<f32>, 4>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(39) var ground_mask: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(40) var ground_sampler: sampler;
+@group(constants::MATERIAL_BIND_GROUP) @binding(41) var<storage, read> ground: GroundParams;
+// The weights of the ground's layers at `world` (Bevy space), from 0 to 2,
+// each taken down where it grows only in shade and the lightmap there reads
+// `lit` (Rec. 601 luma).
+fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
+    // Seen from above: game X is Bevy X, game Y is Bevy -Z.
+    let game = vec2<f32>(world.x, -world.z);
+    let uv = (game - ground.bounds.xy) * ground.bounds.z / ground.info.xy;
+    var w = textureSampleLevel(ground_mask, ground_sampler, uv, 0.0) * 2.0;
+    for (var i = 0u; i < 4u; i++) {
+        let s = ground.shade[i];
+        if s.z > 0.5 {
+            w[i] *= 1.0 - smoothstep(s.x, s.y, lit);
+        }
+    }
+    return w;
+}
+// The colour of the strongest layer at `world`, for the map view.
+fn ground_map_colour(world: vec3<f32>, lit: f32) -> vec3<f32> {
+    let w = ground_weights(world, lit);
+    var best = 0u;
+    for (var i = 1u; i < u32(ground.info.w); i++) {
+        if w[i] > w[best] {
+            best = i;
+        }
+    }
+    if w[best] <= 0.0 {
+        return vec3<f32>(0.05);
+    }
+    return ground.colours[best].rgb;
+}
+}
 @if(HAS_EMISSIVE_MAP) {
 // The light the glow map (`<diffuse>_e`) adds at `uv`, linear.
 fn glow_map(uv: vec2<f32>) -> vec3<f32> {
@@ -5759,6 +5809,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_HEIGHT_MAP) {
     if parallax_wall > 0.001 {
         texel = vec4<f32>(parallax_wall_colour(texel.rgb, uv), texel.a);
+    }
+}
+@if(GROUND_LAYERS) {
+    // The map of the ground's layers (`ground::GroundView::Masks`).
+    if u32(ground.info.z) == 1u {
+        var lit = 1.0;
+@if(HAS_LIGHTMAP_TEX) {
+        if (params.flags & HAS_LIGHTMAP) != 0u {
+            lit = dot(textureSample(lightmap_texture, lightmap_sampler, uv2).rgb, LUMA);
+        }
+}
+        texel = vec4<f32>(ground_map_colour(in.world_position.xyz, lit), 1.0);
     }
 }
     // A texture without alpha (DXT1 kept in blocks): its transparent texel

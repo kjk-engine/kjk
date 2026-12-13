@@ -38,6 +38,7 @@ pub enum System {
     Look,
     Lights,
     Replacements,
+    Ground,
 }
 
 impl System {
@@ -48,6 +49,7 @@ impl System {
             System::Look => "look",
             System::Lights => "lights",
             System::Replacements => "replacements",
+            System::Ground => "ground",
         }
     }
 }
@@ -99,6 +101,7 @@ pub struct AreaData {
     look: LookPart,
     lights: LightsPart,
     replacements: ReplacementsPart,
+    ground: GroundPart,
 }
 
 impl AreaData {
@@ -112,17 +115,19 @@ impl AreaData {
             look: LookPart::read(&mods, &area),
             lights: LightsPart::read(&mods, &area),
             replacements: ReplacementsPart::read(&mods, &area),
+            ground: GroundPart::read(&mods, &area),
             area,
             mods,
         };
         bevy::log::info!(
-            "area data: {} from {} mods: flora {}, look {}, lights {}, {} replacements",
+            "area data: {} from {} mods: flora {}, look {}, lights {}, {} replacements, ground {}",
             data.area,
             data.mods.len(),
             data.flora.file.is_some(),
             data.look.look.is_some(),
             data.lights.text.is_some(),
-            data.replacements.files.len()
+            data.replacements.files.len(),
+            data.ground.file.is_some()
         );
         data
     }
@@ -135,6 +140,7 @@ impl AreaData {
         renew(&mut self.look, &self.mods, &self.area, &mut changed);
         renew(&mut self.lights, &self.mods, &self.area, &mut changed);
         renew(&mut self.replacements, &self.mods, &self.area, &mut changed);
+        renew(&mut self.ground, &self.mods, &self.area, &mut changed);
         changed.sort();
         Changed(changed)
     }
@@ -182,6 +188,29 @@ impl AreaData {
     /// one.
     pub fn light_file(&self) -> Option<&str> {
         self.lights.text.as_deref()
+    }
+
+    /// Whether a mod has a ground file for the area (`ground`).
+    pub fn has_ground(&self) -> bool {
+        self.ground.file.is_some()
+    }
+
+    /// The area's ground file (`ground`), or none when no mod has one. A
+    /// file that does not read is logged, and the area's floors draw as
+    /// before.
+    pub fn ground(&self) -> Option<crate::ground::Ground> {
+        let file = self.ground.file.as_ref()?;
+        crate::ground::Ground::read(file)
+            .inspect(|g| {
+                bevy::log::info!(
+                    "ground: {} from {} ({} layers)",
+                    self.area,
+                    file.display(),
+                    g.layers.len()
+                )
+            })
+            .inspect_err(|why| bevy::log::warn!("ground: {}: {why}", file.display()))
+            .ok()
     }
 
     /// The file that replaces room (`is_room`) or model `name`
@@ -293,6 +322,41 @@ impl Part for FloraPart {
             }
         }
         FloraPart {
+            file,
+            print: hasher.finish(),
+        }
+    }
+
+    fn print(&self) -> u64 {
+        self.print
+    }
+}
+
+/// The ground file (`ground`): `ground/<area>.toml` in the latest mod
+/// folder that has one. Its layers name pictures inside their mod, so only a
+/// mod folder on disk is read.
+#[derive(Clone, Default)]
+struct GroundPart {
+    file: Option<PathBuf>,
+    print: u64,
+}
+
+impl Part for GroundPart {
+    const SYSTEM: System = System::Ground;
+
+    fn read(mods: &[ModSource], area: &str) -> GroundPart {
+        let file = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            crate::ground::file_of(root, area)
+        });
+        let mut hasher = DefaultHasher::new();
+        if let Some(file) = &file {
+            file.hash(&mut hasher);
+            std::fs::read(file).ok().hash(&mut hasher);
+        }
+        GroundPart {
             file,
             print: hasher.finish(),
         }
