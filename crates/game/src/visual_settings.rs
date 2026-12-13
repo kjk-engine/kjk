@@ -17,6 +17,17 @@ pub use crate::material::RtDirectMode;
 /// Baseline Bevy bloom intensity (`1.00` in `display.bloom`).
 pub const BLOOM_BASE: f32 = 0.16;
 
+/// The range of each tunable visual value, shared by the options
+/// (`settings.rs`), the `KJK_*` overrides (`EnvOverrides`) and the look
+/// files (`AreaVisual`).
+pub const EXPOSURE_RANGE: (f32, f32) = (-1.0, 1.0);
+/// Raw Bevy `Bloom::intensity`, not the options' multiplier.
+pub const BLOOM_RANGE: (f32, f32) = (0.0, 0.30);
+/// The reflections', ambient occlusion's and specular's strengths.
+pub const STRENGTH_RANGE: (f32, f32) = (0.25, 1.50);
+pub const VOLUMETRICS_RANGE: (f32, f32) = (0.0, 2.0);
+pub const RT_GI_RANGE: (f32, f32) = (0.0, 3.0);
+
 /// Filmic tonemapping operator (`display.tonemap`, `rolloff.wesl`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TonemapMode {
@@ -302,7 +313,8 @@ impl VisualSettings {
 /// What an area's look file sets of the visual settings: the values the
 /// area is tuned for, at the player's default settings
 /// (`docs/WEATHER-AND-FOG.md`). They hold only while the area is drawn
-/// (`VisualSettings::in_area`).
+/// (`resolve`). A look file does not choose the tone mapping, which stays
+/// the player's.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct AreaVisual {
     pub exposure_bias: Option<f32>,
@@ -312,39 +324,65 @@ pub struct AreaVisual {
     pub ao_strength: Option<f32>,
     pub pbr_specular: Option<f32>,
     pub rt_gi_strength: Option<f32>,
-    pub tonemap: Option<TonemapMode>,
 }
 
 impl AreaVisual {
-    /// The values a look file's `table` sets at its top level.
+    /// The values a look file's `table` sets at its top level. A value that
+    /// is not a finite number is left out. A strength must be above 0, so an
+    /// area can lower an effect the player turned on but not switch it off.
+    /// A value outside its option's range is brought into it. Each case is
+    /// reported.
     pub fn of_table(table: &toml_edit::Table) -> AreaVisual {
-        let number = |key: &str| crate::look_file::number(table, key);
+        let value = |key: &str, range: (f32, f32), strength: bool| {
+            let v = crate::look_file::number(table, key)?;
+            if !v.is_finite() || (strength && v <= 0.0) {
+                warn!("look file: {key} = {v} is left out, it must be a number above 0");
+                return None;
+            }
+            if v < range.0 || v > range.1 {
+                warn!(
+                    "look file: {key} = {v} is outside {} to {}, so it is brought into that range",
+                    range.0, range.1
+                );
+            }
+            Some(v.clamp(range.0.max(f32::MIN_POSITIVE), range.1))
+        };
+        if table.contains_key("tonemap") {
+            warn!("look file: tonemap is left out, the tone mapping is the player's choice");
+        }
         AreaVisual {
-            exposure_bias: number("exposure_bias"),
-            bloom_strength: number("bloom_strength"),
-            volumetrics_strength: number("volumetrics_strength"),
-            ssr_strength: number("ssr_strength"),
-            ao_strength: number("ao_strength"),
-            pbr_specular: number("pbr_specular"),
-            rt_gi_strength: number("rt_gi_strength"),
-            tonemap: (table.get("tonemap"))
-                .and_then(toml_edit::Item::as_str)
-                .map(TonemapMode::named),
+            exposure_bias: crate::look_file::number(table, "exposure_bias")
+                .filter(|v| v.is_finite())
+                .map(|v| v.clamp(EXPOSURE_RANGE.0, EXPOSURE_RANGE.1)),
+            bloom_strength: value("bloom_strength", BLOOM_RANGE, true),
+            volumetrics_strength: value("volumetrics_strength", VOLUMETRICS_RANGE, true),
+            ssr_strength: value("ssr_strength", STRENGTH_RANGE, true),
+            ao_strength: value("ao_strength", STRENGTH_RANGE, true),
+            pbr_specular: value("pbr_specular", STRENGTH_RANGE, true),
+            rt_gi_strength: value("rt_gi_strength", RT_GI_RANGE, true),
         }
     }
+}
+
+/// The visual settings to draw with: the player's own (`player`, without
+/// the `KJK_*` overrides), tuned by the area's look file (`area`), and then
+/// the `KJK_*` overrides, which always win. Every caller goes through here,
+/// so the order is the same everywhere.
+pub fn resolve(player: VisualSettings, area: &AreaVisual) -> VisualSettings {
+    player.in_area(area).with_env(EnvOverrides::global())
 }
 
 impl VisualSettings {
     /// These settings in an area whose look file sets `area`. The look file
     /// gives the value the area wants where the player keeps the default. A
     /// player who moved the exposure keeps their offset from the default,
-    /// and a player who moved a strength keeps their share of it. The tone
-    /// mapping changes only while the player keeps the default one. Each
-    /// value stays in its option's range.
-    pub fn in_area(mut self, area: &AreaVisual) -> Self {
+    /// and a player who moved a strength keeps their share of it. Each value
+    /// stays in its option's range.
+    fn in_area(mut self, area: &AreaVisual) -> Self {
         let base = Self::defaults();
         if let Some(v) = area.exposure_bias {
-            self.exposure_bias = (self.exposure_bias + v - base.exposure_bias).clamp(-1.0, 1.0);
+            self.exposure_bias = (self.exposure_bias + v - base.exposure_bias)
+                .clamp(EXPOSURE_RANGE.0, EXPOSURE_RANGE.1);
         }
         let scaled = |own: f32, wanted: Option<f32>, default: f32, range: (f32, f32)| {
             wanted.map_or(own, |wanted| {
@@ -355,43 +393,38 @@ impl VisualSettings {
             self.bloom_strength,
             area.bloom_strength,
             base.bloom_strength,
-            (0.0, 0.30),
+            BLOOM_RANGE,
         );
         self.volumetrics_strength = scaled(
             self.volumetrics_strength,
             area.volumetrics_strength,
             base.volumetrics_strength,
-            (0.0, 2.0),
+            VOLUMETRICS_RANGE,
         );
         self.ssr_strength = scaled(
             self.ssr_strength,
             area.ssr_strength,
             base.ssr_strength,
-            (0.25, 1.50),
+            STRENGTH_RANGE,
         );
         self.ao_strength = scaled(
             self.ao_strength,
             area.ao_strength,
             base.ao_strength,
-            (0.25, 1.50),
+            STRENGTH_RANGE,
         );
         self.pbr_specular = scaled(
             self.pbr_specular,
             area.pbr_specular,
             base.pbr_specular,
-            (0.25, 1.50),
+            STRENGTH_RANGE,
         );
         self.rt_gi_strength = scaled(
             self.rt_gi_strength,
             area.rt_gi_strength,
             base.rt_gi_strength,
-            (0.0, 3.0),
+            RT_GI_RANGE,
         );
-        if let Some(tonemap) = area.tonemap
-            && self.tonemap == base.tonemap
-        {
-            self.tonemap = tonemap;
-        }
         self
     }
 }
@@ -490,29 +523,33 @@ impl EnvOverrides {
             tonemap: get("KJK_TONEMAP").as_deref().map(TonemapMode::named),
             // Raw Bevy `Bloom::intensity` in `[0.0, 0.30]` (unlike `display.bloom`,
             // which is a `[0.0, 2.5]` multiplier on `BLOOM_BASE`).
-            bloom_strength: float_var("KJK_BLOOM", 0.0, 0.30),
-            exposure_bias: float_var("KJK_EXPOSURE_BIAS", -1.0, 1.0),
+            bloom_strength: float_var("KJK_BLOOM", BLOOM_RANGE.0, BLOOM_RANGE.1),
+            exposure_bias: float_var("KJK_EXPOSURE_BIAS", EXPOSURE_RANGE.0, EXPOSURE_RANGE.1),
             dark_room_light: float_var("KJK_DARK_ROOM_LIGHT", 0.0, 2.0),
             pbr: bool_var("KJK_PBR"),
-            pbr_specular: float_var("KJK_PBR_SPECULAR", 0.25, 1.50),
+            pbr_specular: float_var("KJK_PBR_SPECULAR", STRENGTH_RANGE.0, STRENGTH_RANGE.1),
             ao_quality: get("KJK_AO").as_deref().map(AmbientOcclusion::named),
-            ao_strength: float_var("KJK_AO_STRENGTH", 0.25, 1.50),
+            ao_strength: float_var("KJK_AO_STRENGTH", STRENGTH_RANGE.0, STRENGTH_RANGE.1),
             phase5: bool_var("KJK_PHASE5"),
             contact_shadows: bool_var("KJK_CONTACT_SHADOWS"),
             modern_water: bool_var("KJK_WATER"),
             ssr_quality: get("KJK_SSR").as_deref().map(SsrQuality::named),
-            ssr_strength: float_var("KJK_SSR_STRENGTH", 0.25, 1.50),
+            ssr_strength: float_var("KJK_SSR_STRENGTH", STRENGTH_RANGE.0, STRENGTH_RANGE.1),
             volumetrics_quality: get("KJK_VOLUMETRICS")
                 .as_deref()
                 .map(VolumetricsQuality::named),
-            volumetrics_strength: float_var("KJK_VOLUMETRICS_STRENGTH", 0.0, 2.0),
+            volumetrics_strength: float_var(
+                "KJK_VOLUMETRICS_STRENGTH",
+                VOLUMETRICS_RANGE.0,
+                VOLUMETRICS_RANGE.1,
+            ),
             soft_particles: bool_var("KJK_SOFT_PARTICLES"),
             phase6,
             rt_direct: get("KJK_RT_DIRECT")
                 .as_deref()
                 .map(|v| crate::material::rt_direct_mode_from(true, Some(v))),
             rt_gi: bool_var("KJK_RTGI"),
-            rt_gi_strength: float_var("KJK_RTGI_STRENGTH", 0.0, 3.0),
+            rt_gi_strength: float_var("KJK_RTGI_STRENGTH", RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_var("KJK_RT_REFLECTIONS"),
             overlay_key: get("KJK_OVERLAY_KEY").as_deref().map(OverlayKey::named),
         }
@@ -542,8 +579,27 @@ impl Plugin for VisualSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VisualSettings>()
             .init_resource::<AreaVisual>()
-            .add_plugins(ExtractResourcePlugin::<VisualSettings>::default());
+            .add_plugins(ExtractResourcePlugin::<VisualSettings>::default())
+            .add_systems(
+                Update,
+                follow_area_without_settings
+                    .run_if(not(resource_exists::<crate::settings::Settings>))
+                    .run_if(resource_exists_and_changed::<crate::scene::SceneContent>),
+            );
     }
+}
+
+/// In a run without the game's settings (a viewer run), the area's look
+/// file still tunes the default visual settings. With the settings,
+/// `settings::follow_area` does this.
+fn follow_area_without_settings(
+    scene: Res<crate::scene::SceneContent>,
+    mut visual: ResMut<VisualSettings>,
+    mut area_visual: ResMut<AreaVisual>,
+) {
+    let area = (scene.0.look.as_ref()).map_or_else(AreaVisual::default, |look| look.visual);
+    area_visual.set_if_neq(area);
+    visual.set_if_neq(resolve(VisualSettings::defaults(), &area));
 }
 
 #[cfg(feature = "probes")]

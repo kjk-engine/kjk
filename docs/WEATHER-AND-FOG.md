@@ -248,20 +248,23 @@ A place where the air is denser, such as a pit full of smog. Up to 24 pockets an
 
 ## The visual settings
 
-A look file can tune some of the graphics options for its area, with these keys at its top level. Each one gives the value the area is tuned for, where the player keeps the option's default. The values hold only while the area is drawn, and the player's own settings come back in the next area.
+A look file can tune some of the graphics options for its area, with these keys at its top level. Each one gives the value the area is tuned for, where the player keeps the option's default. The values hold only while the area is drawn, and the player's own settings come back in the next area. The `KJK_*` environment variables of `docs/RUN.md` always win over both the player's settings and the look file.
 
-| Key | The option it tunes | How the player's own setting is kept |
-|---|---|---|
-| `exposure_bias` | Exposure | The player's offset from the default exposure is added. |
-| `bloom_strength` | Bloom | The player's share of the default bloom is kept. |
-| `volumetrics_strength` | Volumetrics strength | The player's share of the default is kept. |
-| `ssr_strength` | Reflection strength | The player's share of the default is kept. |
-| `ao_strength` | Ambient occlusion strength | The player's share of the default is kept. |
-| `pbr_specular` | Specular strength | The player's share of the default is kept. |
-| `rt_gi_strength` | Ray-traced global illumination strength | The player's share of the default is kept. |
-| `tonemap` | Tone mapping | It applies only while the player keeps the default tone mapping. |
+| Key | The option it tunes | Default | Range | How the player's own setting is kept |
+|---|---|---|---|---|
+| `exposure_bias` | Exposure | 0.0 | -1.0 to 1.0, in stops | The player's offset from the default exposure is added. |
+| `bloom_strength` | Bloom | 0.16 | above 0 to 0.30 | The player's share of the default bloom is kept. |
+| `volumetrics_strength` | Volumetrics strength | 1.0 | above 0 to 2.0 | The player's share of the default is kept. |
+| `ssr_strength` | Reflection strength | 1.0 | 0.25 to 1.50 | The player's share of the default is kept. |
+| `ao_strength` | Ambient occlusion strength | 1.0 | 0.25 to 1.50 | The player's share of the default is kept. |
+| `pbr_specular` | Specular strength | 1.0 | 0.25 to 1.50 | The player's share of the default is kept. |
+| `rt_gi_strength` | Ray-traced global illumination strength | 1.0 | above 0 to 3.0 | The player's share of the default is kept. |
 
-For example, a look file with `ssr_strength = 1.5` gives a player at the default strength of 1 a strength of 1.5, and a player who chose 0.8 a strength of 1.2. Each value stays within its option's range.
+`bloom_strength` is the bloom's own intensity, not the Bloom option's percentage. The option's 100% is an intensity of 0.16, so `bloom_strength = 0.24` asks for 1.5 times the default bloom.
+
+For example, a look file with `ssr_strength = 1.5` gives a player at the default strength of 1 a strength of 1.5, and a player who chose 0.8 a strength of 1.2. The result always stays within the option's range. A strength in the look file must be above 0, so an area can lower an effect that the player turned on but cannot switch it off. A value outside the range in the table is brought into it, and a value that is not a number is left out. The game writes a warning to its log in each case.
+
+The tone mapping is always the player's choice. A look file's `tonemap` key is left out, with a warning.
 
 ## The Volumetrics option
 
