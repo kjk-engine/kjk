@@ -267,6 +267,15 @@ struct Vertex {
     // The share of the plant's cover taken away at this vertex: the top
     // card, while the camera does not look down on it.
     fade_out: f32,
+    // The share of the wind's lean it takes (`flora::Sway`'s lean), 1 for
+    // grass, cards and blades.
+    lean: f32,
+    // Its frond's sway (`KIND_FRONDS`, `frond_push`): x the frond's phase,
+    // y how far (metres) the frond swings here, z how far it flutters here,
+    // w the flutter's phase here. 0 otherwise.
+    frond: vec4<f32>,
+    // The frond's swing and the flutter, in radians a second.
+    rates: vec2<f32>,
 }
 
 // `Vertex::kind`'s bit for the card that lies on the ground.
@@ -280,6 +289,7 @@ const KIND_TOP: u32 = 16u;
 const KIND_MESH: u32 = 32u;
 const KIND_LIE: u32 = 64u;
 const KIND_SHADED: u32 = 128u;
+const KIND_FRONDS: u32 = 256u;
 
 // A map of the shaped grass's plants, unlit and with no fade. `FLAT_KINDS`
 // draws each kind in its flat colour (the flora file's `map`), and
@@ -365,6 +375,7 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.far2 = grass.shape.y;
     v.flags = 0u;
     v.size = vec2<f32>(0.0);
+    v.lean = 1.0;
     return v;
 }
 } @else {
@@ -382,6 +393,10 @@ struct ShapeVertex {
     // its reach as shares of the plant's, w how far along the plant it
     // stands, from the root to the tips.
     look: vec4<f32>,
+    // Its frond (`grass_blades::find_fronds`): x a number the frond's
+    // vertices share, y how far along the frond it is, z how much it
+    // flutters, w the frond's length as a share of the plant's height.
+    motion: vec4<f32>,
 }
 // A kind of plant (`grass_blades::KindGpu`).
 struct Kind {
@@ -402,11 +417,20 @@ struct Kind {
     // differs from the next.
     shading: vec4<f32>,
     vary: vec4<f32>,
+    // Its leaves (`flora::Shading`): x relief, y sheen, z back; and its
+    // back's tint (rgb) and brightness (w).
+    leaf: vec4<f32>,
+    back_tint: vec4<f32>,
+    // Its fronds' sway (`flora::Sway`), when `KIND_FRONDS`: x lean, y bend,
+    // z speed, w spread; and `flutter.x` the flutter, `flutter.y` its speed.
+    sway: vec4<f32>,
+    flutter: vec4<f32>,
 }
 struct ShapeList {
     // x vertices a tuft, y shapes, z the sheet's cells across and down (0:
     // the uv is on the whole picture), w bit 1 a picture is sampled, bit 2
-    // the vertices carry their own normals (`uv.w`, folded).
+    // the vertices carry their own normals (`uv.w`, folded), bit 3 the
+    // picture has a relief (`relief_texture`).
     counts: vec4<u32>,
     kinds: array<Kind, 32>,
     vertices: array<ShapeVertex>,
@@ -424,6 +448,11 @@ struct ShapedTuft {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> tuft_list: array<ShapedTuft>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> shape_list: ShapeList;
+// The relief of the picture's leaves (`grass_blades::relief`): r the height
+// from the outline, g and b its slope across and up the picture.
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
+// `shape_list.counts.w`'s bit for a picture with a relief.
+const HAS_RELIEF: u32 = 4u;
 
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
@@ -563,6 +592,25 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.position = tuft.base_yaw.xyz + vec3<f32>(across + lean, (corner.place.z - TUFT_SINK) * tall);
     v.uv = corner.uv.xy;
     v.sway = corner.place.w;
+    v.lean = 1.0;
+    if (flags & KIND_FRONDS) != 0u {
+        // Each frond its own phase, amount and speed, and each plant its
+        // own: three numbers from the frond's and the plant's dice.
+        let m = corner.motion;
+        let pick = fract(m.x * vec3<f32>(1.0, 7.13, 3.71) + dice.xyz);
+        let amount = kind.sway.y * (1.0 + 0.5 * kind.sway.w * (2.0 * pick.y - 1.0));
+        v.lean = kind.sway.x;
+        v.frond = vec4<f32>(
+            6.2831853 * pick.x,
+            amount * m.w * tall * m.y * m.y,
+            kind.flutter.x * tall * m.z,
+            dot(corner.place.xyz, vec3<f32>(37.0, 29.0, 23.0)),
+        );
+        v.rates = 6.2831853 * vec2<f32>(
+            kind.sway.z * (1.0 + 0.3 * kind.sway.w * (2.0 * pick.z - 1.0)),
+            kind.flutter.y * (0.85 + 0.3 * pick.y),
+        );
+    }
     let has_normals = (shape_list.counts.w & 2u) != 0u;
     let on_ground = !has_normals && corner.uv.w > 0.5 && corner.uv.w < 1.5;
     let on_top = !has_normals && corner.uv.w > 1.5;
@@ -747,15 +795,49 @@ fn pushed(base: vec3<f32>, eye: vec3<f32>, sway: f32, seconds: f32) -> vec2<f32>
     return wind * sway * grass.shape.x * gust * near;
 }
 
+// A frond keeps this share of its motion in a still area, and takes the
+// whole of it in a wind of strength 1 (`grass::GrassParams::wind`).
+const FROND_STILL: f32 = 0.35;
+
+/// How far (Bevy's space, metres) the wind moves a vertex of a frond of a
+/// plant at `base`, seen from `eye`, `seconds` into the sway's clock
+/// (`KIND_FRONDS`). The frond swings downwind with the gusts and back, a
+/// little across the wind and up and down, more toward its tip; its
+/// leaflets flutter up and down, faster. Every term is a smooth function of
+/// the vertex's place on its frond, so the mesh does not tear.
+fn frond_push(base: vec3<f32>, eye: vec3<f32>, vertex: Vertex, seconds: f32) -> vec3<f32> {
+    let to_eye = base - eye;
+    let distance2 = dot(to_eye, to_eye);
+    let near2 = grass.shape.z;
+    let near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
+    let wind = vec2<f32>(grass.wind.x, -grass.wind.y);
+    let strength = length(wind);
+    let way = select(vec2<f32>(0.70710678), wind / max(strength, 1e-4), strength > 1e-4);
+    let power = mix(FROND_STILL, 1.0, min(strength, 2.0)) * near;
+    let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3);
+    let t = seconds * vertex.rates.x + vertex.frond.x;
+    let swing = vertex.frond.y;
+    let down = swing * (0.5 * gust + 0.5 * sin(t));
+    let across = swing * 0.45 * sin(0.71 * t + 2.0);
+    let flutter = vertex.frond.z * sin(seconds * vertex.rates.y + vertex.frond.w + 3.0 * vertex.frond.x);
+    let up = swing * 0.35 * sin(1.37 * t + 0.6) + flutter;
+    let side = vec2<f32>(-way.y, way.x);
+    let flat = way * down + side * (across + 0.4 * flutter);
+    return vec3<f32>(flat.x, up, flat.y) * power;
+}
+
 /// The vertex in the world, swayed, of a cluster at `base`.
 fn swayed(world_from_local: mat4x4<f32>, vertex: Vertex, base: vec3<f32>, eye: vec3<f32>, seconds: f32) -> vec3<f32> {
     var world = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0)
     ).xyz;
-    let push = pushed(base, eye, vertex.sway, seconds);
+    let push = pushed(base, eye, vertex.sway, seconds) * vertex.lean;
     world.x += push.x;
     world.z += push.y;
+    if (vertex.flags & KIND_FRONDS) != 0u {
+        world += frond_push(base, eye, vertex, seconds);
+    }
     return world;
 }
 
@@ -1215,6 +1297,53 @@ fn glow(seen: vec3<f32>, eye_way: vec3<f32>, share: f32) -> f32 {
 }
 }
 
+@if(GRASS_SHAPED) {
+// How far the relief tilts a leaf's normal at its steepest
+// (`flora::Shading::relief` 1), against 1 for the normal itself.
+const RELIEF_TILT: f32 = 1.0;
+// The sheen's soft lobe toward the sky (its power, and its share against
+// the sun's) and its narrow lobe toward the sun. A leaf seen edge-on
+// catches up to `SHEEN_GRAZE` times more.
+const SHEEN_SKY_POWER: f32 = 32.0;
+const SHEEN_SKY: f32 = 1.0;
+const SHEEN_SUN_POWER: f32 = 48.0;
+const SHEEN_GRAZE: f32 = 1.5;
+
+/// The normal `seen` tilted by the relief's `slope` (across and up the
+/// picture) times `amount`, in the picture's frame on the surface, made
+/// from the world's and the uv's screen derivatives.
+fn relief_normal(
+    seen: vec3<f32>,
+    world_dx: vec3<f32>,
+    world_dy: vec3<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    slope: vec2<f32>,
+    amount: f32,
+) -> vec3<f32> {
+    let dy_perp = cross(world_dy, seen);
+    let dx_perp = cross(seen, world_dx);
+    let along_u = dy_perp * uv_dx.x + dx_perp * uv_dy.x;
+    let along_v = dy_perp * uv_dx.y + dx_perp * uv_dy.y;
+    let scale = inverseSqrt(max(max(dot(along_u, along_u), dot(along_v, along_v)), 1e-24));
+    let tilt = (along_u * slope.x + along_v * slope.y) * scale;
+    return normalize(seen - tilt * (amount * RELIEF_TILT));
+}
+
+/// The sheen of a leaf facing `normal` seen along `eye_way`: a soft lobe
+/// where its reflection looks at the sky, and a narrow one where it looks
+/// at the sun, brighter when the leaf is seen edge-on.
+fn sheen(normal: vec3<f32>, eye_way: vec3<f32>) -> f32 {
+    let bounced = reflect(eye_way, normal);
+    var lobe = SHEEN_SKY * pow(saturate(bounced.y), SHEEN_SKY_POWER);
+    if probes.sun_way.w >= 0.5 {
+        lobe = lobe + pow(saturate(dot(bounced, normalize(probes.sun_way.xyz))), SHEEN_SUN_POWER);
+    }
+    let edge_on = 1.0 - saturate(dot(-eye_way, normal));
+    return lobe * (1.0 + (SHEEN_GRAZE - 1.0) * edge_on * edge_on * edge_on);
+}
+}
+
 @if(GRASS_CONTACT) {
 /// The fog over the grass at `world`, as the rooms under it take it
 /// (`odyssey.wesl`): the weather's fog range and colour now
@@ -1256,6 +1385,16 @@ fn hidden(attributes: Attributes) -> Varyings {
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_CONTACT) {
     let plane_normal = normalize(cross(dpdx(in.world_position), dpdy(in.world_position)));
+}
+@if(GRASS_SHAPED) {
+    // The relief's slope here and the picture's frame on the surface, taken
+    // before any branch, as derivatives need.
+    let relief_slope = textureSampleBias(relief_texture, art_sampler, in.uv, view.mip_bias).gb * 2.0
+        - vec2<f32>(1.0);
+    let world_dx = dpdx(in.world_position);
+    let world_dy = dpdy(in.world_position);
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
 }
     // The view's mip bias, as on the scene's surfaces (`odyssey.wesl`); the
     // lightmap takes none.
@@ -1320,6 +1459,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var spread = 1.0;
     var bend = 1.0;
     var through_share = 0.0;
+    var sheen_share = 0.0;
 @if(GRASS_SHAPED) {
     // A kind shaded by its `flora::Shading`: its spread of colours, how
     // far its normals bend out, and the light through its leaves. Its
@@ -1346,14 +1486,38 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // from the plant's middle by its `round`, so the plant shades as one
     // rounded mass. Near its base it takes the floor's colour and the
     // floor's normal, so it meets the ground with no line.
-    if dot(in.normal, in.normal) > 0.25 {
-        let own_normal = normalize(in.normal);
+    let has_own_normal = dot(in.normal, in.normal) > 0.25;
+    var own_normal = vec3<f32>(0.0, 1.0, 0.0);
+    if has_own_normal {
+        own_normal = normalize(in.normal);
         seen = select(-own_normal, own_normal, dot(own_normal, eye_way) < 0.0);
-        normal = seen;
+    }
+    // The leaf's own relief (`flora::Shading::relief`): its normal tilts
+    // away from the leaf's middle by the slope of its height from the
+    // outline, in the picture's frame on the surface.
+    var leaf_normal = seen;
+    if shaded && (shape_list.counts.w & HAS_RELIEF) != 0u && shading_kind.leaf.x > 0.0 {
+        leaf_normal = relief_normal(seen, world_dx, world_dy, uv_dx, uv_dy, relief_slope, shading_kind.leaf.x);
+    }
+    if has_own_normal {
+        normal = leaf_normal;
         if shaded && dot(in.rounded, in.rounded) > 0.25 {
-            normal = normalize(mix(seen, normalize(in.rounded), shading_kind.shading.y));
+            normal = normalize(mix(leaf_normal, normalize(in.rounded), shading_kind.shading.y));
         }
         root = 1.0;
+        // The back of a leaf (`flora::Shading::back`) is paler and greyer.
+        if shaded && dot(own_normal, eye_way) > 0.0 {
+            let grey = vec3<f32>(dot(albedo, vec3<f32>(0.299, 0.587, 0.114)));
+            albedo = mix(albedo, grey, shading_kind.leaf.z) * shading_kind.back_tint.w
+                * shading_kind.back_tint.rgb;
+        }
+    } else {
+        normal = normalize(normal + (leaf_normal - seen));
+    }
+    // The leaf's sheen (`flora::Shading::sheen`), as a share of the light
+    // it takes.
+    if shaded && shading_kind.leaf.y > 0.0 {
+        sheen_share = shading_kind.leaf.y * sheen(leaf_normal, eye_way);
     }
     if in.floor.w > 0.0 {
         albedo = mix(albedo, in.floor.rgb, in.floor.w);
@@ -1412,6 +1576,15 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
             colour = decode_22(colour);
         }
     }
+@if(GRASS_SHAPED) {
+    // The sheen is white: the light the leaf takes (its colour over its
+    // albedo, by brightness), times its share.
+    if sheen_share > 0.0 {
+        let base = select(albedo, decode_22(albedo), linear_main);
+        let grey = vec3<f32>(0.299, 0.587, 0.114);
+        colour = colour + vec3<f32>(sheen_share * dot(colour, grey) / max(dot(base, grey), 0.02));
+    }
+}
 @if(GRASS_CONTACT && DEPTH_PREPASS) {
     let light = grass_contact_light();
     let shadow = grass_contact(in.world_position, plane_normal, light.xyz, in.position.xy);

@@ -106,6 +106,77 @@ pub struct Kind {
     pub map: [f32; 3],
     /// How it is shaded, so it reads as one solid plant (`Shading`).
     pub shading: Shading,
+    /// How its fronds and leaves move in the wind (`Sway`).
+    pub sway: Sway,
+}
+
+/// How the fronds and leaves of a kind drawn as a real mesh move in the
+/// wind. Each frond or leaf is found on the mesh when the kind is built: a
+/// connected part of the mesh that rises from the ground is one frond, and
+/// a part that floats, such as a leaf blade apart from its stem, joins the
+/// part nearest to it. Each frond then sways with its own timing and its
+/// own amount, and bends more toward its tip than at its base. Its leaflets
+/// flutter, more toward the frond's tip and its edges. Cards and blades keep
+/// their old motion and do not read these values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sway {
+    /// How far the whole plant leans with the wind's gusts, as a share of
+    /// the lean every plant had before: 1 the old lean, 0 none.
+    pub lean: f32,
+    /// How far a frond's tip swings, as a share of the frond's length.
+    pub bend: f32,
+    /// How many times a second a frond swings back and forth.
+    pub speed: f32,
+    /// How much one frond differs from the next in its amount and speed:
+    /// 0 all alike, 1 up to half more or less.
+    pub spread: f32,
+    /// How far a leaflet flutters, as a share of the plant's height.
+    pub flutter: f32,
+    /// How many times a second a leaflet flutters.
+    pub flutter_speed: f32,
+}
+
+impl Default for Sway {
+    fn default() -> Sway {
+        Sway {
+            lean: 0.25,
+            bend: 0.12,
+            speed: 0.45,
+            spread: 1.0,
+            flutter: 0.025,
+            flutter_speed: 2.2,
+        }
+    }
+}
+
+/// A kind's `sway` as the file writes it: each value it leaves out comes
+/// from the file's own `sway`, then from `Sway::default`.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SwayToml {
+    lean: Option<f32>,
+    bend: Option<f32>,
+    speed: Option<f32>,
+    spread: Option<f32>,
+    flutter: Option<f32>,
+    flutter_speed: Option<f32>,
+}
+
+impl SwayToml {
+    /// These values over `under`.
+    fn over(self, under: Sway) -> Sway {
+        Sway {
+            lean: self.lean.unwrap_or(under.lean).clamp(0.0, 2.0),
+            bend: self.bend.unwrap_or(under.bend).clamp(0.0, 0.6),
+            speed: self.speed.unwrap_or(under.speed).clamp(0.0, 4.0),
+            spread: self.spread.unwrap_or(under.spread).clamp(0.0, 1.0),
+            flutter: self.flutter.unwrap_or(under.flutter).clamp(0.0, 0.2),
+            flutter_speed: self
+                .flutter_speed
+                .unwrap_or(under.flutter_speed)
+                .clamp(0.0, 12.0),
+        }
+    }
 }
 
 /// How a kind of plant is shaded. Each value is the strength of one trick
@@ -136,6 +207,21 @@ pub struct Shading {
     /// How much one plant's colour differs from the next one's: 1 is the
     /// grass's own spread of brightness, hue and dry tufts, 0 none.
     pub vary: f32,
+    /// How much each leaf bulges in its middle and rolls down at its edges,
+    /// from 0 (flat) to 1. The leaf's outline is the picture's alpha edge:
+    /// how far each texel is from it is measured when the kind is built.
+    pub relief: f32,
+    /// How bright the soft highlight a leaf catches along its length is,
+    /// from 0 (none) to 1. It follows the leaf's relief, and it shows under
+    /// the sky's light as under a sun.
+    pub sheen: f32,
+    /// How much paler and greyer the back of a leaf is than its front, from
+    /// 0 (the same) to 1 (grey). Only meshes have a back.
+    pub back: f32,
+    /// The back's brightness against the front's (1 the same), and its
+    /// tint, multiplied in.
+    pub back_bright: f32,
+    pub back_tint: [f32; 3],
 }
 
 impl Default for Shading {
@@ -146,6 +232,11 @@ impl Default for Shading {
             through: 0.4,
             tips: 0.25,
             vary: 1.0,
+            relief: 0.8,
+            sheen: 0.2,
+            back: 0.4,
+            back_bright: 1.15,
+            back_tint: [1.0; 3],
         }
     }
 }
@@ -160,6 +251,11 @@ struct ShadingToml {
     through: Option<f32>,
     tips: Option<f32>,
     vary: Option<f32>,
+    relief: Option<f32>,
+    sheen: Option<f32>,
+    back: Option<f32>,
+    back_bright: Option<f32>,
+    back_tint: Option<[f32; 3]>,
 }
 
 impl ShadingToml {
@@ -171,6 +267,14 @@ impl ShadingToml {
             through: self.through.unwrap_or(under.through).clamp(0.0, 1.0),
             tips: self.tips.unwrap_or(under.tips).clamp(0.0, 0.9),
             vary: self.vary.unwrap_or(under.vary).clamp(0.0, 4.0),
+            relief: self.relief.unwrap_or(under.relief).clamp(0.0, 1.0),
+            sheen: self.sheen.unwrap_or(under.sheen).clamp(0.0, 1.0),
+            back: self.back.unwrap_or(under.back).clamp(0.0, 1.0),
+            back_bright: self.back_bright.unwrap_or(under.back_bright).clamp(0.0, 4.0),
+            back_tint: self
+                .back_tint
+                .unwrap_or(under.back_tint)
+                .map(|c| c.clamp(0.0, 4.0)),
         }
     }
 }
@@ -274,6 +378,8 @@ struct FileToml {
     #[serde(default)]
     shading: ShadingToml,
     #[serde(default)]
+    sway: SwayToml,
+    #[serde(default)]
     vars: Vec<String>,
     #[serde(default)]
     kinds: Vec<KindToml>,
@@ -306,6 +412,8 @@ struct KindToml {
     map: [f32; 3],
     #[serde(default)]
     shading: ShadingToml,
+    #[serde(default)]
+    sway: SwayToml,
 }
 
 #[derive(Deserialize)]
@@ -426,6 +534,7 @@ impl Flora {
         let columns = t.columns.unwrap_or(4).max(1);
         let cells = columns * columns;
         let shading = t.shading.over(Shading::default());
+        let sway = t.sway.over(Sway::default());
         let kinds: Vec<Kind> = t
             .kinds
             .into_iter()
@@ -476,6 +585,7 @@ impl Flora {
                     floor: k.floor.clamp(0.0, 1.0),
                     map: k.map,
                     shading: k.shading.over(shading),
+                    sway: k.sway.over(sway),
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -872,6 +982,29 @@ clear_m = 2
         assert_eq!(fern.tips, 0.05);
         assert_eq!(fern.round, 0.9);
         assert_eq!(flora(1.0).kinds[0].shading, Shading::default());
+    }
+
+    #[test]
+    fn sway_comes_from_the_kind_then_the_file_then_the_default() {
+        let text = FILE
+            .replace(
+                "vars = [\"pathy",
+                "sway = { bend = 0.2, flutter = 0.05 }\nvars = [\"pathy",
+            )
+            .replace(
+                "scale = 1.6\n",
+                "scale = 1.6\nsway = { flutter = 0.01, speed = 9.0 }\n",
+            );
+        let f = Flora::parse_for_test(&text, 1.0).unwrap();
+        let grass = f.kinds[0].sway;
+        assert_eq!(grass.bend, 0.2);
+        assert_eq!(grass.flutter, 0.05);
+        assert_eq!(grass.lean, Sway::default().lean);
+        let fern = f.kinds[2].sway;
+        assert_eq!(fern.bend, 0.2);
+        assert_eq!(fern.flutter, 0.01);
+        assert_eq!(fern.speed, 4.0, "a speed past 4 a second is cut to 4");
+        assert_eq!(flora(1.0).kinds[0].sway, Sway::default());
     }
 
     #[test]
