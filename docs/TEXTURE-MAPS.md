@@ -1,0 +1,49 @@
+# Texture maps for texture packs
+
+A texture pack can give any texture up to four companion maps. Each one is a file in the game's override folder, named after the texture with a suffix. For example, the Ebon Hawk's hull texture `per_eh1` can have `per_eh1_n`, `per_eh1_rm`, `per_eh1_e` and `per_eh1_h`. kjk loads every companion it finds, in the same formats as the texture itself.
+
+The maps are drawn under Enhanced lighting only. Under Classic lighting the game looks as it always did. A texture with no companion map is drawn exactly as before.
+
+## Normal map (`_n`)
+
+A tangent-space normal map. The light follows its bumps.
+
+## Roughness and metalness map (`_rm`)
+
+- Red is the roughness, from 0 (a mirror) to 1 (fully rough).
+- Green is the metalness, from 0 (not metal) to 1 (bare metal).
+- Blue is the cavity. 0 is a fully closed recess, which takes the least light, and 255 is open surface. A map whose blue is 0 everywhere has no cavity at all, and leaves the light whole.
+- Alpha marks paint. Where the alpha is under 255, the surface carries a clear coat over its paint. The coat's share is 1 minus the alpha. The paint under the coat turns a little rougher, and the coat adds a sharp highlight and a reflection of its own.
+
+## Glow map (`_e`)
+
+The colour of the light the surface gives off. It is added to the lit surface, so black adds nothing. Bloom spreads the brightest parts. Lit windows, screens and lamp tubes are typical uses.
+
+## Height map (`_h`)
+
+The surface's relief, in the red channel. Grey 128 is the surface itself. Darker texels lie under it, down to the parallax depth at black, and lighter texels stand up to a quarter of that depth above it. With a height map:
+
+- The surface shows its relief as the camera moves (parallax occlusion mapping). Recesses hide what lies behind their rims, and walls of the relief show on screen.
+- The raised parts shade the parts next to them, away from the area's main light and from the nearest lamps.
+- Recesses and corners take less light, and show less of what they reflect.
+
+The effect fades out with distance, so that far surfaces do not swim. A height map stored as plain RGBA (an uncompressed TGA, for example) is also prepared when the area loads, which makes it cheaper to draw.
+
+## Tuning an area with a look file
+
+The strength of each effect has a default that suits most textures. An area can change them in its look file, `looks/<module>.toml`, in the folder that `KJK_REMASTER` names. For example, `looks/301nar.toml` tunes Nar Shaddaa's Refugee Landing Pad. Every key sits at the top level of the file, and a key that is left out keeps its default.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `emissive_strength` | 1.0 | How bright the glow maps are. 0 turns them off. |
+| `parallax_depth` | 0.04 | How deep a black texel of a height map lies under the surface, in metres. 0 turns the height maps off. |
+| `parallax_shadow` | 1.0 | How dark the shadows of the raised parts are, away from the main light, from 0 to 1. |
+| `parallax_fade_near`, `parallax_fade_far` | 30, 70 | The distances in metres where the relief starts to fade and where it is gone. |
+| `height_occlusion` | 1.0 | How much recesses and corners darken, from 0 to 1. |
+| `height_occlusion_reach` | 3.0 | How far that darkening reaches, in multiples of the map's own relief. |
+| `height_occlusion_specular` | 1.0 | How much of the darkening also dims highlights and reflections, from 0 to 1. |
+| `height_lamp_shadows` | 1.0 | How dark the shadows are that the raised parts cast from the nearest lamps, from 0 to 1. |
+| `clear_coat` | 1.0 | How strong the clear coat over painted texels is, from 0 to 1. 0 turns it off. |
+| `clear_coat_roughness` | 0.07 | The coat's roughness. |
+| `paint_roughen` | 0.12 | How much rougher the paint under the coat is. |
+| `clear_coat_highlight` | 1.0 | How bright the lights' highlights on the coat are. A dark area may want more, such as 9 on the landing pad. |
