@@ -470,8 +470,9 @@ const FLOOR_SPAN_M: f32 = 0.25;
 const TOP_FROM: f32 = 0.2;
 const TOP_FULL: f32 = 0.55;
 // How fast a plant opens to the sky away from the base of its middle
-// (`plant_open`): 1 opens evenly, and more opens faster.
-const OPEN_POWER: f32 = 1.0;
+// (`plant_open`): 1 opens evenly, more opens faster, and less keeps more
+// of the plant's inside dark.
+const OPEN_POWER: f32 = 0.6;
 
 /// How open a point of a plant is to the sky, from 0 at the base of the
 /// plant's middle to 1 at its top and its outer edge, from its height `up`

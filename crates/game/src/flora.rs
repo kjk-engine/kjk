@@ -141,10 +141,10 @@ pub struct Shading {
 impl Default for Shading {
     fn default() -> Shading {
         Shading {
-            occlusion: 0.45,
-            round: 0.5,
-            through: 0.35,
-            tips: 0.15,
+            occlusion: 0.65,
+            round: 0.7,
+            through: 0.4,
+            tips: 0.25,
             vary: 1.0,
         }
     }
