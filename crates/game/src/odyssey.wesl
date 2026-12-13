@@ -16,10 +16,10 @@ import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
 @if(OCCLUDED) import bevy_pbr::ssao::utils::ssao_multibounce;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 @if(MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
-
-@if(RAY_QUERIES) enable wgpu_ray_query;
 @if(MATERIAL_WEATHER) import kjk::rain_map;
 @if(MATERIAL_WEATHER) import kjk::rain_ripples;
+
+@if(RAY_QUERIES) enable wgpu_ray_query;
 
 struct GpuLight {
     position_radius: vec4<f32>,
