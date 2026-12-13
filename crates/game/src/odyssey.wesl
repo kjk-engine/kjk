@@ -459,6 +459,9 @@ struct WeatherParams {
 @group(constants::MATERIAL_BIND_GROUP) @binding(38) var<storage, read> rain_map_params: rain_map::RainMapParams;
 // The rain map's sampler, which does not filter, for its gathers.
 @group(constants::MATERIAL_BIND_GROUP) @binding(39) var rain_map_sampler: sampler;
+// The puddles' field over the rain map's cells (`rain::PuddleField`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(40) var puddle_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(41) var puddle_sampler: sampler;
 // The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under
 // a roof or a parked ship, 1 under open sky.
 fn rain_exposure(world_pos: vec3<f32>) -> f32 {
@@ -5169,9 +5172,9 @@ fn puddle_fbm(p_in: vec2<f32>) -> f32 {
     return sum;
 }
 
-// Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
-// break around raised ribs, grate bars, and plate ridges instead of floating over them.
-fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
+// The pools' field at `world_xz` and the noise that breaks their edges,
+// worked out here (`rain::PuddleField` makes the same on the CPU).
+fn puddle_field(world_xz: vec2<f32>) -> vec2<f32> {
     // Rotate base world coordinates by 37 deg so nothing aligns with architectural X/Z axes.
     let base_rot = mat2x2<f32>(0.7986, -0.6018, 0.6018, 0.7986);
     let q = base_rot * world_xz * 0.30;
@@ -5180,17 +5183,31 @@ fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
         puddle_fbm(q * 0.95 + vec2<f32>(5.2, 1.3)) - 0.5,
         puddle_fbm(q * 0.95 + vec2<f32>(1.7, 9.2)) - 0.5,
     ) * 1.45;
-    let macro_pool = puddle_fbm(q + warp);
+    let pool = puddle_fbm(q + warp);
+    let rim = (puddle_gnoise2(q * 2.9 + warp * 1.6 + vec2<f32>(8.4, 3.1)) - 0.5) * 0.11;
+    return vec2<f32>(pool, rim);
+}
+
+// Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
+// break around raised ribs, grate bars, and plate ridges instead of floating over them.
+// Over the rain map the field comes from the field the loader made
+// (`puddle_map`); elsewhere it is worked out here.
+fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
+    var pool_rim = vec2<f32>(0.0);
+    let uv = (world_xz - rain_map_params.bounds.xy) * rain_map_params.bounds.z / rain_map_params.info.xy;
+    if rain_map_params.info.w > 0.5 && all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)) {
+        let texel = textureSampleLevel(puddle_map, puddle_sampler, uv, 0.0).rg;
+        pool_rim = vec2<f32>(texel.r, (texel.g - 0.5) * 0.11);
+    } else {
+        pool_rim = puddle_field(world_xz);
+    }
     // Relief (0 = recessed depression/grate hollow, 1 = raised rib/strip) lets raised metal
     // ribs and texture transitions poke naturally out of the water instead of being plastered over.
-    let base_field = macro_pool + (0.5 - relief) * 0.14;
+    let base_field = pool_rim.x + (0.5 - relief) * 0.14;
     let thresh = mix(0.68, 0.36, clamp(water_amount, 0.0, 1.0));
-    // rim_wiggle is strictly bounded in [-0.055, +0.055]; skip it far outside or deep inside pools.
-    var rim_wiggle = 0.0;
-    if base_field > thresh - 0.205 && base_field < thresh + 0.087 {
-        rim_wiggle = (puddle_gnoise2(q * 2.9 + warp * 1.6 + vec2<f32>(8.4, 3.1)) - 0.5) * 0.11;
-    }
-    let field = base_field + rim_wiggle;
+    // The rim's noise, at most 0.055 either way, changes nothing far
+    // outside or deep inside a pool.
+    let field = base_field + pool_rim.y;
     let puddle = smoothstep(thresh - 0.032, thresh + 0.032, field);
     let damp = smoothstep(thresh - 0.15, thresh - 0.01, field);
     return vec2<f32>(puddle, damp);

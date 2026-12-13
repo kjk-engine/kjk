@@ -31,6 +31,9 @@ const SHADER: Handle<Shader> = uuid_handle!("5e3a1c79-2d4f-4b8a-96e3-7f0a1b2c3d4
 const RIPPLES_SHADER: Handle<Shader> = uuid_handle!("6f4b2d8a-3e5a-4c9b-a7f4-8a1b2c3d4e5f");
 
 pub const RAIN_MAP: Handle<Image> = uuid_handle!("3c1e9a57-0b2d-4f68-a4c1-5d7e8f90a1b2");
+/// The puddles' field over the rain map's cells (`PuddleField`), which the
+/// wet surfaces read instead of working out its noise for every pixel.
+pub const PUDDLE_MAP: Handle<Image> = uuid_handle!("9b4e2c71-5a3d-4e8f-b6c0-2d7f1a9e4c53");
 pub const RAIN_MAP_PARAMS: Handle<ShaderBuffer> =
     uuid_handle!("4d2f0b68-1c3e-4079-b5d2-6e8f9a01b2c3");
 
@@ -66,6 +69,103 @@ pub struct RainMap {
     /// The exposure over the look file's rain zones, for the falling rain
     /// (`rain_fall`), when the look file names zones.
     pub cover: Option<RainCover>,
+    /// The puddles' field at each cell, when the look file has puddles.
+    pub puddles: Option<PuddleField>,
+}
+
+/// The puddles' shapes at the middle of each of the rain map's cells, as
+/// `odyssey.wesl`'s `puddle_field` works them out: in the first byte of a
+/// cell the pools' field, in the second the noise that breaks their edges,
+/// from -`RIM_RANGE` (0) to `RIM_RANGE` (255). The field does not change
+/// with time or the weather, so it is made once, on the loader thread.
+#[derive(Debug)]
+pub struct PuddleField(Vec<u8>);
+
+/// How far the noise on the puddles' edges moves the field either way.
+const RIM_RANGE: f32 = 0.055;
+
+/// The integer hash of the wet surfaces (`odyssey.wesl`'s `wet_u32_hash`).
+fn wet_u32_hash(v: u32) -> u32 {
+    let mut x = v;
+    x = (x ^ (x >> 15)).wrapping_mul(2_246_822_519);
+    x = (x ^ (x >> 13)).wrapping_mul(3_266_489_917);
+    x ^ (x >> 16)
+}
+
+/// A lattice corner's gradient (`odyssey.wesl`'s `wet_hash22`).
+fn wet_hash22(i: IVec2) -> Vec2 {
+    let iu = (i + IVec2::splat(65_536)).as_uvec2();
+    let h = wet_u32_hash(iu.x.wrapping_mul(1973).wrapping_add(iu.y.wrapping_mul(9277)));
+    Vec2::new((h & 65_535) as f32, (h >> 16) as f32) * (2.0 / 65_535.0) - Vec2::ONE
+}
+
+/// The puddles' gradient noise (`odyssey.wesl`'s `puddle_gnoise2`).
+fn puddle_noise(p: Vec2) -> f32 {
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+    let corner = |dx: f32, dz: f32| {
+        let o = Vec2::new(dx, dz);
+        wet_hash22((i + o).as_ivec2()).dot(f - o)
+    };
+    let (a, b) = (corner(0.0, 0.0), corner(1.0, 0.0));
+    let (c, d) = (corner(0.0, 1.0), corner(1.0, 1.0));
+    let mix = |x: f32, y: f32, t: f32| x * (1.0 - t) + y * t;
+    0.5 + 0.5 * mix(mix(a, b, u.x), mix(c, d, u.x), u.y)
+}
+
+/// Turns `p` by the puddles' octave rotation (`odyssey.wesl`'s `rot`).
+fn puddle_turn(p: Vec2) -> Vec2 {
+    Vec2::new(0.80 * p.x + 0.60 * p.y, -0.60 * p.x + 0.80 * p.y)
+}
+
+/// Four octaves of the puddles' noise (`odyssey.wesl`'s `puddle_fbm`).
+fn puddle_fbm(p_in: Vec2) -> f32 {
+    let mut p = p_in;
+    let mut sum = puddle_noise(p) * 0.52;
+    p = puddle_turn(p) * 2.07 + Vec2::new(11.3, 5.7);
+    sum += puddle_noise(p) * 0.28;
+    p = puddle_turn(p) * 2.13 + Vec2::new(4.1, 17.9);
+    sum += puddle_noise(p) * 0.14;
+    p = puddle_turn(p) * 2.05 + Vec2::new(19.2, 2.4);
+    sum + puddle_noise(p) * 0.06
+}
+
+/// The pools' field and the noise on their edges at `xz`, Bevy's x and z
+/// (`odyssey.wesl`'s `puddle_field`).
+fn puddle_field(xz: Vec2) -> (f32, f32) {
+    let q = Vec2::new(0.7986 * xz.x + 0.6018 * xz.y, -0.6018 * xz.x + 0.7986 * xz.y) * 0.30;
+    let warp = Vec2::new(
+        puddle_fbm(q * 0.95 + Vec2::new(5.2, 1.3)) - 0.5,
+        puddle_fbm(q * 0.95 + Vec2::new(1.7, 9.2)) - 0.5,
+    ) * 1.45;
+    let pool = puddle_fbm(q + warp);
+    let rim = (puddle_noise(q * 2.9 + warp * 1.6 + Vec2::new(8.4, 3.1)) - 0.5) * 0.11;
+    (pool, rim)
+}
+
+impl PuddleField {
+    /// The field at the middle of each cell of `map`, worked out a row at a
+    /// time on Bevy's compute threads.
+    fn of(map: &RainMap) -> PuddleField {
+        let mut bytes = vec![0u8; map.width * map.depth * 2];
+        let pool = bevy::tasks::ComputeTaskPool::get_or_init(bevy::tasks::TaskPool::default);
+        pool.scope(|scope| {
+            for (z, row) in bytes.chunks_mut(map.width * 2).enumerate() {
+                scope.spawn(async move {
+                    let at_z = map.min.y + (z as f32 + 0.5) * map.cell;
+                    for (x, texel) in row.chunks_mut(2).enumerate() {
+                        let at_x = map.min.x + (x as f32 + 0.5) * map.cell;
+                        let (field, rim) = puddle_field(Vec2::new(at_x, at_z));
+                        let rim = rim / (2.0 * RIM_RANGE) + 0.5;
+                        texel[0] = (field.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        texel[1] = (rim.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    }
+                });
+            }
+        });
+        PuddleField(bytes)
+    }
 }
 
 /// The rain's exposure over the box that holds every rain zone, on a grid
@@ -124,7 +224,7 @@ impl RainMap {
 pub struct RainMapParams {
     /// `(min_x, min_z, 1 / cell, cell)`.
     pub bounds: Vec4,
-    /// `(width, depth, active, 0)`.
+    /// `(width, depth, active, 1 with the puddles' field in PUDDLE_MAP)`.
     pub info: Vec4,
     /// `(cover_bias, soft_edge, 0, 0)`.
     pub extra: Vec4,
@@ -188,7 +288,12 @@ impl RainMap {
     fn params(&self) -> RainMapParams {
         RainMapParams {
             bounds: Vec4::new(self.min.x, self.min.y, 1.0 / self.cell, self.cell),
-            info: Vec4::new(self.width as f32, self.depth as f32, 1.0, 0.0),
+            info: Vec4::new(
+                self.width as f32,
+                self.depth as f32,
+                1.0,
+                f32::from(u8::from(self.puddles.is_some())),
+            ),
             extra: Vec4::new(COVER_BIAS_M, SOFT_EDGE_M, 0.0, 0.0),
             ..RainMapParams::unweathered()
         }
@@ -207,6 +312,27 @@ impl RainMap {
         );
         image.data = Some(self.heights.iter().flat_map(|h| h.to_le_bytes()).collect());
         image.sampler = ImageSampler::nearest();
+        image
+    }
+
+    /// The puddles' field as a picture the size of the map, filtered
+    /// between cells; the empty picture without puddles.
+    fn puddle_image(&self) -> Image {
+        let Some(puddles) = &self.puddles else {
+            return empty_puddle_image();
+        };
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: self.width as u32,
+                height: self.depth as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rg8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(puddles.0.clone());
+        image.sampler = ImageSampler::linear();
         image
     }
 }
@@ -266,6 +392,24 @@ fn tick_clock(
         .0
         .then(|| crate::scene::animation_seconds(&time, &held));
     clock.set_if_neq(RainClock(now));
+}
+
+/// A placeholder `PUDDLE_MAP`: one cell. The surfaces then work the field
+/// out themselves (`RainMapParams::info`'s w is 0).
+pub fn empty_puddle_image() -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rg8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(vec![0, 128]);
+    image.sampler = ImageSampler::linear();
+    image
 }
 
 /// A placeholder `RAIN_MAP`: one open cell.
@@ -433,6 +577,7 @@ pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
         depth,
         heights,
         cover: None,
+        puddles: None,
     };
     let zones = crate::look_file::Look::area(scene.look.as_deref())
         .and_then(|look| look.rain.as_ref())
@@ -442,6 +587,16 @@ pub fn build(scene: &LoadedScene) -> Option<Arc<RainMap>> {
             zones
         })
         .unwrap_or(Vec::new());
+    let has_puddles = crate::look_file::Look::area(scene.look.as_deref())
+        .is_some_and(|look| look.water_amount > 0.0);
+    if has_puddles {
+        let started = std::time::Instant::now();
+        map.puddles = Some(PuddleField::of(&map));
+        info!(
+            "rain map: puddles' field made in {:.1} ms",
+            started.elapsed().as_secs_f64() * 1000.0
+        );
+    }
     let started = std::time::Instant::now();
     map.cover = map.cover(&zones);
     if let Some(cover) = &map.cover {
@@ -472,11 +627,12 @@ pub(crate) fn update_rain_map(
         crate::look_file::Look::area(scene.0.look.as_deref()).filter(|look| look.rain.is_some());
     // The loader made the map off the main thread (`viewer::module_scene_with`).
     let map = look.and_then(|_| scene.0.rain_map.clone());
-    let (image, params) = match &map {
-        Some(map) => (map.image(), map.params()),
-        None => (empty_image(), RainMapParams::unweathered()),
+    let (image, puddles, params) = match &map {
+        Some(map) => (map.image(), map.puddle_image(), map.params()),
+        None => (empty_image(), empty_puddle_image(), RainMapParams::unweathered()),
     };
     let _ = images.insert(&RAIN_MAP, image);
+    let _ = images.insert(&PUDDLE_MAP, puddles);
     if let Some(mut buffer) = buffers.get_mut(&RAIN_MAP_PARAMS) {
         crate::shader_data::set(&mut buffer, &params);
     }

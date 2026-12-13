@@ -1196,6 +1196,10 @@ impl Plugin for OdysseyMaterialPlugin {
             .insert(&crate::rain::RAIN_MAP, crate::rain::empty_image());
         let _ = app
             .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&crate::rain::PUDDLE_MAP, crate::rain::empty_puddle_image());
+        let _ = app
+            .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &crate::rain::RAIN_MAP_PARAMS,
@@ -1866,6 +1870,9 @@ pub struct WeatherBound {
     rain_map: Handle<Image>,
     #[storage(38, read_only)]
     rain_map_params: Handle<ShaderBuffer>,
+    #[texture(40)]
+    #[sampler(41)]
+    puddle_map: Handle<Image>,
 }
 
 /// How an area's weather draws on a material (`odyssey.wesl`'s
@@ -1956,7 +1963,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
 }
 
 /// `WeatherBound`'s bindings, read by the fragment stage alone.
-fn weather_entries() -> [BindGroupLayoutEntry; 4] {
+fn weather_entries() -> [BindGroupLayoutEntry; 6] {
     [
         BindGroupLayoutEntry {
             binding: 36,
@@ -1992,6 +1999,22 @@ fn weather_entries() -> [BindGroupLayoutEntry; 4] {
             binding: 39,
             visibility: ShaderStages::FRAGMENT,
             ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 40,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 41,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
     ]
@@ -2075,6 +2098,7 @@ impl OdysseyMaterial {
             params: *self.weather.as_deref()?,
             rain_map: crate::rain::RAIN_MAP,
             rain_map_params: crate::rain::RAIN_MAP_PARAMS,
+            puddle_map: crate::rain::PUDDLE_MAP,
         })
     }
 }
