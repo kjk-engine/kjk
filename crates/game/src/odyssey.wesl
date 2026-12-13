@@ -6616,6 +6616,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     }
 }
+@if(HAS_HEIGHT_MAP) {
     // Ultra's ray-traced direct light draws this surface (`rt_direct_sample`).
     var rt_direct_on = false;
 @if(RAY_QUERIES) {
@@ -6667,6 +6668,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
     }
 }
+}
     if enhanced && !water && !opaque_water {
         // The colour so far is the games' own, worked out on stored values
         // and stopped at 1. A fight's lights are added to it as linear
@@ -6676,9 +6678,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // light would. A fragment that no fight's light reaches keeps its
         // stored colour bit for bit.
         var extra = vec3<f32>(0.0);
+@if(HAS_HEIGHT_MAP) {
         let surface_vis = contact_vis * parallax_vis * height_occ;
         let hdr_over = (baked_over + hybrid_over) * surface_vis;
         pbr_spec = pbr_spec * (contact_vis * parallax_vis * height_spec_occ);
+} @else {
+        let surface_vis = contact_vis;
+        let hdr_over = (baked_over + hybrid_over) * contact_vis;
+        pbr_spec = pbr_spec * contact_vis;
+}
         if surface_vis < 0.999 {
             let keep_glow = min(self_lit, colour);
             let cs_gamma = pow(max(surface_vis, 1e-4), 1.0 / 2.2);
@@ -6706,7 +6714,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let local_luma = ext_luma;
             let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
             let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
+@if(HAS_HEIGHT_MAP) {
             extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
+} @else {
+            extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
+}
         }
         // A shiny surface also mirrors the light itself. The texture's
         // alpha masks that as it masks the env map.
@@ -6721,6 +6733,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let dbg_dyn = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
             return vec4<f32>(sanitize_hdr(dbg_dyn.rgb * dbg_dyn.w), 1.0);
         }
+@if(!HAS_HEIGHT_MAP) {
+        let rt_direct_on = lit && linear_output
+            && (lights.enhanced & RT_DIRECT_BIT) != 0u
+            && (rt_direct.header.dims_flags.z & 1u) != 0u
+            && !is_room_emissive
+            && (params.flags & ON_TOP) == 0u
+            && (params.flags & ROOM) != 0u
+            && (params.flags & PROBED) == 0u;
+}
         if rt_direct_on {
             rt_handled = true;
             let room = mesh_room(in.instance_index);
@@ -6784,7 +6805,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 return vec4<f32>(sanitize_hdr(rt_irrad), 1.0);
             }
             var rt_dir_mod = 1.0;
+@if(HAS_HEIGHT_MAP) {
             var rt_vis = contact_vis;
+} @else {
+            let rt_vis = contact_vis;
+}
             let rt_dom_len = length(rt_dom);
             if pbr_on && raw_has_normal && rt_dom_len > 0.01 {
                 let d_dir = rt_dom / rt_dom_len;
@@ -6844,10 +6869,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let local_luma = dot(rt_irrad + gi_lin, LUMA);
                 let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
+@if(HAS_HEIGHT_MAP) {
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
+} @else {
+                rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
+}
             }
+@if(HAS_HEIGHT_MAP) {
             rt_spec = rt_spec * height_spec_occ;
             var rt_lit = (rt_irrad * rt_dir_mod * rt_vis + gi_lin) * height_occ;
+} @else {
+            var rt_lit = rt_irrad * rt_dir_mod * rt_vis + gi_lin;
+}
             if dark_room_light() > 0.001 {
                 let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
                 rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
@@ -7085,13 +7118,15 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             } else if pbr.roughness < 0.34 {
                 ssr_refl = clamp((0.34 - pbr.roughness) * 1.45, 0.0, 0.36);
             }
-            var ssr_rough = pbr.roughness;
 @if(HAS_PAINT_COAT) {
+            var ssr_rough = pbr.roughness;
             // A coat mirrors what is around it, however rough the paint under
             // it is. Its reflection grows with its share, with no edge where
             // a soft paint mask crosses a threshold.
             ssr_refl = max(ssr_refl, coat.x * COAT_SSR);
             ssr_rough = mix(ssr_rough, min(ssr_rough, coat.y), smoothstep(0.05, 0.4, coat.x));
+} @else {
+            let ssr_rough = pbr.roughness;
 }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), 0.0, 15.0));

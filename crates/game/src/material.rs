@@ -1648,8 +1648,9 @@ pub struct OdysseyMaterial {
     pub dir_lightmap: Option<Handle<Image>>,
     /// Its glow map, height map and paint coat (`material_maps`), when its
     /// texture has any of them. A material without them binds what
-    /// `OdysseyBound` binds and nothing more.
-    pub maps: Option<MaterialMaps>,
+    /// `OdysseyBound` binds and nothing more. Boxed, so a material without
+    /// them is one pointer larger, not the size of the maps.
+    pub maps: Option<Box<MaterialMaps>>,
     pub surface: Surface,
     /// Its back faces are not drawn (reone and xoreos cull a KOTOR mesh's
     /// back faces, a decal texture's excepted): a camera behind a wall or
@@ -2259,8 +2260,9 @@ impl OdysseyMaterial {
     /// (`material_maps::MaterialMaps`). A material given none of them stays
     /// as it was.
     pub fn maps(mut self, maps: Option<MaterialMaps>) -> OdysseyMaterial {
-        self.maps =
-            maps.filter(|maps| maps.emissive.is_some() || maps.height.is_some() || maps.coat);
+        self.maps = maps
+            .filter(|maps| maps.emissive.is_some() || maps.height.is_some() || maps.coat)
+            .map(Box::new);
         self
     }
 
