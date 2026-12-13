@@ -295,6 +295,10 @@ fn judged_from() -> vec3<f32> {
     return view.world_position;
 }
 
+@if(!PREPASS_PIPELINE && GRASS_CONTACT) {
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
+}
+
 @if(!GRASS_SHAPED) {
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
@@ -374,9 +378,6 @@ struct ShapedTuft {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> tuft_list: array<ShapedTuft>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> shape_list: ShapeList;
-@if(!PREPASS_PIPELINE && GRASS_CONTACT) {
-@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
-}
 
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
