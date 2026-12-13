@@ -1374,6 +1374,7 @@ impl Plugin for SimHostPlugin {
                         // so the command takes its run and its turn once a frame.
                         .after(crate::camera_tune::Steered)
                         .after(crate::bar_view::Used)
+                        .after(crate::holster_view::Holstered)
                         .after(crate::wheel_view::Released),
                     note_doors,
                     forget_world_tick,
@@ -2125,8 +2126,15 @@ impl Controls {
 /// (`Command::aim`, set by `play_view` from its camera's ray; none while no
 /// camera of the player's looks): every own command carries it, so its
 /// shots go where the screen's middle looks.
+///
+/// The second number is the hold bits the view adds to every own command
+/// (`sim::holds`, `play_view::own_holds`). `KEEP_OUT` is always held, so
+/// the weapon in hand is not put away after a fight. `LOWERED` is held in
+/// the low ready (`holster_view`). `EYES` is held while the player looks
+/// through the character's own eyes, so a gun raised to the eye fires along
+/// its sights.
 #[derive(Resource, Default)]
-pub struct CameraAim(pub [i8; 3]);
+pub struct CameraAim(pub [i8; 3], pub u16);
 
 /// The player's command in `kjk play`: the mouse looks, WASD moves (or the
 /// pad's stick, as far as it is pushed: `pad::step`), space
@@ -2168,8 +2176,13 @@ pub(crate) fn player_command(
         (held(Action::Attack), buttons::ATTACK),
         (held(Action::AltAttack), buttons::ALT_ATTACK),
         // With a single blade, the next-feat key is the saber style key.
+        // While Orbit is held on a gamepad chord (`LB + DPadLeft`), defer
+        // `SABER_STYLE` until `pressed` fires on release so free-look doesn't
+        // cycle saber styles on frame 1.
         (
-            held(Action::SaberStyle) || held(Action::NextFeat) && hand.single_blade,
+            actions.pressed(Action::SaberStyle)
+                || (held(Action::SaberStyle) && !held(Action::Orbit))
+                || held(Action::NextFeat) && hand.single_blade,
             buttons::SABER_STYLE,
         ),
         (held(Action::Stealth), buttons::STEALTH),
@@ -4299,6 +4312,7 @@ fn advance(
         let own = match (&authority.source, &authority.driver, own) {
             (Source::Live { .. }, Driver::Player(_), Some(command)) => Some(Command {
                 aim: camera_aim.0,
+                holds: command.holds | camera_aim.1,
                 ..command
             }),
             (_, _, own) => own,

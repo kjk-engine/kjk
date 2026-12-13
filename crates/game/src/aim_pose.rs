@@ -419,8 +419,11 @@ pub(crate) fn lift(
 ) -> Lift {
     let after_shot =
         !seat && last_shot_ms.is_some_and(|shot| (0.0..OTHERS_HOLD_MS).contains(&(now_ms - shot)));
+    // The sim's own easing of its raise (the same smootherstep as `eased`):
+    // a shot's muzzle moves onto the crosshair line as far as the gun is
+    // held up here (`sim::shot_muzzle`).
     if seat && shooting.aim > 0 {
-        Lift::Level(eased(shooting.aim_share()))
+        Lift::Level(shooting.raised())
     } else if shooting.charging_from.is_some() {
         Lift::Timed
     } else if after_shot {

@@ -56,7 +56,7 @@ pub struct BarUse {
     /// The button bits the slot in use holds down (`sim::input::buttons`).
     pub buttons: u16,
     /// The hold bits the slot in use holds down (`sim::holds`).
-    pub holds: u8,
+    pub holds: u16,
     /// The actions the slot in use sends this frame.
     pub actions: Vec<Action>,
     /// The slot in use, from 0, whether or not the character can use what

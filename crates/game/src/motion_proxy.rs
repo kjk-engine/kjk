@@ -21,6 +21,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling, RenderLayers, VisibilitySystems};
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
+use bevy::mesh::MeshTag;
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
@@ -29,6 +30,10 @@ use console::{DumpDue, DumpFacts};
 
 use crate::material::{MotionFacts, OdysseyMaterial};
 use crate::prepasses::Prepasses;
+
+/// System set covering `motion_proxy`'s spawn and sync systems (`stand_in`, `follow`).
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct ProxiesSynced;
 
 pub struct MotionProxyPlugin;
 
@@ -41,6 +46,7 @@ impl Plugin for MotionProxyPlugin {
                 // before the frame's visibility and asset changes are taken.
                 (stand_in, follow)
                     .chain()
+                    .in_set(ProxiesSynced)
                     .after(TransformSystems::Propagate)
                     .after(VisibilitySystems::VisibilityPropagate)
                     .before(VisibilitySystems::CheckVisibility)
@@ -124,6 +130,7 @@ type Source = (
     &'static InheritedVisibility,
     Option<&'static RenderLayers>,
     Option<&'static Aabb>,
+    Option<&'static MeshTag>,
     Has<NoFrustumCulling>,
     Has<NoAutoAabb>,
     Has<Proxied>,
@@ -164,6 +171,7 @@ fn stand_in(
         shown,
         layers,
         aabb,
+        tag,
         unculled,
         fixed_box,
         has_proxy,
@@ -179,12 +187,12 @@ fn stand_in(
             }
             continue;
         }
-        if has_proxy {
-            continue;
-        }
         let Some(proxy_material) = proxies.of(&material.0, &mut materials) else {
             continue;
         };
+        if has_proxy {
+            continue;
+        }
         let mut proxy = commands.spawn((
             MotionProxy { of: entity },
             Mesh3d(mesh.0.clone()),
@@ -192,6 +200,11 @@ fn stand_in(
             *global,
             *shown,
         ));
+        if let Some(tag) = tag
+            && tag.value & crate::first_person::NEAR_CUT_TAG != 0
+        {
+            proxy.insert(MeshTag::new(crate::first_person::NEAR_CUT_TAG));
+        }
         if let Some(skin) = skin {
             proxy.insert(skin.clone());
         }
@@ -221,6 +234,7 @@ fn follow(
         Option<&mut SkinnedMesh>,
         &mut GlobalTransform,
         &mut InheritedVisibility,
+        Option<&MeshTag>,
         Has<NoFrustumCulling>,
     )>,
     sources: Query<Source, Without<MotionProxy>>,
@@ -228,7 +242,7 @@ fn follow(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     mut commands: Commands,
 ) {
-    for (entity, proxy, mut mesh, mut material, skin, mut global, mut shown, unculled) in
+    for (entity, proxy, mut mesh, mut material, skin, mut global, mut shown, proxy_tag, unculled) in
         &mut proxies
     {
         let Ok((
@@ -240,6 +254,7 @@ fn follow(
             its_shown,
             _,
             _,
+            its_tag,
             its_unculled,
             _,
             _,
@@ -275,6 +290,15 @@ fn follow(
         }
         if its_unculled && !unculled {
             proxy.insert(NoFrustumCulling);
+        }
+        let wants_cut =
+            its_tag.is_some_and(|tag| tag.value & crate::first_person::NEAR_CUT_TAG != 0);
+        let has_cut =
+            proxy_tag.is_some_and(|tag| tag.value & crate::first_person::NEAR_CUT_TAG != 0);
+        if wants_cut && !has_cut {
+            proxy.insert(MeshTag::new(crate::first_person::NEAR_CUT_TAG));
+        } else if !wants_cut && has_cut {
+            proxy.remove::<MeshTag>();
         }
     }
     if dump_due.0 {

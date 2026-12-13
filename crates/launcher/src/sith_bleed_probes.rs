@@ -837,7 +837,7 @@ fn cast_key(data: &Bleed) -> Ran {
         };
         let mut buttons = 0u16;
         let mut force = 0u16;
-        let mut holds = 0u8;
+        let mut holds = 0u16;
         let mut input = sim::TickInput::default();
         if let Some(used) = used {
             if used.force.is_some() || !used.actions.is_empty() {

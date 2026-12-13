@@ -147,7 +147,7 @@ impl Shelf {
     }
 
     /// The [`crate::input::holds`] bit that uses the kind.
-    pub fn holds(self) -> u8 {
+    pub fn holds(self) -> u16 {
         match self {
             Shelf::Launcher => crate::input::holds::LAUNCHER,
             _ => 0,

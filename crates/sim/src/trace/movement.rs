@@ -68,7 +68,7 @@ struct Keys {
 /// Button names (`b=attack+walk`), or a number, with the `Command::holds`
 /// bits the names also press. The word `alt` holds the alternate attack and
 /// a blaster's aim. The word `feat` holds a blaster's feat attack.
-fn button_bits(word: &str) -> Result<(u16, u8), String> {
+fn button_bits(word: &str) -> Result<(u16, u16), String> {
     if let Ok(bits) = word.parse::<u16>() {
         return Ok((bits, 0));
     }

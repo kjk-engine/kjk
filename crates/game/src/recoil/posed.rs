@@ -105,9 +105,9 @@ impl Head {
 /// A model's meshes (Carth's body, or his head) moved by its bones as the
 /// renderer moves them: each vertex by up to four nodes, by their weights.
 /// Also the meshes' triangles.
-struct Skin {
+pub(crate) struct Skin {
     vertices: Vec<Vertex>,
-    triangles: Vec<[usize; 3]>,
+    pub(crate) triangles: Vec<[usize; 3]>,
     /// Each node's place in the model's space at rest.
     rest: Vec<(Vec3, Quat)>,
 }
@@ -124,7 +124,7 @@ struct Vertex {
 impl Skin {
     /// The meshes of `ir` whose nodes stand at `rest`. A mesh with no skin
     /// moves with its own node.
-    fn new(ir: &asset_odyssey::model::ModelIr, rest: Vec<(Vec3, Quat)>) -> Skin {
+    pub(crate) fn new(ir: &asset_odyssey::model::ModelIr, rest: Vec<(Vec3, Quat)>) -> Skin {
         let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
         for mesh in &ir.meshes {
             let place = crate::scene::to_mat4(&ir.nodes[mesh.node].world);
@@ -178,7 +178,7 @@ impl Skin {
     }
 
     /// Each vertex's place and normal on the body posed as `globals`.
-    fn posed(&self, globals: &[(Vec3, Quat)]) -> Vec<(Vec3, Vec3)> {
+    pub(crate) fn posed(&self, globals: &[(Vec3, Quat)]) -> Vec<(Vec3, Vec3)> {
         (self.vertices.iter())
             .map(|vertex| {
                 let total: f32 = vertex.bones.iter().map(|bone| bone.1).sum();
@@ -402,15 +402,22 @@ fn aim(
         muzzle: shape.muzzle,
         barrel: shape.barrel,
         up: shape.up,
+        upright: Vec3::Z,
         support: support.map(|share| shape.foregrip(share)),
+        support_way: asset_ja::rig::SupportWay::Under,
+        support_free: 0.0,
         butt: support.map(|_| (shape.seat, raise)),
+        elbow: None,
+        view: None,
         forward: 0.0,
         kick: (push.up_deg.to_radians(), push.back_m),
+        kick_pivot: push.pivot,
         shoulder: push.shoulder_deg.to_radians(),
         chest: push.chest_deg.to_radians(),
         weight: 1.0,
         hold: None,
         stow: None,
+        ease: None,
     }
 }
 
@@ -429,6 +436,9 @@ struct Shooter<'a> {
     /// The body's right axis and its forward axis (the model's space).
     right: Vec3,
     forward: Vec3,
+    /// The right hand's gun carried at ease (`asset_ja::rig::Ease`), as a
+    /// body seen from outside carries it. None for a gun held up to aim.
+    ease: Option<asset_ja::rig::Ease>,
 }
 
 impl<'a> Shooter<'a> {
@@ -458,6 +468,7 @@ impl<'a> Shooter<'a> {
             targets,
             right,
             forward,
+            ease: None,
         })
     }
 
@@ -489,11 +500,12 @@ impl<'a> Shooter<'a> {
             }),
             shots: Shots {
                 last: [shot, None],
-                before: [None; 2],
+                ..Shots::NONE
             },
             streak: Streak::default(),
             raise,
             looked_through: false,
+            eye_gun: EyeGun::Pistol,
             alive: true,
         }
     }
@@ -518,13 +530,16 @@ impl<'a> Shooter<'a> {
                 } else {
                     Push::default()
                 };
-                aim(
-                    side,
-                    shape,
-                    (self.targets[hand], firing.raise),
-                    push,
-                    support,
-                )
+                Aim {
+                    ease: self.ease.filter(|_| hand == 0),
+                    ..aim(
+                        side,
+                        shape,
+                        (self.targets[hand], firing.raise),
+                        push,
+                        support,
+                    )
+                }
             })
             .collect();
         let retargeter = &scene.body.retargeter;
@@ -749,7 +764,7 @@ fn rest_turn(scene: &Scene, node: usize) -> Quat {
 }
 
 /// Each node's place in the model's space at rest (position, rotation).
-fn rest_places(rest: &[(Option<usize>, Vec3, Quat)]) -> Vec<(Vec3, Quat)> {
+pub(crate) fn rest_places(rest: &[(Option<usize>, Vec3, Quat)]) -> Vec<(Vec3, Quat)> {
     let mut places: Vec<Option<(Vec3, Quat)>> = vec![None; rest.len()];
     fn of(
         node: usize,
@@ -893,11 +908,19 @@ fn barycentric(near: Vec3, [a, b, c]: [Vec3; 3]) -> [f32; 3] {
     [share(b, c), share(c, a), share(a, b)]
 }
 
-/// The least clearance (metres) a forearm keeps from the chest. With the
-/// elbow out to the side at about shoulder height, the trigger hand's wrist
-/// sinks into the chest: up to 0.6 cm aimed level and 1.5 cm aimed 10
-/// degrees down, where the chest bows toward the target.
+/// The least clearance (metres) the support arm's forearm keeps from the
+/// chest.
 const FOREARM_CLEAR: f32 = -0.016;
+/// The least clearance (metres) the trigger arm's forearm keeps from the
+/// chest. The trigger elbow points down (`asset_ja::rig::ELBOW_UP_DEG`), and
+/// the forearm lies against the chest. It goes 4.1 cm into the chest's
+/// surface aimed level, 4.4 cm aimed 10 degrees up and 3.4 cm aimed 10
+/// degrees down.
+const TRIGGER_FOREARM_CLEAR: f32 = -0.05;
+/// The furthest (degrees) the trigger arm's upper arm stands from hanging
+/// straight down while the rifle is raised. It stands 41 to 43 degrees from
+/// hanging straight down.
+const TRIGGER_ELBOW_FROM_DOWN_MOST: f32 = 50.0;
 /// The least distance (metres) between the arms and the head.
 const ARM_FROM_HEAD: f32 = 0.01;
 /// How far (metres) from the shoulder joint the upper arm is measured from
@@ -908,11 +931,14 @@ const UPPER_ARM_FROM: f32 = 0.12;
 const CLEAR_EVERY: usize = 3;
 
 /// A fully raised blaster rifle on Carth's body aimed level, 10 degrees up
-/// and 10 degrees down, firing once: each forearm stays at least
-/// `FOREARM_CLEAR` outside the chest's mesh, and the arms at least
-/// `ARM_FROM_HEAD` from the head resting on the stock (`welded_head`). The
-/// elbow half of each upper arm, and how high the right elbow stands above
-/// the shoulder joint, are measured but not checked.
+/// and 10 degrees down, firing once. The support arm's forearm stays at
+/// least `FOREARM_CLEAR` outside the chest's mesh, and the trigger arm's at
+/// least `TRIGGER_FOREARM_CLEAR`. The arms stay at least `ARM_FROM_HEAD`
+/// from the head resting on the stock (`welded_head`). The trigger arm's
+/// upper arm stands no further than `TRIGGER_ELBOW_FROM_DOWN_MOST` from
+/// hanging straight down. The elbow half of each upper arm, and how high
+/// the right elbow stands above the shoulder joint, are measured but not
+/// checked.
 fn forearms_clear(scene: &Scene) -> Result<String, String> {
     let node = |name: &str| scene.node(name);
     let torso = [
@@ -952,7 +978,12 @@ fn forearms_clear(scene: &Scene) -> Result<String, String> {
                     UPPER_ARM_FROM,
                 ));
             }
-            failed |= forearm < FOREARM_CLEAR;
+            let least = if side == "right" {
+                TRIGGER_FOREARM_CLEAR
+            } else {
+                FOREARM_CLEAR
+            };
+            failed |= forearm < least;
             lines.push(format!(
                 "the {side} forearm {forearm:.4} m and the elbow half of the upper arm {elbow_half:.4} m"
             ));
@@ -980,6 +1011,7 @@ fn forearms_clear(scene: &Scene) -> Result<String, String> {
         let upper_arm = before[node("rforearm_g")?].0 - before[node("rbicep_g")?].0;
         let elbow = upper_arm.z;
         let from_down = upper_arm.angle_between(Vec3::NEG_Z).to_degrees();
+        failed |= from_down > TRIGGER_ELBOW_FROM_DOWN_MOST;
         seen.push(format!(
             "aimed {pitch}° up: outside the chest by at least {}; the arms at least {head_gap:.4} m from the head; the right elbow {elbow:.4} m above the shoulder joint, its upper arm {from_down:.1}° from hanging straight down",
             lines.join(" and ")

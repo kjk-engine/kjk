@@ -1661,6 +1661,10 @@ pub struct OdysseyMaterial {
     pub motion_only: bool,
     /// A planar dismemberment wound cross-section cap (`wound_cap`).
     pub wound_cap: bool,
+    /// First-person near-eye body cutout (`NEAR_CUT` shader def, enabled only
+    /// on the local player's body meshes while in first person so all other
+    /// opaque meshes compile without `discard` and keep hardware Early-Z).
+    pub near_cut: bool,
     pub listed_quads: bool,
     /// How the mesh is drawn while its alpha is below 1 and while it is 1,
     /// for a mesh whose alpha a clip keys (`Looks`). `None` for the rest.
@@ -2294,6 +2298,7 @@ impl OdysseyMaterial {
             rank: 0.0,
             motion_only: false,
             wound_cap: false,
+            near_cut: false,
             listed_quads: false,
             looks: None,
             on_top: false,
@@ -2631,6 +2636,7 @@ impl OdysseyMaterial {
             base: self.base.as_ref().map(Handle::id),
             surface: self.surface,
             culled: self.culled,
+            near_cut: self.near_cut,
         }
     }
 
@@ -2746,6 +2752,7 @@ pub struct MotionFacts {
     base: Option<AssetId<Image>>,
     surface: Surface,
     culled: bool,
+    near_cut: bool,
 }
 
 /// The flags a surface draws with (`OdysseyMaterial::new`).
@@ -3807,6 +3814,7 @@ pub struct OdysseyKey {
     cut: bool,
     motion_only: bool,
     wound_cap: bool,
+    near_cut: bool,
     on_top: bool,
     /// Non-depth-writing HDR glow marker (`glow.x > 1.5`) read by `legacy_blend`
     /// to keep linear HDR emitters out of the gamma MRT pass.
@@ -3881,6 +3889,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 ),
             motion_only: material.motion_only,
             wound_cap: material.wound_cap,
+            near_cut: material.near_cut,
             on_top: material.on_top,
             glowing: material.params.glow.x > 1.5 && (!depth_write || material.on_top),
             water: material.params.flags & WATER != 0,
@@ -4206,6 +4215,9 @@ impl Material for OdysseyMaterial {
                 if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
                     fragment.shader_defs.push("A2C_PREPASS".into());
                 }
+                if key.near_cut {
+                    fragment.shader_defs.push("NEAR_CUT".into());
+                }
                 canonicalize_shader_defs(&mut fragment.shader_defs);
             }
             return Ok(());
@@ -4350,6 +4362,9 @@ impl Material for OdysseyMaterial {
             }
             if key.alpha_test {
                 fragment.shader_defs.push("ALPHA_TEST".into());
+            }
+            if key.near_cut {
+                fragment.shader_defs.push("NEAR_CUT".into());
             }
             if key.glowing {
                 fragment.shader_defs.push("HDR_GLOW".into());
