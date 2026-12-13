@@ -40,7 +40,7 @@ perf-job keeps its files in a home folder, given by `--home DIR` or by the `KJK_
 - `server/`: the server's folder. `jobs/` holds the waiting job, `results/` the results until perf-job takes them, `status.json` what the server does, `started.json` what it was started with, `logs/` kjk's output with one file per start, `home/` the game's settings, and `work/` kjk's run folder.
 - `server-1/`, `server-2/` and so on: the folders of servers that a job starts for variants with start-up settings or binaries of their own.
 
-When several people or programs share a machine, `--lock CMD` or the `KJK_PERF_LOCK` variable names a lock command. perf-job then runs itself again under that lock before it starts a server or runs a job, as `CMD NAME PERF_JOB ARGS...`, with `KJK_PERF_LOCK_HELD=1` set. Without a lock command, perf-job runs at once.
+When several people or programs share a machine, `--lock CMD` or the `KJK_PERF_LOCK` variable names a lock command. perf-job then runs itself again under that lock before it starts a server or runs a job, as `CMD NAME PERF_JOB ARGS...`, with `KJK_PERF_LOCK_HELD=1` set. A pictures job only draws, so it asks for a shared turn by putting `--shared` before `NAME`. Without a lock command, perf-job runs at once.
 
 ## Areas
 
@@ -73,7 +73,10 @@ Without `--variant`, a job has one variant called base.
 
 Other options of `run`:
 - `--views`: views of the area, separated by commas. The default is every view of the area.
-- `--exe`: the server's binary, in place of `HOME/bin/kjk-server`.
+- `--camera "NAME X Y Z PITCH YAW [FOV]"`: a camera given with the job, in place of the area's views. It is photo mode's camera, with the main character hidden and no interface or corner line. A last word `own` shows the main character. `--camera "NAME own"` is the game's own camera on the main character, with the interface. The option can be given several times.
+- `--cams FILE`: every camera of a camera file whose first word is the area's module. Each line is `AREA NAME` and then the words of a `--camera`. A line that starts with `#` is a comment.
+- `--pictures`: one picture of each view and variant, and no frames recorded. The variants take turns, each over every view, so a shader folder compiles once. The pictures are written to `OUT/NAME/<view>-<variant>.png`, and their paths are printed.
+- `--exe`: the server's binary, in place of `HOME/bin/kjk-server`. The shared server stays loaded on that binary for the next job that names it. When the running server was started with the same binary and the same settings, a job on another area travels there instead of starting the server again.
 - `--frames`: frames recorded per block (default 120).
 - `--blocks`: rounds, that is blocks per variant and view (default 4). More rounds give a steadier answer.
 - `--settle`: frames left out after each switch, once nothing compiles (default 60).
