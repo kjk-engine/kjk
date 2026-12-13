@@ -48,6 +48,8 @@ const PUNCH_THROUGH_CUT: f32 = 0.35;
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: OdysseyParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_sampler: sampler;
+// As `odyssey.wesl` has it (`material::ANIMATED_SLOTS`).
+const ANIMATED_SLOTS: u32 = 1024u;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> animated: array<Animated, 1024>;
 
 // The alpha `odyssey.wesl` draws a fragment with. It is the texture's alpha
@@ -63,7 +65,7 @@ const PUNCH_THROUGH_CUT: f32 = 0.35;
 // clear colour (the area's fog colour) showed through. Tatooine's shrubs
 // looked white because of it (issues 443 and 515).
 fn coverage(in: VertexOutput) -> f32 {
-    let moving = animated[min(params.slot, 1023u)];
+    let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
     let tint = params.tint.a * moving.illum_alpha.a;
 @if(VERTEX_UVS_A) {
     let uv = in.uv + params.uv_offset + moving.uv.xy;
@@ -114,7 +116,9 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
 }
 
 // Leaves out what the surface's main pass does not draw. The texture is
-// read before anything is discarded, as the main pass reads it.
+// read before anything is discarded, as the main pass reads it. A solid
+// surface that is neither near the first-person eye nor two-sided keeps no
+// discard at all, so the early depth test stays on.
 fn cut(in: VertexOutput, front: bool) {
 @if(NEAR_CUT && VERTEX_OUTPUT_INSTANCE_INDEX) {
     let cut_away = near_cut(in.instance_index, in.world_position.xyz);
@@ -122,7 +126,7 @@ fn cut(in: VertexOutput, front: bool) {
     let cut_away = false;
 }
 @if(TWO_SIDED) {
-    let moving = animated[min(params.slot, 1023u)];
+    let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
     let side_off = select(moving.sides.y, moving.sides.x, front) <= 0.0;
 } @else {
     let side_off = false;
@@ -149,9 +153,11 @@ fn cut(in: VertexOutput, front: bool) {
     }
 }
 } @else {
+@if(NEAR_CUT || TWO_SIDED) {
     if cut_away || side_off {
         discard;
     }
+}
 }
 }
 }

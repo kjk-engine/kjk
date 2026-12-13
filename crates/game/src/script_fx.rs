@@ -239,7 +239,7 @@ const SHELL_TINT: f32 = 0.6;
 /// share of its radius from its centre, its box is as deep and as tall as
 /// it is wide to within `SHELL_ROUND`, and its radius is at least
 /// `SHELL_MIN_M`. A flat ring or an open tube is not a bubble.
-const SHELL_THICKNESS: f32 = 0.75;
+const SHELL_INNER_SHARE: f32 = 0.75;
 const SHELL_ROUND: f32 = 0.8;
 const SHELL_MIN_M: f32 = 1.0;
 
@@ -2313,9 +2313,14 @@ fn draw(
             }
             let mut begun = drawing.begin_effects(&mut live.spawned, (now_ms, dt));
             // Another character's bubble, or one the camera no longer
-            // follows, is drawn as KOTOR draws it.
+            // follows, is drawn as KOTOR draws it. A bubble the camera stays
+            // far outside of keeps its own material, drawn from the front.
             let sides = sides.or(live.sides.map(|_| (1.0, 0.0)));
-            if let Some(sides) = sides.filter(|sides| live.sides != Some(*sides))
+            let changes = |sides: &(f32, f32)| match live.sides {
+                None => *sides != (1.0, 0.0),
+                Some(was) => was != *sides,
+            };
+            if let Some(sides) = sides.filter(changes)
                 && drawing.sides(begun.spawned(), live.sides.is_none(), sides)
             {
                 live.sides = Some(sides);
@@ -2475,7 +2480,7 @@ impl Shell {
             (near.min(away), far.max(away))
         });
         let round = size.min_element() >= SHELL_ROUND * size.max_element();
-        (round && radius >= SHELL_MIN_M && near >= SHELL_THICKNESS * radius)
+        (round && radius >= SHELL_MIN_M && near >= SHELL_INNER_SHARE * radius)
             .then_some(Shell { centre, radius })
     }
 

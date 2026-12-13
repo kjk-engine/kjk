@@ -599,8 +599,10 @@ impl Drawing<'_, '_> {
     /// must have begun (`begin_effects`) before the first call. A mesh is
     /// drawn from both sides only once its sides are set. Where no material
     /// plugin runs, or no slot is left, the mesh stays as it was. It
-    /// returns whether the model's meshes stood yet. They do not on the
-    /// frame the model is spawned.
+    /// returns whether every mesh of the model took its sides. None does on
+    /// the frame the model is spawned, before its meshes stand, and none
+    /// does while the slots are all taken. Then the caller calls it again
+    /// as a `first` call.
     pub fn sides(&mut self, spawned: &Spawned, first: bool, (front, back): (f32, f32)) -> bool {
         let Some(animated) = self.animated.as_deref_mut() else {
             return false;
@@ -611,6 +613,7 @@ impl Drawing<'_, '_> {
             Vec::new()
         };
         let meshes = meshes_of(spawned, &self.children, &self.mesh_materials);
+        let mut all = !meshes.is_empty();
         for entity in &meshes {
             let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
                 continue;
@@ -625,15 +628,14 @@ impl Drawing<'_, '_> {
                 }
                 handle.0 = copy;
             }
-            if animated.sides(handle.0.id(), (front, back), &mut self.materials)
-                && first
-                && let Some(mut material) = self.materials.get_mut(&handle.0)
-            {
+            if !animated.sides(handle.0.id(), (front, back), &mut self.materials) {
+                all = false;
+            } else if first && let Some(mut material) = self.materials.get_mut(&handle.0) {
                 material.culled = false;
                 material.sided = true;
             }
         }
-        !meshes.is_empty()
+        all
     }
 
     /// What `spawned`'s clips key beyond places and turns at `now_ms`, `dt`

@@ -4691,7 +4691,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         discard;
     }
 } @else {
-    let side = moving.sides.x;
+    let side = 1.0;
 }
     let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a * side);
 @if(VERTEX_UVS_A) {
