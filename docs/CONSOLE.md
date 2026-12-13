@@ -257,11 +257,17 @@ Save the next settled frame as NAME.png in the run folder.
 
 Available: --cmds scripts only. Example: `screenshot hall`
 
-### `film TIME [NAME]`
+### `film TIME [NAME] [FPS]`
 
-Capture every frame for TIME (real time) as raw RGB to NAME.rgb.
+Capture every frame for TIME (real time) as raw RGB to NAME.rgb. With FPS (like 30fps, from 16 to 120), the game's time moves exactly 1/FPS of a second for each frame, and the film clock starts again at 0.
 
-Available: --cmds scripts only. Example: `film 8s fight`
+Available: --cmds scripts only. Example: `film 80s pad 30fps`
+
+### `path FILE`
+
+Move the camera along the keys of FILE on the film clock, which starts at 0, or let it go with "path off".
+
+Available: --cmds scripts only. Example: `path keys.txt`
 
 ### `dump [NAME]`
 

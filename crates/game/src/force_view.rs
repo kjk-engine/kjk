@@ -303,7 +303,7 @@ fn draw(
     let eye = view.eye();
     let mut batches = BTreeMap::new();
     for (entity, t) in casters {
-        let (Some(fighter), Some(ps)) = (entity.fighter, entity.player) else {
+        let (Some(fighter), Some(ps)) = (entity.fighter.as_ref(), entity.player.as_ref()) else {
             continue;
         };
         if !fighter.alive() {
@@ -323,7 +323,7 @@ fn draw(
                 .and_then(|spots| spots[location as usize])
                 .and_then(|node| places.get(node).ok())
                 .map_or_else(
-                    || Vec3::from_array(sim::combat::mind::chest(&ps)),
+                    || Vec3::from_array(sim::combat::mind::chest(ps)),
                     |place| to_game * place.translation() / UNIT,
                 )
         };

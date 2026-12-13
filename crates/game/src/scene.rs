@@ -459,6 +459,7 @@ impl Plugin for ScenePlugin {
             );
         }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,
@@ -2700,6 +2701,11 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
+        let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
+            crate::room_flat_light::light(&placed.ir, &placed.ir.meshes, self.irs)
+        } else {
+            Vec::new()
+        };
         for (part_index, part) in placed.ir.meshes.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -2719,6 +2725,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
+            let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
                 dynamic: &dyn_nodes,
@@ -3045,11 +3052,30 @@ impl<'t> Spawner<'t> {
         } else {
             0.0
         };
+        let own_glow = material::decal_glow(part.self_illum, diffuse);
+        // In a room, `light` is the bake's light that `room_flat_light`
+        // found for a mesh without a lightmap. A mesh that has a look of its
+        // own keeps it instead (`room_flat_light::takes_light`). A mesh that
+        // takes the light shows it in place of its dim grey glow, which
+        // would only add to it.
+        let light = light.filter(|_| {
+            !is_room
+                || crate::room_flat_light::takes_light(
+                    own_glow,
+                    switched > 0.0,
+                    [classic_surface, enhanced_surface]
+                        .iter()
+                        .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten)),
+                )
+        });
+        let flat_lit = is_room && light.is_some();
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
+            } else if flat_lit {
+                [0.0; 3]
             } else {
-                material::decal_glow(part.self_illum, diffuse)
+                own_glow
             },
             ambient: part.ambient,
             diffuse: part.diffuse,
@@ -3446,7 +3472,21 @@ impl<'t> Spawner<'t> {
                 let (parent_entity, local_xform) =
                     node_parent(model_root, nodes, rest_xforms, part.node);
                 for piece in &pieces {
-                    let mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    if let Some(light) = &light {
+                        // The piece's vertices, in the order `odyssey_mesh`
+                        // numbers them.
+                        let mut seen = std::collections::BTreeSet::new();
+                        let colours: Vec<[f32; 4]> = (piece.iter())
+                            .filter(|&&corner| seen.insert(corner))
+                            .map(|&corner| {
+                                light
+                                    .get(corner as usize)
+                                    .map_or([1.0; 4], |[r, g, b]| [*r, *g, *b, 1.0])
+                            })
+                            .collect();
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+                    }
                     let child = commands
                         .spawn((
                             Mesh3d(stores.meshes.add(mesh)),
@@ -3460,6 +3500,7 @@ impl<'t> Spawner<'t> {
                     commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
+                tally.vertex_lit += usize::from(light.is_some());
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
                 return Vec::new();

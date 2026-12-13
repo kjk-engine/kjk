@@ -973,11 +973,12 @@ fn play(
         .filter(|entity| {
             entity
                 .player
+                .as_ref()
                 .is_some_and(|player| player.events & sim::motion::events::LAND != 0)
         })
         .map(|entity| entity.id)
         .collect();
-    let module = swap.level.module().cloned();
+    let module = swap.level.module();
     if ambience.generation != Some(swap.generation) {
         ambience.generation = Some(swap.generation);
         ambience.area = None;

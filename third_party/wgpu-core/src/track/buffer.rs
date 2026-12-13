@@ -91,8 +91,12 @@ impl BufferUsageScope {
         strict_assert!(index < self.state.len());
         self.metadata.tracker_assert_in_bounds(index);
     }
+    /// kjk: resets only the members' states, keeping the table's length
+    /// (`ResourceMetadata::clear`).
     pub fn clear(&mut self) {
-        self.state.clear();
+        for index in self.metadata.owned_indices() {
+            self.state[index] = BufferUses::empty();
+        }
         self.metadata.clear();
     }
 
@@ -303,6 +307,22 @@ impl BufferTracker {
         }
     }
 
+    pub(crate) fn set_ordered_uses_mask(&mut self, ordered_uses_mask: BufferUses) {
+        self.ordered_uses_mask = ordered_uses_mask;
+    }
+
+    /// kjk: empties the tracker for `track::Tracker`'s pool. Only the members'
+    /// states are reset, to what `set_size` fills new entries with.
+    pub(crate) fn clear(&mut self, ordered_uses_mask: BufferUses) {
+        for index in self.metadata.owned_indices() {
+            self.start[index] = BufferUses::empty();
+            self.end[index] = BufferUses::empty();
+        }
+        self.metadata.clear();
+        self.temp.clear();
+        self.ordered_uses_mask = ordered_uses_mask;
+    }
+
     fn tracker_assert_in_bounds(&self, index: usize) {
         strict_assert!(index < self.start.len());
         strict_assert!(index < self.end.len());
@@ -499,6 +519,9 @@ impl BufferTracker {
                 )
             };
 
+            // kjk: the scope's `clear` resets only its members, so a removed
+            // member's state is reset here.
+            scope.state[index] = BufferUses::empty();
             unsafe { scope.metadata.remove(index) };
         }
     }

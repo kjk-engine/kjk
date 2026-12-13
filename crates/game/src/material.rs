@@ -993,6 +993,9 @@ pub struct AreaLight {
     /// Its bake asks for its rooms' surfaces with no lightmap to be dark
     /// (`DARK_UNLIT`, `unlit.txt` in the bake's folder).
     pub dark_unlit: bool,
+    /// It is drawn with its bake (`LoadedScene::baked`), so its rooms'
+    /// meshes without a lightmap take the bake's light (`room_flat_light`).
+    pub baked: bool,
     /// The area's fitted lights shine (`fitted_lights::wanted_in`), so a
     /// room's lamp that the files do not set to glow may glow
     /// (`fitted_lights::switched_on`).
@@ -1008,6 +1011,7 @@ impl AreaLight {
             shadowed: false,
             probed: false,
             dark_unlit: false,
+            baked: false,
             fitted: false,
         }
     }
@@ -1059,8 +1063,9 @@ impl Plugin for OdysseyMaterialPlugin {
         );
         // The same source under a second name. A shader registered under
         // the first name would replace the particles' own.
-        let listed_quads = crate::shader_checks::wesl(
+        let listed_quads = crate::shader_checks::wesl_from(
             include_str!("particles.wesl"),
+            "particles.wesl",
             "particles_listed_quads.wesl",
         );
         let _ = app

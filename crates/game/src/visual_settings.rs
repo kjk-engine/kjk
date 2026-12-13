@@ -362,9 +362,11 @@ fn parse_f32_clamped(value: &str, min: f32, max: f32) -> Option<f32> {
 
 impl EnvOverrides {
     /// Cached process-wide overrides read once at startup.
+    /// The perf server can change them while kjk runs (`live_env`); each
+    /// change leaks one small copy.
     pub fn global() -> &'static Self {
-        static ENV: OnceLock<EnvOverrides> = OnceLock::new();
-        ENV.get_or_init(|| Self::parse_from(|key| std::env::var(key).ok()))
+        static ENV: crate::live_env::Cached<&'static EnvOverrides> = crate::live_env::Cached::new();
+        ENV.get(|| Box::leak(Box::new(Self::parse_from(crate::live_env::var))))
     }
 
     /// Parses overrides from a lookup function (pure, testable in probes).
