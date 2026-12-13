@@ -144,6 +144,11 @@ const VERTEX_LIT: u32 = 16;
 /// grass (`GrassPatch::ground_lightmap`), not its walkmesh's. Only the Ultra
 /// path takes it; the other paths draw the patch as one with no lightmap.
 const GROUND_LIGHTMAP: u32 = 32;
+/// The shaped grass draws each plant kind in its flat colour (`FloraView`).
+const FLAT_KINDS: u32 = 64;
+/// The shaped grass draws each layer in the colour of its height
+/// (`FloraView`).
+const FLAT_LAYERS: u32 = 128;
 /// How far the bounds stand out round the tufts, in quad sizes, at the
 /// least: a top edge 1.2 quads tall.
 const REACH_QUADS: f32 = 1.2;
@@ -184,6 +189,7 @@ impl Plugin for GrassPlugin {
         ))
         .init_resource::<GrassContact>()
         .init_resource::<FloraRedraw>()
+        .init_resource::<FloraView>()
         .add_systems(
             Update,
             // Before the warm-up, which reads the patches' meshes.
@@ -197,6 +203,7 @@ impl Plugin for GrassPlugin {
                 option.before(show),
                 show.after(scene::RoomsCulled),
                 contact_mode.before(twins),
+                flora_view,
                 twins,
                 blow,
             ),
@@ -208,6 +215,59 @@ impl Plugin for GrassPlugin {
 /// scene changing (`viewer::rebuild_flora`): the grass is spawned again.
 #[derive(Resource, Default)]
 pub struct FloraRedraw(pub u64);
+
+/// How the shaped grass is drawn: as plants, or as a map of the plants,
+/// unlit and with no fade, for a look at where each grows. The game always
+/// draws plants. kjk Studio's `flora view` command chooses.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloraView {
+    #[default]
+    Plants,
+    /// Each layer in the colour of its height: feet pale green, hips
+    /// yellow, head red, above blue.
+    Layers,
+    /// Each plant kind in its flora file's `map` colour.
+    Kinds,
+}
+
+impl FloraView {
+    /// Its flags in `GrassParams::shape.w`.
+    fn flags(self) -> u32 {
+        match self {
+            FloraView::Plants => 0,
+            FloraView::Layers => FLAT_LAYERS,
+            FloraView::Kinds => FLAT_KINDS,
+        }
+    }
+}
+
+/// The view's flags put in every shaped patch's material when the view
+/// changes or a patch is spawned.
+fn flora_view(
+    view: Res<FloraView>,
+    added: Query<(), Added<GrassShaped>>,
+    patches: Query<&MeshMaterial3d<GrassMaterial>, With<GrassShaped>>,
+    mut materials: ResMut<Assets<GrassMaterial>>,
+) {
+    if !view.is_changed() && added.is_empty() {
+        return;
+    }
+    let wanted = view.flags();
+    for material in &patches {
+        let Some(flags) = materials
+            .get(&material.0)
+            .map(|material| material.params.shape.w as u32)
+        else {
+            continue;
+        };
+        let flags_now = (flags & !(FLAT_KINDS | FLAT_LAYERS)) | wanted;
+        if flags_now != flags
+            && let Some(mut material) = materials.get_mut(&material.0)
+        {
+            material.params.shape.w = flags_now as f32;
+        }
+    }
+}
 
 /// A room's grass mesh: the room's index in `LoadedScene::rooms`.
 #[derive(Component)]

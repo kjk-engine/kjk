@@ -270,9 +270,26 @@ const KIND_WIDEN: u32 = 8u;
 // draws each kind in its flat colour (the flora file's `map`), and
 // `FLAT_LAYERS` each layer in the colour of its height: feet pale green,
 // hips yellow, head red, above blue. The cards on the ground under the
-// carpet's kinds are dark green. Both off in the game.
-const FLAT_KINDS: bool = false;
-const FLAT_LAYERS: bool = false;
+// carpet's kinds are dark green. Both off in the game; `grass::FloraView`
+// turns one on through `GrassParams::shape.w`, for the shaped grass alone.
+const FLAT_KINDS: u32 = 64u;
+const FLAT_LAYERS: u32 = 128u;
+
+fn flat_kinds() -> bool {
+    var on = false;
+@if(GRASS_SHAPED) {
+    on = (u32(grass.shape.w) & FLAT_KINDS) != 0u;
+}
+    return on;
+}
+
+fn flat_layers() -> bool {
+    var on = false;
+@if(GRASS_SHAPED) {
+    on = (u32(grass.shape.w) & FLAT_LAYERS) != 0u;
+}
+    return on;
+}
 
 fn tier_colour(tier: f32) -> vec3<f32> {
     switch u32(tier + 0.5) {
@@ -615,7 +632,7 @@ fn base_of(world_from_local: mat4x4<f32>, vertex: Vertex) -> vec3<f32> {
 /// The cluster's alpha at `base`: whole to the near radius² `near2`,
 /// nothing at the far one `far2`.
 fn fade_at(base: vec3<f32>, near2: f32, far2: f32) -> f32 {
-    if FLAT_KINDS || FLAT_LAYERS {
+    if flat_kinds() || flat_layers() {
         return 1.0;
     }
     let to_eye = base - judged_from();
@@ -626,7 +643,7 @@ fn fade_at(base: vec3<f32>, near2: f32, far2: f32) -> f32 {
 /// Whether the cluster at `base` is past the far radius² `far2`: then its
 /// corners go to one point and nothing is drawn.
 fn beyond(base: vec3<f32>, far2: f32) -> bool {
-    if FLAT_KINDS || FLAT_LAYERS {
+    if flat_kinds() || flat_layers() {
         return false;
     }
     let to_eye = base - judged_from();
@@ -1128,12 +1145,12 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var own = texel.rgb;
 @if(GRASS_SHAPED) {
     own = own * in.tint;
-    if FLAT_KINDS || FLAT_LAYERS {
+    if flat_kinds() || flat_layers() {
         if (in.kind & ON_GROUND) != 0u {
             return vec4<f32>(0.18, 0.32, 0.14, 1.0);
         }
         let kind = shape_list.kinds[in.kind & 31u];
-        if FLAT_LAYERS {
+        if flat_layers() {
             return vec4<f32>(tier_colour(kind.map.w), 1.0);
         }
         return vec4<f32>(kind.map.rgb, 1.0);
