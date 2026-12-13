@@ -782,6 +782,7 @@ mod wasm_tests {
         module.section(&code);
 
         let bytes = module.finish();
+        use wasm_host::{Guest, GuestHandle, Host, WasmCombatTick, validate};
         let wasm_host = Host::with_cache(None).expect("host");
         let validated = validate("test.paging", &bytes).expect("valid paging wasm");
         let guest = Guest::load_with(&wasm_host, &validated, &[]).expect("load paging wasm");

@@ -18,7 +18,6 @@ pub use mod_abi::sim_v7::{
     cc_flags, combat_ctx_flags, combat_log_category, combatant_flags, exchange_flags,
     feedback_kind, relation, sheet_flags, temp_mod_flags, weapon_flags, weapon_flags_ext,
 };
-#[cfg(feature = "wasm")]
 pub use mod_abi::view::{
     ViewEntity, ViewFrameInfo, ViewInputState, ViewScreenPoint, ViewUiEvent, WorldPickResult,
     cursor_icon, entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind, pointer_flags,
@@ -35,15 +34,8 @@ pub use sim::hooks::{
 };
 pub use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 pub use vfs::Game;
-#[cfg(feature = "wasm")]
-pub use wasm_host::{
-    CompiledView, Guest, GuestHandle, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput,
-    ViewGuest, ViewGuestConfig, ViewStepResult, WasmCombatTick, WasmModAction, WasmModeChange,
-    validate, validate_view,
-};
 
 pub const MOD_ID: &str = combat_rtwp::MOD_ID;
-pub const VIEW_MODULE: &str = "kotor_classic_rtwp_view.wasm";
 
 pub const K1: u8 = 0;
 pub const TSL: u8 = 1;
@@ -77,65 +69,6 @@ pub fn load_sim_guest() -> SimGuest {
     SimGuest(ClassicMode::from_numbers(&[
         3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
     ]))
-}
-
-#[cfg(feature = "wasm")]
-pub struct BuiltViewArtifacts {
-    pub view_wasm: PathBuf,
-    pub tsl_root: PathBuf,
-    pub k1_root: PathBuf,
-}
-
-#[cfg(feature = "wasm")]
-pub fn built_view() -> Option<&'static BuiltViewArtifacts> {
-    static BUILT: OnceLock<Option<BuiltViewArtifacts>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let tsl_src = tsl_mod_root();
-            let k1_src = k1_mod_root();
-            let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic-rtwp-56");
-            let target = scratch.join("target");
-            let modules = approved_tests::build_wasm(&tsl_src.join("view_wasm"), &target)?;
-
-            let copy_pkg = |src: &Path, dst: &Path| {
-                for file in MOD_FILES {
-                    let from = src.join(file);
-                    let to = dst.join(file);
-                    std::fs::create_dir_all(to.parent().expect("parent")).expect("mkdir");
-                    std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
-                }
-                std::fs::copy(modules.join(VIEW_MODULE), dst.join(VIEW_MODULE)).expect("copy wasm");
-            };
-            let tsl_root = scratch.join("tsl");
-            let k1_root = scratch.join("k1");
-            copy_pkg(&tsl_src, &tsl_root);
-            copy_pkg(&k1_src, &k1_root);
-            Some(BuiltViewArtifacts {
-                view_wasm: modules.join(VIEW_MODULE),
-                tsl_root,
-                k1_root,
-            })
-        })
-        .as_ref()
-}
-
-#[cfg(feature = "wasm")]
-pub fn load_view_guest(art: &BuiltViewArtifacts) -> ViewGuest {
-    let bytes = std::fs::read(&art.view_wasm).expect("read view wasm");
-    let host = Host::with_cache(None).expect("wasm host");
-    let validated = validate_view(MOD_ID, &bytes).expect("validate view wasm");
-    let compiled = CompiledView::compile(&host, &validated).expect("compile view wasm");
-    ViewGuest::new(
-        compiled,
-        ViewGuestConfig {
-            mod_id: MOD_ID.into(),
-            components: vec![format!("{MOD_ID}:rtwp_hud_sync")],
-            targets: vec![MOD_ID.into()],
-            notices: vec![MOD_ID.into()],
-            ..ViewGuestConfig::default()
-        },
-    )
-    .expect("instantiate view guest")
 }
 
 #[derive(Clone)]

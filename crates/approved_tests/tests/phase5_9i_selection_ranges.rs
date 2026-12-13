@@ -9,14 +9,13 @@
 //!   K1; 30 m for hostile creatures and hostile placeables and 10 m for all
 //!   other objects in TSL; strict `<`).
 //! - S2: Mouse hover range across the ground (height excluded) using the S1
-//!   ranges, verified both on the host helpers and through the compiled
-//!   `kotor_classic_rtwp_view.wasm` module.
+//!   ranges, verified both on the host helpers and through `kjk_game::rtwp`.
 //! - S3: `Q` and `E` target cycling — hostile creatures only in combat, every
 //!   object in the passive selection list outside combat, using S1 ranges.
 //! - S4: TSL selection clear after 0.5 s of sustained direct movement at or
 //!   above 0.25 m/s out of combat (never in K1 or in combat).
-//! - S5: Mine Sighted range — 30 m in K1 and 10 m in TSL, verified through the
-//!   compiled `kotor_classic_rtwp_view.wasm` module and `combat_rtwp`.
+//! - S5: Mine Sighted range — 30 m in K1 and 10 m in TSL, verified through
+//!   `kjk_game::rtwp` and `combat_rtwp`.
 
 use session::view_rig::{
     Selectable, SelectionFrame, SelectionMemory, classic_select, cycle_classic_targets,
@@ -425,22 +424,12 @@ fn tsl_clear_selection_while_moving() {
 
 mod classic_mock;
 
-mod wasm_checks {
+mod classic_checks {
     use super::classic_mock::*;
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "rig")]
     use super::*;
 
-    #[cfg(feature = "wasm")]
-    fn make_hud(tsl: bool) -> Vec<u8> {
-        let mut b = [0u8; 32];
-        b[0] = 1;
-        if tsl {
-            b[1] = 1 << 2;
-        }
-        b.to_vec()
-    }
-
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "rig")]
     fn pick_for(kind: ObjectKindRow, id: u32, pos: [f32; 3]) -> WorldPickResult {
         let (hit_kind, object_kind, flags) = match kind {
             ObjectKindRow::HostileCreature => (
@@ -482,36 +471,19 @@ mod wasm_checks {
         }
     }
 
-    #[cfg(feature = "wasm")]
+    #[cfg(feature = "rig")]
     #[test]
-    fn view_wasm_hover_and_mine_sighted_ranges_k1_and_tsl() {
-        let Some(art) = built_view() else { return };
-        let step_view = |view: &mut ViewGuest, input: ViewFrameInput| -> ViewFrameOutput {
-            match view.step(Arc::new(input)) {
-                ViewStepResult::Ok(o) => o,
-                ViewStepResult::Fault(f) => panic!("view fault: {f}"),
-                ViewStepResult::Disabled => panic!("view disabled"),
-            }
-        };
-        let projector: wasm_host::ScreenProjector = Arc::new(|_pt: [f32; 3]| {
-            Some(ViewScreenPoint {
-                x: 640.0,
-                y: 360.0,
-                nx: 0.5,
-                ny: 0.5,
-                depth: 5.0,
-                flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
-            })
-        });
+    fn classic_hud_hover_and_mine_sighted_ranges_k1_and_tsl() {
+        use kjk_game::rtwp::rows::HudSyncRow;
+        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use mod_abi::view::ViewPointerState;
+        use ui::bus::{BusValue, UiDataBus};
 
         const DISTANCES: [f32; 4] = [9.0, 11.0, 29.0, 31.0];
-        let mut tick = 1u64;
 
         for (game, tsl) in [("K1", false), ("TSL", true)] {
             for kind in ObjectKindRow::ALL {
                 for dist in DISTANCES {
-                    let mut view = load_view_guest(art);
-
                     let want = in_selection_range(tsl, kind.marked(), dist);
                     // Put the object 12 m higher to confirm hover distance is
                     // measured across the ground (height excluded).
@@ -547,38 +519,57 @@ mod wasm_checks {
                         },
                     ];
 
-                    let mut input = ViewFrameInput {
-                        sim_tick: tick,
-                        info: ViewFrameInfo {
-                            view_ms: 1000,
-                            own_entity: 1,
-                            target_entity: NO_ID,
-                            entity_count: entities.len() as u32,
-                            flags: frame_flags::MODE_ACTIVE
-                                | if tsl { frame_flags::TSL } else { 0 },
-                            ..Default::default()
-                        },
+                    let host = approved_tests::MockClassicHost {
                         entities,
-                        view_inputs: ViewInputState {
-                            camera_pos: [-5.0, 0.0, 2.0],
-                            ..Default::default()
-                        },
-                        components: BTreeMap::from([(
-                            format!("{MOD_ID}:rtwp_hud_sync"),
-                            vec![(1, make_hud(tsl))],
-                        )]),
-                        world_picker: Some(Arc::new(move |_: f32, _: f32, _: f32| pick)),
-                        projector: Some(projector.clone()),
-                        mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
+                        pick: Some(pick),
+                        los: true,
+                        ..Default::default()
+                    }
+                    .with_projector(|_pt: [f32; 3]| {
+                        Some(ViewScreenPoint {
+                            x: 640.0,
+                            y: 360.0,
+                            nx: 0.5,
+                            ny: 0.5,
+                            depth: 5.0,
+                            flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
+                        })
+                    });
+
+                    let pointer = ViewPointerState {
+                        flags: pointer_flags::IN_WINDOW,
                         ..Default::default()
                     };
-                    input.pointer.flags = pointer_flags::IN_WINDOW;
-                    tick += 1;
+                    let frame = ClassicFrameInput {
+                        view_ms: 1000,
+                        dt_secs: 0.016,
+                        own_entity: 1,
+                        target_entity: NO_ID,
+                        tsl,
+                        paused: false,
+                        in_combat: false,
+                        debug_overlay: false,
+                        pointer,
+                        camera_pos: Some([-5.0, 0.0, 2.0]),
+                        view_pressed_mask: 0,
+                        ui_events: &[],
+                        pause_reason_notice: None,
+                        hud_row: Some(HudSyncRow {
+                            tsl,
+                            ..HudSyncRow::default()
+                        }),
+                    };
 
-                    let out = step_view(&mut view, input);
+                    let mut state = RtwpHudState::default();
+                    let mut bus = UiDataBus::default();
+                    let mut actions = Vec::new();
+                    let out = state.step_frame(MOD_ID, &frame, &host, &mut bus, |id, p| {
+                        actions.push((id.to_string(), p));
+                    });
+
                     let reticle_visible = matches!(
-                        out.bus_writes.get("reticle"),
-                        Some(ViewBusValue::Vec2 { visible: true, .. })
+                        bus.get(&format!("mod:{MOD_ID}:reticle")),
+                        Some(BusValue::Vec2 { visible: true, .. })
                     );
                     assert_eq!(
                         reticle_visible,
@@ -592,14 +583,13 @@ mod wasm_checks {
                         cursor_icon::DEFAULT
                     };
                     assert_eq!(
-                        out.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-                        Some(want_cursor),
+                        out.cursor_icon,
+                        want_cursor,
                         "{game} {} at {dist} m: cursor icon",
                         kind.name()
                     );
                     if kind == ObjectKindRow::Mine {
-                        let sent_mine_sighted =
-                            out.actions.iter().any(|a| a.input_id == "mine_sighted");
+                        let sent_mine_sighted = actions.iter().any(|(id, _)| id == "mine_sighted");
                         assert_eq!(
                             sent_mine_sighted, want,
                             "{game} mine at {dist} m: view mine_sighted action"

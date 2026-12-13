@@ -19,7 +19,8 @@ use std::sync::Arc;
 use bevy::prelude::*;
 use mod_abi::NO_ID;
 use mod_abi::kotor_hud::{
-    UseConsumable, encode_attack, encode_use_consumable, encode_use_feat, encode_use_power,
+    UseConsumable, encode_attack, encode_queue_cancel, encode_use_consumable, encode_use_feat,
+    encode_use_power,
 };
 use mod_abi::sim_v7::consumable_kind;
 use record::HudSlotKind;
@@ -368,6 +369,12 @@ impl KotorHudModel {
                         && let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity)
                     {
                         send(name, payload);
+                    }
+                    return true;
+                }
+                (UiEventKind::Click, "rtwp_queue_cancel") => {
+                    if let Ok(slot) = u8::try_from(arg) {
+                        send("queue_cancel", encode_queue_cancel(slot).to_vec());
                     }
                     return true;
                 }

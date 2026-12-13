@@ -803,81 +803,105 @@ mod wasm_tests {
         );
     }
 
-    /// `frame_flags::TSL` reaches `view_wasm` and `view_wasm` never
-    /// defaults to TSL when the TSL bit is clear and no `rtwp_hud_sync` row exists.
-    #[cfg(feature = "wasm")]
+    /// `HudInput::tsl` selects K1 vs TSL Enemy Sighted strrefs without
+    /// defaulting to TSL when no `rtwp_hud_sync` row exists.
     #[test]
-    fn tsl_bit_reaches_view_wasm_without_defaulting_to_tsl() {
-        let Some(art) = built_view() else { return };
-        let mut view = load_view_guest(art);
+    fn tsl_bit_selects_k1_and_tsl_banner_strrefs() {
+        use ui::bus::{BusValue, UiDataBus};
+        use ui::rtwp::HudInput;
 
-        let hostile_pick = Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
-            hit_kind: pick_kind::ACTOR,
-            entity_id: 20,
-            object_kind: pick_object_kind::CREATURE,
-            flags: pick_flags::HOSTILE,
-            ..Default::default()
-        });
-
-        // K1 frame (TSL bit = 0) with NO rtwp_hud_sync row: must use K1 strref (48385) and K1 cursor!
-        let mut f_k1 = ViewFrameInput {
-            sim_tick: 1,
-            info: ViewFrameInfo {
+        let mut bus_k1 = UiDataBus::default();
+        ui::rtwp::publish(
+            &mut bus_k1,
+            MOD_ID,
+            &HudInput {
                 view_ms: 1000,
-                own_entity: 1,
-                target_entity: 20,
-                flags: frame_flags::PAUSED, // NO frame_flags::TSL!
-                ..Default::default()
+                tsl: false,
+                paused: true,
+                pause_reason: Some(1),
+                ..HudInput::default()
             },
-            notices: vec![(MOD_ID.into(), 0xFF03, vec![1, 0, 0xFF, 0])],
-            world_picker: Some(hostile_pick.clone()),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
-        };
-        f_k1.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out_k1) = view.step(Arc::new(f_k1)) else {
-            panic!("k1 view step failed");
-        };
+        );
         assert_eq!(
-            out_k1.bus_writes.get("banner_strref"),
-            Some(&ViewBusValue::Int(48385)),
+            bus_k1.get(&format!("mod:{MOD_ID}:banner_strref")),
+            Some(&BusValue::Int(48385)),
             "K1 frame without row must use K1 Enemy Sighted strref (48385), never default to TSL"
         );
-        assert_eq!(
-            out_k1.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-            Some(cursor_icon::ATTACK),
-            "K1 hostile hover cursor must be gui_mp_attacku"
-        );
 
-        // TSL frame (TSL bit = 1) with NO rtwp_hud_sync row: must use TSL strref (48732) and TSL cursor!
-        let mut f_tsl = ViewFrameInput {
-            sim_tick: 2,
-            info: ViewFrameInfo {
+        let mut bus_tsl = UiDataBus::default();
+        ui::rtwp::publish(
+            &mut bus_tsl,
+            MOD_ID,
+            &HudInput {
                 view_ms: 1000,
-                own_entity: 1,
-                target_entity: 20,
-                flags: frame_flags::PAUSED | frame_flags::TSL,
-                ..Default::default()
+                tsl: true,
+                paused: true,
+                pause_reason: Some(1),
+                ..HudInput::default()
             },
-            notices: vec![(MOD_ID.into(), 0xFF03, vec![1, 0, 0xFF, 0])],
-            world_picker: Some(hostile_pick),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
-        };
-        f_tsl.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out_tsl) = view.step(Arc::new(f_tsl)) else {
-            panic!("tsl view step failed");
-        };
+        );
         assert_eq!(
-            out_tsl.bus_writes.get("banner_strref"),
-            Some(&ViewBusValue::Int(48732)),
+            bus_tsl.get(&format!("mod:{MOD_ID}:banner_strref")),
+            Some(&BusValue::Int(48732)),
             "TSL frame must use TSL Enemy Sighted strref (48732)"
         );
-        assert_eq!(
-            out_tsl.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-            Some(cursor_icon::KILL),
-            "TSL hostile hover cursor must be gui_mp_killu"
-        );
+    }
+
+    /// `ClassicFrameInput::tsl` selects K1 vs TSL hostile hover cursor icons
+    /// without defaulting to TSL when no `rtwp_hud_sync` row exists.
+    #[cfg(feature = "rig")]
+    #[test]
+    fn tsl_bit_selects_k1_and_tsl_hostile_cursor() {
+        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use mod_abi::view::ViewPointerState;
+        use ui::bus::UiDataBus;
+
+        let host = approved_tests::MockClassicHost {
+            pick: Some(WorldPickResult {
+                hit_kind: pick_kind::ACTOR,
+                entity_id: 20,
+                object_kind: pick_object_kind::CREATURE,
+                flags: pick_flags::HOSTILE,
+                ..Default::default()
+            }),
+            los: true,
+            ..Default::default()
+        };
+        let pointer = ViewPointerState {
+            flags: pointer_flags::IN_WINDOW,
+            ..Default::default()
+        };
+
+        for (tsl, want_strref, want_cursor) in [
+            (false, 48385i64, cursor_icon::ATTACK),
+            (true, 48732i64, cursor_icon::KILL),
+        ] {
+            let mut state = RtwpHudState::default();
+            let mut bus = UiDataBus::default();
+            let frame = ClassicFrameInput {
+                view_ms: 1000,
+                dt_secs: 0.016,
+                own_entity: 1,
+                target_entity: 20,
+                tsl,
+                paused: true,
+                in_combat: false,
+                debug_overlay: false,
+                pointer,
+                camera_pos: Some([-5.0, 0.0, 2.0]),
+                view_pressed_mask: 0,
+                ui_events: &[],
+                pause_reason_notice: Some(1),
+                hud_row: None,
+            };
+            let out = state.step_frame(MOD_ID, &frame, &host, &mut bus, |_, _| {});
+            assert_eq!(
+                bus.get(&format!("mod:{MOD_ID}:banner_strref")),
+                Some(&ui::bus::BusValue::Int(want_strref)),
+                "tsl={tsl} banner_strref"
+            );
+            assert_eq!(out.cursor_icon, want_cursor, "tsl={tsl} hostile cursor");
+        }
     }
 
     /// A Medpac used from the inventory screen (`Action::UseItem`) in
@@ -1023,7 +1047,7 @@ mod wasm_tests {
 #[cfg(feature = "rig")]
 mod hud_model_tests {
     use super::*;
-    use kjk_game::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
+    use kjk_game::rtwp::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
     use sim::combat::Fighter;
     use ui::bus::UiEventKind;
 

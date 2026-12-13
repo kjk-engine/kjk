@@ -169,8 +169,8 @@ impl Ui {
     }
 
     /// Synchronous HUD pointer capture check for the current frame's cursor
-    /// position, so view mods never see a 1-frame-stale capture flag.
-    #[cfg(feature = "wasm-mods")]
+    /// position, so view mods and the Classic HUD never see a 1-frame-stale
+    /// capture flag.
     pub(crate) fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
         if !self.floating.shown || self.stack.is_open() {
             return false;
@@ -330,7 +330,7 @@ type InGame<'w> = (
 /// pazaak icon or the solo mode button goes.
 type ClassicHudDispatch<'w> = (
     Option<ResMut<'w, crate::target_view::Acted>>,
-    Option<ResMut<'w, crate::kotor_hud_model::KotorHudModel>>,
+    Option<ResMut<'w, crate::rtwp::kotor_hud_model::KotorHudModel>>,
     Option<Res<'w, crate::settings::ActiveModInputs>>,
     Option<ResMut<'w, crate::loot::Outgoing>>,
     Option<Res<'w, crate::sim_host::OwnSeat>>,
@@ -783,7 +783,7 @@ fn requests(
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
-        Option<ResMut<crate::rtwp_debug::RtwpDebugRequests>>,
+        Option<ResMut<crate::rtwp::rtwp_debug::RtwpDebugRequests>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
@@ -1111,14 +1111,14 @@ pub(crate) fn console_input(
 }
 
 /// Handles Classic KOTOR HUD action-bar and hostile 3-column target-menu events
-/// through the unified [`crate::kotor_hud_model::KotorHudModel`], returning
+/// through the unified [`crate::rtwp::kotor_hud_model::KotorHudModel`], returning
 /// `true` when handled.
 #[allow(clippy::too_many_arguments)]
 fn handle_classic_hud_view_event(
     kind: ui::bus::UiEventKind,
     (input_id, arg): (&str, i32),
     hud_mod: Option<&str>,
-    hud_model: Option<&mut crate::kotor_hud_model::KotorHudModel>,
+    hud_model: Option<&mut crate::rtwp::kotor_hud_model::KotorHudModel>,
     acted: Option<&mut crate::target_view::Acted>,
     bus: &mut ui::bus::UiDataBus,
     presented: Option<&crate::sim_host::PresentedSnapshot>,

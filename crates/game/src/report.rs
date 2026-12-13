@@ -779,7 +779,7 @@ fn make(world: &mut World) {
         .remove_resource::<ShotPerformance>()
         .map(|shot| shot.0);
     if crashed.is_none() {
-        let rtwp = crate::rtwp_debug::gather_now(world);
+        let rtwp = crate::rtwp::rtwp_debug::gather_now(world);
         if let Ok(bytes) = serde_json::to_vec_pretty(&rtwp) {
             parts.push(Part {
                 name: "rtwp.json".into(),

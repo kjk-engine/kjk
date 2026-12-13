@@ -6,12 +6,8 @@
 # options screen, also in the middle of a fight. The rules follow
 # docs/rtwp-cleanroom-spec.md, which describes them in its own words.
 #
-# The KOTOR 1 package in `mods/kotor-classic-rtwp-k1/` uses the same native
-# rules and view WASM module, with KOTOR 1's 4-slot HUD layout.
-#
-# The view module asks for a free cursor with `set_cursor_mode`. The host
-# gives a free cursor to the view module of any switchable `[sim]` mod while
-# its mode is on, so the `view_wasm` capability is enough.
+# The KOTOR 1 package in `mods/kotor-classic-rtwp-k1/` shares the same native
+# rules and Classic HUD code, with KOTOR 1's 4-slot HUD layout.
 
 [mod]
 id = "kjk.kotor.classic_rtwp"
@@ -28,7 +24,6 @@ description = "Classic KOTOR combat for kjk. Characters fight in 3-second rounds
 [capabilities]
 rules = true
 ui = true
-view_wasm = true
 scripts = true
 inputs = true
 components = true
@@ -86,13 +81,6 @@ exported_prefixes = ["rtwp.public."]
 entry = "scripts/rtwp_events.rhai"
 priority = 50
 topics = ["rtwp.*"]
-
-[view_wasm]
-module = "kotor_classic_rtwp_view.wasm"
-priority = 0
-components = ["kjk.kotor.classic_rtwp:rtwp_hud_sync"]
-targets = ["kjk.kotor.classic_rtwp"]
-notices = ["kjk.kotor.classic_rtwp"]
 
 # Every action below edits the queue or the target. The pause-safe ones run
 # while the game is paused, in a step in which no time passes, so the player
@@ -185,9 +173,9 @@ kind = "action"
 tag = 13
 pause_policy = "run_zero_dt"
 
-# The view module reads the inputs below on the player's own machine. They
-# pick the target and the entry of the target menu and the action bar, with
-# the keyboard or a gamepad, also while the game is paused.
+# The client reads the inputs below on the player's own machine. They
+# pick the target and cancel queued actions with a gamepad, also while the
+# game is paused.
 
 [inputs.pad_target_prev]
 name = "Previous Combat Target"

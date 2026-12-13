@@ -516,9 +516,10 @@ pub fn track_mode_generation(
 pub(crate) fn reset_mode_client_state(
     mode_gen: Res<ModeGeneration>,
     caps: Res<ActiveModeCapabilities>,
-    (mut classic_selection, mut hud_model, mut classic_target): (
+    (mut classic_selection, mut hud_model, mut rtwp_state, mut classic_target): (
         Option<ResMut<crate::target_view::ClassicSelection>>,
-        Option<ResMut<crate::kotor_hud_model::KotorHudModel>>,
+        Option<ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>>,
+        Option<ResMut<crate::rtwp::RtwpHudState>>,
         ResMut<ClassicTarget>,
     ),
     (mut stealth_latch, mut hud_events, mut mod_cursor): (
@@ -541,6 +542,9 @@ pub(crate) fn reset_mode_client_state(
     }
     if let Some(model) = hud_model.as_deref_mut() {
         *model = Default::default();
+    }
+    if let Some(rtwp) = rtwp_state.as_deref_mut() {
+        rtwp.reset();
     }
     *classic_target = ClassicTarget::default();
     stealth_latch.reset();
@@ -1484,7 +1488,8 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             .insert_resource(ClassicTarget::default())
             .insert_resource(StealthToggleLatch::default())
             .insert_resource(crate::target_view::ClassicSelection::default())
-            .insert_resource(crate::kotor_hud_model::KotorHudModel::default())
+            .insert_resource(crate::rtwp::kotor_hud_model::KotorHudModel::default())
+            .insert_resource(crate::rtwp::RtwpHudState::default())
             .insert_resource(crate::view_mods::HudEvents::default())
             .insert_resource(crate::view_mods::ModCursor::default())
             .insert_resource(crate::wheel_view::Wheel::default())
@@ -1537,7 +1542,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             {
                 let mut model = app
                     .world_mut()
-                    .resource_mut::<crate::kotor_hud_model::KotorHudModel>();
+                    .resource_mut::<crate::rtwp::kotor_hud_model::KotorHudModel>();
                 model.active = true;
                 model.target_active = true;
                 model.target_entity = 42;
@@ -1576,7 +1581,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             let (cols_reset, bar_reset) = {
                 let model = app
                     .world()
-                    .resource::<crate::kotor_hud_model::KotorHudModel>();
+                    .resource::<crate::rtwp::kotor_hud_model::KotorHudModel>();
                 (
                     !model.target_active && model.target_entity == 0,
                     !model.active,
