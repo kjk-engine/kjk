@@ -7,6 +7,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
+@if(RAIN_RINGS) import kjk::rain_ripples;
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
 
@@ -17,7 +18,9 @@ struct SsrParams {
     frame_debug: vec4<u32>,
     // x: elapsed_secs for ocean SSR wave ripples, y: the reflections'
     // strength, z: 1 when the view blends its frames (TAA or DLSS), so a
-    // glossy reflection may change from frame to frame. w: unused.
+    // glossy reflection may change from frame to frame. w: how much rain
+    // falls now (`rain::RainIntensity`), which bends the puddles'
+    // reflections under `RAIN_RINGS`.
     wave_time: vec4<f32>,
     // x: the share of the area's surroundings a missed reflection takes
     // (`surroundings.rs`). yzw: unused.
@@ -622,6 +625,22 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let rip_n = vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y);
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
     }
+@if(RAIN_RINGS) {
+    // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) has its
+    // rings in its normal already. The rain's broad unrest also bends its
+    // reflection, so it never holds a still mirror at any distance. In a
+    // view that blends its frames, a fine scatter of many small drops, new
+    // every frame, also blurs it.
+    let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), !is_water_ssr && r_bin >= 1u && r_bin <= 2u && surf_n.y > 0.85);
+    if puddle > 0.0 && ssr.wave_time.w > 0.0 {
+        var rip = rain_ripples::unrest(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w);
+        if ssr.wave_time.z > 0.5 {
+            rip += rain_ripples::scatter(world_pos.xz, ssr.frame_debug.x, ssr.wave_time.w);
+        }
+        rip *= puddle;
+        surf_n = normalize(surf_n + vec3<f32>(rip.x, 0.0, rip.y));
+    }
+}
     // A glossy but not mirror-smooth surface reflects a cone, not a line.
     // In a view that blends its frames, a new random tilt of its normal
     // every frame, as wide as its roughness makes the microfacets, averages

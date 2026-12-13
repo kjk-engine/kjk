@@ -243,6 +243,12 @@ impl RainExposure {
 #[extract_app(bevy::render::RenderApp)]
 pub struct RainIntensity(pub f32);
 
+/// Whether the loaded area has a rain map, so rain can fall in it at some
+/// point. The reflections (`ssr.rs`) bend the puddles' mirror only then.
+#[derive(Resource, ExtractResource, Clone, Copy, Default, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RainArea(pub bool);
+
 /// A placeholder `RAIN_MAP`: one open cell.
 pub fn empty_image() -> Image {
     let mut image = Image::new_uninit(
@@ -438,7 +444,7 @@ pub fn wanted(scene: &LoadedScene) -> bool {
 pub(crate) fn update_rain_map(
     scene: Res<crate::scene::SceneContent>,
     mut exposure: ResMut<RainExposure>,
-    mut intensity: ResMut<RainIntensity>,
+    (mut intensity, mut area): (ResMut<RainIntensity>, ResMut<RainArea>),
     mut map_params: ResMut<MapParams>,
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -456,6 +462,7 @@ pub(crate) fn update_rain_map(
         crate::shader_data::set(&mut buffer, &params);
     }
     map_params.0 = params;
+    area.set_if_neq(RainArea(map.is_some()));
     exposure.0 = map;
     intensity.0 = look.map_or(0.0, |look| look.rain_amount());
 }
@@ -480,6 +487,8 @@ impl Plugin for RainPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<RainExposure>()
             .init_resource::<RainIntensity>()
+            .init_resource::<RainArea>()
+            .add_plugins(ExtractResourcePlugin::<RainArea>::default())
             .init_resource::<MapParams>()
             .add_plugins(ExtractResourcePlugin::<RainIntensity>::default())
             .add_systems(
