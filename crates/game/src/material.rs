@@ -4493,7 +4493,7 @@ impl Material for OdysseyMaterial {
                     fragment.shader_defs.push("HAS_PACKED_HEIGHT".into());
                 }
             }
-            if key.paint_coat && (!split || key.has_pbr_rm) {
+            if key.paint_coat {
                 fragment.shader_defs.push("HAS_PAINT_COAT".into());
             }
             if (!split || key.shadowed) && !key.particles {

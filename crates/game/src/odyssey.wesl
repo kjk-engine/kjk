@@ -415,7 +415,7 @@ struct WaterSdfParams {
 // clear coat's strength, y its roughness, z what is added to the roughness
 // under it, w how bright the lights' highlights on it are. height_bounds x
 // and y the least and the most depth of the height map, z the prepared
-// map's mip shift, w 1 when it is bound.
+// map's mip shift, w unused (`HAS_PACKED_HEIGHT` says it is bound).
 struct MapParams {
     glow: vec4<f32>,
     parallax: vec4<f32>,
@@ -438,6 +438,19 @@ struct MapParams {
 fn glow_map(uv: vec2<f32>) -> vec3<f32> {
     let glow = textureSampleBias(emissive_texture, base_sampler, uv, view.mip_bias).rgb;
     return decode_22(glow) * maps.glow.x;
+}
+
+// `colour` with the glow map's light at `uv` added, under Enhanced lighting
+// alone. `colour` is linear where `linear_output` says so, and else gamma
+// encoded, as it is with MSAA and on blended surfaces.
+fn add_glow(colour: vec3<f32>, uv: vec2<f32>, linear_output: bool, enhanced: bool) -> vec3<f32> {
+    if linear_output {
+        return colour + glow_map(uv);
+    }
+    if enhanced && (params.flags & ON_TOP) == 0u {
+        return encode(decode(colour) + glow_map(uv));
+    }
+    return colour;
 }
 }
 // The fitted lights' grid (`fitted_lights::grid`, `GRID_WORDS` / 4 long),
@@ -2652,10 +2665,6 @@ fn coat_spec(spec: vec3<f32>, ndotv: f32, ndotl: f32, ndoth: f32, omh5: f32) -> 
 }
 
 @if(HAS_HEIGHT_MAP) {
-// Parallax occlusion mapping steps along the view ray: fewer seen head on,
-// more at a slant, where the ray crosses more texels.
-const PARALLAX_MIN_STEPS: f32 = 8.0;
-const PARALLAX_MAX_STEPS: f32 = 32.0;
 // A deep map crossed over many texels takes up to PARALLAX_DEEP_STEPS, so
 // that no step passes over a rim's corner (one step per this many texels).
 const PARALLAX_TEXELS_PER_STEP: f32 = 1.5;
@@ -2699,6 +2708,12 @@ const PARALLAX_SHADOW_GRAZE_HIGH: f32 = 0.35;
 // On a wall the march reads the height map this many times coarser, so
 // that the rim's texel steps do not cut the shadow into teeth.
 const PARALLAX_SHADOW_WALL_BLUR: f32 = 4.0;
+
+// The depth under the surface of a height map's texel `h`, as a share of
+// `maps.parallax.x`: 0 at grey 128, 1 at black, and at least -PARALLAX_RAISE.
+fn height_to_depth(h: f32) -> f32 {
+    return clamp((PARALLAX_SURFACE - h) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0);
+}
 
 // Where `parallax_uv` met the height map: its UVs, its depth as a share of
 // `maps.parallax.x` and the fade (in w), and the surface's UV gradients,
@@ -2776,8 +2791,8 @@ fn parallax_uv(
     let rad_aux = abs(shift * aux_dims) * half_d;
     let mip_aux = ceil(log2(max(2.0 * max(rad_aux.x, rad_aux.y), 1.0)));
     let aux_ba = textureSampleLevel(height_aux_texture, base_sampler, mid_uv, mip_aux).ba;
-    let local_min_d = clamp((PARALLAX_SURFACE - aux_ba.x) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0);
-    let local_max_d = clamp((PARALLAX_SURFACE - aux_ba.y) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0);
+    let local_min_d = height_to_depth(aux_ba.x);
+    let local_max_d = height_to_depth(aux_ba.y);
     min_d = clamp(local_min_d, min_d, max_d);
     max_d = clamp(local_max_d, min_d, max_d);
 } @else {
@@ -2875,13 +2890,22 @@ fn parallax_steepness(uv: vec2<f32>, grad_u: vec3<f32>, grad_v: vec3<f32>, dims:
 
 fn parallax_depth_level(uv: vec2<f32>, level: f32) -> f32 {
     let h = textureSampleLevel(height_texture, base_sampler, uv, level).r;
-    return clamp((PARALLAX_SURFACE - h) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0);
+    return height_to_depth(h);
+}
+
+// The mip level of a texture of `dims` texels at the hit, blurred over
+// PARALLAX_WALL_BLUR more mips. It is chosen from `parallax_uv`'s own level
+// and not from the screen's derivatives, so a wall may read it in a branch
+// that only some pixels of a 2x2 quad take.
+fn parallax_wall_level(dims: vec2<u32>) -> f32 {
+    let scale = log2(f32(max(dims.x, 1u)) / f32(max(textureDimensions(height_texture).x, 1u)));
+    return max(parallax_mip + scale + view.mip_bias + PARALLAX_WALL_BLUR, 0.0);
 }
 
 // The colour of a wall hit: the texture blurred over PARALLAX_WALL_BLUR
 // mips, so the rim's texels do not streak, and darker the deeper it lies.
 fn parallax_wall_colour(colour: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
-    let blurred = textureSampleBias(base_texture, base_sampler, uv, view.mip_bias + PARALLAX_WALL_BLUR).rgb;
+    let blurred = textureSampleLevel(base_texture, base_sampler, uv, parallax_wall_level(textureDimensions(base_texture))).rgb;
     let lit = mix(PARALLAX_WALL_TOP, PARALLAX_WALL_FLOOR, clamp(parallax_hit.z, 0.0, 1.0));
     return mix(colour, blurred * lit, parallax_wall);
 }
@@ -2924,7 +2948,7 @@ fn parallax_can_shadow() -> bool {
     let local_max_h = textureSampleLevel(height_aux_texture, base_sampler, parallax_hit.xy, mip_aux).b;
     let local_min_d = max(
         maps.height_bounds.x,
-        clamp((PARALLAX_SURFACE - local_max_h) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0),
+        height_to_depth(local_max_h),
     );
     if parallax_hit.z - (local_min_d + bias) < layer {
         return false;
@@ -2962,7 +2986,7 @@ fn parallax_shadow_from(light: vec3<f32>, power: f32, graze_low: f32, graze_high
     let local_max_h = textureSampleLevel(height_aux_texture, base_sampler, parallax_hit.xy + half_span, mip_aux).b;
     let local_min_d = max(
         maps.height_bounds.x,
-        clamp((PARALLAX_SURFACE - local_max_h) / PARALLAX_SURFACE, -PARALLAX_RAISE, 1.0),
+        height_to_depth(local_max_h),
     );
     let local_stop = parallax_hit.z - (local_min_d + bias);
     if local_stop < layer {
@@ -2970,7 +2994,7 @@ fn parallax_shadow_from(light: vec3<f32>, power: f32, graze_low: f32, graze_high
     }
     stop_up = min(stop_up, local_stop);
 }
-    let shadow_mip = parallax_mip + 2.0 * parallax_wall;
+    let shadow_mip = parallax_mip + log2(PARALLAX_SHADOW_WALL_BLUR) * parallax_wall;
     let soft = PARALLAX_SHADOW_SOFT * max(rise, soft_rise);
     let full = 1.0 / soft;
     var blocked = 0.0;
@@ -5385,10 +5409,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     var plain_col = base.rgb;
     if linear_output {
         plain_col = decode_22(plain_col);
-@if(HAS_EMISSIVE_MAP) {
-        plain_col = plain_col + glow_map(uv);
-}
     }
+@if(HAS_EMISSIVE_MAP) {
+    plain_col = add_glow(plain_col, uv, linear_output, enhanced);
+}
     let plain = finish_surface(
         in,
         plain_col,
@@ -5421,10 +5445,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         var plain_col = base.rgb;
         if linear_output {
             plain_col = decode_22(plain_col);
-@if(HAS_EMISSIVE_MAP) {
-            plain_col = plain_col + glow_map(uv);
-}
         }
+@if(HAS_EMISSIVE_MAP) {
+        plain_col = add_glow(plain_col, uv, linear_output, enhanced);
+}
         let plain = finish_surface(
             in,
             plain_col,
@@ -5487,7 +5511,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             rm_texel = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias);
 @if(HAS_HEIGHT_MAP) {
             if parallax_wall > 0.001 {
-                let wall_rm = textureSampleBias(pbr_rm_texture, base_sampler, uv, view.mip_bias + PARALLAX_WALL_BLUR);
+                let wall_rm = textureSampleLevel(pbr_rm_texture, base_sampler, uv, parallax_wall_level(textureDimensions(pbr_rm_texture)));
                 rm_texel = mix(rm_texel, wall_rm, parallax_wall);
             }
 }
@@ -5578,9 +5602,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(HAS_PAINT_COAT) {
         // Where the `_rm` map's alpha is under 1 the surface is painted: the
         // paint under the coat turns rougher, and a clear coat lies over it.
+        // Taken outside the branch on the texel's own alpha, so every pixel of
+        // a 2x2 quad takes part in the derivative.
+        let normal_px = length(fwidth(shade_normal));
         let coat_share = 1.0 - rm_texel.a;
         if maps.paint.x > 0.0 && (params.flags & HAS_PBR_RM) != 0u && coat_share > 0.004 {
-            let normal_px = length(fwidth(shade_normal));
             pbr.roughness = min(pbr.roughness + maps.paint.z * coat_share, 1.0);
             // A bumpy patch smaller than a pixel widens the coat's mirror.
             let coat_rough = min(sqrt(maps.paint.y * maps.paint.y + 0.5 * normal_px * normal_px), 0.6);
@@ -6590,8 +6616,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     }
 }
+    // Ultra's ray-traced direct light draws this surface (`rt_direct_sample`).
+    var rt_direct_on = false;
+@if(RAY_QUERIES) {
+    rt_direct_on = enhanced && !water && !opaque_water && linear_output
+        && (lights.enhanced & RT_DIRECT_BIT) != 0u
+        && (rt_direct.header.dims_flags.z & 1u) != 0u
+        && !is_room_emissive
+        && (params.flags & ON_TOP) == 0u
+        && (params.flags & ROOM) != 0u
+        && (params.flags & PROBED) == 0u;
+}
     // The height map's raised parts shade the baked light from its main
     // direction: the sun where it reaches, else the directional lightmap's.
+    // Under ray-traced direct light, they shade that light's own main
+    // direction instead, further down.
     var parallax_vis = 1.0;
     // The height map's own occlusion: its recesses and corners see less of
     // the light around them (`parallax_occlusion`), and less of what they
@@ -6603,7 +6642,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let occlusion = parallax_occlusion();
         height_occ = occlusion.x;
         height_spec_occ = mix(1.0, occlusion.y, maps.height_light.w);
-        if parallax_can_shadow() {
+        if parallax_can_shadow() && !rt_direct_on {
             var light_dir = dom_dir;
             var light_weight = select(0.0, clamp(dir_str * 1.2, 0.0, 1.0), dir_str > 0.12);
             // The lamps near cast the height map's shadows each from where it
@@ -6682,13 +6721,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let dbg_dyn = ddgi_sample(in.world_position.xyz, shade_normal, view_dir, true);
             return vec4<f32>(sanitize_hdr(dbg_dyn.rgb * dbg_dyn.w), 1.0);
         }
-        let rt_direct_on = lit && linear_output
-            && (lights.enhanced & RT_DIRECT_BIT) != 0u
-            && (rt_direct.header.dims_flags.z & 1u) != 0u
-            && !is_room_emissive
-            && (params.flags & ON_TOP) == 0u
-            && (params.flags & ROOM) != 0u
-            && (params.flags & PROBED) == 0u;
         if rt_direct_on {
             rt_handled = true;
             let room = mesh_room(in.instance_index);
@@ -6812,9 +6844,10 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let local_luma = dot(rt_irrad + gi_lin, LUMA);
                 let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
                 let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
-                rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65);
+                rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
             }
-            var rt_lit = rt_irrad * rt_dir_mod * rt_vis + gi_lin;
+            rt_spec = rt_spec * height_spec_occ;
+            var rt_lit = (rt_irrad * rt_dir_mod * rt_vis + gi_lin) * height_occ;
             if dark_room_light() > 0.001 {
                 let ao_lin = mix(vec3<f32>(1.0), decode_22(room_kept), LIGHTMAP_OCCLUDED);
                 rt_lit = apply_dark_room_lift(rt_lit, geom_normal, raw_has_normal, ao_lin);
@@ -6851,9 +6884,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         colour = decode_22(colour);
     }
 @if(HAS_EMISSIVE_MAP) {
-    if linear_output {
-        colour = colour + glow_map(uv);
-    }
+    colour = add_glow(colour, uv, linear_output, enhanced);
 }
 }
     var shore_foam = 0.0;
@@ -7056,12 +7087,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
             var ssr_rough = pbr.roughness;
 @if(HAS_PAINT_COAT) {
-            // A full coat mirrors what is around it, however rough the paint
-            // under it is.
-            if coat.x > 0.4 {
-                ssr_refl = max(ssr_refl, coat.x * COAT_SSR);
-                ssr_rough = min(ssr_rough, coat.y);
-            }
+            // A coat mirrors what is around it, however rough the paint under
+            // it is. Its reflection grows with its share, with no edge where
+            // a soft paint mask crosses a threshold.
+            ssr_refl = max(ssr_refl, coat.x * COAT_SSR);
+            ssr_rough = mix(ssr_rough, min(ssr_rough, coat.y), smoothstep(0.05, 0.4, coat.x));
 }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
                 let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), 0.0, 15.0));

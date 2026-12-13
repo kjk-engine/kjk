@@ -20,14 +20,22 @@ pub fn root() -> Option<&'static Path> {
 }
 
 /// The look file of `module`, read anew, when `KJK_REMASTER` is set and the
-/// file exists. A file that does not parse is reported and left out.
+/// file exists. A file that does not read or does not parse is reported and
+/// left out.
 pub fn load(module: &str) -> Option<toml_edit::DocumentMut> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
         return None;
     }
     let path = root()?.join("looks").join(format!("{module}.toml"));
-    let text = std::fs::read_to_string(&path).ok()?;
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            warn!("look file {}: {error}", path.display());
+            return None;
+        }
+    };
     match text.parse() {
         Ok(document) => {
             info!("look file: {}", path.display());
@@ -41,10 +49,15 @@ pub fn load(module: &str) -> Option<toml_edit::DocumentMut> {
 }
 
 /// The number `key` holds in `table`, whether written as a float or as an
-/// integer.
+/// integer. A key that holds something else is reported and left out.
 pub fn number(table: &toml_edit::Table, key: &str) -> Option<f32> {
     let item = table.get(key)?;
-    item.as_float()
+    let value = item
+        .as_float()
         .map(|value| value as f32)
-        .or_else(|| item.as_integer().map(|value| value as f32))
+        .or_else(|| item.as_integer().map(|value| value as f32));
+    if value.is_none() {
+        warn!("look file: {key} is not a number, its default is kept");
+    }
+    value
 }

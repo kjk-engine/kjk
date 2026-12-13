@@ -1865,6 +1865,34 @@ impl Resolver {
         })
     }
 
+    /// Whether a mod's override folder holds a texture named exactly `name`
+    /// (`Resolved::is_mod`), and no source of the game's own holds one of
+    /// that name. This is how a texture pack's companion maps, such as a
+    /// height map `<texture>_h`, are found. The name is not cut to a
+    /// resref's 16 characters, so `n_admrlsaulkar01_e` is never found as
+    /// `n_admrlsaulkar01` itself. A texture the games ship is never a
+    /// companion map, even when a mod replaces it: Darth Bandon's head
+    /// texture `n_darthband01_h` is not a height map for his body texture
+    /// `n_darthband01`.
+    pub fn mod_only_texture(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        let mut found = false;
+        for restype in [ResType::TPC, ResType::TGA] {
+            let Some(resolved) = self.find_exact(&name, restype) else {
+                continue;
+            };
+            let shipped = resolved
+                .shadowed
+                .iter()
+                .any(|(layer, _)| layer.rank < Rank::Directory);
+            if !resolved.is_mod() || shipped {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
     /// The texture the games would pick for a name, parsed: its TPC or its
     /// TGA, as `find_any` chooses between them. `None` when there is neither, the
     /// reason when the one there does not read. A TPC's frames are laid out

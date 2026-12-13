@@ -18,6 +18,7 @@ KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for 
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
 KJK_SHADER_DIR=src kjk …              # kjk's shaders read from this checkout's crates/game/src instead of the copies built in (or from any folder named), and compiled again while kjk runs when a file changes (`game::shader_checks`)
+KJK_REMASTER=folder kjk …             # each area's look file is read from folder/looks/<module>.toml, which tunes how its texture maps are drawn (docs/TEXTURE-MAPS.md)
 KJK_PASS_TIMES=1 kjk …                # each timed pass's GPU time logged as a mean over 100 frames; KJK_PASS_TIMES_WINDOW=30 takes the mean over 30 (`game::pass_times`)
 KJK_PERF_SERVE=folder kjk …           # kjk runs as the perf server, taking jobs from that folder; KJK_PERF_PASSES=128 times up to 128 passes a frame (96 by default), and KJK_PERF_DUMP=10 logs the raw timestamps of 10 frames. The client is perf-job (crates/perf_job/README.md)
 KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)

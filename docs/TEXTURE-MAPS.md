@@ -2,6 +2,8 @@
 
 A texture pack can give any texture up to four companion maps. Each one is a file in the game's override folder, named after the texture with a suffix. For example, the Ebon Hawk's hull texture `per_eh1` can have `per_eh1_n`, `per_eh1_rm`, `per_eh1_e` and `per_eh1_h`. kjk loads every companion it finds, in the same formats as the texture itself.
 
+A companion map is found by its whole name. Unlike a texture that a model names, its name is never cut to 16 characters. A file that the game itself ships under the same name is never a companion map, even when the override folder replaces it. For example, both games ship Darth Bandon's head texture `n_darthband01_h` next to his body texture `n_darthband01`, and that head texture is not a height map for his body.
+
 The maps are drawn under Enhanced lighting only. Under Classic lighting the game looks as it always did. A texture with no companion map is drawn exactly as before.
 
 ## Normal map (`_n`)
@@ -13,7 +15,7 @@ A tangent-space normal map. The light follows its bumps.
 - Red is the roughness, from 0 (a mirror) to 1 (fully rough).
 - Green is the metalness, from 0 (not metal) to 1 (bare metal).
 - Blue is the cavity. 0 is a fully closed recess, which takes the least light, and 255 is open surface. A map whose blue is 0 everywhere has no cavity at all, and leaves the light whole.
-- Alpha marks paint. Where the alpha is under 255, the surface carries a clear coat over its paint. The coat's share is 1 minus the alpha. The paint under the coat turns a little rougher, and the coat adds a sharp highlight and a reflection of its own.
+- Alpha marks paint. Where the alpha is under 255, the surface carries a clear coat over its paint. The coat's share is 1 minus the alpha. The paint under the coat turns a little rougher, and the coat adds a sharp highlight and a reflection of its own. The coat's reflection comes from the screen-space reflections, so it shows only where they are on.
 
 ## Glow map (`_e`)
 
@@ -27,7 +29,9 @@ The surface's relief, in the red channel. Grey 128 is the surface itself. Darker
 - The raised parts shade the parts next to them, away from the area's main light and from the nearest lamps.
 - Recesses and corners take less light, and show less of what they reflect.
 
-The effect fades out with distance, so that far surfaces do not swim. A height map stored as plain RGBA (an uncompressed TGA, for example) is also prepared when the area loads, which makes it cheaper to draw.
+The effect fades out with distance, so that far surfaces do not swim. A height map stored as plain RGBA (an uncompressed TGA, for example) is also prepared when the area loads, which makes it cheaper to draw. A height map that holds one grey everywhere has no relief, and it is not drawn.
+
+A texture whose alpha cuts holes in it, such as a grate or a leaf, takes no height map. Water, including the shore that modern water draws, takes no glow map, height map or paint coat.
 
 ## Tuning an area with a look file
 
@@ -40,10 +44,10 @@ The strength of each effect has a default that suits most textures. An area can 
 | `parallax_shadow` | 1.0 | How dark the shadows of the raised parts are, away from the main light, from 0 to 1. |
 | `parallax_fade_near`, `parallax_fade_far` | 30, 70 | The distances in metres where the relief starts to fade and where it is gone. |
 | `height_occlusion` | 1.0 | How much recesses and corners darken, from 0 to 1. |
-| `height_occlusion_reach` | 3.0 | How far that darkening reaches, in multiples of the map's own relief. |
+| `height_occlusion_reach` | 3.0 | How far that darkening reaches, in multiples of the map's own relief. The value is kept between 0.1 and 20, and the distance it gives is kept between 0.08 and 0.8 metres. |
 | `height_occlusion_specular` | 1.0 | How much of the darkening also dims highlights and reflections, from 0 to 1. |
 | `height_lamp_shadows` | 1.0 | How dark the shadows are that the raised parts cast from the nearest lamps, from 0 to 1. |
 | `clear_coat` | 1.0 | How strong the clear coat over painted texels is, from 0 to 1. 0 turns it off. |
-| `clear_coat_roughness` | 0.07 | The coat's roughness. |
+| `clear_coat_roughness` | 0.07 | The coat's roughness, from 0 to 1. The lights' highlights on the coat never get sharper than a roughness of 0.16, because the light fittings are lamps, not points. A lower value sharpens the coat's reflection alone. |
 | `paint_roughen` | 0.12 | How much rougher the paint under the coat is. |
 | `clear_coat_highlight` | 1.0 | How bright the lights' highlights on the coat are. A dark area may want more, such as 9 on the landing pad. |
