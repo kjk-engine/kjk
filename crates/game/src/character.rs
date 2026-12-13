@@ -1237,6 +1237,7 @@ fn upgrades(
         .into_iter()
         .chain(party.iter().map(|member| member.id))
         .collect();
+    let headings = assets.requirement_headings();
     goods
         .items
         .iter()
@@ -1252,7 +1253,7 @@ fn upgrades(
                 kind,
                 slots,
                 text: bench_text(assets, &look, Some(item), bao_dur_met),
-                headings: assets.requirement_headings(),
+                headings: headings.clone(),
             })
         })
         .collect()

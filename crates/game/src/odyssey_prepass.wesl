@@ -115,8 +115,7 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
     return ahead < 0.0 || ahead * ahead < NEAR_CUT_CONE_SQ * dist_sq;
 }
 
-// Leaves out what the surface's main pass does not draw. The texture is
-// read before anything is discarded, as the main pass reads it. A solid
+// Leaves out what the surface's main pass does not draw. A solid
 // surface that is neither near the first-person eye nor two-sided keeps no
 // discard at all, so the early depth test stays on.
 fn cut(in: VertexOutput, front: bool) {

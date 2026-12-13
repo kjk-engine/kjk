@@ -44,13 +44,16 @@ fn written<'a>(
         .filter(|at| item.slots[*at].at.is_some())
         .filter_map(holds)
         .collect();
+    let text = &item.text;
     let needs = parts.iter().flat_map(|part| &part.requirements);
-    let mut text = std::borrow::Cow::Borrowed(&item.text);
-    if needs.clone().next().is_some() {
-        let own = &item.text.requirements;
-        let requirements = crate::assets::with_fitted_requirements(own, needs, &item.headings);
-        text.to_mut().requirements = requirements;
-    }
+    let requirements = match needs.clone().next() {
+        Some(_) => std::borrow::Cow::Owned(crate::assets::with_fitted_requirements(
+            &text.requirements,
+            needs,
+            &item.headings,
+        )),
+        None => std::borrow::Cow::Borrowed(&text.requirements),
+    };
     let added = parts
         .iter()
         .flat_map(|part| part.stats.iter().map(Vec::as_slice));
@@ -58,7 +61,7 @@ fn written<'a>(
         .iter()
         .flat_map(|part| part.edges.iter().cloned())
         .collect();
-    text.written(fitted, added, &edges)
+    text.written_under(&requirements, fitted, added, &edges)
 }
 
 /// A label showing `words`.

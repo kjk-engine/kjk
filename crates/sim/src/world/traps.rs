@@ -628,7 +628,7 @@ pub fn next_kit(
     let (library, module) = level.scripts().zip(level.module())?;
     let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
     let in_combat = fighter.in_combat(now_ms);
-    let reach = character_reach(Some(library), (worn, &now), in_combat, book);
+    let reach = character_reach(library, (worn, &now), in_combat, book);
     crate::traps::laid_kit(goods, library.items(), &module.traps, reach)
 }
 
@@ -637,12 +637,12 @@ pub fn next_kit(
 /// character's own sheet, and `now` is the sheet as its effects and items
 /// leave it.
 fn character_reach(
-    library: Option<&Library>,
+    library: &Library,
     (worn, now): (&crate::combat::sheet::Sheet, &crate::combat::sheet::Sheet),
     in_combat: bool,
     book: &rules::RuleBook,
 ) -> Option<i16> {
-    let total = crate::stealth::total(library, worn, now, skills::DEMOLITIONS)?;
+    let total = crate::stealth::total(Some(library), worn, now, skills::DEMOLITIONS)?;
     let ranks = worn.skills[skills::DEMOLITIONS];
     Some(crate::traps::lay_reach_with_rules(
         total, ranks, in_combat, book,
@@ -765,7 +765,7 @@ fn begin_laying(
             .map_or(body, |&(_, own)| own);
         let reach = user.character.and_then(|character| {
             let sheets = (&character.worn, &character.sheet);
-            character_reach(Some(library), sheets, character.in_combat, book)
+            character_reach(library, sheets, character.in_combat, book)
         });
         let kits = kits(state, library.items());
         let rows = kits.iter().map(|(_, row)| *row);

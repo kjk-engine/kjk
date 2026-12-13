@@ -624,8 +624,18 @@ impl ItemText {
         more: impl Iterator<Item = &'a [u8]>,
         added: &[crate::assets::Edge],
     ) -> Vec<u8> {
-        let mut out: Vec<u8> = self
-            .requirements
+        self.written_under(&self.requirements, fitted, more, added)
+    }
+
+    /// The same, with `requirements` listed in place of its own.
+    pub fn written_under<'a>(
+        &'a self,
+        requirements: &[crate::assets::Requirements],
+        fitted: u32,
+        more: impl Iterator<Item = &'a [u8]>,
+        added: &[crate::assets::Edge],
+    ) -> Vec<u8> {
+        let mut out: Vec<u8> = requirements
             .iter()
             .flat_map(|requirements| requirements.written(fitted))
             .collect();
