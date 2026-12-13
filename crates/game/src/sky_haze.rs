@@ -203,7 +203,12 @@ impl Plugin for SkyHazePlugin {
                 Update,
                 load.run_if(resource_exists_and_changed::<SceneContent>),
             )
-            .add_systems(Last, gather.run_if(crate::atmosphere::weather_on));
+            .add_systems(
+                Last,
+                gather
+                    .after(crate::prepasses::DeclarePrepassNeeds)
+                    .run_if(crate::atmosphere::weather_on),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };

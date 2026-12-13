@@ -348,6 +348,7 @@ impl Plugin for RainFallPlugin {
             Update,
             fill_cover
                 .after(crate::rain::update_rain_map)
+                .after(crate::atmosphere::WeatherFollowed)
                 .run_if(crate::atmosphere::weather_on),
         );
     }

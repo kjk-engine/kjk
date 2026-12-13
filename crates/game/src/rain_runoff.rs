@@ -1379,6 +1379,7 @@ impl Plugin for RainRunoffPlugin {
                 Update,
                 spawn_runoff
                     .after(crate::rain::update_rain_map)
+                    .after(crate::scene::spawn_scene)
                     .run_if(resource_exists_and_changed::<SceneContent>),
             )
             .add_systems(

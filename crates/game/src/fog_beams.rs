@@ -257,6 +257,7 @@ impl Plugin for FogBeamsPlugin {
                 Update,
                 make_maps
                     .after(crate::scene::spawn_scene)
+                    .after(crate::atmosphere::AtmosphereSpawned)
                     .run_if(crate::atmosphere::weather_on),
             );
     }

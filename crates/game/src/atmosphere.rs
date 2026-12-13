@@ -617,11 +617,24 @@ fn follow_weather_wanted(scene: Res<SceneContent>, mut wanted: ResMut<WeatherWan
     }
 }
 
+/// Where `WeatherWanted` follows a new area: after `scene::spawn_scene`,
+/// before the weather's `Update` systems.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WeatherFollowed;
+
+/// Where the area's steam, traffic, light cones and falling rain are
+/// spawned (`spawn_atmosphere`), which also gives the fog grid its tuning.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AtmosphereSpawned;
+
 /// Whether the weather's per-frame systems run: while the loaded area wants
-/// weather, and on the frame a new area arrives, so each can put itself
-/// away. A game without such an area runs none of them.
+/// weather, on the frame that changes, and on the frame a new area arrives,
+/// so each can put itself away. A game without such an area runs none of
+/// them. The change of `WeatherWanted` reaches every schedule of that frame
+/// in order, even when the area itself changed in `Last` (as kjk Studio
+/// does when it opens a project).
 pub(crate) fn weather_on(wanted: Res<WeatherWanted>, scene: Option<Res<SceneContent>>) -> bool {
-    wanted.0 || scene.is_some_and(|scene| scene.is_changed())
+    wanted.0 || wanted.is_changed() || scene.is_some_and(|scene| scene.is_changed())
 }
 
 /// Whether the render world's weather passes run: while the loaded area
@@ -656,9 +669,12 @@ impl Plugin for WeatherAndFogPlugin {
             .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
                 WeatherWanted,
             >::default())
+            .configure_sets(Update, WeatherFollowed.after(crate::scene::spawn_scene))
             .add_systems(
                 Update,
-                follow_weather_wanted.run_if(resource_exists_and_changed::<SceneContent>),
+                follow_weather_wanted
+                    .run_if(resource_exists_and_changed::<SceneContent>)
+                    .in_set(WeatherFollowed),
             );
         app.add_plugins((
             crate::rain::RainPlugin,
@@ -675,6 +691,8 @@ impl Plugin for WeatherAndFogPlugin {
             // The grid's light texture is sized for the area this frame.
             (spawn_atmosphere, animate_atmosphere)
                 .chain()
+                .in_set(AtmosphereSpawned)
+                .after(WeatherFollowed)
                 .before(crate::fog_grid::size_air_light)
                 .run_if(weather_on),
         );

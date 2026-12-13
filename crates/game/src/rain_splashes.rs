@@ -357,7 +357,12 @@ impl Plugin for RainSplashesPlugin {
                 ExtractResourcePlugin::<SplashLook>::default(),
                 ExtractResourcePlugin::<ExtraSplashes>::default(),
             ))
-            .add_systems(Update, load_on_scene.run_if(crate::atmosphere::weather_on))
+            .add_systems(
+                Update,
+                load_on_scene
+                    .after(crate::atmosphere::WeatherFollowed)
+                    .run_if(crate::atmosphere::weather_on),
+            )
             .add_systems(
                 Last,
                 mark.in_set(DeclarePrepassNeeds)
