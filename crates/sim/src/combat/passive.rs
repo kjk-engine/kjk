@@ -330,7 +330,8 @@ pub fn hp_per_level_with_rules(feats: &Feats, book: &rules::RuleBook) -> i32 {
 
 /// What learning `feat` gives a sheet once, for `levels` levels gained
 /// before it: Toughness and Master Toughness their HP for each
-/// (retroactive), Force Sensitive its Force points.
+/// (retroactive), Force Sensitive its Force points, and War Veteran its
+/// Vitality points.
 pub fn learn(sheet: &mut Sheet, feat: u16, levels: u8) {
     learn_with_rules(sheet, feat, levels, &rules::DEFAULTS)
 }
@@ -343,6 +344,8 @@ pub fn learn_with_rules(sheet: &mut Sheet, feat: u16, levels: u8, book: &rules::
         sheet.max_fp = sheet
             .max_fp
             .saturating_add(book.feats.force_sensitive.points);
+    } else if feat == feats::WAR_VETERAN {
+        sheet.max_hp = sheet.max_hp.saturating_add(book.feats.war_veteran.points);
     }
 }
 
@@ -362,6 +365,8 @@ pub fn unlearn_with_rules(sheet: &mut Sheet, feat: u16, levels: u8, book: &rules
         sheet.max_fp = sheet
             .max_fp
             .saturating_sub(book.feats.force_sensitive.points);
+    } else if feat == feats::WAR_VETERAN {
+        sheet.max_hp = sheet.max_hp.saturating_sub(book.feats.war_veteran.points);
     }
 }
 

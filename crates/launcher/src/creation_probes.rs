@@ -458,11 +458,18 @@ fn made(installer: &Installer, module: &str, (class, portrait): (u8, &str)) -> R
     let snapshot = played.world.snapshot();
     let me = snapshot.own(sim::Seat(0)).ok_or("no player")?;
     let sheet = me.sheet.ok_or("no sheet")?;
-    // The hit die, the CON modifier and what its feats add a level
-    // (Toughness, picked by the game for some classes).
+    // The hit die, the CON modifier, what its feats add a level
+    // (Toughness, picked by the game for some classes), and War Veteran's
+    // starting Vitality bonus in TSL.
+    let war_veteran = if sheet.feats.has(sim::combat::sheet::feats::WAR_VETERAN) {
+        i64::from(rules::feats::war_veteran::POINTS)
+    } else {
+        0
+    };
     let hp = cell(&classes, row, "hitdie")?
         + con
-        + i64::from(sim::combat::passive::hp_per_level(&sheet.feats));
+        + i64::from(sim::combat::passive::hp_per_level(&sheet.feats))
+        + war_veteran;
     let persona = sim::persona::of(&snapshot.personas, sim::Seat(0)).ok_or("no persona")?;
     let of_class = &played.library.classes().classes[row];
     let spent: i64 = sheet
@@ -481,7 +488,9 @@ fn made(installer: &Installer, module: &str, (class, portrait): (u8, &str)) -> R
     // `spells.2da` column opens at level 0 (Force Push) among those its
     // levels may pick.
     let pc_granted = of_class.pc_granted.iter().all(|feat| sheet.feats.has(*feat))
-        && (!whole || !of_class.pc_granted.is_empty());
+        && (!whole
+            || (!of_class.pc_granted.is_empty()
+                && sheet.feats.has(sim::combat::sheet::feats::WAR_VETERAN)));
     let push = !whole || of_class.powers.contains(&(0, FORCE_PUSH));
     let powers = (0..sim::combat::sheet::Powers::ROWS)
         .filter(|power| sheet.powers.has(*power))
