@@ -140,7 +140,7 @@ The same table's `AutoSaveOnEnter` decides the autosaves. The value `force` alwa
 | `LIVE1` to `LIVE6`, `LIVECONTENT` | CExoString, BYTE | both | always empty or 0 | Downloaded Xbox Live content | not brought over |
 | `PCNAME` | CExoString | TSL | a name | The player character's name. This is private player data. | the character's `name` |
 | `SAVENUMBER` | DWORD | TSL | 0 to 136 | The folder's number | not brought over |
-| `TIMESTAMP` | DWORD64 | TSL | from 2005 to 2026 | The time of the save as a Windows FILETIME, which counts 100-nanosecond steps since 1 January 1601 in UTC | the `imported` record |
+| `TIMESTAMP` | DWORD64 | TSL | from 2005 to 2026 | The time of the save as a Windows FILETIME, which counts 100-nanosecond steps since 1 January 1601 in UTC | the `imported` record, and the date the import window shows. K1's saves record no time, so the window shows the date of a K1 save's files. |
 | `PCAUTOSAVE` | BYTE | both | 1, autosaves only | The save is an autosave | see "Autosaves" |
 | `AUTOSAVEPARAMS` | Struct | both | autosaves only | Where and how an autosave arrives | see "Autosaves" |
 | `SCREENSHOT` | CExoString | both | autosaves only | The loading screen an autosave shows in place of a screenshot, such as `load_tar_m08aa` | not brought over |

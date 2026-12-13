@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use fmt_odyssey::erf::{self, ErfKind};
-use fmt_odyssey::gff::GffValue;
+use fmt_odyssey::gff::{Gff, GffField, GffValue};
 use save_editor::model::importer::{
     self, Check, Finding, Importer, Real, Stage, Steps, Stop, Written,
 };
@@ -552,6 +552,62 @@ fn discovery_reads_what_the_player_chooses() {
     );
 }
 
+/// `files` of a synthetic save, with `TIMESTAMP` set to `filetime` in the
+/// information file.
+fn stamped(mut files: Vec<(&'static str, Vec<u8>)>, filetime: u64) -> Vec<(&'static str, Vec<u8>)> {
+    let mut info = Gff::parse(&files[0].1).expect("the information file reads");
+    info.root.fields.push(GffField {
+        label: b"TIMESTAMP".to_vec(),
+        value: GffValue::Dword64(filetime),
+    });
+    files[0].1 = info.write();
+    files
+}
+
+/// A save is dated by the time it records, which only KOTOR 2's saves have.
+/// A save copied today therefore still shows the day it was made, in the
+/// list, in its details and in a `.zip`. A save that records no time, as
+/// every K1 save, or that records 0, is dated by its files, and its details
+/// say so. The list is sorted newest first by these dates.
+#[test]
+fn saves_are_dated_by_the_time_they_record() {
+    // 15 June 2010 at 12:30 UTC, as a Windows FILETIME.
+    const MADE: u64 = 129_210_786_000_000_000;
+    const MADE_SHOWN: &str = "2010-06-15 12:30 (UTC)";
+    let scratch = Scratch::new("dated");
+    let saves = scratch.at("saves");
+    let recorded = stamped(save_files(Game::Kotor2, "Recorded", 60, false), MADE);
+    write_files(&saves.join("000001 - Recorded"), &recorded, 60);
+    write_save(&saves.join("000002 - Files"), Game::Kotor1, 600);
+    let zero = stamped(save_files(Game::Kotor2, "Zero", 60, false), 0);
+    write_files(&saves.join("000003 - Zero"), &zero, 1200);
+    std::fs::write(scratch.at("save.zip"), zip_of("000004 - Zipped", &recorded))
+        .expect("the zip writes");
+
+    let found = vanilla::chosen(&saves);
+    let listed: Vec<&str> = found.iter().map(|found| found.folder.as_str()).collect();
+    assert_eq!(
+        listed,
+        ["000002 - Files", "000003 - Zero", "000001 - Recorded"],
+        "newest first, the recorded save by its own date"
+    );
+    let no_record = "This save does not record when it was made, so this is the date its files were last changed.";
+    for found in &found {
+        let line = vanilla::saved_line(found);
+        if found.folder == "000001 - Recorded" {
+            assert!(found.recorded().is_some(), "{}", found.folder);
+            assert_eq!(line, MADE_SHOWN);
+            assert!(found.modified > found.saved(), "the files are newer");
+        } else {
+            assert_eq!(found.recorded(), None, "{}", found.folder);
+            assert_eq!(found.saved(), found.modified, "{}", found.folder);
+            assert!(line.ends_with(no_record), "{}: {line}", found.folder);
+        }
+    }
+    let zipped = vanilla::chosen(&scratch.at("save.zip"));
+    assert_eq!(vanilla::saved_line(&zipped[0]), MADE_SHOWN);
+}
+
 /// The time played in words.
 #[test]
 fn time_played_in_words() {
@@ -584,6 +640,7 @@ fn listed_save(name: &str, modified: u64) -> Found {
             module: "end_m01aa".into(),
             character: None,
             played: 60,
+            saved_at: None,
             autosave: false,
             screen: None,
             loading_screen: None,

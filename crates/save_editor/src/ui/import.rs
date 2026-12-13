@@ -337,7 +337,7 @@ impl App {
                         });
                     });
                     row.col(|ui| {
-                        ui.label(RichText::new(locate::when(found.modified)).small().weak());
+                        ui.label(RichText::new(locate::when(found.saved())).small().weak());
                     });
                     let response = row
                         .response()
@@ -519,7 +519,7 @@ fn facts(ui: &mut egui::Ui, found: &Found, summary: &Summary) {
             summary.character.clone().unwrap_or(String::new()),
         ),
         ("Time played", vanilla::played(summary.played)),
-        ("Saved", format!("{} (UTC)", locate::when(found.modified))),
+        ("Saved", vanilla::saved_line(found)),
     ];
     for (what, value) in lines.into_iter().filter(|(_, value)| !value.is_empty()) {
         ui.label(format!("{what}: {value}"));

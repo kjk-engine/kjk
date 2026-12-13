@@ -341,10 +341,28 @@ pub struct Found {
     /// The save's game: the save's own when it reads, else the game of the
     /// place it was found in.
     pub game: Option<Game>,
-    /// When its files were last written, in seconds since 1970.
+    /// When its files were last written, in seconds since 1970. A copied
+    /// save's files are dated by the copy.
     pub modified: u64,
     /// What the list shows of it, or why it cannot be imported.
     pub summary: Result<Summary, String>,
+}
+
+impl Found {
+    /// When the save was made, in seconds since 1970: the time the save
+    /// records, else the time its files were last written.
+    pub fn saved(&self) -> u64 {
+        self.recorded().unwrap_or(self.modified)
+    }
+
+    /// The time the save records of when it was made, which only KOTOR 2's
+    /// saves have.
+    pub fn recorded(&self) -> Option<u64> {
+        self.summary
+            .as_ref()
+            .ok()
+            .and_then(|summary| summary.saved_at)
+    }
 }
 
 /// What the list shows of a save that can be imported.
@@ -361,6 +379,9 @@ pub struct Summary {
     pub character: Option<String>,
     /// The time played, in seconds.
     pub played: u64,
+    /// When the save was made, in seconds since 1970, as the save records
+    /// it. Only KOTOR 2's saves record it.
+    pub saved_at: Option<u64>,
     /// Whether the game made the save on arriving in an area.
     pub autosave: bool,
     pub screen: Option<Screenshot>,
@@ -499,11 +520,8 @@ impl Walk {
     }
 
     fn sorted(mut self) -> Vec<Found> {
-        self.found.sort_by(|a, b| {
-            b.modified
-                .cmp(&a.modified)
-                .then_with(|| a.path.cmp(&b.path))
-        });
+        self.found
+            .sort_by(|a, b| b.saved().cmp(&a.saved()).then_with(|| a.path.cmp(&b.path)));
         self.found
     }
 }
@@ -583,6 +601,7 @@ pub fn summary_of(vanilla: &VanillaSave) -> Result<Summary, String> {
             .or_else(|| party.and_then(|party| party.pc_name.as_deref()))
             .and_then(named),
         played: u64::try_from(played).unwrap_or(0),
+        saved_at: info.and_then(|info| info.saved_at()),
         autosave: info.is_some_and(|info| info.autosave),
         screen: vanilla.screen.as_ref().ok().cloned(),
         loading_screen: info
@@ -611,6 +630,18 @@ fn modified(path: &Path) -> u64 {
         .ok()
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_secs())
+}
+
+/// When the save was made, as the save's details show it. When the save
+/// records no time, the line says that the date is its files'.
+pub fn saved_line(found: &Found) -> String {
+    let when = super::locate::when(found.saved());
+    match found.recorded() {
+        Some(_) => format!("{when} (UTC)"),
+        None => format!(
+            "{when} (UTC). This save does not record when it was made, so this is the date its files were last changed."
+        ),
+    }
 }
 
 /// The time played, in words: "12 hours 5 minutes", "1 hour", "45 minutes"

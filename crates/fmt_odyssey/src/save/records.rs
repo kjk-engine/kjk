@@ -642,7 +642,8 @@ pub struct SaveInfo {
     pub portraits: [Option<String>; 3],
     /// `PCNAME`, which only KOTOR 2 writes.
     pub pc_name: Option<String>,
-    /// `TIMESTAMP`, which only KOTOR 2 writes.
+    /// `TIMESTAMP`, which only KOTOR 2 writes: when the save was made, as a
+    /// Windows FILETIME. [`SaveInfo::saved_at`] turns it into Unix seconds.
     pub timestamp: Option<i64>,
     /// `SAVENUMBER`, which only KOTOR 2 writes.
     pub save_number: Option<i64>,
@@ -712,7 +713,23 @@ impl SaveInfo {
             raw: gff,
         })
     }
+
+    /// When the save was made, in seconds since 1 January 1970 in UTC, read
+    /// from `TIMESTAMP`. It is `None` when the save records no time, as no
+    /// K1 save does, and when the time recorded is not after 1970.
+    pub fn saved_at(&self) -> Option<u64> {
+        let seconds = self.timestamp? / FILETIME_STEPS_PER_SECOND - FILETIME_SECONDS_BEFORE_1970;
+        u64::try_from(seconds).ok().filter(|&seconds| seconds > 0)
+    }
 }
+
+/// A Windows FILETIME counts 100-nanosecond steps, so there are ten million
+/// steps in a second.
+const FILETIME_STEPS_PER_SECOND: i64 = 10_000_000;
+
+/// A Windows FILETIME counts from 1 January 1601. These are the seconds from
+/// that day to 1 January 1970, where Unix time starts.
+const FILETIME_SECONDS_BEFORE_1970: i64 = 11_644_473_600;
 
 /// A global location: a position and a facing. It has no area.
 #[derive(Debug, Clone, Copy, PartialEq)]
