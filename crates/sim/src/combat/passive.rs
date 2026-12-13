@@ -8,7 +8,7 @@
 //! Sense, the droids' Logic Upgrades) are `acbonus.2da`'s class columns,
 //! which the sheet already adds.
 
-use crate::combat::sheet::{Delivery, Feats, Sheet, Weapon, build, feats};
+use crate::combat::sheet::{Delivery, Feats, Powers, Sheet, Weapon, build, feats, flags, skills};
 
 /// The game whose rules a feat follows where K1 and TSL differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -70,14 +70,47 @@ pub fn targeting_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBo
     by_tier(feats, &feats::TARGETING, &book.feats.targeting.attack, 0)
 }
 
-/// Whether `feats` allows Stealth Mode without a stealth field generator in
-/// `game`: KOTOR 1's Force Camouflage (`97`) or KOTOR 2's Personal Cloaking
-/// Shield (`201`, since `97` is a cut row in KOTOR 2).
-pub fn stealth_without_unit(feats: &Feats, game: Game) -> bool {
-    match game {
-        Game::K1 => feats.has(feats::FORCE_CAMOUFLAGE),
-        Game::Tsl => feats.has(feats::PERSONAL_CLOAKING_SHIELD),
+/// Whether `powers` includes any tier of KOTOR 2's Force Camouflage
+/// (`FORCE_POWER_FORCE_CAMOUFLAGE`, Improved, or Master).
+pub fn has_tsl_force_camouflage(powers: &Powers) -> bool {
+    powers.has(crate::combat::spells::FORCE_POWER_FORCE_CAMOUFLAGE)
+        || powers.has(crate::combat::spells::FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE)
+        || powers.has(crate::combat::spells::FORCE_POWER_MASTER_FORCE_CAMOUFLAGE)
+}
+
+/// Stealth bonus from KOTOR 2's Improved or Master Force Camouflage
+/// (`rules::force::routines::CAMOUFLAGE_BONUS`), 0 when neither is known.
+pub fn force_camouflage_bonus(powers: &Powers, book: &rules::RuleBook) -> i32 {
+    if powers.has(crate::combat::spells::FORCE_POWER_MASTER_FORCE_CAMOUFLAGE) {
+        book.force.routines.camouflage_bonus[1]
+    } else if powers.has(crate::combat::spells::FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE) {
+        book.force.routines.camouflage_bonus[0]
+    } else {
+        0
     }
+}
+
+/// Whether `sheet` allows Stealth Mode without a stealth field generator in
+/// `game`: KOTOR 1's Force Camouflage feat (`97`), or KOTOR 2's Personal
+/// Cloaking Shield feat (`201`, since feat `97` is cut in KOTOR 2) or Force
+/// Camouflage power (`156`..=`158`).
+pub fn stealth_without_unit(sheet: &Sheet, game: Game) -> bool {
+    match game {
+        Game::K1 => sheet.feats.has(feats::FORCE_CAMOUFLAGE),
+        Game::Tsl => {
+            sheet.feats.has(feats::PERSONAL_CLOAKING_SHIELD)
+                || has_tsl_force_camouflage(&sheet.powers)
+        }
+    }
+}
+
+/// Whether `sheet` has the gear or Force power and the Stealth training
+/// needed to enter Stealth Mode in `game`.
+pub fn can_enter_stealth(sheet: &Sheet, game: Game) -> bool {
+    let has_unit = sheet.flags & flags::STEALTH_UNIT != 0 || stealth_without_unit(sheet, game);
+    let has_rank = sheet.skills[skills::STEALTH] > 0
+        || (game == Game::Tsl && has_tsl_force_camouflage(&sheet.powers));
+    has_unit && has_rank
 }
 
 /// Whether Dexterity applies instead of Strength when hitting with `weapon`

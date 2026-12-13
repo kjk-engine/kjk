@@ -695,7 +695,16 @@ pub(super) fn think(
                 party,
                 target: fighting.0.target,
                 stealth: fighting.0.covert.stealth.then(|| {
-                    crate::stealth::total(None, &sheet, &now_sheet, skills::STEALTH).unwrap_or(0)
+                    let tsl = sheet.flags & crate::combat::sheet::flags::TSL != 0;
+                    crate::stealth::rank_with_rules(
+                        None,
+                        &sheet,
+                        &now_sheet,
+                        skills::STEALTH,
+                        tsl,
+                        rulebook,
+                    )
+                    .clamp(i16::MIN as i32, i16::MAX as i32) as i16
                 }),
                 hidden: fighting.0.hidden,
                 invisible: fighting.0.effects.invisible(now).0,

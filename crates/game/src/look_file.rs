@@ -1,13 +1,47 @@
-//! An area's look file: `looks/<area>.toml` in a mod of the profile, which
-//! a texture pack or a remaster ships to tune how its area is drawn. The
-//! latest mod in the load order that has one wins, and the area's remaster
-//! data reads it (`area_data`). Without a file for the area, it is drawn
-//! with the defaults. Texture packs tune their maps in it
-//! (`material_maps`), and the area its air and weather (`AreaLook`). Every
-//! part of the game reads it from the loaded scene
-//! (`viewer::LoadedScene::look`). Never read by `sim`.
+//! An area's look file: `looks/<module>.toml` in a mod of the profile,
+//! which a texture pack, a remaster or a kjk Studio project ships to tune
+//! how its area is drawn. The latest mod in the load order that has the
+//! file wins, whether it is a mod folder or a packed mod
+//! (`Resolver::mod_file`). An area without one is drawn with the defaults.
+//! Texture packs tune their maps in it (`material_maps`), and the area its
+//! air and weather (`AreaLook`). The file is read once, on the loader
+//! thread, when its area loads (`Look::read`), and every part of the game
+//! reads it from the loaded scene (`viewer::LoadedScene::look`). Never read
+//! by `sim`.
+
+use std::sync::Arc;
 
 use bevy::prelude::*;
+use vfs::resolver::Resolver;
+
+/// The look file of `module` from the profile's mods, when one has it. A
+/// file that does not read or does not parse is reported and left out.
+pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut> {
+    let module = module.trim().to_ascii_lowercase();
+    if module.is_empty() {
+        return None;
+    }
+    let relative = format!("looks/{module}.toml");
+    let (name, bytes) = resolver.mod_file(&relative)?;
+    let place = format!("mod/{name}/{relative}");
+    let text = match bytes.and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string())) {
+        Ok(text) => text,
+        Err(error) => {
+            warn!("look file {place}: {error}");
+            return None;
+        }
+    };
+    match text.parse() {
+        Ok(document) => {
+            info!("look file: {place}");
+            Some(document)
+        }
+        Err(error) => {
+            warn!("look file {place}: {error}");
+            None
+        }
+    }
+}
 
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
@@ -50,6 +84,13 @@ pub struct Look {
 }
 
 impl Look {
+    /// The look file of `module` from the profile's mods, read and parsed,
+    /// when one has it.
+    pub fn read(resolver: &Resolver, module: &str) -> Option<Arc<Look>> {
+        let table = load(resolver, module)?.as_table().clone();
+        Some(Arc::new(Look::of(table)))
+    }
+
     /// The look of a file whose text is `text`, or why it does not parse.
     pub fn parse(text: &str) -> Result<Look, String> {
         let document: toml_edit::DocumentMut = text.parse().map_err(|error| format!("{error}"))?;
@@ -82,30 +123,43 @@ impl Look {
 }
 
 /// The number `key` holds in `table`, whether written as a float or as an
-/// integer. A key that holds something else is reported and left out.
+/// integer. A key that holds something else, or a number that is not
+/// finite, is reported and left out.
 pub fn number(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    let value = item
-        .as_float()
-        .map(|value| value as f32)
-        .or_else(|| item.as_integer().map(|value| value as f32));
+    let value = table.get(key)?.as_value().and_then(finite);
     if value.is_none() {
         warn!("look file: {key} is not a number, its default is kept");
     }
     value
 }
 
-/// Three numbers `key` holds in `table`, such as a position or a colour.
+/// Three numbers `key` holds in `table` as an array `[x, y, z]`, such as a
+/// position. A key that holds anything else is reported and left out.
 pub fn vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
-    let array = table.get(key)?.as_array()?;
-    let at = |index: usize| {
-        let value = array.get(index)?;
-        value
-            .as_float()
-            .map(|v| v as f32)
-            .or_else(|| value.as_integer().map(|v| v as f32))
-    };
-    Some([at(0)?, at(1)?, at(2)?])
+    let item = table.get(key)?;
+    let value = item
+        .as_array()
+        .filter(|array| array.len() == 3)
+        .and_then(|array| {
+            Some([
+                finite(array.get(0)?)?,
+                finite(array.get(1)?)?,
+                finite(array.get(2)?)?,
+            ])
+        });
+    if value.is_none() {
+        warn!("look file: {key} is not an array of three numbers, it is left out");
+    }
+    value
+}
+
+/// `value` as a finite number, whether written as a float or an integer.
+fn finite(value: &toml_edit::Value) -> Option<f32> {
+    value
+        .as_float()
+        .map(|value| value as f32)
+        .or_else(|| value.as_integer().map(|value| value as f32))
+        .filter(|value| value.is_finite())
 }
 
 /// Two numbers `key` holds in `table`, such as a wind.

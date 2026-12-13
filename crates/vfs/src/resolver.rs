@@ -1865,6 +1865,23 @@ impl Resolver {
         })
     }
 
+    /// The file at `relative`, a path inside a mod such as
+    /// `looks/301nar.toml` compared without case, from the profile's mods.
+    /// The latest mod in the load order that has the file wins, whether it
+    /// is a mod folder or a packed mod. Gives that mod's name and the
+    /// file's bytes, or the reason the file does not read. The game's own
+    /// folders and the override folder are never read.
+    pub fn mod_file(&self, relative: &str) -> Option<(&str, Result<Vec<u8>, String>)> {
+        self.mod_layers.iter().rev().find_map(|layer| {
+            let (file, size) = layer.get(relative)?;
+            let bytes = file
+                .location(size)
+                .read()
+                .map_err(|error| error.to_string());
+            Some((layer.name(), bytes))
+        })
+    }
+
     /// Whether a mod's override folder holds a texture named exactly `name`
     /// (`Resolved::is_mod`), and no source of the game's own holds one of
     /// that name. This is how a texture pack's companion maps, such as a

@@ -76,8 +76,10 @@ struct SsrParams {
     surroundings_sphere: Vec4,
 }
 
-/// The size of `SsrParams` in the uniform buffer.
+/// The size of `SsrParams` in the uniform buffer. Its fields are whole
+/// 16-byte vectors, so it has no padding, and `pass` writes them in order.
 const PARAMS_BYTES: usize = 80;
+const _: () = assert!(std::mem::size_of::<SsrParams>() == PARAMS_BYTES);
 
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
@@ -179,14 +181,21 @@ struct Pipeline {
     surroundings_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
-    /// The trace pipelines, by the view's format, whether the area has
-    /// surroundings (`surroundings`) and whether it has rain
-    /// (`rain::RainArea`).
-    ids: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
-    rt_ids: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
-    half_trace_ids: HashMap<(bool, bool), CachedRenderPipelineId>,
-    half_trace_rt_ids: HashMap<(bool, bool), CachedRenderPipelineId>,
+    /// The trace pipelines (`TraceKey`).
+    trace_ids: HashMap<TraceKey, CachedRenderPipelineId>,
     half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
+}
+
+/// What a trace pipeline is built for.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct TraceKey {
+    /// The view's format for a full-size trace, which writes the frame.
+    /// None for a half-size trace, which writes `ssr_half`.
+    format: Option<TextureFormat>,
+    /// Whether the reflections that miss are ray traced.
+    rt: bool,
+    /// Whether the area has surroundings (`surroundings`).
+    surroundings: bool,
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -198,13 +207,15 @@ struct PipelineId {
 
 type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>, bool);
 type SsrCompBindKey = [TextureViewId; 2];
+/// The shading normal's view and the surroundings' view, if any.
+type SsrSurfaceBindKey = (TextureViewId, Option<TextureViewId>);
 
 struct ViewSsrCache {
     param_buf: Buffer,
     half_target: Option<(Texture, TextureView, UVec2)>,
     trace_bind_groups: Vec<(SsrTraceBindKey, BindGroup)>,
     comp_bind_groups: Vec<(SsrCompBindKey, BindGroup)>,
-    surface_bind_group: Option<((TextureViewId, Option<TextureViewId>), BindGroup)>,
+    surface_bind_group: Option<(SsrSurfaceBindKey, BindGroup)>,
 }
 
 fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView, UVec2) {
@@ -308,88 +319,109 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         surroundings_layout,
         sampler,
         fullscreen: fullscreen.clone(),
-        ids: HashMap::new(),
-        rt_ids: HashMap::new(),
-        half_trace_ids: HashMap::new(),
-        half_trace_rt_ids: HashMap::new(),
+        trace_ids: HashMap::new(),
         half_composite_ids: HashMap::new(),
     });
 }
 
+/// The trace pipeline `key` asks for, queued the first time.
+fn trace_pipeline(
+    pipeline: &mut Pipeline,
+    cache: &PipelineCache,
+    key: TraceKey,
+    ss_opt: bool,
+) -> CachedRenderPipelineId {
+    if let Some(id) = pipeline.trace_ids.get(&key) {
+        return *id;
+    }
+    let (layout, mut shader_defs) = match (key.rt, pipeline.rt_layout.as_ref()) {
+        (true, Some(rt_layout)) => (rt_layout.clone(), vec![ShaderDefVal::from("RAY_QUERIES")]),
+        _ => (pipeline.layout.clone(), Vec::new()),
+    };
+    let surface_layout = if key.surroundings {
+        shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
+        pipeline.surroundings_layout.clone()
+    } else {
+        pipeline.surface_layout.clone()
+    };
+    if ss_opt {
+        shader_defs.push(ShaderDefVal::from("SS_OPT"));
+    }
+    let (label, entry_point, format) = match key.format {
+        Some(format) => (if key.rt { "ssr_rt" } else { "ssr" }, None, format),
+        None => {
+            shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
+            (
+                if key.rt {
+                    "ssr_half_trace_rt"
+                } else {
+                    "ssr_half_trace"
+                },
+                Some("trace_half".into()),
+                TextureFormat::Rgba16Float,
+            )
+        }
+    };
+    let id = cache.queue_render_pipeline(RenderPipelineDescriptor {
+        label: Some(label.into()),
+        layout: vec![layout, surface_layout],
+        vertex: pipeline.fullscreen.to_vertex_state(),
+        fragment: Some(FragmentState {
+            constants: Vec::new(),
+            shader: SHADER,
+            shader_defs,
+            entry_point,
+            targets: vec![Some(ColorTargetState {
+                format,
+                blend: None,
+                write_mask: ColorWrites::ALL,
+            })],
+        }),
+        ..default()
+    });
+    pipeline.trace_ids.insert(key, id);
+    id
+}
+
+/// Whether the area's surroundings picture is on the GPU. The reflection
+/// pass is built and drawn without it until it is.
+fn surroundings_on_gpu<'a>(
+    surroundings: Option<&crate::surroundings::AreaSurroundings>,
+    gpu_images: &'a RenderAssets<GpuImage>,
+) -> Option<&'a GpuImage> {
+    surroundings
+        .and_then(|area| area.image.as_ref())
+        .and_then(|image| gpu_images.get(image))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
-    (surroundings, rain): (
-        Option<Res<crate::surroundings::AreaSurroundings>>,
-        Option<Res<crate::rain::RainArea>>,
-    ),
+    surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
+    gpu_images: Res<RenderAssets<GpuImage>>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView, Option<&PipelineId>), With<SsrEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
-    let env = surroundings.is_some_and(|surroundings| surroundings.image.is_some());
-    let surface_layout = if env {
-        pipeline.surroundings_layout.clone()
-    } else {
-        pipeline.surface_layout.clone()
-    };
+    let env = surroundings_on_gpu(surroundings.as_deref(), &gpu_images).is_some();
     let visual = crate::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
     let ss_opt = crate::visual_settings::ss_opt_enabled();
     let use_rt = pipeline.rt_layout.is_some()
         && visual.rt_reflections
         && queries.as_deref().is_some_and(|q| q.traced && !q.held);
-    // In an area with rain, the puddles' reflections bend with it
-    // (`RAIN_RINGS`). Every other area keeps the shader without it.
-    let rings = rain.is_some_and(|rain| rain.0);
     for (entity, view, existing) in &views {
         let format = view.target_format;
+        let trace = TraceKey {
+            format: (!half_mode).then_some(format),
+            rt: use_rt,
+            surroundings: env,
+        };
+        let trace = trace_pipeline(pipeline, &cache, trace, ss_opt);
         let next = if half_mode {
-            let map = if use_rt {
-                &mut pipeline.half_trace_rt_ids
-            } else {
-                &mut pipeline.half_trace_ids
-            };
-            let half_trace = *map.entry((env, rings)).or_insert_with(|| {
-                let (layout, mut shader_defs, label) = if use_rt {
-                    (
-                        pipeline.rt_layout.as_ref().unwrap().clone(),
-                        vec![ShaderDefVal::from("RAY_QUERIES")],
-                        "ssr_half_trace_rt",
-                    )
-                } else {
-                    (pipeline.layout.clone(), Vec::new(), "ssr_half_trace")
-                };
-                shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
-                if env {
-                    shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
-                }
-                if rings {
-                    shader_defs.push(ShaderDefVal::from("RAIN_RINGS"));
-                }
-                if ss_opt {
-                    shader_defs.push(ShaderDefVal::from("SS_OPT"));
-                }
-                cache.queue_render_pipeline(RenderPipelineDescriptor {
-                    label: Some(label.into()),
-                    layout: vec![layout, surface_layout.clone()],
-                    vertex: pipeline.fullscreen.to_vertex_state(),
-                    fragment: Some(FragmentState {
-                        constants: Vec::new(),
-                        shader: SHADER,
-                        shader_defs,
-                        entry_point: Some("trace_half".into()),
-                        targets: vec![Some(ColorTargetState {
-                            format: TextureFormat::Rgba16Float,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                    }),
-                    ..default()
-                })
-            });
             let half_composite = *pipeline
                 .half_composite_ids
                 .entry(format)
@@ -418,53 +450,12 @@ fn prepare(
                 });
             PipelineId {
                 full: None,
-                half_trace: Some(half_trace),
+                half_trace: Some(trace),
                 half_composite: Some(half_composite),
             }
         } else {
-            let map = if use_rt {
-                &mut pipeline.rt_ids
-            } else {
-                &mut pipeline.ids
-            };
-            let full = *map.entry((format, env, rings)).or_insert_with(|| {
-                let (layout, mut shader_defs, label) = if use_rt {
-                    (
-                        pipeline.rt_layout.as_ref().unwrap().clone(),
-                        vec!["RAY_QUERIES".into()],
-                        "ssr_rt",
-                    )
-                } else {
-                    (pipeline.layout.clone(), Vec::new(), "ssr")
-                };
-                if env {
-                    shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
-                }
-                if rings {
-                    shader_defs.push(ShaderDefVal::from("RAIN_RINGS"));
-                }
-                if ss_opt {
-                    shader_defs.push(ShaderDefVal::from("SS_OPT"));
-                }
-                cache.queue_render_pipeline(RenderPipelineDescriptor {
-                    label: Some(label.into()),
-                    layout: vec![layout, surface_layout.clone()],
-                    vertex: pipeline.fullscreen.to_vertex_state(),
-                    fragment: Some(FragmentState {
-                        shader: SHADER,
-                        shader_defs,
-                        targets: vec![Some(ColorTargetState {
-                            format,
-                            blend: None,
-                            write_mask: ColorWrites::ALL,
-                        })],
-                        ..default()
-                    }),
-                    ..default()
-                })
-            });
             PipelineId {
-                full: Some(full),
+                full: Some(trace),
                 half_trace: None,
                 half_composite: None,
             }
@@ -502,10 +493,7 @@ fn pass(
     frame: Res<FrameCount>,
     time: Res<Time>,
     gpu_images: Res<RenderAssets<GpuImage>>,
-    (shader_buffers, rain): (
-        Res<RenderAssets<GpuShaderBuffer>>,
-        Option<Res<crate::rain::RainIntensity>>,
-    ),
+    shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
     surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
     compiled: Res<crate::warmup::Compiled>,
@@ -564,18 +552,15 @@ fn pass(
     if rt_refl_on && (structures.is_none() || rt_gi.is_none() || lights_buf.is_none()) {
         return;
     }
-    // The pipelines were built with the surroundings when the area has a
-    // picture, so the pass waits until the picture is on the GPU.
-    let (surroundings_view, surroundings_strength, surroundings_sphere) =
-        match surroundings.as_deref() {
-            Some(area) if area.image.is_some() => {
-                let Some(gpu) = area.image.as_ref().and_then(|image| gpu_images.get(image)) else {
-                    return;
-                };
-                (Some(&gpu.texture_view), area.strength, area.sphere)
-            }
-            _ => (None, 0.0, Vec4::ZERO),
-        };
+    // `prepare` built the pipelines with the surroundings exactly when
+    // their picture is on the GPU.
+    let (surroundings_view, surroundings_strength, surroundings_sphere) = match (
+        surroundings.as_deref(),
+        surroundings_on_gpu(surroundings.as_deref(), &gpu_images),
+    ) {
+        (Some(area), Some(gpu)) => (Some(&gpu.texture_view), area.strength, area.sphere),
+        _ => (None, 0.0, Vec4::ZERO),
+    };
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -598,14 +583,13 @@ fn pass(
             time.elapsed_secs(),
             visual.ssr_strength,
             if jittered { 1.0 } else { 0.0 },
-            rain.map_or(0.0, |rain| rain.0),
+            0.0,
         ),
         surroundings: Vec4::new(surroundings_strength, 0.0, 0.0, 0.0),
         surroundings_sphere,
     };
     let mut param_bytes = [0u8; PARAMS_BYTES];
-    for (idx, word) in bounds
-        .to_array()
+    for (idx, word) in (params.bounds.to_array())
         .into_iter()
         .chain(params.frame_debug.to_array())
         .chain(params.wave_time.to_array().map(f32::to_bits))

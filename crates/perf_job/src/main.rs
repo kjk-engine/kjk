@@ -275,19 +275,11 @@ fn parse_variant(text: &str) -> Result<Variant, String> {
     Ok(variant)
 }
 
-/// An area's file. A relative `settings` path in it is taken from the
-/// file's folder.
+/// An area's file (`Area::parse`).
 fn load_area(paths: &Paths, name: &str) -> Result<Area, String> {
     let file = paths.area(name);
     let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut area: Area =
-        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    if let (Some(settings), Some(dir)) = (&area.settings, file.parent())
-        && settings.is_relative()
-    {
-        area.settings = Some(dir.join(settings));
-    }
-    Ok(area)
+    Area::parse(&text, &file)
 }
 
 // ---------------------------------------------------------------------------
@@ -375,7 +367,7 @@ fn binary_stamp(path: &Path) -> Option<String> {
 
 /// Whether a server started as `now` serves `want`: the same binary, not
 /// built again since, the same start-up settings, and an area started with
-/// the same settings and settings file. Another such area the server
+/// the same settings, settings file and mod profile. Another such area the server
 /// travels to (`Job::area`).
 fn same_start(paths: &Paths, now: &Started, want: &Started) -> bool {
     if now.exe != want.exe || now.startup != want.startup {
@@ -389,7 +381,7 @@ fn same_start(paths: &Paths, now: &Started, want: &Started) -> bool {
         return true;
     }
     match (load_area(paths, &now.area), load_area(paths, &want.area)) {
-        (Ok(a), Ok(b)) => a.env == b.env && a.settings == b.settings,
+        (Ok(a), Ok(b)) => a.env == b.env && a.settings == b.settings && a.profile == b.profile,
         _ => false,
     }
 }
@@ -500,6 +492,7 @@ fn launch(
     }
     let mut command = Command::new(&exe);
     command
+        .args(area.profile_args())
         .args(["play", "--stage", &area.module, "--class", "jedi", "--no-splash", "--headless"])
         .args(["--size", "1920x1080", "--cmds", "wait world; wait 10000000s"])
         .current_dir(&work)

@@ -1862,8 +1862,20 @@ value = 1
 range = [0, 40]
 summary = "A character with Force Camouflage and no ranks in Stealth counts as having {force.routines.camouflage_stealth:bare} rank."
 source = "TSL's executable"
-see = "sim::script::Engine::skill_rank"
-applies = ["spell:FORCE_POWER_FORCE_CAMOUFLAGE", "skill:STEALTH"]
+see = "sim::stealth::rank_with_rules"
+applies = ["spell:FORCE_POWER_FORCE_CAMOUFLAGE", "spell:FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE", "spell:FORCE_POWER_MASTER_FORCE_CAMOUFLAGE", "skill:STEALTH"]
+
+[routines.camouflage_bonus]
+name = "Force Camouflage Stealth Bonus"
+type = "i32"
+value = [4, 8]
+labels = ["Improved", "Master"]
+unit = "points"
+range = [0, 40]
+summary = "Improved Force Camouflage adds +{force.routines.camouflage_bonus[0]:bare} to Stealth and Master Force Camouflage adds +{force.routines.camouflage_bonus[1]:bare}. Only the highest rank applies."
+source = "TSL's descriptions"
+see = "sim::stealth::rank_with_rules"
+applies = ["spell:FORCE_POWER_IMPROVED_FORCE_CAMOUFLAGE", "spell:FORCE_POWER_MASTER_FORCE_CAMOUFLAGE", "skill:STEALTH"]
 
 [routines.shot_grace_ms]
 name = "Cutscene Shot Delay"

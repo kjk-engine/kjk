@@ -2964,10 +2964,13 @@ pub(crate) fn textures<'m>(
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
-    // Env maps the loaded textures' TXI names, and the objects'.
+    // Env maps the loaded textures' TXI names, and the objects'. A TXI's
+    // `DEFAULT` placeholder resolves to the area's default env map at spawn
+    // time, not a literal texture named `default`.
     let envmaps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
+        .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
     load_many(envmaps, &mut textures, Some(&mut missing));
@@ -4379,6 +4382,18 @@ pub fn module_scene_with(
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
     let (mut textures, mut missing) = textures(resolver, &models);
+    if let Some(default_env) = creatures.default_envmap.as_deref()
+        && !textures.contains_key(default_env)
+        && textures.values().any(|tex| {
+            tex.facts
+                .envmap
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("default"))
+        })
+        && let Some(tex) = texture(resolver, default_env)
+    {
+        textures.insert(default_env.to_string(), tex);
+    }
     if let Some(sky) = &sky {
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
@@ -4556,7 +4571,9 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = crate::surroundings::read(&area_data);
+    scene.surroundings = area_data.surroundings_file().and_then(|file| {
+        crate::surroundings::read_file(file, scene.look.as_deref().map(|look| &look.table))
+    });
     laps.lap("surroundings");
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);

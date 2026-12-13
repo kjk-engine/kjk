@@ -1423,7 +1423,11 @@ pub fn surface_for_lighting(
     let water = water_for_lighting(diffuse, enhanced).is_some();
     if additive {
         Surface::Additive
-    } else if water || decal || mesh_alpha < 1.0 || (hint > 1 && !skinned && alpha) {
+    } else if water
+        || decal
+        || mesh_alpha < 1.0
+        || (hint > 1 && !skinned && alpha && !envmap && !bumpmap)
+    {
         Surface::Blend
     } else if alpha && envmap {
         Surface::OpaqueEnvMasked
@@ -4091,10 +4095,23 @@ fn hint_blends() -> Result<String, String> {
         alpha: true,
         ..TextureFacts::default()
     };
+    let with_alpha_envmap = TextureFacts {
+        alpha: true,
+        envmap: Some("cm_baremetal".into()),
+        ..TextureFacts::default()
+    };
+    let with_alpha_bumpmap = TextureFacts {
+        alpha: true,
+        bumpmap: Some("per_dr03_b".into()),
+        ..TextureFacts::default()
+    };
     let without = TextureFacts::default();
     let cases = [
         (4, false, &without, Surface::Opaque),
         (4, false, &with_alpha, Surface::Blend),
+        (4, false, &with_alpha_envmap, Surface::OpaqueEnvMasked),
+        (4, false, &with_alpha_bumpmap, Surface::Opaque),
+        (3, false, &with_alpha_envmap, Surface::OpaqueEnvMasked),
         (4, true, &without, Surface::OpaqueAlpha),
         (4, true, &with_alpha, Surface::OpaqueAlpha),
         (0, false, &without, Surface::Opaque),
