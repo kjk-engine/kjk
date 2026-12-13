@@ -82,7 +82,7 @@ fn pack_test_mod(
 
 #[test]
 fn protocol_v19_credentials_and_refusals_round_trip() {
-    assert_eq!(PROTOCOL_VERSION, 19);
+    assert_eq!(PROTOCOL_VERSION, 20);
 
     let creds = base_creds("guest", "abc123def", 0xDEAD_BEEF_CAFE_0001, true);
     let mut buf = Vec::new();

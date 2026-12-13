@@ -20,7 +20,7 @@
 //! holds are not cut. Its shadow is whole, and other players see the whole
 //! body.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -215,36 +215,60 @@ pub(crate) const NEAR_CUT_TAG: u32 = 1 << 30;
 #[derive(Component, Debug, Clone, PartialEq)]
 pub(crate) struct NearCutRoot(pub Vec<Entity>);
 
-/// On a mesh whose tag `near_cut_tags` gave `NEAR_CUT_TAG`.
+/// On a mesh whose tag `near_cut_tags` gave `NEAR_CUT_TAG` and whose material
+/// was swapped to a `near_cut: true` clone (saving the original handle so it
+/// is restored cleanly on exit).
 #[derive(Component)]
-pub(crate) struct NearCutMesh;
+pub(crate) struct NearCutMesh {
+    original: Option<Handle<crate::material::OdysseyMaterial>>,
+    cloned: Option<AssetId<crate::material::OdysseyMaterial>>,
+}
 
-/// Gives `NEAR_CUT_TAG` to every mesh under a `NearCutRoot` but the weapons
-/// it lists, a mesh spawned there later too (a new suit of armour), and
-/// takes the bit back from the meshes no longer under one. A mesh with no
-/// tag of its own gets a tag of the bit alone. A motion proxy of a mesh
-/// with the bit gets the bit too (`motion_proxy`), so the prepass leaves
-/// out the same part of it as the main pass.
-#[allow(clippy::type_complexity)]
+/// Gives `NEAR_CUT_TAG` and a `near_cut = true` material specialization to
+/// every mesh under a `NearCutRoot` but the weapons it lists, a mesh spawned
+/// there later too (a new suit of armour), and takes the bit and original
+/// material back from the meshes no longer under one. Runs before
+/// `motion_proxy::ProxiesSynced` so motion proxies inherit both `near_cut`
+/// and `NEAR_CUT_TAG` on the same frame.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(crate) fn near_cut_tags(
     roots: Query<(Entity, &NearCutRoot)>,
     children: Query<&Children>,
-    mut meshes: Query<(Option<&mut MeshTag>, Has<NearCutMesh>), With<Mesh3d>>,
+    mut meshes: Query<
+        (
+            Option<&mut MeshTag>,
+            Option<&mut MeshMaterial3d<crate::material::OdysseyMaterial>>,
+            Option<&mut NearCutMesh>,
+        ),
+        With<Mesh3d>,
+    >,
     marked: Query<Entity, With<NearCutMesh>>,
-    proxies: Query<(Entity, &crate::motion_proxy::MotionProxy)>,
+    mut materials: ResMut<Assets<crate::material::OdysseyMaterial>>,
+    mut cut_materials: Local<
+        HashMap<
+            AssetId<crate::material::OdysseyMaterial>,
+            Handle<crate::material::OdysseyMaterial>,
+        >,
+    >,
+    mut under: Local<HashSet<Entity>>,
+    mut kept: Local<HashSet<Entity>>,
     mut commands: Commands,
 ) {
-    let mut under = HashSet::new();
-    for (root, NearCutRoot(kept)) in &roots {
-        let kept: HashSet<Entity> = kept
-            .iter()
-            .flat_map(|&model| std::iter::once(model).chain(children.iter_descendants(model)))
-            .collect();
+    if roots.is_empty() && marked.is_empty() {
+        return;
+    }
+    under.clear();
+    for (root, NearCutRoot(weapons)) in &roots {
+        kept.clear();
+        for &model in weapons {
+            kept.insert(model);
+            kept.extend(children.iter_descendants(model));
+        }
         for entity in std::iter::once(root).chain(children.iter_descendants(root)) {
             if kept.contains(&entity) {
                 continue;
             }
-            let Ok((tag, already)) = meshes.get_mut(entity) else {
+            let Ok((tag, mat, existing)) = meshes.get_mut(entity) else {
                 continue;
             };
             under.insert(entity);
@@ -260,8 +284,43 @@ pub(crate) fn near_cut_tags(
                         .try_insert(MeshTag::new(NEAR_CUT_TAG));
                 }
             }
-            if !already {
-                commands.entity(entity).try_insert(NearCutMesh);
+            let mut swapped = None;
+            if let Some(mut mat) = mat {
+                let id = mat.0.id();
+                if materials.get(id).is_some_and(|m| !m.near_cut) {
+                    let clone_handle = if let Some(cached) = cut_materials.get(&id)
+                        && materials.get(cached.id()).is_some()
+                    {
+                        cached.clone()
+                    } else {
+                        let mut copied = materials.get(id).cloned().unwrap();
+                        copied.near_cut = true;
+                        let handle = materials.add(copied);
+                        cut_materials.insert(id, handle.clone());
+                        handle
+                    };
+                    let original = std::mem::replace(&mut mat.0, clone_handle.clone());
+                    swapped = Some((original, clone_handle.id()));
+                }
+            }
+            match (existing, swapped) {
+                (Some(mut mark), Some((original, cloned))) => {
+                    mark.original = Some(original);
+                    mark.cloned = Some(cloned);
+                }
+                (None, Some((original, cloned))) => {
+                    commands.entity(entity).try_insert(NearCutMesh {
+                        original: Some(original),
+                        cloned: Some(cloned),
+                    });
+                }
+                (None, None) => {
+                    commands.entity(entity).try_insert(NearCutMesh {
+                        original: None,
+                        cloned: None,
+                    });
+                }
+                (Some(_), None) => {}
             }
         }
     }
@@ -269,29 +328,27 @@ pub(crate) fn near_cut_tags(
         if under.contains(&entity) {
             continue;
         }
-        if let Ok((Some(mut tag), _)) = meshes.get_mut(entity)
-            && tag.value & NEAR_CUT_TAG != 0
-        {
-            if tag.value == NEAR_CUT_TAG {
-                commands.entity(entity).try_remove::<MeshTag>();
-            } else {
-                tag.value &= !NEAR_CUT_TAG;
+        if let Ok((tag, mat, existing)) = meshes.get_mut(entity) {
+            if let Some(mut tag) = tag
+                && tag.value & NEAR_CUT_TAG != 0
+            {
+                if tag.value == NEAR_CUT_TAG {
+                    commands.entity(entity).try_remove::<MeshTag>();
+                } else {
+                    tag.value &= !NEAR_CUT_TAG;
+                }
+            }
+            if let (Some(mut mat), Some(mark)) = (mat, existing)
+                && let (Some(original), Some(cloned)) = (&mark.original, mark.cloned)
+                && mat.0.id() == cloned
+            {
+                mat.0 = original.clone();
             }
         }
         commands.entity(entity).try_remove::<NearCutMesh>();
     }
-    for (proxy, of) in &proxies {
-        let wanted = under.contains(&of.of());
-        let has = meshes
-            .get(proxy)
-            .is_ok_and(|(tag, _)| tag.is_some_and(|tag| tag.value & NEAR_CUT_TAG != 0));
-        if wanted && !has {
-            commands
-                .entity(proxy)
-                .try_insert(MeshTag::new(NEAR_CUT_TAG));
-        } else if !wanted && has {
-            commands.entity(proxy).try_remove::<MeshTag>();
-        }
+    if roots.is_empty() {
+        cut_materials.clear();
     }
 }
 
@@ -305,8 +362,12 @@ pub(crate) fn unseen_layers(
     children: Query<&Children>,
     meshes: Query<(Has<UnseenMesh>, Has<SplitHeadMesh>), With<Mesh3d>>,
     marked: Query<Entity, With<UnseenMesh>>,
+    mut under: Local<HashSet<Entity>>,
 ) {
-    let mut under = HashSet::new();
+    if parts.is_empty() && split_parents.is_empty() && marked.is_empty() {
+        return;
+    }
+    under.clear();
     for part in &parts {
         for entity in std::iter::once(part).chain(children.iter_descendants(part)) {
             let Ok((already, _)) = meshes.get(entity) else {
@@ -1048,12 +1109,18 @@ impl FirstPerson {
     }
 
     /// Keeps `parts` (`Unseen`) and `splits` (`HideSplitHead`) from the eye,
-    /// showing again what was kept from it and is not among them.
+    /// showing again what was kept from it and is not among them, without
+    /// wiping the planned eye/offset state.
     fn hide(&mut self, parts: Vec<Entity>, splits: Vec<Entity>, commands: &mut Commands) {
         if parts == self.hidden && splits == self.hidden_splits {
             return;
         }
-        self.show(commands);
+        for part in self.hidden.drain(..) {
+            commands.entity(part).try_remove::<Unseen>();
+        }
+        for split in self.hidden_splits.drain(..) {
+            commands.entity(split).try_remove::<HideSplitHead>();
+        }
         for &part in &parts {
             commands.entity(part).try_insert(Unseen);
         }
@@ -1110,6 +1177,11 @@ impl FirstPerson {
         self.duck = (0.0, 0.0);
         self.height = None;
         self.lags = (0.0, 0.0);
+        self.slow = None;
+        self.widened = 0.0;
+        self.gunned = 0.0;
+        self.tumble = 0.0;
+        self.under = 0.0;
     }
 }
 

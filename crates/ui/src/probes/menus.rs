@@ -4599,7 +4599,7 @@ pub(super) fn saber_options() -> Vec<Check> {
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 16]| {
+    let rows = |rows: [(&str, bool, bool, bool); 15]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -4657,7 +4657,6 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Dismemberment hit-stop", true, false, false),
         ("Combat camera shake", true, false, false),
         ("Aim down the sights", true, false, false),
-        ("Pistol grip: Two hands", false, true, false),
         ("Automatic low ready: 4 seconds", false, true, false),
     ]);
     // Only the damage rows have minus and plus arrows.
@@ -4665,7 +4664,7 @@ pub(super) fn saber_options() -> Vec<Check> {
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..16)
+    let activated: Vec<_> = (0..15)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -4683,7 +4682,6 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("game.dismember_hitstop", "false"),
         ("game.camera_shake", "false"),
         ("game.aim_sights", "false"),
-        ("game.pistol_hip_hands", "one"),
         ("game.low_ready_after", "6"),
     ]);
     let back = [
@@ -4712,7 +4710,6 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Dismemberment hit-stop", true, false, false),
         ("Combat camera shake", true, false, false),
         ("Aim down the sights", true, false, false),
-        ("Pistol grip: Two hands", false, true, false),
         ("Automatic low ready: 4 seconds", false, true, false),
     ]);
     let both_offered = [on_row(&bare, 0, Key::Activate), on_row(&bare, 0, Key::Left)].concat();
@@ -4787,14 +4784,14 @@ pub(super) fn saber_options() -> Vec<Check> {
         )
         .and_then(|()| {
             expect(
-                &format!("the thirteen rows with Movie Duels: {shown_with:?}"),
+                &format!("the fifteen rows with Movie Duels: {shown_with:?}"),
                 shown_with == rows_with,
             )
         })
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 7]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 6]].concat(),
             )
         })
         .and_then(|()| {

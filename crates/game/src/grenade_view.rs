@@ -404,11 +404,14 @@ fn draw(
             })
             .collect()
     };
-    // The grenade hand of the body looked through (`cast::grenade_seen`),
-    // and where its grip node is drawn and how it turns (game metres). The
-    // readied grenade is drawn on that node, so it cannot leave the hand.
+    // The grenade hand of the body looked through (`ShotTaken::grenade_shown`,
+    // keyed by owner `SimId` so stale state never leaks across party switches
+    // or non-retargeted bodies), and where its grip node is drawn.
     let looked = looked.and_then(|eyes| eyes.0);
-    let seen = looked.and_then(|_| crate::cast::grenade_seen());
+    let seen = looked.and_then(|me| {
+        let (owner, seen) = shot.as_ref()?.grenade_shown?;
+        (owner == me).then_some(seen)
+    });
     let gripped: Option<(Vec3, Quat)> = seen.and_then(|seen| {
         let global = posing.p0().compute_global_transform(seen.hook?).ok()?;
         let to_game = game_to_bevy().inverse();
@@ -436,11 +439,12 @@ fn draw(
         .and_then(|shot| shot.shot)
         .map(|(place, angles, _)| {
             let angles = held_view.unwrap_or(angles);
-            let (forward, right, _) = sim::math::angle_vectors(angles);
+            let (forward, right, up) = sim::math::angle_vectors(angles);
             (
                 Vec3::from_array(place),
                 Vec3::from_array(forward),
                 Vec3::from_array(right),
+                Vec3::from_array(up),
                 angles,
             )
         });
@@ -457,8 +461,8 @@ fn draw(
         // the node is not known.
         let before = own.and_then(|own| {
             gripped.map(|grip| own.on_hand(grip)).or_else(|| {
-                let (eyes, forward, right, angles) = before_eyes?;
-                Some(own.before_eyes(eyes, (forward, right), angles))
+                let (eyes, forward, right, up, angles) = before_eyes?;
+                Some(own.before_eyes(eyes, [forward, right, up], angles))
             })
         });
         let Some((at, turn)) = before.or(in_hand) else {
@@ -515,22 +519,27 @@ fn draw(
         let carried = gripped
             .zip(seen)
             .filter(|_| looked == Some(live.owner))
-            .map(|(grip, seen)| seen.on_hand(grip).0);
+            .map(|(grip, seen)| seen.on_hand(grip));
         // The glow grows from the hand's small one to its own size as the
         // grenade leaves the hand of the body looked through.
         let mut glow_size = GLOW_SIZE;
-        if let Some(hand) = carried {
+        let mut in_whip = false;
+        if let Some((hand, hand_turn)) = carried {
             let whip = crate::cast::GRENADE_WHIP_MS as f32;
             let f = ((since - whip) / LAUNCH_MS).clamp(0.0, 1.0);
             at = hand.lerp(at, f * f * (3.0 - 2.0 * f));
             glow_size = GLOW_IN_HAND + (GLOW_SIZE - GLOW_IN_HAND) * f;
+            if f <= 0.0 {
+                live.turn = hand_turn;
+                in_whip = true;
+            }
         } else if let Some(hand) = hands.get(&live.owner) {
             let f = (since / LAUNCH_MS).clamp(0.0, 1.0);
             at = hand.lerp(at, f * f * (3.0 - 2.0 * f));
         }
         // A wrist launcher's shot (`grenades::homing`) flies nose first (a
         // KOTOR model's +Y) and has no fuse to glow; a thrown grenade
-        // tumbles, rolled along its way as fast as it goes, at most `SPIN`.
+        // tumbles once it leaves the hand, rolled along its way at most `SPIN`.
         let homing = missile.lob.is_some_and(|lob| grenades::homing(lob.row));
         let dt = ((now - live.drawn_ms) / 1000.0).clamp(0.0, 0.1);
         live.drawn_ms = now;
@@ -538,7 +547,10 @@ fn draw(
         let way = Vec3::new(velocity.x, velocity.y, 0.0) * UNIT;
         if homing && let Some(nose) = velocity.try_normalize() {
             live.turn = Quat::from_rotation_arc(Vec3::Y, nose);
-        } else if !resting && let Some(axis) = Vec3::Z.cross(way).try_normalize() {
+        } else if !in_whip
+            && !resting
+            && let Some(axis) = Vec3::Z.cross(way).try_normalize()
+        {
             let rate = (way.length() / RADIUS_M).min(SPIN * std::f32::consts::TAU);
             live.turn = (Quat::from_axis_angle(axis, rate * dt) * live.turn).normalize();
         }

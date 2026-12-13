@@ -946,8 +946,31 @@ fn summary(seen: &Seen) -> String {
     )
 }
 
+/// Restores process-global first-person toggles mutated by pose probes on drop.
+struct RestoreGlobals {
+    pistol_grip: bool,
+    low_ready_after: Option<u32>,
+}
+
+impl RestoreGlobals {
+    fn save() -> Self {
+        Self {
+            pistol_grip: crate::fp_hands::pistol_grip(),
+            low_ready_after: crate::fp_hands::low_ready_after_ms().map(|ms| ms as u32),
+        }
+    }
+}
+
+impl Drop for RestoreGlobals {
+    fn drop(&mut self) {
+        crate::fp_hands::set_pistol_grip(self.pistol_grip);
+        crate::fp_hands::set_low_ready_after(self.low_ready_after);
+    }
+}
+
 /// The probes of this module.
 pub fn probes() -> Checks {
+    let _restore = RestoreGlobals::save();
     let names = ["first_person_survey", "first_person_blade_moves"];
     let mut assets = match Assets::load() {
         Ok(assets) => assets,
@@ -1749,6 +1772,8 @@ fn slope_eye(assets: &mut Assets) -> Result<(bool, Vec<String>), String> {
 /// Every gun at a few looks, at ease and aimed: a line each, as a report.
 fn survey(assets: &mut Assets) -> Result<String, String> {
     let mut lines = Vec::new();
+    let mut problems = Vec::new();
+    let only = std::env::var("KJK_FP_ONLY").unwrap_or_default();
     // `KJK_FP_PITCHES` names other looks (degrees up, split by commas).
     let looks: Vec<f32> = std::env::var("KJK_FP_PITCHES")
         .ok()
@@ -1770,9 +1795,8 @@ fn survey(assets: &mut Assets) -> Result<String, String> {
                     firing: false,
                     ready,
                 };
-                let only = std::env::var("KJK_FP_ONLY").unwrap_or(String::new());
                 let name = format!(
-                    "{}_{}{}{}{}",
+                    "{}_{}{}{}",
                     gun.name.replace(' ', "-"),
                     up_deg as i32,
                     if aimed {
@@ -1783,13 +1807,23 @@ fn survey(assets: &mut Assets) -> Result<String, String> {
                         "_at-ease"
                     },
                     if running { "_running" } else { "" },
-                    ""
                 );
                 if !name.contains(only.as_str()) {
                     continue;
                 }
                 let seen = case(assets, gun, doing, 64, Some(&name))?;
                 let last = seen.last().cloned().unwrap_or(Seen::default());
+                let finite = last.gun_screen.is_finite()
+                    && last.body_screen.is_finite()
+                    && last.gun_middle.is_finite()
+                    && last.body_middle.is_finite();
+                if !finite || last.gun_screen >= 0.90 || last.body_screen >= 0.90 {
+                    problems.push(format!(
+                        "{name}: occlusion/NaN (gun {:.0}%, body {:.0}%)",
+                        last.gun_screen * 100.0,
+                        last.body_screen * 100.0
+                    ));
+                }
                 lines.push(format!("{name}: {}; {}", summary(&last), last.detail));
             }
         }
@@ -1797,7 +1831,6 @@ fn survey(assets: &mut Assets) -> Result<String, String> {
     // A pair firing, looking up and level, at the hip and at the sights:
     // where each gun, hand and elbow stands on the screen every third frame
     // for 0.8 seconds, the camera turned by the kick as the game turns it.
-    let only = std::env::var("KJK_FP_ONLY").unwrap_or(String::new());
     // `KJK_FP_PAIR_UP` names other looks (degrees up, split by commas).
     let looks: Vec<f32> = std::env::var("KJK_FP_PAIR_UP")
         .ok()
@@ -1823,6 +1856,9 @@ fn survey(assets: &mut Assets) -> Result<String, String> {
             ready: true,
         };
         let seen = case(assets, PAIR, doing, 800, None)?;
+        if !seen.iter().any(|frame| frame.shot.is_some()) {
+            problems.push(format!("{name}: no shot fired during 800 ms firing run"));
+        }
         for frame in seen.iter().step_by(3) {
             lines.push(format!(
                 "{name} at {:.0} ms: guns at {} and {}; hands at {} and {}; elbows at {} and {}{}",
@@ -1844,7 +1880,11 @@ fn survey(assets: &mut Assets) -> Result<String, String> {
     }
     pair_outside(assets, &mut lines)?;
     guns_outside(assets, &mut lines)?;
-    check(true, lines.join("\n    "))
+    let ok = problems.is_empty();
+    if !ok {
+        lines.insert(0, format!("problems: {}", problems.join("; ")));
+    }
+    check(ok, lines.join("\n    "))
 }
 
 /// An ion rifle, for `guns_outside`.

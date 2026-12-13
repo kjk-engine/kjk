@@ -739,7 +739,7 @@ impl Move<'_, '_> {
             let pressed = self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
                 || self.cmd.holds & holds::BLOCK != 0;
             let drawn = arms.fighter.sheath == Sheath::Drawn;
-            if blade.saber && drawn && (arms.fighter.covert.stealth || (arms.keyed && pressed)) {
+            if drawn && (!blade.saber || arms.fighter.covert.stealth || (arms.keyed && pressed)) {
                 // A put-away flourish still playing is cut short, as an
                 // attack cuts it on an unlit blade (`unlit_step`).
                 if pressed {
@@ -1314,8 +1314,13 @@ impl Move<'_, '_> {
         };
         let changing = arms.fighter.saber.change != Change::None;
         let timed_here = changing || ready.is_none();
-        if timed_here && arms.fighter.weapon_wait_ms > 0 {
-            arms.fighter.weapon_wait_ms -= self.ms;
+        if timed_here {
+            if arms.fighter.weapon_wait_ms > 0 {
+                arms.fighter.weapon_wait_ms -= self.ms;
+            }
+            if arms.fighter.shooting.off_ms > 0 {
+                arms.fighter.shooting.off_ms = (arms.fighter.shooting.off_ms - self.ms).max(0);
+            }
         }
         if arms.fighter.weapon_wait_ms <= 0 || changing {
             self.lower_weapon(arms);

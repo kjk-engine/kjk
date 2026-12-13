@@ -692,6 +692,8 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     if orbit.held && !orbit.free {
         // Through the own eyes: the head alone turns, up to `FREE_LOOK_YAW`
         // either way.
+        orbit.standing = false;
+        orbit.running = false;
         let mouse = mouse();
         orbit.yaw = (orbit.yaw - mouse.x - actions.turn.x).clamp(-FREE_LOOK_YAW, FREE_LOOK_YAW);
         orbit.pitch = (orbit.pitch + mouse.y + actions.turn.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);

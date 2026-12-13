@@ -2019,10 +2019,6 @@ struct Wield {
     /// It was just put on the belt from the hand: its swing starts by
     /// settling against the leg.
     settle: bool,
-    /// How large it is drawn now, a share of its model's size: less than 1
-    /// for a large pistol in hand before its holder's own eyes
-    /// (`eye_scale`).
-    scale: f32,
 }
 
 /// Where a weapon model hangs: the hand that holds it in a fight, where it
@@ -2349,7 +2345,6 @@ impl Wielded {
                     .filter(|_| stow == Some(Stow::Hip) && armed.stow.is_some() && belt.is_some()),
                 swing: None,
                 settle: false,
-                scale: 1.0,
             })
         });
         Wielded {
@@ -2625,7 +2620,6 @@ impl Wielded {
                 }
                 _ => 1.0,
             };
-            wield.scale = scale;
             let thrown = saber.thrown.filter(|_| slot == right);
             let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
             let place = thrown.zip(at.thrown_at);

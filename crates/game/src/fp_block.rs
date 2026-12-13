@@ -62,7 +62,7 @@ const LEAN: f32 = 7.0;
 const SHIFT: f32 = 0.03;
 const PUSH: f32 = 0.03;
 /// The speed of a run (metres a second), which a full lean stands for.
-const RUN_SPEED: f32 = 5.2;
+const RUN_SPEED: f32 = crate::fp_hands::RUN_SPEED;
 
 /// The blades `fighter` holds, as an index of the sim's standing guards
 /// and parries: 0 for one blade, 1 for two blades and 2 for a staff.

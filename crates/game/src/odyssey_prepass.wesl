@@ -89,6 +89,9 @@ const NEAR_CUT_TAG: u32 = 0x40000000u;
 const NEAR_CUT_ALL: f32 = 0.13;
 const NEAR_CUT_SIDE: f32 = 0.22;
 const NEAR_CUT_CONE: f32 = 0.5736;
+const NEAR_CUT_ALL_SQ: f32 = NEAR_CUT_ALL * NEAR_CUT_ALL;
+const NEAR_CUT_SIDE_SQ: f32 = NEAR_CUT_SIDE * NEAR_CUT_SIDE;
+const NEAR_CUT_CONE_SQ: f32 = NEAR_CUT_CONE * NEAR_CUT_CONE;
 
 // Whether the fragment at `position` of the mesh drawn as `instance_index`
 // is cut away, as `odyssey.wesl`'s `near_cut` says. A shadow map's view has
@@ -98,26 +101,37 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
         return false;
     }
     let offset = position - view.world_position;
-    let distance = length(offset);
-    if distance < NEAR_CUT_ALL {
+    let dist_sq = dot(offset, offset);
+    if dist_sq >= NEAR_CUT_SIDE_SQ {
+        return false;
+    }
+    if dist_sq < NEAR_CUT_ALL_SQ {
         return true;
     }
-    let ahead = dot(offset, -view.world_from_view[2].xyz) / max(distance, 1e-4);
-    return distance < NEAR_CUT_SIDE && ahead < NEAR_CUT_CONE;
+    let ahead = dot(offset, -view.world_from_view[2].xyz);
+    return ahead < 0.0 || ahead * ahead < NEAR_CUT_CONE_SQ * dist_sq;
 }
 
 // Leaves out what the surface's main pass does not draw. The texture is
 // read before anything is discarded, as the main pass reads it.
 fn cut(in: VertexOutput) {
+@if(NEAR_CUT) {
 @if(VERTEX_OUTPUT_INSTANCE_INDEX) {
     let cut_away = near_cut(in.instance_index, in.world_position.xyz);
 } @else {
     let cut_away = false;
 }
+}
 @if(MOTION_PROXY) {
+@if(NEAR_CUT) {
     if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || cut_away {
         discard;
     }
+} @else {
+    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 {
+        discard;
+    }
+}
 } @else {
 @if(CUT_ZERO_ALPHA) {
     let alpha = coverage(in);
@@ -127,18 +141,32 @@ fn cut(in: VertexOutput) {
         0.0,
         1.0,
     );
+@if(NEAR_CUT) {
     if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
 } @else {
-    if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
 }
 } @else {
+@if(NEAR_CUT) {
+    if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+        discard;
+    }
+} @else {
+    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+        discard;
+    }
+}
+}
+} @else {
+@if(NEAR_CUT) {
     if cut_away {
         discard;
     }
+}
 }
 }
 }

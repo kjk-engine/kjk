@@ -883,7 +883,8 @@ fn steer(
         .as_deref()
         .is_some_and(|picking| picking.holding())
         && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
-        && !actions.is_some_and(|actions| actions.held(Action::Orbit))
+        && !actions
+            .is_some_and(|actions| actions.held(Action::Orbit) || actions.held(Action::FreeLook))
         && !input
             .photo
             .as_deref()

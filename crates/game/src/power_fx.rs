@@ -388,17 +388,16 @@ fn changes(
     let now = snapshot.time_ms;
     let ms = now as f32;
     let force = f.force;
+    let rules = powers.rules.as_deref().unwrap_or(&rules::DEFAULTS);
     let mut seen = Seen {
         force,
         fp: f.fp,
         last_use: f.pack.last,
-        primed: (f.pack.charging_from)
-            .is_some_and(|from| sim::combat::grenades::primed(now.saturating_sub(from))),
+        primed: (f.pack.charging_from).is_some_and(|from| {
+            sim::combat::grenades::primed_with_rules(now.saturating_sub(from), rules)
+        }),
         using: f.pack.using,
-        lands: sim::combat::items::lands_at_with_rules(
-            &f.pack,
-            powers.rules.as_deref().unwrap_or(&rules::DEFAULTS),
-        ),
+        lands: sim::combat::items::lands_at_with_rules(&f.pack, rules),
         at: now,
         readied: f.pack.readied == sim::combat::items::Readied::On,
         shield: f.pack.shield.filter(|s| s.until > now).map(|s| s.row),

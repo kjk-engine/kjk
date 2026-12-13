@@ -728,11 +728,11 @@ pub(super) fn move_actors(
                 drew = true;
             }
         }
-        // A seat that keeps its weapon out (`holds::KEEP_OUT`, held while
-        // its player looks through its eyes): a weapon the game's rule has
-        // out stays out as one its player drew does. The holster key still
-        // puts it away, and it is not drawn again until the key or a fight
-        // draws it.
+        // A seat that keeps its weapon out (`holds::KEEP_OUT`, held by the
+        // player's view in first and third person alike): a weapon the game's
+        // rule has out stays out as one its player drew does. The holster key
+        // still puts it away, and it is not drawn again until the key or a
+        // fight draws it.
         let keeps_out = seat.is_some_and(|seat| {
             (inputs.0.get(seat.0))
                 .is_some_and(|command| command.holds & crate::input::holds::KEEP_OUT != 0)

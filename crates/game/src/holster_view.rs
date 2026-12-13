@@ -38,12 +38,22 @@ use crate::leader_view::{Busy, busy};
 use crate::loot::Outgoing;
 use crate::sim_host::{CameraAim, OwnSeat, PresentedSnapshot};
 
+/// System set for `holster_view::holster`, running in `PreUpdate` before
+/// `sim_host::advance` and `net_join::advance` read `CameraAim.1`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Holstered;
+
 pub struct HolsterViewPlugin;
 
 impl Plugin for HolsterViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<LowReady>()
-            .add_systems(Update, holster.after(crate::ui_view::Stepped));
+        app.init_resource::<LowReady>().add_systems(
+            PreUpdate,
+            holster
+                .in_set(Holstered)
+                .after(crate::pad::Sampled)
+                .after(crate::bar_view::Used),
+        );
     }
 }
 
@@ -56,6 +66,9 @@ pub const HOLD_S: f32 = 0.4;
 pub struct LowReady {
     /// Whether the weapon in hand is held low.
     pub on: bool,
+    /// The controlled body this low-ready state belongs to; switching party
+    /// leader resets low-ready state so the new leader isn't forced low.
+    owner: Option<sim::SimId>,
     key: Key,
     /// How much longer (seconds) a draw into the low ready may take before
     /// the shown world has the weapon out. Meanwhile the weapon still shows
@@ -167,8 +180,10 @@ impl Key {
 }
 
 /// The key and the low ready, each frame.
+#[allow(clippy::too_many_arguments)]
 fn holster(
     actions: Option<Res<crate::pad::Actions>>,
+    bar_use: Option<Res<crate::bar_view::BarUse>>,
     taken: Busy,
     (outgoing, aim, time): (
         Option<ResMut<Outgoing>>,
@@ -181,32 +196,50 @@ fn holster(
     let busy = busy(taken);
     // Whether the own character's weapon is away now, as the newest shown
     // world has it. With no character of the player's, it counts as away.
-    let away = presented
+    let body = presented
         .as_ref()
         .zip(own.as_ref())
         .and_then(|(presented, own)| {
             let current = presented.0.current();
             let entity = current.body(own.0)?;
-            let fighter = entity.fighter.as_ref()?;
-            Some(fighter.weapon_away(current.time_ms))
-        })
-        .unwrap_or(true);
+            let away = entity
+                .fighter
+                .as_ref()
+                .map_or(true, |fighter| fighter.weapon_away(current.time_ms));
+            Some((entity.id, away))
+        });
+    let owner = body.map(|(id, _)| id);
+    if owner != low.owner {
+        low.owner = owner;
+        low.on = false;
+        low.drawing_s = 0.0;
+        low.key = Key::default();
+        LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
+        RAISED_MS.store(NEVER, Ordering::Relaxed);
+    }
+    let away = body.is_none_or(|(_, away)| away);
     // The shown world's time (sim ms).
     let now = presented
         .as_ref()
         .map_or(0, |presented| presented.0.current().time_ms);
     if let Some(actions) = actions.as_deref() {
         use crate::settings::Action as Key;
-        // Aiming, an attack, a block or a feat attack ends the low ready.
-        let ends = [
-            Key::Attack,
-            Key::AltAttack,
-            Key::Aim,
-            Key::Block,
-            Key::DuelAltAttack,
-        ]
-        .into_iter()
-        .any(|key| actions.held(key));
+        // Aiming, an attack, a block, a feat attack, or an action-bar attack
+        // ends the low ready.
+        let bar_attacks = bar_use.as_deref().is_some_and(|bar| {
+            bar.buttons & (sim::buttons::ATTACK | sim::buttons::ALT_ATTACK) != 0
+                || bar.holds & (sim::holds::AIM | sim::holds::BLOCK | sim::holds::FEAT) != 0
+        });
+        let ends = bar_attacks
+            || [
+                Key::Attack,
+                Key::AltAttack,
+                Key::Aim,
+                Key::Block,
+                Key::DuelAltAttack,
+            ]
+            .into_iter()
+            .any(|key| actions.held(key) || actions.pressed(key));
         // A draw into the low ready keeps it while the shown world still
         // has the weapon away, for at most `DRAW_GRACE_S`.
         low.drawing_s = if away {
@@ -217,37 +250,41 @@ fn holster(
         if ends || (away && low.drawing_s <= 0.0) {
             low.on = false;
         }
-        let keys = (actions.pressed(Key::Holster), actions.held(Key::Holster));
-        // A screen, a conversation or a movie takes the key for itself.
-        let keys = if busy { (false, keys.1) } else { keys };
-        match low.key.step(keys, away, time.delta_secs()) {
-            Some(Asked::Holster) if !busy => {
-                info!(target: "weapons", "holster");
-                low.on = false;
-                if let Some(mut outgoing) = outgoing {
-                    outgoing.0.push(Action::Holster);
+        // A screen, a conversation or a movie takes the key for itself:
+        // cancel any hold under way so the timer never ticks while busy.
+        if busy {
+            low.key = self::Key::default();
+        } else {
+            let keys = (actions.pressed(Key::Holster), actions.held(Key::Holster));
+            match low.key.step(keys, away, time.delta_secs()) {
+                Some(Asked::Holster) => {
+                    info!(target: "weapons", "holster");
+                    low.on = false;
+                    if let Some(mut outgoing) = outgoing {
+                        outgoing.0.push(Action::Holster);
+                    }
                 }
-            }
-            Some(Asked::DrawLow) if !busy => {
-                info!(target: "weapons", "draw into the low ready");
-                low.on = true;
-                low.drawing_s = DRAW_GRACE_S;
-                if let Some(mut outgoing) = outgoing {
-                    outgoing.0.push(Action::Holster);
+                Some(Asked::DrawLow) if low.drawing_s <= 0.0 => {
+                    info!(target: "weapons", "draw into the low ready");
+                    low.on = true;
+                    low.drawing_s = DRAW_GRACE_S;
+                    if let Some(mut outgoing) = outgoing {
+                        outgoing.0.push(Action::Holster);
+                    }
                 }
-            }
-            Some(Asked::Toggle) if !busy && !away => {
-                let (on, raised) = tapped(low.on, lowered_by_itself(now));
-                low.on = on;
-                if raised {
-                    // The gun is up from now, so a quick second tap puts it
-                    // in the low ready rather than raising it again.
-                    RAISED_MS.store(now, Ordering::Relaxed);
-                    LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
+                Some(Asked::Toggle) if !away => {
+                    let (on, raised) = tapped(low.on, lowered_by_itself(now));
+                    low.on = on;
+                    if raised {
+                        // The gun is up from now, so a quick second tap puts it
+                        // in the low ready rather than raising it again.
+                        RAISED_MS.store(now, Ordering::Relaxed);
+                        LOWERED_BY_ITSELF_MS.store(NEVER, Ordering::Relaxed);
+                    }
+                    info!(target: "weapons", "low ready {}", low.on);
                 }
-                info!(target: "weapons", "low ready {}", low.on);
+                _ => {}
             }
-            _ => {}
         }
     }
     // Every own command holds the low ready while it lasts. The play view

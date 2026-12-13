@@ -2100,13 +2100,10 @@ pub const SHOW_REPLIES: &str = "game.show_replies";
 /// or `false`, true while unset.
 pub const AIM_SIGHTS: &str = "game.aim_sights";
 
-/// The key of "Pistol grip" (`game::fp_hands::pistol_grip`): `two` or
-/// `one` (`PISTOL_HANDS`), two while unset. It holds a single pistol in one
-/// hand or two at the hip, in the low ready and at the sights alike.
+/// The persisted setting key for first-person single-pistol grip
+/// (`game::fp_hands::pistol_grip`): `two` or `one`, two while unset.
+/// Toggled in play via the Saber style / pistol grip key (`game::grip_view`).
 pub const PISTOL_GRIP: &str = "game.pistol_hip_hands";
-/// The values of that row, in the order the row steps through them.
-pub const PISTOL_HANDS: &[(&str, &str)] =
-    &[("two", strings::TWO_HANDS), ("one", strings::ONE_HAND)];
 
 /// The key of "Automatic low ready" (`game::fp_hands::low_ready_after_ms`):
 /// how many seconds a player's own gun waits, out of a fight, before it goes
@@ -2129,12 +2126,11 @@ pub const LOW_READY_TIMES: &[(&str, &str)] = &[
 /// nearby conversations in co-op, how often lightsaber kills dismember,
 /// whether heavy dismemberments freeze the action for a moment, whether
 /// perfect blocks and dismemberments shake the camera, whether Aim raises a
-/// gun to the eye in first person, how a single pistol is held, and how long
-/// a gun waits before it goes to the low ready by itself. Each one is off or
-/// at its first value while its setting is unset, the damage rows at 100%.
-/// Joining nearby conversations, the stances, the dismemberment hit-stop,
-/// the camera shake and aiming down the sights are on. All sixteen are
-/// kjk's own. KOTOR 2 has no such options. The rows with choices of Movie
+/// gun to the eye in first person, and how long a gun waits before it goes to
+/// the low ready by itself. Each one is off or at its first value while its
+/// setting is unset, the damage rows at 100%. Joining nearby conversations,
+/// the stances, the dismemberment hit-stop, the camera shake and aiming down
+/// the sights are on. All fifteen are kjk's own. KOTOR 2 has no such options. The rows with choices of Movie
 /// Duels' own are greyed or offer fewer values without it installed
 /// (`JA_OWN`). The combat rules' row is greyed while a session runs
 /// (`FIXED_IN_SESSION`). Targeted blocks are switched off, so the page has
@@ -2145,7 +2141,7 @@ const DISMEMBERMENT_VALUES: &[(&str, &str)] = &[
     ("off", strings::DISMEMBERMENT_OFF),
 ];
 
-const SABERS: [Line; 16] = [
+const SABERS: [Line; 15] = [
     stepped(
         strings::SABER_RULES,
         strings::SABER_RULES_HELP,
@@ -2214,12 +2210,6 @@ const SABERS: [Line; 16] = [
         strings::CAMERA_SHAKE_HELP,
     ),
     ticked_on_by(AIM_SIGHTS, strings::AIM_SIGHTS, strings::AIM_SIGHTS_HELP),
-    stepped(
-        strings::PISTOL_GRIP,
-        strings::PISTOL_GRIP_HELP,
-        PISTOL_GRIP,
-        Values::Named(PISTOL_HANDS),
-    ),
     stepped(
         strings::LOW_READY_AUTO,
         strings::LOW_READY_AUTO_HELP,

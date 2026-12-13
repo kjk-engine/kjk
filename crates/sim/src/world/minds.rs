@@ -1552,6 +1552,14 @@ pub(super) fn think(
         let ordered = intent.is_some_and(|intent| intent.talent.is_some());
         if mind.task != Task::Engage && mind.hold_until > now && !scene_throw && !ordered {
             mind.hold_until = 0;
+            if mind.hold == buttons::GRENADE
+                && fighter.pack.charging_from.is_none()
+                && fighter.pack.queued.is_some_and(|row| {
+                    items::use_of_with_rules(row, rulebook).is_some_and(items::Use::thrown)
+                })
+            {
+                fighter.pack.queued = None;
+            }
         }
         // A body standing in its way, gone round: by move_body's walks after a
         // stall; KOTOR's walker goes round as it bumps (`walk::kotor_step`),
@@ -2157,8 +2165,10 @@ pub(super) fn think(
                         )
                     {
                         fighter.pack.queued = Some(row);
+                        let wait = u64::from(fighter.weapon_wait_ms.max(0) as u32);
                         let mind = &mut fighter.mind;
-                        mind.cast_after = mind.cast_after.max(now + round_ms);
+                        mind.hold_until = mind.hold_until.saturating_add(wait);
+                        mind.cast_after = mind.cast_after.max(now + round_ms + wait);
                     }
                 }
                 // An item's spell (a medpac, a droid's utility item): used
@@ -3088,6 +3098,8 @@ fn run_chooser(
         if applied {
             if let choose::Choice::Grenade(row) = option.choice {
                 fighter.pack.queued = Some(row);
+                let wait = u64::from(fighter.weapon_wait_ms.max(0) as u32);
+                fighter.mind.hold_until = fighter.mind.hold_until.saturating_add(wait);
                 thrown_now.push((me_id, row));
             }
             if let Some(kind) = choose::side_kind_with_rules(option.choice, ctx.book) {

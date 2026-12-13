@@ -22,7 +22,8 @@ pub const MAGIC: &[u8; 4] = b"KJKF";
 /// file of 1 is refused rather than read misaligned.
 /// 3: a tick's command carries its extra input bits (`Command::extra`, varint)
 /// and ticks may carry `Action::Mod` (Phase 2B.2).
-pub const VERSION: u32 = 3;
+/// 4: a tick's command held flags (`Command::holds`) widen from `u8` to `u16`.
+pub const VERSION: u32 = 4;
 
 /// Ticks a chunk holds: a second at the default rate.
 pub const BATCH: u64 = 60;

@@ -63,8 +63,7 @@ puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 
 [Saber style or pistol grip] changes the lightsaber style. With a single
 pistol out, it switches the pistol between one hand and two instead, at
-the hip and at the sights alike. It sets the same choice as the Combat
-option "Pistol grip". [Next feat attack] changes the feat attack of the
+the hip and at the sights alike. [Next feat attack] changes the feat attack of the
 weapon in hand. [Next Form] changes the lightsaber Form.
 [Solo mode] makes the companions stay where they stand instead of following,
 until the key is pressed again. [First person] switches to the first person
@@ -442,8 +441,10 @@ When the character carries two or more different grenades, the slot readies
 the grenade when its key is let go, because holding the key and turning the
 mouse wheel chooses another grenade. Choosing another grenade in that way
 readies it at once. The character puts the weapon in hand
-away and holds the grenade. Hold [Attack] to charge the throw, and let go of
-it to throw the grenade. The throw reaches full strength after
+away and holds the grenade. Hold [Attack] for {grenades.throw.prime_ms:s} to
+prime the grenade, keep holding to charge the throw, and let go of it to throw
+the grenade. Letting go before it is primed cancels the throw without spending
+the grenade. Once primed, the throw reaches full strength after
 {grenades.throw.charge_ms:s}. After the throw, the character draws the weapon
 that readying put away. A weapon that was already in its holster stays there.
 
@@ -495,7 +496,7 @@ character swings first one way and then the other, and each swing flows into
 the next. The character can walk while swinging. A baton swings about four
 times a round, and each hit deals about a quarter of a round's damage.
 
-[Next feat attack] and [Saber style] choose the style the fists punch in.
+[Next feat attack] and [Saber style or pistol grip] choose the style the fists punch in.
 Power Attack is the strong style. Its punches and finishers play at
 {duel.speed.fists[2]:bare}% of the normal speed. Critical Strike, or no feat,
 is the medium style, at {duel.speed.fists[1]:bare}% speed. Flurry is the fast

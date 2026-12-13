@@ -52,8 +52,9 @@ pub struct Command {
 }
 
 impl Command {
-    /// This command's view and selections (weapon, power, answer) with
-    /// nothing moved or pressed: a seat that is there but sends nothing.
+    /// This command's view, view-state flags (`KEEP_OUT`, `LOWERED`, `EYES`)
+    /// and selections (weapon, power, answer) with nothing moved or pressed:
+    /// a seat that is there but sends nothing.
     pub fn idle(&self) -> Command {
         Command {
             angles: self.angles,
@@ -61,6 +62,7 @@ impl Command {
             force: self.force,
             reply: self.reply,
             aim: self.aim,
+            holds: self.holds & (holds::KEEP_OUT | holds::LOWERED | holds::EYES),
             ..Command::default()
         }
     }

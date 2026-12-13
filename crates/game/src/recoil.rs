@@ -493,13 +493,9 @@ pub(crate) fn push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
             )
         }
     };
-    let (shoulder_deg, chest_deg) = if firing.looked_through {
-        (0.0, 0.0)
-    } else {
-        let body = scale * share(wield, now_ms - last, gap);
-        let (shoulder, chest) = body_of(wield, firing.raise);
-        (shoulder * body, chest * body)
-    };
+    let body = scale * share(wield, now_ms - last, gap);
+    let (shoulder, chest) = body_of(wield, firing.raise);
+    let (shoulder_deg, chest_deg) = (shoulder * body, chest * body);
     let (side, roll) = wobble_of(last);
     let (side_most, roll_most) = match wield {
         Wield::Pistol | Wield::Pair => PISTOL_WOBBLE,
@@ -802,20 +798,50 @@ pub(crate) fn eye_push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
         let size = f64::from(scale * sights * kind_share(kind));
         (
             kick,
+            scale,
             [
                 f64::from(kick.back_m) * size,
                 f64::from(kick.tip_deg) * size,
             ],
         )
     };
-    let (kick, peak) = full(kind);
     let since = now_ms - last;
-    // What the shot before left as this one fired, as a lone shot.
-    let (pulse_left, sustain_left) = gap.map_or(([0.0; 2], 0.0), |gap| {
-        let (was, was_peak) = full(before);
+    // Render time can trail the newest snapshot slightly; evaluate the
+    // previous shot instead of prematurely applying the upcoming shot's
+    // wobble or freezing on `gap`.
+    if since < 0.0 {
+        let Some(gap) = gap else {
+            return Push::default();
+        };
+        let prev_at = last - gap;
+        if now_ms < prev_at {
+            return Push::default();
+        }
+        let mut prior = *firing;
+        prior.shots.last[hand] = Some(prev_at);
+        prior.shots.before[hand] = None;
+        prior.shots.kind[hand] = before;
+        return eye_push(&prior, hand, now_ms);
+    }
+    let (kick, scale, peak) = full(kind);
+    // Carry prior pulse and sustain in physical units (metres, degrees) so
+    // switching shot kinds never snaps and continuous rapid fire stays smooth.
+    let (pulse_left, sustain_left, was_out_ms) = gap.map_or(([0.0; 2], [0.0; 2], 0.0), |gap| {
+        let (was, _, was_peak) = full(before);
         let pulse = eye_pulse(&was, gap);
-        let sustain = f64::from(was.sustain.0) * eye_sustain(&was, gap);
-        (was_peak.map(|axis| axis * pulse), sustain)
+        let sustain_shape = if was.sustain.0 > 0.0 && gap < was.sustain.1 {
+            // Continuous fire faster than `in_ms`: stay at full sustain
+            // instead of dropping back on shot 3+.
+            eye_sustain(&was, gap).max(1.0)
+        } else {
+            eye_sustain(&was, gap)
+        };
+        let sustain = f64::from(was.sustain.0) * sustain_shape;
+        (
+            was_peak.map(|axis| axis * pulse),
+            was_peak.map(|axis| axis * sustain),
+            was.sustain.3,
+        )
     });
     let pulse = risen(
         pulse_left,
@@ -825,20 +851,24 @@ pub(crate) fn eye_push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
         since,
     );
     let (share, in_ms, ..) = kick.sustain;
-    let sustained = if share > 0.0 {
-        let left = sustain_left / f64::from(share);
+    let sustained: [f64; 2] = if share > 0.0 {
+        let target = peak.map(|axis| axis * f64::from(share));
         let shape = eye_sustain(&kick, since);
-        let now = if since < in_ms {
-            left + (1.0 - left) * smoothstep(since / in_ms)
-        } else {
-            shape
-        };
-        f64::from(share) * now.max(0.0)
+        std::array::from_fn(|axis| {
+            if since < in_ms {
+                sustain_left[axis] + (target[axis] - sustain_left[axis]) * smoothstep(since / in_ms)
+            } else {
+                target[axis] * shape
+            }
+        })
+    } else if was_out_ms > 0.0 && (sustain_left[0] != 0.0 || sustain_left[1] != 0.0) {
+        let fade = 1.0 - smoothstep((since / was_out_ms).clamp(0.0, 1.0));
+        sustain_left.map(|axis| axis * fade)
     } else {
-        0.0
+        [0.0; 2]
     };
-    let back = pulse[0] + peak[0] * sustained;
-    let tip = pulse[1] + peak[1] * sustained;
+    let back = pulse[0] + sustained[0];
+    let tip = pulse[1] + sustained[1];
     let (side, roll) = wobble_of(last);
     let (side_most, roll_most) = match gun {
         EyeGun::Pistol => PISTOL_WOBBLE,
@@ -850,7 +880,7 @@ pub(crate) fn eye_push(firing: &Firing, hand: usize, now_ms: f64) -> Push {
     } else {
         0.0
     } as f32;
-    let wobble = eye_kick_for(gun, blaster, kind).1 * kick.wobble * steady * shown;
+    let wobble = scale * kind_share(kind) * kick.wobble * steady * shown;
     Push {
         up_deg: tip as f32,
         back_m: back as f32,

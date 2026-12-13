@@ -138,7 +138,7 @@ pub fn get() -> &'static Tune {
 }
 
 /// The defaults, changed by `text`. The text is a list of `name=value`
-/// settings separated by commas. Each value is one number, or three or four
+/// settings separated by commas. Each value is one, two, three or four
 /// numbers joined by colons.
 pub fn read(text: &str) -> Tune {
     let mut tune = DEFAULT;
@@ -162,7 +162,9 @@ pub fn read(text: &str) -> Tune {
             ("up", Some(&[a])) => tune.up = a.clamp(-0.3, 0.3),
             ("wide", Some(&[a])) => tune.wide = a.clamp(0.5, 2.0),
             ("sights", Some(&[a])) => tune.sights = a.clamp(-0.1, 0.2),
-            ("grenade", Some(&[a, b, c])) => tune.grenade = [a, b, c],
+            ("grenade", Some(&[a, b, c])) => {
+                tune.grenade = [a.clamp(0.1, 1.0), b.clamp(-0.5, 0.5), c.clamp(-0.5, 0.5)];
+            }
             ("follow", Some(&[a, b])) => tune.follow = [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)],
             ("settle", Some(&[a, b])) => tune.settle = [a.clamp(0.0, 1.0), b.clamp(0.0, 1.0)],
             ("near", Some(&[a])) => tune.near = a.clamp(0.02, 0.2),
@@ -288,6 +290,10 @@ pub fn probes() -> sim::probe::Checks {
             crate::first_person::eye_steadies_and_leans(),
         ),
         (
+            "window clamp and gait hand handle edge cases",
+            rig_edge_cases(),
+        ),
+        (
             "the eye goes down with a body drawn lower on a slope",
             crate::first_person::eye_follows_drop(),
         ),
@@ -407,6 +413,56 @@ fn special_raises() -> Result<String, String> {
         own == [Lift::Down, Lift::Timed, Lift::Timed, Lift::Down] && other == Lift::Timed,
         format!(
             "a player's burst, charge, steadying, nothing: {own:?}; another's charge: {other:?}"
+        ),
+    )
+}
+
+/// `asset_ja::rig::Window::within` never panics on negative/inverted/NaN bounds,
+/// and `GaitHand::shown` resets on non-blending rewinds and slerps 180° flips
+/// without passing through zero.
+#[cfg(feature = "probes")]
+fn rig_edge_cases() -> Result<String, String> {
+    use asset_ja::rig::{GaitHand, GaitView, Window};
+    use bevy::math::Vec3;
+    let bad = Window {
+        eye: Vec3::ZERO,
+        axes: [Vec3::Y, Vec3::X, Vec3::Z],
+        view: [-1.0, -1.0],
+        near: -0.5,
+        bounds: [-1.0, -2.0, -1.0],
+    };
+    let p = Vec3::new(0.2, 0.3, -0.1);
+    let clamped = bad.within(p);
+    let nan_out = Window {
+        near: f32::NAN,
+        ..bad
+    }
+    .within(p);
+    let mut gait = GaitHand::default();
+    let view = |ms: f64, changed: Option<f64>| GaitView {
+        eyes: Vec3::ZERO,
+        axes: [Vec3::Y, Vec3::X, Vec3::Z],
+        ms,
+        changed,
+        blend_ms: 200.0,
+        steady: true,
+    };
+    let _ = gait.shown((Vec3::X, Vec3::Z), &view(1000.0, None));
+    // 180° opposite direction blend midpoint must remain unit length (no zero singularity).
+    let _ = gait.shown((Vec3::X, Vec3::NEG_Z), &view(1010.0, Some(1010.0)));
+    let (_, mid_dir) = gait.shown((Vec3::X, Vec3::NEG_Z), &view(1110.0, Some(1010.0)));
+    // Non-blending rewind resets answered/shown cleanly.
+    let _ = gait.shown((Vec3::X, Vec3::Z), &view(2000.0, Some(1010.0)));
+    let (rewound_pos, _) = gait.shown((Vec3::Y, Vec3::Z), &view(100.0, None));
+    let ok = clamped.is_finite()
+        && nan_out == p
+        && (mid_dir.length() - 1.0).abs() < 1e-4
+        && rewound_pos == Vec3::Y;
+    sim::probe::check(
+        ok,
+        format!(
+            "clamped {clamped:?}, nan {nan_out:?}, mid_dir_len {:.4}, rewound {rewound_pos:?}",
+            mid_dir.length()
         ),
     )
 }

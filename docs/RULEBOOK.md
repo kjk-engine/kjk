@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `4f6e8b0de85c5d51`.
+Edition `57c7105b45dcb459`.
 
 ## Contents
 
@@ -420,8 +420,7 @@ puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 
 [Saber style or pistol grip] changes the lightsaber style. With a single
 pistol out, it switches the pistol between one hand and two instead, at
-the hip and at the sights alike. It sets the same choice as the Combat
-option "Pistol grip". [Next feat attack] changes the feat attack of the
+the hip and at the sights alike. [Next feat attack] changes the feat attack of the
 weapon in hand. [Next Form] changes the lightsaber Form.
 [Solo mode] makes the companions stay where they stand instead of following,
 until the key is pressed again. [First person] switches to the first person
@@ -743,8 +742,10 @@ When the character carries two or more different grenades, the slot readies
 the grenade when its key is let go, because holding the key and turning the
 mouse wheel chooses another grenade. Choosing another grenade in that way
 readies it at once. The character puts the weapon in hand
-away and holds the grenade. Hold [Attack] to charge the throw, and let go of
-it to throw the grenade. The throw reaches full strength after
+away and holds the grenade. Hold [Attack] for 0.5 seconds to
+prime the grenade, keep holding to charge the throw, and let go of it to throw
+the grenade. Letting go before it is primed cancels the throw without spending
+the grenade. Once primed, the throw reaches full strength after
 0.9 seconds. After the throw, the character draws the weapon
 that readying put away. A weapon that was already in its holster stays there.
 
@@ -793,7 +794,7 @@ character swings first one way and then the other, and each swing flows into
 the next. The character can walk while swinging. A baton swings about four
 times a round, and each hit deals about a quarter of a round's damage.
 
-[Next feat attack] and [Saber style] choose the style the fists punch in.
+[Next feat attack] and [Saber style or pistol grip] choose the style the fists punch in.
 Power Attack is the strong style. Its punches and finishers play at
 80% of the normal speed. Critical Strike, or no feat,
 is the medium style, at 100% speed. Flurry is the fast

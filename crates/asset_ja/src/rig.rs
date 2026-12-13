@@ -1465,6 +1465,10 @@ impl<'a> Retargeter<'a> {
     /// the model's space), its fingers already closed round the gun. None
     /// without a support hand.
     pub fn regrip(&self, globals: &[(Vec3, Quat)], aim: &Aim) -> Vec<(usize, Quat)> {
+        let keeps = 1.0 - aim.support_free.clamp(0.0, 1.0);
+        if keeps <= 0.0 {
+            return Vec::new();
+        }
         let (Some(arms), Some(support)) = (&self.arms, aim.support) else {
             return Vec::new();
         };
@@ -1478,7 +1482,13 @@ impl<'a> Retargeter<'a> {
             return Vec::new();
         }
         let support = carried_support(&frames, arms, left.0, (aim, support));
-        support_turns(&frames, arms, left, (aim, support), false)
+        let mut turns = support_turns(&frames, arms, left, (aim, support), false);
+        if keeps < 1.0 {
+            for (node, turn) in &mut turns {
+                *turn = frames[*node].rotation.slerp(*turn, keeps).normalize();
+            }
+        }
+        turns
     }
 
     fn frame(
@@ -1571,114 +1581,142 @@ impl<'a> Retargeter<'a> {
             posing.turn(turn);
         }
         update(&mut posing);
-        let as_ja = posing.clone();
-        // A blade held before the eyes it is looked through goes from one
-        // gait's place to the next over a blend (`GaitHand`).
-        let blended: Vec<Reach> = reach
-            .iter()
-            .map(|reach| match (reach.gait, grips.get(reach.grip)) {
-                (Some(view), Some(grip)) if reach.grip < 2 && !audit_off("gait") => {
-                    eased.gait[reach.grip].through(&as_ja.globals, grip, reach, &view)
+        // Only clone `Posing` and run blade reach/off-hand-hold when grips or
+        // reaches exist; unarmed and gun-wielding characters skip the clone
+        // and reset gait state cleanly.
+        if reach.is_empty() && grips.is_empty() {
+            for slot in &mut eased.gait {
+                *slot = GaitHand::default();
+            }
+            let _ = eased.off_hand.ease(0.0, ms);
+        } else {
+            let as_ja = posing.clone();
+            // A blade held before the eyes it is looked through goes from one
+            // gait's place to the next over a blend (`GaitHand`). Inactive gait
+            // slots reset so toggling 1P/3P or swapping weapons starts fresh.
+            let mut gait_active = [false; 2];
+            let has_gait = !audit_off("gait") && reach.iter().any(|r| r.gait.is_some());
+            let blended: std::borrow::Cow<'_, [Reach]> = if has_gait {
+                std::borrow::Cow::Owned(
+                    reach
+                        .iter()
+                        .map(|reach| match (reach.gait, grips.get(reach.grip)) {
+                            (Some(view), Some(grip)) if reach.grip < 2 => {
+                                gait_active[reach.grip] = true;
+                                eased.gait[reach.grip].through(&as_ja.globals, grip, reach, &view)
+                            }
+                            _ => *reach,
+                        })
+                        .collect(),
+                )
+            } else {
+                std::borrow::Cow::Borrowed(reach)
+            };
+            for (slot, active) in eased.gait.iter_mut().zip(gait_active) {
+                if !active {
+                    *slot = GaitHand::default();
                 }
-                _ => *reach,
-            })
-            .collect();
-        let reach = blended.as_slice();
-        // The pose with each reach that carries the left hand
-        // (`Reach::carries`) taken `scale` of its way and turn, put in `into`.
-        let reached = |scale: f32, into: &mut Posing| {
-            into.copy_from(&as_ja);
-            let reaches = reach
-                .iter()
-                .filter_map(|reach| Some((grips.get(reach.grip)?, reach)));
-            for (grip, reach) in reaches {
-                let scale = if reach.carries { scale } else { 1.0 };
-                let scaled = Reach {
-                    share: reach.share * scale,
-                    turn: reach.turn * scale,
-                    ..*reach
+            }
+            let reach = blended.as_ref();
+            if !reach.is_empty() {
+                // The pose with each reach that carries the left hand
+                // (`Reach::carries`) taken `scale` of its way and turn, put in `into`.
+                let reached = |scale: f32, into: &mut Posing| {
+                    into.copy_from(&as_ja);
+                    let reaches = reach
+                        .iter()
+                        .filter_map(|reach| Some((grips.get(reach.grip)?, reach)));
+                    for (grip, reach) in reaches {
+                        let scale = if reach.carries { scale } else { 1.0 };
+                        let scaled = Reach {
+                            share: reach.share * scale,
+                            turn: reach.turn * scale,
+                            ..*reach
+                        };
+                        for turn in reach_turns(&as_ja.globals, grip, &scaled) {
+                            into.turn(turn);
+                        }
+                    }
+                    update(into);
                 };
-                for turn in reach_turns(&as_ja.globals, grip, &scaled) {
-                    into.turn(turn);
+                reached(1.0, &mut posing);
+                // A reach that carries the left hand stops short where its blade
+                // would come nearer the head than `HEAD_CLEAR`, and nearer than the
+                // pose before the reach has it: the KOTOR head stands higher than
+                // JA's, where the sim's blade is held.
+                let clearance =
+                    |globals: &[Frame]| head_clearance(globals, self.head_hook, grips, reach);
+                if let Some(least) = clearance(&as_ja.globals).map(|before| before.min(HEAD_CLEAR))
+                    && clearance(&posing.globals).is_some_and(|after| after < least)
+                {
+                    let (mut clear, mut near) = (0.0, 1.0);
+                    for _ in 0..CLEAR_STEPS {
+                        let middle = (clear + near) / 2.0;
+                        reached(middle, &mut posing);
+                        if clearance(&posing.globals).is_some_and(|after| after >= least) {
+                            clear = middle;
+                        } else {
+                            near = middle;
+                        }
+                    }
+                    reached(clear, &mut posing);
                 }
             }
-            update(into);
-        };
-        reached(1.0, &mut posing);
-        // A reach that carries the left hand stops short where its blade
-        // would come nearer the head than `HEAD_CLEAR`, and nearer than the
-        // pose before the reach has it: the KOTOR head stands higher than
-        // JA's, where the sim's blade is held.
-        let clearance = |globals: &[Frame]| head_clearance(globals, self.head_hook, grips, reach);
-        if let Some(least) = clearance(&as_ja.globals).map(|before| before.min(HEAD_CLEAR))
-            && clearance(&posing.globals).is_some_and(|after| after < least)
-        {
-            let (mut clear, mut near) = (0.0, 1.0);
-            for _ in 0..CLEAR_STEPS {
-                let middle = (clear + near) / 2.0;
-                reached(middle, &mut posing);
-                if clearance(&posing.globals).is_some_and(|after| after >= least) {
-                    clear = middle;
-                } else {
-                    near = middle;
+            // One hilt in the right hand: the left hand holds it too where JA's
+            // does, letting go as the hilt goes where the KOTOR body puts it
+            // (`Reach::free`).
+            let left = self
+                .arms
+                .and_then(|arms| Some((arms.left?.0, arms.left_weapon?)));
+            // How far the reach carried a lone hilt's hand, when the left hand
+            // goes with it (`Reach::carries`).
+            let carried = reach
+                .iter()
+                .filter(|reach| reach.carries)
+                .find_map(|reach| {
+                    let hand = grips.get(reach.grip)?.hand;
+                    Some(posing.globals[hand].position - as_ja.globals[hand].position)
+                })
+                .unwrap_or(Vec3::ZERO);
+            let both = (as_ja.globals.as_slice(), posing.globals.as_slice());
+            let both_hands = reach.iter().any(|reach| reach.both);
+            let held = match (grips, left, self.apart(finals)) {
+                ([grip], _, _) if grip.staff && audit_off("staff") => None,
+                ([grip], Some(left), Some(apart)) if grip.staff => {
+                    let near = smooth(STAFF_HANDS.1, STAFF_HANDS.0, apart);
+                    staff_hold(both, grip, left, near)
                 }
+                // Both hands on the hilt in any pose (`Reach::both`).
+                ([grip], Some(left), _) if both_hands && !audit_off("grip") => {
+                    let shoulder = posing.globals[left.0[0]].position;
+                    off_hand_hold(both, grip, left, (1.0, carried, Some(1.0)), Some(shoulder))
+                }
+                ([grip], Some(left), Some(apart)) if !audit_off("grip") => {
+                    let near = smooth(TWO_HANDED.1, TWO_HANDED.0, apart);
+                    // In a Movie Duels stance JA's own pose says whether the
+                    // left hand holds the hilt: its left fist can sit above the
+                    // right one, where K1's shorter hilt has no room, and the
+                    // KOTOR arm then leaves it beside the blade.
+                    let ja = reach
+                        .iter()
+                        .any(|reach| reach.carries)
+                        .then(|| self.ja_hold(finals, grip))
+                        .flatten();
+                    off_hand_hold(both, grip, left, (near, carried, ja), None)
+                }
+                _ => None,
+            };
+            let free = reach.iter().map(|reach| reach.free).fold(0.0, f32::max);
+            let wanted = held.map_or(0.0, |(wanted, _)| wanted) * (1.0 - free.clamp(0.0, 1.0));
+            let share = eased.off_hand.ease(wanted, ms);
+            if let (Some((_, hold_at)), Some((arm, _))) = (held.filter(|_| share > 0.0), left)
+                && let Some(turns) = hold_turns(&posing.globals, arm, hold_at, share)
+            {
+                for turn in turns {
+                    posing.turn(turn);
+                }
+                update(&mut posing);
             }
-            reached(clear, &mut posing);
-        }
-        // One hilt in the right hand: the left hand holds it too where JA's
-        // does, letting go as the hilt goes where the KOTOR body puts it
-        // (`Reach::free`).
-        let left = self
-            .arms
-            .and_then(|arms| Some((arms.left?.0, arms.left_weapon?)));
-        // How far the reach carried a lone hilt's hand, when the left hand
-        // goes with it (`Reach::carries`).
-        let carried = reach
-            .iter()
-            .filter(|reach| reach.carries)
-            .find_map(|reach| {
-                let hand = grips.get(reach.grip)?.hand;
-                Some(posing.globals[hand].position - as_ja.globals[hand].position)
-            })
-            .unwrap_or(Vec3::ZERO);
-        let both = (as_ja.globals.as_slice(), posing.globals.as_slice());
-        let both_hands = reach.iter().any(|reach| reach.both);
-        let held = match (grips, left, self.apart(finals)) {
-            ([grip], _, _) if grip.staff && audit_off("staff") => None,
-            ([grip], Some(left), Some(apart)) if grip.staff => {
-                let near = smooth(STAFF_HANDS.1, STAFF_HANDS.0, apart);
-                staff_hold(both, grip, left, near)
-            }
-            // Both hands on the hilt in any pose (`Reach::both`).
-            ([grip], Some(left), Some(_)) if both_hands && !audit_off("grip") => {
-                let shoulder = posing.globals[left.0[0]].position;
-                off_hand_hold(both, grip, left, (1.0, carried, Some(1.0)), Some(shoulder))
-            }
-            ([grip], Some(left), Some(apart)) if !audit_off("grip") => {
-                let near = smooth(TWO_HANDED.1, TWO_HANDED.0, apart);
-                // In a Movie Duels stance JA's own pose says whether the
-                // left hand holds the hilt: its left fist can sit above the
-                // right one, where K1's shorter hilt has no room, and the
-                // KOTOR arm then leaves it beside the blade.
-                let ja = reach
-                    .iter()
-                    .any(|reach| reach.carries)
-                    .then(|| self.ja_hold(finals, grip))
-                    .flatten();
-                off_hand_hold(both, grip, left, (near, carried, ja), None)
-            }
-            _ => None,
-        };
-        let free = reach.iter().map(|reach| reach.free).fold(0.0, f32::max);
-        let wanted = held.map_or(0.0, |(wanted, _)| wanted) * (1.0 - free.clamp(0.0, 1.0));
-        let share = eased.off_hand.ease(wanted, ms);
-        if let (Some((_, hold_at)), Some((arm, _))) = (held.filter(|_| share > 0.0), left)
-            && let Some(turns) = hold_turns(&posing.globals, arm, hold_at, share)
-        {
-            for turn in turns {
-                posing.turn(turn);
-            }
-            update(&mut posing);
         }
         // Each arm its own gun; the left hand under a lone right one. JA
         // holds no gun up in the left hand: a left gun beside a right one is
@@ -1733,24 +1771,31 @@ impl<'a> Retargeter<'a> {
             // A gun held up before the eyes where an arm falls short of it:
             // the shoulders shrug toward it first (`hold_collars`).
             let shrugs = if audit_off("shrug") {
-                Vec::new()
+                [None; 2]
             } else {
                 hold_collars(&posing.globals, arms, aim, wrist)
             };
-            if !shrugs.is_empty() {
-                for turn in shrugs {
+            if shrugs.iter().any(Option::is_some) {
+                for turn in shrugs.into_iter().flatten() {
                     posing.turn(turn);
                 }
                 update(&mut posing);
             }
-            let (turns, unkicked) = aim_turns(&posing.globals, arms, aim, (wrist, shoulder));
+            let (turns, mut unkicked) = aim_turns(&posing.globals, arms, aim, (wrist, shoulder));
             for turn in turns {
                 posing.turn(turn);
             }
             update(&mut posing);
             // Carried at ease (`Ease`): from the aimed pose toward the
-            // carry, the arm bent again from where it now stands.
-            if let Some(ease) = aim.ease.filter(|ease| ease.share > 0.0) {
+            // carry, the arm bent again from where it now stands. Fades out
+            // as holstering takes over (`aim.stow`), and requires both
+            // shoulders to find the chest midpoint.
+            let stow_keep = 1.0 - aim.stow.map_or(0.0, |stow| stow.share.clamp(0.0, 1.0));
+            if let (Some(ease), Some(_)) = (
+                aim.ease.filter(|ease| ease.share * stow_keep > 0.0),
+                arms.left,
+            ) {
+                let share = (ease.share * stow_keep).min(1.0);
                 let globals = &posing.globals;
                 let chest = (globals[arms.upper(Side::Right)].position
                     + globals[arms.upper(Side::Left)].position)
@@ -1763,8 +1808,9 @@ impl<'a> Retargeter<'a> {
                 let carried = Aim {
                     target: chest + ease.target,
                     hold: Some(chest + ease.hold),
-                    weight: ease.share.min(1.0),
+                    weight: share,
                     butt: None,
+                    elbow: None,
                     forward: 0.0,
                     kick,
                     kick_pivot,
@@ -1778,7 +1824,8 @@ impl<'a> Retargeter<'a> {
                     globals[arms.hand(aim.side)].position,
                     globals[arms.upper(aim.side)].position,
                 );
-                let (turns, _) = aim_turns(globals, arms, &carried, now);
+                let (turns, carried_unkicked) = aim_turns(globals, arms, &carried, now);
+                unkicked = unkicked.lerp(carried_unkicked, share);
                 for turn in turns {
                     posing.turn(turn);
                 }
@@ -1798,15 +1845,11 @@ impl<'a> Retargeter<'a> {
                             Side::Right => right,
                             Side::Left => -right,
                         };
-                        let (sin, cos) = tuned("carry_elbow", CARRY_ELBOW_OUT_DEG)
-                            .to_radians()
-                            .sin_cos();
-                        let way = out * sin
-                            + Vec3::NEG_Z * cos
-                            + back * tuned("carry_elbow_back", CARRY_ELBOW_BACK);
+                        let (sin, cos) = CARRY_ELBOW_OUT_DEG.to_radians().sin_cos();
+                        let way = out * sin + Vec3::NEG_Z * cos + back * CARRY_ELBOW_BACK;
                         let bones = [arms.bone(aim.side, 0), arms.bone(aim.side, 1)];
                         let wrist = globals[arms.hand(aim.side)].position;
-                        let pole = Some((way, ease.share.min(1.0)));
+                        let pole = Some((way, share));
                         if let Some(turns) =
                             bend_toward(globals, bones, (wrist, wrist), (Vec3::NEG_Z, pole))
                         {
@@ -1867,11 +1910,12 @@ impl<'a> Retargeter<'a> {
                 .window
                 .map_or(touch.target, |window| window.within(wrist));
             let wanted = wrist.lerp(target, touch.weight.min(1.0));
+            if wanted.distance_squared(wrist) <= 1e-10 {
+                continue;
+            }
             let collar = (kotor.nodes[upper].parent).filter(|&c| {
-                kotor.nodes[c]
-                    .name
-                    .to_ascii_lowercase()
-                    .ends_with("collar_g")
+                let name = kotor.nodes[c].name.as_bytes();
+                name.len() >= 8 && name[name.len() - 8..].eq_ignore_ascii_case(b"collar_g")
             });
             if let Some(turn) =
                 collar.and_then(|c| reach_collar(&posing.globals, [c, upper, fore, hand], wanted))
@@ -2108,6 +2152,8 @@ pub struct GaitHand {
     from: Option<((Vec3, Vec3), f64, f32)>,
     /// The change of gait already answered.
     answered: Option<f64>,
+    /// Last pose time seen, so a rewind resets state even when no blend is active.
+    last_ms: Option<f64>,
 }
 
 impl GaitHand {
@@ -2115,12 +2161,14 @@ impl GaitHand {
     /// view's frame).
     pub fn shown(&mut self, wanted: (Vec3, Vec3), view: &GaitView) -> (Vec3, Vec3) {
         // A pose out of order in time (a rewind) starts afresh.
-        if self
-            .from
-            .is_some_and(|(_, start, _)| view.ms < start - 500.0)
+        if self.last_ms.is_some_and(|last| view.ms < last - 500.0)
+            || self
+                .from
+                .is_some_and(|(_, start, _)| view.ms < start - 500.0)
         {
             *self = GaitHand::default();
         }
+        self.last_ms = Some(view.ms);
         // The blend starts on the first pose that knows of the change, from
         // the place shown on the pose before. The body's pose answers a
         // change as soon as its snapshot arrives, which is a little before
@@ -2130,10 +2178,12 @@ impl GaitHand {
             && self.answered != view.changed
         {
             self.answered = view.changed;
-            if let Some(shown) = self
-                .shown
-                .filter(|_| view.steady && (view.ms - at).abs() < 500.0)
-            {
+            if let Some(shown) = self.shown.filter(|_| {
+                view.steady
+                    && view.blend_ms > 0.0
+                    && view.blend_ms.is_finite()
+                    && (view.ms - at).abs() < 500.0
+            }) {
                 self.from = Some((shown, view.ms, view.blend_ms));
             }
         }
@@ -2145,16 +2195,24 @@ impl GaitHand {
         }
         let out = match self.from {
             Some((from, start, length)) => {
-                let t = ((view.ms - start) as f32 / length.max(1.0)).clamp(0.0, 1.0);
+                let t = if !length.is_finite() || length <= 0.0 {
+                    1.0
+                } else {
+                    ((view.ms - start) as f32 / length).clamp(0.0, 1.0)
+                };
                 if t >= 1.0 {
                     self.from = None;
                     wanted
                 } else {
                     let w = t * t * (3.0 - 2.0 * t);
-                    (
-                        from.0.lerp(wanted.0, w),
-                        from.1.lerp(wanted.1, w).normalize_or(wanted.1),
-                    )
+                    let dir = match (from.1.try_normalize(), wanted.1.try_normalize()) {
+                        (Some(a), Some(b)) => {
+                            let rot = Quat::IDENTITY.slerp(Quat::from_rotation_arc(a, b), w);
+                            (rot * a).normalize_or(b)
+                        }
+                        _ => wanted.1,
+                    };
+                    (from.0.lerp(wanted.0, w), dir)
                 }
             }
             None => wanted,
@@ -2171,7 +2229,9 @@ impl GaitHand {
         // Where `reach_turns` would put the blade.
         let hand_frame = globals[hand];
         let weapon_local = hand_frame.inverse().then(globals[weapon]);
-        let along = (globals[weapon].rotation * reach.along).normalize_or_zero();
+        let Some(along) = (globals[weapon].rotation * reach.along).try_normalize() else {
+            return *reach;
+        };
         let mut aim = Quat::from_rotation_arc(along, reach.direction.normalize_or(along));
         if reach.turn < 1.0 {
             aim = Quat::IDENTITY.slerp(aim, reach.turn.max(0.0));
@@ -2191,6 +2251,9 @@ impl GaitHand {
         let into = |v: Vec3| Vec3::new(v.dot(forward), -v.dot(right), v.dot(up));
         let out_of = |v: Vec3| forward * v.x - right * v.y + up * v.z;
         let (place, rise) = self.shown((into(muzzle - view.eyes), into(way)), view);
+        if self.from.is_none() {
+            return *reach;
+        }
         Reach {
             muzzle: view.eyes + out_of(place),
             direction: out_of(rise),
@@ -2209,7 +2272,7 @@ pub const REACH: f32 = 0.3;
 /// Whether the drawing leaves out `layer`, for the saber animation audit to
 /// tell which layer moves a value. `KJK_AUDIT_OFF` names the layers left
 /// out, as a comma list of `reach`, `turn`, `staff`, `grip`, `head`,
-/// `female`, `fist` and `gait`. The `grip` layer is the left hand's hold on
+/// `female`, `fist`, `gait`, `shrug` and `shift`. The `grip` layer is the left hand's hold on
 /// a one-handed hilt. The `gait` layer is a first-person blade's blend from
 /// one gait's place to the next (`GaitHand`). The `shrug` layer is the
 /// shoulders' shrug toward a gun held up before the eyes that an arm cannot
@@ -2238,35 +2301,6 @@ pub fn audit_off(layer: &str) -> bool {
     })
     .iter()
     .any(|off| off == layer)
-}
-
-/// A pose number as the bench tries it: `default`, or the number that the
-/// environment variable `KJK_TUNE` gives it under `name`
-/// (`name=value,name=value`). The variable is read once. With it unset,
-/// every pose number is its default, so the game plays as built. Numbers
-/// measured with the variable set are a trial's, not the build's. The
-/// names are `elbow_up` and `elbow_pitch` (`ELBOW_UP_DEG`,
-/// `ELBOW_UP_PER_PITCH`), and `carry_elbow` and `carry_elbow_back`
-/// (`CARRY_ELBOW_OUT_DEG`, `CARRY_ELBOW_BACK`).
-fn tuned(name: &str, default: f32) -> f32 {
-    static TUNED: std::sync::OnceLock<Vec<(String, f32)>> = std::sync::OnceLock::new();
-    TUNED
-        .get_or_init(|| {
-            std::env::var("KJK_TUNE")
-                .map(|pairs| {
-                    pairs
-                        .split(',')
-                        .filter_map(|pair| {
-                            let (name, value) = pair.split_once('=')?;
-                            Some((name.trim().to_string(), value.trim().parse().ok()?))
-                        })
-                        .collect()
-                })
-                .unwrap_or(Vec::new())
-        })
-        .iter()
-        .find(|(known, _)| known == name)
-        .map_or(default, |&(_, value)| value)
 }
 
 /// Which arm holds an aimed gun.
@@ -2319,14 +2353,35 @@ impl Window {
         let [forward, right, up] = self.axes;
         let [tall, wide] = self.view;
         let [below, above, aside] = self.bounds;
+        if !(point.is_finite()
+            && self.eye.is_finite()
+            && forward.is_finite()
+            && right.is_finite()
+            && up.is_finite()
+            && tall.is_finite()
+            && wide.is_finite()
+            && self.near.is_finite()
+            && below.is_finite()
+            && above.is_finite()
+            && aside.is_finite())
+        {
+            return point;
+        }
         let from = point - self.eye;
-        let ahead = from.dot(forward).max(self.near);
-        let across = from
-            .dot(right)
-            .clamp(-ahead * wide * aside, ahead * wide * aside);
-        let high = from
-            .dot(up)
-            .clamp(-ahead * tall * below, ahead * tall * above);
+        let ahead = from.dot(forward).max(self.near.max(0.0));
+        let half_w = (ahead * wide.max(0.0) * aside.max(0.0)).max(0.0);
+        let across = from.dot(right).clamp(-half_w, half_w);
+        let (lo_h, hi_h) = (
+            -ahead * tall.max(0.0) * below,
+            ahead * tall.max(0.0) * above,
+        );
+        let (lo_h, hi_h) = if lo_h <= hi_h {
+            (lo_h, hi_h)
+        } else {
+            let mid = 0.5 * (lo_h + hi_h);
+            (mid, mid)
+        };
+        let high = from.dot(up).clamp(lo_h, hi_h);
         self.eye + forward * ahead + right * across + up * high
     }
 }
@@ -2648,6 +2703,9 @@ fn turned_back(
     bone: usize,
     angle: f32,
 ) -> Option<(usize, Quat)> {
+    if !angle.is_finite() || angle == 0.0 {
+        return None;
+    }
     let upper = match aim.side {
         Side::Right => arms.right[0],
         Side::Left => arms.left?.0[0],
@@ -2829,7 +2887,9 @@ fn aim_turns(
         }
     }
     let kicked = match aim.view {
-        Some(view) => Quat::from_axis_angle(view.right, aim.kick.0) * direction,
+        Some(view) => {
+            Quat::from_axis_angle(view.right.normalize_or(Vec3::X), aim.kick.0) * direction
+        }
         None => kicked(direction, aim.kick.0),
     };
     let Some(wanted) = basis(kicked, aim.upright) else {
@@ -2901,9 +2961,8 @@ fn aim_turns(
     let pole = butt
         .map(|(_, raised)| {
             let pitch = direction.z.clamp(-1.0, 1.0).asin();
-            let up = (tuned("elbow_up", ELBOW_UP_DEG).to_radians()
-                - pitch * tuned("elbow_pitch", ELBOW_UP_PER_PITCH))
-            .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+            let up = (ELBOW_UP_DEG.to_radians() - pitch * ELBOW_UP_PER_PITCH)
+                .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
             (out * up.cos() + Vec3::Z * up.sin(), raised * aim.weight)
         })
         .or_else(|| {
@@ -2989,29 +3048,40 @@ fn carried_support(
     else {
         return support;
     };
-    let barrel = aim.barrel.normalize_or_zero();
+    let Some(barrel) = aim.barrel.try_normalize() else {
+        return support;
+    };
     let most = (support.dot(barrel) - CARRIED_SUPPORT_NEAREST).max(0.0);
+    if most <= 0.0 {
+        return support;
+    }
     let (shoulder, reach) = arm_reach(globals, left);
     let reach = (reach + PALM_REACH_M) * REACH_KEEP;
     let gun = globals[arms.weapon];
-    let reached = |back: f32| gun.point(support - barrel * back).distance(shoulder) <= reach;
-    if most <= 0.0 || reached(0.0) {
+    // Closed-form ray-sphere intersection along `p(t) = gun.point(support) - dir * t`
+    // for `t` in `[0, most]`: exact O(1) and finds interior reachable intervals too.
+    let p0 = gun.point(support);
+    let dir = (gun.rotation * barrel).normalize_or_zero();
+    let d = p0 - shoulder;
+    let c = d.length_squared() - reach * reach;
+    if c <= 0.0 {
         return support;
     }
-    // The least way back that reaches, found by halves to a fraction of a
-    // millimetre. All of the way, if none reaches.
-    let (mut short, mut far) = (0.0, most);
-    if reached(far) {
-        for _ in 0..12 {
-            let mid = (short + far) / 2.0;
-            if reached(mid) {
-                far = mid;
-            } else {
-                short = mid;
-            }
+    let b = d.dot(dir);
+    let disc = b * b - c;
+    let back = if disc >= 0.0 {
+        let root = disc.sqrt();
+        let lo = b - root;
+        let hi = b + root;
+        if lo <= most && hi >= 0.0 {
+            lo.clamp(0.0, most)
+        } else {
+            b.clamp(0.0, most)
         }
-    }
-    support - barrel * (far * ease.share.min(1.0))
+    } else {
+        b.clamp(0.0, most)
+    };
+    support - barrel * (back * ease.share.min(1.0))
 }
 
 /// How near its full reach an arm may be asked to stretch before the gun it
@@ -3056,47 +3126,74 @@ fn reach_shift(
     (wrist, turn, at): (Vec3, Quat, Vec3),
     (arm, weapon): ([usize; 3], usize),
 ) -> Vec3 {
+    if audit_off("shift") {
+        return Vec3::ZERO;
+    }
     let (shoulder, reach) = arm_reach(globals, arm);
+    let solve = |support: Option<(Vec3, Vec3, f32)>| -> Vec3 {
+        let reached = |by: Vec3| {
+            (wrist + by).distance(shoulder) <= reach * REACH_KEEP
+                && support.is_none_or(|(held, shoulder, reach)| {
+                    (held + by).distance(shoulder) <= reach * REACH_KEEP
+                })
+        };
+        if reached(Vec3::ZERO) {
+            return Vec3::ZERO;
+        }
+        let middle = support.map_or(shoulder, |(_, left, _)| (shoulder + left) / 2.0);
+        let Some(way) = (middle - wrist).try_normalize() else {
+            return Vec3::ZERO;
+        };
+        // Exact O(1) ray-sphere entry along `way` for each constrained arm.
+        let entry = |p: Vec3, center: Vec3, r: f32| -> Option<(f32, f32)> {
+            let d = p - center;
+            let r = r * REACH_KEEP;
+            let c = d.length_squared() - r * r;
+            let b = d.dot(way);
+            let disc = b * b - c;
+            if disc < 0.0 {
+                return None;
+            }
+            let root = disc.sqrt();
+            Some(((-b - root).max(0.0), (-b + root).max(0.0)))
+        };
+        let t = match (
+            entry(wrist, shoulder, reach),
+            support.map(|(held, sh, r)| entry(held, sh, r)),
+        ) {
+            (Some((lo, hi)), None) if lo <= hi => lo.min(REACH_SHIFT_MOST_M),
+            (Some((lo1, hi1)), Some(Some((lo2, hi2)))) => {
+                let lo = lo1.max(lo2);
+                let hi = hi1.min(hi2);
+                if lo <= hi {
+                    lo.min(REACH_SHIFT_MOST_M)
+                } else {
+                    REACH_SHIFT_MOST_M
+                }
+            }
+            _ => REACH_SHIFT_MOST_M,
+        };
+        way * t
+    };
+    let gun_only = solve(None);
     // Only a gun looked through the own eyes is drawn in for its support
     // hand. A gun carried by a body seen from outside keeps its place, and
     // the support hand comes back along it instead (`carried_support`).
+    let keeps = 1.0 - aim.support_free.clamp(0.0, 1.0);
     let support = aim
         .support
-        .filter(|_| aim.side == Side::Right && aim.support_free < 1.0 && aim.view.is_some())
+        .filter(|_| aim.side == Side::Right && keeps > 0.0 && aim.view.is_some())
         .zip(arms.left)
         .map(|(support, (left, _))| {
             let (shoulder, reach) = arm_reach(globals, left);
             let held = wrist + turn * (globals[weapon].point(support) - at);
             (held, shoulder, reach + PALM_REACH_M)
         });
-    let reached = |by: Vec3| {
-        (wrist + by).distance(shoulder) <= reach * REACH_KEEP
-            && support.is_none_or(|(held, shoulder, reach)| {
-                (held + by).distance(shoulder) <= reach * REACH_KEEP
-            })
-    };
-    if reached(Vec3::ZERO) || audit_off("shift") {
-        return Vec3::ZERO;
+    match support {
+        Some(sup) if keeps < 1.0 => gun_only.lerp(solve(Some(sup)), keeps),
+        Some(sup) => solve(Some(sup)),
+        None => gun_only,
     }
-    let middle = support.map_or(shoulder, |(_, left, _)| (shoulder + left) / 2.0);
-    let Some(way) = (middle - wrist).try_normalize() else {
-        return Vec3::ZERO;
-    };
-    let (mut short, mut far) = (0.0, REACH_SHIFT_MOST_M);
-    if !reached(way * far) {
-        return way * far;
-    }
-    // The least shift that reaches, found by halves to a fraction of a
-    // millimetre.
-    for _ in 0..12 {
-        let mid = (short + far) / 2.0;
-        if reached(way * mid) {
-            far = mid;
-        } else {
-            short = mid;
-        }
-    }
-    way * far
 }
 
 /// How far (radians) the collar of an arm that holds a gun up before the
@@ -3120,18 +3217,25 @@ const HOLD_COLLAR_MOST: f32 = 40.0 * std::f32::consts::PI / 180.0;
 ///
 /// The places are the ones `aim_turns` reaches for, without the shot's
 /// kick, so a shot does not move the collars.
-fn hold_collars(globals: &[Frame], arms: &AimArms, aim: &Aim, wrist: Vec3) -> Vec<(usize, Quat)> {
+fn hold_collars(
+    globals: &[Frame],
+    arms: &AimArms,
+    aim: &Aim,
+    wrist: Vec3,
+) -> [Option<(usize, Quat)>; 2] {
     let (Some(hold), Some(_)) = (aim.hold, aim.view) else {
-        return Vec::new();
+        return [None; 2];
     };
-    if aim.weight <= 0.0 || aim.stow.is_some_and(|stow| stow.share > 0.0) {
-        return Vec::new();
+    let stow_keep = 1.0 - aim.stow.map_or(0.0, |stow| stow.share.clamp(0.0, 1.0));
+    let most = HOLD_COLLAR_MOST * aim.weight.clamp(0.0, 1.0) * stow_keep;
+    if most <= 0.0 {
+        return [None; 2];
     }
     let (arm, weapon, collar) = match aim.side {
         Side::Right => (arms.right, arms.weapon, arms.collars[0]),
         Side::Left => match (arms.left, arms.left_weapon) {
             (Some((left, _)), Some(weapon)) => (left, weapon, arms.collars[1]),
-            _ => return Vec::new(),
+            _ => return [None; 2],
         },
     };
     let [upper, fore, hand] = arm;
@@ -3143,20 +3247,14 @@ fn hold_collars(globals: &[Frame], arms: &AimArms, aim: &Aim, wrist: Vec3) -> Ve
         basis(gun * aim.barrel, gun * aim.up),
         basis(direction, aim.upright),
     ) else {
-        return Vec::new();
+        return [None; 2];
     };
     let turn = Quat::IDENTITY.slerp(wanted * now.inverse(), aim.weight);
     let at = globals[hand].position;
     let placed = wrist.lerp(hold - turn * (muzzle - at), aim.weight);
-    let most = HOLD_COLLAR_MOST * aim.weight.clamp(0.0, 1.0);
-    let mut turns = Vec::new();
+    let mut turns = [None; 2];
     if let Some(collar) = collar {
-        turns.extend(collar_toward(
-            globals,
-            [collar, upper, fore, hand],
-            placed,
-            most,
-        ));
+        turns[0] = collar_toward(globals, [collar, upper, fore, hand], placed, most);
     }
     // The support hand holds the gun with its palm, which reaches
     // `PALM_REACH_M` past its wrist.
@@ -3170,12 +3268,7 @@ fn hold_collars(globals: &[Frame], arms: &AimArms, aim: &Aim, wrist: Vec3) -> Ve
         let shoulder = globals[left[0]].position;
         let wrist = held - (held - shoulder).normalize_or_zero() * PALM_REACH_M;
         let most = most * (1.0 - aim.support_free.clamp(0.0, 1.0));
-        turns.extend(collar_toward(
-            globals,
-            [collar, left[0], left[1], left[2]],
-            wrist,
-            most,
-        ));
+        turns[1] = collar_toward(globals, [collar, left[0], left[1], left[2]], wrist, most);
     }
     turns
 }
@@ -3463,15 +3556,19 @@ fn off_hand_hold(
     // The hand that puts its weapon node there.
     let palm = globals[hand].inverse().then(globals[weapon]);
     let mut wanted = held.then(palm.inverse());
-    if let Some(shoulder) = shoulder {
-        let axis = (hilt.rotation * Vec3::Z).normalize_or_zero();
+    if let Some(shoulder) = shoulder
+        && let Some(axis) = (hilt.rotation * Vec3::Z).try_normalize()
+    {
         let flat = |v: Vec3| v - axis * v.dot(axis);
         let (wrist, toward) = (
             flat(wanted.position - held.position),
             flat(shoulder - held.position),
         );
-        if let (Some(wrist), Some(toward)) = (wrist.try_normalize(), toward.try_normalize()) {
-            let angle = wrist.cross(toward).dot(axis).atan2(wrist.dot(toward));
+        let fade = smooth(0.02, 0.08, toward.length());
+        if fade > 0.0
+            && let (Some(wrist), Some(toward)) = (wrist.try_normalize(), toward.try_normalize())
+        {
+            let angle = wrist.cross(toward).dot(axis).atan2(wrist.dot(toward)) * fade;
             let roll = Quat::from_axis_angle(axis, angle);
             wanted = Frame {
                 rotation: (roll * wanted.rotation).normalize(),

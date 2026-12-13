@@ -441,6 +441,9 @@ pub struct ShotTaken {
     /// a readied grenade along (degrees). These are the sim's, without the
     /// free look's turn of the head (`camera_tune::Orbit::first`).
     pub held_view: Option<[f32; 3]>,
+    /// The readied grenade hand published by `Cast::draw` for the local body
+    /// looked through this frame, keyed by `SimId` so stale state never leaks.
+    pub(crate) grenade_shown: Option<(SimId, crate::cast::GrenadeSeen)>,
 }
 
 fn own_body(
@@ -975,9 +978,15 @@ impl Plugin for PlayViewPlugin {
             .add_systems(Update, stance_picks.run_if(resource_exists::<View>))
             .add_systems(
                 PostUpdate,
-                (first_person::unseen_layers, first_person::near_cut_tags)
-                    .after(Drawn)
-                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                (
+                    first_person::unseen_layers
+                        .after(Drawn)
+                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                    first_person::near_cut_tags
+                        .after(Drawn)
+                        .before(crate::motion_proxy::ProxiesSynced)
+                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+                ),
             )
             .add_systems(
                 PostUpdate,
@@ -2846,11 +2855,25 @@ fn draw(
         .collect();
     let reach: cast::Reaching =
         sim_blades::in_hands_of(&view.level, (&view.history, ms), &drawn, own.as_ref());
+    // A watching seat (no body of its own, or down) aims at nothing.
+    let watching = view.watched != view.me;
+    let in_dialogue = talk_shown(view, seat.0).is_some();
+    let may_first = view.camera_mode == CameraMode::First
+        && !watching
+        && !view.fixed
+        && photo.is_none()
+        && !in_dialogue;
     // The own gun is held up before the eyes the player looks through, as
     // they are planned for this frame before the body is posed
     // (`first_person::FirstPerson::plan`). The camera takes the same eyes
-    // once the body is posed.
-    let planning = own_planning(view, (shown_ms, ms), own.as_ref(), time.delta_secs());
+    // once the body is posed. Leaving first person clears the eye before
+    // `cast.draw` so no 1-frame first-person pose flashes in 3rd person.
+    let planning = if may_first {
+        own_planning(view, (shown_ms, ms), own.as_ref(), time.delta_secs())
+    } else {
+        view.first.show(&mut commands);
+        None
+    };
     let planned = planning.as_ref().and_then(|planning| {
         let shown = view.first.plan(planning)?;
         // The eye keeps far enough from a wall that the corners of the
@@ -2903,8 +2926,6 @@ fn draw(
         shaken[0] += pp;
         shaken[1] += py;
     }
-    // A watching seat (no body of its own, or down) aims at nothing.
-    let watching = view.watched != view.me;
     // The own gun held up before the eyes turns with the camera through a
     // shake and the own gun's kick (`camera_turn`), so it keeps its place
     // in the view.
@@ -3259,6 +3280,7 @@ fn draw(
     }
     taken_shot.shot = shot;
     taken_shot.held_view = first.map(|_| at.view);
+    taken_shot.grenade_shown = first.and_then(|_| view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
     aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
@@ -3449,12 +3471,9 @@ fn own_planning(
     let at = view.subject(ms, own)?;
     let mut eye_height = at.origin;
     eye_height[2] += at.state.eye_height;
-    let free_look = view.orbit != [0.0; 2];
-    let angles = if free_look {
-        looked_around(at.view, view.orbit)
-    } else {
-        at.view
-    };
+    // Keep body facing for the eye lean and weapon anchor so free look turns
+    // only the head without dragging held weapons sideways or rotating `slow`.
+    let angles = at.view;
     let figure = view.me.and_then(|me| view.cast.figure(me));
     Some(first_person::Planning {
         eye_height: Vec3::from_array(eye_height) * UNIT,

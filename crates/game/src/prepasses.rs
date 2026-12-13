@@ -632,8 +632,10 @@ fn facts(prepasses: Res<Prepasses>, check: Res<LoadCheck>, mut facts: ResMut<Dum
 
 fn respecialize_on_change(
     views: Query<(&ExtractedView, &DepthCoverage)>,
+    cut: Res<NearCut>,
     mut dirty: ResMut<DirtySpecializations>,
     mut seen: Local<HashMap<RetainedViewEntity, DepthCoverage>>,
+    mut prev_cut: Local<bevy::render::sync_world::MainEntityHashSet>,
 ) {
     for (view, coverage) in &views {
         let key = view.retained_view_entity;
@@ -650,6 +652,17 @@ fn respecialize_on_change(
             .map(|(view, _)| view.retained_view_entity)
             .collect();
         seen.retain(|key, _| live.contains(key));
+    }
+    // Re-queue entities that just left `NearCut` (e.g. exiting first person)
+    // so retained `Opaque3dPrepass` phases draw them again.
+    if !prev_cut.is_empty() || !cut.0.is_empty() {
+        for &entity in prev_cut.iter() {
+            if !cut.0.contains(&entity) {
+                dirty.changed_renderables.insert(entity);
+            }
+        }
+        prev_cut.clear();
+        prev_cut.extend(cut.0.iter().copied());
     }
 }
 

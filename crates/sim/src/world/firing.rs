@@ -604,10 +604,10 @@ pub(super) fn fire(
             let raised = match shot.special {
                 _ if !eyes => 0.0,
                 Some(specials::Special::SniperShot(_)) => 1.0,
-                _ => step_shooting.raised(),
+                _ => step_shooting.raised_with_rules(rulebook),
             };
             let hip = hand_muzzle(ps, spec.muzzle, hand_of);
-            let muzzle = if raised > 0.0 {
+            let muzzle = if raised > 0.0 && spec.speed.is_some() {
                 let sights = shot_muzzle(ps, spec.muzzle, hand_of, raised);
                 let between = level.0.with(states.as_deref(), |world| {
                     world.trace(

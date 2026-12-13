@@ -1795,7 +1795,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             DAMAGE_ENEMIES,
             ui::screens::options::JOIN_TALKS,
             AIM_SIGHTS,
-            PISTOL_GRIP,
             LOW_READY_AUTO,
         ],
         "options_mouse" => &["mouse.sensitivity", "camera.invert"],

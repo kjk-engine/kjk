@@ -25,7 +25,9 @@ use sim::combat::saber::{Held, Kit};
 use ui::intent::Intent;
 use ui::screens::options::PISTOL_GRIP;
 
+use crate::first_person::Eyes;
 use crate::leader_view::{Busy, busy};
+use crate::pick_view::{LabelOn, Picking};
 use crate::settings::Action as Key;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::UiIntents;
@@ -49,23 +51,27 @@ pub(crate) fn switched(both: bool) -> (&'static str, &'static str) {
     (PISTOL_GRIP, if both { "one" } else { "two" })
 }
 
-/// A press of the key with a single pistol out switches its grip.
-#[allow(clippy::type_complexity)]
+/// A press of the key with a single pistol out in first person (and an empty
+/// off hand) switches its grip and announces the new grip on the HUD.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn switch_grip(
     actions: Option<Res<crate::pad::Actions>>,
     taken: Busy,
+    eyes: Option<Res<Eyes>>,
     (presented, own, swap): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
     intents: Option<ResMut<UiIntents>>,
+    mut picking: Option<ResMut<Picking>>,
+    time: Res<Time<Real>>,
 ) {
     let busy = busy(taken);
     let Some(actions) = actions else {
         return;
     };
-    if busy || !actions.pressed(Key::SaberStyle) {
+    if busy || !actions.pressed(Key::SaberStyle) || !eyes.is_some_and(|eyes| eyes.0.is_some()) {
         return;
     }
     let (Some(presented), Some(own), Some(swap), Some(mut intents)) =
@@ -84,17 +90,28 @@ fn switch_grip(
         return;
     }
     let hand = usize::from(fighter.hand.min(1));
-    let pistol = matches!(Kit::of(&sheet).hands[hand], Held::Blaster(gun) if gun.one_handed);
+    let kit = Kit::of(&sheet);
+    let pistol = matches!(kit.hands[hand], Held::Blaster(gun) if gun.one_handed)
+        && matches!(kit.hands[1 - hand], Held::Nothing);
     if !pistol {
         return;
     }
     // The view takes the new grip at once. The setting sent below keeps it,
     // and the settings' system puts the same grip in place again.
     let both = crate::fp_hands::pistol_grip();
-    crate::fp_hands::set_pistol_grip(!both);
+    let next = !both;
+    crate::fp_hands::set_pistol_grip(next);
     let (key, value) = switched(both);
     info!(target: "weapons", "pistol grip: {key} {value}");
     intents.0.push(Intent::Setting(key.into(), value.into()));
+    if let Some(picking) = picking.as_deref_mut() {
+        let label = if next {
+            b"Pistol grip: two hands".to_vec()
+        } else {
+            b"Pistol grip: one hand".to_vec()
+        };
+        picking.say(LabelOn::Feat, label, time.elapsed_secs());
+    }
 }
 
 /// The probe of the key (`kjk sim probes --only "pistol grip key"`). A

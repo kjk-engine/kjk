@@ -734,8 +734,8 @@ fn unlit_plays_own() -> Result<String, String> {
 }
 
 /// Seat 0 lights its blade, then holds it low (`holds::LOWERED`, the low
-/// ready) for 60 ticks. The blade goes off on the first of them, with no
-/// put-away played, and stays off with the hilt in hand: the weapon is not
+/// ready) for 60 ticks. The blade goes off on the first of them with the
+/// put-away flourish, and stays off with the hilt in hand: the weapon is not
 /// put away. An attack with the blade still held low lights it again, and it
 /// stays lit once the low ready ends.
 fn lowered_saber() -> Result<String, String> {

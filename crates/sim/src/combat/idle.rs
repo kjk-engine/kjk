@@ -225,7 +225,11 @@ pub fn check_with_rules(
     // a body with empty hands or a lightsaber. Played with a gun, their arms
     // leave the gun's grip and lower it, so the gun looks put away and then
     // drawn again. A gun put away does not keep the holder busy.
-    let gun_out = matches!(in_hand, Held::Blaster(_)) && !fighter.weapon_away(now);
+    let gun_out = !fighter.weapon_away(now)
+        && kit
+            .hands
+            .iter()
+            .any(|held| matches!(held, Held::Blaster(_)));
     let saber = &fighter.saber;
     let busy = ps.velocity.iter().any(|&speed| speed != 0.0)
         || command.attacks()

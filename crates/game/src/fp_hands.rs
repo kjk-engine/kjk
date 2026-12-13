@@ -708,7 +708,8 @@ impl Hold {
 
 /// How fast a character goes at a full run, for the sway and the run pose
 /// (metres a second). KOTOR's player runs 5.4 m/s.
-const RUN_SPEED: f32 = 5.2;
+/// The speed of a run (metres a second), shared with `fp_block`.
+pub(crate) const RUN_SPEED: f32 = 5.2;
 /// From what share of a full run the run pose starts to show, and from
 /// which it shows in full. A pad's stick pushed part of the way jogs below
 /// it, so a jog keeps the ready hold or the hold at ease and only sways
@@ -826,7 +827,11 @@ impl Carry {
             .filter(|dt| (0.0..0.25).contains(dt));
         self.ms = Some(ms);
         let ready = if doing.ready { 1.0 } else { 0.0 };
-        let pace = doing.speed / RUN_SPEED;
+        let pace = if doing.grounded {
+            doing.speed / RUN_SPEED
+        } else {
+            0.0
+        };
         let running = !doing.shooting && doing.grounded;
         let run = if running {
             smoothstep(RUN_FROM.0, RUN_FROM.1, pace)
@@ -843,6 +848,7 @@ impl Carry {
             (self.ready, self.run, self.brace, self.sight) = (ready, run, brace, sight);
             self.pace = pace;
             self.lag = [0.0; 2];
+            self.arrived_ms = None;
             return;
         };
         let ease = |value: &mut f32, target: f32, seconds: f32| {
@@ -857,19 +863,29 @@ impl Carry {
         ease(&mut self.pace, pace, PACE_S);
         if was_sight < SETTLE_FROM && self.sight >= SETTLE_FROM {
             self.arrived_ms = Some(ms);
+        } else if !doing.to_eye || (sight < was_sight && self.sight < SETTLE_FROM) {
+            self.arrived_ms = None;
         }
         // The gun lags behind the view's turn: its muzzle stays up as the
         // view turns down, and to the right as the view turns left.
-        let wanted = match view.filter(|_| dt > 1e-4) {
+        // Integrating the angular delta directly and clamping after smoothing
+        // makes lag invariant to frame rate vs input tick rate.
+        let decay = (-dt / LAG_EASE_S).exp();
+        let gain = if dt > 1e-4 {
+            (1.0 - decay) / dt
+        } else {
+            1.0 / LAG_EASE_S
+        };
+        let impulse = match view {
             Some([pitch, yaw]) => {
                 let down = doing.view[0] - pitch;
                 let left = (doing.view[1] - yaw + 180.0).rem_euclid(360.0) - 180.0;
-                [down, -left].map(|turned| (turned / dt * LAG_S).clamp(-LAG_MOST_DEG, LAG_MOST_DEG))
+                [down, -left].map(|delta| delta * LAG_S * gain)
             }
             None => [0.0; 2],
         };
-        for (lag, wanted) in self.lag.iter_mut().zip(wanted) {
-            ease(lag, wanted, LAG_EASE_S);
+        for (lag, delta) in self.lag.iter_mut().zip(impulse) {
+            *lag = (*lag * decay + delta).clamp(-LAG_MOST_DEG, LAG_MOST_DEG);
         }
         // A step for every `stride` metres: longer steps the faster it goes.
         let stride = 0.70 + 0.11 * doing.speed;
@@ -889,17 +905,21 @@ impl Carry {
         relaxed.toward(ready, smoothstep(0.0, 1.0, self.ready))
     }
 
-    /// The pose held now, before the steps' motion and the sights: `poses`
-    /// mixed by how ready the gun is, how far into a run and how far pulled
-    /// in. The first-person tuning's `gun` moves every one of them
-    /// (`fp_tune::Tune::gun`).
+    /// The pose held now for a first-person gun, before the steps' motion and
+    /// the sights: `poses` mixed by how ready the gun is, how far into a run
+    /// and how far pulled in, offset by `fp_tune::Tune::gun`.
     pub(crate) fn pose(&self, poses: &Poses) -> GunPose {
+        self.pose_outside(poses).moved(crate::fp_tune::get().gun)
+    }
+
+    /// The pose held now for a third-person body seen from outside (no
+    /// first-person `fp_tune::Tune::gun` offset).
+    pub(crate) fn pose_outside(&self, poses: &Poses) -> GunPose {
         let ready = poses.ready.toward(poses.ready_run, self.run);
         let relaxed = poses.relaxed.toward(poses.relaxed_run, self.run);
         relaxed
             .toward(ready, smoothstep(0.0, 1.0, self.ready))
             .toward(poses.braced, smoothstep(0.0, 1.0, self.brace))
-            .moved(crate::fp_tune::get().gun)
     }
 
     /// How far the steps move the gun now (metres: ahead, right, down, as
@@ -973,9 +993,9 @@ impl Carry {
     /// The settle as the gun arrives at the eye at `ms` (sim ms), between -1
     /// and 1. It is a swing that starts as the raise passes `SETTLE_FROM` on
     /// its way up and dies away (`SETTLE_SWING_S`, `SETTLE_DIE_S`). It is 0
-    /// at any other time. The rear of the gun rises by `SETTLE_M` times it,
-    /// and the gun rolls past upright by `SETTLE_ROLL_DEG` times it
-    /// (`cast::gun_aim`).
+    /// at any other time or once the gun leaves sights. The gun shifts up by
+    /// `SETTLE_M` times it and rolls past upright by `SETTLE_ROLL_DEG` times
+    /// it (`cast::gun_aim`).
     pub(crate) fn settle(&self, ms: f64) -> f32 {
         let Some(from) = self.arrived_ms else {
             return 0.0;
@@ -984,7 +1004,9 @@ impl Carry {
         if !(0.0..8.0 * SETTLE_DIE_S).contains(&t) {
             return 0.0;
         }
-        (std::f32::consts::TAU * t / SETTLE_SWING_S).sin() * (-t / SETTLE_DIE_S).exp()
+        (std::f32::consts::TAU * t / SETTLE_SWING_S).sin()
+            * (-t / SETTLE_DIE_S).exp()
+            * self.sighted()
     }
 }
 

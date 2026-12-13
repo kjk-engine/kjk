@@ -138,6 +138,15 @@ pub fn probes() -> Checks {
         ("feat_attacking", feat_attacking()),
         ("feat_grenade_readied", feat_grenade_readied()),
         ("idle_keeps_gun", idle_keeps_gun()),
+        (
+            "command_idle_keeps_view_holds",
+            command_idle_keeps_view_holds(),
+        ),
+        ("held_flags_wide_migration", held_flags_wide_migration()),
+        (
+            "grenade_priming_cancels_and_clears_queued",
+            grenade_priming_cancels_and_clears_queued(),
+        ),
     ]
 }
 
@@ -759,6 +768,105 @@ fn old_snapshot_aim() -> Result<String, String> {
     check(
         ok,
         format!("older snapshot reads (aim, aiming, steadying) {read:?}"),
+    )
+}
+
+/// `Command::idle` clears combat holds (bits 0..7) while preserving view-state
+/// holds (`KEEP_OUT`, `LOWERED`, `EYES`) so co-op idle throttling and packet-loss
+/// substitution keep the player's camera/sheath state intact.
+fn command_idle_keeps_view_holds() -> Result<String, String> {
+    let view = holds::KEEP_OUT | holds::LOWERED | holds::EYES;
+    let cmd = Command {
+        buttons: buttons::ATTACK,
+        holds: holds::AIM | holds::BLOCK | view,
+        ..Command::default()
+    };
+    let idle = cmd.idle();
+    let ok = idle.buttons == 0 && idle.holds == view && idle == idle.idle();
+    check(
+        ok,
+        format!("idle holds {:#x}, buttons {:#x}", idle.holds, idle.buttons),
+    )
+}
+
+/// `TickInput` encodes two-byte `holds` on current builds and decodes one-byte
+/// `holds` from snapshots/replays older than `HELD_FLAGS_WIDE`.
+fn held_flags_wide_migration() -> Result<String, String> {
+    let wide = holds::AIM | holds::KEEP_OUT | holds::LOWERED | holds::EYES;
+    let mut input = TickInput::default();
+    input.insert(
+        Seat(0),
+        Command {
+            holds: wide,
+            ..Command::default()
+        },
+    );
+    let mut current_bytes = Writer::default();
+    input.encode(&mut current_bytes);
+    let mut cur_reader = Reader::new("probe", &current_bytes.0);
+    let cur = TickInput::decode_with_retired(&mut cur_reader, false)
+        .map(|decoded| decoded.get(Seat(0)).map(|c| c.holds));
+    let cur_ok = cur == Ok(Some(wide)) && cur_reader.finish().is_ok();
+
+    // Build an older 1-byte `holds` tick by encoding `wide & 0xff` and
+    // shortening the trailing u16 field (`holds`) to 1 byte before `extra`.
+    // Use `Fighter` command decode via `held_flags` directly through `Reader`.
+    let old_versions = Versions {
+        snapshot: crate::since::snapshot::HELD_FLAGS_WIDE.1 - 1,
+        ..Versions::THIS_BUILD
+    };
+    let mut legacy_bytes = Writer::default();
+    legacy_bytes.u8(holds::AIM as u8);
+    let mut old_reader = Reader::new("probe", &legacy_bytes.0).with_versions(old_versions);
+    let old = crate::input::held_flags(&mut old_reader, true);
+    let old_ok = old == Ok(holds::AIM) && old_reader.finish().is_ok();
+    check(
+        cur_ok && old_ok,
+        format!("current {cur:?} (ok={cur_ok}); old {old:?} (ok={old_ok})"),
+    )
+}
+
+/// Releasing a grenade before `PRIME_MS` cancels the throw without spending it
+/// and clears any queued AI grenade so `Pack::queued` is never stranded;
+/// releasing at or after `PRIME_MS` throws with charge counted from priming.
+fn grenade_priming_cancels_and_clears_queued() -> Result<String, String> {
+    use crate::combat::grenades;
+    use crate::combat::items::{Carried, KINDS, Pack};
+    let frag = crate::combat::spells::ITEM_ABILITY_GRENADE_FRAGMENTATION;
+    let mut items = [None; KINDS];
+    items[0] = Some(Carried {
+        row: frag,
+        count: 2,
+    });
+    let mut pack = Pack {
+        queued: Some(frag),
+        ..Pack::default()
+    };
+    let start = 1_000;
+    let prime = grenades::PRIME_MS;
+    // Start holding.
+    let begin = grenades::pull(&mut pack, (&items, None), 0, true, start);
+    // Release 1 ms before prime finishes: cancels throw, spends nothing, clears queued.
+    let early = grenades::pull(&mut pack, (&items, None), 0, false, start + prime - 1);
+    let after_early = (pack.charging_from, pack.queued, pack.used[0]);
+    // Hold through exact prime boundary and release: throws at min strength.
+    let _ = grenades::pull(&mut pack, (&items, None), 0, true, start + prime);
+    let thrown = grenades::pull(&mut pack, (&items, None), 0, false, start + 2 * prime);
+    let hold_full = grenades::hold_ms(1.0);
+    let ok = begin.is_none()
+        && early.is_none()
+        && after_early == (None, None, 0)
+        && thrown.is_some_and(|(c, s)| {
+            c.row == frag && (s - rules::grenades::throw::MIN_STRENGTH).abs() < 1e-5
+        })
+        && pack.used[0] == 1
+        && hold_full == prime + rules::grenades::throw::CHARGE_MS;
+    check(
+        ok,
+        format!(
+            "early={early:?} after_early={after_early:?} thrown={thrown:?} used={} hold_full={hold_full}",
+            pack.used[0]
+        ),
     )
 }
 

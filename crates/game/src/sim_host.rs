@@ -1313,6 +1313,7 @@ impl Plugin for SimHostPlugin {
                         // so the command takes its run and its turn once a frame.
                         .after(crate::camera_tune::Steered)
                         .after(crate::bar_view::Used)
+                        .after(crate::holster_view::Holstered)
                         .after(crate::wheel_view::Released),
                     note_doors,
                     forget_world_tick,
@@ -2114,8 +2115,13 @@ pub(crate) fn player_command(
         (held(Action::Attack), buttons::ATTACK),
         (held(Action::AltAttack), buttons::ALT_ATTACK),
         // With a single blade, the next-feat key is the saber style key.
+        // While Orbit is held on a gamepad chord (`LB + DPadLeft`), defer
+        // `SABER_STYLE` until `pressed` fires on release so free-look doesn't
+        // cycle saber styles on frame 1.
         (
-            held(Action::SaberStyle) || held(Action::NextFeat) && hand.single_blade,
+            actions.pressed(Action::SaberStyle)
+                || (held(Action::SaberStyle) && !held(Action::Orbit))
+                || held(Action::NextFeat) && hand.single_blade,
             buttons::SABER_STYLE,
         ),
         (held(Action::Stealth), buttons::STEALTH),

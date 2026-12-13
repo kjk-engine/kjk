@@ -316,9 +316,14 @@ fn at(
     // it, whose legs show the pose too and who faces where it looks.
     let share = block.as_ref().map_or(0.0, |block| block.share(ms));
     if let Some(block) = block.filter(|_| share > 0.0) {
+        // Strip any torso transition blend from `block.held` so `stood` is
+        // always the clean stationary guard pose (no torso blend leaked into
+        // `legs` and no double-easing with `share`).
+        let mut steady = block.held;
+        steady.playback.blend = None;
         let stood = blades::Posed {
-            legs: Some(block.held),
-            torso: Some(block.held),
+            legs: Some(steady),
+            torso: Some(steady),
         };
         let mut still = ps;
         still.velocity = [0.0; 3];

@@ -947,6 +947,9 @@ const NEAR_CUT_TAG: u32 = 0x40000000u;
 const NEAR_CUT_ALL: f32 = 0.13;
 const NEAR_CUT_SIDE: f32 = 0.22;
 const NEAR_CUT_CONE: f32 = 0.5736;
+const NEAR_CUT_ALL_SQ: f32 = NEAR_CUT_ALL * NEAR_CUT_ALL;
+const NEAR_CUT_SIDE_SQ: f32 = NEAR_CUT_SIDE * NEAR_CUT_SIDE;
+const NEAR_CUT_CONE_SQ: f32 = NEAR_CUT_CONE * NEAR_CUT_CONE;
 // A caster whose lowest point stands more than this above a surface
 // (metres) is on another floor, and its shadow does not fall there.
 const STOREY: f32 = 2.0;
@@ -1096,12 +1099,15 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
         return false;
     }
     let offset = position - view.world_position;
-    let distance = length(offset);
-    if distance < NEAR_CUT_ALL {
+    let dist_sq = dot(offset, offset);
+    if dist_sq >= NEAR_CUT_SIDE_SQ {
+        return false;
+    }
+    if dist_sq < NEAR_CUT_ALL_SQ {
         return true;
     }
-    let ahead = dot(offset, -view.world_from_view[2].xyz) / max(distance, 1e-4);
-    return distance < NEAR_CUT_SIDE && ahead < NEAR_CUT_CONE;
+    let ahead = dot(offset, -view.world_from_view[2].xyz);
+    return ahead < 0.0 || ahead * ahead < NEAR_CUT_CONE_SQ * dist_sq;
 }
 
 // The trial of the fitted lights that this fragment is drawn under: 7 for
@@ -2956,7 +2962,7 @@ fn fitted_lights(
 // index plus 1 (`scene::room_tag`). A mesh with no tag is in no room, and
 // every fight's light reaches it.
 fn mesh_room(instance_index: u32) -> u32 {
-    let tag = get_tag(instance_index);
+    let tag = get_tag(instance_index) & ~NEAR_CUT_TAG;
     return select(VIS_ROOMS, tag - 1u, tag != 0u && (tag & OWNER_TAG) == 0u);
 }
 
@@ -4277,6 +4283,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         alpha = alpha * in.color.a;
     }
 }
+@if(NEAR_CUT) {
+    if near_cut(in.instance_index, in.world_position.xyz) {
+        discard;
+    }
+}
 @if(ALPHA_TEST) {
     if (params.flags & DISCARD_ZERO_ALPHA) != 0u && alpha == 0.0 {
         discard;
@@ -4593,12 +4604,14 @@ fn finish_surface(
             }
         }
     }
-    // The own body near the first-person eye is cut away (`near_cut`). The
-    // fragment is discarded here, with the other discards, so every texture
-    // read and slope before it runs as it always has.
+    // The own body near the first-person eye is cut away (`near_cut`), gated
+    // behind `NEAR_CUT` so every other opaque mesh compiles without `discard`
+    // and keeps hardware Early-Z.
+@if(NEAR_CUT) {
     if near_cut(in.instance_index, in.world_position.xyz) {
         discard;
     }
+}
     // Alpha 0 (the vertex's included: a punch-through particle faded out)
     // hides nothing behind it.
 @if(ALPHA_TEST) {

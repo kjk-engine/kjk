@@ -554,6 +554,9 @@ pub fn pull_with_rules(
         Some(_) if held => None,
         Some(from) if !primed_with_rules(now.saturating_sub(from), book) => {
             pack.charging_from = None;
+            if pack.queued.is_some_and(thrown) {
+                pack.queued = None;
+            }
             None
         }
         Some(from) => {
