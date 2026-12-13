@@ -213,8 +213,9 @@ fn make_unit_quad() -> Mesh {
         Mesh::ATTRIBUTE_UV_0,
         vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
     );
-    // Double-sided quad so billboards never back-face cull regardless of handedness.
-    mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]));
+    // One winding: the cards' materials are not culled, so their back
+    // faces are drawn too, once.
+    mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3]));
     mesh
 }
 
