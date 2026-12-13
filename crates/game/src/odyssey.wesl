@@ -7705,8 +7705,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 // A puddle is tagged with its bin plus `PUDDLE_TAG`, which
                 // no other surface reaches, so the rain's rings in the
                 // reflections (`ssr.wesl`) and the splashes
-                // (`rain_splashes.wesl`) find puddles alone.
-                if puddle_refl > 0.0 && ssr_refl == puddle_refl && r_bin <= 5u {
+                // (`rain_splashes.wesl`) find puddles alone. Only an area
+                // with a rain map (`info.z`) tags them: without one, the
+                // reflections are drawn without `RAIN_RINGS` and would read
+                // a tagged puddle as a rough surface.
+                if puddle_refl > 0.0 && ssr_refl == puddle_refl && r_bin <= 5u
+                    && rain_map_params.info.z > 0.5 {
                     r_bin += PUDDLE_TAG;
                 }
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
