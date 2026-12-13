@@ -203,6 +203,7 @@ pub const LIVE_SETTINGS: &[&str] = &[
     "KJK_RTGI",
     "KJK_RTGI_STRENGTH",
     "KJK_RT_REFLECTIONS",
+    "KJK_OVERLAY_KEY",
     "KJK_AA",
 ];
 
@@ -320,7 +321,7 @@ pub fn plan_pictures(views: usize, variants: usize) -> Vec<Block> {
 pub struct Area {
     /// The module to load (`tar_m02ae`).
     pub module: String,
-    /// Settings the area is measured with (the slice's v1.0 settings).
+    /// Settings the area is measured with, set before the server starts.
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     /// The game's own settings file to start from (`settings.json`).

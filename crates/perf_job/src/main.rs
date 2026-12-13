@@ -21,12 +21,18 @@ use serde_json::json;
 const USAGE: &str = "perf-job: the client of kjk's perf server.
 
   perf-job run NAME --area AREA [--views a,b] [--variant \"A ...\"]...
+               [--camera \"NAME X Y Z PITCH YAW [FOV] [own]\"]... [--cams FILE]
                [--exe PATH] [--frames 120] [--blocks 4] [--settle 60]
                [--view-settle 120] [--clock step|frozen|run] [--screenshots]
-               [--out DIR] [--top 12]
+               [--pictures] [--out DIR] [--top 12]
       Takes the lock if there is one, starts the server if it is down, runs
       the job, prints its tables and writes OUT/NAME.json. The views
-      default to every view of the area.
+      default to every view of the area. --camera gives a photo mode camera
+      in place of the area's views (note PITCH before YAW, unlike an area
+      file); \"NAME own\" is the game's own camera. --cams FILE takes the
+      cameras of a file whose lines are AREA NAME and a --camera's words.
+      --pictures takes one picture of each view and variant, records no
+      frames, and prints the pictures' paths.
   perf-job show RESULT.json [--top 40]     prints a result's tables again.
   perf-job start --area AREA [--exe PATH] [--env K=V]...   starts the server.
   perf-job status                          says what the server is doing.
@@ -35,7 +41,8 @@ const USAGE: &str = "perf-job: the client of kjk's perf server.
 Every command takes --home DIR, the folder perf-job keeps its files in, or
 reads it from KJK_PERF_HOME. --lock CMD, or KJK_PERF_LOCK, names a command
 that runs perf-job under a lock shared with other users of the machine, as
-CMD NAME PERF_JOB ARGS... An area is the name of a file in HOME/areas, or the
+CMD NAME PERF_JOB ARGS..., or CMD --shared NAME PERF_JOB ARGS... for a
+--pictures job, which only draws. An area is the name of a file in HOME/areas, or the
 path of an area file. The server's binary is --exe, or else HOME/bin/kjk-server.
 
 A variant is one quoted string: its name, then any of
@@ -95,13 +102,23 @@ impl Paths {
     }
 }
 
-/// The value of `--key VALUE` in `args`, taken out of them.
+/// The value of `--key VALUE` in `args`, taken out of them. When the key
+/// comes more than once, every one is taken out and the last value is kept,
+/// as a run under the lock is given `--home` again in front of its own.
 fn take_option(args: &mut Vec<String>, key: &str) -> Option<String> {
     let flag = format!("--{key}");
-    let at = args.iter().position(|arg| *arg == flag)?;
-    let value = args.get(at + 1).cloned();
-    args.drain(at..(at + 2).min(args.len()));
+    let mut value = None;
+    while let Some(at) = args.iter().position(|arg| *arg == flag) {
+        value = args.get(at + 1).cloned();
+        args.drain(at..(at + 2).min(args.len()));
+    }
     value
+}
+
+/// The canonical path of the binary `--exe` or `exe=` names.
+fn resolve_exe(exe: &str) -> Result<PathBuf, String> {
+    let exe = exe.strip_prefix("exe=").unwrap_or(exe);
+    std::fs::canonicalize(exe).map_err(|e| format!("--exe {exe}: {e}"))
 }
 
 fn main() -> ExitCode {
@@ -505,9 +522,14 @@ fn process_alive(srv: &Path) -> bool {
     };
     if cfg!(windows) {
         Command::new("tasklist")
-            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
-            .is_ok_and(|out| String::from_utf8_lossy(&out.stdout).contains(&pid.to_string()))
+            .is_ok_and(|out| {
+                let quoted = format!("\"{pid}\"");
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.split(',').nth(1) == Some(quoted.as_str()))
+            })
     } else {
         Command::new("kill")
             .args(["-0", &pid.to_string()])
@@ -740,7 +762,7 @@ fn start_command(paths: &Paths, args: &[String]) -> Result<(), String> {
             .get("area")
             .ok_or("perf-job start takes --area")?
             .to_string(),
-        exe: opts.get("exe").map(PathBuf::from),
+        exe: opts.get("exe").map(resolve_exe).transpose()?,
         startup: env.into_iter().collect(),
     };
     ensure(paths, &paths.server, &want, &[])?;
@@ -887,20 +909,14 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
     }
     // `--exe PATH`: the shared server runs this binary (built with the
     // server in it) and stays loaded for the next job that names it.
-    let own_exe = match opts.get("exe") {
-        Some(exe) => {
-            let exe = exe.strip_prefix("exe=").unwrap_or(exe);
-            Some(std::fs::canonicalize(exe).map_err(|e| format!("--exe {exe}: {e}"))?)
-        }
-        None => None,
-    };
+    let own_exe = opts.get("exe").map(resolve_exe).transpose()?;
     let stamp = now();
     let restarts = job
         .variants
         .iter()
         .any(|v| !v.startup.is_empty() || v.exe.is_some());
     let result = if restarts {
-        run_with_restarts(paths, &area_name, &job, stamp, &name)?
+        run_with_restarts(paths, (&area_name, own_exe.as_deref()), &job, stamp, &name)?
     } else {
         let own = Started {
             area: area_name.clone(),
@@ -934,7 +950,7 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
         for dir in shots_from {
             if let Ok(entries) = std::fs::read_dir(&dir) {
                 for entry in entries.flatten() {
-                    let _ = std::fs::rename(entry.path(), target.join(entry.file_name()));
+                    move_file(&entry.path(), &target.join(entry.file_name()))?;
                 }
             }
             let _ = std::fs::remove_dir_all(&dir);
@@ -1081,9 +1097,19 @@ fn memory_available() -> Option<u64> {
 /// order A B, B A, …, while the other servers idle at two frames a second.
 /// When memory does not allow another loaded server, one server is started
 /// again for every block instead.
+/// Moves a file, copying it when the two places are on different drives.
+fn move_file(from: &Path, to: &Path) -> Result<(), String> {
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(from, to)
+        .and_then(|_| std::fs::remove_file(from))
+        .map_err(|e| format!("{} not moved to {}: {e}", from.display(), to.display()))
+}
+
 fn run_with_restarts(
     paths: &Paths,
-    area: &str,
+    (area, own_exe): (&str, Option<&Path>),
     job: &Job,
     stamp: u64,
     name: &str,
@@ -1103,7 +1129,10 @@ fn run_with_restarts(
         .iter()
         .map(|variant| Started {
             area: area.into(),
-            exe: variant.exe.clone(),
+            exe: variant
+                .exe
+                .clone()
+                .or_else(|| own_exe.map(Path::to_path_buf)),
             startup: keys
                 .iter()
                 .map(|key| {

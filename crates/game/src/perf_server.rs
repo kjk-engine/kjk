@@ -56,8 +56,9 @@ pub(crate) fn folder() -> Option<PathBuf> {
 /// Queries in the timer's query set (wgpu's most for one set).
 const QUERIES: u32 = 4096;
 /// The most passes one frame can time (`KJK_PERF_PASSES` overrides it).
-/// The slice draws about 50; the rest of the query set gives frames in
-/// flight a slot each (4096 / 2 / 96 = 21 slots).
+/// Nar Shaddaa's Refugee Landing Pad (301nar) draws about 50. The rest of
+/// the query set gives frames in flight a slot each (4096 / 2 / 96 = 21
+/// slots).
 const PASSES: u32 = 96;
 /// Wall frames a second while idle.
 const IDLE_SLEEP: Duration = Duration::from_millis(500);
@@ -706,30 +707,47 @@ fn frame_ended(mut samples: ResMut<MainSamples>, tag: Res<Tag>) {
 // ---------------------------------------------------------------------------
 // Jobs.
 
-/// Each graphics option, and the setting that overrides it from the
-/// environment. A variant that changes an option drops that setting, so
-/// the option takes effect even when the area's start-up settings set it.
-const OPTION_SETTINGS: &[(&str, &str)] = &[
-    ("display.tonemap", "KJK_TONEMAP"),
-    ("display.bloom", "KJK_BLOOM"),
-    ("display.exposure_bias", "KJK_EXPOSURE_BIAS"),
-    ("display.dark_room_light", "KJK_DARK_ROOM_LIGHT"),
-    ("display.pbr", "KJK_PBR"),
-    ("display.pbr_specular", "KJK_PBR_SPECULAR"),
-    ("display.ambient_occlusion", "KJK_AO"),
-    ("display.ao_strength", "KJK_AO_STRENGTH"),
-    ("display.contact_shadows", "KJK_CONTACT_SHADOWS"),
-    ("display.water", "KJK_WATER"),
-    ("display.ssr", "KJK_SSR"),
-    ("display.ssr_strength", "KJK_SSR_STRENGTH"),
-    ("display.volumetrics", "KJK_VOLUMETRICS"),
-    ("display.volumetrics_strength", "KJK_VOLUMETRICS_STRENGTH"),
-    ("display.soft_particles", "KJK_SOFT_PARTICLES"),
-    ("display.rt_direct", "KJK_RT_DIRECT"),
-    ("display.rt_gi", "KJK_RTGI"),
-    ("display.rt_gi_strength", "KJK_RTGI_STRENGTH"),
-    ("display.rt_reflections", "KJK_RT_REFLECTIONS"),
-    ("display.msaa", "KJK_AA"),
+/// Each graphics option, and the settings that override it from the
+/// environment, its master switches included. A variant that changes an
+/// option drops those settings, so the option takes effect even when the
+/// area's start-up settings set them.
+const OPTION_SETTINGS: &[(&str, &[&str])] = &[
+    ("display.tonemap", &["KJK_TONEMAP"]),
+    ("display.bloom", &["KJK_BLOOM"]),
+    ("display.exposure_bias", &["KJK_EXPOSURE_BIAS"]),
+    ("display.dark_room_light", &["KJK_DARK_ROOM_LIGHT"]),
+    ("display.pbr", &["KJK_PBR"]),
+    ("display.pbr_specular", &["KJK_PBR_SPECULAR"]),
+    ("display.ambient_occlusion", &["KJK_AO"]),
+    ("display.ao_strength", &["KJK_AO_STRENGTH"]),
+    (
+        "display.contact_shadows",
+        &["KJK_CONTACT_SHADOWS", "KJK_PHASE5"],
+    ),
+    ("display.water", &["KJK_WATER", "KJK_PHASE5"]),
+    ("display.ssr", &["KJK_SSR", "KJK_PHASE5"]),
+    ("display.ssr_strength", &["KJK_SSR_STRENGTH"]),
+    ("display.volumetrics", &["KJK_VOLUMETRICS", "KJK_PHASE5"]),
+    (
+        "display.volumetrics_strength",
+        &["KJK_VOLUMETRICS_STRENGTH"],
+    ),
+    (
+        "display.soft_particles",
+        &["KJK_SOFT_PARTICLES", "KJK_PHASE5"],
+    ),
+    (
+        "display.rt_direct",
+        &["KJK_RT_DIRECT", "KJK_RT", "KJK_PHASE6"],
+    ),
+    ("display.rt_gi", &["KJK_RTGI", "KJK_RT", "KJK_PHASE6"]),
+    ("display.rt_gi_strength", &["KJK_RTGI_STRENGTH"]),
+    (
+        "display.rt_reflections",
+        &["KJK_RT_REFLECTIONS", "KJK_RT", "KJK_PHASE6"],
+    ),
+    ("display.overlay_key", &["KJK_OVERLAY_KEY"]),
+    ("display.msaa", &["KJK_AA"]),
 ];
 
 /// `base` with every field that differs between `before` and `after` taken
@@ -1212,9 +1230,11 @@ fn overrides(
     now: &BTreeMap<String, String>,
 ) -> BTreeMap<String, Option<String>> {
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
-    for (option, setting) in OPTION_SETTINGS {
+    for (option, settings) in OPTION_SETTINGS {
         if baseline.get(*option) != now.get(*option) {
-            out.insert((*setting).to_string(), None);
+            for setting in *settings {
+                out.insert((*setting).to_string(), None);
+            }
         }
     }
     if let Some(variant) = variant {
@@ -1346,6 +1366,14 @@ fn advance(
                 return Ok(false);
             }
             if run.view != Some(block.view) {
+                let from_photo = run
+                    .view
+                    .is_some_and(|view| run.job.views[view].photo || run.job.views[view].own);
+                if from_photo && let Some(photo) = world.photo.as_deref_mut() {
+                    photo.script(&["off"]);
+                    photo.script(&["own", "show"]);
+                    photo.set_quiet(false);
+                }
                 let c = &run.job.views[block.view].camera;
                 world.camera.0 = Some(console::CameraPose {
                     position: [c[0], c[1], c[2]],
@@ -1441,6 +1469,9 @@ fn advance(
                 run.step = Step::Next;
                 return Ok(false);
             };
+            if (run.job.screenshots || run.job.pictures) && world.target.is_none() {
+                return Err("nothing renders in this run, so it takes no pictures".into());
+            }
             let variant = &run.job.variants[block.variant];
             let key = (block.view, block.variant);
             if (run.job.screenshots || run.job.pictures)
@@ -1675,8 +1706,21 @@ fn next_job(folder: &Path) -> Option<PathBuf> {
 fn write_atomically(path: &Path, value: &impl serde::Serialize) {
     let temporary = path.with_extension("tmp");
     let text = serde_json::to_string(value).unwrap_or_else(|_| String::new());
-    if std::fs::write(&temporary, text).is_ok() {
-        let _ = std::fs::rename(&temporary, path);
+    let mut last = std::fs::write(&temporary, text);
+    // On Windows a rename can fail for a moment while the client reads the
+    // file it replaces.
+    for _ in 0..20 {
+        if last.is_err() {
+            break;
+        }
+        last = std::fs::rename(&temporary, path);
+        if last.is_ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if let Err(error) = last {
+        warn!("perf server: {} not written: {error}", path.display());
     }
 }
 
