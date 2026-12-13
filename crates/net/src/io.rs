@@ -17,7 +17,7 @@ pub mod steam;
 mod udp;
 
 #[cfg(feature = "relay")]
-pub use relay::{DEFAULT_RELAY_URL, RELAY_ONLY_ENV, RELAY_URL_ENV, Relay, RelayConfig};
+pub use relay::{DEFAULT_RELAY_URL, RELAY_ENABLE_ENV, RELAY_URL_ENV, Relay, RelayConfig};
 #[cfg(feature = "steam")]
 pub use steam::{Steam, SteamLinkInfo, SteamStats};
 pub use udp::{

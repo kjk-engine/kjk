@@ -48,8 +48,13 @@ pub fn valid_address(address: &str) -> bool {
     if let Some(id) = address.strip_prefix("steam:") {
         return id.parse::<u64>().is_ok_and(|id| id > 0);
     }
-    if address.trim().len() >= 5 && address.trim()[..5].eq_ignore_ascii_case("code:") {
-        let code: String = address.trim()[5..]
+    let trimmed = address.trim();
+    if trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"code:"))
+    {
+        let code: String = trimmed[5..]
             .chars()
             .filter(|c| *c != '-' && !c.is_whitespace())
             .map(|c| c.to_ascii_uppercase())

@@ -420,9 +420,10 @@ fn hash_host(hasher: &mut blake3::Hasher, peer: Peer) {
             hasher.update(&[7]);
             hasher.update(&id.to_le_bytes());
         }
-        Peer::Relay(id) => {
+        // Bucket all join-code peers together for rate limits so joining a
+        // room multiple times cannot multiply wrong-password guess rates.
+        Peer::Relay(_) => {
             hasher.update(&[8]);
-            hasher.update(&id.to_le_bytes());
         }
     }
 }

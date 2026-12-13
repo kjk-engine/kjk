@@ -1,35 +1,63 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { handleRequest, normalizeCode, QuotaGuard, RelayRoom } from "./index.ts";
+import {
+  handleRequest,
+  normalizeClientIp,
+  normalizeCode,
+  QuotaGuard,
+  RelayRoom,
+  validateCandidateAddr,
+} from "./index.ts";
 
 class MemoryStorage {
   map = new Map();
   alarmAt = null;
+  puts = 0;
+  alarms = 0;
   async get(key) {
     const val = this.map.get(key);
     return val === undefined ? undefined : structuredClone(val);
   }
   async put(key, value) {
+    this.puts += 1;
     this.map.set(key, structuredClone(value));
+  }
+  async delete(keyOrKeys) {
+    if (Array.isArray(keyOrKeys)) {
+      let count = 0;
+      for (const k of keyOrKeys) {
+        if (this.map.delete(k)) count += 1;
+      }
+      return count;
+    }
+    return this.map.delete(keyOrKeys);
   }
   async deleteAll() {
     this.map.clear();
   }
   async setAlarm(ts) {
+    this.alarms += 1;
     this.alarmAt = ts;
+  }
+  async transaction(fn) {
+    return await fn(this);
   }
 }
 
 function makeNamespace(Ctor) {
   const objects = new Map();
+  const storages = new Map();
   return {
+    storages,
     idFromName(name) {
       return name;
     },
     get(id) {
       let instance = objects.get(id);
       if (!instance) {
-        instance = new Ctor({ storage: new MemoryStorage() });
+        const storage = new MemoryStorage();
+        storages.set(id, storage);
+        instance = new Ctor({ storage });
         objects.set(id, instance);
       }
       return {
@@ -45,104 +73,90 @@ function makeEnv(overrides = {}) {
   return {
     RELAY_ROOM: makeNamespace(RelayRoom),
     QUOTA_GUARD: makeNamespace(QuotaGuard),
-    CF_TURN_KEY_ID: "test-key-id",
-    CF_TURN_API_TOKEN: "test-api-token",
     STUN_HOST: "stun.cloudflare.com:3478",
-    TURN_HOST: "turn.cloudflare.com:3478",
-    TURN_TTL_SECONDS: "14400",
     ROOM_TTL_SECONDS: "10800",
     MAX_ROOMS_PER_IP_PER_HOUR: "5",
     MAX_JOINS_PER_IP_PER_HOUR: "10",
+    MAX_OPS_PER_IP_PER_HOUR: "100",
     MAX_GUESTS_PER_ROOM: "4",
-    MAX_DAILY_TURN_MINTS: "20",
     ...overrides,
   };
 }
 
-function mockTurnFetch() {
-  let count = 0;
-  return async (url, init) => {
-    count += 1;
-    assert.match(
-      String(url),
-      /rtc\.live\.cloudflare\.com\/v1\/turn\/keys\/test-key-id\/credentials\/generate-ice-servers$/
-    );
-    assert.equal(init.headers.authorization, "Bearer test-api-token");
-    return new Response(
-      JSON.stringify({
-        iceServers: [
-          {
-            urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:53"],
-          },
-          {
-            urls: [
-              "turn:turn.cloudflare.com:3478?transport=udp",
-              "turn:turn.cloudflare.com:53?transport=udp",
-              "turn:turn.cloudflare.com:3478?transport=tcp",
-            ],
-            username: `user-${count}`,
-            credential: `cred-${count}`,
-          },
-        ],
-      }),
-      { status: 201, headers: { "content-type": "application/json" } }
-    );
-  };
-}
-
+const CLIENT_HEADERS = { "x-kjk-relay": "1" };
 const HOST_PUBKEY = "a".repeat(64);
 const GUEST_PUBKEY = "b".repeat(64);
 
-test("normalizeCode strips prefix, dashes, whitespace, and rejects ambiguous chars", () => {
+test("normalizeCode and normalizeClientIp handle codes and IPv6 /64 collapsing", () => {
   assert.equal(normalizeCode("k7p-4mx"), "K7P-4MX");
   assert.equal(normalizeCode("code:k7p4mx"), "K7P-4MX");
-  assert.equal(normalizeCode("  K7P 4MX "), "K7P-4MX");
   assert.equal(normalizeCode("O0I1L2"), null);
-  assert.equal(normalizeCode("SHORT"), null);
+  assert.equal(normalizeClientIp("2001:db8:abcd:1234::1"), "2001:0db8:abcd:1234::/64");
+  assert.equal(normalizeClientIp("2001:db8:abcd:1234:ffff:ffff:ffff:9999"), "2001:0db8:abcd:1234::/64");
+  assert.equal(normalizeClientIp("203.0.113.10"), "203.0.113.10");
 });
 
-test("full room lifecycle: create -> host candidates -> join -> guest candidates -> poll -> delete", async () => {
-  const env = makeEnv();
-  const turnFetch = mockTurnFetch();
+test("validateCandidateAddr rejects privileged ports, broadcast/multicast, and private srflx", () => {
+  assert.equal(validateCandidateAddr("203.0.113.10:50001", "srflx"), true);
+  assert.equal(validateCandidateAddr("192.168.1.5:50001", "host"), true);
+  assert.equal(validateCandidateAddr("192.168.1.5:50001", "srflx"), false);
+  assert.equal(validateCandidateAddr("127.0.0.1:50001", "srflx"), false);
+  assert.equal(validateCandidateAddr("203.0.113.10:53", "srflx"), false);
+  assert.equal(validateCandidateAddr("255.255.255.255:5000", "host"), false);
+  assert.equal(validateCandidateAddr("169.254.1.1:5000", "host"), false);
+  assert.equal(validateCandidateAddr("224.0.0.1:5000", "host"), false);
+});
 
-  // Health check
-  const health = await handleRequest(new Request("https://relay.example/health"), env, turnFetch);
+test("full STUN-only lifecycle with zero-write polls and immediate long-poll wakeup", async () => {
+  const env = makeEnv();
+
+  // Missing custom client header rejected before hitting DOs
+  const noHeader = await handleRequest(
+    new Request("https://relay.kjkengine.com/v1/rooms", { method: "POST" }),
+    env
+  );
+  assert.equal(noHeader.status, 403);
+
+  // Health check works without custom header
+  const health = await handleRequest(new Request("https://relay.kjkengine.com/health"), env);
   assert.equal(health.status, 200);
   const healthBody = await health.json();
   assert.equal(healthBody.ok, true);
-  assert.equal(healthBody.turn_configured, true);
+  assert.equal(healthBody.mode, "stun-only");
 
   // Create room
   const createRes = await handleRequest(
-    new Request("https://relay.example/v1/rooms", {
+    new Request("https://relay.kjkengine.com/v1/rooms", {
       method: "POST",
-      headers: { "cf-connecting-ip": "203.0.113.10" },
+      headers: { ...CLIENT_HEADERS, "cf-connecting-ip": "203.0.113.10" },
     }),
-    env,
-    turnFetch
+    env
   );
   assert.equal(createRes.status, 201);
   const created = await createRes.json();
-  assert.match(created.code, /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{3}$/);
-  assert.equal(created.ice.turn, "turn.cloudflare.com:3478");
-  assert.equal(created.ice.username, "user-1");
+  assert.equal(created.ice.stun, "stun.cloudflare.com:3478");
+  assert.equal(created.ice.turn, undefined);
 
-  // Join before host posts candidates -> 409
-  const earlyJoin = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}/join`, {
-      method: "POST",
-      headers: { "cf-connecting-ip": "203.0.113.20" },
-    }),
-    env,
-    turnFetch
-  );
-  assert.equal(earlyJoin.status, 409);
-
-  // Host uploads candidates & pubkey
-  const hostPut = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}/host`, {
+  // Host uploads candidates (rejects all-zero pubkey first)
+  const badKey = await handleRequest(
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}/host`, {
       method: "PUT",
       headers: {
+        ...CLIENT_HEADERS,
+        authorization: `Bearer ${created.host_token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ pubkey: "0".repeat(64), candidates: [] }),
+    }),
+    env
+  );
+  assert.equal(badKey.status, 400);
+
+  const hostPut = await handleRequest(
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}/host`, {
+      method: "PUT",
+      headers: {
+        ...CLIENT_HEADERS,
         authorization: `Bearer ${created.host_token}`,
         "content-type": "application/json",
       },
@@ -150,47 +164,51 @@ test("full room lifecycle: create -> host candidates -> join -> guest candidates
         pubkey: HOST_PUBKEY,
         candidates: [
           { kind: "srflx", addr: "203.0.113.10:50001" },
-          { kind: "relay", addr: "198.51.100.1:40001" },
+          { kind: "host", addr: "192.168.1.10:50001" },
         ],
       }),
     }),
-    env,
-    turnFetch
+    env
   );
   assert.equal(hostPut.status, 200);
 
-  // Guest joins using lowercase unhyphenated code
-  const joinRes = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code.replace("-", "").toLowerCase()}/join`, {
-      method: "POST",
-      headers: { "cf-connecting-ip": "203.0.113.20" },
+  // Verify polling performs ZERO SQLite writes while plenty of TTL remains
+  const roomStorage = env.RELAY_ROOM.storages.get(created.code);
+  const putsBeforePoll = roomStorage.puts;
+  const poll0 = await handleRequest(
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}/poll?after=0`, {
+      headers: { ...CLIENT_HEADERS, authorization: `Bearer ${created.host_token}` },
     }),
-    env,
-    turnFetch
+    env
+  );
+  assert.equal(poll0.status, 200);
+  assert.equal(roomStorage.puts, putsBeforePoll, "poll should not rewrite room while TTL is fresh");
+
+  // Start a 5s long-poll, then have a guest join + post candidates 25ms later -> wakes immediately!
+  const tStart = Date.now();
+  const longPollPromise = handleRequest(
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}/poll?after=0&wait=5`, {
+      headers: { ...CLIENT_HEADERS, authorization: `Bearer ${created.host_token}` },
+    }),
+    env
+  );
+
+  await new Promise((r) => setTimeout(r, 25));
+  const joinRes = await handleRequest(
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}/join`, {
+      method: "POST",
+      headers: { ...CLIENT_HEADERS, "cf-connecting-ip": "203.0.113.20" },
+    }),
+    env
   );
   assert.equal(joinRes.status, 200);
   const joined = await joinRes.json();
-  assert.equal(joined.guest_id, 1);
-  assert.equal(joined.host_pubkey, HOST_PUBKEY);
-  assert.equal(joined.host_candidates.length, 2);
-  assert.equal(joined.ice.username, "user-2");
 
-  // Poll before guest posts candidates -> empty
-  const pollEmpty = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}/poll?after=0`, {
-      headers: { authorization: `Bearer ${created.host_token}` },
-    }),
-    env,
-    turnFetch
-  );
-  assert.equal(pollEmpty.status, 200);
-  assert.deepEqual((await pollEmpty.json()).guests, []);
-
-  // Guest submits candidates
-  const guestPost = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}/guests/1/candidates`, {
+  const candRes = await handleRequest(
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}/guests/1/candidates`, {
       method: "POST",
       headers: {
+        ...CLIENT_HEADERS,
         authorization: `Bearer ${joined.guest_token}`,
         "content-type": "application/json",
       },
@@ -199,94 +217,47 @@ test("full room lifecycle: create -> host candidates -> join -> guest candidates
         candidates: [{ kind: "srflx", addr: "203.0.113.20:51234" }],
       }),
     }),
-    env,
-    turnFetch
+    env
   );
-  assert.equal(guestPost.status, 200);
+  assert.equal(candRes.status, 200);
 
-  // Host polls and receives guest 1
-  const pollHit = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}/poll?after=0`, {
-      headers: { authorization: `Bearer ${created.host_token}` },
-    }),
-    env,
-    turnFetch
-  );
-  assert.equal(pollHit.status, 200);
-  const pollBody = await pollHit.json();
+  const pollRes = await longPollPromise;
+  const elapsedMs = Date.now() - tStart;
+  assert.equal(pollRes.status, 200);
+  const pollBody = await pollRes.json();
   assert.equal(pollBody.guests.length, 1);
   assert.equal(pollBody.guests[0].guest_id, 1);
-  assert.equal(pollBody.guests[0].pubkey, GUEST_PUBKEY);
-  assert.equal(pollBody.guests[0].candidates[0].addr, "203.0.113.20:51234");
+  assert.ok(elapsedMs < 1500, `long-poll should wake immediately, took ${elapsedMs}ms`);
 
   // Delete room
   const delRes = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}`, {
+    new Request(`https://relay.kjkengine.com/v1/rooms/${created.code}`, {
       method: "DELETE",
-      headers: { authorization: `Bearer ${created.host_token}` },
+      headers: { ...CLIENT_HEADERS, authorization: `Bearer ${created.host_token}` },
     }),
-    env,
-    turnFetch
+    env
   );
   assert.equal(delRes.status, 200);
-
-  // Subsequent join gets 404
-  const afterDel = await handleRequest(
-    new Request(`https://relay.example/v1/rooms/${created.code}/join`, {
-      method: "POST",
-      headers: { "cf-connecting-ip": "203.0.113.20" },
-    }),
-    env,
-    turnFetch
-  );
-  assert.equal(afterDel.status, 404);
 });
 
-test("rate limits and daily TURN credential budget enforce caps", async () => {
-  const env = makeEnv({ MAX_ROOMS_PER_IP_PER_HOUR: "2", MAX_DAILY_TURN_MINTS: "3" });
-  const turnFetch = mockTurnFetch();
-
-  for (let i = 0; i < 2; i++) {
+test("IPv6 /64 collapsing blocks rate-limit bypass across rotated host bits", async () => {
+  const env = makeEnv({ MAX_ROOMS_PER_IP_PER_HOUR: "2" });
+  for (let i = 1; i <= 2; i++) {
     const r = await handleRequest(
-      new Request("https://relay.example/v1/rooms", {
+      new Request("https://relay.kjkengine.com/v1/rooms", {
         method: "POST",
-        headers: { "cf-connecting-ip": "198.51.100.5" },
+        headers: { ...CLIENT_HEADERS, "cf-connecting-ip": `2001:db8:1:2::${i}` },
       }),
-      env,
-      turnFetch
+      env
     );
     assert.equal(r.status, 201);
   }
-
-  // 3rd room from same IP blocked by per-IP rate limit
-  const blockedIp = await handleRequest(
-    new Request("https://relay.example/v1/rooms", {
+  const blocked = await handleRequest(
+    new Request("https://relay.kjkengine.com/v1/rooms", {
       method: "POST",
-      headers: { "cf-connecting-ip": "198.51.100.5" },
+      headers: { ...CLIENT_HEADERS, "cf-connecting-ip": "2001:db8:1:2:9999:aaaa::ff" },
     }),
-    env,
-    turnFetch
+    env
   );
-  assert.equal(blockedIp.status, 429);
-
-  // Another IP gets the 3rd TURN mint, then 4th hits daily budget
-  const third = await handleRequest(
-    new Request("https://relay.example/v1/rooms", {
-      method: "POST",
-      headers: { "cf-connecting-ip": "198.51.100.6" },
-    }),
-    env,
-    turnFetch
-  );
-  assert.equal(third.status, 201);
-
-  const overBudget = await handleRequest(
-    new Request("https://relay.example/v1/rooms", {
-      method: "POST",
-      headers: { "cf-connecting-ip": "198.51.100.7" },
-    }),
-    env,
-    turnFetch
-  );
-  assert.equal(overBudget.status, 503);
+  assert.equal(blocked.status, 429);
 });

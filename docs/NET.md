@@ -248,21 +248,18 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   which ships no Valve code.
 - **By join code (`io::relay`, the `relay` feature, on by default)**:
   beside UDP and Steam, a host opens a short room code (`XXX-XXX`, e.g.
-  `K7P-4MX`) backed by the Cloudflare signaling Worker in
-  `services/relay-signal/` and Cloudflare Realtime TURN. The Worker handles
-  only room setup, candidate exchange, and short-lived TURN credential minting;
-  zero gameplay traffic touches it. Each `Peer::Relay` races direct UDP
-  hole-punching (`stun.cloudflare.com:3478`, no port forwarding required)
-  against TURN `ChannelData` (`turn.cloudflare.com:3478`, 4-byte header) and
-  promotes seamlessly to direct UDP when punching succeeds. Every `Peer::Relay`
-  datagram is end-to-end encrypted (`X25519` + `BLAKE3` KDF +
-  `ChaCha20-Poly1305` with a 64-packet anti-replay window) so the TURN relay
-  cannot read game packets or reconnect tokens. Configure the deployed Worker
-  URL via `KJK_RELAY_URL` (or `DEFAULT_RELAY_URL` in
-  `crates/net/src/io/relay.rs`); `--relay-only` (or `KJK_RELAY_ONLY=1`) forces
-  TURN-only routing for IP privacy or fallback testing. When configured, hosting
-  from the menu automatically advertises a join code alongside the local
-  address and Steam.
+  `K7P-4MX`) backed by the $0 Cloudflare STUN-only signaling Worker in
+  `services/relay-signal/` (`https://relay.kjkengine.com`, running on
+  Cloudflare Workers Free Plan). The Worker only swaps STUN/LAN UDP candidates
+  and ephemeral X25519 public keys using 20-second HTTP long-polling (~1
+  SQLite write per 90 minutes); zero gameplay traffic touches it, and no TURN
+  relay is used. Both peers discover their public UDP endpoint via
+  `stun.cloudflare.com:3478` (no port forwarding required) and perform
+  directional challenge-nonce UDP hole-punching (`KJKP`). Every `Peer::Relay`
+  datagram (`KJKE`) is end-to-end encrypted (`X25519` + full-transcript
+  `BLAKE3` KDF + `ChaCha20-Poly1305` with a 64-packet anti-replay window).
+  Override the signaling URL with `KJK_RELAY_URL` / `--relay-url`, or disable
+  automatic menu-lobby join codes with `KJK_RELAY=0`.
 - Refused players are told why: another build, "Your KOTOR files do not match
   the host's. The override folder differs.", "the host's 3 seats are all taken". The data
   compared is each game's world groups alone
@@ -329,8 +326,8 @@ kjk host --stage end_m01aa --arrive wp_player01 [--seats 3] [--guests companions
 kjk host --load 0001 [--seats 3]   # host a save (`KJK_SAVES`) instead of a stage; its guests take its companions
 kjk host --stage end_m01aa --steam   # Steam friends join too, no port forwarded
 kjk join steam:76561197960287930    # or a hosting Steam friend's name: kjk join "Bastila"
-kjk host --stage end_m01aa --relay [--relay-only] [--relay-url URL]  # short join code (`XXX-XXX`), no port forwarded
-kjk join K7P-4MX [--relay-only] [--relay-url URL]                     # or `code:K7P-4MX`
+kjk host --stage end_m01aa --relay [--relay-url URL]  # short join code (`XXX-XXX`), direct UDP hole-punching
+kjk join K7P-4MX [--relay-url URL]                     # or `code:K7P-4MX`
 kjk join 127.0.0.1[:29170] [--password P] [--moves …] [--plan-delay S] [--trace own.csv] [--headless --cmds '…']
 #   --password: the command line only for now (the menu's host and join screens have no field for it)
 cargo xtask duo [--netem …] [--connect ::1] [--plan-delay 35] [--profile HOST] [--guest-profile GUEST]   # or: make duo

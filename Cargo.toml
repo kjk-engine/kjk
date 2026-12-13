@@ -76,16 +76,14 @@ libc = "0.2"
 # XDG portal on Linux and the Steam Deck).
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 steamworks = "0.13"
-# Join-code relay transport (`net/relay`): pure-Rust STUN/TURN + E2E AEAD +
-# blocking HTTPS signaling (no tokio, no OpenSSL/ring).
+# Join-code STUN UDP hole-punching (`net/relay`): pure-Rust STUN + E2E AEAD +
+# blocking HTTPS signaling (no tokio, no OpenSSL, no TURN).
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
-hmac = "0.12"
-md-5 = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8"
-sha1 = "0.10"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
 x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.8"
 # `kjk original`'s copy of an original game: each file cloned where the
 # disk can (APFS, Btrfs, XFS, ReFS), else copied.
 reflink-copy = "0.1.33"

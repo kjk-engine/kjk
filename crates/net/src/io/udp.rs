@@ -293,10 +293,38 @@ impl Udp {
             return;
         }
         let wake_inner = waker.and_then(|w| w.inner.as_deref());
-        let mut all: Vec<&UdpSocket> = Vec::with_capacity(self.sockets.len() + extra.len());
-        all.extend(self.sockets.iter());
-        all.extend_from_slice(extra);
-        sys::wait_sockets(&all, wake_inner, timeout);
+        // Fixed stack buffer avoids heap allocation on every NetThread sleep.
+        let mut stack: [Option<&UdpSocket>; 4] = [None; 4];
+        let mut count = 0usize;
+        for s in &self.sockets {
+            if count < stack.len() {
+                stack[count] = Some(s);
+                count += 1;
+            }
+        }
+        for &s in extra {
+            if count < stack.len() {
+                stack[count] = Some(s);
+                count += 1;
+            }
+        }
+        let mut refs: [&UdpSocket; 4] = match stack[0] {
+            Some(first) => [first; 4],
+            None => {
+                if let Some(w) = wake_inner {
+                    sys::wait_sockets(&[], Some(w), timeout);
+                } else {
+                    std::thread::sleep(timeout);
+                }
+                return;
+            }
+        };
+        for i in 1..count {
+            if let Some(s) = stack[i] {
+                refs[i] = s;
+            }
+        }
+        sys::wait_sockets(&refs[..count], wake_inner, timeout);
     }
 
     /// The socket to send to `to` from, and the address as that socket
@@ -381,6 +409,14 @@ impl Udp {
 }
 
 /// OS-specific socket options, multi-socket readiness polling, and wakeup.
+/// Waits until `socket` is readable or `timeout` elapses (used during STUN gather).
+#[cfg(feature = "relay")]
+pub(super) fn wait_raw_socket(socket: &UdpSocket, timeout: Duration) {
+    if !timeout.is_zero() {
+        sys::wait_sockets(&[socket], None, timeout);
+    }
+}
+
 /// Configures receive/send buffers and Windows connreset on a raw socket.
 #[cfg(feature = "relay")]
 pub(super) fn configure_raw_socket(socket: &UdpSocket, config: SocketConfig) -> Option<usize> {

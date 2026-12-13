@@ -32,9 +32,11 @@ pub mod netem;
 pub mod probes;
 #[cfg(feature = "relay")]
 pub mod relay_peer;
+#[cfg(all(feature = "probes", feature = "relay"))]
+pub mod relay_probes;
 pub mod session;
 #[cfg(feature = "relay")]
-pub mod stun_turn;
+pub mod stun;
 pub mod wire;
 mod worker;
 
@@ -124,12 +126,11 @@ pub fn relay_code_address(code: &str) -> String {
 /// hyphenated join code `XXX-XXX` into its canonical uppercase `XXX-XXX` form.
 pub fn parse_relay_code(input: &str) -> Option<String> {
     let trimmed = input.trim();
-    let (explicit, rest) = if let Some(rest) = trimmed
-        .strip_prefix("code:")
-        .or_else(|| trimmed.strip_prefix("CODE:"))
+    let (explicit, rest) = if trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(RELAY_CODE_PREFIX.as_bytes()))
     {
-        (true, rest.trim())
-    } else if trimmed.len() >= 5 && trimmed[..5].eq_ignore_ascii_case(RELAY_CODE_PREFIX) {
         (true, trimmed[5..].trim())
     } else {
         (false, trimmed)

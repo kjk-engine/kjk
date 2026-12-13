@@ -56,10 +56,6 @@ pub(crate) struct JoinArgs {
     /// InvalidSignature, RevokedKey, or KeyMismatch hard-aborts)
     #[arg(long)]
     accept_mod_sync: bool,
-    /// Force TURN relay only when joining a join code (skip direct UDP
-    /// hole-punching; hides client IP)
-    #[arg(long)]
-    relay_only: bool,
     /// Override the join-code signaling Worker URL (default: `KJK_RELAY_URL`)
     #[arg(long)]
     relay_url: Option<String>,
@@ -91,7 +87,7 @@ pub(crate) fn run(
     if let Some(script) = args.lobby_script {
         kjk_game::lobby_guest::script(script);
     }
-    kjk_game::net_join::configure_relay(args.relay_url.clone(), args.relay_only);
+    kjk_game::net_join::configure_relay(args.relay_url.clone());
     if args.accept_mod_sync {
         eprintln!(
             "mod-sync: opt-in lobby mod sync enabled (`--accept-mod-sync`); invalid/revoked/mismatched signatures remain hard-aborted"

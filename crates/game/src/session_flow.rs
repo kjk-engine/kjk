@@ -620,7 +620,6 @@ pub(crate) fn host_from_lobby(
                     made: character.as_ref(),
                     steam: true,
                     relay: false,
-                    relay_only: false,
                     relay_url: None,
                     status: &status,
                     lobby: Some(net),

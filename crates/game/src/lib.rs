@@ -421,10 +421,8 @@ pub struct HostSpec<'a> {
     /// Steam friends join too (through Steam's relays, no port opened),
     /// where Steam is running.
     pub steam: bool,
-    /// Open a join-code relay room (STUN hole-punching + Cloudflare TURN fallback).
+    /// Open a join-code room (STUN UDP hole-punching, no port forwarding).
     pub relay: bool,
-    /// Force TURN relay only (skip direct UDP hole-punching, hide host IP).
-    pub relay_only: bool,
     /// Optional signaling Worker URL override (otherwise `KJK_RELAY_URL` / default).
     pub relay_url: Option<&'a str>,
     /// Where what takes a while is told (the loading screen's line).
@@ -458,7 +456,7 @@ pub fn listen_socket(
     steam: bool,
 ) -> Result<net::io::Socket, String> {
     let socket = listen_socket_for(address, steam, 3)?;
-    beside_relay(socket, false, None, false)
+    beside_relay(socket, false, None, 3)
 }
 
 /// Like `listen_socket`, sizing socket buffers for `seats`.
@@ -494,8 +492,8 @@ pub fn host_session(
         Some(open) => solo::Listening::Lobby(Box::new(open)),
         None => {
             let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
-            if spec.relay || spec.relay_only {
-                raw = beside_relay(raw, true, spec.relay_url, spec.relay_only)?;
+            if spec.relay {
+                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
             }
             solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
         }
@@ -623,44 +621,44 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
     socket
 }
 
-/// `socket` with a join-code relay beside it (`io::Relay`). When `required` is
-/// false (menu lobby), missing relay configuration or signaling errors are
-/// logged without blocking local/Steam hosting.
+/// `socket` with a STUN join-code room beside it (`io::Relay`). When `required`
+/// is false (menu lobby), `KJK_RELAY=0` or signaling errors are logged without
+/// blocking local hosting.
 fn beside_relay(
     socket: net::io::Socket,
     required: bool,
     url_override: Option<&str>,
-    relay_only: bool,
+    seats: u8,
 ) -> Result<net::io::Socket, String> {
     #[cfg(feature = "relay")]
     {
-        let config = match net::io::RelayConfig::resolve(url_override, relay_only) {
+        if !required && net::io::RelayConfig::disabled_by_env() {
+            return Ok(socket);
+        }
+        let config = match net::io::RelayConfig::resolve(url_override) {
             Ok(cfg) => cfg,
             Err(why) if required => return Err(why),
             Err(_) => return Ok(socket),
         };
         let waker = socket.waker();
-        match net::io::Relay::host(config, solo::clock(), waker) {
+        match net::io::Relay::host(config, seats, solo::clock(), waker) {
             Ok(relay) => {
                 let code = relay.code().to_string();
-                outln!(
-                    "join code: {code} (kjk join {code}{})",
-                    if relay_only { " --relay-only" } else { "" }
-                );
+                outln!("join code: {code} (kjk join {code})");
                 Ok(socket.with_relay(relay))
             }
             Err(why) if required => Err(why),
             Err(why) => {
-                outln!("join-code relay unavailable ({why}): players join by address");
+                outln!("join-code signaling unavailable ({why}): players join by address");
                 Ok(socket)
             }
         }
     }
     #[cfg(not(feature = "relay"))]
     {
-        let _ = (url_override, relay_only);
+        let _ = (url_override, seats);
         if required {
-            Err("this build does not include join-code relay support (feature `relay`)".into())
+            Err("this build does not include join-code support (feature `relay`)".into())
         } else {
             Ok(socket)
         }
