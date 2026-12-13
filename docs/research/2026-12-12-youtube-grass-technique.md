@@ -573,6 +573,15 @@ The cost. Each vertex of a plant's shape grows from 32 to 48 bytes, and each kin
 
 The wide view's difference of 0.18 ms a frame is inside its rounds' spread, from −0.28 to +0.77 ms.
 
+The relief, the sheen and the back were measured the same way (2026-12-13, against the shading without them, commit 12ffc82c6). That run was noisy, because another Studio was open on the same Mac: the main thread's time moved by up to 2 ms from one round to the next. The GPU's busy time is the fair measure here. Its difference per round centres near zero on every view, with medians from −0.13 to +0.16 ms and single rounds from −1.0 to +0.9 ms.
+
+| View | GPU busy, before and with the leaves | Mean fps, before and with (1% low) |
+|---|---|---|
+| fern-bank-third | 4.36 and 4.29 ms | 183 (66) and 210 (88) |
+| fern-bank-eye | 4.35 and 4.56 ms | 161 (60) and 173 (63) |
+| jungle-trail | 4.57 and 4.83 ms | 135 (31) and 158 (64) |
+| wide | 3.36 and 3.52 ms | 178 (33) and 211 (61) |
+
 ## Sources
 
 - Videos: [VC_NUxbeA0E](https://www.youtube.com/watch?v=VC_NUxbeA0E), [uR5EvBWxN14](https://www.youtube.com/watch?v=uR5EvBWxN14), [8v5MoWP-pzc](https://www.youtube.com/watch?v=8v5MoWP-pzc), [CMWszy3fl9E](https://www.youtube.com/watch?v=CMWszy3fl9E).
