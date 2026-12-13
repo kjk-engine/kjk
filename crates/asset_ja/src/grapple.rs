@@ -307,6 +307,7 @@ impl<'a> Pair<'a> {
                                 side: contact.side,
                                 target,
                                 weight: 1.0,
+                                window: None,
                             };
                             *self
                                 .grabber

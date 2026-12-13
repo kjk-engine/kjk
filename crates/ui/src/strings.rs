@@ -14,7 +14,7 @@ pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";
 pub const OPTIONS: &str = "Options";
 pub const EXIT: &str = "Exit";
-pub const JOIN_ADDRESS: &str = "Enter the host's IP address or a Steam friend's name.";
+pub const JOIN_ADDRESS: &str = "Enter a join code, IP address, or Steam friend's name.";
 pub const JOIN_NAME: &str = "Your name";
 pub const DEFAULT_NAME: &str = "Player";
 pub const OK: &str = "OK";
@@ -148,6 +148,14 @@ pub const DISMEMBERMENT_CLASSIC: &str = "Classic";
 pub const DISMEMBERMENT_FULL: &str = "Full";
 pub const DISMEMBER_HITSTOP: &str = "Dismemberment hit-stop";
 pub const CAMERA_SHAKE: &str = "Combat camera shake";
+pub const AIM_SIGHTS: &str = "Aim down the sights";
+pub const LOW_READY_AUTO: &str = "Automatic low ready";
+pub const LOW_READY_AUTO_HELP: &str = "Out of a fight, your gun goes to the low ready by itself after the time that this row sets. The time can be 4, 6, 8 or 10 seconds. The wait starts again each time you fire, hold Aim, charge a shot, deal or take a blow, or tap the low ready or holster key to raise the gun. Your gun stays up while a fight is near you and while you have a target locked. With Off, your gun goes to the low ready only when you tap the low ready or holster key. This option never lowers a lightsaber or any other melee weapon. Select this row to change to the next choice.";
+pub const LOW_READY_4: &str = "4 seconds";
+pub const LOW_READY_6: &str = "6 seconds";
+pub const LOW_READY_8: &str = "8 seconds";
+pub const LOW_READY_10: &str = "10 seconds";
+pub const LOW_READY_OFF: &str = "Off";
 pub const HILT: &str = "Hilt";
 pub const STAFF: &str = "Double-bladed hilt";
 pub const HILT_KOTOR: &str = "KOTOR";
@@ -323,6 +331,7 @@ pub const DISMEMBERMENT_HELP: &str = "Controls how often killing slashes slice e
 pub const DISMEMBER_HITSTOP_HELP: &str = "Adds a brief impact freeze on heavy dismemberments, decapitations, multi-kills and the final kill of a fight. Solo play only.";
 pub const CAMERA_SHAKE_HELP: &str =
     "Adds brief camera impact shakes on perfect blocks and lightsaber dismemberments.";
+pub const AIM_SIGHTS_HELP: &str = "This option applies to the first-person view. When it is ticked, holding Aim raises a rifle, a repeating blaster or a pistol to your character's eye, and you look along its sights. A heavy repeating blaster is never raised to the eye. When it is not ticked, holding Aim pulls the gun a little closer to the middle of the screen instead.\n\nAim always slows your character to a walk and steadies the shot, whatever this option says.";
 /// What the sabers' page says of the saber rules while a game runs.
 pub const SABER_RULES_FIXED: &str =
     "The combat rules are chosen before a game starts. Change them from the main menu.";
@@ -748,9 +757,13 @@ pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";
 pub const GAME_KOTOR2: &str = "Knights of the Old Republic II";
 
-/// The lobby's address line: "Friends join at 192.168.1.20 : 7777".
-pub fn lobby_address(address: &str) -> String {
-    format!("Friends join at {address}")
+/// The lobby's address line: "Join code: K4P-9TX (192.168.1.20:7777)" or
+/// "Friends join at 192.168.1.20:7777".
+pub fn lobby_address(address: &str, join_code: Option<&str>) -> String {
+    match join_code {
+        Some(code) => format!("Join code: {code} ({address})"),
+        None => format!("Friends join at {address}"),
+    }
 }
 
 /// The lobby's description of a companion the story has taken away.

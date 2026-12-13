@@ -400,6 +400,21 @@ impl Shooting {
         self.aim as f32 / Self::aim_full(book) as f32
     }
 
+    /// How far the gun is raised, eased in and out: `aim_share` on a
+    /// smootherstep. The view holds the player's own gun this far on its
+    /// way to the eye (`game::aim_pose::lift`), and a shot's muzzle has
+    /// moved this far onto the crosshair line
+    /// (`world::firing::shot_muzzle`).
+    pub fn raised(&self) -> f32 {
+        self.raised_with_rules(&rules::DEFAULTS)
+    }
+
+    /// [`Shooting::raised`] reading a live [`rules::RuleBook`].
+    pub fn raised_with_rules(&self, book: &rules::RuleBook) -> f32 {
+        let s = self.aim_share_with_rules(book).clamp(0.0, 1.0);
+        s * s * s * (s * (s * 6.0 - 15.0) + 10.0)
+    }
+
     /// The character moves at walking speed: the gun is raised at all, or
     /// a Sniper Shot is steadying.
     pub fn slowed(&self) -> bool {
@@ -421,6 +436,7 @@ impl Shooting {
     pub fn interrupt(&mut self) {
         self.charging_from = None;
         self.burst = 0;
+        self.off_ms = 0;
         self.lower();
         self.steadying = false;
         self.next_off = false;

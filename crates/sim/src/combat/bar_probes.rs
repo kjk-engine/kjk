@@ -1186,12 +1186,13 @@ fn wrist_launcher_shelf() -> Result<String, String> {
         true,
         0,
     );
+    // Let go once the grenade is primed, so that it is thrown.
     let thrown_row = crate::combat::grenades::pull(
         &mut pull_pack,
         (&carried, dirty_sheet.picks.item(Shelf::Grenade)),
         0,
         false,
-        10,
+        crate::combat::grenades::PRIME_MS + 10,
     )
     .map(|(k, _)| k.row);
     let slotted_ok = dirty_picks

@@ -1634,7 +1634,7 @@ impl Hand {
         };
         let nonce = match at {
             Peer::Local(index) => u64::from(index) + 1,
-            Peer::Addr(_) | Peer::Steam(_) => 1,
+            Peer::Addr(_) | Peer::Steam(_) | Peer::Relay(_) => 1,
         };
         let mut handshake =
             handshake::Client::new(now, HOST, nonce, credentials, None).map_err(|_| None)?;

@@ -453,9 +453,11 @@ impl<'a> Player<'a> {
             return None;
         }
         let old = old?;
-        if let Some(blend) = old.blend.filter(|blend| blend.start_ms == now_ms) {
-            // Set again at the same moment: the same start, the new length.
+        if let Some(blend) = old.blend.filter(|blend| now_ms <= blend.start_ms) {
+            // Set again at or before the blend's start: keep the captured start
+            // pose with the new length.
             return Some(Blend {
+                start_ms: now_ms,
                 time_ms: blend_ms,
                 ..blend
             });
@@ -715,9 +717,17 @@ impl<'a> Player<'a> {
     ) -> Option<(BoneState, Local, Option<Mixed>)> {
         let state = match self.anims.get(&bone) {
             Some(anim) => {
+                // A pose drawn before its blend began shows the pose the
+                // blend starts from. The game draws its bodies a little
+                // behind the newest snapshot, between it and the one before,
+                // while each blend starts at the newest snapshot's time. A
+                // frame that skipped the blend would show the new
+                // animation's first frame, and then the old pose again as the
+                // blend began, so every change of animation would flicker
+                // for a frame.
                 let blend = anim.blend.and_then(|blend| {
-                    let into = now_ms - blend.start_ms;
-                    (0.0 <= into && into < blend.time_ms)
+                    let into = (now_ms - blend.start_ms).max(0.0);
+                    (into < blend.time_ms)
                         .then(|| (blend, into / blend.time_ms, anim.timing(blend.start_ms)))
                 });
                 Some((anim.timing(now_ms), blend, bone))
@@ -734,9 +744,8 @@ impl<'a> Player<'a> {
                 mix_frames(current, self.frame(bone, timing.new), timing.lerp, pivot)
             }
         };
-        let mut local = show(timing);
         let mut mixed = None;
-        if let Some((blend, amount, at_start)) = blend {
+        let local = if let Some((blend, amount, at_start)) = blend {
             let back = blend.frame - blend.frame.trunc();
             let held = self.frame(bone, blend.frame as i32);
             let next = self.frame(bone, blend.lerp_frame as i32);
@@ -756,10 +765,17 @@ impl<'a> Player<'a> {
                 Some(turn) if bone == driver => (turn * captured.0, turn * captured.1),
                 _ => captured,
             };
-            let reference = show(at_start).0;
-            mixed = Some((captured, local, amount));
-            local = mix_blend(captured, local, reference, amount, pivot);
-        }
+            if amount <= 0.0 {
+                captured
+            } else {
+                let local = show(timing);
+                let reference = show(at_start).0;
+                mixed = Some((captured, local, amount));
+                mix_blend(captured, local, reference, amount, pivot)
+            }
+        } else {
+            show(timing)
+        };
         state.map(|state| (state, local, mixed))
     }
 
@@ -965,15 +981,47 @@ impl<'a> Player<'a> {
         )
     }
 
+    /// Walks `bone`'s ancestor chain on the stack (O(depth), zero heap
+    /// allocation) to compute its model-space transform from `local(b)`.
+    fn chain_final(&self, bone: usize, len: usize, mut local: impl FnMut(usize) -> Local) -> Local {
+        let mut chain = [0usize; 32];
+        let mut depth = 0usize;
+        let mut cur = Some(bone);
+        while let Some(b) = cur {
+            if b >= len || depth >= chain.len() {
+                break;
+            }
+            chain[depth] = b;
+            depth += 1;
+            cur = usize::try_from(self.gla.bones[b].parent)
+                .ok()
+                .filter(|&p| p < len && p != b);
+        }
+        let mut acc = (Quat::IDENTITY, Vec3::ZERO);
+        for &b in chain[..depth].iter().rev() {
+            let (q, t) = local(b);
+            acc = (acc.0 * q, acc.1 + acc.0 * t);
+        }
+        acc
+    }
+
     /// What takes a point of the model at its base pose to where `bone`
     /// has it in `pose` (model space, metres).
     pub fn bone_final(&self, pose: &[Local], bone: usize) -> Local {
-        self.finals(pose)[bone]
+        self.chain_final(bone, pose.len(), |b| pose[b])
     }
 
     /// Where a bone is in a pose, in model space (metres).
     pub fn bone_point(&self, pose: &[Local], bone: usize) -> Vec3 {
-        let (q, t) = self.finals(pose)[bone];
+        let (q, t) = self.bone_final(pose, bone);
+        t + q * self.base(bone).1
+    }
+
+    /// Where `bone` stands on raw GLA `frame` (model space, metres), sampling
+    /// only `bone` and its ancestors instead of the entire skeleton.
+    pub fn frame_bone_point(&self, frame: f32, bone: usize) -> Vec3 {
+        let frame = frame as i32;
+        let (q, t) = self.chain_final(bone, self.gla.bones.len(), |b| self.frame(b, frame));
         t + q * self.base(bone).1
     }
 
@@ -981,7 +1029,7 @@ impl<'a> Player<'a> {
     /// game's axes): pitch and yaw of its forward axis (the bone's −Y), roll
     /// from its right axis (−X).
     pub fn bolt_angles(&self, pose: &[Local], bone: usize) -> Angles {
-        Self::angles_of(self.finals(pose)[bone].0 * self.base(bone).0)
+        Self::angles_of(self.bone_final(pose, bone).0 * self.base(bone).0)
     }
 
     /// How far the line from bone `from` to bone `to` is turned in `pose`

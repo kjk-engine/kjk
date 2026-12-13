@@ -1884,9 +1884,10 @@ fn target(
     // An item key held has the wheel (`pick_view`), the camera's orbit held
     // zooms with it (`camera_tune`), and the power wheel open steps with it
     // (`wheel_view`).
-    let orbiting = actions
-        .as_ref()
-        .is_some_and(|actions| actions.held(crate::settings::Action::Orbit));
+    let orbiting = actions.as_ref().is_some_and(|actions| {
+        actions.held(crate::settings::Action::Orbit)
+            || actions.held(crate::settings::Action::FreeLook)
+    });
     let taken = picking.is_some_and(|picking| picking.holding())
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
     let turned = if orbiting || taken || locked.is_some() || kotor_rig {

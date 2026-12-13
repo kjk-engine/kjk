@@ -248,7 +248,7 @@ pub use world::{
 pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
     SimWorld, StepReason, UseCame, UseHeard, WorkedOut, WorldConfig, bodies_pass, body, bulk_of,
-    hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, step,
+    hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, shot_muzzle, step,
 };
 #[cfg(feature = "probes")]
 pub use world::{ScheduledSystem, scheduled_systems, stage_order};

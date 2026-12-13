@@ -73,7 +73,9 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// of `Credentials::build` (keeping `build` pure `KJK_GIT_SHA`), adds
 /// `Refusal::RulesEdition` (code 16) and `Refusal::SyncUnavailable` (code 17),
 /// and introduces lobby/idle-only `.kjkmod` co-op sync (`net::mod_sync`).
-pub const PROTOCOL_VERSION: u16 = 19;
+/// 20: `Command::holds` widens from `u8` to `u16` to carry view-state flags
+/// (`KEEP_OUT`, `LOWERED`, `EYES`) in bits 8..10.
+pub const PROTOCOL_VERSION: u16 = 20;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;

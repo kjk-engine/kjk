@@ -294,7 +294,7 @@ impl ActiveSimModes {
 
 /// Per-capability button and hold masks stripped from every command at the top
 /// of the step (`strip_command`).
-const STRIP_TABLE: [(ModeCaps, u16, u8); 3] = [
+const STRIP_TABLE: [(ModeCaps, u16, u16); 3] = [
     (
         ModeCaps::COMBAT_ACTION,
         buttons::ATTACK | buttons::ALT_ATTACK | buttons::SABER_STYLE,
