@@ -53,6 +53,12 @@ pub enum Height {
 pub enum Ground {
     /// On the walkmesh's grass faces, as KOTOR's grass.
     Walkmesh,
+    /// On the walkable faces of the walkmesh whose surface is one of
+    /// `surfaces` (lowercase labels of surfacemat.2da, such as `dirt` and
+    /// `grass`), and never on water. KOTOR's paths are such faces with no
+    /// grass, so a layer that grows here can cover them (with the measure
+    /// `track` to keep a worn track bare).
+    Walk { surfaces: Vec<String> },
     /// On the faces of the rooms' drawn meshes whose texture starts with one
     /// of `textures`, no steeper than `min_up` (the faces' normal's height),
     /// and not over the walkmesh.
@@ -87,8 +93,45 @@ pub struct Kind {
     pub carpet: bool,
     /// The cell its ground card shows, when not the file's `carpet_cell`.
     pub carpet_cell: Option<u32>,
+    /// The cell of the plant seen from above. A card showing it lies
+    /// across the plant at half its height, and fades in as the camera
+    /// looks down on it.
+    pub top_cell: Option<u32>,
+    /// What the plant is drawn as.
+    pub shape: KindShape,
+    /// How much of the floor's colour under the plant it takes at its base,
+    /// from 0 to 1. A piece that lies on the ground takes it all over.
+    pub floor: f32,
     /// Its colour in the map pictures.
     pub map: [f32; 3],
+}
+
+/// What a kind of plant is drawn as.
+#[derive(Clone, Debug, PartialEq)]
+pub enum KindShape {
+    /// Three curved cards cut from its cell of the sheet.
+    Cards,
+    /// A real mesh: each object of an OBJ file (Z up, metres, standing on
+    /// its origin) is one variant, with its picture. `height_m` is the
+    /// tallest variant's height. With `lie`, the piece lies on the ground
+    /// and follows its slope, as a leaf, a twig or a pebble does.
+    Mesh {
+        obj: PathBuf,
+        picture: PathBuf,
+        height_m: f32,
+        lie: bool,
+    },
+    /// Blades made here, with no picture, coloured as its cell of the sheet
+    /// is: `count` blades to a plant, each `width` of the plant's height
+    /// wide at its root.
+    Blades { count: u32, width: f32 },
+}
+
+impl KindShape {
+    /// Whether it is drawn from the sheet's cells (`Cards`).
+    pub fn is_cards(&self) -> bool {
+        matches!(self, KindShape::Cards)
+    }
 }
 
 /// A layer of plants.
@@ -179,8 +222,29 @@ struct KindToml {
     #[serde(default)]
     carpet: bool,
     carpet_cell: Option<u32>,
+    top_cell: Option<u32>,
+    /// An OBJ file under the remaster's root, and its picture.
+    mesh: Option<String>,
+    picture: Option<String>,
+    #[serde(default)]
+    lie: bool,
+    blades: Option<BladesToml>,
+    #[serde(default)]
+    floor: f32,
     #[serde(default = "white")]
     map: [f32; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BladesToml {
+    count: u32,
+    #[serde(default = "blade_width")]
+    width: f32,
+}
+
+fn blade_width() -> f32 {
+    0.02
 }
 
 #[derive(Deserialize)]
@@ -210,6 +274,8 @@ struct LayerToml {
     seed: u32,
     #[serde(default)]
     beside: Option<Vec<String>>,
+    #[serde(default)]
+    walk: Option<Vec<String>>,
     #[serde(default = "steepest_beside")]
     beside_min_up: f32,
     #[serde(default)]
@@ -296,6 +362,34 @@ impl Flora {
                 if k.carpet_cell.is_some_and(|c| c >= cells) {
                     return Err(format!("kind `{}`: carpet cell of {cells}", k.name));
                 }
+                if k.top_cell.is_some_and(|c| c >= cells) {
+                    return Err(format!("kind `{}`: top cell of {cells}", k.name));
+                }
+                let shape = match (k.mesh, k.blades) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("kind `{}`: a mesh or blades, not both", k.name));
+                    }
+                    (Some(mesh), None) => {
+                        let obj = root.join(mesh);
+                        let picture = root.join(
+                            k.picture
+                                .ok_or(format!("kind `{}`: a mesh needs a `picture`", k.name))?,
+                        );
+                        let height_m = obj_height(&obj)
+                            .map_err(|e| format!("kind `{}`: {}: {e}", k.name, obj.display()))?;
+                        KindShape::Mesh {
+                            obj,
+                            picture,
+                            height_m,
+                            lie: k.lie,
+                        }
+                    }
+                    (None, Some(b)) => KindShape::Blades {
+                        count: b.count.clamp(1, 256),
+                        width: b.width.max(0.001),
+                    },
+                    (None, None) => KindShape::Cards,
+                };
                 Ok(Kind {
                     name: k.name,
                     cell: k.cell,
@@ -303,6 +397,9 @@ impl Flora {
                     pastel: k.pastel,
                     carpet: k.carpet,
                     carpet_cell: k.carpet_cell,
+                    top_cell: k.top_cell,
+                    shape,
+                    floor: k.floor.clamp(0.0, 1.0),
                     map: k.map,
                 })
             })
@@ -356,19 +453,26 @@ impl Flora {
                 } else {
                     l.density.very_dense.unwrap_or(l.density.normal * 4.0) * density / 4.0
                 };
+                let ground = match (l.beside, l.walk) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("layer `{}`: `beside` or `walk`, not both", l.name));
+                    }
+                    (None, Some(surfaces)) => Ground::Walk {
+                        surfaces: surfaces.iter().map(|t| t.to_ascii_lowercase()).collect(),
+                    },
+                    (None, None) => Ground::Walkmesh,
+                    (Some(textures), None) => Ground::Beside {
+                        textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
+                        min_up: l.beside_min_up,
+                    },
+                };
                 Ok(Layer {
                     name: l.name,
                     height: l.height,
                     count,
                     size: l.size,
                     seed: l.seed,
-                    ground: match l.beside {
-                        None => Ground::Walkmesh,
-                        Some(textures) => Ground::Beside {
-                            textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
-                            min_up: l.beside_min_up,
-                        },
-                    },
+                    ground,
                     vars,
                     slots: names.len(),
                     strongest,
@@ -421,9 +525,42 @@ impl Flora {
     /// The tallest a plant of `kind` can stand, in metres, on a tuft of
     /// size `size` (KOTOR's 0.8 to 1.2 times its layer's `size`).
     pub fn top_m(&self, kind: u8, size: f32) -> f32 {
-        let scale = self.kinds.get(usize::from(kind)).map_or(1.0, |k| k.scale);
-        self.cell_m * scale * size * TALLER
+        let Some(k) = self.kinds.get(usize::from(kind)) else {
+            return self.cell_m * size * TALLER;
+        };
+        k.height_m(self.cell_m) * size * TALLER
     }
+}
+
+impl Kind {
+    /// The plant's height at size 1, in metres: its cell's, or its mesh's,
+    /// times its scale.
+    pub fn height_m(&self, cell_m: f32) -> f32 {
+        match &self.shape {
+            KindShape::Mesh { height_m, .. } => height_m * self.scale,
+            _ => cell_m * self.scale,
+        }
+    }
+}
+
+/// The height of the tallest object of an OBJ file (Z up), in its units.
+fn obj_height(path: &Path) -> Result<f32, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let (mut low, mut high) = (f32::MAX, f32::MIN);
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        if words.next() == Some("v") {
+            let z = words.nth(2).and_then(|w| w.parse::<f32>().ok());
+            if let Some(z) = z {
+                low = low.min(z);
+                high = high.max(z);
+            }
+        }
+    }
+    if high < low {
+        return Err("no vertices".into());
+    }
+    Ok((high - low.min(0.0)).max(0.01))
 }
 
 /// An area's flora as a scene holds it: shared, and equal to another when

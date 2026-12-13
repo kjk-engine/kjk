@@ -1105,39 +1105,84 @@ pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String
     Ok(format!("ok: changed {}; {how}", changed.names()))
 }
 
-/// The flora's fast path and its view: the plants of the drawn area placed
-/// again from the reloaded flora file (`kjk_game::viewer::rebuild_flora`),
-/// and the flora's view (`flora view`) put in place.
+/// The flora's placing in the background: the reload's area data, the
+/// number of redraws it started at, when it started, and the task.
+pub(crate) struct FloraTask {
+    data: std::sync::Arc<kjk_game::area_data::AreaData>,
+    redraws: u32,
+    started: std::time::Instant,
+    task: bevy::tasks::Task<Option<kjk_game::viewer::SceneGrass>>,
+}
+
+/// The flora's fast path and its view. The plants of the drawn area are
+/// placed again from the reloaded flora file on another thread
+/// (`kjk_game::viewer::FloraJob`), while the scene keeps drawing the old
+/// plants. When the new ones are ready they replace the old ones in one
+/// frame. A second reload asked for before the first is done replaces it.
 pub(crate) fn apply_flora(
     mut state: ResMut<EditorState>,
     scene: Option<ResMut<SceneContent>>,
     mut redraw: ResMut<kjk_game::grass::FloraRedraw>,
     mut view: ResMut<kjk_game::grass::FloraView>,
+    mut running: Local<Option<FloraTask>>,
 ) {
     view.set_if_neq(state.flora_view);
-    if !state.flora_asked {
-        return;
-    }
-    state.flora_asked = false;
-    let (Some(mut scene), Some(data)) = (scene, state.area_data.clone()) else {
+    let Some(mut scene) = scene else {
         return;
     };
-    let started = std::time::Instant::now();
-    // The scene stays: only the grass changes, and the grass is spawned
-    // again (`FloraRedraw`).
+    if state.flora_asked {
+        state.flora_asked = false;
+        if let Some(data) = state.area_data.clone() {
+            // The job copies the textures it needs, and the plants are
+            // placed on a thread of the compute pool.
+            let started = std::time::Instant::now();
+            match kjk_game::viewer::FloraJob::new(&scene.0, data.clone()) {
+                Ok(job) => {
+                    *running = Some(FloraTask {
+                        data,
+                        redraws: state.redraws,
+                        started,
+                        task: bevy::tasks::AsyncComputeTaskPool::get()
+                            .spawn(async move { job.run() }),
+                    });
+                    bevy::log::info!(
+                        "flora timing: job started after {} ms on the main thread",
+                        started.elapsed().as_millis()
+                    );
+                }
+                Err(why) => state.say(format!("Failed to place the flora again: {why}")),
+            }
+        }
+    }
+    let Some(FloraTask { redraws, .. }) = running.as_ref() else {
+        return;
+    };
+    if *redraws != state.redraws {
+        // The area was drawn again meanwhile, so these plants are for a
+        // scene that is gone.
+        *running = None;
+        return;
+    }
+    let Some(done) = running
+        .as_mut()
+        .and_then(|r| bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut r.task)))
+    else {
+        return;
+    };
+    let FloraTask { data, started, .. } = running.take().expect("checked above");
+    let swap = std::time::Instant::now();
     let loaded = &mut scene.bypass_change_detection().0;
     loaded.area_data = data;
-    let built = kjk_game::viewer::rebuild_flora(loaded);
-    match built {
-        Ok(()) => {
-            redraw.0 += 1;
-            state.say(format!(
-                "Flora placed again in {} ms",
-                started.elapsed().as_millis()
-            ));
-        }
-        Err(why) => state.say(format!("Failed to place the flora again: {why}")),
-    }
+    loaded.grass = done;
+    redraw.0 += 1;
+    state.say(format!(
+        "Flora placed again in {} ms",
+        started.elapsed().as_millis()
+    ));
+    bevy::log::info!(
+        "flora timing: swap took {} ms on the main thread",
+        swap.elapsed().as_millis()
+    );
 }
 
 pub(crate) fn follow(

@@ -256,6 +256,14 @@ struct Vertex {
     flags: u32,
     // A shaped tuft's half width and height in metres, 0 otherwise.
     size: vec2<f32>,
+    // A real mesh's own normal in the world (`KIND_MESH`), 0 otherwise.
+    normal: vec3<f32>,
+    // The floor's colour under the tuft (rgb), and the share of it this
+    // vertex takes (`grass_blades::KindGpu::floor`).
+    floor: vec4<f32>,
+    // The share of the plant's cover taken away at this vertex: the top
+    // card, while the camera does not look down on it.
+    fade_out: f32,
 }
 
 // `Vertex::kind`'s bit for the card that lies on the ground.
@@ -265,6 +273,9 @@ const KIND_CARPET: u32 = 1u;
 const KIND_FLAT_FAR: u32 = 2u;
 const KIND_CAMERA_FADE: u32 = 4u;
 const KIND_WIDEN: u32 = 8u;
+const KIND_TOP: u32 = 16u;
+const KIND_MESH: u32 = 32u;
+const KIND_LIE: u32 = 64u;
 
 // A map of the shaped grass's plants, unlit and with no fade. `FLAT_KINDS`
 // draws each kind in its flat colour (the flora file's `map`), and
@@ -367,19 +378,21 @@ struct ShapeVertex {
 struct Kind {
     // rgb the colour at the root, w the height as a share of quad × size.
     low: vec4<f32>,
-    // rgb the colour at the top.
+    // rgb the colour at the top, w the top card's cell (as u32 bits).
     high: vec4<f32>,
     // rgb its flat colour (`FLAT_KINDS`), w how high its layer stands.
     map: vec4<f32>,
     // x its cell of the sheet, y its flags, z the carpet's cell, w its
     // width against a quad (as f32 bits).
     info: vec4<u32>,
-    // x whole to this distance², y gone from it, z flat from it (0: never).
+    // x whole to this distance², y gone from it, z flat from it (0: never),
+    // w the share of the floor's colour it takes at its base.
     reach: vec4<f32>,
 }
 struct ShapeList {
     // x vertices a tuft, y shapes, z the sheet's cells across and down (0:
-    // the uv is on the whole picture), w a picture is sampled.
+    // the uv is on the whole picture), w bit 1 a picture is sampled, bit 2
+    // the vertices carry their own normals (`uv.w`, folded).
     counts: vec4<u32>,
     kinds: array<Kind, 32>,
     vertices: array<ShapeVertex>,
@@ -392,6 +405,8 @@ struct ShapedTuft {
     // rgb its ground light, w its ground's normal across (two snorm16).
     ground: vec4<f32>,
     colour: vec4<f32>,
+    // rgb the floor's colour under it, w 1 where it is known.
+    floor: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> tuft_list: array<ShapedTuft>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> shape_list: ShapeList;
@@ -428,6 +443,41 @@ const CARPET_CELL: u32 = 9u;
 // a flat card sank into the curved bank on one side and floated on the
 // other.
 const CARPET_STEEPEST: f32 = 0.42;
+// A real mesh (`KIND_MESH`) stands this many metres in the ground, so its
+// base meets the ground on a slope.
+const MESH_SINK_M: f32 = 0.02;
+// A piece takes the floor's colour fully at its base and none from this
+// height (metres) up. A piece that lies on the ground takes its kind's
+// share all over.
+const FLOOR_SPAN_M: f32 = 0.25;
+// The top card (`KIND_TOP`) shows when the camera looks down on the plant
+// at least this steeply (the sine of the angle below the horizon), and
+// fully from the second.
+const TOP_FROM: f32 = 0.2;
+const TOP_FULL: f32 = 0.55;
+
+/// `v` turned by the smallest turn that takes straight up (game space, Z
+/// up) to `up`, which need not be of unit length.
+fn onto_ground(v: vec3<f32>, up: vec3<f32>) -> vec3<f32> {
+    let n = normalize(up);
+    let k = vec3<f32>(-n.y, n.x, 0.0);
+    let c = n.z;
+    return v * c + cross(k, v) + k * (dot(k, v) / (1.0 + c));
+}
+
+/// A unit normal folded onto an octahedron (`grass_blades::octahedron_bits`).
+fn unfold(bits: u32) -> vec3<f32> {
+    let f = unpack2x16snorm(bits);
+    var n = vec3<f32>(f.x, f.y, 1.0 - abs(f.x) - abs(f.y));
+    if n.z < 0.0 {
+        n = vec3<f32>(
+            (1.0 - abs(f.y)) * select(-1.0, 1.0, f.x >= 0.0),
+            (1.0 - abs(f.x)) * select(-1.0, 1.0, f.y >= 0.0),
+            n.z,
+        );
+    }
+    return normalize(n);
+}
 
 /// Four numbers from 0 to 1 that stay with the tuft at `base`.
 fn tuft_dice(base: vec3<f32>) -> vec4<f32> {
@@ -487,10 +537,57 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.position = tuft.base_yaw.xyz + vec3<f32>(across + lean, (corner.place.z - TUFT_SINK) * tall);
     v.uv = corner.uv.xy;
     v.sway = corner.place.w;
-    let on_ground = corner.uv.w > 0.5;
+    let has_normals = (shape_list.counts.w & 2u) != 0u;
+    let on_ground = !has_normals && corner.uv.w > 0.5 && corner.uv.w < 1.5;
+    let on_top = !has_normals && corner.uv.w > 1.5;
     var cell_kind = kind.info.x;
+    let slope = unpack2x16snorm(bitcast<u32>(tuft.ground.w));
+    let level = sqrt(max(1.0 - dot(slope, slope), 0.05));
+    let floor_share = kind.reach.w * tuft.floor.w;
+    if (flags & KIND_MESH) != 0u {
+        // A real mesh: its base on the ground, sheared to follow its slope.
+        // A piece that lies on the ground is turned onto it instead, with
+        // no lean.
+        let up_m = corner.place.z * tall;
+        let own = unfold(bitcast<u32>(corner.uv.w));
+        var turned = vec3<f32>(own.x * c - own.y * s, own.x * s + own.y * c, own.z);
+        if (flags & KIND_LIE) != 0u {
+            // A piece that lies down is turned so its up is the ground's
+            // normal: a shear on a steep face stood it on its edge.
+            let ground_up = vec3<f32>(slope, level);
+            let offset = onto_ground(vec3<f32>(across, up_m - MESH_SINK_M), ground_up);
+            v.position = tuft.base_yaw.xyz + offset;
+            turned = onto_ground(turned, ground_up);
+        } else {
+            v.position = tuft.base_yaw.xyz
+                + vec3<f32>(across + lean, up_m - MESH_SINK_M - dot(slope, across) / level);
+        }
+        // In the tuft's own space; `vertex` turns it into the world's.
+        v.normal = turned;
+        var share = floor_share;
+        if (flags & KIND_LIE) == 0u {
+            share = share * (1.0 - smoothstep(0.0, FLOOR_SPAN_M, up_m));
+        }
+        v.floor = vec4<f32>(tuft.floor.rgb, share);
+    } else {
+        v.floor = vec4<f32>(tuft.floor.rgb, floor_share * (1.0 - smoothstep(0.0, FLOOR_SPAN_M, corner.place.z * tall)));
+    }
+    if on_top {
+        if (flags & KIND_TOP) == 0u {
+            v.position = tuft.base_yaw.xyz;
+        } else {
+            // The card across the plant shows when the camera looks down
+            // on it.
+            let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
+            let base_world = (world_from_local * vec4<f32>(tuft.base_yaw.xyz, 1.0)).xyz;
+            let down = normalize(base_world - judged_from()).y * -1.0;
+            v.fade_out = 1.0 - smoothstep(TOP_FROM, TOP_FULL, down);
+            v.position = tuft.base_yaw.xyz
+                + vec3<f32>(across + lean, (corner.place.z - TUFT_SINK) * tall - dot(slope, across) / level);
+            cell_kind = bitcast<u32>(kind.high.w);
+        }
+    }
     if on_ground {
-        let slope = unpack2x16snorm(bitcast<u32>(tuft.ground.w));
         if (flags & KIND_CARPET) == 0u || fract(dice.w * 13.7 + dice.y) > CARPET_SHARE || length(slope) > CARPET_STEEPEST {
             v.position = tuft.base_yaw.xyz;
         } else {
@@ -502,7 +599,7 @@ fn vertex_of(a: Attributes) -> Vertex {
     // Far away, a kind that turns flat is one card turned to the camera:
     // the template's first six corners make it, the rest meet at the
     // tuft's point.
-    if (flags & KIND_FLAT_FAR) != 0u && kind.reach.z > 0.0 {
+    if (flags & KIND_FLAT_FAR) != 0u && (flags & KIND_MESH) == 0u && kind.reach.z > 0.0 {
         let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
         let base_world = (world_from_local * vec4<f32>(tuft.base_yaw.xyz, 1.0)).xyz;
         let to_eye = judged_from() - base_world;
@@ -589,6 +686,8 @@ struct Varyings {
     @if(GRASS_CONTACT) @location(8) @interpolate(flat) ground: vec3<f32>,
     @if(GRASS_SHAPED) @location(9) tint: vec3<f32>,
     @if(GRASS_SHAPED) @location(10) @interpolate(flat) kind: u32,
+    @if(GRASS_SHAPED) @location(11) normal: vec3<f32>,
+    @if(GRASS_SHAPED) @location(12) floor: vec4<f32>,
 }
 }
 
@@ -725,7 +824,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.position = position_world_to_clip(world);
     out.uv = vertex.uv;
 @if(GRASS_CONTACT) {
-    out.fade = fade_at(base, vertex.near2, vertex.far2);
+    out.fade = fade_at(base, vertex.near2, vertex.far2) * (1.0 - vertex.fade_out);
 @if(!GRASS_SHADOW) {
     let middle = plant_middle(world_from_local, vertex);
     out.fade = out.fade * camera_fade(middle.xyz, middle.w, vertex.flags);
@@ -806,13 +905,16 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.uv_b = vertex.uv_b;
     out.world_position = world;
     let middle = plant_middle(world_from_local, vertex);
-    out.fade = fade_at(base, vertex.near2, vertex.far2) * camera_fade(middle.xyz, middle.w, vertex.flags);
+    out.fade = fade_at(base, vertex.near2, vertex.far2) * camera_fade(middle.xyz, middle.w, vertex.flags)
+        * (1.0 - vertex.fade_out);
 @if(GRASS_VERTEX_LIT) {
     out.color = vertex.color.rgb;
 }
 @if(GRASS_SHAPED) {
     out.tint = vertex.tint;
     out.kind = vertex.kind;
+    out.normal = (world_from_local * vec4<f32>(vertex.normal, 0.0)).xyz;
+    out.floor = vertex.floor;
 }
 @if(GRASS_CONTACT) {
     out.sway = vertex.sway;
@@ -1158,8 +1260,23 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 }
     albedo = varied(own, in.base);
     let eye_way = normalize(in.world_position - view.world_position);
-    let normal = bent_normal(in.world_position, in.base, plane_normal);
-    let root = mix(ROOT_KEPT, 1.0, smoothstep(0.0, ROOT_SPAN, in.sway));
+    var normal = bent_normal(in.world_position, in.base, plane_normal);
+    var root = mix(ROOT_KEPT, 1.0, smoothstep(0.0, ROOT_SPAN, in.sway));
+@if(GRASS_SHAPED) {
+    // A real mesh shades by its own normal, turned to the camera's side
+    // (its leaves are two-sided), and its template's shade darkens its
+    // root instead. Near its base it takes the floor's colour and the
+    // floor's normal, so it meets the ground with no line.
+    if dot(in.normal, in.normal) > 0.25 {
+        let own_normal = normalize(in.normal);
+        normal = select(-own_normal, own_normal, dot(own_normal, eye_way) < 0.0);
+        root = 1.0;
+    }
+    if in.floor.w > 0.0 {
+        albedo = mix(albedo, in.floor.rgb, in.floor.w);
+        normal = normalize(mix(normal, vec3<f32>(0.0, 1.0, 0.0), in.floor.w));
+    }
+}
     blade_normal = normal;
     root_kept = root;
     eye_to_blade = eye_way;

@@ -787,6 +787,32 @@ pub fn ground_light(
         .collect()
 }
 
+/// The texture of the mesh drawn under each tuft (among `drawn`, meshes of
+/// `ir`'s nodes) and the tuft's place on it, for the flora's pieces that
+/// take the floor's colour (`flora::Kind::floor`). None over no mesh.
+pub fn ground_texture(
+    ir: &asset_odyssey::model::ModelIr,
+    drawn: &[asset_odyssey::model::MeshIr],
+    origin: [f32; 3],
+    tufts: &[Tuft],
+) -> Vec<Option<(String, [f32; 2])>> {
+    under_tufts(ir, drawn, origin, tufts)
+        .into_iter()
+        .map(|under| {
+            let under = under?;
+            let mesh = &drawn[under.mesh];
+            let name = mesh.texture.as_deref()?.to_ascii_lowercase();
+            if mesh.uv1.len() != mesh.positions.len() {
+                return None;
+            }
+            let [a, b, c] = under
+                .corners
+                .map(|i| Vec2::from_array(mesh.uv1[i as usize]));
+            Some((name, (a + (b - a) * under.u + (c - a) * under.v).to_array()))
+        })
+        .collect()
+}
+
 /// The place a tuft over a drawn mesh with no lightmap takes on the
 /// patch's ground lightmap: off the map, so that the shader lights that
 /// tuft as it lights a patch with no lightmap (`GROUND_UNLIT` in
@@ -1152,7 +1178,7 @@ fn params(
 /// have among them. A plant above the hip (`flora::HIP_M`) is left out
 /// within its layer's `clear_m` of a path, a door or a trigger zone.
 fn choose_plants(
-    loaded: &LoadedScene,
+    textures: &std::collections::BTreeMap<String, asset_odyssey::texture::TextureIr>,
     grass: &SceneGrass,
     flora: &crate::flora::Flora,
 ) -> Vec<Option<Vec<u8>>> {
@@ -1173,7 +1199,7 @@ fn choose_plants(
                 .lightmap
                 .as_ref()
                 .or(patch.ground_lightmap.as_ref())
-                .and_then(|name| loaded.textures.get(name));
+                .and_then(|name| textures.get(name));
             blades
                 .tufts
                 .iter()
@@ -1233,7 +1259,9 @@ fn choose_plants(
                         };
                         let tuft = &blades.tufts[i];
                         let kind = layer.choose(&crate::flora::Place {
-                            measures: [f.water, f.obstacle, f.path, f.up, rank, f.walk, f.gate],
+                            measures: [
+                                f.water, f.obstacle, f.path, f.up, rank, f.walk, f.gate, f.track,
+                            ],
                             at: tuft.position,
                             barred: f.submerged || (beside(layer_index) && f.over_walk),
                         });
@@ -1412,43 +1440,39 @@ fn spawn(
     let Some(art) = loaded.textures.get(&grass.texture) else {
         return;
     };
-    // The area's flora (`flora`) draws its layers from its sheet; without
-    // a file, a prototype shape may be asked for, for a test.
     let flora = grass.flora.as_ref();
-    let (shapes, slots) = match flora {
-        Some(flora) => match crate::grass_blades::Shapes::flora(flora, art, grass.quad_size) {
-            Some(shapes) => {
-                let (shapes, slots) = shapes.with_layers(flora, grass.quad_size);
-                (Some(shapes), slots)
-            }
-            None => {
-                warn!("flora: the sheet {} does not read", flora.sheet.display());
-                (None, Vec::new())
-            }
-        },
-        None => (
-            crate::grass_blades::shape()
-                .filter(|_| crate::grass_blades::density().is_some())
-                .and_then(|shape| crate::grass_blades::Shapes::new(shape, art)),
-            Vec::new(),
-        ),
+    // The plants' shapes and kinds come ready when the flora was placed
+    // in the background (`prepare`).
+    let own;
+    let prepared = match &grass.prepared {
+        Some(done) => &*done.0,
+        None => {
+            own = prepare(&loaded.textures, grass);
+            &own
+        }
     };
-    // The flora's plants follow the ground (`flora::Layer::choose`): the
-    // light under each tuft, ranked across the area, and its fields.
-    let flora_kinds: Vec<Option<Vec<u8>>> = match (flora, &shapes) {
-        (Some(flora), Some(_)) => choose_plants(loaded, grass, flora),
-        _ => Vec::new(),
-    };
-    let shaped_art = shapes
-        .as_ref()
-        .and_then(|shapes| shapes.art.as_ref())
-        .map(|art| images.add(scene::image(art)));
-    let shape_list = shapes.as_ref().map(|shapes| {
-        buffers.add(ShaderBuffer::new(
-            shapes.bytes(),
-            RenderAssetUsages::RENDER_WORLD,
-        ))
-    });
+    let (group_of, flora_kinds, slots) = (&prepared.group_of, &prepared.flora_kinds, &prepared.slots);
+    let groups = &prepared.groups;
+    let clock = std::time::Instant::now();
+    let group_art: Vec<Option<Handle<Image>>> = prepared
+        .group_images
+        .iter()
+        .map(|image| image.as_ref().map(|image| images.add(image.clone())))
+        .collect();
+    let group_lists: Vec<Handle<ShaderBuffer>> = prepared
+        .group_bytes
+        .iter()
+        .map(|bytes| {
+            buffers.add(ShaderBuffer::new(
+                bytes.clone(),
+                RenderAssetUsages::RENDER_WORLD,
+            ))
+        })
+        .collect();
+    info!("flora timing: groups {} ms (spawn, entities and buffers)", clock.elapsed().as_millis());
+    let mut floor_colours = crate::grass_blades::FloorColours::default();
+    // A test (`KJK_FLORA_LOG`): each group's draws, plants and triangles.
+    let mut drawn_counts = vec![(0usize, 0usize, 0usize); groups.len()];
     let art = images.add(grass_art(art, enhanced));
     let side = chunk_side().filter(|_| enhanced);
     let grass_on = display.is_none_or(|display| display.grass);
@@ -1506,12 +1530,11 @@ fn spawn(
             contact: contact.0,
             shaped: None,
         };
-        if let (Some(shapes), Some(shape_list), Some(blades)) =
-            (&shapes, &shape_list, &patch.blades)
-        {
+        if let (false, Some(blades)) = (groups.is_empty(), &patch.blades) {
             // A tuft that grows nothing is left out. The flora's layers that
             // cast shadows (`flora::Layer::shadows`) are drawn apart from
-            // the rest, so only they are in the sun's shadow map.
+            // the rest, so only they are in the sun's shadow map, and each
+            // group of kinds apart from the others.
             let kinds = flora_kinds.get(patch_index).and_then(Option::as_deref);
             let casts = |i: usize| {
                 flora.is_some_and(|f| {
@@ -1520,72 +1543,111 @@ fn spawn(
                         .is_some_and(|l| l.shadows)
                 })
             };
-            for casting in [false, true] {
-                let kept: Vec<usize> = (0..blades.tufts.len())
-                    .filter(|i| {
-                        casts(*i) == casting
-                            && kinds.is_none_or(|k| k.get(*i) != Some(&crate::flora::NONE))
+            let group_at = |i: usize| {
+                kinds
+                    .and_then(|k| k.get(i))
+                    .and_then(|plant| group_of.get(usize::from(*plant)))
+                    .copied()
+                    .unwrap_or(0)
+            };
+            let floor: Vec<[f32; 4]> = blades
+                .floor
+                .iter()
+                .map(|under| {
+                    under.as_ref().map_or([0.0; 4], |(name, uv)| {
+                        floor_colours.at(&loaded.textures, name, *uv)
                     })
-                    .collect();
-                if kept.is_empty() {
-                    continue;
-                }
-                let tufts: Vec<_> = kept.iter().map(|i| blades.tufts[*i]).collect();
-                let ground: Vec<_> = kept
-                    .iter()
-                    .filter_map(|i| blades.ground.get(*i).copied())
-                    .collect();
-                // The kind each tuft is drawn as: its layer's own of its
-                // plant (`Shapes::with_layers`).
-                let drawn: Option<Vec<u8>> = kinds.map(|k| {
-                    kept.iter()
-                        .map(|i| {
-                            slots
-                                .get(usize::from(blades.layer[*i]))
-                                .and_then(|slot| slot.get(usize::from(k[*i])))
-                                .copied()
-                                .unwrap_or(0)
+                })
+                .collect();
+            for (group, shapes) in groups.iter().enumerate() {
+                for casting in [false, true] {
+                    let kept: Vec<usize> = (0..blades.tufts.len())
+                        .filter(|i| {
+                            casts(*i) == casting
+                                && group_at(*i) == group
+                                && kinds.is_none_or(|k| k.get(*i) != Some(&crate::flora::NONE))
                         })
-                        .collect()
-                });
-                let blade_colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
-                    tufts
+                        .collect();
+                    if kept.is_empty() {
+                        continue;
+                    }
+                    let tufts: Vec<_> = kept.iter().map(|i| blades.tufts[*i]).collect();
+                    let ground: Vec<_> = kept
                         .iter()
-                        .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
-                        .collect()
-                });
-                let tuft_list = buffers.add(ShaderBuffer::new(
-                    shapes.tuft_bytes(&tufts, &ground, blade_colors.as_deref(), drawn.as_deref()),
-                    RenderAssetUsages::RENDER_WORLD,
-                ));
-                let mut shaped = material.clone();
-                shaped.contact = true;
-                shaped.shaped = Some((tuft_list, shape_list.clone()));
-                if let Some(own) = &shaped_art {
-                    shaped.art = Some(own.clone());
+                        .filter_map(|i| blades.ground.get(*i).copied())
+                        .collect();
+                    let tuft_floor: Option<Vec<[f32; 4]>> = (!floor.is_empty()).then(|| {
+                        kept.iter()
+                            .map(|i| floor.get(*i).copied().unwrap_or([0.0; 4]))
+                            .collect()
+                    });
+                    // The kind each tuft is drawn as: its layer's own of its
+                    // plant (`Shapes::with_layers`).
+                    let drawn: Option<Vec<u8>> = kinds.map(|k| {
+                        kept.iter()
+                            .map(|i| {
+                                slots
+                                    .get(usize::from(blades.layer[*i]))
+                                    .and_then(|slot| slot.get(usize::from(k[*i])))
+                                    .copied()
+                                    .unwrap_or(0)
+                            })
+                            .collect()
+                    });
+                    let blade_colors: Option<Vec<[f32; 4]>> = vertex_lit.then(|| {
+                        tufts
+                            .iter()
+                            .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
+                            .collect()
+                    });
+                    let tuft_list = buffers.add(ShaderBuffer::new(
+                        shapes.tuft_bytes(
+                            &tufts,
+                            &ground,
+                            blade_colors.as_deref(),
+                            drawn.as_deref(),
+                            tuft_floor.as_deref(),
+                        ),
+                        RenderAssetUsages::RENDER_WORLD,
+                    ));
+                    let mut shaped = material.clone();
+                    shaped.contact = true;
+                    shaped.shaped = Some((tuft_list, group_lists[group].clone()));
+                    if let Some(own) = &group_art[group] {
+                        shaped.art = Some(own.clone());
+                    }
+                    // The tallest plant's reach about its point.
+                    let tallest = flora.map_or(1.3, |f| {
+                        kept.iter()
+                            .map(|i| {
+                                let plant = kinds.and_then(|k| k.get(*i)).copied().unwrap_or(0);
+                                f.top_m(plant, blades.tufts[*i].size)
+                            })
+                            .fold(0.0, f32::max)
+                            * 1.05
+                            / grass.quad_size.max(0.1)
+                    });
+                    let wide = grass.quad_size * tallest.max(1.3);
+                    drawn_counts[group].0 += 1;
+                    drawn_counts[group].1 += tufts.len();
+                    drawn_counts[group].2 += tufts.len() * shapes.vertices / 3;
+                    let mut entity = commands.spawn((
+                        GrassOf(patch.room),
+                        GrassShaped,
+                        Mesh3d(meshes.add(crate::grass_blades::blank_mesh(
+                            tufts.len() * shapes.vertices,
+                        ))),
+                        MeshMaterial3d(materials.add(shaped)),
+                        bounds(&tufts, wide, grass.wind),
+                        Transform::IDENTITY,
+                        Visibility::Hidden,
+                    ));
+                    if !casting {
+                        entity.insert(bevy::light::NotShadowCaster);
+                    }
+                    let entity = entity.id();
+                    commands.entity(root).add_child(entity);
                 }
-                // The tallest plant's reach about its point.
-                let tallest = flora.map_or(1.3, |f| {
-                    tufts.iter().map(|t| t.size).fold(0.0, f32::max) * f.cell_m * 1.25
-                        / grass.quad_size.max(0.1)
-                });
-                let wide = grass.quad_size * tallest.max(1.3);
-                let mut entity = commands.spawn((
-                    GrassOf(patch.room),
-                    GrassShaped,
-                    Mesh3d(meshes.add(crate::grass_blades::blank_mesh(
-                        tufts.len() * shapes.vertices,
-                    ))),
-                    MeshMaterial3d(materials.add(shaped)),
-                    bounds(&tufts, wide, grass.wind),
-                    Transform::IDENTITY,
-                    Visibility::Hidden,
-                ));
-                if !casting {
-                    entity.insert(bevy::light::NotShadowCaster);
-                }
-                let entity = entity.id();
-                commands.entity(root).add_child(entity);
             }
         }
         if patch.tufts.is_empty() {
@@ -1627,6 +1689,128 @@ fn spawn(
             let entity = commands.spawn((bundle, range)).id();
             commands.entity(root).add_child(entity);
         }
+    }
+    info!("flora timing: spawned {} ms (spawn, entities and buffers)", clock.elapsed().as_millis());
+    if std::env::var_os("KJK_FLORA_LOG").is_some() {
+        for (group, (draws, plants, triangles)) in drawn_counts.iter().enumerate() {
+            let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {
+                f.kinds
+                    .iter()
+                    .zip(group_of.iter())
+                    .filter(|(_, g)| **g == group)
+                    .map(|(k, _)| k.name.as_str())
+                    .collect()
+            });
+            info!(
+                "flora group {group} {names:?}: {draws} draws, {plants} plants, {triangles} triangles"
+            );
+        }
+    }
+}
+
+/// What drawing the flora needs apart from the entities: the shapes of
+/// each group of kinds, each layer's slots, the kind chosen for every tuft,
+/// and each plant's group. It is made from the textures, the grass and its
+/// flora alone, so it can be made in the background (`prepare`).
+pub struct PreparedFlora {
+    groups: Vec<crate::grass_blades::Shapes>,
+    group_of: Vec<usize>,
+    flora_kinds: Vec<Option<Vec<u8>>>,
+    slots: Vec<Vec<u8>>,
+    /// Each group's own picture and its list of shapes, as drawn.
+    group_images: Vec<Option<Image>>,
+    group_bytes: Vec<Vec<u8>>,
+}
+
+/// A `PreparedFlora` that a `SceneGrass` carries. Two are equal when they
+/// are the same one.
+#[derive(Clone)]
+pub struct Prepared(pub std::sync::Arc<PreparedFlora>);
+
+impl std::fmt::Debug for Prepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Prepared({} groups)", self.0.groups.len())
+    }
+}
+
+impl PartialEq for Prepared {
+    fn eq(&self, other: &Prepared) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The shapes and the chosen kinds of `grass`'s flora, using `textures` for
+/// the grass texture and the lightmaps.
+pub fn prepare(
+    textures: &std::collections::BTreeMap<String, asset_odyssey::texture::TextureIr>,
+    grass: &SceneGrass,
+) -> PreparedFlora {
+    let empty = PreparedFlora {
+        groups: Vec::new(),
+        group_of: Vec::new(),
+        flora_kinds: Vec::new(),
+        slots: Vec::new(),
+        group_images: Vec::new(),
+        group_bytes: Vec::new(),
+    };
+    // A texture that did not decode draws nothing rather than white quads.
+    let Some(art) = textures.get(&grass.texture) else {
+        return empty;
+    };
+    // The area's flora (`flora`) draws its layers from its sheet; without
+    // a file, a prototype shape may be asked for, for a test.
+    let flora = grass.flora.as_ref();
+    let clock = std::time::Instant::now();
+    let (shapes, slots) = match flora {
+        Some(flora) => match crate::grass_blades::Shapes::flora(flora, art, grass.quad_size) {
+            Some(shapes) => {
+                let (shapes, slots) = shapes.with_layers(flora, grass.quad_size);
+                (Some(shapes), slots)
+            }
+            None => {
+                warn!("flora: the sheet {} does not read", flora.sheet.display());
+                (None, Vec::new())
+            }
+        },
+        None => (
+            crate::grass_blades::shape()
+                .filter(|_| crate::grass_blades::density().is_some())
+                .and_then(|shape| crate::grass_blades::Shapes::new(shape, art)),
+            Vec::new(),
+        ),
+    };
+    info!("flora timing: shapes {} ms", clock.elapsed().as_millis());
+    // The flora's plants follow the ground (`flora::Layer::choose`): the
+    // light under each tuft, ranked across the area, and its fields.
+    let flora_kinds: Vec<Option<Vec<u8>>> = match (flora, &shapes) {
+        (Some(flora), Some(_)) => choose_plants(textures, grass, flora),
+        _ => Vec::new(),
+    };
+    info!("flora timing: choose {} ms (cumulative)", clock.elapsed().as_millis());
+    // Each group of the flora's kinds (`grass_blades::Shapes::split`) is
+    // drawn apart: the sheet's cards, and each kind that is a real mesh or
+    // blades, with its own shapes and picture.
+    let group_of: Vec<usize> = match (flora, &shapes) {
+        (Some(flora), Some(shapes)) => (0..flora.kinds.len())
+            .map(|plant| shapes.group_of(plant as u8))
+            .collect(),
+        _ => Vec::new(),
+    };
+    let groups: Vec<crate::grass_blades::Shapes> =
+        shapes.map_or_else(Vec::new, |shapes| shapes.split());
+    let group_images = groups
+        .iter()
+        .map(|shapes| shapes.art.as_ref().map(scene::image))
+        .collect();
+    let group_bytes = groups.iter().map(|shapes| shapes.bytes()).collect();
+    info!("flora timing: pictures and lists {} ms (cumulative)", clock.elapsed().as_millis());
+    PreparedFlora {
+        groups,
+        group_of,
+        flora_kinds,
+        slots,
+        group_images,
+        group_bytes,
     }
 }
 
@@ -2187,6 +2371,7 @@ fn kept_bounds_probe() -> Result<String, String> {
         patches: Vec::new(),
         missing_texture: false,
         flora: None,
+        prepared: None,
     };
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
