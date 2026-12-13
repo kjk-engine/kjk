@@ -436,6 +436,34 @@ impl Link {
                             None => format!("the project has no conversation {name}"),
                         }
                     }
+                    // The area's remaster files read again (`reload_area_data`).
+                    ["reload"] | ["remaster", "reload"] => match state::reload_area_data(state) {
+                        Ok(answer) => answer,
+                        Err(why) => {
+                            self.link_state.record_error(line);
+                            why
+                        }
+                    },
+                    // The flora drawn as plants or as a map of them.
+                    ["flora", "view", view] => {
+                        use kjk_game::grass::FloraView;
+                        let chosen = match *view {
+                            "layers" => Some(FloraView::Layers),
+                            "kinds" => Some(FloraView::Kinds),
+                            "off" | "plants" => Some(FloraView::Plants),
+                            _ => None,
+                        };
+                        match chosen {
+                            Some(chosen) => {
+                                state.flora_view = chosen;
+                                format!("ok: the flora is drawn as {view}")
+                            }
+                            None => {
+                                self.link_state.record_error(line);
+                                "flora view takes layers, kinds or off".to_string()
+                            }
+                        }
+                    }
                     // A picture of the view alone, with no panel over it.
                     ["shot", "view"] => {
                         let path = self.folder.join("view.png");

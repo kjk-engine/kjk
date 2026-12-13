@@ -75,6 +75,18 @@ save
 
 When switching levels (`ui file level <module>`) or adding a new map (`ui file new <name>`), Studio switches in-process without restarting. Wait until `live.json`'s `module` matches the target level before sending edits for it.
 
+### Reload an Area's Remaster Files
+
+The remaster systems read their files for the drawn area from the project and the profile's mods: the flora file (`flora/<area>.toml` and its sheet of plant pictures), the look file (`looks/<area>.toml` and `env/<area>.png`), the light file (`lights/<area>.toml`) and the room and model replacements (`rooms/<room>.glb`, `models/<model>.glb`). After you change one of these files, send:
+
+```text
+reload
+```
+
+Studio reads the files again and answers which systems changed, for example `ok: changed flora; its plants are placed again, and the area is not drawn again`. A change to the flora file alone places the plants again without drawing the area again. A change to any other system draws the area again. `remaster reload` does the same. Unlike edits, these files may be written directly in the project folder, because Studio does not save them.
+
+To see where each plant grows, draw the flora as a map in flat colours. `flora view layers` draws each layer in the colour of its height (feet pale green, hips yellow, head red, above blue). `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again. The flora is drawn only with Enhanced lighting, contact shadows and temporal anti-aliasing, which Studio uses. Take pictures with `camera` and `shot view`, which also work in a headless run.
+
 ### 3. Test Headlessly with `--profile`
 
 Write a clean-install profile (`override` and `workshop` disabled) pointing at your mod folder or packed `.kjkmod` archive:

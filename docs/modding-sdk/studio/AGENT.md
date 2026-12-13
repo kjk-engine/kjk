@@ -83,7 +83,7 @@ Every file path passed through the link is canonicalized (resolving the nearest 
 | `export FOLDER` | Subfolder inside `<kjk>/studio/exports` only (the exports root itself is refused) |
 | `light view baked FOLDER` | Open project folder, Studio bakes folder, or link folder |
 
-Always write temporary scripts or clipboard files inside the link folder before referencing them with `script text` or `paste from`. Never write directly into the open project folder from outside Studio while Studio has it open, because Studio's next save writes its own in-memory state.
+Always write temporary scripts or clipboard files inside the link folder before referencing them with `script text` or `paste from`. Never write directly into the open project folder from outside Studio while Studio has it open, because Studio's next save writes its own in-memory state. The remaster files that `reload` reads (`flora/`, `looks/`, `env/`, `lights/`, `rooms/` and `models/`) are the exception: Studio never saves them, so they may be changed in the project folder and then read again with `reload`.
 
 ## Command Reference
 
@@ -129,7 +129,7 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
   - `conversation <name> show` → `conversation.json` (lines, replies, scripts, journal entries, and links).
   - `properties` → `properties.json` (all item property definitions and table rows).
   - `level` → `level.json` (complete level dump including counts, lighting, nav stats, quests, items, scripts, and problems).
-  - `shot` / `shot view` → `view.png` (full window or viewport-only screenshot).
+  - `shot` / `shot view` → `view.png` (full window or viewport-only screenshot). In a headless run the picture is taken of the image Studio draws into.
   - `ground <x> <y>` / `floor <x> <y>` — answers surface or walkable floor heights at `(x, y)`.
 - **Camera and placement:** `camera <x> <y> <z> <yaw> <pitch>`, `frame`, `drop`, `add room <model> [home | <x> <y> <z>]`, `entry [<x> <y> <z>]`, `seam`, `nav on|off`, `add <creature|placeable|door|waypoint|trigger|sound|store|encounter> <template> <x> <y> <z>`.
 - **Behaviour, items, quests, conversations, scripts:**
@@ -142,6 +142,9 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
 - **Lighting, testing, and export:**
   - `light colour|radius|cone|strip|reason ...`, `light view <off|live|lamps|baked [folder]>`.
   - `bake`, `bake keep`, `bake drop`, `bake renew`, `audit`, `play`, `mod version [<semver>]`, `export [<folder>]`.
+- **Remaster files:**
+  - `reload` (or `remaster reload`) reads the drawn area's remaster files again from the project and the profile's mods: the flora file and its sheet of plant pictures, the look file and the picture of the area's surroundings, the light file, and the room and model replacements. The answer names the systems that changed, or says `ok: nothing changed`. A change to the flora file alone places the plants again without drawing the area again. Any other change draws the area again. These files are not saved by Studio, so an agent may write them in the project folder directly before sending `reload`.
+  - `flora view layers` draws each flora layer in the colour of its height (feet pale green, hips yellow, head red, above blue), unlit and with no fade. `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again.
 - **Workspace UI:** `ui file level <module>`, `ui file new <name>`, `ui file open [<project>]`, `ui view [<script>]`, `ui conversation`, `ui link off`, `ui quit`.
 
 ## Examples

@@ -1000,6 +1000,7 @@ pub(crate) fn redraw(
         && state.light_view != kjk_game::fitted_lights::Mode::Baked;
     let stale = measure
         || asked
+        || state.reload_asked
         || state.built != state.editor.changes()
         || state.shown_collision != state.show_collision
         || state.shown_nav != state.show_nav
@@ -1012,6 +1013,7 @@ pub(crate) fn redraw(
     // stop the editor while the whole area is drawn again.
     let others_stale = measure
         || asked
+        || state.reload_asked
         || state.shown_collision != state.show_collision
         || state.shown_nav != state.show_nav
         || state.shown_lights != (state.light_view, state.bake.clone(), state.show_lights);
@@ -1046,9 +1048,13 @@ pub(crate) fn redraw(
     match draw(&mut state) {
         Ok(scene) => {
             state.draw_failed = None;
+            state.reload_asked = false;
+            state.flora_asked = false;
+            state.area_data = Some(std::sync::Arc::clone(&scene.area_data));
             commands.insert_resource(SceneContent(Box::new(scene)));
         }
         Err(why) => {
+            state.reload_asked = false;
             state.say(format!("Failed to render area: {why}"));
             state.built = state.editor.changes();
             state.draw_failed = Some(wanted);
@@ -1065,6 +1071,67 @@ pub(crate) fn redraw(
 /// Each drawn thing's models and marker moved to where the project has it
 /// now: an edit shows before the scene is drawn again. Gated on `(changes,
 /// redraws)` so idle frames do zero work (finding 60).
+/// The agent link's `reload`: the drawn area's remaster data read again
+/// from the project and the profile's mods (`kjk_game::area_data`). A
+/// change of the flora alone places its plants again without drawing the
+/// area again (`apply_flora`). Any other change draws the area again.
+/// Answers which systems changed.
+pub(crate) fn reload_area_data(state: &mut EditorState) -> Result<String, String> {
+    let Some(held) = state.area_data.as_ref() else {
+        return Err("no area is drawn yet".into());
+    };
+    let mut data = (**held).clone();
+    let changed = data.reload();
+    if changed.is_empty() {
+        return Ok("ok: nothing changed".into());
+    }
+    state.area_data = Some(std::sync::Arc::new(data));
+    let how = if changed.only_flora() {
+        state.flora_asked = true;
+        "its plants are placed again, and the area is not drawn again"
+    } else {
+        state.reload_asked = true;
+        state.quiet = SETTLE_FRAMES;
+        "the area is drawn again"
+    };
+    Ok(format!("ok: changed {}; {how}", changed.names()))
+}
+
+/// The flora's fast path and its view: the plants of the drawn area placed
+/// again from the reloaded flora file (`kjk_game::viewer::rebuild_flora`),
+/// and the flora's view (`flora view`) put in place.
+pub(crate) fn apply_flora(
+    mut state: ResMut<EditorState>,
+    scene: Option<ResMut<SceneContent>>,
+    mut redraw: ResMut<kjk_game::grass::FloraRedraw>,
+    mut view: ResMut<kjk_game::grass::FloraView>,
+) {
+    view.set_if_neq(state.flora_view);
+    if !state.flora_asked {
+        return;
+    }
+    state.flora_asked = false;
+    let (Some(mut scene), Some(data)) = (scene, state.area_data.clone()) else {
+        return;
+    };
+    let started = std::time::Instant::now();
+    // The scene stays: only the grass changes, and the grass is spawned
+    // again (`FloraRedraw`).
+    let loaded = &mut scene.bypass_change_detection().0;
+    loaded.area_data = data;
+    let built = kjk_game::viewer::rebuild_flora(loaded);
+    match built {
+        Ok(()) => {
+            redraw.0 += 1;
+            state.say(format!(
+                "Flora placed again in {} ms",
+                started.elapsed().as_millis()
+            ));
+        }
+        Err(why) => state.say(format!("Failed to place the flora again: {why}")),
+    }
+}
+
 pub(crate) fn follow(
     state: Res<EditorState>,
     scene: Option<Res<SceneContent>>,

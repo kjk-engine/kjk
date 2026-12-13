@@ -384,6 +384,16 @@ pub struct EditorState {
     /// What the last drawing was to show, when it failed (`redraw`). It is
     /// not tried again until one of these changes.
     draw_failed: Option<DrawWanted>,
+    /// The drawn area's remaster data (`kjk_game::area_data`), which the
+    /// agent link's `reload` reads again.
+    pub(crate) area_data: Option<std::sync::Arc<kjk_game::area_data::AreaData>>,
+    /// A `reload` found a change that only drawing the area again shows.
+    pub(crate) reload_asked: bool,
+    /// A `reload` found the flora alone changed: its plants are placed
+    /// again without drawing the area again (`apply_flora`).
+    pub(crate) flora_asked: bool,
+    /// How the flora is drawn (`flora view`).
+    pub(crate) flora_view: kjk_game::grass::FloraView,
     pub(crate) nav_facts: Option<NavFacts>,
     /// A gizmo is being dragged: the scene is not drawn again until it is
     /// let go.
@@ -568,6 +578,10 @@ impl EditorState {
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
+            area_data: None,
+            reload_asked: false,
+            flora_asked: false,
+            flora_view: kjk_game::grass::FloraView::Plants,
             light_view: kjk_game::fitted_lights::Mode::Off,
             bake: None,
             show_lights: false,
@@ -638,6 +652,7 @@ impl EditorState {
             );
         }
         let scene = draw(&mut state)?;
+        state.area_data = Some(std::sync::Arc::clone(&scene.area_data));
         if !state.setup.program.is_file() {
             state.say(format!(
                 "kjk executable not found at {} (required for Play, Walk, and script/conversation \
