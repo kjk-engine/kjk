@@ -282,6 +282,21 @@ The check `scrollbar_arrows_scroll` was added to `gui_layouts` on
 scrollbar arrows steps the scroll by one row, holding the pointer over an
 arrow repeats after the initial delay, moving off the arrow while held
 pauses scrolling, releasing stops it, and the selected row stays unchanged.
+The three tests of `companion_maps` were proposed 2026-12-13 for pull
+request 1200 (Better Materials) and await approval. They check how a
+texture pack's companion maps (`_n`, `_rm`, `_e` and `_h`) are found and
+read. `companion_maps_on_a_made_up_install` runs without an install. It
+checks that a companion map comes only from a mod's override folder and by
+its whole name, never cut to 16 characters. It checks that a texture the
+game ships, such as Darth Bandon's head `n_darthband01_h`, is never a
+companion map, even when a mod replaces it as a TGA or as a TPC. It checks
+that a glow map for a 16-character flip-book texture is read with no TXI
+and as one image. `no_companion_maps_on_stock_installs` runs on the
+installs `.env` names. It checks that no TPC or TGA of either game finds a
+companion map, with the game's own override folder mounted.
+`companion_map_of_an_animated_tsl_texture` runs on the TSL install. It
+checks that a glow map for the animated force wall `tel_force_wall_1` is
+read as one image, without the force wall's flip-book TXI.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the
