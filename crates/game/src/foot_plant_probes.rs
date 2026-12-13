@@ -199,7 +199,7 @@ impl Stand {
             &self.legs,
             &self.nodes,
             (root, at.z),
-            (share, most, self.slope),
+            (share, most, self.slope, foot_plant::FootAdjust::default()),
             floor,
             ms,
             &mut transforms,

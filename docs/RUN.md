@@ -58,6 +58,8 @@ KJK_HILT_SWAY=off kjk …               # a holstered lightsaber stays at its re
 KJK_SABER_BLADE=sprites kjk …         # lightsaber blades are drawn as JA draws them, camera-facing glow sprites and a core quad, instead of two round tubes, to compare (`game::saber_capsule`)
 KJK_HEAD_LOOK=off kjk …               # heads look at no one: no conversation look nor glance, to compare (`KJK_AUDIT_OFF=head_look` too; `game::head_look`)
 KJK_FOOT_PLANT=off kjk …              # a humanoid's feet are not planted on the floor under them, to compare (`collision` plants them on the sim's collision alone, not the rooms' drawn floor; `KJK_AUDIT_OFF=feet` also leaves them out; `game::foot_plant`)
+KJK_LOCO_WEIGHT=off kjk …             # disables view-side locomotion weight and inertia (lean, turn banking, upper-body turn lag, landing/stop compression; `KJK_AUDIT_OFF=loco_weight` too; `game::loco_weight`)
+KJK_LOCO_PACK=<path|clean_room> kjk … # loads an external clean-room glTF 2.0 (`.glb`/`.gltf` or directory) humanoid 8-way locomotion pack (`idle`, `walk_*`, `run_*`, `start_f`, `stop_f`) retargeted onto KOTOR skeletons (`game::gltf_anim`, `game::dir_loco`)
 KJK_REPLAY_STAGE=arena@302nar kjk sim replay run.kjkr   # replays a recording made on an arena stage in the level that stage makes. The module alone does not make the stage's level
 KJK_REPLAY_HOSTILE=GandThug,TranThug kjk sim replay …   # with KJK_REPLAY_STAGE, the creatures that `--hostile` turned against the player when the recording was made, separated by commas
 KJK_REPLAY_TIMES=times.txt kjk sim replay run.kjkr      # also writes each tick's number and the microseconds since the tick before it, one tick a line. A tick after a checkpoint also counts the time to hash the checkpoint

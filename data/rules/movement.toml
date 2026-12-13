@@ -61,11 +61,20 @@ see = "sim::motion::Move::ground_move"
 
 [ground.backward]
 name = "Running Backward"
-value = 0.75
+value = 0.48
 unit = "×"
 range = [0.1, 1.0]
 summary = "A character running backward moves at {movement.ground.backward:bare} times its running speed. A character walking backward is not slowed."
-source = "JA: movement speed"
+source = "ARC Raiders directional locomotion tuning"
+see = "sim::motion::Move::set_step_speed"
+
+[ground.strafe]
+name = "Running Sideways"
+value = 0.60
+unit = "×"
+range = [0.1, 1.0]
+summary = "A character strafing sideways at a run moves at {movement.ground.strafe:bare} times its running speed, blending smoothly on diagonals. A character walking sideways is not slowed."
+source = "ARC Raiders directional locomotion tuning"
 see = "sim::motion::Move::set_step_speed"
 
 [ground.dead_slow]

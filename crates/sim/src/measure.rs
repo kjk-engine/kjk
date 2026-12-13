@@ -285,9 +285,9 @@ pub fn measure(table: &AnimTable) -> Measures {
     for (name, keys, expected) in [
         ("run", "w", 250.0),
         ("walk", "w walk", 250.0 * 64.0 / 127.0),
-        ("backward", "s", 187.5),
-        ("strafe", "d", 250.0),
-        ("diagonal", "w d", 250.0),
+        ("backward", "s", 120.0),
+        ("strafe", "d", 150.0),
+        ("diagonal", "w d", 200.0),
         ("crouched", "w crouch", 125.0),
         ("backward walk", "s walk", 250.0 * 64.0 / 127.0),
     ] {

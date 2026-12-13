@@ -59,12 +59,22 @@ pub struct GaitClips {
 
 /// The JA body's animation as a gait clip (its index in `NAMES`), if its
 /// legs stand, walk or run plainly forwards and its torso goes along: playing
-/// what the legs play, or a gun's ready pose (drawn as the legs' with the
-/// gun away). A torso of its own (a Force hand's hold, a push) is JA's: the
-/// clip, over the whole body, would hang its arms.
+/// what the legs play, a plain locomotion/idle pose lagging by one sim tick
+/// (`motion::Move::carried` / `Move::run`), or a gun's ready pose (drawn as
+/// the legs' with the gun away). A torso of its own (a Force hand's hold, a
+/// push, a saber swing) is JA's: the clip, over the whole body, would hang its
+/// arms.
 pub fn of_body(legs: Anim, torso: Anim) -> Option<usize> {
-    let along =
-        torso == legs || matches!(torso, Anim::TORSO_WEAPONREADY2 | Anim::TORSO_WEAPONREADY3);
+    let along = torso == legs
+        || matches!(
+            torso,
+            Anim::BOTH_STAND1
+                | Anim::BOTH_STAND1IDLE1
+                | Anim::BOTH_WALK1
+                | Anim::BOTH_RUN1
+                | Anim::TORSO_WEAPONREADY2
+                | Anim::TORSO_WEAPONREADY3
+        );
     if !along {
         return None;
     }
@@ -266,5 +276,27 @@ impl Gait {
             shown.push((animator, self.at[clip], weight / laid));
         }
         shown
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn of_body_tolerates_one_tick_locomotion_torso_lag() {
+        assert_eq!(of_body(Anim::BOTH_WALK1, Anim::BOTH_STAND1), Some(WALK));
+        assert_eq!(
+            of_body(Anim::BOTH_WALK1, Anim::BOTH_STAND1IDLE1),
+            Some(WALK)
+        );
+        assert_eq!(of_body(Anim::BOTH_RUN1, Anim::BOTH_WALK1), Some(RUN));
+        assert_eq!(of_body(Anim::BOTH_STAND1, Anim::BOTH_WALK1), Some(PAUSE));
+        // Upper-body combat/Force poses must still drop gait so JA arms play.
+        assert_eq!(
+            of_body(Anim::BOTH_WALK1, Anim::BOTH_FORCE_2HANDEDLIGHTNING_HOLD),
+            None
+        );
+        assert_eq!(of_body(Anim::BOTH_RUN1, Anim::TORSO_DROPWEAP1), None);
     }
 }

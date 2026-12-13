@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `b0e0a40fc27f564e`.
+Edition `18a7c570a06945f4`.
 
 ## Contents
 
@@ -11260,11 +11260,17 @@ A crouching character moves at 0.5 times its normal speed. So does a character g
 
 <sub>Source: JA: crouching. Code: `sim::motion::Move::ground_move`.</sub>
 
-<a id="movement-ground-backward"></a>**Running Backward** = **×0.75** · `movement.ground.backward`
+<a id="movement-ground-backward"></a>**Running Backward** = **×0.48** · `movement.ground.backward`
 
-A character running backward moves at 0.75 times its running speed. A character walking backward is not slowed.
+A character running backward moves at 0.48 times its running speed. A character walking backward is not slowed.
 
-<sub>Source: JA: movement speed. Code: `sim::motion::Move::set_step_speed`.</sub>
+<sub>Source: ARC Raiders directional locomotion tuning. Code: `sim::motion::Move::set_step_speed`.</sub>
+
+<a id="movement-ground-strafe"></a>**Running Sideways** = **×0.60** · `movement.ground.strafe`
+
+A character strafing sideways at a run moves at 0.60 times its running speed, blending smoothly on diagonals. A character walking sideways is not slowed.
+
+<sub>Source: ARC Raiders directional locomotion tuning. Code: `sim::motion::Move::set_step_speed`.</sub>
 
 <a id="movement-ground-dead-slow"></a>**Corpse Slide** = **0.51 meters per second** (`20 units/s`) · `movement.ground.dead_slow`
 

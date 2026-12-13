@@ -62,3 +62,90 @@ lift = 0.15
 
 [pfbmm.garment.rrobe1_g]
 lift = 0.15
+
+# Jedi Master robes (pmbnm/pmbmn, pfbnm/pfbmn): heavy woven wool cloak drape
+# that resists braking forward-fling on the front tabard and prevents backward
+# airflow from folding the hem into the calves/boots during backpedaling.
+[pmbmn.fabric]
+bend = 0.014
+damping = 1.8
+inertia = 0.65
+aero = 0.50
+along = 0.25
+
+[pmbmn.garment.frobe1_g]
+reach = 0.28
+lift = 0.05
+one_sided_body = true
+
+[pmbmn.garment.lrobe1_g]
+lift = 0.12
+drawn_limbs = true
+
+[pmbmn.garment.mrobe1_g]
+lift = 0.12
+reach = 0.55
+
+[pmbmn.garment.rrobe1_g]
+lift = 0.12
+drawn_limbs = true
+
+[pmbmn.body."thigh left"]
+radius_offset = 0.016
+
+[pmbmn.body."thigh right"]
+radius_offset = 0.016
+
+[pmbmn.body."shin left"]
+radius_offset = 0.015
+
+[pmbmn.body."shin right"]
+radius_offset = 0.015
+
+[pmbmn.body."foot left"]
+radius_offset = 0.012
+
+[pmbmn.body."foot right"]
+radius_offset = 0.012
+
+[pfbmn.fabric]
+bend = 0.014
+damping = 1.8
+inertia = 0.65
+aero = 0.50
+along = 0.25
+
+[pfbmn.garment.frobe1_g]
+reach = 0.28
+lift = 0.05
+one_sided_body = true
+
+[pfbmn.garment.lrobe1_g]
+lift = 0.12
+drawn_limbs = true
+
+[pfbmn.garment.mrobe1_g]
+lift = 0.12
+reach = 0.55
+
+[pfbmn.garment.rrobe1_g]
+lift = 0.12
+drawn_limbs = true
+
+[pfbmn.body."thigh left"]
+radius_offset = 0.016
+
+[pfbmn.body."thigh right"]
+radius_offset = 0.016
+
+[pfbmn.body."shin left"]
+radius_offset = 0.015
+
+[pfbmn.body."shin right"]
+radius_offset = 0.015
+
+[pfbmn.body."foot left"]
+radius_offset = 0.012
+
+[pfbmn.body."foot right"]
+radius_offset = 0.012

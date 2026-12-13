@@ -91,6 +91,55 @@ const FOOT_HALF_M: f32 = 0.12;
 /// Below this, a share or an offset counts as none (a body settled back).
 const SETTLED: f32 = 1e-4;
 
+/// One foot's procedural turn-in-place pivot adjustment in model space.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct StepFoot {
+    /// Counter-yaw (radians about +Z) around the body's vertical axis: keeps
+    /// planted boots anchored while the hips begin turning, then unwinds
+    /// smoothly while lifted.
+    pub yaw_rad: f32,
+    /// Vertical boot clearance lift (metres, `>= 0`) during a pivot step.
+    pub lift_m: f32,
+    /// Subtle toe-down pitch (radians, `>= 0`) during swing clearance.
+    pub toe_pitch_rad: f32,
+}
+
+/// Extra view-side leg adjustments from `loco_weight` composed inside
+/// `Feet::plant` so slope planting, landing squash, start/stop stride warping
+/// and turn-in-place stepping share one unified two-bone IK solve.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FootAdjust {
+    /// Downward pelvis compression (metres, `>= 0`) compensated vertically.
+    pub extra_drop: f32,
+    /// Fore-aft stride amplitude multiplier (`<= 1.0`; `1.0` leaves the clip untouched).
+    pub stride_scale: f32,
+    /// Horizontal fore-aft direction in model space for `stride_scale`.
+    pub stride_dir: Vec3,
+    /// Per-foot (`[left, right]`) turn-in-place pivot state.
+    pub steps: [StepFoot; 2],
+}
+
+impl Default for FootAdjust {
+    fn default() -> Self {
+        FootAdjust {
+            extra_drop: 0.0,
+            stride_scale: 1.0,
+            stride_dir: Vec3::Y,
+            steps: [StepFoot::default(); 2],
+        }
+    }
+}
+
+impl FootAdjust {
+    pub fn is_noop(&self) -> bool {
+        self.extra_drop < SETTLED
+            && (1.0 - self.stride_scale).abs() < SETTLED
+            && self.steps.iter().all(|s| {
+                s.yaw_rad.abs() < SETTLED && s.lift_m < SETTLED && s.toe_pitch_rad.abs() < SETTLED
+            })
+    }
+}
+
 /// The legs of a body's model: for each, the nodes from the model's root
 /// down to the thigh, and the thigh, shin and foot nodes (`lthigh_g`,
 /// `lshin_g`, `lfoot_g`; the right's), each hanging from the one before,
@@ -479,7 +528,7 @@ impl Feet {
         legs: &Legs,
         nodes: &[Entity],
         (root, ground): (Transform, f32),
-        (share, most_drop, slope): (f32, f32, f32),
+        (share, most_drop, slope, adjust): (f32, f32, f32, FootAdjust),
         floor: &mut dyn FnMut(Vec3, f32) -> Option<Floor>,
         ms: f64,
         transforms: &mut T,
@@ -493,7 +542,10 @@ impl Feet {
             .map_or(1e3, |was| ((ms - was) / 1000.0).clamp(0.0, 0.25)) as f32;
         self.planted_ms = Some(ms);
         let share = share.clamp(0.0, 1.0);
-        if share <= 0.0 && self.settled() {
+        let extra_drop = adjust.extra_drop.max(0.0);
+        let stride_scale = adjust.stride_scale.clamp(0.30, 1.0);
+        let stride_dir = adjust.stride_dir.with_z(0.0).normalize_or(Vec3::Y);
+        if share <= 0.0 && adjust.is_noop() && self.settled() {
             self.wanted = 0.0;
             self.last = None;
             return None;
@@ -538,7 +590,7 @@ impl Feet {
                         let offset = (raw.abs() - DEADBAND_M).max(0.0).copysign(raw);
                         let offset = offset.clamp(-MOST_OFFSET_M, MOST_OFFSET_M);
                         let up = clamp_tilt(found.normal);
-                        let tilt = stance_share(lift) * share;
+                        let tilt = stance_share(lift + adjust.steps[side].lift_m) * share;
                         Some((
                             offset,
                             ground + offset,
@@ -607,20 +659,51 @@ impl Feet {
             let Some((chain, offset, up, (lift, lifted), floor_up)) = posed[side].take() else {
                 continue;
             };
+            let step = adjust.steps[side];
             // The sole stays on the floor as the foot turns about its ankle;
             // a foot turned short of its floor lifts its toe or heel clear.
             let short = up.angle_between(floor_up);
             let tilt_lift = leg.sole * (1.0 / up.z.max(0.5) - 1.0)
-                + FOOT_HALF_M * short.sin() * stance_share(lift);
-            let rise = offset + self.drop + tilt_lift - lifted;
+                + FOOT_HALF_M * short.sin() * stance_share(lift + step.lift_m);
+            let warp = (1.0 - stride_scale).abs() >= SETTLED;
+            let stride_delta = if warp {
+                let along = (chain.ankle.translation - chain.thigh.translation).dot(stride_dir);
+                stride_dir * (along * (stride_scale - 1.0))
+            } else {
+                Vec3::ZERO
+            };
+            let stride_lift_drop = if warp && lift > 0.0 {
+                lift * (1.0 - stride_scale) * 0.45
+            } else {
+                0.0
+            };
+            let step_yaw = Quat::from_rotation_z(step.yaw_rad);
+            let step_xy_delta = if step.yaw_rad.abs() >= SETTLED {
+                let pivot_xy = Vec3::new(chain.ankle.translation.x, chain.ankle.translation.y, 0.0);
+                (step_yaw * pivot_xy) - pivot_xy
+            } else {
+                Vec3::ZERO
+            };
+            let rise = offset + self.drop + extra_drop + tilt_lift - lifted - stride_lift_drop
+                + step.lift_m;
             let tilt = Quat::from_rotation_arc(model_up, (to_model * up).normalize_or(model_up));
+            let toe_turn = if step.toe_pitch_rad.abs() >= SETTLED {
+                let foot_fwd = (chain.ankle.rotation * leg.foot_rest.inverse()) * Vec3::Y;
+                let foot_right = foot_fwd.cross(model_up).normalize_or(Vec3::X);
+                Quat::from_axis_angle(foot_right, -step.toe_pitch_rad)
+            } else {
+                Quat::IDENTITY
+            };
+            let foot_rot = (tilt * step_yaw * toe_turn).normalize();
             planted.offsets[side] = offset;
             planted.tilts[side] = up.angle_between(Vec3::Z).to_degrees();
-            if rise.abs() < SETTLED && tilt.angle_between(Quat::IDENTITY) < SETTLED {
+            let wanted = chain.ankle.translation + stride_delta + step_xy_delta + model_up * rise;
+            if wanted.distance(chain.ankle.translation) < SETTLED
+                && foot_rot.angle_between(Quat::IDENTITY) < SETTLED
+            {
                 continue;
             }
-            let wanted = chain.ankle.translation + model_up * rise;
-            if let Some(moved) = chain.bend(leg, nodes, (wanted, tilt), transforms) {
+            if let Some(moved) = chain.bend(leg, nodes, (wanted, foot_rot), transforms) {
                 planted.moved[side] = moved;
                 self.written[side] = chain.written(leg, nodes, transforms);
             }
@@ -736,8 +819,8 @@ impl Chain {
         (wanted, tilt): (Vec3, Quat),
         transforms: &mut T,
     ) -> Option<f32> {
-        // A straight leg's knee goes the way its foot points.
-        let forward = (self.ankle.rotation * leg.foot_rest.inverse()) * Vec3::Y;
+        // A straight leg's knee goes the way its foot points (tracking turn-in-place yaw).
+        let forward = (tilt * self.ankle.rotation * leg.foot_rest.inverse()) * Vec3::Y;
         let [first, second] = asset_ja::rig::two_bone(
             [
                 self.thigh.translation,

@@ -332,6 +332,47 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
 - The view only. `dump`'s `characters.roster[].head_yaw` and `head_pitch`
   give the turn. Probes: `kjk sim probes --only "head look"`.
 
+## Locomotion weight and inertia (`game::loco_weight`)
+- View-side spring dynamics layered on humanoid movement: forward acceleration
+  pitch and steady sprint drive, braking pitch-back with a weighted pelvis
+  micro-settle, centripetal turn banking (roll into turns and strafes), damped
+  upper-body yaw lag on sharp turns, terrain slope posture lean (forward climb
+  uphill, backward brace downhill, subtle cross-slope uphill balance), and
+  spring-damped landing compression fed through `foot_plant` so both knees bend
+  while the feet stay planted on the floor.
+- Start/stop stride warping (`FootAdjust::stride_scale`) shortens fore-aft leg
+  swing amplitude smoothly whenever ground speed is below a walk/run clip's
+  natural pace; standing turns drive alternating procedural turn-in-place pivot
+  steps (`FootAdjust::steps`) that keep planted boots anchored up to 16° before
+  lifting and stepping each foot cleanly in turn, all solved inside
+  `foot_plant::Feet::plant`'s single two-bone IK pass.
+- The spine lean splits across `torso_g` and `torsoupr_g` after `head_look`
+  (and before rifle `reaim`/`regrip`), then counter-rotates the head node
+  (`hturn_g`/`head_g`, above the collar seam) to keep eyes level and tracking
+  into turns, restored before `head_look::Head::undo` on the next frame.
+- Smoothly eases out during cutscenes, conversations, first person, rolls,
+  flips, knockdowns, ragdolls and active saber cuts/locks; tightens upper-body
+  lean while aiming down sights.
+- The view only. `KJK_LOCO_WEIGHT=off` or `KJK_AUDIT_OFF=loco_weight` leaves
+  it out. `dump`'s `characters.roster[].loco_weight` gives pitch, roll, twist,
+  squash drop, slope pitch, stride scale, turn-step lifts/yaws and gate share.
+  Probes: `kjk sim probes --only "loco weight"`.
+
+## Clean-room glTF directional locomotion (`game::gltf_anim`, `game::dir_loco`)
+- Zero-dependency glTF 2.0 (`.glb` and `.gltf`) importer and universal humanoid
+  retargeter mapping Mixamo, UE5, Blender Rigify, Unity/VRM and KOTOR bone
+  names onto KOTOR's male and female skeletons (handling Y-up→Z-up conversion,
+  multi-bone spine collapse, limb rest-axis alignment and female off-spine
+  collar preservation) into standard `AnimationIr` clips.
+- Opt-in via `KJK_LOCO_PACK=<path.glb|dir|clean_room>`: replaces KOTOR's
+  turn-to-travel gait with a view-facing, phase-locked 8-way (or 4-way
+  fallback) directional blendspace (`idle`, `walk_*`, `run_*`, plus optional
+  `start_f`/`stop_f` transitions), composing cleanly underneath `foot_plant`,
+  `head_look`, and `loco_weight`.
+- The view only. `dump`'s `characters.roster[].clip.dir_loco` reports active
+  weights, phase, relative direction and directional slots. Probes:
+  `kjk sim probes --only "dir loco"`.
+
 ## Stance sets (`game::stance_sets`, `sim::skeleton::stance`)
 - Movie Duels keeps each character look as a skeleton of its own beside
   `_humanoid` (`models/players/_humanoid_kotor/`, `_humanoid_maul/`, and so

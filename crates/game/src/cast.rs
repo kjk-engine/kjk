@@ -250,6 +250,8 @@ pub struct BodyRig {
     pub head_arc_v: Option<f32>,
     /// The node the breathing stance leans (`stance::LEANS`), found once.
     leans_node: Option<usize>,
+    /// Lower and upper spine nodes (`torso_g`, `torsoupr_g`) for `loco_weight`.
+    spine_nodes: [Option<usize>; 2],
     /// Whether each node is one the breathing turns (`stance::NODES`).
     breath_nodes: Vec<bool>,
 }
@@ -288,6 +290,11 @@ impl BodyRig {
             .nodes
             .iter()
             .position(|node| node.name.eq_ignore_ascii_case(stance::LEANS));
+        let spine_nodes = [hooks::TORSO, hooks::UPPER_TORSO].map(|name| {
+            ir.nodes
+                .iter()
+                .position(|node| node.name.eq_ignore_ascii_case(name))
+        });
         let breath_nodes = ir
             .nodes
             .iter()
@@ -309,6 +316,7 @@ impl BodyRig {
             loose: None,
             head_arc_v: None,
             leans_node,
+            spine_nodes,
             breath_nodes,
         }
     }
@@ -1077,6 +1085,8 @@ pub struct Figure {
     head: Head,
     /// Its feet planted on the floor under them (`foot_plant`).
     feet: crate::foot_plant::Feet,
+    /// View-side locomotion weight and inertia (`loco_weight`).
+    loco: crate::loco_weight::LocoWeight,
     /// Its glance at a player passing near, out of a conversation
     /// (`head_look::Glance`).
     glance: Glance,
@@ -1366,6 +1376,7 @@ impl Figure {
             flick: None,
             head: Head::default(),
             feet: crate::foot_plant::Feet::default(),
+            loco: crate::loco_weight::LocoWeight::default(),
             glance: Glance::default(),
             raised: None,
             raised_torso: None,
@@ -2374,6 +2385,7 @@ enum Look {
         draw: Box<acting::Once>,
         flinch: Box<acting::Flinch>,
         gait: Option<Box<crate::gait::Gait>>,
+        dir_loco: Option<Box<crate::dir_loco::DirLoco>>,
     },
     /// JA's own model (`--body ja`): its node `i + 1` is GLA bone `i`.
     Ja,
@@ -2394,6 +2406,7 @@ impl Look {
             draw: Box::default(),
             flinch: Box::default(),
             gait: None,
+            dir_loco: None,
         }
     }
 }
@@ -3106,7 +3119,9 @@ impl Cast {
     pub fn lowered_by(&self, id: SimId) -> f32 {
         (self.members.get(&id))
             .and_then(Option::as_ref)
-            .map_or(0.0, |member| member.figure.feet.applied())
+            .map_or(0.0, |member| {
+                member.figure.feet.applied() + member.figure.loco.applied_squash()
+            })
     }
 
     /// The first seat's body rig (the trace follows it).
@@ -3704,8 +3719,17 @@ impl Cast {
                 nodes: listed.into(),
             }
         });
-        if let Look::Retargeted { gait: bound, .. } = &mut look {
+        if let Look::Retargeted {
+            gait: bound,
+            dir_loco,
+            ..
+        } = &mut look
+        {
             *bound = gait.map(|clips| crate::gait::Gait::bound(placed, &clips, &nodes));
+            if let Some(pack) = crate::dir_loco::configured_pack() {
+                let clips = pack.retarget_cached(&placed.ir);
+                *dir_loco = crate::dir_loco::DirLoco::bound(placed, &clips, &nodes);
+            }
         }
         if placed.clip.is_some() {
             commands.entity(root).remove::<Animator>();
@@ -4142,11 +4166,16 @@ impl Cast {
                 .map(|v| v / 100.0);
             let (look, clip) = match &member.body.look {
                 Look::Retargeted {
-                    gait, acted, shows, ..
+                    gait,
+                    dir_loco,
+                    acted,
+                    shows,
+                    ..
                 } => (
                     "retargeted",
                     Some(serde_json::json!({
                         "gait": gait.as_ref().map(|gait| gait.facts()),
+                        "dir_loco": dir_loco.as_ref().map(|dl| dl.facts()),
                         "breath": member.figure.breath.weight(),
                         // How much of each scripted or engine clip shows
                         // over the pose (a mine's disarm, Security).
@@ -4177,6 +4206,8 @@ impl Cast {
                 // Its feet planted on the floor (`foot_plant`): how far it is
                 // lowered, each foot's offset and tilt (degrees).
                 "feet": member.figure.feet.facts(),
+                // Locomotion weight and inertia (`loco_weight`).
+                "loco_weight": member.figure.loco.facts(),
                 "view": at.view,
                 "legs": at.state.legs.anim.name(),
                 "torso": at.state.torso.anim.name(),
@@ -4402,6 +4433,7 @@ impl Cast {
             for member in self.members.values_mut().flatten() {
                 member.floor = None;
                 member.figure.feet.forget();
+                member.figure.loco.forget();
             }
             self.floor_states.clone_from(&states);
         }
@@ -5740,7 +5772,7 @@ fn drawn_at(
 
 /// Turns `node` by `turn` in the model's space, its ancestors (`rest`'s
 /// parents, `nodes` their entities) posed as they stand.
-fn turn_in_model(
+pub(crate) fn turn_in_model(
     transforms: &mut impl Transforms,
     (nodes, rest): (&[Entity], &Rest),
     node: usize,
@@ -5971,7 +6003,7 @@ fn plant<T: Transforms>(
     (root, legs, nodes): (Entity, Option<&crate::foot_plant::Legs>, &[Entity]),
     feet: &mut crate::foot_plant::Feet,
     grounding: Option<&Grounding>,
-    (on_feet, armed, crouched, slope): (bool, bool, bool, f32),
+    (on_feet, armed, crouched, slope, adjust): (bool, bool, bool, f32, foot_plant::FootAdjust),
     ms: f64,
     transforms: &mut T,
 ) {
@@ -6003,7 +6035,7 @@ fn plant<T: Transforms>(
         legs,
         nodes,
         (drawn, grounding.ground),
-        (share, most, slope),
+        (share, most, slope, adjust),
         &mut floor,
         ms,
         transforms,
@@ -6098,6 +6130,7 @@ fn place<T: Transforms>(
             draw,
             flinch,
             gait,
+            dir_loco,
         } => {
             // Holding the blade out, the hand grips it.
             let hand_out = at.fighter.map_or(0, |f| f.hand.min(1));
@@ -6133,9 +6166,9 @@ fn place<T: Transforms>(
                 .collect();
             // A script's clip that does not stand (a fall, a kneel) lets the
             // feet go for as long as it shows, fading out too.
-            let on_feet = on_feet
-                && (shows_shown.iter())
-                    .all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
+            let clips_stand = (shows_shown.iter())
+                .all(|(clip, _, _)| foot_plant::standing_clip(&clip.clip().name));
+            let on_feet = on_feet && clips_stand;
             let wield = figure.breath.wield;
             shows_shown.extend(
                 draw.shown(acted, ms, acting::draw_of(wield))
@@ -6148,7 +6181,27 @@ fn place<T: Transforms>(
             // to the JA base posture or lose `gait.facing` damping.
             let mut shown = Vec::new();
             let mut facing = None;
-            if let Some(gait) = gait {
+            let mut dl_weight = 0.0f32;
+            if let Some(dl) = dir_loco {
+                let active = at.alive
+                    && !armed
+                    && !readying
+                    && !world_held
+                    && crate::dir_loco::allowed_anims(at.state.legs.anim, at.state.torso.anim);
+                let speed = (x * x + y * y).sqrt() * UNIT;
+                dl.follow(
+                    crate::dir_loco::DirMotion {
+                        speed,
+                        travel_deg: y.atan2(x).to_degrees(),
+                        view_deg: at.view[1],
+                        active,
+                    },
+                    ms,
+                );
+                facing = dl.facing();
+                dl_weight = dl.weight();
+                shown.extend(dl.shown());
+            } else if let Some(gait) = gait {
                 let wanted = (at.alive && !armed && !readying)
                     .then(|| crate::gait::of_body(at.state.legs.anim, at.state.torso.anim))
                     .flatten();
@@ -6170,12 +6223,60 @@ fn place<T: Transforms>(
             let turn_root = !shown.is_empty() || facing.is_some();
             let faces = facing.or(figure.yaw()).unwrap_or(0.0);
             let facing_deg = faces + figure.rising_turn(ms);
+            let facing_rad = facing_deg.to_radians();
             body.facing = Some(facing_deg);
-            let yaw = if turn_root {
-                facing_deg.to_radians()
+            let yaw = if turn_root { facing_rad } else { 0.0 };
+            let loco_enabled = crate::loco_weight::enabled();
+            let loco_near = grounding.map_or(1.0, |g| g.near);
+            let loco_active = at.alive
+                && !world_held
+                && eye.is_none()
+                && blasted(at, ms).is_none()
+                && at.fighter.is_none_or(|f| f.grapple.is_none())
+                && crate::loco_weight::locomotion_anim(at.state.legs.anim.name())
+                && clips_stand
+                && acting.is_none_or(|a| {
+                    !a.playing(ms.max(0.0) as u64)
+                        || a.animation == acting::LOOPING_READY
+                        || acting::clips()
+                            .find(|&(animation, _)| animation == a.animation)
+                            .is_some_and(|(_, clip)| foot_plant::standing_clip(clip))
+                });
+            let can_squash =
+                on_feet && body.legs.is_some() && grounding.is_some_and(|g| g.near > 0.0);
+            let saber_locked =
+                gripping.is_some() && (figure.cuts || figure.locked || figure.guarding);
+            let squash_m = if !loco_enabled {
+                0.0
+            } else if pose {
+                figure.loco.set_mocap_weight(dl_weight);
+                figure
+                    .loco
+                    .step(crate::loco_weight::Sample {
+                        position: Vec3::from_array(at.origin) * UNIT,
+                        velocity: Vec3::from_array(at.state.velocity) * UNIT,
+                        facing_rad,
+                        on_ground: at.state.ground.is_some(),
+                        active: loco_active,
+                        near: loco_near,
+                        armed,
+                        crouched: crouches(&at.state),
+                        raise_share: figure.raise_share(ms),
+                        saber_locked,
+                        can_squash,
+                        floor_normal: floor.map(|f| f.normal),
+                        stride_kind: crate::loco_weight::StrideKind::of_legs(
+                            at.state.legs.anim.name(),
+                        ),
+                        ms,
+                    })
+                    .squash_m
+            } else if can_squash {
+                figure.loco.applied_squash()
             } else {
                 0.0
             };
+            let soles = soles - Vec3::Z * squash_m;
             edit(transforms, body.root, |t| {
                 *t = Transform::from_translation(soles)
                     .with_rotation(Quat::from_rotation_z(yaw - quarter));
@@ -6183,6 +6284,7 @@ fn place<T: Transforms>(
             if !pose {
                 return None;
             }
+            figure.loco.undo_head(transforms);
             if let Some(bone) = &body.head {
                 figure.head.undo(bone, transforms);
             }
@@ -6353,14 +6455,30 @@ fn place<T: Transforms>(
             };
             // Its head stands level under the JA pose, heading where JA's
             // head heads (once the pose is made), let go as it dies, then
-            // turns to whom it looks at in a conversation.
+            // turns to whom it looks at in a conversation. When directional
+            // mocap drives the body (`dl_weight`), cancel sideways strafe-clip
+            // neck yaw (`heading: Some(0.0)`, `head_only: true`) and steer the
+            // head smoothly onto the player's cursor / crosshair when no NPC
+            // conversation or glance look is active.
+            let dl_active = dl_weight > under;
             let level = Hold {
-                heading: None,
-                share: under,
+                heading: dl_active.then_some(0.0),
+                share: (under + dl_weight).min(1.0),
                 alive: at.alive,
                 crouched: crouches(&at.state),
                 armed,
+                head_only: dl_active,
             };
+            let cursor_gaze = (dl_active && eye.is_none() && at.alive && head_look::enabled())
+                .then(|| {
+                    let [view_fwd, _, _] = view_axes(at);
+                    let look_dir = (to_model * view_fwd).normalize_or(Vec3::Y);
+                    head_look::Gaze {
+                        at: Vec3::new(0.0, 0.0, head_look::HEAD_M) + look_dir * 50.0,
+                        arc: (65.0, 20.0),
+                        speed: 480.0,
+                    }
+                });
             let head = |figure: &mut Figure, transforms: &mut T, level: Hold| {
                 if let Some(bone) = &body.head {
                     // Not the body looked through, whose eye hangs on its
@@ -6368,7 +6486,8 @@ fn place<T: Transforms>(
                     let root = transforms.read(body.root).map_or(soles, |t| t.translation);
                     let gaze = look
                         .filter(|_| eye.is_none())
-                        .map(|look| look.in_model(to_model, root));
+                        .map(|look| look.in_model(to_model, root))
+                        .or(cursor_gaze);
                     let ahead = to_model * head_look::ahead(faces + figure.rising_turn(ms));
                     // Aiming, it leans its head toward the gun side about
                     // the way its legs face. Not the body looked through,
@@ -6407,6 +6526,12 @@ fn place<T: Transforms>(
                     );
                 }
             };
+            let forward_model = to_model * Vec3::new(facing_rad.cos(), facing_rad.sin(), 0.0);
+            let foot_adjust = if loco_enabled {
+                figure.loco.foot_adjust(forward_model)
+            } else {
+                foot_plant::FootAdjust::default()
+            };
             let swung = baton.shown(acted, ms);
             let punched = unarmed.shown(acted, ms).into_iter().flatten();
             // A body a blast throws keeps its JA pose, which its ragdoll
@@ -6430,15 +6555,30 @@ fn place<T: Transforms>(
                         .chain(punched),
                     transforms,
                 );
+                if let Some(dl) = dir_loco.as_deref_mut() {
+                    dl.apply_post_pose(soles, yaw, transforms);
+                }
                 plant(
                     (body.root, body.legs.as_ref(), &body.nodes),
                     &mut figure.feet,
                     grounding,
-                    (on_feet, armed, level.crouched, slope),
+                    (on_feet, armed, level.crouched, slope, foot_adjust),
                     ms,
                     transforms,
                 );
                 head(figure, transforms, level);
+                if loco_enabled {
+                    figure.loco.apply_spine(
+                        (&body.nodes, &rig.rest),
+                        rig.spine_nodes,
+                        forward_model,
+                        body.head
+                            .as_ref()
+                            .filter(|_| eye.is_none())
+                            .map(|b| b.turn_node()),
+                        transforms,
+                    );
+                }
                 return None;
             }
             let ja = figure.pose_facing(ms, !turn_root);
@@ -6552,16 +6692,35 @@ fn place<T: Transforms>(
                     .chain(punched),
                 transforms,
             );
+            if let Some(dl) = dir_loco.as_deref_mut() {
+                dl.apply_post_pose(soles, yaw, transforms);
+            }
             plant(
                 (body.root, body.legs.as_ref(), &body.nodes),
                 &mut figure.feet,
                 grounding,
-                (on_feet, armed, level.crouched, slope),
+                (on_feet, armed, level.crouched, slope, foot_adjust),
                 ms,
                 transforms,
             );
-            let heading = ja_head_heading(&figure.g2, &ja);
+            let heading = if dl_active {
+                Some(0.0)
+            } else {
+                ja_head_heading(&figure.g2, &ja)
+            };
             head(figure, transforms, Hold { heading, ..level });
+            if loco_enabled {
+                figure.loco.apply_spine(
+                    (&body.nodes, &rig.rest),
+                    rig.spine_nodes,
+                    forward_model,
+                    body.head
+                        .as_ref()
+                        .filter(|_| eye.is_none())
+                        .map(|b| b.turn_node()),
+                    transforms,
+                );
+            }
             if rifle && under >= WHOLE {
                 reaimed(figure, transforms);
             }
@@ -6653,7 +6812,13 @@ fn place<T: Transforms>(
                     (body.root, body.legs.as_ref(), &body.nodes),
                     &mut figure.feet,
                     grounding,
-                    (on_feet, armed, crouches(&at.state), 0.0),
+                    (
+                        on_feet,
+                        armed,
+                        crouches(&at.state),
+                        0.0,
+                        foot_plant::FootAdjust::default(),
+                    ),
                     ms,
                     transforms,
                 );

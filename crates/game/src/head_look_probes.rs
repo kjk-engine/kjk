@@ -150,6 +150,7 @@ impl Made {
             alive: true,
             crouched: false,
             armed: false,
+            head_only: false,
         };
         head.turn(
             (gaze, Vec3::Y, ms),

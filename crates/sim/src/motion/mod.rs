@@ -782,19 +782,28 @@ impl Move<'_, '_> {
         (self.cmd.forward, self.cmd.right, self.cmd.up) = (forward, right, 0);
     }
 
-    /// The step's speed: the body's run, slowed backward on the ground,
-    /// as the saber allows, and a roll's own while one plays.
+    /// The step's speed: the body's run, slowed sideways and backward on the
+    /// ground, as the saber allows, and a roll's own while one plays.
     fn set_step_speed(&mut self) {
         let mut speed = if self.floored() {
             0.0
         } else {
             self.ps.run_speed
         };
-        if self.cmd.forward < 0
-            && self.cmd.buttons & buttons::WALKING == 0
+        if self.cmd.buttons & buttons::WALKING == 0
             && self.ps.ground.is_some()
+            && (self.cmd.forward != 0 || self.cmd.right != 0)
         {
-            speed *= self.rules.movement.ground.backward;
+            let f = f32::from(self.cmd.forward);
+            let r = f32::from(self.cmd.right);
+            let mag2 = f * f + r * r;
+            let ground = &self.rules.movement.ground;
+            let fwd_scale = if self.cmd.forward < 0 {
+                ground.backward
+            } else {
+                1.0
+            };
+            speed *= (f * f * fwd_scale + r * r * ground.strafe) / mag2;
         }
         speed = self.saber_speed(speed);
 

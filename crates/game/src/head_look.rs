@@ -733,6 +733,12 @@ pub(crate) fn ja_head_heading(g2: &G2, pose: &[Local]) -> Option<f32> {
 }
 
 impl HeadBone {
+    /// Ancestors above the head's turning node (`above`) and the head's turning
+    /// node itself (`hturn_g` or `head_g`, above the collar seam).
+    pub(crate) fn turn_node(&self) -> (&[Entity], Entity) {
+        (&self.above, self.node)
+    }
+
     /// Where the head's node stands in the model's space (metres) and which
     /// way the head faces there, its nodes posed as they stand. The body
     /// faces +Y at rest, so the face points where the head's turn from its
@@ -818,14 +824,16 @@ impl HeadBone {
             return Vec::new();
         }
         // The spine straightened first, so the neck turns the less; a
-        // weapon in hand keeps the arms where the pose holds it.
+        // weapon in hand keeps the arms where the pose holds it. Directional
+        // mocap sets `head_only` so the hung head stays level at the horizon
+        // without flattening the mocap spine.
         let set = match &self.spine {
-            Some(spine) => {
+            Some(spine) if !hold.head_only => {
                 let set = spine.straighten(SPINE_SHARE * weight, hold.armed, transforms);
                 rotations = read(transforms);
                 set
             }
-            None => Vec::new(),
+            _ => Vec::new(),
         };
         let above = product(&rotations);
         let Some(own) = transforms.read(self.node).map(|t| t.rotation) else {
@@ -901,6 +909,7 @@ pub(crate) struct Hold {
     pub(crate) alive: bool,
     pub(crate) crouched: bool,
     pub(crate) armed: bool,
+    pub(crate) head_only: bool,
 }
 
 /// How long (seconds) a body that dies takes to let its head go from level
@@ -1219,6 +1228,7 @@ pub fn straighten_probes() -> crate::probe_kit::Checks {
             alive: true,
             crouched: false,
             armed,
+            head_only: false,
         };
         head.turn(
             (None, Vec3::Y, f64::from(n) * 2.5),

@@ -231,9 +231,9 @@ fn movement_measures() {
     for (name, expected) in [
         ("run", 250.0),
         ("walk", 250.0 * 64.0 / 127.0),
-        ("backward", 187.5),
-        ("strafe", 250.0),
-        ("diagonal", 250.0),
+        ("backward", 120.0),
+        ("strafe", 150.0),
+        ("diagonal", 200.0),
         ("crouched", 125.0),
         ("backward walk", 250.0 * 64.0 / 127.0),
     ] {

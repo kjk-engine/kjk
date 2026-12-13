@@ -86,6 +86,15 @@ pub(crate) fn solve_in_this_run(on: bool) {
     SOLVING.store(on, Ordering::Relaxed);
 }
 
+/// Ensures cloth solving and tuning are initialized for a play session before
+/// any background loader thread calls `worn()`. Without this, `launcher::launch`
+/// runs `play::load` concurrently with `App::build`, allowing `worn()` to see
+/// `SOLVING == false` and silently disable robe/cape cloth for the entire run.
+pub(crate) fn ensure_play_solving() {
+    solve_in_this_run(wanted());
+    tune();
+}
+
 fn running() -> bool {
     SOLVING.load(Ordering::Relaxed)
 }

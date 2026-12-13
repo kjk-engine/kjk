@@ -56,6 +56,9 @@ pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;
 pub mod dialogue_view;
+pub mod dir_loco;
+#[cfg(feature = "probes")]
+pub mod dir_loco_probes;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
@@ -88,6 +91,7 @@ mod fsr_pass;
 mod fx_model;
 mod gait;
 pub mod glow_shell;
+pub mod gltf_anim;
 pub mod going_view;
 mod gpu_load;
 pub mod graphics_guard;
@@ -119,6 +123,9 @@ mod lifecycle_view;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 mod legacy_blend;
+pub mod loco_weight;
+#[cfg(feature = "probes")]
+pub mod loco_weight_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;

@@ -672,6 +672,7 @@ pub fn load_for(
     players: Option<u8>,
     sets: bool,
 ) -> Result<Loaded, String> {
+    crate::loose_parts::ensure_play_solving();
     let script = options.moves.map(Script::parse).transpose()?;
     use crate::launch_times::timed;
     let stack = &timed("ja/archives", || viewer_ja::stack(discovery))?;
