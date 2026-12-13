@@ -117,8 +117,8 @@ fn in_rain_zone(p: vec3<f32>) -> bool {
         return true;
     }
     for (var z = 0u; z < count; z += 1u) {
-        let lo = params.zones[z * 2u].xyz;
-        let hi = params.zones[z * 2u + 1u].xyz;
+        let lo = params.zones[min(z * 2u, 14u)].xyz;
+        let hi = params.zones[min(z * 2u + 1u, 15u)].xyz;
         if all(p >= lo) && all(p <= hi) {
             return true;
         }
@@ -136,8 +136,8 @@ fn rain_zone_y_span(x: f32, z: f32, cam_y: f32) -> vec2<f32> {
     var lo_y = 1.0e9;
     var hi_y = -1.0e9;
     for (var i = 0u; i < count; i += 1u) {
-        let lo = params.zones[i * 2u].xyz;
-        let hi = params.zones[i * 2u + 1u].xyz;
+        let lo = params.zones[min(i * 2u, 14u)].xyz;
+        let hi = params.zones[min(i * 2u + 1u, 15u)].xyz;
         if x >= lo.x && x <= hi.x && z >= lo.z && z <= hi.z {
             lo_y = min(lo_y, lo.y);
             hi_y = max(hi_y, hi.y);

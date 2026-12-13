@@ -24,7 +24,7 @@
 //!
 //! The pass runs in an area whose look file has a `[sky_haze]` table, under
 //! the Volumetrics option of Enhanced lighting. `KJK_SKY_HAZE=off` turns it
-//! off. Its density follows the weather's air (`weather_air.rs`): at the
+//! off, for a benchmark. Its density follows the weather's air (`weather_air.rs`): at the
 //! look file's own rain it is the table's `density`.
 
 use std::collections::HashMap;
@@ -95,13 +95,15 @@ pub struct SkyHazeLook {
     /// haze only adds light) to 1.
     pub dim: f32,
     /// How bright the haze's light is against the far light it comes from.
+    /// The haze is a power mean of the far light (`sky_haze.wesl`), so the
+    /// gain acts raised to 1 / 2.2: a gain of 2 brightens it 1.37 times.
     pub gain: f32,
     /// The share of far pixels round a direction under which the unseen
     /// rest count as dark, from 0 to 1. Higher keeps a lone sign seen
     /// through a gap from colouring the haze round it.
     pub fill: f32,
-    /// The brightest a far pixel counts as, in the frame's encoded values
-    /// (1 is white). A few hot pixels, such as a speeder's streak, then do
+    /// The brightest a far pixel counts as, in the frame's values (1 is
+    /// white). A few hot pixels, such as a speeder's streak, then do
     /// not outweigh the many lit windows round them.
     pub ceiling: f32,
     /// How much of the previous frame's far light each frame keeps, from 0
@@ -128,12 +130,7 @@ impl Default for SkyHazeLook {
     }
 }
 
-fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    item.as_float()
-        .map(|v| v as f32)
-        .or_else(|| item.as_integer().map(|v| v as f32))
-}
+use crate::look_file::number as get_f32;
 
 /// Reads a look file's `[sky_haze]` table.
 pub fn parse_look(table: &toml_edit::Table) -> Option<SkyHazeLook> {
@@ -158,6 +155,9 @@ pub fn parse_look(table: &toml_edit::Table) -> Option<SkyHazeLook> {
     })
 }
 
+/// Whether the haze may run: `KJK_SKY_HAZE=off` turns it off in every
+/// area, for a benchmark that measures what it costs. The perf server can
+/// change it while kjk runs (`live_env`).
 fn enabled_by_env() -> bool {
     static ON: crate::live_env::Cached<bool> = crate::live_env::Cached::new();
     ON.get(|| {
@@ -207,6 +207,7 @@ impl Plugin for SkyHazePlugin {
         };
         render_app
             .init_resource::<SkyHazePending>()
+            .init_resource::<ViewHazes>()
             .add_systems(RenderStartup, init)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             .add_systems(
@@ -224,11 +225,7 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<SkyHazeArea>) {
         generation: area.generation.wrapping_add(1),
         ..default()
     };
-    if !crate::look_file::root().is_some() || !enabled_by_env() {
-        return;
-    }
-    let module = crate::warmup::module_of(&scene.0.name);
-    let Some(look) = crate::look_file::area(&module) else {
+    let Some(look) = crate::look_file::Look::area(scene.0.look.as_deref()) else {
         return;
     };
     area.made_density = look
@@ -237,7 +234,7 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<SkyHazeArea>) {
         .map_or(crate::fog_grid::FogGridLook::default().density, |grid| {
             grid.density
         });
-    area.look = look.sky_haze;
+    area.look = look.sky_haze.clone();
     if let Some(look) = &area.look {
         info!("sky haze: {look:?}");
     }
@@ -252,7 +249,8 @@ fn gather(
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let on = lighting.is_some_and(|mode| mode.enhanced())
-        && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off;
+        && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
+        && enabled_by_env();
     let Some(mut look) = area.look.clone().filter(|_| on) else {
         if frame.look.is_some() {
             *frame = SkyHazeFrame::default();
@@ -397,14 +395,24 @@ fn init(
     });
 }
 
+/// Each view's haze textures (`ViewHaze`), kept while the area has a haze
+/// and let go when it has none (`prepare`).
+#[derive(Resource, Default)]
+struct ViewHazes(HashMap<RetainedViewEntity, ViewHaze>);
+
 fn prepare(
     mut commands: Commands,
     cache: Res<PipelineCache>,
     frame: Res<SkyHazeFrame>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
+    mut hazes: ResMut<ViewHazes>,
 ) {
     if frame.look.is_none() {
+        // An area without a haze lets the views' textures go.
+        if !hazes.0.is_empty() {
+            hazes.0.clear();
+        }
         return;
     }
     let pipeline = &mut *pipeline;
@@ -591,7 +599,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
-    mut hazes: Local<HashMap<RetainedViewEntity, ViewHaze>>,
+    mut hazes: ResMut<ViewHazes>,
     mut ctx: RenderContext,
 ) {
     let (extracted, camera, target, prepass, resolution, composite_id) = view.into_inner();
@@ -640,11 +648,16 @@ fn pass(
         ),
         None => UVec4::new(0, 0, tex_size.width, tex_size.height),
     };
+    // A minimised window has no pixels, and `bounds.zw - 1` would wrap.
+    if bounds.z <= bounds.x || bounds.w <= bounds.y {
+        return;
+    }
     let small = UVec2::new(
         (bounds.z - bounds.x).div_ceil(STEP).max(1),
         (bounds.w - bounds.y).div_ceil(STEP).max(1),
     );
     let haze = hazes
+        .0
         .entry(extracted.retained_view_entity)
         .or_insert_with(|| ViewHaze {
             uniform: device.create_buffer(&BufferDescriptor {

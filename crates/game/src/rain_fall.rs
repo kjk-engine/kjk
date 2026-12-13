@@ -28,9 +28,9 @@
 //! each streak from the lights and the scene round it.
 //!
 //! A drop shows only inside the look file's `rain_zone` boxes, and only
-//! where the rain reaches (`rain::RainExposure`). The exposure is read on
-//! the CPU over a grid that covers the zones (`Cover`), and the shader reads
-//! that grid as a 3D texture.
+//! where the rain reaches (`rain::RainExposure`). The loader reads the
+//! exposure over a grid that covers the zones (`rain::RainCover`), and the
+//! shader reads that grid as a 3D texture.
 
 use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
 use bevy::camera::primitives::Aabb;
@@ -55,9 +55,6 @@ pub(crate) const SHADER: Handle<Shader> = uuid_handle!("4f1c8e27-9a3d-4b61-8d05-
 /// How many `rain_zone` boxes and light cones the shader takes.
 pub const MAX_ZONES: usize = 8;
 pub const MAX_CONES: usize = 8;
-
-/// The most cells the cover grid has along each axis (Bevy x, y, z).
-const COVER_CELLS: UVec3 = UVec3::new(160, 48, 160);
 
 /// One layer of drops: the box round the camera they fall in, how wide a
 /// drop is, how bright, how long its streak is against the middle layer's,
@@ -160,6 +157,10 @@ pub struct RainLit {
     /// The share of the frame's light (`surround`) a drop keeps when the fog
     /// grid lights it.
     pub grid_surround: f32,
+    /// Whether the drops take the fog grid's light in the air, where the
+    /// grid runs (`[rain]`'s `light = "grid"`, the default), or only the
+    /// frame drawn round each drop (`light = "screen"`).
+    pub from_grid: bool,
 }
 
 impl Default for RainLit {
@@ -177,6 +178,7 @@ impl Default for RainLit {
             near_width: 1.2,
             grid_gain: 1.0,
             grid_surround: 0.0,
+            from_grid: true,
         }
     }
 }
@@ -320,12 +322,10 @@ impl Material for RainMaterial {
     }
 }
 
-/// The rain's entity: the zones' bounds the cover grid spans, and whether
-/// the grid has been filled for the exposure there is now.
+/// The rain's entity, and whether its cover grid has been uploaded for the
+/// exposure there is now.
 #[derive(Component)]
 pub struct Cover {
-    min: Vec3,
-    max: Vec3,
     filled: bool,
 }
 
@@ -335,7 +335,7 @@ impl Plugin for RainFallPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_fall.wesl", crate::shader_checks::wesl);
         app.add_plugins(MaterialPlugin::<RainMaterial>::default())
-            .add_systems(Update, fill_cover);
+            .add_systems(Update, fill_cover.after(crate::rain::update_rain_map));
     }
 }
 
@@ -470,9 +470,7 @@ pub fn spawn(
         grid: {
             let fog = setup.fog.unwrap_or(Vec2::ZERO);
             Vec4::new(
-                f32::from(u8::from(
-                    crate::air_light::rain_light() == crate::air_light::RainLight::Grid,
-                )),
+                f32::from(u8::from(setup.lit.from_grid)),
                 setup.lit.grid_gain,
                 fog.x,
                 fog.y,
@@ -482,13 +480,9 @@ pub fn spawn(
     for (i, layer) in layers.iter().enumerate() {
         params.layers[i * 3..i * 3 + 3].copy_from_slice(&layer.params());
     }
-    let mut min = Vec3::splat(f32::MAX);
-    let mut max = Vec3::splat(f32::MIN);
     for (i, (zone_min, zone_max)) in setup.zones.iter().take(MAX_ZONES).enumerate() {
         params.zone_min[i] = zone_min.extend(0.0);
         params.zone_max[i] = zone_max.extend(0.0);
-        min = min.min(*zone_min);
-        max = max.max(*zone_max);
     }
     for (i, (at, way, length, cos, colour)) in setup.cones.iter().take(MAX_CONES).enumerate() {
         params.cones[i] = RainCone {
@@ -518,14 +512,12 @@ pub fn spawn(
         Aabb::from_min_max(Vec3::splat(-1.0e4), Vec3::splat(1.0e4)),
         NoFrustumCulling,
         Cover {
-            min,
-            max,
             filled: setup.zones.is_empty(),
         },
     )
 }
 
-/// Reads the rain's exposure over the zones into the cover grid, when the
+/// Uploads the cover grid the loader made (`rain::RainCover`), when the
 /// rain is new or the exposure changes. The rain then takes a new material
 /// with that grid: an edited one keeps its old grid on the GPU.
 fn fill_cover(
@@ -539,31 +531,16 @@ fn fill_cover(
             continue;
         }
         cover.filled = true;
-        if cover.min.cmpgt(cover.max).any() {
+        let Some(grid) = exposure.cover() else {
             continue;
-        }
-        let size = (cover.max - cover.min).max(Vec3::splat(1.0));
-        let cells = (size / 0.75)
-            .ceil()
-            .as_uvec3()
-            .clamp(UVec3::ONE, COVER_CELLS);
-        let cell = size / cells.as_vec3();
-        let mut data = Vec::with_capacity((cells.x * cells.y * cells.z) as usize);
-        for z in 0..cells.z {
-            for y in 0..cells.y {
-                for x in 0..cells.x {
-                    let at = cover.min + (UVec3::new(x, y, z).as_vec3() + 0.5) * cell;
-                    data.push((exposure.at(at).clamp(0.0, 1.0) * 255.0).round() as u8);
-                }
-            }
-        }
+        };
         let Some(old) = materials.get(&material.0) else {
             continue;
         };
         let mut new = old.clone();
-        new.cover = images.add(cover_image(cells, data));
-        new.params.cover_min = cover.min.extend(1.0);
-        new.params.cover_size = size.extend(0.0);
+        new.cover = images.add(cover_image(grid.cells, grid.data.clone()));
+        new.params.cover_min = grid.min.extend(1.0);
+        new.params.cover_size = grid.size.extend(0.0);
         let old = std::mem::replace(&mut material.0, materials.add(new));
         materials.remove(&old);
     }

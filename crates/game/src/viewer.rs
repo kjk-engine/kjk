@@ -351,6 +351,11 @@ pub struct LoadedScene {
     pub surroundings: Option<crate::surroundings::Surroundings>,
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
+    /// The area's look file, read once off the main thread
+    /// (`look_file::Look`), when `KJK_REMASTER` names a folder that has one.
+    pub look: Option<Arc<crate::look_file::Look>>,
+    /// The drip points of the rain's runoff, made off the main thread.
+    pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -487,10 +492,15 @@ impl SceneGrass {
 }
 
 impl LoadedScene {
+    /// The area's light, with its fog as its look file sets it
+    /// (`weather_air::look_fog`).
     pub fn area_light(&self) -> AreaLight {
         AreaLight {
             ambient: self.ambient,
-            fog: self.fog,
+            fog: crate::weather_air::look_fog(
+                self.fog,
+                crate::look_file::Look::area(self.look.as_deref()),
+            ),
             shadowed: self.lit,
             probed: self.lit,
             dark_unlit: self.baked && self.dark_unlit,
@@ -3924,6 +3934,8 @@ pub fn module_scene_with(
         water_sdf: None,
         surroundings: None,
         rain_map: None,
+        look: crate::look_file::Look::read(module),
+        runoff: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -4004,6 +4016,8 @@ pub fn module_scene_with(
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);
     laps.lap("rain map");
+    scene.runoff = crate::rain_runoff::prebuild(&scene);
+    laps.lap("rain runoff");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()
     {

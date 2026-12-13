@@ -61,6 +61,23 @@ use crate::viewer::LoadedScene;
 
 const SHADER: Handle<Shader> = uuid_handle!("8a2d6f13-4c7e-4b95-a1e8-9f3b5c7d2e61");
 
+/// The runoff's clock, which both its drops and its sheets bind
+/// (`tick_clock`): x the seconds of the animation clock, the clock the
+/// splashes are timed by, y how much of the water runs now, against the
+/// look file's rain (`RunoffShare`).
+pub const CLOCK: Handle<ShaderBuffer> = uuid_handle!("3f6c1a2e-8d47-4b09-9e5a-71c2d4b8f6a3");
+
+/// How much of the look file's water runs now, which the weather sets
+/// (`weather_air.rs`): 1 at the look file's own rain, 0 when it is dry.
+#[derive(Resource, Clone, Copy)]
+pub struct RunoffShare(pub f32);
+
+impl Default for RunoffShare {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 /// Quads drawn per drip point: drops in flight, or a stream's ribbon
 /// pieces.
 const SLOTS: u32 = 10;
@@ -130,29 +147,27 @@ struct RunoffLook {
     grid_gain: f32,
     cone_gain: f32,
     streak_s: f32,
+    /// Whether the water takes the fog grid's light (`rain_fall::RainLit`).
+    from_grid: bool,
     /// Light cones: apex, unit way, length, the cosine of the half angle,
     /// colour.
     cones: Vec<(Vec3, Vec3, f32, f32, Vec3)>,
 }
 
-fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    item.as_float()
-        .map(|v| v as f32)
-        .or_else(|| item.as_integer().map(|v| v as f32))
-}
+use crate::look_file::number as get_f32;
 
-fn read_look(module: &str) -> Option<RunoffLook> {
-    let look = crate::look_file::area(module)?;
+/// The runoff of an area's look file `file`, which runs only with its rain
+/// (`[rain]` with drops).
+fn read_look(file: &crate::look_file::Look) -> Option<RunoffLook> {
+    let look = file.area.as_ref()?;
     let rain = look.rain.as_ref()?;
     let amount = look.rain_amount();
     if amount <= 0.0 {
         return None;
     }
-    let doc = crate::look_file::load(module)?;
     let empty = toml_edit::Table::new();
-    let own = doc
-        .as_table()
+    let own = file
+        .table
         .get("rain_runoff")
         .and_then(|v| v.as_table())
         .unwrap_or(&empty);
@@ -171,25 +186,11 @@ fn read_look(module: &str) -> Option<RunoffLook> {
         })
         .unwrap_or(Vec::new());
     let to_bevy = game_to_bevy();
-    let zones = rain
-        .zones
-        .iter()
-        .map(|(mn, mx)| {
-            let a = to_bevy * Vec3::from_array(*mn);
-            let b = to_bevy * Vec3::from_array(*mx);
-            (a.min(b), a.max(b))
-        })
-        .collect();
+    let zones = rain.zones_in_bevy();
     let cones = look
         .cones
         .iter()
-        .map(|cone| {
-            let at = to_bevy * Vec3::from_array(cone.pos);
-            let way = (to_bevy * Vec3::from_array(cone.dir)).normalize_or(Vec3::NEG_Y);
-            let half_angle = ((cone.bottom_radius - cone.top_radius) / cone.length).atan();
-            let colour = Vec3::from_array(cone.tint) * (cone.alpha / 0.1);
-            (at, way, cone.length, half_angle.cos(), colour)
-        })
+        .map(crate::look_file::LightCone::in_bevy)
         .collect();
     Some(RunoffLook {
         drops_per_m2: get_f32(own, "drops_per_m2")
@@ -221,6 +222,7 @@ fn read_look(module: &str) -> Option<RunoffLook> {
         grid_gain: rain.lit.grid_gain,
         cone_gain: rain.cone_gain,
         streak_s: rain.streak,
+        from_grid: rain.lit.from_grid,
         cones,
     })
 }
@@ -422,6 +424,24 @@ fn in_zones(zones: &[(Vec3, Vec3)], p: Vec3) -> bool {
 
 /// The drip edges of `scene`'s static meshes and their water, as drip
 /// points, with the triangles their arcs land on.
+/// The drip points of an area's runoff, made on the loader thread
+/// (`prebuild`).
+pub struct RunoffPoints(Vec<Point>);
+
+/// The drip points of `scene`'s runoff, made off the main thread when the
+/// area loads, after its rain map (`viewer::module_scene_with`). None in an
+/// area whose look file has no runoff.
+pub fn prebuild(scene: &LoadedScene) -> Option<std::sync::Arc<RunoffPoints>> {
+    if scene.rooms.is_empty() {
+        return None;
+    }
+    let look = scene.look.as_deref().and_then(read_look)?;
+    let exposure = RainExposure::of(scene.rain_map.clone());
+    Some(std::sync::Arc::new(RunoffPoints(build(
+        scene, &exposure, &look,
+    ))))
+}
+
 fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec<Point> {
     let started = std::time::Instant::now();
     let to_bevy = game_to_bevy();
@@ -928,21 +948,9 @@ pub struct RunoffParams {
     look: Vec4,
     ambient: Vec4,
     tint: Vec4,
-    /// x `Time::elapsed_secs`, the clock `rain_splashes` times its
-    /// splashes by.
-    clock: Vec4,
     cones: [RunoffCone; MAX_CONES],
     /// x 1 when the water takes the fog grid's light (`air_light.rs`), y its gain.
     grid: Vec4,
-}
-
-impl RunoffMaterial {
-    /// How much of the water runs now, against the look file's rain.
-    pub fn set_share(&mut self, share: f32) {
-        if self.params.clock.y != share {
-            self.params.clock.y = share;
-        }
-    }
 }
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
@@ -958,6 +966,8 @@ pub struct RunoffMaterial {
     air: Handle<Image>,
     #[storage(5, read_only, visibility(vertex))]
     air_params: Handle<ShaderBuffer>,
+    #[storage(6, read_only, visibility(vertex, fragment))]
+    clock: Handle<ShaderBuffer>,
 }
 
 impl Material for RunoffMaterial {
@@ -1029,6 +1039,8 @@ pub struct SheetMaterial {
     air: Handle<Image>,
     #[storage(5, read_only, visibility(vertex))]
     air_params: Handle<ShaderBuffer>,
+    #[storage(6, read_only, visibility(vertex, fragment))]
+    clock: Handle<ShaderBuffer>,
 }
 
 impl Material for SheetMaterial {
@@ -1193,7 +1205,6 @@ fn splash_slots(p: &Point, seed: f32, look: &RunoffLook) -> Vec<crate::rain_spla
 fn spawn_runoff(
     mut commands: Commands,
     scene: Res<SceneContent>,
-    exposure: Res<RainExposure>,
     old: Query<Entity, With<RunoffEntity>>,
     mut splashes: ResMut<crate::rain_splashes::ExtraSplashes>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -1207,14 +1218,13 @@ fn spawn_runoff(
     if !splashes.0.is_empty() {
         splashes.0 = Default::default();
     }
-    if scene.0.rooms.is_empty() {
-        return;
-    }
-    let module = crate::warmup::module_of(&scene.0.name);
-    let Some(look) = read_look(&module) else {
+    let Some(look) = scene.0.look.as_deref().and_then(read_look) else {
         return;
     };
-    let points = build(&scene.0, &exposure, &look);
+    // The loader walked the meshes (`prebuild`).
+    let Some(points) = scene.0.runoff.as_deref().map(|points| &points.0) else {
+        return;
+    };
     if points.is_empty() {
         return;
     }
@@ -1252,12 +1262,9 @@ fn spawn_runoff(
         ),
         ambient: look.ambient.extend(0.0),
         tint: look.tint.extend(1.0),
-        clock: Vec4::new(0.0, 1.0, 0.0, 0.0),
         cones: [RunoffCone::default(); MAX_CONES],
         grid: Vec4::new(
-            f32::from(u8::from(
-                crate::air_light::rain_light() == crate::air_light::RainLight::Grid,
-            )),
+            f32::from(u8::from(look.from_grid)),
             look.grid_gain,
             0.0,
             0.0,
@@ -1283,6 +1290,7 @@ fn spawn_runoff(
                 points: points_buffer.clone(),
                 air: crate::air_light::AIR_LIGHT,
                 air_params: crate::air_light::AIR_LIGHT_PARAMS,
+                clock: CLOCK,
             })),
             Transform::IDENTITY,
             Aabb::from_min_max(Vec3::splat(-1.0e4), Vec3::splat(1.0e4)),
@@ -1297,6 +1305,7 @@ fn spawn_runoff(
         points: points_buffer,
         air: crate::air_light::AIR_LIGHT,
         air_params: crate::air_light::AIR_LIGHT_PARAMS,
+        clock: CLOCK,
     });
     commands.spawn((
         Mesh3d(meshes.add(quads_mesh(points.len() as u32))),
@@ -1309,23 +1318,25 @@ fn spawn_runoff(
     ));
 }
 
-/// Hands the runoff the splash pass's clock each frame.
+/// Writes the runoff's clock (`CLOCK`) each frame it changes, in an area
+/// with runoff. The materials are left alone, so their bind groups are not
+/// made again.
 fn tick_clock(
-    time: Res<Time>,
-    runoff: Query<&MeshMaterial3d<RunoffMaterial>, With<RunoffEntity>>,
-    sheets: Query<&MeshMaterial3d<SheetMaterial>, With<RunoffEntity>>,
-    mut materials: ResMut<Assets<RunoffMaterial>>,
-    mut sheet_materials: ResMut<Assets<SheetMaterial>>,
+    runoff: Query<(), With<RunoffEntity>>,
+    (time, held): (Res<Time>, Res<console::AnimationTime>),
+    share: Res<RunoffShare>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    mut written: Local<Vec2>,
 ) {
-    for material in &runoff {
-        if let Some(mut material) = materials.get_mut(&material.0) {
-            material.params.clock.x = time.elapsed_secs();
-        }
+    if runoff.is_empty() {
+        return;
     }
-    for material in &sheets {
-        if let Some(mut material) = sheet_materials.get_mut(&material.0) {
-            material.params.clock.x = time.elapsed_secs();
-        }
+    let clock = Vec2::new(crate::scene::animation_seconds(&time, &held), share.0);
+    if clock != *written
+        && let Some(mut buffer) = buffers.get_mut(&CLOCK)
+    {
+        crate::shader_data::set(&mut buffer, &clock.extend(0.0).extend(0.0));
+        *written = clock;
     }
 }
 
@@ -1334,18 +1345,26 @@ pub struct RainRunoffPlugin;
 impl Plugin for RainRunoffPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_runoff.wesl", crate::shader_checks::wesl);
-        app.add_plugins((
-            MaterialPlugin::<RunoffMaterial>::default(),
-            MaterialPlugin::<SheetMaterial>::default(),
-        ))
-        .add_systems(
-            Update,
-            (
-                spawn_runoff
-                    .after(crate::rain::update_rain_map)
-                    .run_if(resource_exists_and_changed::<SceneContent>),
-                tick_clock,
-            ),
-        );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &CLOCK,
+                crate::shader_data::buffer_of(&Vec4::new(0.0, 1.0, 0.0, 0.0)),
+            );
+        app.init_resource::<RunoffShare>()
+            .add_plugins((
+                MaterialPlugin::<RunoffMaterial>::default(),
+                MaterialPlugin::<SheetMaterial>::default(),
+            ))
+            .add_systems(
+                Update,
+                (
+                    spawn_runoff
+                        .after(crate::rain::update_rain_map)
+                        .run_if(resource_exists_and_changed::<SceneContent>),
+                    tick_clock,
+                ),
+            );
     }
 }

@@ -27,15 +27,14 @@
 //! ones at the profile's `rain`, so an area looks exactly as its look file
 //! made it when it rains as hard as the look file says.
 //!
-//! A script's `rain` command (`console::RainSet`) sets the intensity on the
-//! film clock instead, whatever the roll gives, so a film can show the rain
-//! coming slowly.
+//! An area without a look file, or whose look file sets no air or weather,
+//! has no profile: its weather, its fog and its clear colour stay as the
+//! area file makes them.
 //!
-//! `KJK_RAIN_INTENSITY` sets how hard it rains when the roll gives rain.
-//! `KJK_WEATHER` forces the roll: `rain`, `clear`, or `roll` (the default).
-//! `KJK_WEATHER_ROLL_S` makes the roll come every that many seconds instead
-//! of every 300, to watch it change. `KJK_WEATHER_AIR=off` leaves every
-//! effect as the look file made it.
+//! Two switches are for tests and films (`docs/RUN.md`). `KJK_WEATHER`
+//! forces the roll of an area with a profile: `rain`, `snow`, `clear`, or
+//! `roll` (the default). `KJK_WEATHER_ROLL_S` makes the roll of such an area
+//! come every that many seconds instead of every 300, to watch it change.
 
 use asset_odyssey::module::AreaWeather;
 use asset_odyssey::weather::Fall;
@@ -160,9 +159,6 @@ pub struct WeatherProfile {
     /// the look file's rain and runoff, and the fog grid's drifting air all
     /// take it.
     pub wind: Vec3,
-    /// How hard it rains when the roll gives rain (0 to 1):
-    /// `KJK_RAIN_INTENSITY`, else `anchor`.
-    pub level: f32,
     /// The profile's own rain (`rain`, else the look file's): the rain at
     /// which a three-valued setting takes its middle value.
     pub anchor: f32,
@@ -198,14 +194,7 @@ pub struct WeatherProfile {
     pub pockets: Vec<Pocket>,
 }
 
-fn get_f32(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    item.as_float()
-        .map(|v| v as f32)
-        .or_else(|| item.as_integer().map(|v| v as f32))
-}
-
-fn number(value: &toml_edit::Value) -> Option<f32> {
+fn num(value: &toml_edit::Value) -> Option<f32> {
     value
         .as_float()
         .map(|v| v as f32)
@@ -218,9 +207,9 @@ fn colour_of(value: &toml_edit::Value) -> Option<Vec3> {
         return None;
     }
     Some(Vec3::new(
-        number(arr.get(0)?)?,
-        number(arr.get(1)?)?,
-        number(arr.get(2)?)?,
+        num(arr.get(0)?)?,
+        num(arr.get(1)?)?,
+        num(arr.get(2)?)?,
     ))
 }
 
@@ -228,11 +217,11 @@ fn colour_of(value: &toml_edit::Value) -> Option<Vec3> {
 /// downpour.
 fn number_curve(table: &toml_edit::Table, key: &str) -> Option<Curve<f32>> {
     let value = table.get(key)?.as_value()?;
-    if let Some(v) = number(value) {
+    if let Some(v) = num(value) {
         return Some(Curve::constant(v));
     }
     let arr = value.as_array()?;
-    let v: Vec<f32> = arr.iter().filter_map(number).collect();
+    let v: Vec<f32> = arr.iter().filter_map(num).collect();
     (v.len() == 3 && arr.len() == 3).then(|| Curve {
         clear: v[0],
         at_rain: v[1],
@@ -256,13 +245,12 @@ fn colour_curve(table: &toml_edit::Table, key: &str) -> Option<Curve<Vec3>> {
     })
 }
 
-/// The fog an area's surfaces are made with: the area file's, under the
-/// look file's `fog_*` values (as `scene::spawn_scene` makes it).
-pub fn made_fog(
-    scene: &crate::viewer::LoadedScene,
+/// The fog an area's surfaces are made with: the area file's `fog`, under
+/// the look file's `fog_*` values (`viewer::LoadedScene::area_light`).
+pub fn look_fog(
+    mut fog: Option<crate::material::Fog>,
     look: Option<&crate::look_file::AreaLook>,
 ) -> Option<crate::material::Fog> {
-    let mut fog = scene.area_light().fog;
     if let Some(look) = look
         && (look.fog_color.is_some() || look.fog_near.is_some() || look.fog_far.is_some())
     {
@@ -285,17 +273,6 @@ pub fn made_fog(
     fog
 }
 
-/// The area's light (`viewer::LoadedScene::area_light`), with its fog as
-/// its look file `look` sets it (`made_fog`).
-pub fn made_fog_light(
-    scene: &crate::viewer::LoadedScene,
-    look: Option<&crate::look_file::AreaLook>,
-) -> crate::material::AreaLight {
-    let mut light = scene.area_light();
-    light.fog = made_fog(scene, look);
-    light
-}
-
 /// The weather that `KJK_WEATHER` forces, if any.
 pub fn forced() -> Option<Fall> {
     match crate::live_env::var("KJK_WEATHER")
@@ -309,21 +286,8 @@ pub fn forced() -> Option<Fall> {
     }
 }
 
-/// Whether the weather sets the effects (`KJK_WEATHER_AIR`, on unless `off`).
-fn enabled() -> bool {
-    static ON: crate::live_env::Cached<bool> = crate::live_env::Cached::new();
-    ON.get(|| {
-        !matches!(
-            crate::live_env::var("KJK_WEATHER_AIR")
-                .as_deref()
-                .map(str::trim),
-            Some("off" | "0" | "false")
-        )
-    })
-}
-
-/// How often the weather is rolled again, in milliseconds
-/// (`KJK_WEATHER_ROLL_S`, else the executable's 300 s).
+/// How often the weather of an area with a profile is rolled again, in
+/// milliseconds (`KJK_WEATHER_ROLL_S`, else the executable's 300 s).
 pub fn roll_ms() -> u64 {
     static ROLL: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *ROLL.get_or_init(|| {
@@ -335,43 +299,20 @@ pub fn roll_ms() -> u64 {
     })
 }
 
-/// How hard it rains when the roll gives rain: `KJK_RAIN_INTENSITY`, else
-/// the profile's own.
-fn level_override() -> Option<f32> {
-    std::env::var("KJK_RAIN_INTENSITY")
-        .ok()
-        .and_then(|v| v.trim().parse::<f32>().ok())
-        .map(|v| v.clamp(0.0, 1.0))
-}
-
-/// The rain amount at intensity `r` (`remaster::LookFile::rain_amount`).
-pub fn rain_amount(r: f32) -> f32 {
-    2.5 * r.max(0.0).powf(1.8)
-}
-
-/// How wet surfaces are at rain amount `amount`, against fully wet
-/// (`remaster::load_look`'s scaling). Dry when it does not rain.
-fn wet_share(amount: f32) -> f32 {
-    (0.25 + amount).min(1.0) * (amount / 0.05).clamp(0.0, 1.0)
-}
-
-/// How full the puddles are at rain amount `amount`, against the look
-/// file's `water_amount` (`remaster::load_look`'s scaling).
-fn puddle_fill(amount: f32) -> f32 {
-    0.4 + 0.6 * amount.min(1.0) + 0.1 * (amount - 1.0).max(0.0)
-}
+use crate::look_file::{number, puddle_fill, rain_amount, wet_share};
 
 impl WeatherProfile {
-    /// The profile of `scene`, with its look file `look` and that file's
-    /// table `doc`.
+    /// The profile of `scene`, with its look file's air and weather `look`
+    /// and that file's table `doc`.
     pub fn new(
         scene: &crate::viewer::LoadedScene,
-        look: Option<&crate::look_file::AreaLook>,
-        doc: Option<&toml_edit::Table>,
+        look: &crate::look_file::AreaLook,
+        doc: &toml_edit::Table,
     ) -> WeatherProfile {
+        let look = Some(look);
         let empty = toml_edit::Table::new();
         let own = doc
-            .and_then(|doc| doc.get("weather"))
+            .get("weather")
             .and_then(|v| v.as_table())
             .unwrap_or(&empty);
         let air = own
@@ -401,7 +342,7 @@ impl WeatherProfile {
             .and_then(|v| v.as_value())
             .and_then(|v| {
                 let arr = v.as_array()?;
-                Some(Vec2::new(number(arr.get(0)?)?, number(arr.get(1)?)?))
+                Some(Vec2::new(num(arr.get(0)?)?, num(arr.get(1)?)?))
             })
             .or_else(|| {
                 look.and_then(|look| look.rain.as_ref())
@@ -413,12 +354,11 @@ impl WeatherProfile {
             .filter(|look| look.rain.is_some())
             .map(|look| look.rain_intensity)
             .unwrap_or(0.6);
-        let anchor = get_f32(own, "rain")
+        let anchor = number(own, "rain")
             .map(|v| v.clamp(0.0, 1.0))
             .unwrap_or(authored);
-        let level = level_override().unwrap_or(anchor);
         let rains = chances.rain > 0 || chances.snow > 0;
-        let fog = made_fog(scene, look);
+        let fog = scene.area_light().fog;
         let grid_density = look
             .and_then(|look| look.fog_grid.as_ref())
             .map_or(crate::fog_grid::FogGridLook::default().density, |g| {
@@ -444,10 +384,14 @@ impl WeatherProfile {
         });
         let fog_near = number_curve(own, "fog_near").unwrap_or_else(|| follows(near, 1.4, 0.7));
         let fog_far = number_curve(own, "fog_far").unwrap_or_else(|| follows(far, 1.5, 0.7));
-        let fog_colour = colour_curve(own, "fog_colour").unwrap_or(Curve::constant(fog_rgb));
+        let fog_colour = colour_curve(own, "fog_colour")
+            .or_else(|| colour_curve(own, "fog_color"))
+            .unwrap_or(Curve::constant(fog_rgb));
         let hf = look.map_or(0.0, |look| look.height_fog_density);
         let height_fog = number_curve(own, "height_fog").unwrap_or_else(|| follows(hf, 0.5, 1.4));
-        let colour = colour_curve(own, "colour").unwrap_or(Curve::constant(air.colour()));
+        let colour = colour_curve(own, "colour")
+            .or_else(|| colour_curve(own, "color"))
+            .unwrap_or(Curve::constant(air.colour()));
         let ambient = colour_curve(own, "ambient").unwrap_or(Curve::constant(Vec3::ZERO));
         let sun = number_curve(own, "sun").unwrap_or(Curve::constant(0.0));
         let to_bevy = game_to_bevy();
@@ -463,14 +407,14 @@ impl WeatherProfile {
                 };
                 pockets.push(Pocket {
                     at: to_bevy * at,
-                    radius: get_f32(entry, "radius").unwrap_or(6.0).max(0.5),
-                    height: get_f32(entry, "height").unwrap_or(0.0).max(0.0),
-                    density: get_f32(entry, "density").unwrap_or(0.02).max(0.0),
+                    radius: number(entry, "radius").unwrap_or(6.0).max(0.5),
+                    height: number(entry, "height").unwrap_or(0.0).max(0.0),
+                    density: number(entry, "density").unwrap_or(0.02).max(0.0),
                 });
             }
         }
         // Steam plumes add density where they stand.
-        let steam = get_f32(own, "steam").unwrap_or(0.0).max(0.0);
+        let steam = number(own, "steam").unwrap_or(0.0).max(0.0);
         if steam > 0.0
             && let Some(look) = look
         {
@@ -488,10 +432,9 @@ impl WeatherProfile {
             air,
             chances,
             wind,
-            level,
             anchor,
             authored,
-            rise_s: get_f32(own, "rise").unwrap_or(6.0).max(0.1),
+            rise_s: number(own, "rise").unwrap_or(6.0).max(0.1),
             density,
             fog_near,
             fog_far,
@@ -500,11 +443,11 @@ impl WeatherProfile {
             colour,
             ambient,
             sun,
-            height_floor: get_f32(own, "height_floor")
+            height_floor: number(own, "height_floor")
                 .or_else(|| look.map(|look| look.height_fog_floor_y))
                 .unwrap_or(0.0),
-            height_scale: get_f32(own, "height_scale").unwrap_or(0.0).max(0.0),
-            wisps: get_f32(own, "wisps").unwrap_or(0.0).clamp(0.0, 1.0),
+            height_scale: number(own, "height_scale").unwrap_or(0.0).max(0.0),
+            wisps: number(own, "wisps").unwrap_or(0.0).clamp(0.0, 1.0),
             pockets,
         }
     }
@@ -589,16 +532,17 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
     *now = AirNow::default();
     // An area without a look file has no profile, so its weather, its fog
     // and its clear colour stay as the area file makes them.
-    let module = crate::warmup::module_of(&scene.0.name);
-    let doc = (!scene.0.name.is_empty())
-        .then(|| crate::look_file::load(&module))
-        .flatten();
-    let Some(doc) = doc else {
+    let Some((file, look)) = scene
+        .0
+        .look
+        .as_deref()
+        .and_then(|file| Some((file, file.area.as_ref()?)))
+    else {
         *area = AreaProfile::default();
         return;
     };
-    let look = Some(crate::look_file::area_of(doc.as_table()));
-    let profile = WeatherProfile::new(&scene.0, look.as_ref(), Some(doc.as_table()));
+    let module = crate::warmup::module_of(&scene.0.name);
+    let profile = WeatherProfile::new(&scene.0, look, &file.table);
     let sun = scene
         .0
         .probes
@@ -608,19 +552,19 @@ fn load(scene: Res<SceneContent>, mut area: ResMut<AreaProfile>, mut now: ResMut
         "weather: {} air {:?}, rain {:.2} (look tuned for {:.2}), chances rain {} snow {}, wind {:.1} m/s, density {:?}, fog {:?}, {} pockets",
         module,
         profile.air,
-        profile.level,
+        profile.anchor,
         profile.authored,
         profile.chances.rain,
         profile.chances.snow,
         profile.wind.length(),
         profile.density,
-        made_fog(&scene.0, look.as_ref()),
+        scene.0.area_light().fog,
         profile.pockets.len()
     );
     *area = AreaProfile {
-        made_fog: made_fog(&scene.0, look.as_ref()),
-        made_height_fog: look.as_ref().map_or(0.0, |l| l.height_fog_density),
-        look_rain: look.as_ref().is_some_and(|l| l.rain.is_some()),
+        made_fog: scene.0.area_light().fog,
+        made_height_fog: look.height_fog_density,
+        look_rain: look.rain.is_some(),
         profile: Some(profile),
         sun,
     };
@@ -637,27 +581,24 @@ fn step(
     mut intensity: ResMut<RainIntensity>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     map_params: Res<crate::rain::MapParams>,
-    mut clear: Option<ResMut<ClearColor>>,
+    mut clear: Option<ResMut<crate::scene::AreaFogColor>>,
     mut rains: Option<ResMut<Assets<crate::rain_fall::RainMaterial>>>,
-    mut runoff: Option<ResMut<Assets<crate::rain_runoff::RunoffMaterial>>>,
+    mut runoff: Option<ResMut<crate::rain_runoff::RunoffShare>>,
     (mut facts, dump_due): (ResMut<console::DumpFacts>, Res<console::DumpDue>),
 ) {
     let Some(profile) = area.profile.as_ref() else {
         return;
     };
-    if !enabled() {
-        return;
-    }
     let fall = weather.weather.fall;
     now.fall = fall;
     let target = if fall == Fall::Rain {
-        profile.level
+        profile.anchor
     } else {
         0.0
     };
     // The air in a room the area keeps dry has none of the rain's mist.
     let air_target = if fall != Fall::None && !weather.indoors {
-        profile.level
+        profile.anchor
     } else {
         0.0
     };
@@ -729,12 +670,12 @@ fn step(
         full.fog_shift = params.fog_shift;
         crate::shader_data::set(&mut buffer, &full);
         now.last_params = Some(params);
-        // The world is cleared to the fog's colour (`scene::clear_to_fog`).
+        // The world is cleared to the fog's colour, in the encoding the
+        // frame takes (`rolloff::sync_clear_color`).
         if let Some(clear) = clear.as_deref_mut()
             && let Some(f) = fog
         {
-            let c = Vec3::from(f.color) + shift;
-            let want = Color::srgb(c.x, c.y, c.z);
+            let want = (Vec3::from(f.color) + shift).to_array();
             if clear.0 != want {
                 clear.0 = want;
             }
@@ -743,8 +684,10 @@ fn step(
             material.set_amount(amount);
         }
         let share = ratio(amount, made_amount).min(1.0);
-        for (_, material) in runoff.iter_mut().flat_map(|r| r.iter_mut()) {
-            material.set_share(share);
+        // The drops and the sheets of the runoff share one clock
+        // (`rain_runoff::CLOCK`).
+        if let Some(runoff) = runoff.as_deref_mut() {
+            runoff.0 = share;
         }
     }
 
@@ -757,7 +700,6 @@ fn step(
                 "intensity": now.intensity,
                 "air_intensity": now.air_intensity,
                 "indoors": weather.indoors,
-                "level": profile.level,
                 "anchor": level,
                 "authored": profile.authored,
                 "amount": amount,

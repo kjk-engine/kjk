@@ -1251,7 +1251,8 @@ fn area_has(
 }
 
 /// The resolution page's choices, for the screen the window is on now. Also
-/// the anti-aliasing choices and Shadows at Ultra this machine offers, and
+/// the anti-aliasing choices, Shadows at Ultra and Volumetrics at Ultra this
+/// machine offers in this area, and
 /// Lighting at Enhanced Lightmaps where the lighting download is installed.
 fn offer(
     windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
@@ -1260,6 +1261,7 @@ fn offer(
     temporal: Option<Res<crate::temporal::Temporal>>,
     screen_modes: Res<ScreenModes>,
     rays: Option<Res<crate::ray_structures::RayQueries>>,
+    fog_grid: Option<Res<crate::fog_grid::FogGridArea>>,
 ) {
     let Some(mut ui) = ui else {
         return;
@@ -1268,6 +1270,12 @@ fn offer(
     let ultra = rays.is_some_and(|rays| rays.available);
     if ui.vm.ultra_shadows != ultra {
         ui.vm.ultra_shadows = ultra;
+    }
+    // Volumetrics at Ultra, where it also draws something High does not:
+    // in an area with a fog grid.
+    let ultra_air = ultra && fog_grid.is_some_and(|grid| grid.tuning().is_some());
+    if ui.vm.ultra_volumetrics != ultra_air {
+        ui.vm.ultra_volumetrics = ultra_air;
     }
     // Lighting at Enhanced Lightmaps, where the lighting download is
     // installed for the game being played.

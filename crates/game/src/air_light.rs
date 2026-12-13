@@ -10,12 +10,10 @@
 //! dim. The grid is drawn after the rain, so the rain reads the grid of the
 //! frame before, with that frame's camera (`AirLightParams`).
 //!
-//! `KJK_RAIN_LIGHT` chooses where the rain takes its light from: `grid` (the
-//! default) from this grid, `screen` from the frame drawn round each drop,
-//! as before. Where the fog grid does not run, the rain takes the frame's
-//! light in either case.
-
-use std::sync::OnceLock;
+//! The look file's `[rain]` table chooses where the rain takes its light
+//! from (`light`): `grid` (the default) from this grid, `screen` from the
+//! frame drawn round each drop. Where the fog grid does not run, the rain
+//! takes the frame's light in either case.
 
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::ImageSampler;
@@ -47,30 +45,8 @@ pub struct AirLightParams {
 /// The size in bytes of `AirLightParams` as the shader reads it.
 pub const PARAMS_BYTES: usize = 64 + 32;
 
-/// Where the rain takes its light from (`KJK_RAIN_LIGHT`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RainLight {
-    /// The fog grid's light in the air.
-    Grid,
-    /// The frame drawn round each drop.
-    Screen,
-}
-
-pub fn rain_light() -> RainLight {
-    static MODE: OnceLock<RainLight> = OnceLock::new();
-    *MODE.get_or_init(|| {
-        match std::env::var("KJK_RAIN_LIGHT")
-            .map(|value| value.trim().to_ascii_lowercase())
-            .as_deref()
-        {
-            Ok("screen") => RainLight::Screen,
-            _ => RainLight::Grid,
-        }
-    })
-}
-
 /// The empty grid, until the fog grid's first frame fills it.
-fn empty_grid(size: UVec3) -> Image {
+pub(crate) fn empty_grid(size: UVec3) -> Image {
     let mut image = Image::new_uninit(
         Extent3d {
             width: size.x,
