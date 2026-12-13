@@ -1279,8 +1279,10 @@ pub struct LobbyView {
     pub companions: Vec<LobbyCompanionView>,
     /// The three player slots, the host's first.
     pub slots: [Option<LobbySlotView>; 3],
-    /// Where friends join ("192.168.1.20 : 7777"), shown to the host.
+    /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
+    /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.
+    pub join_code: Option<String>,
     /// Steam is running, so Invite Friends is offered.
     pub steam: bool,
 }
