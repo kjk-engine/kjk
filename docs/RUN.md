@@ -17,6 +17,9 @@ KJK_AA=taa KJK_MOTION_DEBUG=1 kjk …   # the motion vectors TAA/DLSS read, draw
 KJK_DEPTH_PREPASS=none kjk …          # sets the depth prepass's coverage for the run (none or full) in place of the GPU load check. The old value rooms now gives full. TAA, the upscalers and ambient occlusion still get the full one (`game::prepasses`, docs/PREPASSES.md)
 KJK_SHADOW_TILES=off kjk …            # Shadows at High without shadow tiles: capsules and boxes only
 KJK_CHECKED_SHADERS=1 kjk …           # kjk's own shaders compiled with wgpu's runtime checks: every array index clamped and every loop bounded (`game::shader_checks`); 0 turns them off
+KJK_SHADER_DIR=src kjk …              # kjk's shaders read from this checkout's crates/game/src instead of the copies built in (or from any folder named), and compiled again while kjk runs when a file changes (`game::shader_checks`)
+KJK_PASS_TIMES=1 kjk …                # each timed pass's GPU time logged as a mean over 100 frames; KJK_PASS_TIMES_WINDOW=30 takes the mean over 30 (`game::pass_times`)
+KJK_PERF_SERVE=folder kjk …           # kjk runs as the perf server, taking jobs from that folder; KJK_PERF_PASSES=128 times up to 128 passes a frame (96 by default), and KJK_PERF_DUMP=10 logs the raw timestamps of 10 frames. The client is perf-job (crates/perf_job/README.md)
 KJK_MERGE_ROOMS=off kjk …             # each room part drawn on its own: a room's still, opaque parts that share a material are otherwise drawn as one mesh (`game::scene`)
 KJK_MERGE_CELL_M=8 kjk …              # a room's merged meshes split into squares of this many metres, for a bench; 0, the default, keeps one mesh per material for the whole room
 KJK_MERGE_PROPS=off kjk …             # each placeable part drawn on its own: a placeable's still, opaque parts that share a material are otherwise drawn as one mesh
@@ -445,7 +448,12 @@ has no GPU timings at all.
 Three switches change how kjk runs, to measure against.
 
 `KJK_EXEC` names the schedules that run on one thread. By default these
-are `main,render,graph`. With `none`, Bevy's multithreaded executor runs
+are `allmain,render,graph`. `main` names the main app's `First`,
+`PreUpdate`, `Update`, `PostUpdate` and `Last`. `allmain` names every
+schedule of the main app's frame: `main`'s five, the fixed-step
+schedules, `StateTransition`, `SpawnScene` and the others. The startup
+schedules are never run on one thread. `main,render,graph` was the default
+before December 2026. With `none`, Bevy's multithreaded executor runs
 every schedule. On macOS, a run with a window keeps `render`
 multithreaded, because its surface is made on the main thread.
 

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, OnceLock, RwLock};
 
 /// The server's values: `Some` sets a setting, `None` unsets it.
 static OVERRIDES: RwLock<BTreeMap<String, Option<String>>> = RwLock::new(BTreeMap::new());
@@ -40,8 +40,12 @@ pub(crate) fn set(values: BTreeMap<String, Option<String>>) {
 }
 
 /// A value made from settings, made again only after the server changes
-/// them.
-pub struct Cached<T>(Mutex<Option<(u64, T)>>);
+/// them. Until the server first changes them, which a player's run never
+/// does, the value is read without a lock.
+pub struct Cached<T> {
+    first: OnceLock<T>,
+    later: Mutex<Option<(u64, T)>>,
+}
 
 impl<T: Clone> Default for Cached<T> {
     fn default() -> Self {
@@ -51,12 +55,18 @@ impl<T: Clone> Default for Cached<T> {
 
 impl<T: Clone> Cached<T> {
     pub const fn new() -> Self {
-        Cached(Mutex::new(None))
+        Cached {
+            first: OnceLock::new(),
+            later: Mutex::new(None),
+        }
     }
 
     pub fn get(&self, make: impl FnOnce() -> T) -> T {
         let now = generation();
-        let Ok(mut slot) = self.0.lock() else {
+        if now == 0 {
+            return self.first.get_or_init(make).clone();
+        }
+        let Ok(mut slot) = self.later.lock() else {
             return make();
         };
         match &*slot {

@@ -1004,17 +1004,19 @@ pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
 /// The weapon a character has out: its sheet's in the hand its fighter
 /// uses, as the sim reads it.
 pub fn weapon(entity: &EntityState, objects: &Instances) -> Weapon {
+    match sheet_opt(entity, objects) {
+        Some(sheet) => weapon_in_hand(entity, sheet),
+        None => weapon_in_hand(entity, &Sheet::commoner()),
+    }
+}
+
+/// The weapon of `sheet` in the hand the character's fighter uses.
+fn weapon_in_hand(entity: &EntityState, sheet: &Sheet) -> Weapon {
     let hand = entity
         .fighter
         .as_ref()
         .map_or(0, |f| usize::from(f.hand.min(1)));
-    match sheet_opt(entity, objects) {
-        Some(sheet) => sheet.weapons[hand].unwrap_or(sheet.main_weapon()),
-        None => {
-            let sheet = Sheet::commoner();
-            sheet.weapons[hand].unwrap_or(sheet.main_weapon())
-        }
-    }
+    sheet.weapons[hand].unwrap_or(sheet.main_weapon())
 }
 
 /// Borrowed reference to a character's sheet when present on the entity or its
@@ -5019,11 +5021,7 @@ impl Cast {
                         &fallback_sheet
                     }
                 };
-                let hand = entity
-                    .fighter
-                    .as_ref()
-                    .map_or(0, |f| usize::from(f.hand.min(1)));
-                let out = held.weapons[hand].unwrap_or(held.main_weapon());
+                let out = weapon_in_hand(entity, held);
                 let gun_sig = held.weapons.map(|w| w.map(|w| w.base_item));
                 if member.figure.gun_sig.is_some_and(|was| was != gun_sig) {
                     member.figure.shots = crate::recoil::Shots::NONE;

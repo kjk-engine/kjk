@@ -182,16 +182,6 @@ impl Pairs {
             end_of_pass_write_index: Some(self.first + pair * 2 + 1),
         }
     }
-
-    /// The timestamp writes of a compute pass, for the pair `pair`.
-    #[allow(dead_code)]
-    pub(crate) fn compute(&self, pair: u32) -> wgpu::ComputePassTimestampWrites<'_> {
-        wgpu::ComputePassTimestampWrites {
-            query_set: &self.set,
-            beginning_of_pass_write_index: Some(self.first + pair * 2),
-            end_of_pass_write_index: Some(self.first + pair * 2 + 1),
-        }
-    }
 }
 
 struct Inner {

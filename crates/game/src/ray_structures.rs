@@ -220,11 +220,6 @@ pub fn asked() -> Option<bool> {
 /// functions read it, as they cannot read a resource.
 static AVAILABLE: AtomicBool = AtomicBool::new(false);
 
-/// Whether the backend is Metal. It is set when the plugins finish. A
-/// merged structure's matrices are then written as Metal reads them
-/// (`matrix_bytes`).
-static METAL: AtomicBool = AtomicBool::new(false);
-
 /// Whether ray-traced acceleration structures are actively traced this frame
 /// (`RayQueries::traced`). Material specialization reads it alongside `available()`.
 static TRACED_IN_SHADERS: AtomicBool = AtomicBool::new(false);
@@ -267,6 +262,9 @@ pub struct RayQueries {
     /// pipelines compile (`lifecycle_view::SceneHold`). Structures are kept
     /// empty without rebuilding BLAS/TLAS until the hold lifts.
     pub held: bool,
+    /// The backend is Metal. A merged structure's matrices are then written
+    /// as Metal reads them (`matrix_bytes`).
+    pub metal: bool,
 }
 
 /// On a door's model root. Its meshes get structures as a placeable's do.
@@ -503,9 +501,9 @@ impl Plugin for RayStructuresPlugin {
             available: offered && asked() != Some(false),
             traced: false,
             held: false,
+            metal,
         };
         AVAILABLE.store(queries.available, Ordering::Relaxed);
-        METAL.store(metal, Ordering::Relaxed);
         info!(
             offered = queries.offered,
             metal,
@@ -1171,7 +1169,7 @@ fn geometries_per(device: &RenderDevice) -> usize {
 fn merged_parts(
     device: &RenderDevice,
     inputs: &[Input],
-    per: usize,
+    (per, metal): (usize, bool),
     label: &'static str,
 ) -> Vec<Part> {
     inputs
@@ -1179,7 +1177,6 @@ fn merged_parts(
         .enumerate()
         .map(|(at, chunk)| {
             let mut bytes = Vec::with_capacity(chunk.len() * MATRIX_BYTES as usize);
-            let metal = METAL.load(Ordering::Relaxed);
             for input in chunk {
                 bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
             }
@@ -1499,7 +1496,7 @@ fn settle_props(
 fn settle_rooms(
     merged: &mut MergedRooms,
     (rooms, generation): (&[RoomDraw], u64),
-    (frame, per): (u32, usize),
+    (frame, per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue): (&RenderDevice, &RenderQueue),
     surfaces: (&Buffer, &mut Buffer, &mut usize),
@@ -1538,7 +1535,7 @@ fn settle_rooms(
     if merged.built == Some(wanted) || frame.wrapping_sub(merged.since) < STABLE_FRAMES {
         return None;
     }
-    merged.parts = merged_parts(device, &inputs, per, "ray_structures_rooms");
+    merged.parts = merged_parts(device, &inputs, (per, metal), "ray_structures_rooms");
     merged.meshes = rooms.iter().map(|room| room.mesh).collect();
     merged.built = Some(wanted);
 
@@ -1848,7 +1845,7 @@ pub(crate) fn build(
     let room_inputs = settle_rooms(
         &mut structures.merged_rooms,
         (&rooms, structures.rooms_generation),
-        (frame, per),
+        (frame, per, queries.metal),
         buffers,
         (&device, &queue),
         (

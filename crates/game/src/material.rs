@@ -1063,8 +1063,9 @@ impl Plugin for OdysseyMaterialPlugin {
         );
         // The same source under a second name. A shader registered under
         // the first name would replace the particles' own.
-        let listed_quads = crate::shader_checks::wesl(
+        let listed_quads = crate::shader_checks::wesl_from(
             include_str!("particles.wesl"),
+            "particles.wesl",
             "particles_listed_quads.wesl",
         );
         let _ = app

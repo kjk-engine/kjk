@@ -24,7 +24,7 @@ use bevy::prelude::*;
 use bevy::shader::{Shader, ValidateShader};
 use bevy::time::common_conditions::on_real_timer;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 /// Whether kjk's shaders are compiled with wgpu's runtime checks.
@@ -53,40 +53,41 @@ pub fn wesl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl AsRef<
     let name = std::path::Path::new(path)
         .file_name()
         .map_or_else(|| path.into(), |name| name.to_string_lossy());
+    wesl_from(source, &name, &name)
+}
+
+/// A kjk shader registered as `name` whose source is the file `file`, for a
+/// source registered a second time under another name.
+pub fn wesl_from(
+    source: impl Into<std::borrow::Cow<'static, str>>,
+    file: &str,
+    name: &str,
+) -> Shader {
     let source = source.into();
-    seed(&name, &source);
-    match from_disk(&name) {
-        Some(source) => shader(source, &name),
-        None => shader(source, &name),
+    seed(file, &source);
+    match from_disk(file, name) {
+        Some(source) => shader(source, name),
+        None => shader(source, name),
     }
 }
 
 /// The perf server's shader folder starts empty, and each shader the game
 /// loads is written there from the copy built into the program. The folder
 /// then holds the shaders of the binary that runs, on every machine.
-fn seed(name: &str, source: &str) {
-    if std::env::var_os("KJK_PERF_SERVE").is_none() {
+fn seed(file: &str, source: &str) {
+    if crate::perf_server::folder().is_none() {
         return;
     }
     let Some(dir) = shader_dir() else {
         return;
     };
-    let file = dir.join(file_name(name));
+    let file = dir.join(file);
     if file.is_file() {
         return;
     }
     let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, source));
     if let Err(error) = written {
         warn!("perf server: {} not written: {error}", file.display());
-    }
-}
-
-/// The file a shader registered as `name` is read from.
-fn file_name(name: &str) -> &str {
-    // The particles' shader is registered a second time under this name.
-    match name {
-        "particles_listed_quads.wesl" => "particles.wesl",
-        name => name,
     }
 }
 
@@ -116,25 +117,25 @@ pub fn shader_dir() -> Option<&'static Path> {
 /// its file, and the time the file was last written when it was read.
 static ON_DISK: Mutex<Vec<(String, PathBuf, SystemTime)>> = Mutex::new(Vec::new());
 
-/// A shader's source from `shader_dir`, or `None` when the folder is not
-/// set or has no such file.
-fn from_disk(name: &str) -> Option<String> {
+/// Locks a mutex of this module. A thread that panicked while holding it
+/// left only whole entries, so the lock is taken all the same.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The source of the file `file` of `shader_dir`, for the shader registered
+/// as `name`, or `None` when the folder is not set or has no such file.
+fn from_disk(file: &str, name: &str) -> Option<String> {
     let dir = shader_dir()?;
-    let file = dir.join(file_name(name));
+    let file = dir.join(file);
     let read = std::fs::read_to_string(&file).and_then(|source| {
         let written = std::fs::metadata(&file)?.modified()?;
         Ok((source, written))
     });
     match read {
         Ok((source, written)) => {
-            ON_DISK
-                .lock()
-                .unwrap()
-                .push((name.to_owned(), file, written));
-            IN_USE
-                .lock()
-                .unwrap()
-                .insert(name.to_owned(), source.clone());
+            lock(&ON_DISK).push((name.to_owned(), file, written));
+            lock(&IN_USE).insert(name.to_owned(), source.clone());
             Some(source)
         }
         Err(err) => {
@@ -177,8 +178,8 @@ pub(crate) fn use_folder(dir: Option<&Path>, shaders: &mut Assets<Shader>) -> Ve
     let Some(base) = shader_dir() else {
         return Vec::new();
     };
-    let on_disk = ON_DISK.lock().unwrap();
-    let mut in_use = IN_USE.lock().unwrap();
+    let on_disk = lock(&ON_DISK);
+    let mut in_use = lock(&IN_USE);
     let mut changed = Vec::new();
     for (name, file, _) in on_disk.iter() {
         let Some(file_name) = file.file_name() else {
@@ -221,7 +222,7 @@ fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
 }
 
 fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
-    let mut on_disk = ON_DISK.lock().unwrap();
+    let mut on_disk = lock(&ON_DISK);
     for (name, file, seen) in on_disk.iter_mut() {
         let Ok(written) = std::fs::metadata(&*file).and_then(|meta| meta.modified()) else {
             continue;
@@ -234,7 +235,7 @@ fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
         };
         *seen = written;
         replace(&mut shaders, name, &source);
-        IN_USE.lock().unwrap().insert(name.clone(), source);
+        lock(&IN_USE).insert(name.clone(), source);
         info!("KJK_SHADER_DIR: {name} changed and is compiled again");
     }
 }

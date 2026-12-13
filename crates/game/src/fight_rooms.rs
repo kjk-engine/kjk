@@ -130,10 +130,8 @@ pub(crate) struct FightRooms {
     /// `GpuLight::unseen`'s bits.
     unseen: Vec<UVec4>,
     /// Each room's walkable floor: its lowest and highest corner, game
-    /// space. `None` for a room with no floor.
-    floors: Vec<Option<(Vec3, Vec3)>>,
-    /// Per-room 2D triangle grid matching `floors`.
-    floor_grids: Vec<Option<FloorGrid>>,
+    /// space, and a grid of its triangles. `None` for a room with no floor.
+    floors: Vec<Option<(Vec3, Vec3, FloorGrid)>>,
     /// Each room's model's lowest and highest corner, game space.
     bounds: Vec<Option<(Vec3, Vec3)>>,
 }
@@ -152,28 +150,24 @@ impl FightRooms {
                 UVec4::from_array(bits)
             })
             .collect();
-        let floors: Vec<Option<(Vec3, Vec3)>> = rooms
+        let floors = rooms
             .iter()
             .map(|room| {
-                room.floor
+                let span = room
+                    .floor
                     .iter()
                     .flatten()
                     .map(|corner| Vec3::from_array(*corner))
                     .fold(None, |span, corner| match span {
                         None => Some((corner, corner)),
                         Some((low, high)) => Some((corner.min(low), corner.max(high))),
-                    })
+                    });
+                span.map(|(low, high)| (low, high, FloorGrid::build(&room.floor, low, high)))
             })
-            .collect();
-        let floor_grids = rooms
-            .iter()
-            .zip(&floors)
-            .map(|(room, span)| span.map(|(low, high)| FloorGrid::build(&room.floor, low, high)))
             .collect();
         FightRooms {
             unseen,
             floors,
-            floor_grids,
             bounds: bounds.to_vec(),
         }
     }
@@ -194,33 +188,21 @@ impl FightRooms {
     pub(crate) fn room_of(&self, rooms: &[RoomView], at: Vec3) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
         for (index, room) in rooms.iter().enumerate() {
-            let Some(Some((low, high))) = self.floors.get(index) else {
+            let Some(Some((low, high, grid))) = self.floors.get(index) else {
                 continue;
             };
             let over = at.x >= low.x && at.x <= high.x && at.y >= low.y && at.y <= high.y;
             if !over || low.z > at.z + FLOOR_ABOVE_LIGHT || high.z < at.z - FLOOR_BELOW_LIGHT {
                 continue;
             }
-            if let Some(Some(grid)) = self.floor_grids.get(index) {
-                for &tri_idx in grid.cell_tris(at.x, at.y) {
-                    let [a, b, c] = room.floor[tri_idx as usize];
-                    let Some(z) = crate::scene::height_at(a, b, c, at.x, at.y) else {
-                        continue;
-                    };
-                    let near = z <= at.z + FLOOR_ABOVE_LIGHT && z >= at.z - FLOOR_BELOW_LIGHT;
-                    if near && best.is_none_or(|(_, top)| z > top) {
-                        best = Some((index, z));
-                    }
-                }
-            } else {
-                for [a, b, c] in &room.floor {
-                    let Some(z) = crate::scene::height_at(*a, *b, *c, at.x, at.y) else {
-                        continue;
-                    };
-                    let near = z <= at.z + FLOOR_ABOVE_LIGHT && z >= at.z - FLOOR_BELOW_LIGHT;
-                    if near && best.is_none_or(|(_, top)| z > top) {
-                        best = Some((index, z));
-                    }
+            for &tri_idx in grid.cell_tris(at.x, at.y) {
+                let [a, b, c] = room.floor[tri_idx as usize];
+                let Some(z) = crate::scene::height_at(a, b, c, at.x, at.y) else {
+                    continue;
+                };
+                let near = z <= at.z + FLOOR_ABOVE_LIGHT && z >= at.z - FLOOR_BELOW_LIGHT;
+                if near && best.is_none_or(|(_, top)| z > top) {
+                    best = Some((index, z));
                 }
             }
         }

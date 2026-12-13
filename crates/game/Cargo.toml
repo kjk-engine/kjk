@@ -78,7 +78,7 @@ sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], option
 
 # The step thread's priority on macOS (`src/sim_worker.rs`), the local
 # time zone that the save screens show a save's time in (`src/save_view.rs`),
-# and the perf server's memory readings on macOS and Linux (`src/perf_server.rs`).
+# and the perf server's per-thread CPU time on macOS and Linux (`src/perf_server.rs`).
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
