@@ -173,7 +173,9 @@ pub fn precise_shot_damage(rank: u8) -> i32 {
 
 /// Precise Shot I–V penalty to enemy blaster bolt deflection (`-2/-4/-6/-8/-10`).
 pub fn precise_shot_deflect_penalty(rank: u8) -> i32 {
-    [0, 2, 4, 6, 8, 10][usize::from(rank.min(5))]
+    i32::from(
+        combat_rules::deflect::precise_shot_penalty_by_rank_with_rules(rank, &rules::DEFAULTS),
+    )
 }
 
 /// TSL prestige weapon damage bonus: highest rank of Increase Combat Damage

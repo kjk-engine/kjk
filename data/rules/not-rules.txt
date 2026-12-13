@@ -1353,8 +1353,6 @@ crates/combat_rtwp/src/d20.rs IMMUNE_STUN  # IMMUNITY_TYPE_STUN bit in CombatShe
 crates/combat_rtwp/src/d20.rs K1  # game selector code for KOTOR 1 in CombatStepCtx::game
 crates/combat_rtwp/src/d20.rs MISS  # DealCombatBlow wire outcome code for a miss
 crates/combat_rtwp/src/d20.rs PARRIED  # DealCombatBlow wire outcome code for a parried attack
-crates/combat_rtwp/src/d20.rs POWER_FORCE_DEFLECTION  # spells.2da row number for KOTOR 2 Force Deflection
-crates/combat_rtwp/src/d20.rs POWER_FORCE_REDIRECTION  # spells.2da row number for KOTOR 2 Force Redirection
 crates/combat_rtwp/src/d20.rs SHEET_RES0_WOOKIEE  # bit flag packed in CombatSheetView::reserved[0] marking a Wookiee
 crates/combat_rtwp/src/d20.rs SHEET_RES1_ATTACK_SPLIT  # bit flag packed in CombatSheetView::reserved[1] marking split attack bonus fields
 crates/combat_rtwp/src/d20.rs TSL  # game selector code for KOTOR 2 in CombatStepCtx::game

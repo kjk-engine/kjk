@@ -40,10 +40,6 @@ pub mod outcome {
     pub const DODGED: u8 = 9;
 }
 
-/// TSL Force Deflection & Force Redirection `spells.2da` rows.
-const POWER_FORCE_DEFLECTION: u16 = 162;
-const POWER_FORCE_REDIRECTION: u16 = 163;
-
 /// The 13 damage types, as bit indices.
 const DAMAGE_TYPES: usize = 13;
 
@@ -143,13 +139,13 @@ pub fn helpless(summary: &SimActorSummary, game: u8) -> bool {
 /// Whether `att` stands within `target`'s front 180-degree hemisphere
 /// (`dot(target_facing, att_pos - target_pos) >= 0.0`).
 fn in_front_arc(att: &SimActorSummary, target: &SimActorSummary) -> bool {
-    let dx = att.pos_m[0] - target.pos_m[0];
-    let dy = att.pos_m[1] - target.pos_m[1];
-    if dx * dx + dy * dy <= 1e-8 {
-        return true;
-    }
     let (sin_y, cos_y) = collision::trig::sin_cos_deg(target.yaw_deg);
-    dx * cos_y + dy * sin_y >= 0.0
+    combat_rules::deflect::in_front_arc(
+        [att.pos_m[0], att.pos_m[1]],
+        [target.pos_m[0], target.pos_m[1]],
+        sin_y,
+        cos_y,
+    )
 }
 
 /// Whether `w`'s `versus_*` bonus applies against `target`.
@@ -820,65 +816,46 @@ fn check_bbd(
     attack_total: i32,
     game: u8,
 ) -> DeflectResult {
-    if debilitated(target.summary) {
-        return DeflectResult::None;
-    }
-    if game == TSL && att_weapon.reserved & WF_NON_DEFLECTABLE != 0 {
-        return DeflectResult::None;
-    }
     let rules = *host.rules();
     let w = &target.sheet.weapons[0];
-    let saber = present(w) && w.weapon_flags_ext & weapon_flags_ext::LIGHTSABER != 0;
-    let jd_rank = feats::rank_of(host, target.id, &feat_rows::JEDI_DEFENSE);
-    let has_force_deflect = game == TSL && host.has_power(target.id, POWER_FORCE_DEFLECTION);
-    let has_force_redirect = game == TSL && host.has_power(target.id, POWER_FORCE_REDIRECTION);
-    let front_arc = in_front_arc(att.summary, target.summary);
-    let saber_eligible = saber && jd_rank > 0 && front_arc;
-    if !saber_eligible && !has_force_deflect && !has_force_redirect {
-        return DeflectResult::None;
-    }
-    let wm_deflect = if game == TSL
-        && saber
-        && target.sheet.weapon_master_level > 0
-        && host.has_feat(target.id, feat_rows::WM_DEFLECT)
-    {
-        1 + i32::from(target.sheet.weapon_master_level.saturating_sub(1)) / 2
+    let has_saber = present(w) && w.weapon_flags_ext & weapon_flags_ext::LIGHTSABER != 0;
+    let game_enum = if game == TSL {
+        combat_rules::rows::Game::Tsl
     } else {
-        0
+        combat_rules::rows::Game::K1
     };
-    let jd_bonus = if saber {
-        [0, 0, 3, 6][usize::from(jd_rank.min(3))]
-    } else {
-        0
+    let input = combat_rules::deflect::ClassicBbdInput {
+        game: game_enum,
+        target_debilitated: debilitated(target.summary),
+        non_deflectable: att_weapon.reserved & WF_NON_DEFLECTABLE != 0,
+        has_saber,
+        front_arc: in_front_arc(att.summary, target.summary),
+        jd_rank: feats::rank_of(host, target.id, &feat_rows::JEDI_DEFENSE),
+        has_force_deflect: host.has_power(target.id, combat_rules::deflect::POWER_FORCE_DEFLECTION),
+        has_force_redirect: host
+            .has_power(target.id, combat_rules::deflect::POWER_FORCE_REDIRECTION),
+        has_wm_deflect: host.has_feat(target.id, feat_rows::WM_DEFLECT),
+        weapon_master_level: target.sheet.weapon_master_level,
+        target_bab: i32::from(target.sheet.bab),
+        saber_deflect: i32::from(w.deflect),
+        form_deflect: forms_tsl::deflect_bonus(target.sheet, game),
+        precise_shot_rank: feats::precise_shot_rank(host, att.id),
+        attack_total,
+        reflect_margin: rules.bbd_reflect_margin,
+        force_redirection_bonus: rules.bbd_force_redirection_bonus_tsl,
     };
-    let saber_bonus = if saber { i32::from(w.deflect) } else { 0 };
-    let form_bonus = forms_tsl::deflect_bonus(target.sheet, game);
-    let redirect_bonus = if has_force_redirect {
-        rules.bbd_force_redirection_bonus_tsl
-    } else {
-        0
-    };
-    let precise_penalty = if game == TSL {
-        feats::precise_shot_deflect_penalty(feats::precise_shot_rank(host, att.id))
-    } else {
-        0
-    };
-    let deflect_total = host.roll(20) as i32
-        + i32::from(target.sheet.bab)
-        + jd_bonus
-        + saber_bonus
-        + form_bonus
-        + wm_deflect
-        + redirect_bonus
-        - precise_penalty;
-    if deflect_total < attack_total {
-        return DeflectResult::None;
-    }
-    let can_reflect = saber_eligible || has_force_redirect;
-    if can_reflect && deflect_total >= attack_total + rules.bbd_reflect_margin {
-        DeflectResult::Reflected { deflect_total }
-    } else {
-        DeflectResult::Deflected { deflect_total }
+    match combat_rules::deflect::resolve_classic_bbd(
+        &input,
+        || host.roll(20) as i32,
+        &rules::DEFAULTS,
+    ) {
+        combat_rules::deflect::ClassicBbdOutcome::None => DeflectResult::None,
+        combat_rules::deflect::ClassicBbdOutcome::Deflected { deflect_total } => {
+            DeflectResult::Deflected { deflect_total }
+        }
+        combat_rules::deflect::ClassicBbdOutcome::Reflected { deflect_total } => {
+            DeflectResult::Reflected { deflect_total }
+        }
     }
 }
 

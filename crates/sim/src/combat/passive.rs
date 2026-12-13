@@ -90,21 +90,13 @@ pub fn deflect_penalty(feats: &Feats, weapon: &Weapon) -> i8 {
 
 /// [`deflect_penalty`] reading a live [`rules::RuleBook`].
 pub fn deflect_penalty_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> i8 {
-    if !weapon.delivery.ranged() {
-        return 0;
-    }
-    by_tier(
-        feats,
-        &feats::PRECISE_SHOT,
-        &book.feats.precise_shot.deflect_penalty,
-        0,
-    )
+    combat_rules::deflect::precise_shot_penalty_with_rules(feats, weapon.delivery.ranged(), book)
 }
 
 /// `deflect` (a weapon's deflection bonus) with `penalty` taken off
 /// (`deflect_penalty`), within the bonus's range.
 pub fn deflect_after(deflect: i8, penalty: i8) -> i8 {
-    deflect.saturating_sub(penalty)
+    combat_rules::deflect::deflect_after(deflect, penalty)
 }
 
 /// Close Combat and Improved Close Combat: their bonus to hit with a
@@ -402,14 +394,11 @@ pub fn deflect_bonus(sheet: &Sheet) -> i8 {
 
 /// [`deflect_bonus`] reading a live [`rules::RuleBook`].
 pub fn deflect_bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
-    if !sheet.feats.has(feats::DEFLECT) || sheet.weapon_master_level == 0 {
-        return 0;
-    }
-    let deflect = &book.feats.deflect;
-    let extra = (sheet.weapon_master_level - 1) / deflect.levels_per_step;
-    deflect
-        .base
-        .saturating_add(i8::try_from(extra).unwrap_or(i8::MAX))
+    combat_rules::deflect::weapon_master_deflect_realtime_with_rules(
+        sheet.feats.has(feats::DEFLECT),
+        sheet.weapon_master_level,
+        book,
+    )
 }
 
 /// Whole points of a KOTOR attack's `points` of damage type `row` its

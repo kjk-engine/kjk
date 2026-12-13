@@ -392,8 +392,6 @@ pub fn on_own_side(power: Power) -> bool {
 /// turns bolts without a lit lightsaber (`world::sabers::bolt_block`).
 pub mod deflection {
     use crate::combat::Sheet;
-    use crate::combat::saber::defence;
-    use crate::combat::spells::{FORCE_POWER_FORCE_REDIRECTION, FORCE_POWER_FORCE_REPULSION};
 
     /// What Force Redirection adds to the deflection bonus of every weapon
     /// `sheet` holds: nothing without it.
@@ -403,11 +401,7 @@ pub mod deflection {
 
     /// [`bonus`] reading a live [`rules::RuleBook`].
     pub fn bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
-        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            book.force.deflection.redirection_bonus
-        } else {
-            0
-        }
+        combat_rules::deflect::force_redirection_bonus_with_rules(&sheet.powers, book)
     }
 
     /// The bolt level `sheet` turns bolts at without a lightsaber, with
@@ -420,14 +414,7 @@ pub mod deflection {
 
     /// [`bolt_level`] reading a live [`rules::RuleBook`].
     pub fn bolt_level_with_rules(sheet: &Sheet, deflect: i8, book: &rules::RuleBook) -> u8 {
-        let [deflection, redirection] = book.force.deflection.level;
-        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            defence::bolt_level_with_rules(redirection, deflect, book)
-        } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
-            defence::bolt_level_with_rules(deflection, deflect, book).min(deflection)
-        } else {
-            0
-        }
+        combat_rules::deflect::force_bolt_level_with_rules(&sheet.powers, deflect, book)
     }
 
     /// Like `bolt_level`, rolling any remainder out of
@@ -443,14 +430,7 @@ pub mod deflection {
         rng: &mut crate::rng::SimRng,
         book: &rules::RuleBook,
     ) -> u8 {
-        let [deflection, redirection] = book.force.deflection.level;
-        if sheet.powers.has(FORCE_POWER_FORCE_REDIRECTION) {
-            defence::bolt_level_roll_with_rules(redirection, deflect, rng, book)
-        } else if sheet.powers.has(FORCE_POWER_FORCE_REPULSION) {
-            defence::bolt_level_roll_with_rules(deflection, deflect, rng, book).min(deflection)
-        } else {
-            0
-        }
+        combat_rules::deflect::force_bolt_level_roll_with_rules(&sheet.powers, deflect, rng, book)
     }
 }
 

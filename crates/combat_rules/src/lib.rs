@@ -5,5 +5,6 @@
 //! Where Classic combat and real-time combat differ, both versions live side
 //! by side with explicit names so each caller preserves its exact behaviour.
 
+pub mod deflect;
 pub mod forms;
 pub mod rows;

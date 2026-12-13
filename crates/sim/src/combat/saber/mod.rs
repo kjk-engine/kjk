@@ -734,7 +734,7 @@ impl Kit {
             tavion: 0,
             unlock_mask: 0,
             picks: sheet.picks.blades(),
-            jedi_defense: sheet.feats.count(&feats::JEDI_DEFENSE),
+            jedi_defense: combat_rules::deflect::jedi_defense_tier_realtime(&sheet.feats),
             force_jump: sheet.feats.count(&feats::FORCE_JUMP),
             dueling: sheet.feats.count(&feats::DUELING),
             throw: throw::level(&sheet.powers).map(|(level, row)| Throw {

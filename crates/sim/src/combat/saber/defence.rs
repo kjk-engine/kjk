@@ -319,8 +319,7 @@ pub fn bolt_level(defence: u8, deflect: i8) -> u8 {
 
 /// [`bolt_level`] reading a live [`rules::RuleBook`].
 pub fn bolt_level_with_rules(defence: u8, deflect: i8, book: &rules::RuleBook) -> u8 {
-    let level = i32::from(defence) + i32::from(deflect) / book.sabers.bolts.deflect_per_level;
-    level.clamp(0, 3) as u8
+    combat_rules::deflect::bolt_level_with_rules(defence, deflect, book)
 }
 
 /// Like `bolt_level`, turning any remainder out of `bolts::DEFLECT_PER_LEVEL`
@@ -336,16 +335,7 @@ pub fn bolt_level_roll_with_rules(
     rng: &mut SimRng,
     book: &rules::RuleBook,
 ) -> u8 {
-    let step = book.sabers.bolts.deflect_per_level;
-    let whole = i32::from(deflect) / step;
-    let rem = i32::from(deflect) % step;
-    let mut level = i32::from(defence) + whole;
-    if rem > 0 && level < 3 && rng.below(step as u32) < rem as u32 {
-        level += 1;
-    } else if rem < 0 && level > 0 && rng.below(step as u32) < (-rem) as u32 {
-        level -= 1;
-    }
-    level.clamp(0, 3) as u8
+    combat_rules::deflect::bolt_level_roll_with_rules(defence, deflect, rng, book)
 }
 
 /// Whether a holder with `defence` and `deflect` has a non-zero chance of
@@ -356,7 +346,7 @@ pub fn can_turn_bolt(defence: u8, deflect: i8) -> bool {
 
 /// [`can_turn_bolt`] reading a live [`rules::RuleBook`].
 pub fn can_turn_bolt_with_rules(defence: u8, deflect: i8, book: &rules::RuleBook) -> bool {
-    i32::from(defence) * book.sabers.bolts.deflect_per_level + i32::from(deflect) > 0
+    combat_rules::deflect::can_turn_bolt_with_rules(defence, deflect, book)
 }
 
 /// A level lower while the holder rises or backs away.
