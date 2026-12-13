@@ -341,13 +341,16 @@ pub fn resolve_inputs_with_indices(
 
     for &(load_index, pos) in sim_indices {
         let solved_mod = &solved[pos];
-        let mod_index = u16::try_from(load_index).map_err(|_| {
-            format!(
-                "Profile has more than {} sim mods, cannot assign input mod_index for {}",
-                u16::MAX,
-                solved_mod.manifest.id
-            )
-        })?;
+        let mod_index = u16::try_from(load_index)
+            .ok()
+            .filter(|&idx| idx < sim::hooks::BUILTIN_INDEX_BASE)
+            .ok_or_else(|| {
+                format!(
+                    "Profile has more than {} sim mods, cannot assign input mod_index for {}",
+                    sim::hooks::BUILTIN_INDEX_BASE,
+                    solved_mod.manifest.id
+                )
+            })?;
         let start_bit = next_bit;
         let mut mod_held = 0usize;
         for spec in &solved_mod.manifest.inputs {
@@ -467,13 +470,16 @@ pub fn resolve_sim_modes(
         let Some(section) = &manifest.sim else {
             continue;
         };
-        let mod_index = u16::try_from(load_index).map_err(|_| {
-            format!(
-                "Profile has more than {} sim mods, cannot assign a sim mode to {}",
-                u16::MAX,
-                manifest.id
-            )
-        })?;
+        let mod_index = u16::try_from(load_index)
+            .ok()
+            .filter(|&idx| idx < sim::hooks::BUILTIN_INDEX_BASE)
+            .ok_or_else(|| {
+                format!(
+                    "Profile has more than {} sim mods, cannot assign a sim mode to {}",
+                    sim::hooks::BUILTIN_INDEX_BASE,
+                    manifest.id
+                )
+            })?;
         let named = (section.replaces.iter().map(|stage| stage.as_str()))
             .chain(manifest.client_provides.iter().map(|caps| caps.as_str()));
         let mut caps = ModeCaps::NONE;

@@ -30,6 +30,12 @@ impl RegisteredMode {
         self.key.mod_index
     }
 
+    /// The mode's index as `u16`, if it fits.
+    #[inline]
+    pub fn mod_index_u16(&self) -> Option<u16> {
+        u16::try_from(self.key.mod_index).ok()
+    }
+
     /// Static identity and capability metadata for this mode.
     #[inline]
     pub fn description(&self) -> &ModeDescription {
@@ -112,6 +118,20 @@ impl CombatModeRegistry {
             .collect()
     }
 
+    /// Returns `(id, version)` pairs for all registered modes in deterministic
+    /// order.
+    pub fn mode_versions(&self) -> Vec<(String, String)> {
+        self.entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.description.id.clone(),
+                    entry.description.version.clone(),
+                )
+            })
+            .collect()
+    }
+
     /// Whether `self` and `other` share the same registered list, or are both
     /// empty.
     #[inline]
@@ -165,6 +185,30 @@ impl CombatModeRegistryBuilder {
             factory: Arc::new(factory),
         };
         self.register_entry(entry)
+    }
+
+    /// Registers a built-in native combat mode at its reserved `mod_index`
+    /// (`0xFF00..=0xFFFE`).
+    ///
+    /// Panics if `mod_index` is outside the reserved built-in range.
+    pub fn register_builtin<F>(&mut self, mod_index: u16, factory: F) -> Result<&mut Self, HookKey>
+    where
+        F: Fn() -> Box<dyn CombatMode> + Send + Sync + 'static,
+    {
+        assert!(
+            crate::is_builtin_index(mod_index),
+            "built-in combat mode index {mod_index:#06x} must lie in {:#06x}..={:#06x}",
+            crate::BUILTIN_INDEX_BASE,
+            crate::BUILTIN_INDEX_MAX
+        );
+        self.register(
+            HookKey {
+                priority: 0,
+                mod_index: u32::from(mod_index),
+                entry: 0,
+            },
+            factory,
+        )
     }
 
     /// Registers an existing [`RegisteredMode`], refusing a duplicate

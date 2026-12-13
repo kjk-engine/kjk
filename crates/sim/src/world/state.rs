@@ -283,10 +283,11 @@ impl SimWorld {
         world.init_resource::<MadeFaces>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
-        let hooks = match level.mods() {
+        let mut hooks = match level.mods() {
             Some(mods) => mods.hooks(),
             None => crate::hooks::Hooks::default(),
         };
+        hooks.merge_combat_modes(level.combat_modes());
         let mut mod_components =
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components.set_lifetimes(&hooks.component_lifetimes);
@@ -402,7 +403,9 @@ impl SimWorld {
     /// world starts with the hooks of its level's mods (`Level::with_mods`),
     /// or with none. `restore_from` keeps the hooks it has, unless it moves
     /// the world to a level built with other mods.
-    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+    pub fn set_hooks(&mut self, mut hooks: crate::hooks::Hooks) {
+        let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
+        hooks.merge_combat_modes(&combat_modes);
         let descriptors = hooks.components.clone();
         let lifetimes = hooks.component_lifetimes.clone();
         let kv_specs = hooks.kv_specs.clone();
@@ -430,10 +433,37 @@ impl SimWorld {
     }
 
     /// Replaces the world's native combat mode instances from `registry`,
-    /// outside any step.
+    /// outside any step, and merges their declared metadata into the world's
+    /// hooks, component tables, active modes, and settings defaults.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
         self.world
             .insert_resource(sim_v7::NativeCombatModes::from_registry(registry));
+        let (sim_modes, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+            let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
+            hooks.merge_combat_modes(registry);
+            (
+                hooks.sim_modes.clone(),
+                hooks.components.clone(),
+                hooks.component_lifetimes.clone(),
+                hooks.mod_settings.clone(),
+                hooks.mod_ids.clone(),
+            )
+        };
+        self.world
+            .resource_mut::<modes::ActiveSimModes>()
+            .refresh(&sim_modes);
+        {
+            let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
+            settings.apply_defaults(&mod_settings_defaults);
+            settings.register_mod_ids(&mod_ids);
+        }
+        {
+            let mut tables = self
+                .world
+                .resource_mut::<crate::components::ModComponentTables>();
+            tables.set_descriptors(descriptors);
+            tables.set_lifetimes(&lifetimes);
+        }
     }
 
     /// Applies the post-save-load module reset (`Part 1.9` and `Part 5.3`).
@@ -683,9 +713,10 @@ impl SimWorld {
                 ));
         }
         if !same_mods {
-            let hooks = level
+            let mut hooks = level
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
+            hooks.merge_combat_modes(level.combat_modes());
             let descriptors = hooks.components.clone();
             let lifetimes = hooks.component_lifetimes.clone();
             let kv_specs = hooks.kv_specs.clone();
@@ -703,6 +734,29 @@ impl SimWorld {
             self.world
                 .resource_mut::<crate::kv::ModKvStore>()
                 .set_specs(kv_specs);
+        } else if !same_combat_modes {
+            let (descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+                let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
+                hooks.merge_combat_modes(level.combat_modes());
+                (
+                    hooks.components.clone(),
+                    hooks.component_lifetimes.clone(),
+                    hooks.mod_settings.clone(),
+                    hooks.mod_ids.clone(),
+                )
+            };
+            {
+                let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
+                settings.apply_defaults(&mod_settings_defaults);
+                settings.register_mod_ids(&mod_ids);
+            }
+            {
+                let mut tables = self
+                    .world
+                    .resource_mut::<crate::components::ModComponentTables>();
+                tables.set_descriptors(descriptors);
+                tables.set_lifetimes(&lifetimes);
+            }
         }
         self.world
             .resource_mut::<crate::components::ModComponentTables>()

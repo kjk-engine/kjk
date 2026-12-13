@@ -21,8 +21,10 @@
 //! existed.
 
 pub use combat_api::{
-    CombatMode, CombatModeRegistry, CombatModeRegistryBuilder, CombatWorld, CombatWorldExt,
-    ComponentRow, ModeCaps, ModeDescription, RegisteredMode,
+    BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatMode, CombatModeRegistry,
+    CombatModeRegistryBuilder, CombatWorld, CombatWorldExt, ComponentRow, ModeAnimDriver, ModeCaps,
+    ModeComponentSpec, ModeDescription, ModeHudSlot, ModeSettingKind, ModeSettingSpec,
+    RegisteredMode, is_builtin_index,
 };
 pub use sim_core::hooks::*;
 
@@ -282,6 +284,79 @@ impl Hooks {
     #[inline]
     pub fn action_passes_break(&self, mod_index: u16, tag: u16) -> bool {
         self.pause_actions.contains(&(mod_index, tag))
+    }
+
+    /// Merges the metadata (mode specs, component tables, pause-safe action
+    /// tags, and settings defaults) of every registered native combat mode in
+    /// `registry` into `self` without duplicating entries already present for
+    /// the same mode index.
+    pub fn merge_combat_modes(&mut self, registry: &CombatModeRegistry) {
+        if registry.is_empty() {
+            return;
+        }
+        let mut modes_changed = false;
+        for entry in registry.entries() {
+            let mod_index_u32 = entry.mod_index();
+            let Some(mod_index_u16) = entry.mod_index_u16() else {
+                continue;
+            };
+            let desc = entry.description();
+            self.mod_ids
+                .entry(mod_index_u32)
+                .or_insert_with(|| desc.id.clone());
+            if !self
+                .sim_modes
+                .iter()
+                .any(|spec| spec.mod_index == mod_index_u16)
+            {
+                self.sim_modes.push(SimModeSpec {
+                    mod_index: mod_index_u16,
+                    caps: desc.caps,
+                    ground_nav: desc.ground_nav,
+                    switchable: desc.switchable,
+                });
+                modes_changed = true;
+            }
+            for comp in &desc.components {
+                if !self.components.iter().any(|existing| {
+                    existing.mod_index == mod_index_u32 && existing.local_index == comp.local_index
+                }) {
+                    self.components.push(ComponentDescriptor {
+                        mod_id: desc.id.clone(),
+                        component_id: comp.component_id.clone(),
+                        size: comp.size,
+                        sync: comp.sync,
+                        mod_index: mod_index_u32,
+                        local_index: comp.local_index,
+                    });
+                }
+                if comp.lifetime != ComponentLifetime::Entity {
+                    self.component_lifetimes
+                        .entry((mod_index_u32, comp.local_index))
+                        .or_insert(comp.lifetime);
+                }
+            }
+            for &tag in &desc.pause_action_tags {
+                self.pause_actions.insert((mod_index_u16, tag));
+            }
+            for setting in &desc.settings {
+                if !self.mod_settings.iter().any(|existing| {
+                    existing.mod_index == mod_index_u32 && existing.key == setting.key
+                }) {
+                    self.mod_settings.push(ModSettingDefault {
+                        mod_index: mod_index_u32,
+                        mod_id: desc.id.clone(),
+                        key: setting.key.clone(),
+                        default: setting.default.clone(),
+                        choices: setting.choices().to_vec(),
+                        sim_relevant: setting.sim_relevant,
+                    });
+                }
+            }
+        }
+        if modes_changed {
+            self.sim_modes.sort_by_key(|spec| spec.mod_index);
+        }
     }
 }
 

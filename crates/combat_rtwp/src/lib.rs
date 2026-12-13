@@ -23,8 +23,14 @@ mod rounds;
 mod sighted;
 mod state;
 
-use combat_api::{CombatMode, CombatWorld, ModeCaps, ModeDescription};
-use combat_rtwp_types::ClassicAction;
+use combat_api::{
+    CombatMode, CombatWorld, ComponentLifetime, ComponentSize, ComponentSync, ModeAnimDriver,
+    ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot, ModeSettingSpec,
+};
+use combat_rtwp_types::{
+    ACTOR_BYTES, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
+    ClassicAction, HUD_BYTES, PARTY_BYTES, tag,
+};
 pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
 use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
 use mod_abi::{ActionCtx, NO_ID};
@@ -503,6 +509,8 @@ impl ClassicMode {
 impl CombatMode for ClassicMode {
     fn description(&self) -> ModeDescription {
         ModeDescription::new(MOD_ID, "0.2.0")
+            .with_name("Classic KOTOR Combat (Real Time with Pause)")
+            .with_title("Classic KOTOR (RTwP)")
             .with_caps(
                 ModeCaps::COMBAT_ACTION
                     | ModeCaps::COMBAT_AI
@@ -516,6 +524,45 @@ impl CombatMode for ClassicMode {
             )
             .with_ground_nav(true)
             .with_switchable(true)
+            .with_anim_driver(ModeAnimDriver::OdysseyNative)
+            .with_hud_slots(ModeHudSlot::K1_DEFAULT, ModeHudSlot::TSL_DEFAULT)
+            .with_component(ModeComponentSpec {
+                component_id: COMP_ACTOR_ID.to_string(),
+                local_index: COMP_ACTOR,
+                size: ComponentSize::Variable(ACTOR_BYTES as u16),
+                sync: ComponentSync::AuthorityOnly,
+                lifetime: ComponentLifetime::Entity,
+            })
+            .with_component(ModeComponentSpec {
+                component_id: COMP_HUD_ID.to_string(),
+                local_index: COMP_HUD,
+                size: ComponentSize::Fixed(HUD_BYTES as u16),
+                sync: ComponentSync::AllPeers,
+                lifetime: ComponentLifetime::Entity,
+            })
+            .with_component(ModeComponentSpec {
+                component_id: COMP_PARTY_ID.to_string(),
+                local_index: COMP_PARTY,
+                size: ComponentSize::Fixed(PARTY_BYTES as u16),
+                sync: ComponentSync::AuthorityOnly,
+                lifetime: ComponentLifetime::Area,
+            })
+            .with_pause_action_tags(&[
+                tag::QUEUE_PUSH,
+                tag::QUEUE_CANCEL,
+                tag::QUEUE_CLEAR,
+                tag::CLICK_MOVE,
+                tag::SET_TARGET,
+                tag::SWAP_WEAPONS,
+                tag::USE_CONSUMABLE_LEGACY,
+                tag::USE_POWER,
+                tag::USE_FEAT,
+                tag::MINE_SIGHTED,
+                tag::TARGET_CHANGED,
+                tag::MENU_USED,
+                tag::USE_CONSUMABLE,
+            ])
+            .with_settings(classic_settings())
     }
 
     fn tick(&mut self, ctx: &CombatStepCtx, world: &mut dyn CombatWorld) {
@@ -540,6 +587,100 @@ impl CombatMode for ClassicMode {
         let mut host = Host::new(world, self.rules);
         on_mode_change(&mut host, ctx);
     }
+}
+
+/// The 14 player-facing settings of Classic KOTOR combat (9 autopauses,
+/// Keep Attacking, combat log detail, floating outcome words, free item each
+/// round, and stun save difficulty).
+fn classic_settings() -> Vec<ModeSettingSpec> {
+    vec![
+        ModeSettingSpec::bool(
+            "autopause_enemy_sighted",
+            true,
+            "Pause When an Enemy Is Sighted",
+            "The game pauses when the party leader first sees an enemy while out of combat. It does not pause again for a new enemy until no enemy has been in view for 10 seconds or the fight has ended.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_party_down",
+            true,
+            "Pause When a Party Member Falls",
+            "The game pauses when a member of the party is knocked out or falls in combat.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_round_end",
+            false,
+            "Pause at the End of Each Round",
+            "The game pauses each time the party leader finishes a 3-second combat round.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_mine_sighted",
+            true,
+            "Pause When a Mine Is Sighted",
+            "The game pauses the first time the cursor points at a hostile mine that the party has found.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_target_defeated",
+            false,
+            "Pause When Target Is Defeated",
+            "The game pauses when the combat target of a party member is defeated.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_weapon_ineffective",
+            false,
+            "Pause When Weapon Is Ineffective",
+            "The game pauses the first time a hit of a party member deals no damage to its target. This happens when the target is immune to the damage, or when its energy shield or its damage resistance stops all of it.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_party_injured",
+            false,
+            "Pause When a Party Member Is Injured",
+            "The game pauses when a party member drops to 25% of its vitality or less. It pauses again only after the party member has healed above 25%.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_target_changed",
+            true,
+            "Pause When the Target Changes",
+            "The game pauses when the player presses the next target or the previous target key while the party leader is in combat.",
+        ),
+        ModeSettingSpec::bool(
+            "autopause_menu_used",
+            false,
+            "Pause When a Menu Is Used",
+            "The game pauses when the player scrolls a column of the target menu or a slot of the action bar to another entry.",
+        ),
+        ModeSettingSpec::bool(
+            "auto_requeue",
+            true,
+            "Keep Attacking",
+            "A party member with an empty queue and a living target attacks that target again in the next round.",
+        ),
+        ModeSettingSpec::choice(
+            "combat_log",
+            &["brief", "full"],
+            "full",
+            "Combat Log Detail",
+            "Brief lists the attacks that hit, the deflected blaster bolts and the saving throws. Full also lists the attacks that miss.",
+        ),
+        ModeSettingSpec::bool(
+            "outcome_words",
+            false,
+            "Show Dodged, Parried, Immune and Deflected",
+            "The words Dodged, Parried, Immune or Deflected float over the target of an attack that it dodges, parries, is immune to or deflects. The original game shows none of these words. It floats only the word miss over the target when the player's own melee attack misses, and kjk always does the same.",
+        ),
+        ModeSettingSpec::bool(
+            "free_item_per_round",
+            true,
+            "Free Item Each Round",
+            "Each character may use one item from the inventory once per round without losing an attack.",
+        ),
+        ModeSettingSpec::choice(
+            "crit_stun_dc_base",
+            &["0", "10"],
+            "0",
+            "Stun Save Difficulty of Critical Strike and Sniper Shot",
+            "The number added to the attacker's level and ability modifier to give the difficulty of the Fortitude save against the stun of Critical Strike and Sniper Shot. The modifier is Strength for Critical Strike and Intelligence for Sniper Shot. 0 matches the combat logs of the original games. 10 matches the tabletop d20 rules.",
+        ),
+    ]
 }
 
 /// Whether the character takes part in classic combat. A living party

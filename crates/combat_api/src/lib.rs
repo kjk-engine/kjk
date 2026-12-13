@@ -15,7 +15,10 @@ pub use mod_abi::sim_v7::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ModeChangeCtx,
     RoundAnimResult, ScriptQueueHead, SimActorSummary,
 };
-pub use mode::{CombatMode, ModeDescription};
+pub use mode::{
+    BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatMode, ModeAnimDriver, ModeComponentSpec,
+    ModeDescription, ModeHudSlot, ModeSettingKind, ModeSettingSpec, is_builtin_index,
+};
 pub use registry::{CombatModeRegistry, CombatModeRegistryBuilder, RegisteredMode};
 pub use sim_core::ComponentRow;
 pub use sim_core::hooks::{
