@@ -364,6 +364,14 @@ A creature is a `.utc` file (`availnpcN.utc`, `availpupN.utc` or `pc.utc`), an e
 
 The equipped slots seen are these struct ids: 1 (head), 2 (body armour), 8 (hands), 16 (right hand), 32 (left hand), 128 (left arm), 256 (right arm), 512 (implant), 1024 (belt), 131072 (the creature's own weapon or hide) and, in TSL only, 262144 (the second right-hand weapon).
 
+### Companion feats
+
+TSL's `feat.2da` has a column for each of seven companions: `atton`, `baodur`, `g0t0`, `handmaiden`, `hk47`, `kreia` and `hanharr`. A number from 1 to 254 in a companion's column is the character level at which the companion receives that feat. The number 255 means that the companion may never take the feat. K1's `feat.2da` has no such columns.
+
+The columns of Bao-Dur and the Handmaiden grant Unarmed Specialist I to VIII at levels 2, 6, 10, 14, 18, 22, 26 and 30. Every Jedi class grants the same eight feats at the same levels of that class, in its `<class>_granted` column. The saves show that once one of these two companions has become a Jedi, the original game grants Unarmed Specialist by the level of the Jedi class and not by the companion's column. Bao-Dur at level 17, a Tech Specialist of level 6 and a Jedi Guardian of level 11, has Electrical Strike, which Bao-Dur's column grants at level 13. The same Bao-Dur does not have Unarmed Specialist IV, which the column grants at level 14. The Handmaiden at level 18, a Soldier of level 16 and a Jedi Guardian of level 2, has Echani Strike III from the column at level 17, but not Unarmed Specialist V from level 18. TSL was not checked in a decompilation, so this rule comes from the saves alone.
+
+kjk grants a companion every feat of the companion's column up to the companion's character level. It does so at each level-up and at each load (`sim::levels::Classes::catch_up_companion`). The import brings the save's feats over as they are. The restore then adds the feats of the column that the save lacks, and a later load would add them too. The import's report names the companion and the feats added. In the census, kjk adds feats to Bao-Dur in 36 TSL saves and to the Handmaiden in 11. Each feat added is one of Unarmed Specialist IV to VII.
+
 ### Hit points
 
 A creature's current hit points are `MaxHitPoints + CurrentHitPoints - HitPoints`.

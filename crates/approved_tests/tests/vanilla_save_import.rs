@@ -29,6 +29,7 @@ use saves::story::{
 };
 use sim::combat::Sheet;
 use sim::inventory::{Catalog, ItemFacts};
+use sim::levels::CompanionFeats;
 use sim::module::{Global, ObjectData, ObjectKind, Placement, Repute};
 use sim::pazaak::{Card, Decks};
 use sim::{lock, look};
@@ -1008,6 +1009,84 @@ fn experience_while_a_companion_is_in_control() {
     assert_eq!(story.switched_xp, Some(5000));
     assert_eq!(story.party[0].xp, 4000);
     assert_eq!(story.party[0].name, "Tester");
+}
+
+/// kjk grants a companion of KOTOR 2 the feats of the companion's own
+/// column of `feat.2da` up to the companion's level. The report names the
+/// companion and each feat of that column that the save lacks, by the
+/// feat's name in the game, or by its row where the install names none. A
+/// companion with every such feat, and a companion of K1, whose `feat.2da`
+/// has no such columns, get no line.
+#[test]
+fn companion_feats_kjk_grants() {
+    let unarmed = |level: u8| (level, 210 + u16::from(level) / 4);
+    let cases: [(Game, &[u16], Option<Vec<&str>>); 3] = [
+        (
+            Game::Kotor2,
+            &[211],
+            Some(vec!["Unarmed Specialist II", "feat number 213"]),
+        ),
+        (Game::Kotor2, &[211, 212, 213], None),
+        (Game::Kotor1, &[211], None),
+    ];
+    for (game, known, wanted) in cases {
+        let mut install = Setup::new(game).install();
+        if game == Game::Kotor2 {
+            install.classes.companions.insert(
+                0,
+                CompanionFeats {
+                    granted: [4, 8, 12, 16].map(unarmed).to_vec(),
+                    forbidden: Vec::new(),
+                },
+            );
+        }
+        install.feat_names = BTreeMap::from([
+            (211, "Unarmed Specialist I".to_string()),
+            (212, "Unarmed Specialist II".to_string()),
+        ]);
+        let mut save = Save::new(game);
+        let feats = known
+            .iter()
+            .map(|&feat| node(1, vec![("Feat", GffValue::Word(feat))]))
+            .collect();
+        let class = node(
+            2,
+            vec![
+                ("Class", GffValue::Int(0)),
+                ("ClassLevel", GffValue::Short(12)),
+            ],
+        );
+        save.companions[0].1 = with(
+            companion(),
+            vec![("ClassList", list(vec![class])), ("FeatList", list(feats))],
+        );
+        let translation = save.translate(&install);
+        let found: Vec<&Fact> = translation
+            .report
+            .facts
+            .iter()
+            .filter(|fact| matches!(fact, Fact::CompanionFeats { .. }))
+            .collect();
+        let wanted = wanted.map(|names| Fact::CompanionFeats {
+            npc: 0,
+            level: 12,
+            feats: names.iter().map(|name| name.to_string()).collect(),
+        });
+        assert_eq!(
+            found,
+            wanted.iter().collect::<Vec<_>>(),
+            "{game:?} {known:?}"
+        );
+        if let Some(fact) = &wanted {
+            let who = translation.report.names.companion(0);
+            assert_eq!(
+                translation.report.line(fact).to_string(),
+                format!(
+                    "{who} learns Unarmed Specialist II and feat number 213 in kjk. kjk grants each companion the feats of the companion's own feat list once the companion reaches the level that the list names. {who} is level 12 in your save and did not have these feats yet."
+                )
+            );
+        }
+    }
 }
 
 #[test]

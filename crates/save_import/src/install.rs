@@ -214,6 +214,12 @@ pub struct Install {
     pub sources: Sources,
     /// The install's talk table, which names items, creatures and areas.
     pub talk: Option<Arc<Tlk>>,
+    /// The classes and their feat tables as kjk plays them, with KOTOR 2's
+    /// companion columns of `feat.2da`.
+    pub classes: sim::levels::Classes,
+    /// Each feat's name as the game shows it, by its `feat.2da` row in
+    /// kjk's order.
+    pub feat_names: BTreeMap<u16, String>,
     library: Box<dyn Library>,
     kept: Mutex<Kept>,
     creatures: OnceLock<Vec<CreatureTemplate>>,
@@ -249,6 +255,8 @@ impl Install {
             bags: Vec::new(),
             sources: Sources::default(),
             talk: None,
+            classes: sim::levels::Classes::default(),
+            feat_names: BTreeMap::new(),
             library,
             kept: Mutex::new(Kept::default()),
             creatures: OnceLock::new(),
@@ -322,6 +330,16 @@ impl Install {
                 .collect(),
         };
         let talk = base.talk.get();
+        let feat_names = table("feat").map_or(BTreeMap::new(), |table| {
+            (0..table.cells.len())
+                .filter_map(|row| {
+                    let strref = u32::try_from(table.int(row, "name")?).ok()?;
+                    let name = talk_text(talk.as_deref()?, strref)?;
+                    Some((u16::try_from(row).ok()?, name))
+                })
+                .collect()
+        });
+        let classes = session::classes::classes(&source);
         let install = Install::new(
             game,
             session::global_catalog(&source),
@@ -337,8 +355,19 @@ impl Install {
             bags,
             sources,
             talk,
+            classes,
+            feat_names,
             ..install
         })
+    }
+
+    /// Feat `row` (`feat.2da` in kjk's order) by its name in the game, or by
+    /// its row where the install does not name it.
+    pub fn feat_name(&self, row: u16) -> String {
+        self.feat_names
+            .get(&row)
+            .cloned()
+            .unwrap_or_else(|| format!("feat number {row}"))
     }
 
     /// The text of `name` as the game shows it: its own text, else its

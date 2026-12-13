@@ -229,6 +229,15 @@ pub enum Fact {
         template: String,
         module: String,
     },
+    /// kjk grants a companion of KOTOR 2 the feats of its own column of
+    /// `feat.2da` up to its level (`sim::levels::Classes::catch_up_companion`),
+    /// and these feats of that column were missing in the save. They are
+    /// named as the game names them.
+    CompanionFeats {
+        npc: u8,
+        level: u8,
+        feats: Vec<String>,
+    },
     /// Several templates fit an item, and the import picked one for each
     /// copy. One fact covers every copy with the tag.
     ItemTie {
@@ -408,6 +417,7 @@ impl Fact {
             CompanionXp
             | CompanionTemplate { .. }
             | CompanionModuleTemplate { .. }
+            | CompanionFeats { .. }
             | ItemTie { .. }
             | Clamped { .. }
             | PartlyReset { .. }
@@ -698,6 +708,15 @@ impl fmt::Display for Line<'_> {
                 names.area(module),
                 fmt_odyssey::resref_of(template)
             ),
+            CompanionFeats { npc, level, feats } => {
+                let who = names.companion(*npc);
+                write!(
+                    f,
+                    "{who} learns {} in kjk. kjk grants each companion the feats of the companion's own feat list once the companion reaches the level that the list names. {who} is level {level} in your save and did not have {} yet.",
+                    listed(feats),
+                    verb(feats.len(), "this feat", "these feats"),
+                )
+            }
             ItemTie {
                 tag,
                 chosen,

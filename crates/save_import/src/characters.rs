@@ -546,6 +546,21 @@ pub(crate) fn party(
             portrait: 0,
             ..character(creature, install, &who, report)
         };
+        let missing = install
+            .classes
+            .companion_missing(number, character.level, |feat| {
+                character.feats.contains(&feat)
+            });
+        if !missing.is_empty() {
+            report.push(Fact::CompanionFeats {
+                npc: number,
+                level: character.level,
+                feats: missing
+                    .iter()
+                    .map(|&feat| install.feat_name(feat))
+                    .collect(),
+            });
+        }
         if character.leader {
             out.leader = format!("npc{number}");
         }
