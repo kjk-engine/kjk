@@ -1,0 +1,674 @@
+//! The flora system: the plants of an open area, in layers, as the area's
+//! flora file lists them (the section "The flora system" of
+//! `docs/research/2026-12-12-youtube-grass-technique.md`).
+//!
+//! Each area may have one file, `<KJK_REMASTER>/flora/<area>.toml`. It names
+//! the sheet of plant pictures, the kinds of plant cut from it, and the
+//! layers: per layer its plants, their size, its density per Grass Density
+//! setting, where it grows (the walkmesh's grass faces, or the room meshes
+//! beside the walkmesh), and the rules that choose each tuft's plant
+//! (`flora_rules`). A file may instead say `same_as = "<other>"` and use
+//! another area's file. The engine knows no area by name.
+//!
+//! An area without a file draws KOTOR's own grass. The flora is drawn only
+//! on the Ultra path (`grass::GrassContact`), so Classic lighting always
+//! draws KOTOR's own grass. `KJK_FLORA_VARIANT=<name>` reads
+//! `<area>.<name>.toml` first, for a test.
+
+use std::path::{Path, PathBuf};
+
+use bevy::math::Vec2;
+use serde::Deserialize;
+
+use crate::flora_rules::{Expr, MEASURES, Names};
+
+/// The most kinds of plant a file may list (`grass.wesl`'s `KINDS`).
+pub const MOST_KINDS: usize = 32;
+
+/// A plant whose top is above this height (metres) is "above the hip":
+/// a layer's `clear_m` keeps such plants off paths, doors and triggers.
+pub const HIP_M: f32 = 1.0;
+
+/// How far a tuft's height may grow by its own variation (`grass.wesl`'s
+/// `TUFT_TALLER`).
+const TALLER: f32 = 1.22;
+
+/// A tuft's chosen plant: none.
+pub const NONE: u8 = 255;
+
+/// How high a layer's plants stand. It sets the colour of the layer in the
+/// map pictures (`grass.wesl`'s flat colours) and nothing else.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Height {
+    Feet,
+    Hips,
+    Head,
+    Above,
+}
+
+/// Where a layer grows.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ground {
+    /// On the walkmesh's grass faces, as KOTOR's grass.
+    Walkmesh,
+    /// On the faces of the rooms' drawn meshes whose texture starts with one
+    /// of `textures`, no steeper than `min_up` (the faces' normal's height),
+    /// and not over the walkmesh.
+    Beside { textures: Vec<String>, min_up: f32 },
+}
+
+/// How a layer chooses a tuft's plant.
+#[derive(Clone, Debug)]
+pub enum Pick {
+    /// The first plant whose `when` passes a number from 0 to 1 that stays
+    /// with the tuft. A tuft no plant takes grows nothing.
+    First,
+    /// The tuft grows something with the chance `cover` gives (which may
+    /// read `strongest`, the strongest plant's weight). Then the plants'
+    /// weights to the `power` share the tuft out, so where two groups meet
+    /// the stronger takes most of the tufts.
+    Strongest { cover: Expr, power: i32 },
+}
+
+/// A kind of plant: a cell of the sheet.
+#[derive(Clone, Debug)]
+pub struct Kind {
+    pub name: String,
+    /// The sheet's cell, counted from the bottom left, row by row.
+    pub cell: u32,
+    /// The plant's height against the cell's (`cell_m`).
+    pub scale: f32,
+    /// It keeps its own colour; the area's colour sets only its brightness.
+    pub pastel: bool,
+    /// A card lies on the ground under it, showing the carpet seen from
+    /// above (`carpet_cell`).
+    pub carpet: bool,
+    /// The cell its ground card shows, when not the file's `carpet_cell`.
+    pub carpet_cell: Option<u32>,
+    /// Its colour in the map pictures.
+    pub map: [f32; 3],
+}
+
+/// A layer of plants.
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub name: String,
+    pub height: Height,
+    /// Tufts per KOTOR tuft at the current Grass Density setting.
+    pub count: f32,
+    /// The tufts' size against KOTOR's.
+    pub size: f32,
+    /// The placement's seed: each layer has its own, so its tufts stand
+    /// apart from the other layers'.
+    pub seed: u32,
+    pub ground: Ground,
+    /// The values the rules define, in order, each into its slot.
+    vars: Vec<(usize, Expr)>,
+    /// How many slots the rules read.
+    slots: usize,
+    strongest: usize,
+    pub pick: Pick,
+    /// Each plant of the layer (an index of `Flora::kinds`) and its rule.
+    grow: Vec<(u8, Expr)>,
+    /// Whole to `fade_m.0` metres from the camera, gone at `fade_m.1`.
+    pub fade_m: (f32, f32),
+    /// Past this distance (metres) each plant is drawn as one flat card
+    /// turned to the camera.
+    pub flat_from_m: Option<f32>,
+    /// It casts shadows in the sun's shadow map (`flora_shadow`).
+    pub shadows: bool,
+    /// It fades out with a dither where it stands between the camera and
+    /// the main character.
+    pub camera_fade: bool,
+    /// Its plants are as wide as their cells against their height, at every
+    /// size. Off, their cards are one of KOTOR's quads wide at any height,
+    /// as the first layers were drawn.
+    pub widen: bool,
+    /// Plants of this layer whose top is above the hip (`HIP_M`) keep this
+    /// many metres from paths, doors and trigger zones.
+    pub clear_m: f32,
+}
+
+/// An area's flora, read from its file.
+#[derive(Clone, Debug)]
+pub struct Flora {
+    /// The file it was read from.
+    pub file: PathBuf,
+    pub sheet: PathBuf,
+    pub columns: u32,
+    pub cell_m: f32,
+    pub carpet_cell: u32,
+    /// How much of the way each plant's colour turns toward the mean colour
+    /// of the area's own grass texture (1 all the way).
+    pub toward_area: f32,
+    /// How much brighter than the area's colour the pastel kinds are.
+    pub pastel_lift: f32,
+    pub kinds: Vec<Kind>,
+    pub layers: Vec<Layer>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileToml {
+    same_as: Option<String>,
+    sheet: Option<String>,
+    columns: Option<u32>,
+    cell_m: Option<f32>,
+    carpet_cell: Option<u32>,
+    toward_area: Option<f32>,
+    pastel_lift: Option<f32>,
+    #[serde(default)]
+    vars: Vec<String>,
+    #[serde(default)]
+    kinds: Vec<KindToml>,
+    #[serde(default)]
+    layers: Vec<LayerToml>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KindToml {
+    name: String,
+    cell: u32,
+    #[serde(default = "one")]
+    scale: f32,
+    #[serde(default)]
+    pastel: bool,
+    #[serde(default)]
+    carpet: bool,
+    carpet_cell: Option<u32>,
+    #[serde(default = "white")]
+    map: [f32; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DensityToml {
+    normal: f32,
+    dense: Option<f32>,
+    very_dense: Option<f32>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GrowToml {
+    kind: String,
+    when: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerToml {
+    name: String,
+    height: Height,
+    density: DensityToml,
+    #[serde(default = "one")]
+    size: f32,
+    #[serde(default)]
+    seed: u32,
+    #[serde(default)]
+    beside: Option<Vec<String>>,
+    #[serde(default = "steepest_beside")]
+    beside_min_up: f32,
+    #[serde(default)]
+    vars: Vec<String>,
+    pick: String,
+    cover: Option<String>,
+    #[serde(default = "four")]
+    power: i32,
+    grow: Vec<GrowToml>,
+    #[serde(default = "kotor_fade")]
+    fade_m: [f32; 2],
+    flat_from_m: Option<f32>,
+    #[serde(default)]
+    shadows: bool,
+    #[serde(default)]
+    camera_fade: bool,
+    #[serde(default = "yes")]
+    widen: bool,
+    #[serde(default)]
+    clear_m: f32,
+}
+
+fn yes() -> bool {
+    true
+}
+fn one() -> f32 {
+    1.0
+}
+fn four() -> i32 {
+    4
+}
+fn white() -> [f32; 3] {
+    [1.0; 3]
+}
+fn steepest_beside() -> f32 {
+    0.75
+}
+/// KOTOR's grass fades from 15 m to 30 m (`grass::NEAR_M`, `FAR_M`).
+fn kotor_fade() -> [f32; 2] {
+    [15.0, 30.0]
+}
+
+/// The file of area `area` under `root`, following `same_as`, with
+/// `variant` (`KJK_FLORA_VARIANT`) tried first.
+fn file_of(root: &Path, area: &str, variant: Option<&str>) -> Option<PathBuf> {
+    let folder = root.join("flora");
+    let area = area.to_ascii_lowercase();
+    variant
+        .map(|v| folder.join(format!("{area}.{v}.toml")))
+        .filter(|p| p.is_file())
+        .or_else(|| Some(folder.join(format!("{area}.toml"))).filter(|p| p.is_file()))
+}
+
+impl Flora {
+    /// The flora of area `area` (its resref), at the Grass Density setting
+    /// `density` (1 Normal, 2 Dense, 4 Very Dense), or `None` when the area
+    /// has no file or the remaster is off. A file that does not read is
+    /// logged and drawn as KOTOR's grass.
+    pub fn for_area(area: &str, density: f32) -> Option<Flora> {
+        let root = crate::look_file::root()?;
+        // Through `live_env`, so the perf server can switch it with a reload.
+        let variant = crate::live_env::var("KJK_FLORA_VARIANT").filter(|v| !v.is_empty());
+        let file = file_of(root, area, variant.as_deref())?;
+        match Flora::read(root, &file, density) {
+            Ok(flora) => {
+                bevy::log::info!(
+                    "flora: {area} from {} ({} kinds, {} layers)",
+                    flora.file.display(),
+                    flora.kinds.len(),
+                    flora.layers.len()
+                );
+                Some(flora)
+            }
+            Err(why) => {
+                bevy::log::warn!("flora: {}: {why}", file.display());
+                None
+            }
+        }
+    }
+
+    /// Reads `file` (under the remaster's `root`).
+    pub fn read(root: &Path, file: &Path, density: f32) -> Result<Flora, String> {
+        let mut file = file.to_path_buf();
+        for _ in 0..4 {
+            let text = std::fs::read_to_string(&file).map_err(|e| e.to_string())?;
+            let parsed: FileToml = toml::from_str(&text).map_err(|e| e.to_string())?;
+            if let Some(other) = &parsed.same_as {
+                file = file.with_file_name(format!("{other}.toml"));
+                continue;
+            }
+            return Flora::from_toml(root, file, parsed, density);
+        }
+        Err("`same_as` goes round in a circle".into())
+    }
+
+    fn from_toml(root: &Path, file: PathBuf, t: FileToml, density: f32) -> Result<Flora, String> {
+        let sheet = root.join(t.sheet.ok_or("no `sheet`")?);
+        if t.kinds.len() > MOST_KINDS {
+            return Err(format!("{} kinds, at most {MOST_KINDS}", t.kinds.len()));
+        }
+        let columns = t.columns.unwrap_or(4).max(1);
+        let cells = columns * columns;
+        let kinds: Vec<Kind> = t
+            .kinds
+            .into_iter()
+            .map(|k| {
+                if k.cell >= cells {
+                    return Err(format!("kind `{}`: cell {} of {cells}", k.name, k.cell));
+                }
+                if k.carpet_cell.is_some_and(|c| c >= cells) {
+                    return Err(format!("kind `{}`: carpet cell of {cells}", k.name));
+                }
+                Ok(Kind {
+                    name: k.name,
+                    cell: k.cell,
+                    scale: k.scale,
+                    pastel: k.pastel,
+                    carpet: k.carpet,
+                    carpet_cell: k.carpet_cell,
+                    map: k.map,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let kind_of = |name: &str| {
+            kinds
+                .iter()
+                .position(|k| k.name == name)
+                .map(|i| i as u8)
+                .ok_or(format!("no kind named `{name}`"))
+        };
+        let mut shared = Names::new();
+        let mut shared_vars = Vec::new();
+        for line in &t.vars {
+            shared_vars.push(definition(line, &mut shared)?);
+        }
+        let layers = t
+            .layers
+            .into_iter()
+            .map(|l| {
+                let mut names = shared.clone();
+                let mut vars = shared_vars.clone();
+                for line in &l.vars {
+                    vars.push(definition(line, &mut names)?);
+                }
+                let strongest = names.define("strongest");
+                let grow = l
+                    .grow
+                    .iter()
+                    .map(|g| {
+                        Ok((
+                            kind_of(&g.kind)?,
+                            Expr::parse(&g.when, &names)
+                                .map_err(|e| format!("layer `{}`: {e}", l.name))?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                let pick = match l.pick.as_str() {
+                    "first" => Pick::First,
+                    "strongest" => Pick::Strongest {
+                        cover: Expr::parse(l.cover.as_deref().unwrap_or("strongest"), &names)
+                            .map_err(|e| format!("layer `{}`: {e}", l.name))?,
+                        power: l.power,
+                    },
+                    other => return Err(format!("layer `{}`: no pick `{other}`", l.name)),
+                };
+                let count = if density <= 1.0 {
+                    l.density.normal * density
+                } else if density <= 2.0 {
+                    l.density.dense.unwrap_or(l.density.normal * 2.0) * density / 2.0
+                } else {
+                    l.density.very_dense.unwrap_or(l.density.normal * 4.0) * density / 4.0
+                };
+                Ok(Layer {
+                    name: l.name,
+                    height: l.height,
+                    count,
+                    size: l.size,
+                    seed: l.seed,
+                    ground: match l.beside {
+                        None => Ground::Walkmesh,
+                        Some(textures) => Ground::Beside {
+                            textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
+                            min_up: l.beside_min_up,
+                        },
+                    },
+                    vars,
+                    slots: names.len(),
+                    strongest,
+                    pick,
+                    grow,
+                    fade_m: (l.fade_m[0], l.fade_m[1].max(l.fade_m[0] + 0.1)),
+                    flat_from_m: l.flat_from_m,
+                    shadows: l.shadows,
+                    camera_fade: l.camera_fade,
+                    widen: l.widen,
+                    clear_m: l.clear_m,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        if layers.len() > 255 {
+            return Err("too many layers".into());
+        }
+        Ok(Flora {
+            file,
+            sheet,
+            columns,
+            cell_m: t.cell_m.unwrap_or(1.25),
+            carpet_cell: t.carpet_cell.unwrap_or(u32::MAX),
+            toward_area: t.toward_area.unwrap_or(0.6),
+            pastel_lift: t.pastel_lift.unwrap_or(1.25),
+            kinds,
+            layers,
+        })
+    }
+
+    /// The flora of the file text `text`, for tests.
+    #[cfg(test)]
+    pub fn parse_for_test(text: &str, density: f32) -> Result<Flora, String> {
+        let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
+        Flora::from_toml(
+            Path::new("/r"),
+            PathBuf::from("/r/flora/test.toml"),
+            parsed,
+            density,
+        )
+    }
+
+    /// Whether any layer grows beside the walkmesh.
+    pub fn grows_beside(&self) -> bool {
+        self.layers
+            .iter()
+            .any(|l| matches!(l.ground, Ground::Beside { .. }))
+    }
+
+    /// The tallest a plant of `kind` can stand, in metres, on a tuft of
+    /// size `size` (KOTOR's 0.8 to 1.2 times its layer's `size`).
+    pub fn top_m(&self, kind: u8, size: f32) -> f32 {
+        let scale = self.kinds.get(usize::from(kind)).map_or(1.0, |k| k.scale);
+        self.cell_m * scale * size * TALLER
+    }
+}
+
+/// An area's flora as a scene holds it: shared, and equal to another when
+/// it is the same.
+#[derive(Clone, Debug)]
+pub struct Shared(pub std::sync::Arc<Flora>);
+
+impl Shared {
+    pub fn new(flora: Flora) -> Shared {
+        Shared(std::sync::Arc::new(flora))
+    }
+}
+
+impl PartialEq for Shared {
+    fn eq(&self, other: &Shared) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Flora;
+    fn deref(&self) -> &Flora {
+        &self.0
+    }
+}
+
+/// `name = expression`, defined into `names`.
+fn definition(line: &str, names: &mut Names) -> Result<(usize, Expr), String> {
+    let (name, text) = line.split_once('=').ok_or(format!("`{line}`: no `=`"))?;
+    let name = name.trim();
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return Err(format!(
+            "`{line}`: a value's name is letters, digits and `_`"
+        ));
+    }
+    let expr = Expr::parse(text.trim(), names)?;
+    Ok((names.define(name), expr))
+}
+
+/// What a tuft's plant is chosen from: its measures, in `MEASURES`'s order,
+/// and where it stands (game space, metres).
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub measures: [f32; MEASURES.len()],
+    pub at: [f32; 3],
+    /// No plant grows here: under drawn water, or a beside layer's tuft over
+    /// the walkmesh.
+    pub barred: bool,
+}
+
+/// A number from 0 to 1 that stays with the point `p`.
+pub fn point_dice(p: [f32; 3], salt: u32) -> f32 {
+    let h = (p[0].to_bits() ^ p[1].to_bits().rotate_left(13) ^ salt)
+        .wrapping_mul(0x85eb_ca6b)
+        .rotate_left(7)
+        .wrapping_mul(0xc2b2_ae35);
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+impl Layer {
+    /// The plants the layer grows (indices of `Flora::kinds`), each once,
+    /// in the file's order.
+    pub fn plants(&self) -> Vec<u8> {
+        let mut out: Vec<u8> = Vec::new();
+        for (kind, _) in &self.grow {
+            if !out.contains(kind) {
+                out.push(*kind);
+            }
+        }
+        out
+    }
+
+    /// The plant (an index of `Flora::kinds`) a tuft of this layer grows at
+    /// `place`, or `NONE`.
+    pub fn choose(&self, place: &Place) -> u8 {
+        if place.barred {
+            return NONE;
+        }
+        let at = Vec2::new(place.at[0], place.at[1]);
+        let mut slots = vec![0.0; self.slots];
+        slots[..MEASURES.len()].copy_from_slice(&place.measures);
+        for (slot, expr) in &self.vars {
+            slots[*slot] = expr.eval(&slots, at);
+        }
+        match &self.pick {
+            Pick::First => {
+                let dice = point_dice(place.at, 1);
+                for (kind, when) in &self.grow {
+                    if dice < when.eval(&slots, at) {
+                        return *kind;
+                    }
+                }
+                NONE
+            }
+            Pick::Strongest { cover, power } => {
+                let weights: Vec<f32> = self
+                    .grow
+                    .iter()
+                    .map(|(_, when)| when.eval(&slots, at))
+                    .collect();
+                slots[self.strongest] = weights.iter().copied().fold(0.0, f32::max);
+                if point_dice(place.at, 2) >= cover.eval(&slots, at) {
+                    return NONE;
+                }
+                let total: f32 = weights.iter().map(|w| w.powi(*power)).sum();
+                let mut pick = point_dice(place.at, 3) * total;
+                for ((kind, _), weight) in self.grow.iter().zip(&weights) {
+                    let weight = weight.powi(*power);
+                    if weight > 0.0 && pick < weight {
+                        return *kind;
+                    }
+                    pick -= weight;
+                }
+                NONE
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+sheet = "grass/test/flora.png"
+vars = ["pathy = 1 - smooth(0.4, 2.2, path)"]
+
+[[kinds]]
+name = "grass"
+cell = 0
+carpet = true
+
+[[kinds]]
+name = "trampled"
+cell = 6
+
+[[kinds]]
+name = "fern"
+cell = 2
+scale = 1.6
+
+[[layers]]
+name = "base"
+height = "feet"
+density = { normal = 1.5 }
+pick = "first"
+grow = [
+  { kind = "trampled", when = "pathy" },
+  { kind = "grass", when = "1" },
+]
+
+[[layers]]
+name = "mid"
+height = "head"
+density = { normal = 0.5, dense = 0.75 }
+pick = "strongest"
+cover = "strongest * (1 - pathy)"
+grow = [{ kind = "fern", when = "1 - smooth(0.2, 0.5, light)" }]
+clear_m = 2
+"#;
+
+    fn flora(density: f32) -> Flora {
+        let parsed: FileToml = toml::from_str(FILE).unwrap();
+        Flora::from_toml(
+            Path::new("/r"),
+            PathBuf::from("/r/flora/x.toml"),
+            parsed,
+            density,
+        )
+        .unwrap()
+    }
+
+    fn place(path: f32, light: f32, i: usize) -> Place {
+        let mut measures = [12.0; MEASURES.len()];
+        measures[2] = path;
+        measures[3] = 1.0;
+        measures[4] = light;
+        Place {
+            measures,
+            at: [(i % 100) as f32 * 0.37, (i / 100) as f32 * 0.41, 0.0],
+            barred: false,
+        }
+    }
+
+    #[test]
+    fn a_file_reads_with_its_densities() {
+        let f = flora(1.0);
+        assert_eq!(f.sheet, PathBuf::from("/r/grass/test/flora.png"));
+        assert_eq!(f.layers[0].count, 1.5);
+        assert_eq!(f.layers[1].count, 0.5);
+        assert_eq!(flora(2.0).layers[0].count, 3.0);
+        assert_eq!(flora(2.0).layers[1].count, 0.75);
+        assert_eq!(flora(4.0).layers[1].count, 2.0);
+    }
+
+    #[test]
+    fn first_pick_takes_paths_then_grass() {
+        let f = flora(1.0);
+        let base = &f.layers[0];
+        assert!((0..1000).all(|i| base.choose(&place(12.0, 0.5, i)) == 0));
+        assert!((0..1000).all(|i| base.choose(&place(0.0, 0.5, i)) == 1));
+    }
+
+    #[test]
+    fn strongest_pick_grows_in_shade_and_not_on_paths() {
+        let f = flora(1.0);
+        let mid = &f.layers[1];
+        assert!((0..1000).all(|i| mid.choose(&place(12.0, 0.9, i)) == NONE));
+        assert!((0..1000).all(|i| mid.choose(&place(12.0, 0.0, i)) == 2));
+        assert!((0..1000).all(|i| mid.choose(&place(0.0, 0.0, i)) == NONE));
+        let mut barred = place(12.0, 0.0, 0);
+        barred.barred = true;
+        assert_eq!(mid.choose(&barred), NONE);
+    }
+
+    #[test]
+    fn mistakes_in_a_file_are_named() {
+        let bad = FILE.replace("kind = \"fern\"", "kind = \"palm\"");
+        let parsed: FileToml = toml::from_str(&bad).unwrap();
+        let err = Flora::from_toml(Path::new("/r"), PathBuf::new(), parsed, 1.0).unwrap_err();
+        assert!(err.contains("palm"), "{err}");
+    }
+}

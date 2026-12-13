@@ -86,6 +86,8 @@ mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
+pub mod flora;
+pub mod flora_rules;
 pub mod fog_beams;
 pub mod fog_grid;
 pub mod foot_plant;
