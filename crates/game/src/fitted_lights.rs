@@ -20,8 +20,8 @@
 //!   hidden lamps keep only `FILL_BESIDE` of that: the owner expects the
 //!   glowing fittings to be what lights the room (17 November 2026).
 //!
-//! - **An area's light file.** The file `lights/<area>.toml` of the
-//!   remaster content (`look_file::root`) changes the area's fitted lights
+//! - **An area's light file.** The file `lights/<area>.toml` of a mod in
+//!   the profile (`LevelData::light_files`) changes the area's fitted lights
 //!   and adds lights to them (`remaster_lights`), and states its rooms'
 //!   levels for the bake (`remaster_levels`). Without the file nothing
 //!   changes.
@@ -826,21 +826,17 @@ fn placed_in(text: &str, area: &str) -> Vec<(Light, Option<String>)> {
         .collect()
 }
 
-/// The text of the area's light file, `lights/<area>.toml` under the
-/// remaster content's root (`look_file::root`), when the file is there.
-/// Without the file the area's lights are left as they are.
-pub fn remaster_file(area: &str) -> Option<String> {
-    let path = (crate::look_file::root()?)
-        .join("lights")
-        .join(format!("{}.toml", area.to_ascii_lowercase()));
-    match std::fs::read_to_string(&path) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => {
-            bevy::log::warn!("light file {}: {error}", path.display());
-            None
-        }
-    }
+/// The text of the area's light file, `lights/<area>.toml` in the latest
+/// of the profile's mods that has one (`LevelData::light_files`). Without
+/// the file the area's lights are left as they are.
+pub fn remaster_file<'a>(
+    level_data: &'a crate::level_data::LevelData,
+    area: &str,
+) -> Option<&'a str> {
+    level_data
+        .light_files
+        .get(&area.to_ascii_lowercase())
+        .map(String::as_str)
 }
 
 /// How the area's light file changes its fitted lights, after `level`. A
@@ -943,11 +939,11 @@ const CHANGE_WITHIN: f32 = 0.5;
 /// (`[[level]]`: a room and its level), as a levels file of
 /// `data/lights/levels/` holds them. `detail-bake` aims set `b` at them
 /// before any level its `--levels` file gives.
-pub fn remaster_levels(area: &str) -> Vec<(String, f32)> {
-    let Some(text) = remaster_file(area) else {
+pub fn remaster_levels(level_data: &crate::level_data::LevelData, area: &str) -> Vec<(String, f32)> {
+    let Some(text) = remaster_file(level_data, area) else {
         return Vec::new();
     };
-    let Ok(doc) = toml_edit::Document::parse(&text) else {
+    let Ok(doc) = toml_edit::Document::parse(text) else {
         return Vec::new();
     };
     let levels = (doc.get("level")).and_then(toml_edit::Item::as_array_of_tables);
@@ -1473,8 +1469,8 @@ fn explain(
     }
     level(loaded, &mut found, &rooms, fittings);
     let area = area_of(loaded);
-    if let Some(text) = remaster_file(&area) {
-        remaster_lights(&area, &text, &mut found, &mut sources);
+    if let Some(text) = remaster_file(&loaded.level_data, &area) {
+        remaster_lights(&area, text, &mut found, &mut sources);
     }
 
     if let Some(path) = dump_to {
@@ -3067,7 +3063,10 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
     if let Some(level) = &inputs.level {
         hasher.update(level);
     }
-    hash_str(&mut hasher, remaster_file(&area_of(loaded)).as_deref().unwrap_or(""));
+    hash_str(
+        &mut hasher,
+        remaster_file(&loaded.level_data, &area_of(loaded)).unwrap_or(""),
+    );
 
     hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
     for room in &loaded.rooms {

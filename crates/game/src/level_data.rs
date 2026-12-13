@@ -244,6 +244,10 @@ pub struct LevelData {
     /// inside its mod, so only a mod folder on disk is read. A packed mod's
     /// flora is not read yet.
     pub flora_roots: BTreeMap<String, PathBuf>,
+    /// The latest mod's light file for each area (`lights/<area>.toml`,
+    /// `fitted_lights::remaster_lights`), as text, keyed by lowercase area
+    /// name.
+    pub light_files: BTreeMap<String, String>,
     /// Explicit Jedi Academy install supplied when opening this install.
     ja_install: Option<vfs::Install>,
     /// Lazily opened `JaStack` for `ja_install`, cached for the install's
@@ -274,6 +278,7 @@ impl LevelData {
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();
         let mut bake_layers: BTreeMap<String, Vec<(String, BakeSource)>> = BTreeMap::new();
         let mut flora_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
+        let mut light_files: BTreeMap<String, String> = BTreeMap::new();
 
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
@@ -369,6 +374,18 @@ impl LevelData {
                     };
                     flora_roots.insert(area.to_ascii_lowercase(), root.clone());
                 }
+            }
+
+            // `lights/<area>.toml`. A later mod's file wins.
+            for (rel, text) in source.texts("lights", ".toml", false)? {
+                let Some(area) = rel
+                    .strip_prefix("lights/")
+                    .and_then(|name| name.strip_suffix(".toml"))
+                    .filter(|area| !area.is_empty() && !area.contains(['/', '.']))
+                else {
+                    continue;
+                };
+                light_files.insert(area.to_ascii_lowercase(), text);
             }
 
             // `bakes/<module>/`
@@ -486,6 +503,7 @@ impl LevelData {
             map_provider: None,
             notes: Vec::new(),
             flora_roots,
+            light_files,
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };
