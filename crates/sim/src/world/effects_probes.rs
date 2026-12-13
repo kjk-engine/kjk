@@ -579,6 +579,7 @@ pub fn probes() -> Checks {
             "assured_deflection_and_force_jump",
             assured_deflection_and_force_jump(),
         ),
+        ("toggle_duration_clamped", toggle_duration_clamped()),
     ]
 }
 
@@ -1641,6 +1642,95 @@ fn assured_deflection_and_force_jump() -> Result<String, String> {
             && gaps.is_empty(),
         format!(
             "assured_deflection {has_ad}, deflected {deflected}/2, hp {hp_before}->{hp_after}, vz {vz}, dist {dist_before:.2}->{dist_after:.2}, gaps {gaps:?}"
+        ),
+    )
+}
+
+/// A toggled buff applied by a script without an existing toggle (Kreia's
+/// Force Chain mirroring Force Speed or Force Resistance) clamps both the
+/// lasting effect and the fighter's toggle timer to the rulebook's length
+/// (10/15/20 s for Burst/Knight/Master Speed, 20 s for Force Resistance)
+/// instead of keeping KOTOR's raw 36 s / 60 s script duration.
+fn toggle_duration_clamped() -> Result<String, String> {
+    use crate::combat::effects::{self, Lasting, Modifies};
+    use crate::combat::fighter::Fighter;
+    use crate::combat::spells;
+
+    let now = 5_000u64;
+    let book = &rules::DEFAULTS;
+    let make = |spell: u16, ms: u64, id: u32| Lasting {
+        modifies: Modifies::Speed,
+        amount: 200,
+        of: 0,
+        until: now + ms,
+        spell,
+        by: 1,
+        id,
+        at: now,
+        third: 0,
+    };
+
+    let mut burst = Fighter::fresh(100, 100);
+    let burst_end = effects::add_with_rules(
+        &mut burst,
+        make(spells::FORCE_POWER_SPEED_BURST, 36_000, 1),
+        now,
+        book,
+    );
+    let mut knight = Fighter::fresh(100, 100);
+    let knight_end = effects::add_with_rules(
+        &mut knight,
+        make(spells::FORCE_POWER_KNIGHT_SPEED, 36_000, 2),
+        now,
+        book,
+    );
+    let mut master = Fighter::fresh(100, 100);
+    let master_end = effects::add_with_rules(
+        &mut master,
+        make(spells::FORCE_POWER_SPEED_MASTERY, 36_000, 3),
+        now,
+        book,
+    );
+    // Upgrading an active lower-tier toggle also clamps to the higher tier's rulebook length.
+    let upgrade_end = effects::add_with_rules(
+        &mut burst,
+        make(spells::FORCE_POWER_SPEED_MASTERY, 36_000, 4),
+        now,
+        book,
+    );
+    let mut resist = Fighter::fresh(100, 100);
+    let resist_end = effects::add_with_rules(
+        &mut resist,
+        make(spells::FORCE_POWER_RESIST_FORCE, 60_000, 5),
+        now,
+        book,
+    );
+
+    let want = book.force.speed.length_ms;
+    let want_protect = book.force.protect.length_ms;
+    let ok = burst_end == now + want[0]
+        && knight_end == now + want[1]
+        && knight.force.speed_until == now + want[1]
+        && master_end == now + want[2]
+        && master.force.speed_until == now + want[2]
+        && upgrade_end == now + want[2]
+        && burst.force.speed_until == now + want[2]
+        && resist_end == now + want_protect
+        && resist.force.absorb_until == now + want_protect;
+    check(
+        ok,
+        format!(
+            "burst={} (want {}), knight={} ({}), master={} ({}), upgrade={} ({}), resist={} ({})",
+            burst_end - now,
+            want[0],
+            knight_end - now,
+            want[1],
+            master_end - now,
+            want[2],
+            upgrade_end - now,
+            want[2],
+            resist_end - now,
+            want_protect,
         ),
     )
 }

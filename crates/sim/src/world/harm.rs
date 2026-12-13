@@ -362,7 +362,7 @@ pub(super) fn hurt(
                             at: now,
                             third: 0,
                         };
-                        effects::add(fighter, lasting, now);
+                        effects::add_with_rules(fighter, lasting, now, rulebook);
                     }
                 }
                 // One of three integers (a damage reduction, a damage
@@ -385,7 +385,7 @@ pub(super) fn hurt(
                             at: now,
                             third,
                         };
-                        effects::add(&mut actors[at].5.0, lasting, now);
+                        effects::add_with_rules(&mut actors[at].5.0, lasting, now, rulebook);
                     }
                 }
                 // Taken above, before what is linked to it.
@@ -416,7 +416,7 @@ pub(super) fn hurt(
                                 at: now,
                                 third: 0,
                             };
-                            effects::add(fighter, lasting, now);
+                            effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
                     }
                 }
@@ -434,7 +434,28 @@ pub(super) fn hurt(
                         continue;
                     }
                     let until = shown;
-                    let ms = until.map_or(0, |until| {
+                    let clamped_until = if let (Some(at), Some(until)) = (at, until) {
+                        let lasting = effects::Lasting {
+                            modifies: effects::Modifies::Visual,
+                            amount: *row as i16,
+                            of: 0,
+                            until,
+                            spell: applied.spell,
+                            by: by.0,
+                            id: applied.id,
+                            at: now,
+                            third: 0,
+                        };
+                        Some(effects::add_with_rules(
+                            &mut actors[at].5.0,
+                            lasting,
+                            now,
+                            rulebook,
+                        ))
+                    } else {
+                        until
+                    };
+                    let ms = clamped_until.map_or(0, |until| {
                         until.saturating_sub(now).min(u64::from(u32::MAX)) as u32
                     });
                     let visual = crate::combat::fighter::Visual {
@@ -453,20 +474,6 @@ pub(super) fn hurt(
                         });
                     }
                     if let Some(at) = at {
-                        if let Some(until) = until {
-                            let lasting = effects::Lasting {
-                                modifies: effects::Modifies::Visual,
-                                amount: *row as i16,
-                                of: 0,
-                                until,
-                                spell: applied.spell,
-                                by: by.0,
-                                id: applied.id,
-                                at: now,
-                                third: 0,
-                            };
-                            effects::add(&mut actors[at].5.0, lasting, now);
-                        }
                         let place = applied.at.map(|p| {
                             crate::combat::fighter::Event::units(scale(p, 1.0 / collision::UNIT))
                         });
