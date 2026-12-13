@@ -1554,6 +1554,30 @@ pub fn place_fields(
         .map(|tuft| Vec2::new(tuft.position[0], tuft.position[1]))
         .collect();
     let track = track_field(&all, &edges_of, &bare_faces);
+    // A test (`KJK_FLORA_LOG`): how the tufts' track values spread.
+    if std::env::var_os("KJK_FLORA_LOG").is_some() {
+        let mut bins = [0usize; 4];
+        for p in &all {
+            let t = track.at(*p);
+            bins[if t < 0.3 {
+                0
+            } else if t < 0.9 {
+                1
+            } else if t < FIELD_REACH_M {
+                2
+            } else {
+                3
+            }] += 1;
+        }
+        let path_triangles: usize = bare_faces.triangles.values().map(Vec::len).sum();
+        bevy::log::info!(
+            "grass fields: track under 0.3 m {}, 0.3 to 0.9 m {}, more on bare ground {}, off bare ground {}; {path_triangles} bare triangle cells",
+            bins[0],
+            bins[1],
+            bins[2],
+            bins[3]
+        );
+    }
     for patch in patches.iter_mut() {
         let Some(blades) = patch.blades.as_mut() else {
             continue;
