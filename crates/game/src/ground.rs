@@ -35,7 +35,9 @@
 //! ```
 //!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
-//! mask: shade comes from the lightmap in the shader instead.
+//! mask: shade comes from the lightmap in the shader instead. The ground
+//! has one measure of its own, `plants`: the distance in metres to the
+//! nearest plant of the flora above its first layer, up to `PLANTS_FAR_M`.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -66,6 +68,8 @@ const MAX_WEIGHT: f32 = 2.0;
 /// How far, in cells, the mask reaches past the walkable faces, so the
 /// drawn floor at the walkmesh's edge still finds its weights.
 const MARGIN_CELLS: i32 = 4;
+/// The `plants` measure of a cell with no plant nearer than this.
+const PLANTS_FAR_M: f32 = 16.0;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,6 +159,7 @@ impl Ground {
             return Err("`cell_m` is from 0.05 to 4".into());
         }
         let mut names = Names::new();
+        let _ = names.define("plants");
         let mut vars = Vec::new();
         for var in &parsed.vars {
             let (name, expr) = var
@@ -192,10 +197,10 @@ impl Ground {
     }
 
     /// Each layer's weight at `at` (game space) from its measures, in the
-    /// order `MEASURES` names them.
-    fn weights(&self, measures: [f32; 8], at: Vec2) -> [f32; MAX_LAYERS] {
+    /// order `MEASURES` names them, then `plants`.
+    fn weights(&self, measures: [f32; MEASURES.len() + 1], at: Vec2) -> [f32; MAX_LAYERS] {
         let mut slots = vec![0.0; self.slots];
-        slots[..MEASURES.len()].copy_from_slice(&measures);
+        slots[..measures.len()].copy_from_slice(&measures);
         for (slot, expr) in &self.vars {
             slots[*slot] = expr.eval(&slots, at);
         }
@@ -280,14 +285,52 @@ fn raster(
     out
 }
 
+/// Each cell's distance in metres to the nearest of `points`, up to
+/// `PLANTS_FAR_M`, on a grid of `width` by `height` cells of `cell` metres
+/// from `min`. It is a chamfer distance: within 8% of the true one.
+fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: usize) -> Vec<f32> {
+    let far = PLANTS_FAR_M / cell;
+    let mut d = vec![far; width * height];
+    for p in points {
+        let c = (*p - min) / cell;
+        if c.x >= 0.0 && c.y >= 0.0 && (c.x as usize) < width && (c.y as usize) < height {
+            d[c.y as usize * width + c.x as usize] = 0.0;
+        }
+    }
+    let diagonal = std::f32::consts::SQRT_2;
+    let steps = [(-1i64, 0i64, 1.0), (-1, -1, diagonal), (0, -1, 1.0), (1, -1, diagonal)];
+    let mut pass = |order: &mut dyn Iterator<Item = (usize, usize)>, sign: i64| {
+        for (x, y) in order {
+            let i = y * width + x;
+            for (dx, dy, cost) in steps {
+                let (nx, ny) = (x as i64 + dx * sign, y as i64 + dy * sign);
+                if nx >= 0 && ny >= 0 && nx < width as i64 && ny < height as i64 {
+                    let near = d[ny as usize * width + nx as usize] + cost;
+                    if near < d[i] {
+                        d[i] = near;
+                    }
+                }
+            }
+        }
+    };
+    pass(&mut (0..height).flat_map(|y| (0..width).map(move |x| (x, y))), 1);
+    pass(
+        &mut (0..height).rev().flat_map(|y| (0..width).rev().map(move |x| (x, y))),
+        -1,
+    );
+    d.into_iter().map(|v| (v * cell).min(PLANTS_FAR_M)).collect()
+}
+
 impl GroundMask {
     /// The mask of `ground` over every room's walkmesh faces (game space,
-    /// with their materials), or none when the area has no walkable face.
+    /// with their materials) and the flora's `plants` (game space, seen
+    /// from above), or none when the area has no walkable face.
     pub fn build(
         ground: &Ground,
         faces: &[(u32, [[f32; 3]; 3])],
         surfaces: Option<&collision_odyssey::Surfaces>,
         gates: &[Gate],
+        plants: &[Vec2],
     ) -> Option<GroundMask> {
         let clock = std::time::Instant::now();
         let walk: Vec<&(u32, [[f32; 3]; 3])> = faces
@@ -322,6 +365,7 @@ impl GroundMask {
             .map(centre)
             .collect();
         let track = map.track(&points);
+        let near_plants = distance_to(plants, min, cell, width, height);
         let mut weights = vec![[0.0f32; MAX_LAYERS]; width * height];
         let mut known = vec![false; width * height];
         for i in 0..covered.len() {
@@ -330,9 +374,18 @@ impl GroundMask {
             };
             let at = centre(i);
             let f = map.fields_at([at.x, at.y, z], up, &track);
-            // The order of `MEASURES`; light is 1 (the shader reads shade).
+            // The order of `MEASURES`, then `plants`; light is 1 (the
+            // shader reads shade).
             let measures = [
-                f.water, f.obstacle, f.path, f.up, 1.0, f.walk, f.gate, f.track,
+                f.water,
+                f.obstacle,
+                f.path,
+                f.up,
+                1.0,
+                f.walk,
+                f.gate,
+                f.track,
+                near_plants[i],
             ];
             weights[i] = ground.weights(measures, at);
             known[i] = true;
@@ -368,8 +421,9 @@ impl GroundMask {
             .flat_map(|w| w.map(|v| (v / MAX_WEIGHT * 255.0).round() as u8))
             .collect();
         bevy::log::info!(
-            "ground: mask of {width} x {height} cells of {cell} m, {} on the walkmesh, in {} ms",
+            "ground: mask of {width} x {height} cells of {cell} m, {} on the walkmesh, {} plants, in {} ms",
             points.len(),
+            plants.len(),
             clock.elapsed().as_millis()
         );
         Some(GroundMask {
@@ -571,7 +625,7 @@ shade = [0.1, 0.3]
         assert_eq!(ground.layers.len(), 2);
         assert_eq!(ground.layers[1].kind, Kind::Cover);
         // On the track's middle line (track 0) the track weighs 1.2.
-        let w = ground.weights([12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0], Vec2::ZERO);
+        let w = ground.weights([12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 16.0], Vec2::ZERO);
         assert!(
             (w[0] - 1.2).abs() < 1e-5 && (w[1] - 0.5).abs() < 1e-5,
             "{w:?}"
@@ -596,11 +650,21 @@ shade = [0.1, 0.3]
             (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
             (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
         ];
-        let mask = GroundMask::build(&ground, &faces, None, &[]).unwrap();
+        let mask = GroundMask::build(&ground, &faces, None, &[], &[]).unwrap();
         assert_eq!(mask.cell, 0.5);
         assert_eq!(mask.width, 8 + 2 * MARGIN_CELLS as usize);
         // The cover layer's 0.5 is a quarter of MAX_WEIGHT in every cell.
         let middle = (mask.height / 2 * mask.width + mask.width / 2) * 4;
         assert_eq!(mask.data[middle + 1], 64);
+    }
+
+    #[test]
+    fn measures_the_distance_to_plants() {
+        let d = distance_to(&[Vec2::new(1.25, 1.25)], Vec2::ZERO, 0.5, 20, 10);
+        assert_eq!(d[2 * 20 + 2], 0.0);
+        assert!((d[2 * 20 + 12] - 5.0).abs() < 0.01);
+        assert!((d[9 * 20 + 9] - 7.0f32.hypot(7.0) * 0.5).abs() < 0.4);
+        let none = distance_to(&[], Vec2::ZERO, 0.5, 4, 4);
+        assert!(none.iter().all(|v| *v == PLANTS_FAR_M));
     }
 }

@@ -1739,6 +1739,24 @@ impl PartialEq for Prepared {
     }
 }
 
+/// Where the plants of `grass`'s flora stand (game space, seen from above),
+/// from the kinds `prepared` chose: every plant of a layer above the first,
+/// the one that carpets the ground.
+pub fn standing_plants(grass: &SceneGrass, prepared: &PreparedFlora) -> Vec<Vec2> {
+    let mut out = Vec::new();
+    for (patch, kinds) in grass.patches.iter().zip(&prepared.flora_kinds) {
+        let (Some(blades), Some(kinds)) = (&patch.blades, kinds) else {
+            continue;
+        };
+        for (i, tuft) in blades.tufts.iter().enumerate() {
+            if blades.layer[i] > 0 && kinds[i] != crate::flora::NONE {
+                out.push(Vec2::new(tuft.position[0], tuft.position[1]));
+            }
+        }
+    }
+    out
+}
+
 /// The shapes and the chosen kinds of `grass`'s flora, using `textures` for
 /// the grass texture and the lightmaps.
 pub fn prepare(
