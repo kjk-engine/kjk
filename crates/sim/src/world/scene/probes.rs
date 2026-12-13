@@ -224,6 +224,7 @@ const PROBES: &[Probe] = &[
     ),
     ("goes_round_a_body", goes_round_a_body),
     ("rounds_a_touched_body", rounds_a_touched_body),
+    ("sidestep_ends_at_the_corner", sidestep_ends_at_the_corner),
     (
         "side_fits_over_a_rising_corner",
         side_fits_over_a_rising_corner,
@@ -8653,12 +8654,8 @@ fn jump_fails(held: bool) -> Found {
 fn alternating_walk_stalls() -> Found {
     let ground = Ground::new(1)?;
     let level = ground.world.level();
-    let stand = |at: [f32; 2]| {
-        let [x, y, z] = floor_at(at).map(|v| v / UNIT);
-        crate::motion::MotionState::standing([x, y, z + 0.125 - crate::motion::SOLE_Z], 0.0)
-    };
-    let (back, on) = (stand([-4.0, -3.0]), stand([-4.0, -2.99]));
-    let mut walker = crate::walk::Walker::new(stand([-4.0, 3.0]).origin);
+    let (back, on) = (stand_at([-4.0, -3.0]), stand_at([-4.0, -2.99]));
+    let mut walker = crate::walk::Walker::new(stand_at([-4.0, 3.0]).origin);
     let doors = |_| crate::snapshot::ObjectState::default();
     let mut stalls = 0;
     for step in 0..steps(2000) {
@@ -8672,6 +8669,43 @@ fn alternating_walk_stalls() -> Found {
         stalls = stalls.max(walker.stalls);
     }
     check(stalls > 0, format!("stalls in 2 s: {stalls}"))
+}
+
+/// A body standing on the proving ground's floor at `at` (metres).
+fn stand_at(at: [f32; 2]) -> crate::motion::MotionState {
+    let [x, y, z] = floor_at(at).map(|v| v / UNIT);
+    crate::motion::MotionState::standing([x, y, z + 0.125 - crate::motion::SOLE_Z], 0.0)
+}
+
+/// A walk that stalls steps to the right for half a second
+/// (`rules::walking::route::SIDESTEP_MS`). When the walk reaches its corner
+/// during that sidestep, it walks straight on and the sidestep ends. Before,
+/// the walk counted its stalls afresh at the corner, and the rest of the
+/// sidestep turned to the left. A walk in the Sith base on Taris
+/// (`tar_m09aa`) swung so between a wall and its corner for good.
+fn sidestep_ends_at_the_corner() -> Found {
+    let ground = Ground::new(1)?;
+    let level = ground.world.level();
+    let (start, corner) = (stand_at([-4.0, -3.0]), stand_at([-4.0, 0.0]));
+    let mut walker = crate::walk::Walker::new(stand_at([-4.0, 3.0]).origin);
+    let doors = |_| crate::snapshot::ObjectState::default();
+    // The body stands still at the start until the walk stalls.
+    let (mut now, mut aside) = (0, 0);
+    for step in 0..steps(2000) {
+        now = step as u64 * STEP_MS;
+        aside = walker.command(level, &start, now, &doors).right;
+        if walker.stalls > 0 {
+            break;
+        }
+    }
+    // The next step finds the body on a corner of the walk.
+    let stalled = walker.stalls;
+    walker.waypoint = Some(corner.origin);
+    let on = walker.command(level, &corner, now + STEP_MS, &doors).right;
+    check(
+        stalled == 1 && aside == 127 && on == 0,
+        format!("stalls {stalled}, stepped aside {aside}, then at the corner {on}"),
+    )
 }
 
 /// The ground staged with the mesh through the gate's doorway (`Stage::

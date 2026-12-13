@@ -2667,3 +2667,38 @@ example when another creature attacks or damages it first.
 - Without the fix, the new probe failed. The enemy queued no talent and kept
   all 3 of its medpacs.
 - The trace in part 2 was run on the importer of phase 4b without the fix.
+
+**Checks run on Colab on 13 December 2026.** The base was commit 396b2c1f3,
+the commit the branch starts from. Every run was headless.
+- The golden runs passed 25 of 25 on the branch and 25 of 25 on the base.
+- On the base, the K1 hybrid chain met all 29 routes. The TSL hybrid chain
+  met 65 of 68 routes. It blocked in `malachor_remote` at the exit
+  `TO_902MAL`, and the 2 routes after it were skipped.
+- On the branch with only the medpac fix, the K1 hybrid chain blocked in
+  `taris_sith_base`. Enemies now used their medpacs, so the fights went
+  differently, and the branch fought 11 fights in the Sith base where the
+  base fought 10. The
+  hybrid harness switches between the classic and the action mode at each
+  fight, so the branch walked out of the elevator in the classic mode. That
+  walk swung for good between a wall west of the elevator and its corner. The
+  walk stalled against the wall and stepped to the right, reached its corner,
+  and counted its stalls afresh. The side of a sidestep is read from that
+  count, so the rest of the sidestep turned to the left and took the body
+  0.9 m back east along the wall.
+- A walk now ends its sidestep when it reaches its corner
+  (`crates/sim/src/walk.rs`). The scene probe `sidestep_ends_at_the_corner`
+  checks it. The probe fails without the change, with the walk stepping to
+  the left at the corner.
+- With both changes, the K1 hybrid chain met all 29 routes, the same as the
+  base. The TSL hybrid chain met 65 of 68 routes, also the same as the base.
+  It blocked in `malachor_remote`, but at an earlier goal than the base. The
+  goal was a walk to (146, -95), and a storm beast kept the party in combat
+  there. Replayed alone
+  from the branch's own checkpoint, the route blocks at the same goal with
+  both changes, with the medpac fix only, and with neither change. So the
+  earlier block comes from the state the chain reaches before Malachor, not
+  from the route itself.
+- Without the walker change, the TSL hybrid chain also blocked in
+  `nar_shaddaa_goto`. The trigger by Goto's hub starts its conversation only
+  when T3-M4 or Mira stands near the Exile, and both were 13 m to 23 m behind.
+  With the walker change, that route met all 144 of its goals.

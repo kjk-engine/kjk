@@ -6413,10 +6413,13 @@ fn dialogue_coop() {
 /// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
 /// FALSE stops any creature from turning (`not_reorienting_no_turn`,
 /// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
-/// Exile's body on the Ebon Hawk's medbay bed), await approval.
+/// Exile's body on the Ebon Hawk's medbay bed), await approval. The check
+/// that a walk which reaches its corner during a sidestep walks straight on
+/// (`sidestep_ends_at_the_corner`, a walk west of the elevator in the Sith
+/// base on Taris) awaits approval.
 #[test]
 fn scene_mode() {
-    probed("scene", &sim::scene_probes::all(), 164);
+    probed("scene", &sim::scene_probes::all(), 165);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,

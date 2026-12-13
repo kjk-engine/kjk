@@ -2900,8 +2900,17 @@ impl Walker {
         let kotor_escalating = profile == collision::nav::NavProfile::Walkmesh && self.stage >= 1;
         let stalled = !kotor_escalating && now_ms >= self.since_ms + book.walking.route.stall_ms;
         let reached = self.turns_at(level, player.origin, book);
+        // A walk that reaches its corner counts its stalls afresh, and a
+        // sidestep it took on a stall ends there. The side of a sidestep is
+        // read from the count of stalls, so a sidestep left running after
+        // the count went back to 0 turned to the other side. In the Sith base
+        // on Taris (`tar_m09aa`), a walk west of the elevator stalled against
+        // a wall and stepped aside to its corner. The rest of the sidestep
+        // then took the body 0.9 m back east along the wall, where the walk
+        // stalled again, and the walk swung so for good.
         if reached && !self.rounding {
             self.stalls = 0;
+            self.aside_until_ms = 0;
         }
         if stalled && self.waypoint.is_some() {
             self.stalls = self.stalls.saturating_add(1).min(127);
