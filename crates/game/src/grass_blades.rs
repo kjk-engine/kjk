@@ -595,7 +595,7 @@ fn curved_cards(dice: &mut Dice, square: bool, carpet: bool) -> Vec<Vec<ShapeVer
 }
 
 /// The height (as a share of the plant's) at which its top card lies.
-const TOP_AT: f32 = 0.55;
+const TOP_AT: f32 = 0.75;
 
 /// The card that lies across the plant at `TOP_AT` of its height, turned by
 /// `angle`, showing it from above.

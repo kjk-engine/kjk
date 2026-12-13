@@ -3371,9 +3371,10 @@ struct GrassSetup<'a> {
     placing: Option<&'a AreaGrass>,
     /// The surfaces grass grows on; none when there is no grass to draw.
     grassy: Vec<bool>,
-    /// The walkable surfaces that are not water, which a flora layer that
-    /// grows on all walkable ground (`flora::Ground::Walk`) is placed on.
-    walkable: Vec<bool>,
+    /// Each surface's lowercase label, when it is walkable and not water,
+    /// which a flora layer that grows on walkable ground
+    /// (`flora::Ground::Walk`) chooses its surfaces from.
+    walkable: Vec<Option<String>>,
     /// Whether the area draws grass: its texture is in the install and some
     /// surface grows it.
     has_grass: bool,
@@ -3415,7 +3416,10 @@ fn grass_setup<'a>(
         surfaces
             .rows
             .iter()
-            .map(|row| row.walk && !crate::grass_blades::is_water_label(&row.label))
+            .map(|row| {
+                (row.walk && !crate::grass_blades::is_water_label(&row.label))
+                    .then(|| row.label.to_ascii_lowercase())
+            })
             .collect()
     });
     let placing = area.grass.as_ref();
@@ -3470,8 +3474,13 @@ fn room_grass(
         for (index, l) in flora.layers.iter().enumerate() {
             let beside = match &l.ground {
                 crate::flora::Ground::Walkmesh => None,
-                crate::flora::Ground::Walk => {
-                    Some(asset_odyssey::grass::faces(parsed, &setup.walkable))
+                crate::flora::Ground::Walk { surfaces } => {
+                    let wanted: Vec<bool> = setup
+                        .walkable
+                        .iter()
+                        .map(|label| label.as_ref().is_some_and(|l| surfaces.contains(l)))
+                        .collect();
+                    Some(asset_odyssey::grass::faces(parsed, &wanted))
                 }
                 crate::flora::Ground::Beside { textures, min_up } => Some(
                     asset_odyssey::grass::ground_faces(parsed, textures, *min_up),

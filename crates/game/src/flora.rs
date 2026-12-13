@@ -53,11 +53,12 @@ pub enum Height {
 pub enum Ground {
     /// On the walkmesh's grass faces, as KOTOR's grass.
     Walkmesh,
-    /// On every walkable face of the walkmesh that is not water: grass,
-    /// soil, stone and the rest. KOTOR's paths are such faces with no
+    /// On the walkable faces of the walkmesh whose surface is one of
+    /// `surfaces` (lowercase labels of surfacemat.2da, such as `dirt` and
+    /// `grass`), and never on water. KOTOR's paths are such faces with no
     /// grass, so a layer that grows here can cover them (with the measure
     /// `track` to keep a worn track bare).
-    Walk,
+    Walk { surfaces: Vec<String> },
     /// On the faces of the rooms' drawn meshes whose texture starts with one
     /// of `textures`, no steeper than `min_up` (the faces' normal's height),
     /// and not over the walkmesh.
@@ -274,7 +275,7 @@ struct LayerToml {
     #[serde(default)]
     beside: Option<Vec<String>>,
     #[serde(default)]
-    walk: bool,
+    walk: Option<Vec<String>>,
     #[serde(default = "steepest_beside")]
     beside_min_up: f32,
     #[serde(default)]
@@ -452,20 +453,26 @@ impl Flora {
                 } else {
                     l.density.very_dense.unwrap_or(l.density.normal * 4.0) * density / 4.0
                 };
+                let ground = match (l.beside, l.walk) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!("layer `{}`: `beside` or `walk`, not both", l.name));
+                    }
+                    (None, Some(surfaces)) => Ground::Walk {
+                        surfaces: surfaces.iter().map(|t| t.to_ascii_lowercase()).collect(),
+                    },
+                    (None, None) => Ground::Walkmesh,
+                    (Some(textures), None) => Ground::Beside {
+                        textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
+                        min_up: l.beside_min_up,
+                    },
+                };
                 Ok(Layer {
                     name: l.name,
                     height: l.height,
                     count,
                     size: l.size,
                     seed: l.seed,
-                    ground: match l.beside {
-                        None if l.walk => Ground::Walk,
-                        None => Ground::Walkmesh,
-                        Some(textures) => Ground::Beside {
-                            textures: textures.iter().map(|t| t.to_ascii_lowercase()).collect(),
-                            min_up: l.beside_min_up,
-                        },
-                    },
+                    ground,
                     vars,
                     slots: names.len(),
                     strongest,

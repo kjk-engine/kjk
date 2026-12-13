@@ -530,14 +530,14 @@ The note `2026-12-13-flora-techniques.md` lists candidates for the ground cover 
 - `mesh = "<file>.obj"` and `picture = "<file>.png"`, both under the mod folder, draw the kind as a real mesh. Each object of the OBJ file is one variant. Its points are in metres, Z up, and stand on the origin. Its normals are used for the light. The kind's `scale` is against the model's own size.
 - `lie = true` lays such a mesh flat on the ground. It follows the ground's slope, does not lean or sway, and keeps its own colour instead of turning toward the area's grass.
 - `blades = { count = N, width = W }` draws the kind as N blades made in the engine, each W of the plant's height wide at its root. The blades take the colours of the kind's cell of the sheet, at its bottom and its top.
-- `top_cell = C` adds a card that lies across the plant at 55% of its height and shows cell C, the plant seen from above. It fades in as the camera looks down on the plant: not at all when the camera looks down by less than about 12 degrees, and fully from about 33 degrees.
+- `top_cell = C` adds a card that lies across the plant at 75% of its height and shows cell C, the plant seen from above. It fades in as the camera looks down on the plant: not at all when the camera looks down by less than about 12 degrees, and fully from about 33 degrees.
 - `floor = S` makes the kind take the share S (0 to 1) of the floor's colour under it. The floor's colour is read from the texture drawn on the floor under the plant, averaged over a sixteenth of the texture. A piece that lies down takes the share all over. A standing plant takes it at its base and none from 25 cm up.
 
 Each kind that is a mesh or blades is drawn apart from the cards, with one draw per kind and per patch. Every shape in a draw is padded to the largest shape of the same draw, so a 2,400-triangle fern no longer makes a grass tuft cost as much.
 
 **New keys and measures for a layer.**
 
-- `walk = true` grows the layer on every walkable face of the walkmesh that is not water, not only on its grass faces. The paths are such faces.
+- `walk = ["dirt", "grass"]` grows the layer on the walkable faces of the walkmesh whose surface has one of these names in surfacemat.2da, not only on its grass faces, and never on water. The paths are such faces. The list keeps a layer off metal floors and other surfaces where nothing grows, such as the ship of 402dxn's opening scene.
 - The measure `track` is the distance in metres from the middle line of the bare ground a tuft stands on. Bare ground is walkable ground with no grass. A cell's distance to the nearest edge of grass, of an obstacle or of the walkmesh peaks on the middle line, and `track` is that peak, within 4 m, less the cell's own distance. It is 12 on grass and away from bare ground. A rule such as `smooth(0.3, 0.9, track)` leaves a worn track about a metre wide down the middle of each path.
 
 `KJK_FLORA_LOG=1` also logs, for each draw group, its draws, plants and triangles over the whole area.
