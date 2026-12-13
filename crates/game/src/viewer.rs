@@ -549,18 +549,27 @@ pub struct CreatureView {
     /// Its template is a hologram's (`CreatureLook::hologram`): it is drawn
     /// as one (`holo_view`).
     pub hologram: bool,
-    /// Lowercase node names on its hung head that carry a rigid (unskinned)
-    /// mesh whose rest frame diverges too far from a supermodel in the body's
-    /// chain (`Face::new` skips binding any borrowed clip that keys them);
-    /// `None` when none exist (the common case).
-    pub head_unsafe: Option<Arc<std::collections::HashSet<String>>>,
-    /// The nodes of its hung head that carry a rigid mesh of their own and
-    /// whose rest is turned from the rest of the same node in the body or a
-    /// supermodel. Each comes with that model's rest
+    /// How the clips of its body's chain may move its hung head's rigid
+    /// nodes (`head_rigid_in_chain`).
+    pub head_rigid: HeadRigid,
+}
+
+/// How the clips of a body's chain may move the rigid nodes of the head hung
+/// on it (`head_rigid_in_chain`). `Face::new` binds the body's clips on the
+/// head by it. Each field is `None` when the head has no such node, which is
+/// the common case.
+#[derive(Clone, Default)]
+pub struct HeadRigid {
+    /// Lowercase names of the head's nodes that carry a rigid (unskinned)
+    /// mesh whose rest frame diverges too far from a supermodel in the
+    /// body's chain. `Face::new` skips binding any clip that keys them.
+    pub unsafe_nodes: Option<Arc<std::collections::HashSet<String>>>,
+    /// The head's nodes that carry a rigid mesh of their own and whose rest
+    /// is turned from the rest of the same node in the body or a supermodel.
+    /// Each comes with that model's rest
     /// (`asset_odyssey::anim::rigid_rest_turns`). `Face::new` holds such a
     /// node at the head's own rest when a clip keys it at that rest only.
-    /// `None` when the head has no such node, which is the common case.
-    pub head_rest_turns: Option<Arc<RestTurns>>,
+    pub rest_turns: Option<Arc<RestTurns>>,
 }
 
 /// Node names (lowercase), each with the rests that clips may key it at, as
@@ -4515,31 +4524,18 @@ impl CreatureLoad {
             ..at(body)
         });
         self.placed += 1;
-        let mut head_unsafe = None;
-        let mut head_rest_turns = None;
+        let mut head_rigid = HeadRigid::default();
         if let (Some(head), Some(hook), Some(hook_node)) = (&look.head, hook, hook_node) {
             match cached(loaded, resolver, head)? {
                 Some(mut ir) => {
                     retexture_head(&mut ir, look.head_texture.as_deref());
-                    head_unsafe = head_unsafe_nodes_in_chain(
-                        loaded,
-                        resolver,
-                        game,
-                        &models[body_index].ir,
-                        &ir,
-                    )?;
-                    head_rest_turns = head_rest_turns_in_chain(
-                        loaded,
-                        resolver,
-                        game,
-                        &models[body_index].ir,
-                        &ir,
-                    )?;
+                    head_rigid =
+                        head_rigid_in_chain(loaded, resolver, game, &models[body_index].ir, &ir)?;
                     models.push(Placed {
                         attach: Some(hook),
                         hook: Some((body_index, hook_node)),
                         clip: (idle.as_ref())
-                            .map(|clip| held_at_rest(clip, head_rest_turns.as_deref())),
+                            .map(|clip| held_at_rest(clip, head_rigid.rest_turns.as_deref())),
                         envmap,
                         ..at(ir)
                     });
@@ -4595,8 +4591,7 @@ impl CreatureLoad {
             injured_anim_off,
             aligned: look.head_row.map(|_| aligned),
             hologram: look.hologram,
-            head_unsafe,
-            head_rest_turns,
+            head_rigid,
         }))
     }
 
@@ -5047,7 +5042,7 @@ fn rigid_rest_turns_cached(
 /// clips from all of them (`clip_in`). Unlike `head_unsafe_nodes_in_chain`,
 /// the body itself is checked too, because the body's own clips also play
 /// on the head. Returns `None` when no model gives any node.
-pub(crate) fn head_rest_turns_in_chain(
+fn head_rest_turns_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
     game: Game,
@@ -5087,6 +5082,21 @@ fn for_each_supermodel(
         next = next_supermodel(parent, &mut seen);
     }
     Ok(())
+}
+
+/// Both rules for `head`'s rigid nodes under the clips of `body`'s chain
+/// (`head_unsafe_nodes_in_chain` and `head_rest_turns_in_chain`).
+pub(crate) fn head_rigid_in_chain(
+    cache: &mut BTreeMap<String, Option<ModelIr>>,
+    resolver: &Resolver,
+    game: Game,
+    body: &ModelIr,
+    head: &ModelIr,
+) -> Result<HeadRigid, String> {
+    Ok(HeadRigid {
+        unsafe_nodes: head_unsafe_nodes_in_chain(cache, resolver, game, body, head)?,
+        rest_turns: head_rest_turns_in_chain(cache, resolver, game, body, head)?,
+    })
 }
 
 /// Union of `unsafe_rigid_nodes_cached` for `head` against every supermodel in

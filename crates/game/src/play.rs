@@ -1519,14 +1519,14 @@ fn kotor_body(
         acted,
         loose,
         head_arc_v,
-        head_rest_turns,
+        head_rigid,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
         .with_acted(acted)
         .wearing(loose)
         .with_head_arc_v(head_arc_v)
-        .holding_head(head_rest_turns);
+        .holding_head(head_rigid);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
@@ -1546,9 +1546,8 @@ pub(crate) struct Dressed {
     /// The solver of its robe skirts and capes (`loose_parts::worn`).
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     pub head_arc_v: Option<f32>,
-    /// The head's rigid nodes that clips of the body's chain may key at
-    /// another model's rest (`viewer::head_rest_turns_in_chain`).
-    pub head_rest_turns: Option<Arc<viewer::RestTurns>>,
+    /// How the clips of the body's chain may move the head's rigid nodes.
+    pub head_rigid: viewer::HeadRigid,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
@@ -1578,11 +1577,11 @@ pub(crate) fn dress(
             Some((head, hook_node, body.nodes[hook_node].world))
         }
     };
-    let head_rest_turns = match &head {
+    let head_rigid = match &head {
         Some((head, _, _)) => {
-            viewer::head_rest_turns_in_chain(cache, resolver, Game::Kotor1, &body, head)?
+            viewer::head_rigid_in_chain(cache, resolver, resolver.game, &body, head)?
         }
-        None => None,
+        None => viewer::HeadRigid::default(),
     };
     let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
@@ -1622,7 +1621,7 @@ pub(crate) fn dress(
         acted,
         loose,
         head_arc_v: wear.head_arc_v,
-        head_rest_turns,
+        head_rigid,
     })
 }
 

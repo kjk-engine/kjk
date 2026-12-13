@@ -422,12 +422,8 @@ type StanceFingers = BTreeMap<(u16, bool), Vec<FingerPose>>;
 /// and a player's from its rig.
 #[derive(Default)]
 struct HeadHolds {
-    /// The rigid nodes that clips must not turn
-    /// (`viewer::CreatureView::head_unsafe`).
-    unsafe_nodes: Option<Arc<std::collections::HashSet<String>>>,
-    /// The rigid nodes it holds at its own rest
-    /// (`viewer::CreatureView::head_rest_turns`).
-    rest_turns: Option<Arc<crate::viewer::RestTurns>>,
+    /// How the body's clips may move the head's rigid nodes.
+    rigid: crate::viewer::HeadRigid,
     /// The body's dead clip, which shuts the lids.
     dead: Option<Arc<AnimationIr>>,
 }
@@ -452,10 +448,11 @@ pub struct BodyRig {
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     /// Its head's vertical look arc (`appearance.2da`'s `head_arc_v`).
     pub head_arc_v: Option<f32>,
-    /// A player's head: the rigid nodes it holds at its own rest
-    /// (`viewer::CreatureView::head_rest_turns`). A creature's rig, shared by
-    /// every head on its body, has none: its view gives them.
-    head_rest_turns: Option<Arc<crate::viewer::RestTurns>>,
+    /// A player's head: how the body's clips may move its rigid nodes
+    /// (`viewer::HeadRigid`). A creature's rig is shared by every head on
+    /// its body and keeps the default, because the creature's view gives
+    /// them.
+    head_rigid: crate::viewer::HeadRigid,
     /// The node the breathing stance leans (`stance::LEANS`), found once.
     leans_node: Option<usize>,
     /// Whether each node is one the breathing turns (`stance::NODES`).
@@ -526,7 +523,7 @@ impl BodyRig {
             held: Vec::new(),
             loose: None,
             head_arc_v: None,
-            head_rest_turns: None,
+            head_rigid: crate::viewer::HeadRigid::default(),
             leans_node,
             breath_nodes,
             weapon_hook,
@@ -544,16 +541,10 @@ impl BodyRig {
         self
     }
 
-    /// A player's head holding the nodes of `head_rest_turns` at its own
-    /// rest.
-    pub(crate) fn holding_head(
-        self,
-        head_rest_turns: Option<Arc<crate::viewer::RestTurns>>,
-    ) -> BodyRig {
-        BodyRig {
-            head_rest_turns,
-            ..self
-        }
+    /// A player's head, whose rigid nodes the body's clips move by
+    /// `head_rigid`.
+    pub(crate) fn holding_head(self, head_rigid: crate::viewer::HeadRigid) -> BodyRig {
+        BodyRig { head_rigid, ..self }
     }
 
     /// The body with its scripted clips, its standing one telling which
@@ -4650,7 +4641,8 @@ impl Cast {
                     .cloned();
                 let head_arc_v = rig.as_ref().and_then(|rig| rig.head_arc_v);
                 let head = HeadHolds {
-                    rest_turns: rig.as_ref().and_then(|rig| rig.head_rest_turns.clone()),
+                    rigid: (rig.as_ref())
+                        .map_or_else(Default::default, |rig| rig.head_rigid.clone()),
                     ..HeadHolds::default()
                 };
                 let gait = rig.as_ref().map(|rig| rig.gait.clone());
@@ -4740,8 +4732,7 @@ impl Cast {
             strides: view.clips.strides,
         };
         let head = HeadHolds {
-            unsafe_nodes: view.head_unsafe.clone(),
-            rest_turns: view.head_rest_turns.clone(),
+            rigid: view.head_rigid.clone(),
             dead: view.clips.dead.clone(),
         };
         let mut body = self.embodied(
@@ -4758,8 +4749,8 @@ impl Cast {
 
     /// Model `model` as a body posed by `look`, with the ragdoll it falls
     /// as; one placed playing its idle clip (a creature's, a disguise's)
-    /// stops playing it. `head` is what its hung head's face adapts its
-    /// clips by (`face::Face::new`).
+    /// stops playing it. `head` is what its hung head's face is bound with
+    /// besides the body's clips (`face::Face::new`).
     fn embodied(
         &mut self,
         (model, look, gait, droid): (usize, Look, Option<crate::gait::GaitClips>, bool),
@@ -4918,7 +4909,7 @@ impl Cast {
             (placed, nodes),
             clips,
             [standing, holds.dead.as_ref()],
-            (holds.unsafe_nodes.as_deref(), holds.rest_turns.as_deref()),
+            &holds.rigid,
             crate::stance::phase(root),
         )
     }

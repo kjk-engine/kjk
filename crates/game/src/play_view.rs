@@ -2687,7 +2687,7 @@ fn draw(
             .with_acted(redress.acted)
             .wearing(redress.loose)
             .with_head_arc_v(redress.head_arc_v)
-            .holding_head(redress.head_rest_turns);
+            .holding_head(redress.head_rigid);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
