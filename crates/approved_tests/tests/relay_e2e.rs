@@ -606,3 +606,119 @@ fn relay_live_direct_p2p_and_forced_turn_end_to_end() {
     );
     assert_eq!(signal.deleted_rooms.load(Ordering::Relaxed), 2);
 }
+
+/// Live end-to-end smoke test against production `https://relay.kjkengine.com`
+/// (or `KJK_RELAY_URL`), `stun.cloudflare.com:3478`, and `turn.cloudflare.com:3478`.
+/// Ignored by default so CI stays offline; run with:
+/// `cargo test -p approved_tests --test relay_e2e relay_live_cloudflare_production -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn relay_live_cloudflare_production() {
+    let secret_msg = b"kjk-live-cloudflare-turn-smoke-test";
+    let epoch = Instant::now();
+    let clock = wall_clock(epoch);
+
+    for relay_only in [false, true] {
+        let mode = if relay_only {
+            "TURN-only"
+        } else {
+            "Direct P2P"
+        };
+        let cfg = RelayConfig::resolve(None, relay_only).expect("resolve relay config");
+        let t0 = Instant::now();
+        let waker = Waker::new();
+        let host_relay = Relay::host(cfg.clone(), Arc::clone(&clock), waker).expect("host relay");
+        let code = host_relay.code().to_string();
+        let host_status = host_relay.status();
+        println!(
+            "[{mode}] host room {code} ready in {:?} (srflx={:?}, relayed={:?}, turn_err={:?})",
+            t0.elapsed(),
+            host_status.srflx,
+            host_status.relayed,
+            host_status.turn_error
+        );
+        assert!(
+            host_status.relayed.is_some(),
+            "[{mode}] host failed to allocate Cloudflare TURN: {:?}",
+            host_status.turn_error
+        );
+
+        let host_peer = Peer::Relay(net::encode_relay_code(&code).expect("encode code"));
+        let t_join = Instant::now();
+        let guest_relay = Relay::join(&code, cfg, Arc::clone(&clock)).expect("join relay");
+        let guest_status = guest_relay.status();
+        println!(
+            "[{mode}] guest joined {code} in {:?} (srflx={:?}, relayed={:?}, turn_err={:?})",
+            t_join.elapsed(),
+            guest_status.srflx,
+            guest_status.relayed,
+            guest_status.turn_error
+        );
+        assert!(
+            guest_status.relayed.is_some(),
+            "[{mode}] guest failed to allocate Cloudflare TURN: {:?}",
+            guest_status.turn_error
+        );
+
+        let mut host_sock = Socket::relay(host_relay);
+        let mut guest_sock = Socket::relay(guest_relay);
+
+        let t_hs = Instant::now();
+        let (guest_peer, got) = run_handshake_and_exchange(
+            &mut host_sock,
+            &mut guest_sock,
+            host_peer,
+            &clock,
+            secret_msg,
+        );
+        let hs_elapsed = t_hs.elapsed();
+        assert_eq!(got, secret_msg);
+        assert!(matches!(guest_peer, Peer::Relay(1)));
+
+        let host_route = host_sock.relay_end().unwrap().peer_route(1);
+        let guest_route = guest_sock
+            .relay_end()
+            .unwrap()
+            .peer_route(net::encode_relay_code(&code).unwrap());
+
+        // Measure 5 round-trip pings over the live route.
+        let mut rtts_ms = Vec::new();
+        for seq in 0u8..5 {
+            let ping = [b'P', b'I', b'N', b'G', seq];
+            let sent = Instant::now();
+            guest_sock.send(host_peer, &ping);
+            let mut got_echo = false;
+            let dl = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < dl && !got_echo {
+                if let Some(d) = host_sock.recv()
+                    && d.bytes == ping
+                {
+                    host_sock.send(guest_peer, &ping);
+                }
+                if let Some(d) = guest_sock.recv()
+                    && d.bytes == ping
+                {
+                    rtts_ms.push(sent.elapsed().as_secs_f64() * 1000.0);
+                    got_echo = true;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert!(got_echo, "[{mode}] ping {seq} timed out");
+        }
+        let avg_rtt: f64 = rtts_ms.iter().sum::<f64>() / rtts_ms.len() as f64;
+        println!(
+            "[{mode}] handshake + E2E payload ok in {:?}; host_route={host_route:?}, guest_route={guest_route:?}, avg_rtt={avg_rtt:.1}ms",
+            hs_elapsed
+        );
+        if relay_only {
+            assert!(
+                matches!(host_route, Some(RouteKind::Turn(_))),
+                "expected TURN route in relay_only mode, got {host_route:?}"
+            );
+            assert!(
+                matches!(guest_route, Some(RouteKind::Turn(_))),
+                "expected TURN route in relay_only mode, got {guest_route:?}"
+            );
+        }
+    }
+}

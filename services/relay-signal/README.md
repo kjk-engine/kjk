@@ -41,19 +41,19 @@ Wrangler will print your Worker URL, e.g.:
 
 ### 5. Verify It Works
 ```bash
-curl https://kjk-relay-signal.<your-subdomain>.workers.dev/health
+curl https://relay.kjkengine.com/health
 ```
 Expected response:
 ```json
 {"ok":true,"turn_configured":true,"stun":"stun.cloudflare.com:3478"}
 ```
 
-### 6. Point `kjk` at Your Worker
-- **Quick test (no recompile):**
+### 6. Use with `kjk`
+`DEFAULT_RELAY_URL` in `crates/net/src/io/relay.rs` defaults to `https://relay.kjkengine.com`, so hosting/joining works out of the box (override with `KJK_RELAY_URL` or `--relay-url` if self-hosting):
+- **Host & join with a room code:**
   ```bash
-  export KJK_RELAY_URL="https://kjk-relay-signal.<your-subdomain>.workers.dev"
   kjk host --stage end_m01aa --relay
-  # prints: Join code: K7P-4MX
+  # prints: join code: K7P-4MX (kjk join K7P-4MX)
   kjk join K7P-4MX
   ```
 - **Force TURN relay (to test strict NAT fallback / hide IP):**
@@ -61,8 +61,10 @@ Expected response:
   kjk host --stage end_m01aa --relay --relay-only
   kjk join K7P-4MX --relay-only
   ```
-- **Bake as the default for all `kjk` builds:**
-  Set `DEFAULT_RELAY_URL` in `crates/net/src/io/relay.rs` to your Worker URL (or bind a custom domain like `https://relay.yourdomain.com` in Cloudflare Workers → Settings → Domains & Routes).
+- **Run the live end-to-end smoke test (Direct P2P + forced Cloudflare TURN):**
+  ```bash
+  cargo test -p approved_tests --test relay_e2e relay_live_cloudflare_production -- --ignored --nocapture
+  ```
 
 ---
 
