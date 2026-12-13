@@ -15,6 +15,8 @@ import kjk::lighting::{flash, fog, decode, encode, decode_22, encode_22};
 @if(OCCLUDED) import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_texture;
 @if(OCCLUDED) import bevy_pbr::ssao::utils::ssao_multibounce;
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(ENHANCED_LIGHTING) import bevy_pbr::render::shadows::fetch_directional_shadow;
+@if(ENHANCED_LIGHTING) import bevy_pbr::render::mesh_view_bindings::lights as plant_lights;
 @if(MODERN_WATER && VIEW_TRANSMISSION_TEXTURE) import bevy_pbr::render::mesh_view_bindings::{view_transmission_texture, view_transmission_sampler};
 @if(MATERIAL_WEATHER) import kjk::rain_map;
 @if(MATERIAL_WEATHER) import kjk::rain_ripples;
@@ -4090,6 +4092,12 @@ fn ign_noise(pixel_xy: vec2<f32>, phase: f32) -> f32 {
 
 // Fast 6-step temporally jittered screen-space contact shadow raymarch using
 // linear clip-space stepping (single matmul outside the loop).
+/// The share of a plant's shadow a surface takes: none where its texture
+/// glows.
+fn tex_glow_share(self_lit: vec3<f32>) -> f32 {
+    return 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
+}
+
 fn screen_contact_shadow(
     world_pos: vec3<f32>,
     surf_normal: vec3<f32>,
@@ -7105,6 +7113,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             contact_vis = mix(1.0, raw_cs, cs_weight * tex_glow_keep);
         }
 }
+    }
+}
+@if(ENHANCED_LIGHTING) {
+    // The shadows of the tall plants (`flora_shadow`): the only casters in
+    // the sun's shadow map. Its light is there only while an area's flora
+    // has layers that cast, on the Ultra path.
+    if enhanced && plant_lights.n_directional_lights > 0u && !water && !opaque_water && raw_has_normal {
+        let plant_z = (view.view_from_world * vec4<f32>(in.world_position.xyz, 1.0)).z;
+        let plant_lit = fetch_directional_shadow(0u, in.world_position, geom_normal, plant_z, in.position.xy);
+        // The light's illuminance holds how dark the shadow is at most
+        // (`flora_shadow::DARK_SUN`, `DARK_SKY`).
+        let plant_dark = clamp(plant_lights.directional_lights[0].color.r, 0.0, 1.0);
+        contact_vis = contact_vis * mix(1.0, plant_lit, plant_dark * tex_glow_share(self_lit));
     }
 }
 @if(HAS_HEIGHT_MAP) {

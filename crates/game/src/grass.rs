@@ -166,7 +166,10 @@ impl Plugin for GrassPlugin {
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(&NO_SHAPES, crate::shader_data::buffer_of(&[Vec4::ZERO; 16]));
-        app.add_plugins(MaterialPlugin::<GrassMaterial>::default())
+        app.add_plugins((
+            MaterialPlugin::<GrassMaterial>::default(),
+            crate::flora_shadow::FloraShadowPlugin,
+        ))
         .init_resource::<GrassContact>()
         .add_systems(
             Update,
