@@ -119,6 +119,8 @@ windows = { version = "0.62", default-features = false, features = [
 wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
+# Hosting and joining by short room code (`net/relay`).
+relay = ["net/relay"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and
 # Linux, an RTX card. Building it needs NVIDIA's SDK (`DLSS_SDK`, docs/BUILD.md).
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac

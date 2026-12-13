@@ -450,8 +450,9 @@ pub struct WorkbenchView {
 
 /// An item the workbench may make: its table's row, the item, its tab
 /// (the table's `group`: armour, ranged, melee, lightsaber, other), its
-/// price, whether the maker's skill reaches it, the skill and the maker's
-/// total in it ("Repair: 5"), how many the party carries.
+/// price, whether the maker's skill reaches it, the skill with both the
+/// maker's rank and the required rank ("Repair: 5 / 12"), how many the party
+/// carries.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeView {
@@ -1279,8 +1280,10 @@ pub struct LobbyView {
     pub companions: Vec<LobbyCompanionView>,
     /// The three player slots, the host's first.
     pub slots: [Option<LobbySlotView>; 3],
-    /// Where friends join ("192.168.1.20 : 7777"), shown to the host.
+    /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
+    /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.
+    pub join_code: Option<String>,
     /// Steam is running, so Invite Friends is offered.
     pub steam: bool,
 }

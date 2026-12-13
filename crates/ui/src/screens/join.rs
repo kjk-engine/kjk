@@ -42,10 +42,27 @@ impl Default for Join {
 }
 
 /// `host`, `host:port` or `[v6]:port`, with a port from 1 to 65535; or
-/// `steam:<id>`, or a Steam friend's name (no `:`, spaces allowed).
+/// `steam:<id>`, a Steam friend's name (no `:`, spaces allowed), or a
+/// relay join code (`code:XXX-XXX` / `XXX-XXX`).
 pub fn valid_address(address: &str) -> bool {
     if let Some(id) = address.strip_prefix("steam:") {
         return id.parse::<u64>().is_ok_and(|id| id > 0);
+    }
+    let trimmed = address.trim();
+    if trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"code:"))
+    {
+        let code: String = trimmed[5..]
+            .chars()
+            .filter(|c| *c != '-' && !c.is_whitespace())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        return code.len() == 6
+            && code
+                .chars()
+                .all(|c| "23456789ABCDEFGHJKMNPQRSTUVWXYZ".contains(c));
     }
     if address.trim().is_empty() {
         return false;

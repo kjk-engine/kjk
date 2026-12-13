@@ -73,7 +73,8 @@ fn sample(own_slot: usize) -> ViewModel {
                 slot("Mia", "Carth Onasi", LobbySlotState::Choosing, Some(32)),
                 slot("Kalle", "Bastila Shan", LobbySlotState::Ready, Some(48)),
             ],
-            address: "192.168.1.20 : 7777".into(),
+            address: "192.168.1.20:7777".into(),
+            join_code: Some("K4P-9TX".into()),
             steam: true,
         }),
         ..ViewModel::default()

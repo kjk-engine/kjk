@@ -5058,9 +5058,34 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     {
 @if(DEPTH_PREPASS) {
         if params.glow.w <= 0.5 {
-            let sp_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
-            let sp_tap = clamp(vec2<i32>(in.position.xy), vec2<i32>(0), sp_max);
+            let sp_min = vec2<i32>(view.viewport.xy);
+            let sp_max = max(
+                min(
+                    vec2<i32>(view.viewport.xy + view.viewport.zw),
+                    vec2<i32>(textureDimensions(depth_prepass_texture)),
+                ) - vec2<i32>(1),
+                sp_min,
+            );
+@if(HALF_SIZE_PARTICLES) {
+            // A particle drawn into the half-size texture (`effects_quality`)
+            // covers two by two pixels of the full-size depth prepass. Take
+            // the nearest (max in reversed-Z) of all four pixels so soft fade
+            // matches `effects_quality.wesl`'s `downsample` depth test.
+            let sp_base = vec2<i32>(floor(in.position.xy) * 2.0);
+            let bg_depth = max(
+                max(
+                    textureLoad(depth_prepass_texture, clamp(sp_base, sp_min, sp_max), 0i),
+                    textureLoad(depth_prepass_texture, clamp(sp_base + vec2<i32>(1, 0), sp_min, sp_max), 0i),
+                ),
+                max(
+                    textureLoad(depth_prepass_texture, clamp(sp_base + vec2<i32>(0, 1), sp_min, sp_max), 0i),
+                    textureLoad(depth_prepass_texture, clamp(sp_base + vec2<i32>(1, 1), sp_min, sp_max), 0i),
+                ),
+            );
+} @else {
+            let sp_tap = clamp(vec2<i32>(in.position.xy), sp_min, sp_max);
             let bg_depth = textureLoad(depth_prepass_texture, sp_tap, 0i);
+}
             if bg_depth > 1e-6 {
                 let depth_diff = view_distance(bg_depth) - view_distance(in.position.z);
                 let soft = smoothstep(0.0, 0.42, max(depth_diff, 0.0));
@@ -7723,6 +7748,12 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 
 @if(LEGACY_BLEND) {
+@if(HALF_SIZE_PARTICLES) {
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+    return shade(in, is_front);
+}
+} @else {
 struct FragmentOut {
     @location(0) accum: vec4<f32>,
     @location(1) trans: vec4<f32>,
@@ -7736,6 +7767,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     return FragmentOut(modulated, modulated);
 } @else {
     return FragmentOut(value, value);
+}
 }
 }
 } @else {

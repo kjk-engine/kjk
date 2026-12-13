@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `57c7105b45dcb459`.
+Edition `f10a01fd59da57eb`.
 
 ## Contents
 
@@ -55,6 +55,7 @@ Edition `57c7105b45dcb459`.
   - [Skill Feats](#feats-skills)
   - [Toughness](#feats-toughness)
   - [Force Sensitive](#feats-force-sensitive)
+  - [War Veteran](#feats-war-veteran)
   - [Force Focus](#feats-force-focus)
   - [Feat Attacks for Ranged Weapons](#feats-specials)
   - [Sneak Attack](#feats-sneak-attack)
@@ -2173,6 +2174,16 @@ Grants +40 Force points once when learned.
 <a id="feats-force-sensitive-points"></a>**Force Sensitive Points** = **40 FP** · `feats.force_sensitive.points`
 
 Grants +40 Force points.
+
+<sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
+
+### <a id="feats-war-veteran"></a>War Veteran
+
+Grants +25 Vitality points to the KOTOR 2 player character.
+
+<a id="feats-war-veteran-points"></a>**War Veteran Points** = **25 HP** · `feats.war_veteran.points`
+
+Grants +25 Vitality points.
 
 <sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
 
