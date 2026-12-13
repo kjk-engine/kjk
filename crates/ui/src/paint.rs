@@ -104,6 +104,8 @@ const HINT_END: f32 = 14.0;
 const HINT_GAP: f32 = 4.0;
 const HINT_SPACE: f32 = 14.0;
 const HINT_FONT: &str = "dialogfont16x16";
+/// The room either side of a key's name in its box (`Hint::keys`).
+const HINT_KEY_PAD: f32 = 4.0;
 /// The room round a tooltip's words (layout pixels).
 const TIP_PAD: f32 = 4.0;
 
@@ -112,6 +114,9 @@ const TIP_PAD: f32 = 4.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hint {
     pub buttons: Vec<&'static str>,
+    /// The mouse's or the keyboard's input, written in a key's box where
+    /// no pad's button stands (`Screen::mouse_hints`): "Right Click".
+    pub keys: Vec<u8>,
     pub words: Vec<u8>,
 }
 
@@ -124,9 +129,18 @@ const ROW_END: f32 = 8.0;
 /// The outline of the chosen feat, in layout pixels.
 const FLOW_OUTLINE: f32 = 2.0;
 const FLOW_ARROW: f32 = 32.0;
-/// The frame KOTOR 2 draws round an item row's icon (its equip screen's
-/// `UIBIT_EQP_ITM1`), tinted as the row's border is.
+/// The frames KOTOR 2 draws round an item row's icon (its equip screen's
+/// `UIBIT_EQP_ITM1` to `3`, in `swpc_tex_gui.erf`), tinted as the row's
+/// border is: a dark fill with a white rim, its top and bottom edges bowed.
+/// The first is for a single item; the second, for a stack of up to two
+/// digits, has a dark box at its bottom right for the count; the third, for
+/// three digits, has a wider box.
 const ITEM_FRAME: &str = "uibit_eqp_itm1";
+const ITEM_FRAME_COUNT: &str = "uibit_eqp_itm2";
+const ITEM_FRAME_WIDE: &str = "uibit_eqp_itm3";
+/// The count's box in the second and third frames, in their 64-pixel art:
+/// left edge (second, third), top, right and bottom.
+const ITEM_FRAME_BOX: ((f32, f32), f32, f32, f32) = ((32.0, 16.0), 32.0, 58.0, 59.0);
 const FLOW_BACK: &str = "uibit_abi_back";
 const FLOW_ARROW_IMAGE: &str = "uibit_abi_arrow";
 /// Both games' red (`CGuiInGame::COLOR_RED`): a feat that may not be
@@ -932,8 +946,9 @@ impl<'a> Painter<'a> {
     /// The pad's `hints` along the bottom of a frame `w` × `h` wide (the
     /// strip reaching `reach` past its sides, as the screens' veil does),
     /// right to left from its right: each hint's buttons as `kind`'s pad
-    /// draws them (`icons`), then its words in the layout's buttons'
-    /// colour (`tint`), as console games show them.
+    /// draws them (`icons`), or its mouse's or keyboard's input in a key's
+    /// box (`Hint::keys`), then its words in the layout's buttons' colour
+    /// (`tint`), as console games show them.
     pub fn hint_bar(
         &mut self,
         (kind, tint): (&str, Option<[f32; 3]>),
@@ -975,6 +990,31 @@ impl<'a> Painter<'a> {
                 out,
             );
             x -= HINT_GAP;
+            if !hint.keys.is_empty() {
+                // The input's name in a box with a rim, as a key's cap.
+                let wide = font
+                    .as_ref()
+                    .map_or(0.0, |font| font.measure(&hint.keys))
+                    .ceil()
+                    + 2.0 * HINT_KEY_PAD;
+                x -= wide;
+                let cap = [x, top + (HINT_BAR - HINT_ICON) / 2.0, wide, HINT_ICON];
+                let [l, t, w, h] = cap;
+                out.quads.push(Quad::solid(cap, color));
+                out.quads.push(Quad::solid(
+                    [l + 1.0, t + 1.0, w - 2.0, h - 2.0],
+                    [0.0, 0.0, 0.0, 0.9],
+                ));
+                self.text(
+                    HINT_FONT,
+                    &hint.keys,
+                    [l, t, w + 1.0, h],
+                    align::CENTRE | align::MIDDLE,
+                    color,
+                    out,
+                );
+                x -= 2.0;
+            }
             for button in hint.buttons.iter().rev() {
                 let name = crate::icons::pad_texture(kind, button);
                 let Some(id) = self.texture(Source::Campaign, &name) else {
@@ -1869,9 +1909,16 @@ impl<'a> Painter<'a> {
         let [l, t, w, h] = rect_of(proto);
         let mut gap = 0;
         // An icon stands in KOTOR 2's own frame where the art has it, else
-        // in a square drawn as the row's border.
+        // in a square drawn as the row's border. A stack's frame has a box
+        // for its count.
+        let stack = row.count.filter(|count| *count > 1);
+        let frame_art = match stack {
+            None => ITEM_FRAME,
+            Some(count) if count < 100 => ITEM_FRAME_COUNT,
+            Some(_) => ITEM_FRAME_WIDE,
+        };
         let shaped =
-            !item && row.icon.is_some() && self.textures.texture(self.source, ITEM_FRAME).is_some();
+            !item && row.icon.is_some() && self.textures.texture(self.source, frame_art).is_some();
         if !item {
             if !shaped {
                 let mut square = proto.clone();
@@ -1899,7 +1946,7 @@ impl<'a> Painter<'a> {
             }
         };
         if shaped {
-            self.image(self.source, ITEM_FRAME, [l, t, h, h], rgba(tint, 1.0), out);
+            self.image(self.source, frame_art, [l, t, h, h], rgba(tint, 1.0), out);
         }
         if let Some(frame) = &row.frame {
             self.image(Source::Campaign, frame, [l, t, h, h], rgba(tint, 1.0), out);
@@ -1907,7 +1954,7 @@ impl<'a> Painter<'a> {
         if let Some(icon) = &row.icon {
             self.image(Source::Campaign, icon, [l, t, h, h], [1.0; 4], out);
         }
-        if let Some(count) = row.count.filter(|count| *count > 1) {
+        if let Some(count) = stack {
             let digits = count.to_string().into_bytes();
             let (narrow, wide, tall) = COUNT_BOX;
             let (width, alignment) = if digits.len() < 3 {
@@ -1915,15 +1962,25 @@ impl<'a> Painter<'a> {
             } else {
                 (wide, 36)
             };
+            // In KOTOR 2's frame, centred in the frame's own count box.
+            let (place, alignment) = if shaped {
+                let ((two, three), top, right, bottom) = ITEM_FRAME_BOX;
+                let left = if digits.len() < 3 { two } else { three };
+                let at = |pixel: f32| pixel / 64.0 * h;
+                (
+                    [
+                        l + at(left),
+                        t + at(top),
+                        at(right - left),
+                        at(bottom - top),
+                    ],
+                    align::CENTRE | align::MIDDLE,
+                )
+            } else {
+                ([l + h - width, t + h - tall, width, tall], alignment)
+            };
             let color = rgba(self.palette.base, 1.0);
-            self.text(
-                COUNT_FONT,
-                &digits,
-                [l + h - width, t + h - tall, width, tall],
-                alignment,
-                color,
-                out,
-            );
+            self.text(COUNT_FONT, &digits, place, alignment, color, out);
         }
         let mut rest = proto.clone();
         rest.kind = Kind::Button;

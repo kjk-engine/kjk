@@ -1,7 +1,9 @@
 //! What the save screens (`save_load`, `new_or_load`) share beyond KOTOR's
 //! own list: the saves of one character at a time, a bookmark on a save, a
 //! save's new name, and a select mode in which several saves are picked and
-//! deleted at once.
+//! deleted at once. While no pad plays, hints along the screen's foot name
+//! what the mouse and the keys do (`Browse::mouse_hints`), as the pad's
+//! hints name its buttons.
 //!
 //! - **Characters.** The list shows one character's saves at a time, as
 //!   KOTOR 2's does. A character is told apart by the number given to it
@@ -428,6 +430,41 @@ impl Browse {
                 &["LeftTrigger", "RightTrigger"],
                 strings::bytes(strings::SWITCH_CHARACTERS),
             ));
+        }
+        hints
+    }
+
+    /// The hints for the mouse and the keys while no pad plays, as the
+    /// pad's (`pad_hints`) name its buttons: a right click's bookmark, a
+    /// middle click's rename, a Ctrl+click's select mode and Ctrl+A's
+    /// Select All, each only where it does something. Switch Characters
+    /// and Delete are buttons of the screen's own.
+    pub fn mouse_hints(
+        &self,
+        save: Option<&SaveView>,
+        vm: &ViewModel,
+        host: bool,
+    ) -> Vec<(&'static str, Vec<u8>)> {
+        let mut hints: Vec<(&'static str, Vec<u8>)> = Vec::new();
+        if let Some(save) = save {
+            let words = if save.bookmarked {
+                strings::REMOVE_BOOKMARK
+            } else {
+                strings::BOOKMARK
+            };
+            hints.push((strings::RIGHT_CLICK_KEY, strings::bytes(words)));
+            if !self.selecting {
+                hints.push((strings::MIDDLE_CLICK_KEY, strings::bytes(strings::RENAME)));
+            }
+        }
+        if !host && !self.shown(vm).is_empty() {
+            if !self.selecting {
+                hints.push((
+                    strings::CTRL_CLICK_KEY,
+                    strings::bytes(strings::SELECT_SAVES),
+                ));
+            }
+            hints.push((strings::CTRL_A_KEY, strings::bytes(strings::SELECT_ALL)));
         }
         hints
     }

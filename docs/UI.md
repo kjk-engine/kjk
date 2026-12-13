@@ -157,7 +157,10 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   screen draws round an item's icon), tinted as the row's border is: lit
   with the row, warmer under the pointer, red where refused. Where the
   layout's art lacks that frame, the icon stands in a square drawn as the
-  row's border.
+  row's border. A stack stands in the frame KOTOR 2 draws with a dark box
+  at its bottom right for the count (`uibit_eqp_itm2`, and
+  `uibit_eqp_itm3` with a wider box for three digits), its count written
+  in the middle of the box.
 - The rows of the item lists are seven ninths as tall as their layout
   gives them (`screens::fit_item_rows`). This covers the Equip and
   Inventory pages, the store, the container, the upgrade screens and the
@@ -1168,7 +1171,9 @@ slots (`BTN_INV_WEAP_R2`, `…L2`; "Config 2" in the layout) list what the
 first set's hands take and wear it in slots 18 and 19, and Switch Weapons
 (`BTN_SWAPWEAPONS`) exchanges the sets of the member shown
 (`GameAction::SwitchWeapons` → `Action::SwitchWeaponsOn`), greyed for one
-this player does not dress. The swap key (B; TSL's own is H, the
+this player does not dress. With a pad, X on the slots presses Switch
+Weapons, and in a slot's list A wears the item the cursor is on, as X
+does (`Page::activates_primary`). The swap key (B; TSL's own is H, the
 holster's here) swap the seat's body's sets (`Action::SwitchWeapons`,
 `game::weapon_set_view`), a second apart at the least as TSL's client
 keeps them. Level Up opens the level-up screen
@@ -1238,7 +1243,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
 
 - the journal page lists the quests, the latest updated first, each by
   name with the text of the entry reached (`global.jrl`, from the level's
-  library); a quest whose entry ends it counts 1;
+  library); a quest whose entry ends it counts 1; the pad's triggers step
+  its sort, by time, by name or by planet, round, as they step the
+  Abilities page's Skills, Powers and Feats;
 - the character page's Stance (ours, a copy of Close beside it, as far as
   the member's view reaches; `pages::Character`). It shows the stance set
   the member stands in, or the one it waits for, read from the snapshot
@@ -1620,6 +1627,12 @@ save the cursor is on, Y picks every save that is not bookmarked, and B
 leaves select mode. The View button (Back, Select or Share on some pads,
 the left middle button of a Steam Deck) renames the save. LB shows the
 previous character's saves and RB the next character's, with a click.
+While no pad plays, hints along the screen's foot name what the mouse
+and the keys do, as the pad's hints name its buttons
+(`Screen::mouse_hints`): Right Click (Bookmark or Remove Bookmark),
+Middle Click (Rename), Ctrl+Click (Select Saves) and Ctrl+A (Select
+All), each only where it does something. Each input's name stands in a
+box like a key's cap.
 The pad's hints name each of these buttons by what it does. Y's hint
 reads Select Saves, and Select All in select mode, so it never reads the
 same as A's Select. The row the cursor is on has the focus's look while

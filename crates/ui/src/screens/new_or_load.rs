@@ -219,6 +219,10 @@ impl Screen for NewOrLoad {
         Some(self.browse.pad_hints(self.save(vm), vm, self.host))
     }
 
+    fn mouse_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
+        Some(self.browse.mouse_hints(self.save(vm), vm, self.host))
+    }
+
     /// A right click on a save's row bookmarks it, a middle click renames
     /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
     /// The first row is the new game, which takes none of these.

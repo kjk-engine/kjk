@@ -52,6 +52,11 @@ pub trait Page: Send + Sync {
     fn pad_x(&self) -> Option<&str> {
         None
     }
+    /// Whether A on a row of `list` does its primary, as X does
+    /// (`Screen::activates_primary`).
+    fn activates_primary(&self, _list: &str) -> bool {
+        false
+    }
     /// Its lists show other rows than when last asked (`Screen::lists_anew`).
     fn lists_anew(&mut self) -> bool {
         false
@@ -196,6 +201,10 @@ impl<P: Page> Screen for Tab<P> {
 
     fn pad_x(&self) -> Option<&str> {
         self.page.pad_x()
+    }
+
+    fn activates_primary(&self, list: &str) -> bool {
+        self.page.activates_primary(list)
     }
 
     fn back(&mut self, out: &mut Vec<Intent>) {

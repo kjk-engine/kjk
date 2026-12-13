@@ -499,7 +499,24 @@ equipped), that it stays when the pointer leaves the slots, that a slot
 chosen shows the same list, and that an item for no slot looked at is
 never listed. `item_icon_frame` checks that an item row's icon is drawn in
 KOTOR 2's frame `uibit_eqp_itm1`, as tall and wide as the row, with no
-square, and that the square is drawn where the art lacks the frame.
+square, and that the square is drawn where the art lacks the frame. It
+checks that a stack of 5 stands in the frame `uibit_eqp_itm2` and a stack
+of 120 in `uibit_eqp_itm3`, each with its count written in the frame's
+own count box.
+The check `journal_first_quest` was extended on 2026-12-14, and the
+extension awaits approval. It checks that the pad's right trigger steps
+the journal's sort from time to name, to planet and round to time again,
+and that the left trigger steps it back.
+The checks `equip_pad_buttons` and `save_mouse_hints` were added to
+`gui_layouts` on 2026-12-14 and await approval. `equip_pad_buttons`
+checks that a pad's X on the equip page's slots switches weapons and its
+hint says so, and that in a slot's list both A and X wear the item the
+cursor is on. `save_mouse_hints` checks that while no pad plays the Load
+screen names Right Click, Middle Click, Ctrl+Click and Ctrl+A with what
+each does, that a bookmarked save's Right Click reads Remove Bookmark,
+that select mode drops Rename and Ctrl+Click, and that a pad playing
+shows the pad's hints instead. `equip_lists_open_at_top` now expects A on
+the left hand's list to wear its first row at once, as X does.
 The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
 awaits approval. It checks that a list row with the look `over_frame`
 shows both its lines in a row whose frame has room inside it for one

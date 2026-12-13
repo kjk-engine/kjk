@@ -580,10 +580,12 @@ fn equip_slot_hover() -> Check {
 
 /// An item row's icon stands in KOTOR 2's own frame (`uibit_eqp_itm1`), as
 /// tall and wide as the row, in place of a square drawn as the row's
-/// border; where the art lacks the frame, the square is drawn.
+/// border; where the art lacks the frame, the square is drawn. A stack
+/// stands in the frame with a box for its count (`uibit_eqp_itm2`,
+/// `uibit_eqp_itm3` for three digits), its count written in the box.
 fn item_icon_frame() -> Check {
     use fmt_odyssey::gui::Border;
-    let drawn = |lacks: bool| {
+    let drawn = |lacks: bool, count: Option<u32>| {
         let mut assets = Fake::new();
         if lacks {
             assets.missing.insert("uibit_eqp_itm1");
@@ -619,6 +621,7 @@ fn item_icon_frame() -> Check {
             entry: Entry {
                 name: b"Medpac".to_vec(),
                 icon: Some("i_medpac".into()),
+                count,
                 ..Entry::default()
             },
             price: 40,
@@ -635,6 +638,7 @@ fn item_icon_frame() -> Check {
             ..ViewModel::default()
         };
         let mut stack = opened("store", &mut assets, &vm);
+        stack.mark_controls();
         let frame = stack.step(&mut assets, &vm, &keys(&[]));
         // The first row of the list at the top left: 28 tall, its icon's
         // square 28 wide (the frame's quads are in the layout's pixels).
@@ -645,22 +649,42 @@ fn item_icon_frame() -> Check {
             .filter(|quad| quad.rect[1] >= -0.5 && quad.rect[1] < 28.0 && quad.rect[0] < 28.5)
             .filter_map(|quad| Some((assets.named(quad.texture)?, quad.rect)))
             .collect();
-        let shaped: Vec<[f32; 4]> = quads
+        let shaped: Vec<(String, [f32; 4])> = quads
             .iter()
-            .filter(|(name, _)| name == "uibit_eqp_itm1")
-            .map(|(_, rect)| *rect)
+            .filter(|(name, _)| name.starts_with("uibit_eqp_itm"))
+            .cloned()
             .collect();
         let square = quads.iter().any(|(name, _)| name.starts_with("sq_"));
         let icon = quads.iter().any(|(name, _)| name == "i_medpac");
-        (shaped, square, icon)
+        // The count's words, where they stand.
+        let said: Vec<[f32; 4]> = (frame.layers.iter())
+            .flat_map(|layer| &layer.marks)
+            .flat_map(|mark| &mark.words)
+            .filter(|words| {
+                count.is_some_and(|count| words.bytes == count.to_string().into_bytes())
+            })
+            .map(|words| words.rect)
+            .collect();
+        (shaped, square, icon, said)
     };
-    let (framed, fallback) = (drawn(false), drawn(true));
+    let (framed, fallback) = (drawn(false, None), drawn(true, None));
+    let (few, many) = (drawn(false, Some(5)), drawn(false, Some(120)));
+    // The art's count box, from 32 (16 for three digits) to 58 of its 64
+    // pixels across and from 32 to 58 down, on a 28 pixel frame.
+    let boxed = |said: &[[f32; 4]], left: f32| {
+        let at = |px: f32| px / 64.0 * 28.0;
+        said.len() == 1
+            && (said[0][0] - at(left)).abs() < 0.5
+            && (said[0][1] - at(32.0)).abs() < 0.5
+            && (said[0][2] - at(58.0 - left)).abs() < 0.5
+    };
+    let only = |shaped: &[(String, [f32; 4])], name: &str| shaped.len() == 1 && shaped[0].0 == name;
     check("item_icon_frame", {
         expect(
             &format!("the frame round the icon, no square: {framed:?}"),
-            framed.0.len() == 1
-                && (framed.0[0][2] - 28.0).abs() < 0.5
-                && (framed.0[0][3] - 28.0).abs() < 0.5
+            only(&framed.0, "uibit_eqp_itm1")
+                && (framed.0[0].1[2] - 28.0).abs() < 0.5
+                && (framed.0[0].1[3] - 28.0).abs() < 0.5
                 && !framed.1
                 && framed.2,
         )
@@ -670,7 +694,141 @@ fn item_icon_frame() -> Check {
                 fallback.0.is_empty() && fallback.1 && fallback.2,
             )
         })
-        .map(|()| "an item icon stands in KOTOR 2's frame, else in the square".into())
+        .and_then(|()| {
+            expect(
+                &format!("a stack of 5 in the frame with a count box, its count in it: {few:?}"),
+                only(&few.0, "uibit_eqp_itm2") && boxed(&few.3, 32.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a stack of 120 in the wide box's frame: {many:?}"),
+                only(&many.0, "uibit_eqp_itm3") && boxed(&many.3, 16.0),
+            )
+        })
+        .map(|()| {
+            "an item icon stands in KOTOR 2's frame (a stack's with its count box, its count \
+             in it), else in the square"
+                .into()
+        })
+    })
+}
+
+/// A pad on the equip page: on the slots, X switches weapons;
+/// in a slot's list, A wears the item it is on, as X does.
+fn equip_pad_buttons() -> Check {
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", root(640, 480, vec![]));
+    // TSL's frame, its slot under the description box, which hides it
+    // while a slot's list is open.
+    assets.layouts.insert(
+        "equip",
+        root(
+            800,
+            600,
+            vec![
+                button("BTN_INV_BODY", [450, 200, 40, 40], b""),
+                list("LB_ITEMS", 200),
+                button("BTN_EQUIP", [0, 400, 80, 20], b""),
+                button("BTN_SWAPWEAPONS", [100, 400, 80, 20], b"Switch Weapons"),
+            ],
+        ),
+    );
+    let owns = |item: u32| Owned {
+        item,
+        slots: 1 << 1,
+        entry: Entry {
+            name: format!("Armour {item}").into_bytes(),
+            ..Entry::default()
+        },
+        ..Owned::default()
+    };
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            id: 5,
+            owned: vec![owns(12)],
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let pad = ViewModel {
+        pad_playing: true,
+        ..vm.clone()
+    };
+    let games = |intents: Vec<Intent>| -> Vec<GameAction> {
+        intents
+            .into_iter()
+            .filter_map(|intent| match intent {
+                Intent::Game(action) => Some(action),
+                _ => None,
+            })
+            .collect()
+    };
+    let hint_x = |stack: &Stack, assets: &mut Fake| {
+        stack
+            .hints(assets, &pad)
+            .into_iter()
+            .find(|hint| hint.buttons == ["West"])
+            .map(|hint| String::from_utf8_lossy(&hint.words).into_owned())
+    };
+    let mut stack = opened("equip", &mut assets, &pad);
+    let slots_hint = hint_x(&stack, &mut assets);
+    let swapped = games(
+        stack
+            .step(&mut assets, &pad, &keys(&[Key::Primary]))
+            .intents,
+    );
+    // The page opens on the body slot; A chooses it, the focus going to
+    // its list, then `key` on the armour's row.
+    let worn_by = |key: Key, assets: &mut Fake| {
+        let mut stack = opened("equip", assets, &pad);
+        let start = stack.focused().map(str::to_string);
+        stack.step(assets, &pad, &keys(&[Key::Activate]));
+        stack.step(assets, &pad, &keys(&[]));
+        let rows: Vec<String> = (stack.state_of("LB_ITEMS", &pad))
+            .and_then(|state| state.list)
+            .map(|list| {
+                (list.rows.iter())
+                    .map(|row| String::from_utf8_lossy(&row.text).into_owned())
+                    .collect()
+            })
+            .unwrap_or(Vec::new());
+        let at = rows.iter().position(|row| row == "Armour 12");
+        let focus = stack.focused().map(str::to_string);
+        for _ in 0..at.unwrap_or(0) {
+            stack.step(assets, &pad, &keys(&[Key::Down]));
+        }
+        let done = games(stack.step(assets, &pad, &keys(&[key])).intents);
+        (start, rows, focus, done)
+    };
+    let worn = worn_by(Key::Activate, &mut assets);
+    let worn_x = worn_by(Key::Primary, &mut assets);
+    let equip = GameAction::Equip {
+        who: 5,
+        item: 12,
+        slot: 1,
+    };
+    check("equip_pad_buttons", {
+        expect(
+            &format!("X on the slots switches weapons: {swapped:?}, its hint {slots_hint:?}"),
+            swapped == vec![GameAction::SwitchWeapons { who: 5 }]
+                && slots_hint.as_deref() == Some("Switch Weapons"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("A in the body slot's list wears the armour: {worn:?}"),
+                worn.0.as_deref() == Some("BTN_INV_BODY")
+                    && worn.2.as_deref() == Some("LB_ITEMS")
+                    && worn.3 == vec![equip.clone()],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("X there wears it too: {worn_x:?}"),
+                worn_x.3 == vec![equip.clone()],
+            )
+        })
+        .map(|()| "X switches weapons on the slots; A and X wear an item in a slot's list".into())
     })
 }
 
@@ -744,6 +902,18 @@ fn journal_opens_on_a_quest() -> Check {
     let priority_hidden = stack
         .state_of("BTN_FILTER_PRIORITY", &vm)
         .is_some_and(|state| state.hidden);
+    // A pad's triggers step the sorts, around, as on the Abilities page.
+    let mut pulled = |stack: &mut Stack, key: Key| {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        let lit = ["BTN_FILTER_TIME", "BTN_FILTER_NAME", "BTN_FILTER_PLANET"]
+            .into_iter()
+            .find(|tag| stack.state_of(tag, &vm).is_some_and(|state| state.selected));
+        (lit, shown(stack))
+    };
+    let r2 = pulled(&mut stack, Key::NextPage);
+    let r2_again = pulled(&mut stack, Key::NextPage);
+    let r2_round = pulled(&mut stack, Key::NextPage);
+    let l2 = pulled(&mut stack, Key::PrevPage);
     check("journal_first_quest", {
         expect(
             &format!("the first quest chosen and its log shown at once: {selected:?}, {log:?}"),
@@ -766,9 +936,24 @@ fn journal_opens_on_a_quest() -> Check {
                     && priority_hidden,
             )
         })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "R2 steps Time, Name, Planet, round to Time, L2 back: {r2:?} {r2_again:?} \
+                     {r2_round:?} {l2:?}"
+                ),
+                r2.0 == Some("BTN_FILTER_NAME")
+                    && r2.1 == ["Done early", "Done late"]
+                    && r2_again.0 == Some("BTN_FILTER_PLANET")
+                    && r2_round.0 == Some("BTN_FILTER_TIME")
+                    && r2_round.1 == ["Done late", "Done early"]
+                    && l2.0 == Some("BTN_FILTER_PLANET"),
+            )
+        })
         .map(|()| {
             "the journal opens on its first quest, lists the active or the completed quests, \
-             and sorts them by time, name or planet as KOTOR 2's does"
+             and sorts them by time, name or planet as KOTOR 2's does, a pad's triggers \
+             stepping the sorts"
                 .into()
         })
     })
@@ -1373,5 +1558,6 @@ pub(super) fn all() -> Vec<Check> {
         equip_slot_hover(),
         item_icon_frame(),
         journal_opens_on_a_quest(),
+        equip_pad_buttons(),
     ]
 }

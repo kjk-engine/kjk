@@ -636,6 +636,17 @@ impl Page for Equip {
         (list == "LB_ITEMS").then_some("BTN_EQUIP")
     }
 
+    /// In a slot's list, a pad's A wears the item it is on, as X does.
+    fn activates_primary(&self, list: &str) -> bool {
+        list == "LB_ITEMS" && self.slot.is_some()
+    }
+
+    /// On the slots, with no slot's list open, a pad's X switches weapons
+    /// (`BTN_SWAPWEAPONS`). In a slot's list X wears the item, as A does.
+    fn pad_x(&self) -> Option<&str> {
+        self.slot.is_none().then_some("BTN_SWAPWEAPONS")
+    }
+
     /// Each slot's list opens at its top, whether chosen or looked at.
     fn lists_anew(&mut self) -> bool {
         let slot = self.shown().map(|(_, slot)| slot);

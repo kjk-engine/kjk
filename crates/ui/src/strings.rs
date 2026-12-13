@@ -653,6 +653,12 @@ pub const SELECT_ALL: &str = "Select All";
 pub const SELECT_SAVES: &str = "Select Saves";
 pub const ALL: &str = "All";
 pub const RENAME: &str = "Rename";
+/// The mouse's and the keys' inputs the save screens' hints name, while no
+/// pad plays (`Browse::mouse_hints`).
+pub const RIGHT_CLICK_KEY: &str = "Right Click";
+pub const MIDDLE_CLICK_KEY: &str = "Middle Click";
+pub const CTRL_CLICK_KEY: &str = "Ctrl+Click";
+pub const CTRL_A_KEY: &str = "Ctrl+A";
 /// The pad's keyboard's keys (`keyboard`).
 pub const CAPS: &str = "Caps";
 pub const SPACE: &str = "Space";

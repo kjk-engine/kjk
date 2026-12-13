@@ -95,6 +95,7 @@ pub fn all() -> Vec<Check> {
     checks.extend(menus::save_groups());
     checks.extend(menus::save_groups_pad());
     checks.extend(menus::save_party());
+    checks.extend(menus::save_mouse_hints());
     checks.extend(menus::save_shots());
     checks.extend(menus::item_rows_shorter());
     checks.extend(chargen::all());

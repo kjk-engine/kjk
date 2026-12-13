@@ -980,6 +980,71 @@ fn picture(stack: &Stack, vm: &ViewModel, tag: &str) -> Option<String> {
     stack.state_of(tag, vm).and_then(|state| state.fill)
 }
 
+/// The save screens' hints for the mouse and the keys: while no
+/// pad plays, the Load screen's foot names what a right click, a middle
+/// click, a Ctrl+click and Ctrl+A do, each only where it does something;
+/// while a pad plays, the pad's hints stand there instead.
+pub(super) fn save_mouse_hints() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let vm = grouped_vm();
+    let named = |stack: &Stack, assets: &mut Fake, vm: &ViewModel| -> Vec<(String, String)> {
+        (stack.foot_hints(assets, vm).into_iter())
+            .map(|hint| {
+                let keys = String::from_utf8_lossy(&hint.keys).into_owned();
+                let words = String::from_utf8_lossy(&hint.words).into_owned();
+                (keys, words)
+            })
+            .collect()
+    };
+    let mut load = opened("load", &mut assets, &vm);
+    let first = named(&load, &mut assets, &vm);
+    // The bookmarked save under it.
+    load.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let marked = named(&load, &mut assets, &vm);
+    load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let selecting = named(&load, &mut assets, &vm);
+    let pad = ViewModel {
+        pad_playing: true,
+        ..grouped_vm()
+    };
+    let padded = opened("load", &mut assets, &pad);
+    let pad_keys = (padded.foot_hints(&mut assets, &pad).into_iter())
+        .all(|hint| hint.keys.is_empty() && !hint.buttons.is_empty());
+    let pair = |keys: &str, words: &str| (keys.to_string(), words.to_string());
+    vec![check(
+        "save_mouse_hints",
+        expect(
+            &format!("a save chosen, all four: {first:?}"),
+            first
+                == [
+                    pair("Right Click", "Bookmark"),
+                    pair("Middle Click", "Rename"),
+                    pair("Ctrl+Click", "Select Saves"),
+                    pair("Ctrl+A", "Select All"),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a bookmarked save: {marked:?}"),
+                marked.first() == Some(&pair("Right Click", "Remove Bookmark")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("in select mode, no rename or Ctrl+click: {selecting:?}"),
+                selecting
+                    == [
+                        pair("Right Click", "Remove Bookmark"),
+                        pair("Ctrl+A", "Select All"),
+                    ],
+            )
+        })
+        .and_then(|()| expect("while a pad plays, the pad's hints", pad_keys))
+        .map(|()| "the save screens name what the mouse and the keys do while no pad plays".into()),
+    )]
+}
+
 /// The save screens' party boxes and bumpers (`screens::save_groups`):
 /// - the three boxes under the save's picture show the portraits of the
 ///   save's party, the leader's in `LBL_PM1`, and a box with no member
@@ -7008,8 +7073,8 @@ pub(super) fn equip_droid_slots() -> Vec<Check> {
 /// Each slot's list opens with its cursor at the top, though the slots
 /// share one list (#269, #270): a pad scrolled far down the right hand's
 /// list of every gun and sword, then in the shorter left hand's list, chose
-/// nothing with A and crashed the game with Up. Here the left hand's list
-/// takes its first row with A, Up stays in it, and Equip wears that row.
+/// nothing with A and crashed the game with Up. Here A on the left hand's
+/// list wears its first row, as X and Equip do.
 pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     use crate::intent::GameAction;
     let (right, both) = (1 << 4, 1 << 4 | 1 << 5);
@@ -7033,9 +7098,10 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     press(&mut stack, &mut assets, &vm, "BTN_BACK");
     press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     press(&mut stack, &mut assets, &vm, "LB_ITEMS");
-    // The cursor on the list's top row: Activate chooses the first item.
-    stack.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let raised = press(&mut stack, &mut assets, &vm, "BTN_EQUIP");
+    // The cursor on the list's top row: Activate wears the first item.
+    let raised = stack
+        .step(&mut assets, &vm, &keys(&[Key::Activate]))
+        .intents;
     let wanted = Intent::Game(GameAction::Equip {
         who: 7,
         item: 50,
