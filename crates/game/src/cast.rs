@@ -412,6 +412,11 @@ pub fn rest_of(ir: &ModelIr) -> Vec<(Option<usize>, Vec3, Quat)> {
     loose_wear::skin::rest_of(ir)
 }
 
+/// Precomputed finger pose entry: `(node_index, rotation, is_thumb)`.
+type FingerPose = (usize, Quat, bool);
+/// Precomputed finger rotations keyed by `(wield, is_right)` ready stance.
+type StanceFingers = BTreeMap<(u16, bool), Vec<FingerPose>>;
+
 /// A KOTOR body lined up with JA's skeleton, and its nodes' rest pose.
 pub struct BodyRig {
     pub(crate) retargeter: Retargeter<'static>,
@@ -441,7 +446,7 @@ pub struct BodyRig {
     /// Precomputed finger rotations per `(wield, is_right)` ready stance
     /// (`(node_index, rotation, is_thumb)`), avoiding per-frame allocations
     /// and string lowercasing in `hold_guns` and grenade finger curling.
-    fingers: BTreeMap<(u16, bool), Vec<(usize, Quat, bool)>>,
+    fingers: StanceFingers,
 }
 
 impl BodyRig {
@@ -527,7 +532,7 @@ impl BodyRig {
             .find(|(animation, _)| *animation == acting::LOOPING_PAUSE);
         let held = held_nodes(self.ir, pause.map(|(_, clip)| &**clip));
         let names = self.node_names();
-        let mut fingers: BTreeMap<(u16, bool), Vec<(usize, Quat, bool)>> = BTreeMap::new();
+        let mut fingers: StanceFingers = BTreeMap::new();
         for &(animation, ref clip) in &acted {
             if animation < acting::READY {
                 continue;
@@ -9731,7 +9736,7 @@ fn place<T: Transforms>(
             // are put out of sight meanwhile (`grenade_hides_weapons`), so
             // the hands no longer reach for them.
             let hook = eye
-                .and_then(|_| plain.weapon_hook)
+                .and(plain.weapon_hook)
                 .and_then(|node| body.nodes.get(node).copied());
             let grenade = grenade_aim(figure, at, ms, under, (to_model, soles, eye, hook));
             let has_grenade = grenade.is_some();

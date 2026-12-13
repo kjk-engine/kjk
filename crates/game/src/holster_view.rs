@@ -205,7 +205,7 @@ fn holster(
             let away = entity
                 .fighter
                 .as_ref()
-                .map_or(true, |fighter| fighter.weapon_away(current.time_ms));
+                .is_none_or(|fighter| fighter.weapon_away(current.time_ms));
             Some((entity.id, away))
         });
     let owner = body.map(|(id, _)| id);

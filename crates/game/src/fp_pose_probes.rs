@@ -1773,7 +1773,7 @@ fn slope_eye(assets: &mut Assets) -> Result<(bool, Vec<String>), String> {
 fn survey(assets: &mut Assets) -> Result<String, String> {
     let mut lines = Vec::new();
     let mut problems = Vec::new();
-    let only = std::env::var("KJK_FP_ONLY").unwrap_or_default();
+    let only = std::env::var("KJK_FP_ONLY").unwrap_or(String::new());
     // `KJK_FP_PITCHES` names other looks (degrees up, split by commas).
     let looks: Vec<f32> = std::env::var("KJK_FP_PITCHES")
         .ok()

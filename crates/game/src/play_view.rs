@@ -3280,7 +3280,7 @@ fn draw(
     }
     taken_shot.shot = shot;
     taken_shot.held_view = first.map(|_| at.view);
-    taken_shot.grenade_shown = first.and_then(|_| view.cast.grenade_shown);
+    taken_shot.grenade_shown = first.and(view.cast.grenade_shown);
     aim.0 = aimed.filter(|_| !watching);
     aim.1 = view.hands;
     // Walk mode starts where play's own camera first stands, behind the
