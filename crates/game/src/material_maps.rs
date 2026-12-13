@@ -343,7 +343,7 @@ fn rm_without_cavity(ir: &TextureIr) -> bool {
         return false;
     };
     match ir.encoding {
-        Encoding::Rgba8 => top.chunks_exact(4).all(|texel| texel[2] == 0),
+        Encoding::Rgba8 => top.as_chunks::<4>().0.iter().all(|texel| texel[2] == 0),
         Encoding::Rgba16Float => false,
         encoding => {
             let Some((colour, size)) = bc_layout(encoding) else {
@@ -363,7 +363,11 @@ fn open_cavity(ir: &mut TextureIr) {
     let encoding = ir.encoding;
     for level in &mut ir.mips {
         match encoding {
-            Encoding::Rgba8 => level.chunks_exact_mut(4).for_each(|texel| texel[2] = 255),
+            Encoding::Rgba8 => level
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .for_each(|texel| texel[2] = 255),
             Encoding::Rgba16Float => {}
             encoding => {
                 if let Some((colour, size)) = bc_layout(encoding) {
@@ -384,8 +388,12 @@ pub fn rm_has_coat(ir: &TextureIr) -> bool {
         return false;
     };
     match ir.encoding {
-        Encoding::Rgba8 => top.chunks_exact(4).any(|texel| texel[3] < 255),
-        Encoding::Bc3 => top.chunks_exact(16).any(bc3_alpha_under_one),
+        Encoding::Rgba8 => top.as_chunks::<4>().0.iter().any(|texel| texel[3] < 255),
+        Encoding::Bc3 => top
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .any(|block| bc3_alpha_under_one(block)),
         Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Rgba16Float => false,
     }
 }
@@ -426,7 +434,7 @@ fn bc3_alpha_under_one(block: &[u8]) -> bool {
 pub fn height_relief(ir: &TextureIr) -> Option<f32> {
     let rgba = small_rgba(ir)?;
     let mut counts = [0u32; 256];
-    for texel in rgba.chunks_exact(4) {
+    for texel in rgba.as_chunks::<4>().0 {
         counts[usize::from(texel[0])] += 1;
     }
     let total: u32 = counts.iter().sum();
@@ -468,7 +476,7 @@ pub struct PreparedHeight {
 const HEIGHT_PARALLAX_RAISE: f32 = 0.25;
 const HEIGHT_AO_GRAIN: f32 = 0.2;
 const HEIGHT_AO_GRAIN_LEAST: f32 = 0.001;
-const HEIGHT_AO_C22: f32 = 0.923_879_53;
+const HEIGHT_AO_C22: f32 = 0.923_879_5;
 const HEIGHT_AO_S22: f32 = 0.382_683_43;
 const HEIGHT_AO_DIRS: [[f32; 2]; 8] = [
     [HEIGHT_AO_C22, HEIGHT_AO_S22],
@@ -543,7 +551,7 @@ pub fn height_uv_scales(
             let world = frame * crate::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
             let us = u_samples.entry(lower.clone()).or_default();
             let vs = v_samples.entry(lower).or_default();
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 if i0 >= mesh.positions.len()
                     || i1 >= mesh.positions.len()
@@ -806,14 +814,14 @@ pub fn prepare_height_aux(
         }
         let mut plane = Vec::with_capacity(w * h);
         if level == 0 {
-            for texel in mip.chunks_exact(4) {
+            for texel in mip.as_chunks::<4>().0 {
                 let r = texel[0];
                 min_h = min_h.min(r);
                 max_h = max_h.max(r);
                 plane.push(r);
             }
         } else {
-            for texel in mip.chunks_exact(4) {
+            for texel in mip.as_chunks::<4>().0 {
                 plane.push(texel[0]);
             }
         }
