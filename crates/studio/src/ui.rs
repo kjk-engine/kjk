@@ -518,41 +518,49 @@ pub(crate) const BARE_AFTER: u8 = 2;
 
 /// The picture of the window the agent link asked for (`shot`), written to
 /// its file as a PNG once the next frame is drawn. A run without a window
-/// has none to picture.
+/// draws into an image (`console::CaptureTarget::Image`), and the picture
+/// is taken of that image.
 fn take_shot(
     mut commands: Commands,
     mut state: ResMut<EditorState>,
     headless: Res<crate::file::Headless>,
+    target: Option<Res<console::CaptureTarget>>,
 ) {
+    use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+    let screenshot = || match target.as_deref() {
+        Some(console::CaptureTarget::Image(image)) if headless.0 => {
+            Some(Screenshot::image(image.clone()))
+        }
+        _ if headless.0 => None,
+        _ => Some(Screenshot::primary_window()),
+    };
     // A picture of the view alone: the panels are left out for a few
     // frames (`panels`), the picture is taken in the middle of them, and
     // they come back once it is taken. The frame the picture is asked in
     // is the one drawn next, so the panels stay out past it.
     if let Some((path, frames)) = state.pending_bare.take() {
-        if headless.0 {
-            state.pending_shot = Some(path);
-        } else {
-            if frames == BARE_AFTER {
-                commands
-                    .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
-                    .observe(bevy::render::view::screenshot::save_to_disk(path.clone()));
+        if frames == BARE_AFTER {
+            match screenshot() {
+                Some(shot) => {
+                    commands.spawn(shot).observe(save_to_disk(path.clone()));
+                }
+                None => state.say("shot: this run has no window or image to picture"),
             }
-            if frames > 0 {
-                state.pending_bare = Some((path, frames - 1));
-            }
-            return;
         }
+        if frames > 0 {
+            state.pending_bare = Some((path, frames - 1));
+        }
+        return;
     }
     let Some(path) = state.pending_shot.take() else {
         return;
     };
-    if headless.0 {
-        state.say("shot: this run has no window to picture (--cmds has screenshot)");
-        return;
+    match screenshot() {
+        Some(shot) => {
+            commands.spawn(shot).observe(save_to_disk(path));
+        }
+        None => state.say("shot: this run has no window or image to picture"),
     }
-    commands
-        .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
-        .observe(bevy::render::view::screenshot::save_to_disk(path));
 }
 
 /// A panel matched to the level's surface nearest to it
