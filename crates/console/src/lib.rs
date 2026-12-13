@@ -406,7 +406,7 @@ impl Recording {
 /// Saves a screenshot to `path` as `save_to_disk` does, and also an image
 /// in plain 8-bit RGBA, which Bevy cannot save. The UI catalogue's virtual
 /// screen is such an image, and its bytes are the colours as shown.
-fn save_unorm_too(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
+pub fn save_unorm_too(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
     let mut save = save_to_disk(path.clone());
     move |captured: On<ScreenshotCaptured>| {
         let image = &captured.image;

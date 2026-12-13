@@ -42,6 +42,11 @@ pub struct Job {
     /// A screenshot of each view and variant, after its first block.
     #[serde(default)]
     pub screenshots: bool,
+    /// Pictures only: one picture of each view and variant, no frames
+    /// recorded. The variants take turns, each over every view, so a
+    /// shader folder compiles once (`plan_pictures`).
+    #[serde(default)]
+    pub pictures: bool,
     /// Ends the server.
     #[serde(default)]
     pub quit: bool,
@@ -61,10 +66,59 @@ pub fn default_view_settle() -> u32 {
 }
 
 /// A camera: its name and x y z yaw pitch, then a field of view if any.
-#[derive(Serialize, Deserialize, Clone, Debug)]
+/// A photo camera (`photo`) is photo mode's, as `ui photo on` takes it:
+/// x y z pitch yaw, then a field of view if any, with the main character
+/// hidden and no interface. An `own` view is the game's own camera on the
+/// main character, with the interface, as the game starts the area.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct View {
     pub name: String,
+    #[serde(default)]
     pub camera: Vec<f32>,
+    #[serde(default)]
+    pub photo: bool,
+    #[serde(default)]
+    pub own: bool,
+    /// A photo camera that shows the main character (`ui photo own show`).
+    #[serde(default)]
+    pub show_own: bool,
+}
+
+impl View {
+    /// A view from the words of a camera given with a job (`name x y z
+    /// pitch yaw [fov] [own]`, or `name own`): a photo camera, or the own
+    /// view.
+    pub fn from_words(words: &[&str]) -> Result<View, String> {
+        let Some((name, rest)) = words.split_first() else {
+            return Err("a camera needs a name".into());
+        };
+        if rest == ["own"] {
+            return Ok(View {
+                name: (*name).to_string(),
+                own: true,
+                ..View::default()
+            });
+        }
+        // A last word `own`: a photo camera that shows the main character.
+        let (rest, show_own) = match rest.split_last() {
+            Some((&"own", numbers)) if !numbers.is_empty() => (numbers, true),
+            _ => (rest, false),
+        };
+        let camera = rest
+            .iter()
+            .map(|word| {
+                word.parse::<f32>()
+                    .map_err(|_| format!("camera {name}: {word} is no number"))
+            })
+            .collect::<Result<Vec<f32>, String>>()?;
+        Ok(View {
+            name: (*name).to_string(),
+            camera,
+            photo: true,
+            own: false,
+            show_own,
+        })
+    }
 }
 
 /// One side of a comparison.
@@ -162,11 +216,16 @@ impl Job {
             return Err("a job needs at least one variant".into());
         }
         for view in &self.views {
+            if view.own {
+                continue;
+            }
             if !(5..=6).contains(&view.camera.len()) {
-                return Err(format!(
-                    "view {}: a camera is x y z yaw pitch [fov]",
-                    view.name
-                ));
+                let order = if view.photo {
+                    "x y z pitch yaw [fov]"
+                } else {
+                    "x y z yaw pitch [fov]"
+                };
+                return Err(format!("view {}: a camera is {order}", view.name));
             }
         }
         for (index, variant) in self.variants.iter().enumerate() {
@@ -240,6 +299,20 @@ pub fn plan(views: usize, variants: usize, rounds: u32) -> Vec<Block> {
         }
     }
     blocks
+}
+
+/// The blocks of a pictures job (`Job::pictures`): each variant over every
+/// view, one block each.
+pub fn plan_pictures(views: usize, variants: usize) -> Vec<Block> {
+    (0..variants)
+        .flat_map(|variant| {
+            (0..views).map(move |view| Block {
+                view,
+                variant,
+                round: 0,
+            })
+        })
+        .collect()
 }
 
 /// How to start the server on an area, and its views.

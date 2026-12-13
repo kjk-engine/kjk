@@ -37,7 +37,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{
     PendingCommandBuffers, RenderDevice, RenderGraph, RenderGraphSystems, RenderQueue,
 };
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::Shader;
 use perf_job::{Block, BlockResult, Clock, Job, JobResult, PassSums, Variant, plan};
@@ -817,6 +817,8 @@ enum Step {
     Area(Travel),
     /// The camera moved: frames left before the view counts as settled.
     ViewSettle(u32),
+    /// Photo mode, off since last frame, goes on at a photo view's camera.
+    PhotoOn(usize),
     /// The options were asked for; frames left before they are in place.
     Options(u32),
     /// A variant was put in place: frames since, and frames in a row with
@@ -920,6 +922,7 @@ struct Reach<'w> {
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
     scene: Option<Res<'w, crate::scene::SceneContent>>,
+    photo: Option<ResMut<'w, crate::photo_mode::PhotoMode>>,
 }
 
 impl Reach<'_> {
@@ -1052,7 +1055,11 @@ fn serve(
                 Clock::Frozen => bevy::time::TimeUpdateStrategy::ManualDuration(Duration::ZERO),
                 Clock::Run => bevy::time::TimeUpdateStrategy::Automatic,
             };
-            let blocks = plan(job.views.len(), job.variants.len(), job.blocks);
+            let blocks = if job.pictures {
+                perf_job::plan_pictures(job.views.len(), job.variants.len())
+            } else {
+                plan(job.views.len(), job.variants.len(), job.blocks)
+            };
             let step = match &job.area {
                 Some(area) if world.module().as_deref() != Some(area.as_str()) => {
                     world.module.failed = None;
@@ -1300,11 +1307,44 @@ fn advance(
                 if !run.restoring {
                     run.restoring = true;
                     run.variant = None;
+                    if let Some(photo) = world.photo.as_deref_mut() {
+                        photo.script(&["off"]);
+                        photo.script(&["own", "show"]);
+                        photo.set_quiet(false);
+                    }
                     run.step = put_in_place(run, None, world);
                     return Ok(false);
                 }
                 return Ok(true);
             };
+            if run.view != Some(block.view)
+                && (run.job.views[block.view].photo || run.job.views[block.view].own)
+            {
+                // Photo mode turns off this frame and, for a photo camera,
+                // on at the camera the next (`Step::PhotoOn`): it takes a
+                // new camera only while off.
+                let view = &run.job.views[block.view];
+                if let Some(photo) = world.photo.as_deref_mut() {
+                    photo.script(&["off"]);
+                    photo.script(&[
+                        "own",
+                        if view.own || view.show_own {
+                            "show"
+                        } else {
+                            "hide"
+                        },
+                    ]);
+                    photo.set_quiet(true);
+                }
+                run.view = Some(block.view);
+                *world.tag = settle_tag;
+                run.step = if view.own {
+                    Step::ViewSettle(run.job.view_settle)
+                } else {
+                    Step::PhotoOn(block.view)
+                };
+                return Ok(false);
+            }
             if run.view != Some(block.view) {
                 let c = &run.job.views[block.view].camera;
                 world.camera.0 = Some(console::CameraPose {
@@ -1326,6 +1366,22 @@ fn advance(
             }
             *world.tag = settle_tag;
             run.step = Step::Settle(run.job.settle.min(10));
+        }
+        Step::PhotoOn(view) => {
+            *world.tag = settle_tag;
+            let words: Vec<String> = std::iter::once("on".to_string())
+                .chain(run.job.views[*view].camera.iter().map(f32::to_string))
+                .collect();
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            if let Some(photo) = world.photo.as_deref_mut()
+                && !photo.script(&words)
+            {
+                return Err(format!(
+                    "photo mode refused the camera of view {}",
+                    run.job.views[*view].name
+                ));
+            }
+            run.step = Step::ViewSettle(run.job.view_settle);
         }
         Step::ViewSettle(left) => {
             *world.tag = settle_tag;
@@ -1387,7 +1443,7 @@ fn advance(
             };
             let variant = &run.job.variants[block.variant];
             let key = (block.view, block.variant);
-            if run.job.screenshots
+            if (run.job.screenshots || run.job.pictures)
                 && !run.shot_taken.contains(&key)
                 && let Some(target) = world.target.as_deref()
             {
@@ -1398,7 +1454,8 @@ fn advance(
                 let path = dir.join(format!("{name}.png"));
                 let done = Arc::new(AtomicBool::new(false));
                 let flag = done.clone();
-                let mut save = save_to_disk(path);
+                // Saved as the console's `screenshot` saves it.
+                let mut save = console::save_unorm_too(path);
                 let shot = match target {
                     console::CaptureTarget::PrimaryWindow => Screenshot::primary_window(),
                     console::CaptureTarget::Image(handle) => Screenshot::image(handle.clone()),
@@ -1429,8 +1486,14 @@ fn advance(
         Step::Shot(done, since) => {
             *world.tag = settle_tag;
             if done.load(Ordering::Acquire) || since.elapsed() > Duration::from_secs(10) {
-                // Let the frames after the capture settle again.
-                run.step = Step::Settle(10);
+                if run.job.pictures {
+                    // A pictures job records no frames: the next block.
+                    run.next += 1;
+                    run.step = Step::Next;
+                } else {
+                    // Let the frames after the capture settle again.
+                    run.step = Step::Settle(10);
+                }
             }
         }
         Step::Record { tag: id, gpu, left } => {

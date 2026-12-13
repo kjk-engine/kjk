@@ -265,13 +265,18 @@ fn load_area(paths: &Paths, name: &str) -> Result<Area, String> {
 
 /// Runs this command again under the lock, when there is a lock command and
 /// this process does not hold the lock yet. `None`: go on here.
-fn under_lock(paths: &Paths, name: &str) -> Option<Result<(), String>> {
+fn under_lock(paths: &Paths, name: &str, shared: bool) -> Option<Result<(), String>> {
     if std::env::var(LOCK_HELD).as_deref() == Ok("1") {
         return None;
     }
     let lock = paths.lock.as_ref()?;
     let me = std::env::current_exe().ok()?;
-    let status = Command::new(lock)
+    let mut command = Command::new(lock);
+    if shared {
+        // A pictures job only draws, so it asks for a shared turn.
+        command.arg("--shared");
+    }
+    let status = command
         .arg(name)
         .arg(me)
         .arg("--home")
@@ -317,6 +322,22 @@ struct Started {
     startup: BTreeMap<String, String>,
 }
 
+/// Whether a server started as `now` serves `want`: the same binary and
+/// start-up settings, and an area started with the same settings and
+/// settings file. Another such area the server travels to (`Job::area`).
+fn same_start(paths: &Paths, now: &Started, want: &Started) -> bool {
+    if now.exe != want.exe || now.startup != want.startup {
+        return false;
+    }
+    if now.area == want.area {
+        return true;
+    }
+    match (load_area(paths, &now.area), load_area(paths, &want.area)) {
+        (Ok(a), Ok(b)) => a.env == b.env && a.settings == b.settings,
+        _ => false,
+    }
+}
+
 fn started(srv: &Path) -> Option<Started> {
     let text = std::fs::read_to_string(srv.join("started.json")).ok()?;
     serde_json::from_str(&text).ok()
@@ -330,7 +351,7 @@ fn ensure(
     extra_env: &[(String, String)],
 ) -> Result<(), String> {
     let up = matches!(state(srv).as_deref(), Some("idle" | "busy" | "loading"));
-    if up && started(srv).as_ref() == Some(want) {
+    if up && started(srv).is_some_and(|now| same_start(paths, &now, want)) {
         return wait_ready(srv);
     }
     if up {
@@ -702,7 +723,7 @@ fn run_job(srv: &Path, name: &str, job: &Job) -> Result<JobResult, String> {
 // Commands.
 
 fn start_command(paths: &Paths, args: &[String]) -> Result<(), String> {
-    if let Some(done) = under_lock(paths, "server-start") {
+    if let Some(done) = under_lock(paths, "server-start", false) {
         return done;
     }
     let opts = options(args, &[]);
@@ -727,8 +748,15 @@ fn start_command(paths: &Paths, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// A pictures job's frames after a switch, once nothing compiles, and after
+/// the camera moves: enough for the temporal anti-aliasing and the
+/// exposure to settle (`Job::pictures`).
+const PICTURE_SETTLE: u32 = 30;
+const PICTURE_VIEW_SETTLE: u32 = 90;
+
 fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
-    let opts = options(args, &["screenshots"]);
+    let opts = options(args, &["screenshots", "pictures"]);
+    let pictures = opts.flag("pictures");
     let name = opts
         .words
         .first()
@@ -745,26 +773,51 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
         .map(|view| view.name.as_str())
         .collect::<Vec<_>>()
         .join(",");
-    let views: Vec<perf_job::View> = opts
-        .get("views")
-        .unwrap_or(&all_views)
-        .split(',')
-        .filter(|v| !v.is_empty())
-        .map(|v| {
-            area.views
-                .iter()
-                .find(|view| view.name == v)
-                .cloned()
-                .ok_or_else(|| {
-                    let names: Vec<&str> =
-                        area.views.iter().map(|view| view.name.as_str()).collect();
-                    format!(
-                        "{area_name} has no view {v}; its views are {}",
-                        names.join(", ")
-                    )
-                })
-        })
-        .collect::<Result<_, _>>()?;
+    // Cameras given in the job: `--camera "NAME X Y Z PITCH YAW [FOV]"` (a
+    // photo camera) or `--camera "NAME own"`, and every line of a camera
+    // file (`--cams FILE`, lines `AREA NAME …`) for this area.
+    let mut given: Vec<perf_job::View> = Vec::new();
+    for file in opts.all("cams") {
+        let text = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        for line in (text.lines().map(str::trim)).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if words
+                .first()
+                .is_some_and(|a| a.eq_ignore_ascii_case(&area.module))
+            {
+                given.push(
+                    perf_job::View::from_words(&words[1..]).map_err(|e| format!("{file}: {e}"))?,
+                );
+            }
+        }
+    }
+    for text in opts.all("camera") {
+        let words: Vec<&str> = text.split_whitespace().collect();
+        given.push(perf_job::View::from_words(&words)?);
+    }
+    let views: Vec<perf_job::View> = if !given.is_empty() {
+        given
+    } else {
+        opts.get("views")
+            .unwrap_or(&all_views)
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .map(|v| {
+                area.views
+                    .iter()
+                    .find(|view| view.name == v)
+                    .cloned()
+                    .ok_or_else(|| {
+                        let names: Vec<&str> =
+                            area.views.iter().map(|view| view.name.as_str()).collect();
+                        format!(
+                            "{area_name} has no view {v}; its views are {}",
+                            names.join(", ")
+                        )
+                    })
+            })
+            .collect::<Result<_, _>>()?
+    };
     let mut variants: Vec<Variant> = opts
         .all("variant")
         .iter()
@@ -788,12 +841,35 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
         area: Some(area.module.clone()),
         views,
         variants,
-        frames: opts.number("frames", perf_job::default_frames())?,
-        blocks: opts.number("blocks", perf_job::default_blocks())?,
-        settle: opts.number("settle", perf_job::default_settle())?,
-        view_settle: opts.number("view-settle", perf_job::default_view_settle())?,
+        frames: if pictures {
+            1
+        } else {
+            opts.number("frames", perf_job::default_frames())?
+        },
+        blocks: if pictures {
+            1
+        } else {
+            opts.number("blocks", perf_job::default_blocks())?
+        },
+        settle: opts.number(
+            "settle",
+            if pictures {
+                PICTURE_SETTLE
+            } else {
+                perf_job::default_settle()
+            },
+        )?,
+        view_settle: opts.number(
+            "view-settle",
+            if pictures {
+                PICTURE_VIEW_SETTLE
+            } else {
+                perf_job::default_view_settle()
+            },
+        )?,
         clock,
-        screenshots: opts.flag("screenshots"),
+        screenshots: pictures || opts.flag("screenshots"),
+        pictures,
         quit: false,
     };
     // Check the job here, so a mistake costs no turn of the lock.
@@ -806,9 +882,18 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
     if std::env::var(LOCK_HELD).as_deref() != Ok("1") {
         println!("estimate: {} s", estimate(&job));
     }
-    if let Some(done) = under_lock(paths, &format!("server-{name}")) {
+    if let Some(done) = under_lock(paths, &format!("server-{name}"), pictures) {
         return done;
     }
+    // `--exe PATH`: the shared server runs this binary (built with the
+    // server in it) and stays loaded for the next job that names it.
+    let own_exe = match opts.get("exe") {
+        Some(exe) => {
+            let exe = exe.strip_prefix("exe=").unwrap_or(exe);
+            Some(std::fs::canonicalize(exe).map_err(|e| format!("--exe {exe}: {e}"))?)
+        }
+        None => None,
+    };
     let stamp = now();
     let restarts = job
         .variants
@@ -819,7 +904,7 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
     } else {
         let own = Started {
             area: area_name.clone(),
-            exe: opts.get("exe").map(PathBuf::from),
+            exe: own_exe.clone(),
             startup: BTreeMap::new(),
         };
         ensure(paths, &paths.server, &own, &[])?;
@@ -863,7 +948,17 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
         serde_json::to_string_pretty(&written).unwrap_or_else(|_| String::new()),
     )
     .map_err(|e| e.to_string())?;
-    print(&result, &summaries, opts.number("top", 12)? as usize);
+    if pictures {
+        let shots = out.join(&name);
+        for picture in &result.screenshots {
+            println!("{}", shots.join(format!("{picture}.png")).display());
+        }
+        if !result.pipelines_failed.is_empty() {
+            println!("PIPELINES FAILED: {:?}", result.pipelines_failed);
+        }
+    } else {
+        print(&result, &summaries, opts.number("top", 12)? as usize);
+    }
     println!("\nwritten {}", file.display());
     Ok(())
 }

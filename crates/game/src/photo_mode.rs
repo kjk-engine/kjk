@@ -395,9 +395,17 @@ pub struct PhotoMode {
     /// A run's commands hide the player's own character, photo mode on or
     /// off (`ui photo own hide`), for a film the camera makes alone.
     own_hidden: bool,
+    /// The corner line is never shown (`set_quiet`).
+    quiet: bool,
 }
 
 impl PhotoMode {
+    /// The perf server's pictures: no corner line, as after it has faded,
+    /// so a picture needs no wait for it.
+    pub(crate) fn set_quiet(&mut self, quiet: bool) {
+        self.quiet = quiet;
+    }
+
     pub fn is_on(&self) -> bool {
         self.on.is_some()
     }
@@ -958,7 +966,7 @@ pub(crate) fn photo_keys(
     let fade = ((on.idle - LINE_AFTER) / LINE_FADE).clamp(0.0, 1.0);
     ui.photo = Some(ui::screens::photo::Lines {
         words: line_words(on.speed, state, keys.device),
-        alpha: if photo.shot == Shot::None {
+        alpha: if photo.shot == Shot::None && !photo.quiet {
             1.0 - fade
         } else {
             0.0
