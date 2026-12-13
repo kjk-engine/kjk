@@ -257,6 +257,7 @@ pub(super) fn proving_ground_scene(
         rain_map: None,
         look: None,
         runoff: None,
+        beams: None,
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),
         missing_models: Vec::new(),
         rooms: Vec::new(),
