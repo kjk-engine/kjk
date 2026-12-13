@@ -192,7 +192,7 @@ pub struct RainCone {
     colour: Vec4,
 }
 
-#[derive(Clone, Debug, ShaderType)]
+#[derive(Clone, Debug, Default, ShaderType)]
 pub struct RainParams {
     /// Drops in the near, middle and far layers, and the zones' count.
     counts: UVec4,
@@ -253,7 +253,25 @@ pub struct RainMaterial {
     clock: Handle<ShaderBuffer>,
 }
 
+/// The cover grid of the warm-up's stand-in rain (`RainMaterial::stand_in`):
+/// open sky.
+const STAND_IN_COVER: Handle<Image> = uuid_handle!("5d0b7e4a-9c21-4f3e-8a6d-2b1f4c9e7a05");
+
 impl RainMaterial {
+    /// A rain with no drops, whose pipeline is the rain's own, for the
+    /// pipeline warm-up (`warmup`).
+    pub(crate) fn stand_in() -> RainMaterial {
+        RainMaterial {
+            params: RainParams::default(),
+            lights: AREA_LIGHTS,
+            cover: STAND_IN_COVER,
+            air: crate::air_light::AIR_LIGHT,
+            air_params: crate::air_light::AIR_LIGHT_PARAMS,
+            rain_map_params: crate::rain::RAIN_MAP_PARAMS,
+            clock: crate::rain_runoff::CLOCK,
+        }
+    }
+
     /// Lets as many drops fall as rain amount `amount` (`weather_air`)
     /// gives: all of the look file's drops at its own amount, and up to
     /// the extra ones in a downpour.
@@ -337,6 +355,9 @@ pub struct RainFallPlugin;
 impl Plugin for RainFallPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_fall.wesl", crate::shader_checks::wesl);
+        if let Some(mut images) = app.world_mut().get_resource_mut::<Assets<Image>>() {
+            let _ = images.insert(&STAND_IN_COVER, open_sky());
+        }
         // The drops' material plugin runs systems every frame even with no
         // drop, so it is added only when the profile has a look file.
         if crate::atmosphere::look_files_in_profile(app) {

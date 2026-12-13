@@ -931,7 +931,7 @@ pub struct RunoffCone {
     colour: Vec4,
 }
 
-#[derive(Clone, Debug, ShaderType)]
+#[derive(Clone, Debug, Default, ShaderType)]
 pub struct RunoffParams {
     /// x the drip points, y the quads each draws, z 1 for the debug view.
     counts: UVec4,
@@ -968,6 +968,49 @@ pub struct RunoffMaterial {
     air_params: Handle<ShaderBuffer>,
     #[storage(6, read_only, visibility(vertex, fragment))]
     clock: Handle<ShaderBuffer>,
+}
+
+/// The drip points of the warm-up's stand-ins (`RunoffMaterial::stand_in`
+/// and `SheetMaterial::stand_in`): one point of zeros.
+const STAND_IN_POINTS: Handle<ShaderBuffer> =
+    uuid_handle!("e41a9c73-2b6d-4f08-9d5e-7c3a1b8f0e26");
+
+/// What the warm-up's stand-ins bind: no drip point to draw.
+fn stand_in_params() -> RunoffParams {
+    RunoffParams {
+        counts: UVec4::new(0, SLOTS, 0, 0),
+        ..Default::default()
+    }
+}
+
+impl RunoffMaterial {
+    /// Runoff with no drip point, whose pipeline is the runoff's own, for
+    /// the pipeline warm-up (`warmup`).
+    pub(crate) fn stand_in() -> RunoffMaterial {
+        RunoffMaterial {
+            params: stand_in_params(),
+            lights: AREA_LIGHTS,
+            points: STAND_IN_POINTS,
+            air: crate::air_light::AIR_LIGHT,
+            air_params: crate::air_light::AIR_LIGHT_PARAMS,
+            clock: CLOCK,
+        }
+    }
+}
+
+impl SheetMaterial {
+    /// Sheets with no drip point, whose pipeline is the sheets' own, for
+    /// the pipeline warm-up (`warmup`).
+    pub(crate) fn stand_in() -> SheetMaterial {
+        SheetMaterial {
+            params: stand_in_params(),
+            lights: AREA_LIGHTS,
+            points: STAND_IN_POINTS,
+            air: crate::air_light::AIR_LIGHT,
+            air_params: crate::air_light::AIR_LIGHT_PARAMS,
+            clock: CLOCK,
+        }
+    }
 }
 
 impl Material for RunoffMaterial {
@@ -1371,6 +1414,13 @@ impl Plugin for RainRunoffPlugin {
                 &CLOCK,
                 crate::shader_data::buffer_of(&Vec4::new(0.0, 1.0, 0.0, 0.0)),
             );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &STAND_IN_POINTS,
+                ShaderBuffer::new(&[0; 48], RenderAssetUsages::default()),
+            );
         // The runoff's material plugins run systems every frame even with
         // no runoff, so they are added only when the profile has a look file.
         if crate::atmosphere::look_files_in_profile(app) {
@@ -1388,6 +1438,7 @@ impl Plugin for RainRunoffPlugin {
                 spawn_runoff
                     .after(crate::rain::update_rain_map)
                     .after(crate::scene::spawn_scene)
+                    .before(crate::warmup::start)
                     .run_if(resource_exists_and_changed::<SceneContent>),
             )
             .add_systems(

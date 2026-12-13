@@ -2806,6 +2806,9 @@ impl OdysseyMaterial {
             has_dir_lightmap: flag(HAS_DIR_LIGHTMAP),
             has_pbr_rm: flag(HAS_PBR_RM),
             shadowed: flag(SHADOWED),
+            weather: self.weather.is_some(),
+            wet: self.weather.as_deref().is_some_and(WeatherParams::wets),
+            slot_tint: self.slot_tint,
         }
     }
 
@@ -2877,6 +2880,14 @@ impl OdysseyMaterial {
         if spec.wound_cap {
             mat = mat.bare().wound_cap(0.0, 0.0);
         }
+        if spec.weather {
+            // Only whether it wets the surface changes the pipeline.
+            mat.weather = Some(Box::new(WeatherParams {
+                wet: Vec4::new(if spec.wet { 1.0 } else { 0.0 }, 1.0, 0.0, 0.0),
+                ..Default::default()
+            }));
+        }
+        mat.slot_tint = spec.slot_tint;
         mat
     }
 
@@ -4090,6 +4101,12 @@ pub(crate) struct WarmupSpec {
     pub has_pbr_rm: bool,
     /// The material takes the characters' shadows (`SHADOWED`).
     pub shadowed: bool,
+    /// The material has its area's weather (`MATERIAL_WEATHER`).
+    pub weather: bool,
+    /// Rain wets the material or fills puddles on it (`WET_SURFACE`).
+    pub wet: bool,
+    /// The material is tinted through its animated slot (`SLOT_TINT`).
+    pub slot_tint: bool,
 }
 
 /// What a material's pipeline depends on: its blend and whether it writes

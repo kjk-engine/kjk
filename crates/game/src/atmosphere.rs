@@ -713,6 +713,10 @@ impl Plugin for WeatherAndFogPlugin {
                 .in_set(AtmosphereSpawned)
                 .after(WeatherFollowed)
                 .before(crate::fog_grid::size_air_light)
+                // The warm-up then compiles the pipelines of the steam,
+                // the traffic, the cones and the rain behind the loading
+                // screen.
+                .before(crate::warmup::start)
                 .run_if(weather_on),
         );
     }
