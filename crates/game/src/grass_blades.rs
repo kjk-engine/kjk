@@ -772,9 +772,11 @@ struct PlantMeasure {
     /// The way out from the plant's middle, in the template's space: the
     /// normal of the rounded mass the plant shades as.
     out: Vec3,
-    /// How open the vertex is to the sky, from 0 (the base of the plant's
-    /// middle) to 1 (its top or its outer edge).
-    open: f32,
+    /// Its height as a share of the plant's tallest point.
+    up: f32,
+    /// Its reach from the plant's upright axis, as a share of the plant's
+    /// widest reach.
+    reach: f32,
     /// How far along the plant it is, from 0 (the root) to 1 (the tips).
     tip: f32,
 }
@@ -785,14 +787,15 @@ struct PlantMeasure {
 const MIDDLE_UP: f32 = 0.35;
 
 /// The measures of each vertex of `template`: its height against the
-/// plant's tallest point, its reach against the plant's widest, and its way
-/// out from the plant's middle. The plant's root is the template's origin.
+/// plant's tallest point, its reach against the plant's widest, how far
+/// along the plant it is, and its way out from the plant's middle. The plant's root is the template's origin.
 /// The cards that lie on the ground or across the plant, and a template
 /// with no height, take neutral measures.
 fn plant_measures(template: &[ShapeVertex]) -> Vec<PlantMeasure> {
     let neutral = PlantMeasure {
         out: Vec3::Z,
-        open: 1.0,
+        up: 1.0,
+        reach: 1.0,
         tip: 0.5,
     };
     let standing = |v: &&ShapeVertex| !v.ground && !v.top;
@@ -834,7 +837,8 @@ fn plant_measures(template: &[ShapeVertex]) -> Vec<PlantMeasure> {
             let way = Vec3::new(across.x, across.y, (up - MIDDLE_UP) / (1.0 - MIDDLE_UP));
             PlantMeasure {
                 out: way.try_normalize().unwrap_or(Vec3::Z),
-                open: 1.0 - (1.0 - up).powf(1.5) * (1.0 - out),
+                up,
+                reach: out,
                 tip: up.hypot(out) / farthest,
             }
         })
@@ -1212,9 +1216,9 @@ impl Shapes {
                         None => 0.0,
                     },
                     f32::from_bits(octahedron_bits(m.out)),
-                    m.open,
+                    m.up,
+                    m.reach,
                     m.tip,
-                    0.0,
                 ]);
             }
         }
@@ -2171,12 +2175,13 @@ mod tests {
         ground.ground = true;
         let plant = [at(0.0, 0.0), at(0.0, 1.0), at(0.5, 0.3), at(-0.25, 0.5), ground];
         let m = plant_measures(&plant);
-        assert!(m[0].open < 0.01 && m[0].tip < 0.01, "{:?}", m[0]);
-        assert!(m[1].open > 0.99 && m[1].out.z > 0.99, "{:?}", m[1]);
-        assert!(m[2].open > 0.99 && m[2].tip > 0.99, "{:?}", m[2]);
-        assert!(m[3].open > 0.3 && m[3].open < 0.9 && m[3].out.x < 0.0, "{:?}", m[3]);
+        assert!(m[0].up < 0.01 && m[0].reach < 0.01 && m[0].tip < 0.01, "{:?}", m[0]);
+        assert!(m[1].up > 0.99 && m[1].out.z > 0.99, "{:?}", m[1]);
+        assert!(m[2].reach > 0.99 && m[2].tip > 0.99, "{:?}", m[2]);
+        assert!((m[3].up - 0.5).abs() < 0.01 && (m[3].reach - 0.5).abs() < 0.01, "{:?}", m[3]);
+        assert!(m[3].out.x < 0.0, "{:?}", m[3]);
         assert!(m[0].out.z < 0.0, "the base faces down: {:?}", m[0]);
-        assert_eq!(m[4].open, 1.0);
+        assert_eq!((m[4].up, m[4].reach), (1.0, 1.0));
     }
 
     #[test]

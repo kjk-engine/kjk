@@ -378,9 +378,9 @@ struct ShapeVertex {
     // that lies on the ground under a base layer tuft.
     uv: vec4<f32>,
     // What the shading of its plant measured (`grass_blades::PlantMeasure`):
-    // x the way out from the plant's middle (folded), y how open it is to
-    // the sky, z how far along the plant it stands, from the root to the
-    // tips.
+    // x the way out from the plant's middle (folded), y its height and z
+    // its reach as shares of the plant's, w how far along the plant it
+    // stands, from the root to the tips.
     look: vec4<f32>,
 }
 // A kind of plant (`grass_blades::KindGpu`).
@@ -469,6 +469,17 @@ const FLOOR_SPAN_M: f32 = 0.25;
 // fully from the second.
 const TOP_FROM: f32 = 0.2;
 const TOP_FULL: f32 = 0.55;
+// How fast a plant opens to the sky away from the base of its middle
+// (`plant_open`): 1 opens evenly, and more opens faster.
+const OPEN_POWER: f32 = 1.0;
+
+/// How open a point of a plant is to the sky, from 0 at the base of the
+/// plant's middle to 1 at its top and its outer edge, from its height `up`
+/// and its reach `reach` as shares of the plant's (`flora::Shading`'s
+/// occlusion).
+fn plant_open(up: f32, reach: f32) -> f32 {
+    return saturate(1.0 - pow(1.0 - up, OPEN_POWER) * pow(1.0 - reach, OPEN_POWER));
+}
 
 /// `v` turned by the smallest turn that takes straight up (game space, Z
 /// up) to `up`, which need not be of unit length.
@@ -565,8 +576,8 @@ fn vertex_of(a: Attributes) -> Vertex {
     if shaded {
         let out_way = unfold(bitcast<u32>(corner.look.x));
         v.rounded = vec3<f32>(out_way.x * c - out_way.y * s, out_way.x * s + out_way.y * c, out_way.z);
-        look_shade = mix(1.0 - kind.shading.x, 1.0, corner.look.y)
-            * (1.0 + kind.shading.w * (2.0 * corner.look.z - 1.0));
+        look_shade = mix(1.0 - kind.shading.x, 1.0, plant_open(corner.look.y, corner.look.z))
+            * (1.0 + kind.shading.w * (2.0 * corner.look.w - 1.0));
     }
     if (flags & KIND_MESH) != 0u {
         // A real mesh: its base on the ground, sheared to follow its slope.
@@ -1197,8 +1208,8 @@ fn glow(seen: vec3<f32>, eye_way: vec3<f32>, share: f32) -> f32 {
     if share <= 0.0 {
         return 0.0;
     }
-    let from = select(vec3<f32>(0.0, 1.0, 0.0), normalize(probes.sun_way.xyz), probes.sun_way.w >= 0.5);
-    let away = saturate(-dot(seen, from));
+    let light_way = select(vec3<f32>(0.0, 1.0, 0.0), normalize(probes.sun_way.xyz), probes.sun_way.w >= 0.5);
+    let away = saturate(-dot(seen, light_way));
     return share * away * shaped(-seen, eye_way);
 }
 }
