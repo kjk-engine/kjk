@@ -79,3 +79,20 @@ The values are taken in this order, and a later one wins:
 4. The keys in the area look file's table for the texture.
 
 A texture that no TXI and no table tunes is drawn with the area's values, and costs nothing more. A key that is not one of the keys above is left out, and the game reports it in its log.
+
+## Surroundings for reflections
+
+Screen-space reflections only show what is on screen. A texture pack can give an area a picture of its surroundings, which a reflection takes where it finds nothing on screen, such as a floor that reflects the sky behind the camera.
+
+The picture is `env/<module>.png`, in the folder that `KJK_REMASTER` names. It holds six square views, 90 degrees wide, taken from one point of the area and stacked top to bottom, in this order: along +X, -X, +Z and -Z of the engine's Bevy space, then up and down. `surroundings::FACES` in the game crate gives each view's yaw and pitch for the `camera` command. The game can shoot them with its `camera` and `screenshot` commands, with the interface hidden. Its height must be six times its width.
+
+The area's look file tunes it with these keys at its top level.
+
+| Key | Default | What it sets |
+|---|---|---|
+| `env_strength` | 1.0 | How much of the picture a missed reflection takes. 0 turns it off. |
+| `env_origin` | none | Where the picture was shot, in the game's coordinates. |
+| `env_radius` | none | With `env_origin`, the radius in metres of the sphere a missed reflection is read on, so that nearby lights land where they stand. Without both, the picture counts as infinitely far. |
+| `env_blur` | 1.5 | How much the glossy copy of each view is blurred, in percent of a view's side. A second copy is blurred by 10% for semi-gloss surfaces. |
+
+An area without a picture draws its reflections as before.

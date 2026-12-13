@@ -211,6 +211,7 @@ pub mod scripted_input;
 pub mod splash;
 pub mod ssr;
 pub mod sun;
+pub mod surroundings;
 pub mod view_mods;
 pub mod volumetrics;
 pub mod water_sdf;

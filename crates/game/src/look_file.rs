@@ -61,3 +61,16 @@ pub fn number(table: &toml_edit::Table, key: &str) -> Option<f32> {
     }
     value
 }
+
+/// Three numbers `key` holds in `table`, such as a position or a colour.
+pub fn vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
+    let array = table.get(key)?.as_array()?;
+    let at = |index: usize| {
+        let value = array.get(index)?;
+        value
+            .as_float()
+            .map(|v| v as f32)
+            .or_else(|| value.as_integer().map(|v| v as f32))
+    };
+    Some([at(0)?, at(1)?, at(2)?])
+}

@@ -19,6 +19,12 @@ struct SsrParams {
     // strength, z: 1 when the view blends its frames (TAA or DLSS), so a
     // glossy reflection may change from frame to frame. w: unused.
     wave_time: vec4<f32>,
+    // x: the share of the area's surroundings a missed reflection takes
+    // (`surroundings.rs`). yzw: unused.
+    surroundings: vec4<f32>,
+    // xyz: where the surroundings were shot, w: the radius of the sphere a
+    // missed reflection is read on (0 for infinitely far).
+    surroundings_sphere: vec4<f32>,
 }
 
 fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
@@ -82,6 +88,12 @@ fn view_distance(depth: f32) -> f32 {
 // (`detail_normals.rs`), folded onto an octahedron around the up axis.
 // Outside the -1 to 1 square where nothing wrote it.
 @group(1) @binding(0) var detail_normal_tex: texture_2d<f32>;
+@if(SSR_SURROUNDINGS) {
+// The area's surroundings (`surroundings.rs`): six square 90-degree views
+// stacked top to bottom, Bevy's +X, -X, +Z, -Z, +Y and -Y, each lightly
+// blurred on the left half and broadly on the right half.
+@group(1) @binding(1) var surroundings_tex: texture_2d<f32>;
+}
 
 fn decode_detail_normal(e: vec2<f32>) -> vec3<f32> {
     var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
@@ -410,6 +422,101 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     return world_h.xyz / (max(abs(world_h.w), 1e-6) * w_sign);
 }
 
+@if(SSR_SURROUNDINGS) {
+// The surroundings seen along `dir`: the lightly blurred copy for glossy
+// surfaces, the broadly blurred one past `roughness` 0.22, and a mix of
+// the two between 0.04 and 0.22.
+fn surroundings_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let a = abs(dir);
+    var face: u32;
+    var depth: f32;
+    var u_num: f32;
+    var v_num: f32;
+    if a.y >= a.x && a.y >= a.z {
+        let pos = dir.y >= 0.0;
+        face = select(5u, 4u, pos);
+        depth = a.y;
+        u_num = dir.z;
+        v_num = select(dir.x, -dir.x, pos);
+    } else if a.z >= a.x {
+        let pos = dir.z >= 0.0;
+        face = select(3u, 2u, pos);
+        depth = a.z;
+        u_num = select(dir.x, -dir.x, pos);
+        v_num = dir.y;
+    } else {
+        let pos = dir.x >= 0.0;
+        face = select(1u, 0u, pos);
+        depth = a.x;
+        u_num = select(-dir.z, dir.z, pos);
+        v_num = dir.y;
+    }
+    let inv_depth = 0.5 / max(depth, 1e-4);
+    let half_px = 0.5 / f32(textureDimensions(surroundings_tex).y / 6u);
+    let uv = clamp(
+        vec2<f32>(0.5 + u_num * inv_depth, 0.5 - v_num * inv_depth),
+        vec2<f32>(half_px),
+        vec2<f32>(1.0 - half_px),
+    );
+    let v = (f32(face) + uv.y) / 6.0;
+    if roughness <= 0.04 {
+        return textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), 0.0).rgb;
+    }
+    if roughness >= 0.22 {
+        return textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), 0.0).rgb;
+    }
+    let sharp = textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), 0.0).rgb;
+    let broad = textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), 0.0).rgb;
+    return mix(sharp, broad, smoothstep(0.04, 0.22, roughness));
+}
+
+// How much of the surroundings a surface reflects, from its Fresnel
+// reflectance `f0`, roughness and view angle (Karis's fit of the split-sum
+// lookup, "Physically Based Shading on Mobile"). A rough surface seen at a
+// grazing angle reflects far less than Schlick's term says.
+fn surroundings_brdf(f0: f32, roughness: f32, ndotv: f32) -> f32 {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// A reflection that found nothing on screen takes the area's surroundings,
+// weighted as a screen hit would be, times their share. The ray from
+// `origin` is read where it leaves the sphere around the point the picture
+// was shot from, so nearby lights land where they stand.
+fn surroundings_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, roughness: f32, half_mode: bool) -> vec4<f32> {
+    // Below the horizon the surroundings are the ground, which is on screen
+    // or seen from the wrong place in the picture: a surface facing down
+    // would mirror the lit floor in stripes.
+    let above = smoothstep(-0.05, 0.15, refl_dir.y);
+    let weight = clamp(max_weight * ssr.surroundings.x * above, 0.0, max_w);
+    if weight <= 1e-4 {
+        return ssr_miss(src, half_mode);
+    }
+    var dir = refl_dir;
+    let radius = ssr.surroundings_sphere.w;
+    if radius > 0.0 {
+        let oc = origin - ssr.surroundings_sphere.xyz;
+        let b = dot(oc, refl_dir);
+        let t = -b + sqrt(max(b * b - dot(oc, oc) + radius * radius, 0.0));
+        let exit = oc + refl_dir * max(t, 0.0);
+        dir = select(refl_dir, normalize(exit), dot(exit, exit) > 1e-6);
+    }
+    let refl = sanitize_hdr(surroundings_sample(dir, roughness) * weight);
+    if half_mode {
+        let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
+        return vec4<f32>(refl, select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated));
+    }
+    if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+        return vec4<f32>(refl, 1.0);
+    }
+    return vec4<f32>(sanitize_hdr(src.rgb * (1.0 - weight * atten_base) + refl), 1.0);
+}
+}
+
 fn ssr_miss(src: vec4<f32>, half_mode: bool) -> vec4<f32> {
     if half_mode {
         return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
@@ -556,6 +663,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     var hit_t = 0.0;
     var best_delta = 0.0;
     var best_thick = 1.0;
+@if(SSR_SURROUNDINGS) {
+    // The ray passed behind something drawn in front of it, so it cannot
+    // see the area's surroundings either.
+    var blocked = false;
+}
     let max_steps = select(select(18u, 10u, half_mode), select(22u, 14u, half_mode), is_water_ssr);
     let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
     let step_mult = select(select(1.20, 1.32, half_mode), select(1.24, 1.32, half_mode), is_water_ssr);
@@ -592,6 +704,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
                 clamp(0.32 + cur_step * 1.15, 0.32, 4.0),
                 is_water_ssr,
             );
+@if(SSR_SURROUNDINGS) {
+            if delta >= thickness && occ_dist > 0.5 {
+                blocked = true;
+            }
+}
             if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
                 found = true;
                 hit_uv = uv;
@@ -623,13 +740,26 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
             );
         }
 }
-        if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
+@if(SSR_SURROUNDINGS) {
+        if !blocked {
+            let surroundings_weight = select(
+                surroundings_brdf(f0, roughness, ndotv) * refl_str * cam_fade * str_scale,
+                max_weight,
+                is_water_ssr,
+            );
+            return surroundings_reflection(
+                src,
+                origin,
+                refl_dir,
+                surroundings_weight * weight_fade,
+                select(0.78, 0.82, is_water_ssr) * max(str_scale, 1.0),
+                select(0.42, 0.65, is_water_ssr),
+                roughness,
+                half_mode,
+            );
         }
-        if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+}
+        return ssr_miss(src, half_mode);
     }
 
     // Binary refinement steps for sub-step contact accuracy.

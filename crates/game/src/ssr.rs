@@ -72,7 +72,12 @@ struct SsrParams {
     bounds: UVec4,
     frame_debug: UVec4,
     wave_time: Vec4,
+    surroundings: Vec4,
+    surroundings_sphere: Vec4,
 }
+
+/// The size of `SsrParams` in the uniform buffer.
+const PARAMS_BYTES: usize = 80;
 
 fn debug_mode() -> u32 {
     static DEBUG: OnceLock<u32> = OnceLock::new();
@@ -169,12 +174,17 @@ struct Pipeline {
     /// Group 1 of the trace: what the main pass knows of each pixel's
     /// surface, its shading normal (`detail_normals`).
     surface_layout: BindGroupLayoutDescriptor,
+    /// Group 1 of the trace in an area with surroundings: the shading
+    /// normal, then the picture of the surroundings (`surroundings`).
+    surroundings_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
-    ids: HashMap<TextureFormat, CachedRenderPipelineId>,
-    rt_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
-    half_trace_id: Option<CachedRenderPipelineId>,
-    half_trace_rt_id: Option<CachedRenderPipelineId>,
+    /// The trace pipelines, by the view's format and whether the area has
+    /// surroundings (`surroundings`).
+    ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    rt_ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
+    half_trace_ids: HashMap<bool, CachedRenderPipelineId>,
+    half_trace_rt_ids: HashMap<bool, CachedRenderPipelineId>,
     half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
@@ -193,7 +203,7 @@ struct ViewSsrCache {
     half_target: Option<(Texture, TextureView, UVec2)>,
     trace_bind_groups: Vec<(SsrTraceBindKey, BindGroup)>,
     comp_bind_groups: Vec<(SsrCompBindKey, BindGroup)>,
-    surface_bind_group: Option<(TextureViewId, BindGroup)>,
+    surface_bind_group: Option<((TextureViewId, Option<TextureViewId>), BindGroup)>,
 }
 
 fn create_half_target(device: &RenderDevice, size: UVec2) -> (Texture, TextureView, UVec2) {
@@ -273,6 +283,16 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             texture_2d(TextureSampleType::Float { filterable: false }),
         ),
     );
+    let surroundings_layout = BindGroupLayoutDescriptor::new(
+        "ssr_surface_surroundings",
+        &BindGroupLayoutEntries::sequential(
+            ShaderStages::FRAGMENT,
+            (
+                texture_2d(TextureSampleType::Float { filterable: false }),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+            ),
+        ),
+    );
     let sampler = device.create_sampler(&SamplerDescriptor {
         label: Some("ssr_linear"),
         mag_filter: FilterMode::Linear,
@@ -284,12 +304,13 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
         rt_layout,
         composite_layout,
         surface_layout,
+        surroundings_layout,
         sampler,
         fullscreen: fullscreen.clone(),
         ids: HashMap::new(),
         rt_ids: HashMap::new(),
-        half_trace_id: None,
-        half_trace_rt_id: None,
+        half_trace_ids: HashMap::new(),
+        half_trace_rt_ids: HashMap::new(),
         half_composite_ids: HashMap::new(),
     });
 }
@@ -299,10 +320,17 @@ fn prepare(
     cache: Res<PipelineCache>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
+    surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView, Option<&PipelineId>), With<SsrEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
+    let env = surroundings.is_some_and(|surroundings| surroundings.image.is_some());
+    let surface_layout = if env {
+        pipeline.surroundings_layout.clone()
+    } else {
+        pipeline.surface_layout.clone()
+    };
     let visual = crate::visual_settings::active(visual.as_deref());
     let half_mode = visual.ssr_quality == crate::visual_settings::SsrQuality::Half;
     let ss_opt = crate::visual_settings::ss_opt_enabled();
@@ -312,12 +340,12 @@ fn prepare(
     for (entity, view, existing) in &views {
         let format = view.target_format;
         let next = if half_mode {
-            let slot = if use_rt {
-                &mut pipeline.half_trace_rt_id
+            let map = if use_rt {
+                &mut pipeline.half_trace_rt_ids
             } else {
-                &mut pipeline.half_trace_id
+                &mut pipeline.half_trace_ids
             };
-            let half_trace = *slot.get_or_insert_with(|| {
+            let half_trace = *map.entry(env).or_insert_with(|| {
                 let (layout, mut shader_defs, label) = if use_rt {
                     (
                         pipeline.rt_layout.as_ref().unwrap().clone(),
@@ -328,12 +356,15 @@ fn prepare(
                     (pipeline.layout.clone(), Vec::new(), "ssr_half_trace")
                 };
                 shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
+                if env {
+                    shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
+                }
                 if ss_opt {
                     shader_defs.push(ShaderDefVal::from("SS_OPT"));
                 }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
-                    layout: vec![layout, pipeline.surface_layout.clone()],
+                    layout: vec![layout, surface_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         constants: Vec::new(),
@@ -386,7 +417,7 @@ fn prepare(
             } else {
                 &mut pipeline.ids
             };
-            let full = *map.entry(format).or_insert_with(|| {
+            let full = *map.entry((format, env)).or_insert_with(|| {
                 let (layout, mut shader_defs, label) = if use_rt {
                     (
                         pipeline.rt_layout.as_ref().unwrap().clone(),
@@ -396,12 +427,15 @@ fn prepare(
                 } else {
                     (pipeline.layout.clone(), Vec::new(), "ssr")
                 };
+                if env {
+                    shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
+                }
                 if ss_opt {
                     shader_defs.push(ShaderDefVal::from("SS_OPT"));
                 }
                 cache.queue_render_pipeline(RenderPipelineDescriptor {
                     label: Some(label.into()),
-                    layout: vec![layout, pipeline.surface_layout.clone()],
+                    layout: vec![layout, surface_layout.clone()],
                     vertex: pipeline.fullscreen.to_vertex_state(),
                     fragment: Some(FragmentState {
                         shader: SHADER,
@@ -457,6 +491,7 @@ fn pass(
     gpu_images: Res<RenderAssets<GpuImage>>,
     shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
+    surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
     compiled: Res<crate::warmup::Compiled>,
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
@@ -513,6 +548,18 @@ fn pass(
     if rt_refl_on && (structures.is_none() || rt_gi.is_none() || lights_buf.is_none()) {
         return;
     }
+    // The pipelines were built with the surroundings when the area has a
+    // picture, so the pass waits until the picture is on the GPU.
+    let (surroundings_view, surroundings_strength, surroundings_sphere) =
+        match surroundings.as_deref() {
+            Some(area) if area.image.is_some() => {
+                let Some(gpu) = area.image.as_ref().and_then(|image| gpu_images.get(image)) else {
+                    return;
+                };
+                (Some(&gpu.texture_view), area.strength, area.sphere)
+            }
+            _ => (None, 0.0, Vec4::ZERO),
+        };
     let tex_size = target.main_texture().size();
     let bounds = match Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution) {
         Some(vp) => UVec4::new(
@@ -537,13 +584,17 @@ fn pass(
             if jittered { 1.0 } else { 0.0 },
             0.0,
         ),
+        surroundings: Vec4::new(surroundings_strength, 0.0, 0.0, 0.0),
+        surroundings_sphere,
     };
-    let mut param_bytes = [0u8; 48];
+    let mut param_bytes = [0u8; PARAMS_BYTES];
     for (idx, word) in bounds
         .to_array()
         .into_iter()
         .chain(params.frame_debug.to_array())
         .chain(params.wave_time.to_array().map(f32::to_bits))
+        .chain(params.surroundings.to_array().map(f32::to_bits))
+        .chain(params.surroundings_sphere.to_array().map(f32::to_bits))
         .enumerate()
     {
         param_bytes[idx * 4..(idx + 1) * 4].copy_from_slice(&word.to_le_bytes());
@@ -553,7 +604,7 @@ fn pass(
         .or_insert_with(|| ViewSsrCache {
             param_buf: device.create_buffer(&BufferDescriptor {
                 label: Some("ssr_params"),
-                size: 48,
+                size: PARAMS_BYTES as u64,
                 usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
@@ -646,19 +697,25 @@ fn pass(
         entry.trace_bind_groups.push((trace_key, bg));
     }
     let normals_view = &detail_normals.0.default_view;
+    let surface_key = (normals_view.id(), surroundings_view.map(|view| view.id()));
     if entry
         .surface_bind_group
         .as_ref()
-        .is_none_or(|(id, _)| *id != normals_view.id())
+        .is_none_or(|(key, _)| *key != surface_key)
     {
-        entry.surface_bind_group = Some((
-            normals_view.id(),
-            device.create_bind_group(
+        let group = match surroundings_view {
+            Some(picture) => device.create_bind_group(
+                "ssr_surface_surroundings",
+                &cache.get_bind_group_layout(&pipeline.surroundings_layout),
+                &BindGroupEntries::sequential((normals_view, picture)),
+            ),
+            None => device.create_bind_group(
                 "ssr_surface",
                 &cache.get_bind_group_layout(&pipeline.surface_layout),
                 &BindGroupEntries::single(normals_view),
             ),
-        ));
+        };
+        entry.surface_bind_group = Some((surface_key, group));
     }
     let trace_bindings = &entry.trace_bind_groups[entry.trace_bind_groups.len() - 1].1;
     let Some((_, surface_bindings)) = entry.surface_bind_group.as_ref() else {

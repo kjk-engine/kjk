@@ -457,13 +457,16 @@ impl Plugin for ScenePlugin {
                 crate::prepasses::PrepassesPlugin,
                 crate::legacy_blend::LegacyBlendPlugin,
                 crate::ssr::SsrPlugin,
-                crate::detail_normals::DetailNormalsPlugin,
                 crate::volumetrics::VolumetricsPlugin,
                 crate::exposure::ExposurePlugin,
                 crate::rt_gi::RtGiPlugin,
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
+            ))
+            .add_plugins((
+                crate::detail_normals::DetailNormalsPlugin,
+                crate::surroundings::SurroundingsPlugin,
             ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
