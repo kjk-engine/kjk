@@ -1,0 +1,1078 @@
+//! A texture's glow map (`<texture>_e`), height map (`<texture>_h`) and
+//! paint coat (where its `<texture>_rm` map's alpha is under 1). Any
+//! texture pack can ship them in the game's override folder, next to the
+//! texture they belong to. They are drawn under Enhanced lighting only.
+//!
+//! A material whose texture has none of them is drawn as it always was,
+//! and binds nothing more (`material::MapsBound`).
+//!
+//! How strong each one is comes from `MaterialLook`: its defaults, or an
+//! area's look file (`look_file`).
+
+use std::collections::{BTreeMap, HashMap};
+
+use asset_odyssey::texture::{Encoding, TextureIr};
+use bevy::prelude::*;
+use bevy::render::render_resource::ShaderType;
+
+/// What a material with maps reads besides `OdysseyParams`
+/// (`odyssey.wesl`'s `MapParams`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct MapParams {
+    /// x: how bright the glow map is, 0 without one. y: the height map's
+    /// relief in metres, from its deepest to its highest parts. z, w: unused.
+    pub glow: Vec4,
+    /// x: how deep, in metres, the black of the height map lies under the
+    /// surface, 0 without a height map. y: how dark its raised parts make
+    /// the parts under them, away from the main light. z, w: the distances
+    /// in metres where the effect starts to fade and where it is gone.
+    pub parallax: Vec4,
+    /// The light the height map takes away: x how much its recesses and
+    /// corners darken, y how dark the shadows its raised parts cast from the
+    /// nearest lamps are, z how far in metres the darkening reaches, w how
+    /// much of it dims the highlights and reflections.
+    pub height_light: Vec4,
+    /// The paint where the `_rm` map's alpha is under 1 (its share is 1 minus
+    /// the alpha): x the clear coat's strength, y its roughness, z what is
+    /// added to the roughness of the paint under it, w how bright the
+    /// lights' highlights on the coat are. All 0 without a coat.
+    pub paint: Vec4,
+    /// What `prepare_height_aux` found: x the least depth in the height map,
+    /// y the most (both as shares of `parallax.x`), z how many mips smaller
+    /// the prepared map is than the height map, w 1 when it is bound.
+    pub height_bounds: Vec4,
+}
+
+/// A material's maps (`OdysseyMaterial::maps`).
+#[derive(Clone, Debug, Default)]
+pub struct MaterialMaps {
+    pub params: MapParams,
+    pub emissive: Option<Handle<Image>>,
+    pub height: Option<Handle<Image>>,
+    /// The height map's prepared companion (`prepare_height_aux`).
+    pub height_aux: Option<Handle<Image>>,
+    /// Its `_rm` map has texels with an alpha under 1, which carry the
+    /// paint coat.
+    pub coat: bool,
+}
+
+/// How the maps are drawn. Each value is a key of the area's look file at
+/// its top level, with the same name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialLook {
+    /// How bright a glow map is: its colour times this is added to the lit
+    /// surface.
+    pub emissive_strength: f32,
+    /// How deep, in metres, the black of a height map lies under the
+    /// surface. Grey 128 is the surface itself.
+    pub parallax_depth: f32,
+    /// How dark a raised part of a height map makes what lies under it,
+    /// away from the main light, from 0 (no self-shadowing) to 1.
+    pub parallax_shadow: f32,
+    /// The distances, in metres, past which parallax starts to fade and is
+    /// gone (`parallax_fade_near`, `parallax_fade_far`).
+    pub parallax_fade: [f32; 2],
+    /// How much the recesses and corners of a height map darken the light
+    /// that reaches them, from 0 (none) to 1.
+    pub height_occlusion: f32,
+    /// How far that darkening reaches, in multiples of the map's relief.
+    pub height_occlusion_reach: f32,
+    /// How much of it also dims the highlights and reflections, from 0 to 1.
+    pub height_occlusion_specular: f32,
+    /// How dark the shadows are that the raised parts of a height map cast
+    /// from the area's nearest lamps, from 0 (none) to 1.
+    pub height_lamp_shadows: f32,
+    /// How strong the clear coat over the paint is, from 0 (none) to 1.
+    pub clear_coat: f32,
+    /// The clear coat's roughness.
+    pub clear_coat_roughness: f32,
+    /// How much rougher the paint under the coat is.
+    pub paint_roughen: f32,
+    /// How bright the lights' highlights on the coat are.
+    pub clear_coat_highlight: f32,
+}
+
+impl Default for MaterialLook {
+    /// The look of the maps in an area without a look file.
+    fn default() -> MaterialLook {
+        MaterialLook {
+            emissive_strength: 1.0,
+            parallax_depth: 0.04,
+            parallax_shadow: 1.0,
+            parallax_fade: [30.0, 70.0],
+            height_occlusion: 1.0,
+            height_occlusion_reach: 3.0,
+            height_occlusion_specular: 1.0,
+            height_lamp_shadows: 1.0,
+            clear_coat: 1.0,
+            clear_coat_roughness: 0.07,
+            paint_roughen: 0.12,
+            clear_coat_highlight: 1.0,
+        }
+    }
+}
+
+impl MaterialLook {
+    /// The look of the maps in `module`: its look file's values over the
+    /// defaults.
+    pub fn of_module(module: &str) -> MaterialLook {
+        match crate::look_file::load(module) {
+            Some(document) => MaterialLook::from_table(document.as_table()),
+            None => MaterialLook::default(),
+        }
+    }
+
+    /// The values `table` sets, over the defaults.
+    pub fn from_table(table: &toml_edit::Table) -> MaterialLook {
+        let base = MaterialLook::default();
+        let get = |key: &str, default: f32| crate::look_file::number(table, key).unwrap_or(default);
+        let unit = |key: &str, default: f32| get(key, default).clamp(0.0, 1.0);
+        let near = get("parallax_fade_near", base.parallax_fade[0]).max(0.0);
+        MaterialLook {
+            emissive_strength: get("emissive_strength", base.emissive_strength).max(0.0),
+            parallax_depth: get("parallax_depth", base.parallax_depth).max(0.0),
+            parallax_shadow: unit("parallax_shadow", base.parallax_shadow),
+            parallax_fade: [
+                near,
+                get("parallax_fade_far", base.parallax_fade[1]).max(near + 1.0),
+            ],
+            height_occlusion: unit("height_occlusion", base.height_occlusion),
+            height_occlusion_reach: get("height_occlusion_reach", base.height_occlusion_reach)
+                .clamp(0.1, 20.0),
+            height_occlusion_specular: unit(
+                "height_occlusion_specular",
+                base.height_occlusion_specular,
+            ),
+            height_lamp_shadows: unit("height_lamp_shadows", base.height_lamp_shadows),
+            clear_coat: unit("clear_coat", base.clear_coat),
+            clear_coat_roughness: unit("clear_coat_roughness", base.clear_coat_roughness),
+            paint_roughen: unit("paint_roughen", base.paint_roughen),
+            clear_coat_highlight: get("clear_coat_highlight", base.clear_coat_highlight).max(0.0),
+        }
+    }
+
+    /// The paint coat's values (`MapParams::paint`).
+    pub fn paint(&self) -> Vec4 {
+        Vec4::new(
+            self.clear_coat,
+            self.clear_coat_roughness,
+            self.paint_roughen,
+            self.clear_coat_highlight,
+        )
+    }
+}
+
+/// The names of a texture's companion maps that `viewer::textures` loads
+/// with it when they exist: its normal map, its roughness and metalness
+/// map, its glow map and its height map.
+pub fn companions(texture: &str) -> [String; 4] {
+    let lower = texture.to_ascii_lowercase();
+    ["_n", "_rm", "_e", "_h"].map(|suffix| format!("{lower}{suffix}"))
+}
+
+/// The maps of one area's materials, kept by its `Spawner`.
+#[derive(Debug, Default)]
+pub struct AreaMaps {
+    pub look: MaterialLook,
+    /// The area's prepared height maps (`prepare_height_aux`), by the
+    /// height map's name.
+    pub prepared: HashMap<String, (Handle<Image>, PreparedHeight)>,
+    /// Whether each `_rm` map asked about has a paint coat (`rm_has_coat`).
+    coats: std::cell::RefCell<HashMap<String, bool>>,
+}
+
+impl AreaMaps {
+    /// The maps of an area whose module is `module`, with its height maps
+    /// prepared (`prepare_height_aux`). `add` makes an image of a prepared
+    /// map.
+    pub fn of_area(
+        module: &str,
+        models: &[crate::viewer::Placed],
+        textures: &BTreeMap<String, TextureIr>,
+        mut add: impl FnMut(&TextureIr) -> Handle<Image>,
+    ) -> AreaMaps {
+        let mut maps = AreaMaps {
+            look: MaterialLook::of_module(module),
+            ..AreaMaps::default()
+        };
+        if maps.look.parallax_depth <= 0.0 {
+            return maps;
+        }
+        let start = std::time::Instant::now();
+        for (texture, per_metre) in height_uv_scales(models, textures) {
+            let height = format!("{texture}_h");
+            let Some(ir) = textures.get(&height) else {
+                continue;
+            };
+            if let Some((aux, prepared)) = prepare_height_aux(ir, &maps.look, per_metre) {
+                maps.prepared.insert(height, (add(&aux), prepared));
+            }
+        }
+        if !maps.prepared.is_empty() {
+            info!(
+                "prepared {} height maps in {:.1} ms",
+                maps.prepared.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        maps
+    }
+
+    /// The maps of a material whose diffuse texture is `texture`: its glow
+    /// map and height map, found by `handle`, and its paint coat when it has
+    /// a `_rm` map (`with_rm`) whose texture `irs` holds. None when it has
+    /// none of them, or when `look` turns all of them off.
+    pub fn of(
+        &self,
+        texture: &str,
+        with_rm: bool,
+        handle: impl Fn(&str) -> Option<Handle<Image>>,
+        irs: &BTreeMap<String, TextureIr>,
+    ) -> Option<MaterialMaps> {
+        let look = &self.look;
+        let [_, rm, glow, height] = companions(texture);
+        let emissive = handle(glow.as_str()).filter(|_| look.emissive_strength > 0.0);
+        let height_map = handle(height.as_str()).filter(|_| look.parallax_depth > 0.0);
+        let coat = with_rm
+            && look.clear_coat > 0.0
+            && *self
+                .coats
+                .borrow_mut()
+                .entry(rm.clone())
+                .or_insert_with(|| irs.get(&rm).is_some_and(rm_has_coat));
+        if emissive.is_none() && height_map.is_none() && !coat {
+            return None;
+        }
+        let mut params = MapParams::default();
+        if emissive.is_some() {
+            params.glow.x = look.emissive_strength;
+        }
+        let mut height_aux = None;
+        if height_map.is_some() {
+            let prepared = self.prepared.get(&height);
+            let relief = prepared.map_or_else(
+                || irs.get(&height).and_then(height_relief).unwrap_or(0.25) * look.parallax_depth,
+                |(_, prepared)| prepared.relief,
+            );
+            let reach = (relief * look.height_occlusion_reach)
+                .clamp(OCCLUSION_REACH_LEAST, OCCLUSION_REACH_MOST);
+            params.glow.y = relief;
+            params.parallax = Vec4::new(
+                look.parallax_depth,
+                look.parallax_shadow,
+                look.parallax_fade[0],
+                look.parallax_fade[1],
+            );
+            params.height_light = Vec4::new(
+                look.height_occlusion,
+                look.height_lamp_shadows,
+                reach,
+                look.height_occlusion_specular,
+            );
+            if let Some((aux, prepared)) = prepared {
+                height_aux = Some(aux.clone());
+                params.height_bounds = Vec4::new(
+                    prepared.min_depth,
+                    prepared.max_depth,
+                    prepared.aux_mip_offset,
+                    1.0,
+                );
+            }
+        }
+        if coat {
+            params.paint = look.paint();
+        }
+        Some(MaterialMaps {
+            params,
+            emissive,
+            height: height_map,
+            height_aux,
+            coat,
+        })
+    }
+}
+
+/// The least and the most reach of a height map's occlusion, in metres
+/// (`MaterialLook::height_occlusion_reach`).
+pub const OCCLUSION_REACH_LEAST: f32 = 0.08;
+pub const OCCLUSION_REACH_MOST: f32 = 0.8;
+
+/// The RGBA bytes of the first mip of `ir` at most 256 texels wide, or
+/// `None` when the texture is not stored as plain RGBA.
+fn small_rgba(ir: &TextureIr) -> Option<&[u8]> {
+    if ir.cube || ir.encoding != Encoding::Rgba8 {
+        return None;
+    }
+    let level = (0..ir.mips.len())
+        .find(|&level| (ir.width >> level) <= 256)
+        .unwrap_or(ir.mips.len().checked_sub(1)?);
+    ir.mips
+        .get(level)
+        .map(Vec::as_slice)
+        .filter(|m| m.len() >= 4)
+}
+
+/// Readies the area's `_rm` maps for the shader. A `_rm` map's blue is the
+/// cavity: 0 is a fully closed recess and 255 open surface. A map whose blue
+/// is 0 everywhere holds no cavity at all, so its blue is set to 255, and
+/// it leaves the light whole.
+pub fn settle_rm_maps(textures: &mut BTreeMap<String, TextureIr>) {
+    for (name, ir) in textures.iter_mut() {
+        if name.ends_with("_rm") && !ir.cube && rm_without_cavity(ir) {
+            open_cavity(ir);
+        }
+    }
+}
+
+/// The bits of a BC1 or BC3 colour endpoint's blue: the low 5 bits of its
+/// first byte (the endpoint is RGB 5:6:5, stored little-endian).
+const BC_BLUE: u8 = 0x1f;
+
+/// The offsets in a block of its colour endpoints, and the block's size.
+fn bc_layout(encoding: Encoding) -> Option<(usize, usize)> {
+    match encoding {
+        Encoding::Bc1 | Encoding::Bc1Holes => Some((0, 8)),
+        Encoding::Bc3 => Some((8, 16)),
+        Encoding::Rgba8 | Encoding::Rgba16Float => None,
+    }
+}
+
+/// Whether a `_rm` map's blue is 0 at every texel of its largest level.
+fn rm_without_cavity(ir: &TextureIr) -> bool {
+    let Some(top) = ir.mips.first() else {
+        return false;
+    };
+    match ir.encoding {
+        Encoding::Rgba8 => top.chunks_exact(4).all(|texel| texel[2] == 0),
+        Encoding::Rgba16Float => false,
+        encoding => {
+            let Some((colour, size)) = bc_layout(encoding) else {
+                return false;
+            };
+            top.chunks_exact(size)
+                .all(|block| block[colour] & BC_BLUE == 0 && block[colour + 2] & BC_BLUE == 0)
+        }
+    }
+}
+
+/// Sets the blue of every texel of every level to 255. In a BC1 or BC3
+/// block, both colour endpoints' blue becomes the most, which every texel
+/// mixed from them takes. The endpoints keep their order, since both gain
+/// the same low bits.
+fn open_cavity(ir: &mut TextureIr) {
+    let encoding = ir.encoding;
+    for level in &mut ir.mips {
+        match encoding {
+            Encoding::Rgba8 => level.chunks_exact_mut(4).for_each(|texel| texel[2] = 255),
+            Encoding::Rgba16Float => {}
+            encoding => {
+                if let Some((colour, size)) = bc_layout(encoding) {
+                    for block in level.chunks_exact_mut(size) {
+                        block[colour] |= BC_BLUE;
+                        block[colour + 2] |= BC_BLUE;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Whether a `_rm` map has texels whose alpha is under 1, which carry the
+/// paint coat (`MapParams::paint`). A BC1 map has no such alpha.
+pub fn rm_has_coat(ir: &TextureIr) -> bool {
+    let Some(top) = ir.mips.first() else {
+        return false;
+    };
+    match ir.encoding {
+        Encoding::Rgba8 => top.chunks_exact(4).any(|texel| texel[3] < 255),
+        Encoding::Bc3 => top.chunks_exact(16).any(bc3_alpha_under_one),
+        Encoding::Bc1 | Encoding::Bc1Holes | Encoding::Rgba16Float => false,
+    }
+}
+
+/// Whether any texel of a BC3 block has an alpha under 255.
+fn bc3_alpha_under_one(block: &[u8]) -> bool {
+    let (a0, a1) = (block[0], block[1]);
+    let bits = block[2..8]
+        .iter()
+        .rev()
+        .fold(0u64, |bits, &byte| (bits << 8) | u64::from(byte));
+    (0..16).any(|texel| {
+        let index = (bits >> (3 * texel)) & 7;
+        let alpha = match index {
+            0 => a0,
+            1 => a1,
+            // With a0 at or under a1, index 6 is 0 and index 7 is 255.
+            6 if a0 <= a1 => 0,
+            7 if a0 <= a1 => 255,
+            // Every other index mixes a0 and a1, so it is 255 only where
+            // both are.
+            _ => {
+                if a0 == 255 && a1 == 255 {
+                    255
+                } else {
+                    0
+                }
+            }
+        };
+        alpha < 255
+    })
+}
+
+/// A height map's relief: from its deepest to its highest parts, as a share
+/// of the depth that `MaterialLook::parallax_depth` gives its black (the surface
+/// is at 128 of 255). The lowest and the highest 1% of its texels are left
+/// out, so that a few specks do not count.
+pub fn height_relief(ir: &TextureIr) -> Option<f32> {
+    let rgba = small_rgba(ir)?;
+    let mut counts = [0u32; 256];
+    for texel in rgba.chunks_exact(4) {
+        counts[usize::from(texel[0])] += 1;
+    }
+    let total: u32 = counts.iter().sum();
+    let edge = total / 100;
+    let mut seen = 0;
+    let low = counts
+        .iter()
+        .position(|&n| {
+            seen += n;
+            seen > edge
+        })
+        .unwrap_or(0);
+    seen = 0;
+    let high = 255
+        - counts
+            .iter()
+            .rev()
+            .position(|&n| {
+                seen += n;
+                seen > edge
+            })
+            .unwrap_or(0);
+    Some(high.saturating_sub(low) as f32 / 128.0)
+}
+
+/// Depth bounds and relief derived from a height map at area load time.
+#[derive(Clone, Copy, Debug)]
+pub struct PreparedHeight {
+    /// Relief in metres (`height_relief(ir) * parallax_depth`).
+    pub relief: f32,
+    /// Minimum depth in the map (`clamp((128 - max_h) / 128, -0.25, 1.0)`).
+    pub min_depth: f32,
+    /// Maximum depth in the map (`clamp((128 - min_h) / 128, -0.25, 1.0)`).
+    pub max_depth: f32,
+    /// Mip shift between `height_texture` and `height_aux` (`log2(h_w / aux_w)`).
+    pub aux_mip_offset: f32,
+}
+
+const HEIGHT_PARALLAX_RAISE: f32 = 0.25;
+const HEIGHT_AO_GRAIN: f32 = 0.2;
+const HEIGHT_AO_GRAIN_LEAST: f32 = 0.001;
+const HEIGHT_AO_C22: f32 = 0.923_879_53;
+const HEIGHT_AO_S22: f32 = 0.382_683_43;
+const HEIGHT_AO_DIRS: [[f32; 2]; 8] = [
+    [HEIGHT_AO_C22, HEIGHT_AO_S22],
+    [HEIGHT_AO_S22, HEIGHT_AO_C22],
+    [-HEIGHT_AO_S22, HEIGHT_AO_C22],
+    [-HEIGHT_AO_C22, HEIGHT_AO_S22],
+    [-HEIGHT_AO_C22, -HEIGHT_AO_S22],
+    [-HEIGHT_AO_S22, -HEIGHT_AO_C22],
+    [HEIGHT_AO_S22, -HEIGHT_AO_C22],
+    [HEIGHT_AO_C22, -HEIGHT_AO_S22],
+];
+
+#[inline]
+fn height_depth_from_f32(h: f32) -> f32 {
+    ((128.0 - h) / 128.0).clamp(-HEIGHT_PARALLAX_RAISE, 1.0)
+}
+
+#[inline]
+fn height_depth_from_u8(h: u8) -> f32 {
+    height_depth_from_f32(f32::from(h))
+}
+
+fn weighted_median(samples: &mut [(f32, f32)]) -> Option<f32> {
+    if samples.is_empty() {
+        return None;
+    }
+    samples.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let total: f32 = samples.iter().map(|(a, _)| *a).sum();
+    if total <= 0.0 {
+        return None;
+    }
+    let half = total * 0.5;
+    let mut acc = 0.0;
+    for &(area, val) in samples.iter() {
+        acc += area;
+        if acc >= half {
+            return Some(val);
+        }
+    }
+    samples.last().map(|&(_, val)| val)
+}
+
+/// Computes the area-weighted median UV-per-metre scale `[u_per_m, v_per_m]`
+/// for every diffuse texture that has a companion `<name>_h` height map in
+/// `textures`.
+pub fn height_uv_scales(
+    models: &[crate::viewer::Placed],
+    textures: &std::collections::BTreeMap<String, TextureIr>,
+) -> HashMap<String, [f32; 2]> {
+    let height_bases: std::collections::HashSet<&str> = textures
+        .keys()
+        .filter_map(|k| k.strip_suffix("_h"))
+        .collect();
+    if height_bases.is_empty() {
+        return HashMap::new();
+    }
+    let mut u_samples: HashMap<String, Vec<(f32, f32)>> = HashMap::new();
+    let mut v_samples: HashMap<String, Vec<(f32, f32)>> = HashMap::new();
+    for placed in models {
+        let frame = crate::scene::placement(placed);
+        for mesh in placed.ir.meshes.iter().chain(placed.ir.folded.iter()) {
+            let Some(tex) = mesh.texture.as_deref() else {
+                continue;
+            };
+            let lower = tex.to_ascii_lowercase();
+            if !height_bases.contains(lower.as_str()) {
+                continue;
+            }
+            if mesh.uv1.len() != mesh.positions.len() || mesh.node >= placed.ir.nodes.len() {
+                continue;
+            }
+            let world = frame * crate::scene::to_mat4(&placed.ir.nodes[mesh.node].world);
+            let us = u_samples.entry(lower.clone()).or_default();
+            let vs = v_samples.entry(lower).or_default();
+            for tri in mesh.indices.chunks_exact(3) {
+                let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if i0 >= mesh.positions.len()
+                    || i1 >= mesh.positions.len()
+                    || i2 >= mesh.positions.len()
+                {
+                    continue;
+                }
+                let p0 = world.transform_point3(Vec3::from_array(mesh.positions[i0]));
+                let p1 = world.transform_point3(Vec3::from_array(mesh.positions[i1]));
+                let p2 = world.transform_point3(Vec3::from_array(mesh.positions[i2]));
+                let dp1 = p1 - p0;
+                let dp2 = p2 - p0;
+                let face = dp1.cross(dp2);
+                let area2 = face.length();
+                if area2 <= 1e-8 {
+                    continue;
+                }
+                let n = face / area2;
+                let dp2perp = n.cross(dp2);
+                let dp1perp = dp1.cross(n);
+                let det = dp1.dot(dp2perp);
+                if det.abs() <= 1e-10 {
+                    continue;
+                }
+                let uv0 = mesh.uv1[i0];
+                let duv1 = [mesh.uv1[i1][0] - uv0[0], mesh.uv1[i1][1] - uv0[1]];
+                let duv2 = [mesh.uv1[i2][0] - uv0[0], mesh.uv1[i2][1] - uv0[1]];
+                let inv_det = 1.0 / det;
+                let grad_u = (dp2perp * duv1[0] + dp1perp * duv2[0]) * inv_det;
+                let grad_v = (dp2perp * duv1[1] + dp1perp * duv2[1]) * inv_det;
+                let lu = grad_u.length();
+                let lv = grad_v.length();
+                let area = area2 * 0.5;
+                if lu.is_finite() && lu > 1e-6 && lv.is_finite() && lv > 1e-6 {
+                    us.push((area, lu));
+                    vs.push((area, lv));
+                }
+            }
+        }
+    }
+    let mut scales = HashMap::new();
+    for (tex, mut us) in u_samples {
+        let Some(mut vs) = v_samples.remove(&tex) else {
+            continue;
+        };
+        if let (Some(u), Some(v)) = (weighted_median(&mut us), weighted_median(&mut vs)) {
+            scales.insert(tex, [u, v]);
+        }
+    }
+    scales
+}
+
+/// Separable 3×3 extrema dilation (`is_max == true` for max, `false` for min)
+/// of a single-channel `w × h` plane.
+fn dilate_extrema_3x3(src: &[u8], w: usize, h: usize, clamp_edge: bool, is_max: bool) -> Vec<u8> {
+    let combine = |a: u8, b: u8| if is_max { a.max(b) } else { a.min(b) };
+    let mut horiz = vec![0u8; w * h];
+    let idx = |v: isize, len: usize| -> usize {
+        if clamp_edge {
+            v.clamp(0, len as isize - 1) as usize
+        } else {
+            v.rem_euclid(len as isize) as usize
+        }
+    };
+    let horiz_rows = |dst: &mut [u8], y_start: usize| {
+        for (dy, row_out) in dst.chunks_exact_mut(w).enumerate() {
+            let y = y_start + dy;
+            let row_in = &src[y * w..(y + 1) * w];
+            if w == 1 {
+                row_out[0] = row_in[0];
+                continue;
+            }
+            let left0 = row_in[idx(-1, w)];
+            row_out[0] = combine(combine(left0, row_in[0]), row_in[1]);
+            for x in 1..w - 1 {
+                row_out[x] = combine(combine(row_in[x - 1], row_in[x]), row_in[x + 1]);
+            }
+            let right_last = row_in[idx(w as isize, w)];
+            row_out[w - 1] = combine(combine(row_in[w - 2], row_in[w - 1]), right_last);
+        }
+    };
+    let mut out = vec![0u8; w * h];
+    let vert_rows = |dst: &mut [u8], horiz_ref: &[u8], y_start: usize| {
+        for (dy, row_out) in dst.chunks_exact_mut(w).enumerate() {
+            let y = y_start + dy;
+            let ym = idx(y as isize - 1, h);
+            let yp = idx(y as isize + 1, h);
+            let r_m = &horiz_ref[ym * w..(ym + 1) * w];
+            let r_0 = &horiz_ref[y * w..(y + 1) * w];
+            let r_p = &horiz_ref[yp * w..(yp + 1) * w];
+            for x in 0..w {
+                row_out[x] = combine(combine(r_m[x], r_0[x]), r_p[x]);
+            }
+        }
+    };
+    let threads = if w * h >= 1_048_576 {
+        std::thread::available_parallelism()
+            .map(std::num::NonZeroUsize::get)
+            .unwrap_or(1)
+            .min(h)
+    } else {
+        1
+    };
+    if threads <= 1 {
+        horiz_rows(&mut horiz, 0);
+        vert_rows(&mut out, &horiz, 0);
+    } else {
+        let rows_per = h.div_ceil(threads);
+        std::thread::scope(|s| {
+            for (t, chunk) in horiz.chunks_mut(rows_per * w).enumerate() {
+                let y0 = t * rows_per;
+                s.spawn(move || horiz_rows(chunk, y0));
+            }
+        });
+        let horiz_ref = horiz.as_slice();
+        std::thread::scope(|s| {
+            for (t, chunk) in out.chunks_mut(rows_per * w).enumerate() {
+                let y0 = t * rows_per;
+                s.spawn(move || vert_rows(chunk, horiz_ref, y0));
+            }
+        });
+    }
+    out
+}
+
+fn downsample_extrema_2x2(
+    src: &[u8],
+    pw: usize,
+    ph: usize,
+    w: usize,
+    h: usize,
+    is_max: bool,
+) -> Vec<u8> {
+    let combine = |a: u8, b: u8| if is_max { a.max(b) } else { a.min(b) };
+    let mut dst = vec![0u8; w * h];
+    for y in 0..h {
+        let y0 = (2 * y).min(ph - 1) * pw;
+        let y1 = (2 * y + 1).min(ph - 1) * pw;
+        let out_row = &mut dst[y * w..(y + 1) * w];
+        for (x, out) in out_row.iter_mut().enumerate() {
+            let x0 = (2 * x).min(pw - 1);
+            let x1 = (2 * x + 1).min(pw - 1);
+            *out = combine(
+                combine(src[y0 + x0], src[y0 + x1]),
+                combine(src[y1 + x0], src[y1 + x1]),
+            );
+        }
+    }
+    dst
+}
+
+#[inline]
+fn sample_plane_bilinear(
+    plane: &[u8],
+    w: usize,
+    h: usize,
+    u: f32,
+    v: f32,
+    clamp_edge: bool,
+) -> f32 {
+    let fx = u * w as f32 - 0.5;
+    let fy = v * h as f32 - 0.5;
+    let x0 = fx.floor() as i32;
+    let y0 = fy.floor() as i32;
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let (ix0, ix1) = if clamp_edge {
+        let max_x = w as i32 - 1;
+        (
+            x0.clamp(0, max_x) as usize,
+            (x0 + 1).clamp(0, max_x) as usize,
+        )
+    } else if w.is_power_of_two() {
+        let mask = w - 1;
+        ((x0 as usize) & mask, ((x0 + 1) as usize) & mask)
+    } else {
+        let wi = w as i32;
+        (x0.rem_euclid(wi) as usize, (x0 + 1).rem_euclid(wi) as usize)
+    };
+    let (iy0, iy1) = if clamp_edge {
+        let max_y = h as i32 - 1;
+        (
+            y0.clamp(0, max_y) as usize,
+            (y0 + 1).clamp(0, max_y) as usize,
+        )
+    } else if h.is_power_of_two() {
+        let mask = h - 1;
+        ((y0 as usize) & mask, ((y0 + 1) as usize) & mask)
+    } else {
+        let hi = h as i32;
+        (y0.rem_euclid(hi) as usize, (y0 + 1).rem_euclid(hi) as usize)
+    };
+    let r0 = iy0 * w;
+    let r1 = iy1 * w;
+    let c00 = f32::from(plane[r0 + ix0]);
+    let c10 = f32::from(plane[r0 + ix1]);
+    let c01 = f32::from(plane[r1 + ix0]);
+    let c11 = f32::from(plane[r1 + ix1]);
+    let top = c00 + (c10 - c00) * tx;
+    let bot = c01 + (c11 - c01) * tx;
+    top + (bot - top) * ty
+}
+
+fn downsample_avg_2x2(src: &[u8], pw: usize, ph: usize, w: usize, h: usize) -> Vec<u8> {
+    let mut dst = vec![0u8; w * h];
+    for y in 0..h {
+        let y0 = (2 * y).min(ph - 1) * pw;
+        let y1 = (2 * y + 1).min(ph - 1) * pw;
+        let out_row = &mut dst[y * w..(y + 1) * w];
+        for (x, out) in out_row.iter_mut().enumerate() {
+            let x0 = (2 * x).min(pw - 1);
+            let x1 = (2 * x + 1).min(pw - 1);
+            let sum = u16::from(src[y0 + x0])
+                + u16::from(src[y0 + x1])
+                + u16::from(src[y1 + x0])
+                + u16::from(src[y1 + x1]);
+            *out = ((sum + 2) >> 2) as u8;
+        }
+    }
+    dst
+}
+
+/// Maximum side of a load-time auxiliary height texture (`height_aux`).
+/// Keeps 8192×8192 height maps at 4096×4096 (sub-pixel crisp at close range,
+/// 4× smaller VRAM and load-time cost) while 2048×2048 maps stay 1:1.
+const HEIGHT_AUX_MAX_SIDE: usize = 4096;
+
+/// Builds a companion auxiliary height texture (`height_aux`, binding 37) at
+/// area load time, leaving `<tex>_h` (`height_texture`, binding 33) untouched:
+/// - `R`: precomputed `parallax_occlusion().x` (`sky^3`) at `per_metre`.
+/// - `G`: precomputed `parallax_occlusion().y` (`sky_near^3`) at `per_metre`.
+/// - `B`: 3×3 dilated conservative max-height mip pyramid (`>= max_q h(q)`).
+/// - `A`: 3×3 dilated conservative min-height mip pyramid (`<= min_q h(q)`).
+pub fn prepare_height_aux(
+    ir: &TextureIr,
+    look: &MaterialLook,
+    per_metre: [f32; 2],
+) -> Option<(TextureIr, PreparedHeight)> {
+    if ir.cube || ir.encoding != Encoding::Rgba8 || ir.mips.is_empty() || look.parallax_depth <= 0.0
+    {
+        return None;
+    }
+    let w0 = ir.width as usize;
+    let h0 = ir.height as usize;
+    if w0 == 0 || h0 == 0 || ir.mips[0].len() != w0 * h0 * 4 {
+        return None;
+    }
+    let relief = height_relief(ir).unwrap_or(0.25) * look.parallax_depth;
+    let clamp_edge = ir.facts.clamp;
+
+    // Extract single-channel height mips and exact mip-0 min/max.
+    let mut h_mips: Vec<(usize, usize, Vec<u8>)> = Vec::with_capacity(ir.mips.len());
+    let mut min_h = 255u8;
+    let mut max_h = 0u8;
+    for (level, mip) in ir.mips.iter().enumerate() {
+        let w = (w0 >> level).max(1);
+        let h = (h0 >> level).max(1);
+        if mip.len() != w * h * 4 {
+            return None;
+        }
+        let mut plane = Vec::with_capacity(w * h);
+        if level == 0 {
+            for texel in mip.chunks_exact(4) {
+                let r = texel[0];
+                min_h = min_h.min(r);
+                max_h = max_h.max(r);
+                plane.push(r);
+            }
+        } else {
+            for texel in mip.chunks_exact(4) {
+                plane.push(texel[0]);
+            }
+        }
+        h_mips.push((w, h, plane));
+    }
+    let min_depth = height_depth_from_u8(max_h);
+    let max_depth = height_depth_from_u8(min_h);
+    if max_depth <= min_depth {
+        return None;
+    }
+
+    // Build full raw max/min pyramids from height mip 0, then slice from `base_shift`
+    // so level 0 of `height_aux` conservatively bounds every underlying height mip-0 texel.
+    let mut base_shift = 0usize;
+    while base_shift + 1 < h_mips.len()
+        && h_mips[base_shift].0.max(h_mips[base_shift].1) > HEIGHT_AUX_MAX_SIDE
+    {
+        base_shift += 1;
+    }
+    let mut raw_max: Vec<Vec<u8>> = Vec::with_capacity(h_mips.len());
+    let mut raw_min: Vec<Vec<u8>> = Vec::with_capacity(h_mips.len());
+    raw_max.push(h_mips[0].2.clone());
+    raw_min.push(h_mips[0].2.clone());
+    for level in 1..h_mips.len() {
+        let (pw, ph, _) = h_mips[level - 1];
+        let (w, h, _) = h_mips[level];
+        raw_max.push(downsample_extrema_2x2(
+            &raw_max[level - 1],
+            pw,
+            ph,
+            w,
+            h,
+            true,
+        ));
+        raw_min.push(downsample_extrema_2x2(
+            &raw_min[level - 1],
+            pw,
+            ph,
+            w,
+            h,
+            false,
+        ));
+    }
+    let aux_dims: Vec<(usize, usize)> = h_mips[base_shift..]
+        .iter()
+        .map(|&(w, h, _)| (w, h))
+        .collect();
+    let aux_levels = aux_dims.len();
+    let (aw0, ah0) = aux_dims[0];
+
+    let b_mips: Vec<Vec<u8>> = (0..aux_levels)
+        .map(|i| {
+            let (w, h) = aux_dims[i];
+            dilate_extrema_3x3(&raw_max[base_shift + i], w, h, clamp_edge, true)
+        })
+        .collect();
+    let a_mips: Vec<Vec<u8>> = (0..aux_levels)
+        .map(|i| {
+            let (w, h) = aux_dims[i];
+            dilate_extrema_3x3(&raw_min[base_shift + i], w, h, clamp_edge, false)
+        })
+        .collect();
+
+    // Precompute `parallax_occlusion()` (`sky^3`, `sky_near^3`) into R & G at `(aw0, ah0)`.
+    let mut r0 = vec![255u8; aw0 * ah0];
+    let mut g0 = vec![255u8; aw0 * ah0];
+    if look.height_occlusion > 0.001 {
+        let reach = (relief * look.height_occlusion_reach)
+            .clamp(OCCLUSION_REACH_LEAST, OCCLUSION_REACH_MOST);
+        let depth = look.parallax_depth;
+        let grain = (relief * HEIGHT_AO_GRAIN).max(HEIGHT_AO_GRAIN_LEAST);
+        let max_mip = h_mips.len() - 1;
+
+        #[derive(Clone, Copy)]
+        struct AoTap {
+            du: f32,
+            dv: f32,
+            lo: usize,
+            hi: usize,
+            frac: f32,
+            inv_dist: f32,
+            weight: f32,
+        }
+        let step_t: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
+        let step_w: [f32; 4] = [0.96875, 0.875, 0.71875, 0.5];
+        let mut taps = [[AoTap {
+            du: 0.0,
+            dv: 0.0,
+            lo: 0,
+            hi: 0,
+            frac: 0.0,
+            inv_dist: 0.0,
+            weight: 0.0,
+        }; 4]; 8];
+        for (wi, &[cx, cy]) in HEIGHT_AO_DIRS.iter().enumerate() {
+            let dir_u = cx * per_metre[0];
+            let dir_v = cy * per_metre[1];
+            let dir_px = (dir_u * w0 as f32).hypot(dir_v * h0 as f32);
+            for (ki, (&t, &wt)) in step_t.iter().zip(step_w.iter()).enumerate() {
+                let dist = reach * t * t;
+                let gap = reach * 0.5 * t;
+                let texels = (dir_px * gap).max(1.0);
+                let level = (texels.log2() - 1.0).clamp(0.0, max_mip as f32);
+                let lo = (level.floor() as usize).min(max_mip);
+                let hi = (lo + 1).min(max_mip);
+                taps[wi][ki] = AoTap {
+                    du: dir_u * dist,
+                    dv: dir_v * dist,
+                    lo,
+                    hi,
+                    frac: level - lo as f32,
+                    inv_dist: 1.0 / dist,
+                    weight: wt,
+                };
+            }
+        }
+
+        // Conservative local early-out mip in `b_mips` covering `reach` in aux-texels.
+        let ao_radius_aux = reach * (per_metre[0] * aw0 as f32).max(per_metre[1] * ah0 as f32);
+        let mut l_ao = 0usize;
+        while l_ao + 1 < aux_levels && 0.5 * ((1usize << l_ao) as f32) < ao_radius_aux {
+            l_ao += 1;
+        }
+        let (w_ao, h_ao) = aux_dims[l_ao];
+        let b_ao = b_mips[l_ao].as_slice();
+        let h_mips_ref = h_mips.as_slice();
+        let h_here_plane = h_mips_ref[base_shift].2.as_slice();
+        let inv_aw0 = 1.0 / aw0 as f32;
+        let inv_ah0 = 1.0 / ah0 as f32;
+
+        let compute_rows = |r_slice: &mut [u8], g_slice: &mut [u8], y_start: usize| {
+            let row_count = r_slice.len() / aw0;
+            for dy in 0..row_count {
+                let py = y_start + dy;
+                let v = (py as f32 + 0.5) * inv_ah0;
+                let ay = (py >> l_ao).min(h_ao - 1) * w_ao;
+                let row_off = py * aw0;
+                let out_off = dy * aw0;
+                for px in 0..aw0 {
+                    let here = height_depth_from_u8(h_here_plane[row_off + px]);
+                    let local_max = b_ao[ay + (px >> l_ao).min(w_ao - 1)];
+                    if (here - height_depth_from_u8(local_max)) * depth <= grain {
+                        continue;
+                    }
+                    let u = (px as f32 + 0.5) * inv_aw0;
+                    let mut open = 0.0f32;
+                    let mut open_near = 0.0f32;
+                    for dir_taps in &taps {
+                        let mut closed = 0.0f32;
+                        let mut closed_near = 0.0f32;
+                        for (ki, tap) in dir_taps.iter().enumerate() {
+                            let su = u + tap.du;
+                            let sv = v + tap.dv;
+                            let (lw, lh, ref lbuf) = h_mips_ref[tap.lo];
+                            let mut h_val = sample_plane_bilinear(lbuf, lw, lh, su, sv, clamp_edge);
+                            if tap.frac > 0.01 && tap.hi != tap.lo {
+                                let (hw, hh, ref hbuf) = h_mips_ref[tap.hi];
+                                let h_hi = sample_plane_bilinear(hbuf, hw, hh, su, sv, clamp_edge);
+                                h_val += (h_hi - h_val) * tap.frac;
+                            }
+                            let there = height_depth_from_f32(h_val);
+                            let rise = (here - there) * depth - grain;
+                            if rise > 0.0 {
+                                let slope = rise * tap.inv_dist;
+                                let sine = slope / (1.0 + slope * slope).sqrt();
+                                closed = closed.max(sine * tap.weight);
+                                if ki < 2 {
+                                    closed_near = closed_near.max(sine);
+                                }
+                            }
+                        }
+                        open += 1.0 - closed;
+                        open_near += 1.0 - closed_near;
+                    }
+                    let sky = open * 0.125;
+                    let sky_near = open_near * 0.125;
+                    r_slice[out_off + px] =
+                        ((sky * sky * sky) * 255.0).round().clamp(0.0, 255.0) as u8;
+                    g_slice[out_off + px] = ((sky_near * sky_near * sky_near) * 255.0)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                }
+            }
+        };
+
+        let threads = if aw0 * ah0 >= 262_144 {
+            std::thread::available_parallelism()
+                .map(std::num::NonZeroUsize::get)
+                .unwrap_or(1)
+                .min(ah0)
+        } else {
+            1
+        };
+        if threads <= 1 {
+            compute_rows(&mut r0, &mut g0, 0);
+        } else {
+            let rows_per = ah0.div_ceil(threads);
+            std::thread::scope(|s| {
+                for (t, (rc, gc)) in r0
+                    .chunks_mut(rows_per * aw0)
+                    .zip(g0.chunks_mut(rows_per * aw0))
+                    .enumerate()
+                {
+                    let y0 = t * rows_per;
+                    s.spawn(move || compute_rows(rc, gc, y0));
+                }
+            });
+        }
+    }
+
+    // Build mip chains for R (sky AO) and G (near AO).
+    let mut r_mips: Vec<Vec<u8>> = Vec::with_capacity(aux_levels);
+    let mut g_mips: Vec<Vec<u8>> = Vec::with_capacity(aux_levels);
+    r_mips.push(r0);
+    g_mips.push(g0);
+    for i in 1..aux_levels {
+        let (pw, ph) = aux_dims[i - 1];
+        let (w, h) = aux_dims[i];
+        r_mips.push(downsample_avg_2x2(&r_mips[i - 1], pw, ph, w, h));
+        g_mips.push(downsample_avg_2x2(&g_mips[i - 1], pw, ph, w, h));
+    }
+
+    // Interleave (R=sky_occ, G=near_occ, B=dilated_max, A=dilated_min).
+    let mut out_mips: Vec<Vec<u8>> = Vec::with_capacity(aux_levels);
+    for i in 0..aux_levels {
+        let r = r_mips[i].as_slice();
+        let g = g_mips[i].as_slice();
+        let b = b_mips[i].as_slice();
+        let a = a_mips[i].as_slice();
+        let n = r.len();
+        let mut rgba = vec![0u8; n * 4];
+        for k in 0..n {
+            let o = k * 4;
+            rgba[o] = r[k];
+            rgba[o + 1] = g[k];
+            rgba[o + 2] = b[k];
+            rgba[o + 3] = a[k];
+        }
+        out_mips.push(rgba);
+    }
+
+    let aux_ir = TextureIr {
+        width: aw0 as u32,
+        height: ah0 as u32,
+        encoding: Encoding::Rgba8,
+        mips: out_mips,
+        cube: false,
+        frames: 1,
+        facts: ir.facts.clone(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    Some((
+        aux_ir,
+        PreparedHeight {
+            relief,
+            min_depth,
+            max_depth,
+            aux_mip_offset: base_shift as f32,
+        },
+    ))
+}
