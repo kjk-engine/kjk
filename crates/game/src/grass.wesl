@@ -258,6 +258,9 @@ struct Vertex {
     size: vec2<f32>,
     // A real mesh's own normal in the world (`KIND_MESH`), 0 otherwise.
     normal: vec3<f32>,
+    // The way out from the plant's middle, in the tuft's space, for a kind
+    // shaded by `KIND_SHADED`; 0 otherwise.
+    rounded: vec3<f32>,
     // The floor's colour under the tuft (rgb), and the share of it this
     // vertex takes (`grass_blades::KindGpu::floor`).
     floor: vec4<f32>,
@@ -276,6 +279,7 @@ const KIND_WIDEN: u32 = 8u;
 const KIND_TOP: u32 = 16u;
 const KIND_MESH: u32 = 32u;
 const KIND_LIE: u32 = 64u;
+const KIND_SHADED: u32 = 128u;
 
 // A map of the shaped grass's plants, unlit and with no fade. `FLAT_KINDS`
 // draws each kind in its flat colour (the flora file's `map`), and
@@ -373,6 +377,11 @@ struct ShapeVertex {
     // xy on the picture, z the blade's own brightness, w 1 on the card
     // that lies on the ground under a base layer tuft.
     uv: vec4<f32>,
+    // What the shading of its plant measured (`grass_blades::PlantMeasure`):
+    // x the way out from the plant's middle (folded), y how open it is to
+    // the sky, z how far along the plant it stands, from the root to the
+    // tips.
+    look: vec4<f32>,
 }
 // A kind of plant (`grass_blades::KindGpu`).
 struct Kind {
@@ -388,6 +397,11 @@ struct Kind {
     // x whole to this distance², y gone from it, z flat from it (0: never),
     // w the share of the floor's colour it takes at its base.
     reach: vec4<f32>,
+    // Its shading (`flora::Shading`), when `KIND_SHADED`: x occlusion, y
+    // round, z through, w tips; and `vary.x` how much one plant's colour
+    // differs from the next.
+    shading: vec4<f32>,
+    vary: vec4<f32>,
 }
 struct ShapeList {
     // x vertices a tuft, y shapes, z the sheet's cells across and down (0:
@@ -544,6 +558,16 @@ fn vertex_of(a: Attributes) -> Vertex {
     let slope = unpack2x16snorm(bitcast<u32>(tuft.ground.w));
     let level = sqrt(max(1.0 - dot(slope, slope), 0.05));
     let floor_share = kind.reach.w * tuft.floor.w;
+    let shaded = (flags & KIND_SHADED) != 0u && !on_ground && !on_top;
+    // The shading's darkening toward the plant's base and middle, and its
+    // light tips and dark stem side (`flora::Shading`).
+    var look_shade = 1.0;
+    if shaded {
+        let out_way = unfold(bitcast<u32>(corner.look.x));
+        v.rounded = vec3<f32>(out_way.x * c - out_way.y * s, out_way.x * s + out_way.y * c, out_way.z);
+        look_shade = mix(1.0 - kind.shading.x, 1.0, corner.look.y)
+            * (1.0 + kind.shading.w * (2.0 * corner.look.z - 1.0));
+    }
     if (flags & KIND_MESH) != 0u {
         // A real mesh: its base on the ground, sheared to follow its slope.
         // A piece that lies on the ground is turned onto it instead, with
@@ -619,6 +643,7 @@ fn vertex_of(a: Attributes) -> Vertex {
                 v.position = tuft.base_yaw.xyz + vec3<f32>(side * (f.x - 0.5) * wide, (f.y - TUFT_SINK) * tall);
                 v.uv = f;
                 v.sway = f.y;
+                look_shade = 1.0;
             } else {
                 v.position = tuft.base_yaw.xyz;
             }
@@ -636,10 +661,11 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.base = tuft.base_yaw.xyz;
     v.color = tuft.colour;
     v.ground = tuft.ground.rgb;
-    let dry = TUFT_DRY * smoothstep(TUFT_DRY_FROM, 1.0, dice.w);
-    let bright = 1.0 + TUFT_BRIGHTER * (2.0 * fract(dice.x * 7.31 + dice.z) - 1.0);
-    v.tint = mix(kind.low.rgb, kind.high.rgb, corner.place.w) * corner.uv.z
-        * mix(vec3<f32>(1.0), DRY_TINT, dry) * bright;
+    let vary = select(1.0, kind.vary.x, (flags & KIND_SHADED) != 0u);
+    let dry = TUFT_DRY * vary * smoothstep(TUFT_DRY_FROM, 1.0, dice.w);
+    let bright = 1.0 + TUFT_BRIGHTER * vary * (2.0 * fract(dice.x * 7.31 + dice.z) - 1.0);
+    v.tint = mix(kind.low.rgb, kind.high.rgb, corner.place.w) * corner.uv.z * look_shade
+        * mix(vec3<f32>(1.0), DRY_TINT, min(dry, 1.0)) * max(bright, 0.0);
     if on_ground {
         v.tint = kind.low.rgb * CARPET_SHADE * bright;
         v.kind = variant | ON_GROUND;
@@ -688,6 +714,7 @@ struct Varyings {
     @if(GRASS_SHAPED) @location(10) @interpolate(flat) kind: u32,
     @if(GRASS_SHAPED) @location(11) normal: vec3<f32>,
     @if(GRASS_SHAPED) @location(12) floor: vec4<f32>,
+    @if(GRASS_SHAPED) @location(13) rounded: vec3<f32>,
 }
 }
 
@@ -915,6 +942,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.kind = vertex.kind;
     out.normal = (world_from_local * vec4<f32>(vertex.normal, 0.0)).xyz;
     out.floor = vertex.floor;
+    out.rounded = (world_from_local * vec4<f32>(vertex.rounded, 0.0)).xyz;
 }
 @if(GRASS_CONTACT) {
     out.sway = vertex.sway;
@@ -1069,8 +1097,8 @@ fn tuft_hash(base: vec3<f32>) -> vec2<f32> {
 /// The texture's colour, its hue turned and its brightness moved by the
 /// tuft's own numbers. The turn is about the grey axis (YIQ), so the
 /// brightness stays as it was.
-fn varied(rgb: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
-    let h = tuft_hash(base);
+fn varied(rgb: vec3<f32>, base: vec3<f32>, spread: f32) -> vec3<f32> {
+    let h = tuft_hash(base) * spread;
     let y = dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
     let i = dot(rgb, vec3<f32>(0.596, -0.274, -0.322));
     let q = dot(rgb, vec3<f32>(0.211, -0.523, 0.312));
@@ -1086,8 +1114,9 @@ fn varied(rgb: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
 }
 
 /// The blade's normal at `world` of the tuft standing at `base`, on a card
-/// square to `card`.
-fn bent_normal(world: vec3<f32>, base: vec3<f32>, card: vec3<f32>) -> vec3<f32> {
+/// square to `card`, leaning out from the tuft's centre by `bend` times
+/// `BEND_OUT`.
+fn bent_normal(world: vec3<f32>, base: vec3<f32>, card: vec3<f32>, bend: f32) -> vec3<f32> {
     var out = world - base;
     out.y = 0.0;
     let along = length(out);
@@ -1096,7 +1125,7 @@ fn bent_normal(world: vec3<f32>, base: vec3<f32>, card: vec3<f32>) -> vec3<f32> 
     let face = select(-card, card, dot(card, view.world_position - world) > 0.0);
     return normalize(
         vec3<f32>(0.0, 1.0, 0.0)
-        + out_way * (BEND_OUT * saturate(along / max(half_width, 1e-3)))
+        + out_way * (BEND_OUT * bend * saturate(along / max(half_width, 1e-3)))
         + face * BEND_FACE
     );
 }
@@ -1156,6 +1185,21 @@ fn shaped(normal: vec3<f32>, eye_way: vec3<f32>) -> f32 {
     let ground = max(sun.y, 0.0) + 0.25;
     let blade = max(dot(normal, sun), 0.0) + 0.25;
     return clamp(blade / ground, 0.5, 1.5) + through(eye_way, sun);
+}
+}
+
+@if(GRASS_CONTACT) {
+/// The light that passes through a leaf whose seen side faces `seen`, seen
+/// along `eye_way`: `share` of the light its other side takes
+/// (`flora::Shading::through`), as much as that side faces away from the
+/// sun, or from the sky above without one.
+fn glow(seen: vec3<f32>, eye_way: vec3<f32>, share: f32) -> f32 {
+    if share <= 0.0 {
+        return 0.0;
+    }
+    let from = select(vec3<f32>(0.0, 1.0, 0.0), normalize(probes.sun_way.xyz), probes.sun_way.w >= 0.5);
+    let away = saturate(-dot(seen, from));
+    return share * away * shaped(-seen, eye_way);
 }
 }
 
@@ -1258,18 +1302,45 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         return vec4<f32>(kind.map.rgb, 1.0);
     }
 }
-    albedo = varied(own, in.base);
     let eye_way = normalize(in.world_position - view.world_position);
-    var normal = bent_normal(in.world_position, in.base, plane_normal);
+    // The side of the blade or leaf the camera sees.
+    var seen = select(-plane_normal, plane_normal, dot(plane_normal, eye_way) < 0.0);
+    var spread = 1.0;
+    var bend = 1.0;
+    var through_share = 0.0;
+@if(GRASS_SHAPED) {
+    // A kind shaded by its `flora::Shading`: its spread of colours, how
+    // far its normals bend out, and the light through its leaves. Its
+    // darkening toward the base is in its tint (`look_shade`), not in
+    // `root`.
+    let shading_kind = shape_list.kinds[in.kind & 31u];
+    let shaded = (shading_kind.info.y & KIND_SHADED) != 0u && (in.kind & ON_GROUND) == 0u;
+    if shaded {
+        spread = shading_kind.vary.x;
+        bend = 2.0 * shading_kind.shading.y;
+        through_share = shading_kind.shading.z;
+    }
+}
+    albedo = varied(own, in.base, spread);
+    var normal = bent_normal(in.world_position, in.base, plane_normal, bend);
     var root = mix(ROOT_KEPT, 1.0, smoothstep(0.0, ROOT_SPAN, in.sway));
 @if(GRASS_SHAPED) {
+    if shaded {
+        root = 1.0;
+    }
     // A real mesh shades by its own normal, turned to the camera's side
     // (its leaves are two-sided), and its template's shade darkens its
-    // root instead. Near its base it takes the floor's colour and the
+    // root instead. A shaded kind's normal then bends toward the way out
+    // from the plant's middle by its `round`, so the plant shades as one
+    // rounded mass. Near its base it takes the floor's colour and the
     // floor's normal, so it meets the ground with no line.
     if dot(in.normal, in.normal) > 0.25 {
         let own_normal = normalize(in.normal);
-        normal = select(-own_normal, own_normal, dot(own_normal, eye_way) < 0.0);
+        seen = select(-own_normal, own_normal, dot(own_normal, eye_way) < 0.0);
+        normal = seen;
+        if shaded && dot(in.rounded, in.rounded) > 0.25 {
+            normal = normalize(mix(seen, normalize(in.rounded), shading_kind.shading.y));
+        }
         root = 1.0;
     }
     if in.floor.w > 0.0 {
@@ -1280,7 +1351,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     blade_normal = normal;
     root_kept = root;
     eye_to_blade = eye_way;
-    shape = vec3<f32>(root * shaped(normal, eye_way));
+    shape = vec3<f32>(root * (shaped(normal, eye_way) + glow(seen, eye_way, through_share)));
     // Where the room has no lightmap, the ground under the grass is lit by
     // its mesh's self-illumination and the area's lights meant for static
     // meshes (`odyssey.wesl`), and so is the grass (`grass::ground_light`).

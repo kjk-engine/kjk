@@ -177,6 +177,9 @@ const KIND_TOP: u32 = 16;
 const KIND_MESH: u32 = 32;
 /// A piece that lies on the ground and follows its slope.
 const KIND_LIE: u32 = 64;
+/// A plant of the flora, shaded by its kind's `flora::Shading`. The
+/// prototype shapes (`Shape`) are not.
+const KIND_SHADED: u32 = 128;
 
 /// A kind of plant as `grass.wesl`'s `Kind` reads it.
 #[derive(Clone, Copy, Debug)]
@@ -205,6 +208,8 @@ struct KindGpu {
     top_cell: u32,
     /// The share of the floor's colour it takes at its base.
     floor: f32,
+    /// How it is shaded (`KIND_SHADED`).
+    shading: crate::flora::Shading,
 }
 
 /// KOTOR's grass is whole to 15 m and gone at 30 m (`grass::NEAR_M`,
@@ -226,6 +231,7 @@ impl Default for KindGpu {
             width: 1.0,
             top_cell: 0,
             floor: 0.0,
+            shading: crate::flora::Shading::default(),
         }
     }
 }
@@ -626,8 +632,7 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
 /// The variants of a real mesh: each object (`o`) of an OBJ file, Z up, in
 /// metres, standing on its origin, as triangles with their own normals.
 /// Across and up are shares of `height` (the tallest variant's). A piece
-/// that does not `lie` darkens toward its root, as its leaves shade it, and
-/// moves with the wind by its height.
+/// that does not `lie` moves with the wind by its height.
 fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<Vec<ShapeVertex>>> {
     let text = std::fs::read_to_string(path)
         .inspect_err(|why| warn!("flora mesh {}: {why}", path.display()))
@@ -676,11 +681,7 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
                             place: *p / height,
                             sway: if lie { 0.0 } else { up },
                             uv: t.unwrap_or(Vec2::ZERO),
-                            shade: if lie {
-                                1.0
-                            } else {
-                                0.55 + 0.45 * (up / 0.6).clamp(0.0, 1.0)
-                            },
+                            shade: 1.0,
                             ground: false,
                             top: false,
                             normal: Some(n.unwrap_or(Vec3::Z)),
@@ -764,6 +765,82 @@ fn cell_colours(art: &TextureIr, columns: u32, cell: u32) -> Option<(Vec3, Vec3)
     Some((mean(0, ch / 3)?, mean(ch * 2 / 3, ch)?))
 }
 
+/// What the shading (`flora::Shading`) needs to know of one vertex of a
+/// plant, measured on its whole shape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PlantMeasure {
+    /// The way out from the plant's middle, in the template's space: the
+    /// normal of the rounded mass the plant shades as.
+    out: Vec3,
+    /// How open the vertex is to the sky, from 0 (the base of the plant's
+    /// middle) to 1 (its top or its outer edge).
+    open: f32,
+    /// How far along the plant it is, from 0 (the root) to 1 (the tips).
+    tip: f32,
+}
+
+/// The middle of the rounded mass a plant shades as, as a share of its
+/// height: lower than half, so that most of a low, spreading plant faces
+/// up and only its lowest leaves face down.
+const MIDDLE_UP: f32 = 0.35;
+
+/// The measures of each vertex of `template`: its height against the
+/// plant's tallest point, its reach against the plant's widest, and its way
+/// out from the plant's middle. The plant's root is the template's origin.
+/// The cards that lie on the ground or across the plant, and a template
+/// with no height, take neutral measures.
+fn plant_measures(template: &[ShapeVertex]) -> Vec<PlantMeasure> {
+    let neutral = PlantMeasure {
+        out: Vec3::Z,
+        open: 1.0,
+        tip: 0.5,
+    };
+    let standing = |v: &&ShapeVertex| !v.ground && !v.top;
+    let tall = template
+        .iter()
+        .filter(standing)
+        .map(|v| v.place.z)
+        .fold(0.0f32, f32::max);
+    let wide = template
+        .iter()
+        .filter(standing)
+        .map(|v| v.place.truncate().length())
+        .fold(0.0f32, f32::max);
+    if tall < 1e-4 || wide < 1e-4 {
+        return vec![neutral; template.len()];
+    }
+    let reach = |v: &ShapeVertex| {
+        let up = (v.place.z / tall).clamp(0.0, 1.0);
+        let out = (v.place.truncate().length() / wide).clamp(0.0, 1.0);
+        (up, out)
+    };
+    let farthest = template
+        .iter()
+        .filter(standing)
+        .map(|v| {
+            let (up, out) = reach(v);
+            up.hypot(out)
+        })
+        .fold(0.0f32, f32::max)
+        .max(1e-4);
+    template
+        .iter()
+        .map(|v| {
+            if v.ground || v.top {
+                return neutral;
+            }
+            let (up, out) = reach(v);
+            let across = v.place.truncate() / wide;
+            let way = Vec3::new(across.x, across.y, (up - MIDDLE_UP) / (1.0 - MIDDLE_UP));
+            PlantMeasure {
+                out: way.try_normalize().unwrap_or(Vec3::Z),
+                open: 1.0 - (1.0 - up).powf(1.5) * (1.0 - out),
+                tip: up.hypot(out) / farthest,
+            }
+        })
+        .collect()
+}
+
 /// A unit normal as two signed 16-bit numbers, folded onto an octahedron
 /// (`grass.wesl`'s `unfold`).
 fn octahedron_bits(n: Vec3) -> u32 {
@@ -827,8 +904,10 @@ impl Shapes {
                 carpet_cell: kind.carpet_cell.unwrap_or(flora.carpet_cell),
                 top_cell: kind.top_cell.unwrap_or(0),
                 floor: kind.floor,
+                shading: kind.shading,
                 ..KindGpu::default()
             };
+            gpu.flags |= KIND_SHADED;
             if kind.top_cell.is_some() {
                 gpu.flags |= KIND_TOP;
             }
@@ -861,6 +940,10 @@ impl Shapes {
                     gpu.height = tall;
                     gpu.width = tall;
                     gpu.flags |= KIND_MESH | KIND_WIDEN | if *lie { KIND_LIE } else { 0 };
+                    // A piece that lies on the ground keeps its own look.
+                    if *lie {
+                        gpu.flags &= !KIND_SHADED;
+                    }
                     gpu.flags &= !(KIND_CARPET | KIND_TOP);
                     others.push(Group {
                         templates,
@@ -1107,9 +1190,13 @@ impl Shapes {
                 k.flat_m * k.flat_m,
                 k.floor,
             ]);
+            let shading = k.shading;
+            put(&[shading.occlusion, shading.round, shading.through, shading.tips]);
+            put(&[shading.vary, 0.0, 0.0, 0.0]);
         }
         for template in &self.templates {
-            for v in template {
+            let measures = plant_measures(template);
+            for (v, m) in template.iter().zip(measures) {
                 put(&[
                     v.place.x,
                     v.place.y,
@@ -1124,6 +1211,10 @@ impl Shapes {
                         None if v.top => 2.0,
                         None => 0.0,
                     },
+                    f32::from_bits(octahedron_bits(m.out)),
+                    m.open,
+                    m.tip,
+                    0.0,
                 ]);
             }
         }
@@ -2064,6 +2155,29 @@ pub fn ranked(values: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plant_is_dark_at_its_middle_base_and_lit_at_its_top_and_tips() {
+        let at = |x: f32, z: f32| ShapeVertex {
+            place: Vec3::new(x, 0.0, z),
+            sway: z,
+            uv: Vec2::ZERO,
+            shade: 1.0,
+            ground: false,
+            top: false,
+            normal: None,
+        };
+        let mut ground = at(0.3, 0.0);
+        ground.ground = true;
+        let plant = [at(0.0, 0.0), at(0.0, 1.0), at(0.5, 0.3), at(-0.25, 0.5), ground];
+        let m = plant_measures(&plant);
+        assert!(m[0].open < 0.01 && m[0].tip < 0.01, "{:?}", m[0]);
+        assert!(m[1].open > 0.99 && m[1].out.z > 0.99, "{:?}", m[1]);
+        assert!(m[2].open > 0.99 && m[2].tip > 0.99, "{:?}", m[2]);
+        assert!(m[3].open > 0.3 && m[3].open < 0.9 && m[3].out.x < 0.0, "{:?}", m[3]);
+        assert!(m[0].out.z < 0.0, "the base faces down: {:?}", m[0]);
+        assert_eq!(m[4].open, 1.0);
+    }
 
     #[test]
     fn track_is_the_distance_from_the_middle_of_a_path() {

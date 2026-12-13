@@ -104,6 +104,75 @@ pub struct Kind {
     pub floor: f32,
     /// Its colour in the map pictures.
     pub map: [f32; 3],
+    /// How it is shaded, so it reads as one solid plant (`Shading`).
+    pub shading: Shading,
+}
+
+/// How a kind of plant is shaded. Each value is the strength of one trick
+/// that gives a plant depth. What each trick needs from the plant (its
+/// centre, height and reach) is measured on its shape when the kind is
+/// built, so the same values work on meshes, blades and cards.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Shading {
+    /// How dark the inside and the base of the plant are, as if the plant
+    /// shaded itself, from 0 (no darkening) to 1 (black). A point keeps
+    /// more light the higher it stands and the further out from the
+    /// plant's middle it reaches.
+    pub occlusion: f32,
+    /// How much each point's normal bends outward from the plant's middle,
+    /// from 0 (its own facing) to 1 (the facing of a ball the size of the
+    /// plant). The whole plant then shades as one rounded mass, with a lit
+    /// side and a side in shadow.
+    pub round: f32,
+    /// How much light passes through a leaf whose seen side faces away
+    /// from the light, as through a thin leaf: 0 none, 1 as much as the
+    /// light on its lit side.
+    pub through: f32,
+    /// How much lighter the plant's tips are, and darker its side near the
+    /// stem, against its middle: 0.2 makes the tips 20% lighter and the
+    /// stem side 20% darker.
+    pub tips: f32,
+    /// How much one plant's colour differs from the next one's: 1 is the
+    /// grass's own spread of brightness, hue and dry tufts, 0 none.
+    pub vary: f32,
+}
+
+impl Default for Shading {
+    fn default() -> Shading {
+        Shading {
+            occlusion: 0.45,
+            round: 0.5,
+            through: 0.35,
+            tips: 0.15,
+            vary: 1.0,
+        }
+    }
+}
+
+/// A kind's `shading` as the file writes it: each value it leaves out comes
+/// from the file's own `shading`, then from `Shading::default`.
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShadingToml {
+    occlusion: Option<f32>,
+    round: Option<f32>,
+    through: Option<f32>,
+    tips: Option<f32>,
+    vary: Option<f32>,
+}
+
+impl ShadingToml {
+    /// These values over `under`.
+    fn over(self, under: Shading) -> Shading {
+        Shading {
+            occlusion: self.occlusion.unwrap_or(under.occlusion).clamp(0.0, 1.0),
+            round: self.round.unwrap_or(under.round).clamp(0.0, 1.0),
+            through: self.through.unwrap_or(under.through).clamp(0.0, 1.0),
+            tips: self.tips.unwrap_or(under.tips).clamp(0.0, 0.9),
+            vary: self.vary.unwrap_or(under.vary).clamp(0.0, 4.0),
+        }
+    }
 }
 
 /// What a kind of plant is drawn as.
@@ -203,6 +272,8 @@ struct FileToml {
     toward_area: Option<f32>,
     pastel_lift: Option<f32>,
     #[serde(default)]
+    shading: ShadingToml,
+    #[serde(default)]
     vars: Vec<String>,
     #[serde(default)]
     kinds: Vec<KindToml>,
@@ -233,6 +304,8 @@ struct KindToml {
     floor: f32,
     #[serde(default = "white")]
     map: [f32; 3],
+    #[serde(default)]
+    shading: ShadingToml,
 }
 
 #[derive(Deserialize)]
@@ -352,6 +425,7 @@ impl Flora {
         }
         let columns = t.columns.unwrap_or(4).max(1);
         let cells = columns * columns;
+        let shading = t.shading.over(Shading::default());
         let kinds: Vec<Kind> = t
             .kinds
             .into_iter()
@@ -401,6 +475,7 @@ impl Flora {
                     shape,
                     floor: k.floor.clamp(0.0, 1.0),
                     map: k.map,
+                    shading: k.shading.over(shading),
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -774,6 +849,29 @@ clear_m = 2
         let mut barred = place(12.0, 0.0, 0);
         barred.barred = true;
         assert_eq!(mid.choose(&barred), NONE);
+    }
+
+    #[test]
+    fn shading_comes_from_the_kind_then_the_file_then_the_default() {
+        let text = FILE
+            .replace(
+                "vars = [\"pathy",
+                "shading = { occlusion = 0.7, tips = 0.3 }\nvars = [\"pathy",
+            )
+            .replace(
+                "scale = 1.6\n",
+                "scale = 1.6\nshading = { tips = 0.05, round = 0.9 }\n",
+            );
+        let f = Flora::parse_for_test(&text, 1.0).unwrap();
+        let grass = f.kinds[0].shading;
+        assert_eq!(grass.occlusion, 0.7);
+        assert_eq!(grass.tips, 0.3);
+        assert_eq!(grass.round, Shading::default().round);
+        let fern = f.kinds[2].shading;
+        assert_eq!(fern.occlusion, 0.7);
+        assert_eq!(fern.tips, 0.05);
+        assert_eq!(fern.round, 0.9);
+        assert_eq!(flora(1.0).kinds[0].shading, Shading::default());
     }
 
     #[test]
