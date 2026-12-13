@@ -27,7 +27,7 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-pub use path::{CameraPath, PathKey};
+pub use path::{CameraPath, PathKey, RainRamp};
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
 };
@@ -129,15 +129,21 @@ impl AudioMarks {
     }
 }
 
-/// The film clock (seconds), which `path` plays on: it starts at 0 when
-/// `path` runs, starts again at 0 on a film's first frame, and moves with
-/// the game's time. `None` before `path` has run.
+/// The film clock (seconds), which `path` and `rain` play on: it starts at
+/// 0 when either of them runs, starts again at 0 on a film's first frame,
+/// and moves with the game's time. `None` while neither plays.
 #[derive(Resource, Default, Debug)]
 pub struct Timeline(pub Option<f64>);
 
 /// The path `path` set the camera on, if any.
 #[derive(Resource, Default, Debug)]
 pub struct PathPlaying(pub Option<CameraPath>);
+
+/// The rain `rain` set, if any. While there is one, it alone sets how hard
+/// it rains in an area whose look file has a weather profile, whatever the
+/// weather's roll gives.
+#[derive(Resource, Default, Debug)]
+pub struct RainSet(pub Option<RainRamp>);
 
 /// A camera placement the scene applies on its next frame, then clears.
 #[derive(Resource, Default, Debug)]
@@ -226,6 +232,7 @@ impl Plugin for ConsolePlugin {
         .init_resource::<CameraRequest>()
         .init_resource::<Timeline>()
         .init_resource::<PathPlaying>()
+        .init_resource::<RainSet>()
         .insert_resource(AnimationTime(
             std::env::var("KJK_ANIM_HOLD")
                 .ok()
@@ -505,11 +512,12 @@ fn run_queue(
         ResMut<FrameMinimized>,
         ResMut<EditRequests>,
     ),
-    (time, mut step, mut timeline, mut path): (
+    (time, mut step, mut timeline, mut path, mut rain): (
         Res<Time>,
         ResMut<bevy::time::TimeUpdateStrategy>,
         ResMut<Timeline>,
         ResMut<PathPlaying>,
+        ResMut<RainSet>,
     ),
 ) {
     if let Some(clock) = &mut timeline.0 {
@@ -590,7 +598,19 @@ fn run_queue(
             Command::Camera(pose) => camera.0 = Some(*pose),
             Command::Path(playing) => {
                 path.0 = playing.clone();
-                timeline.0 = playing.as_ref().map(|_| 0.0);
+                if playing.is_some() {
+                    timeline.0 = Some(0.0);
+                } else if rain.0.is_none() {
+                    timeline.0 = None;
+                }
+            }
+            Command::Rain(ramp) => {
+                rain.0 = *ramp;
+                if ramp.is_some() {
+                    timeline.0.get_or_insert(0.0);
+                } else if path.0.is_none() {
+                    timeline.0 = None;
+                }
             }
             Command::Ui(words) => screens.0.push(words.clone()),
             Command::Vfx(words) => visuals.0.push(words.clone()),
@@ -743,6 +763,7 @@ fn run_queue(
         | Command::NetGraph(_)
         | Command::Edit(_)
         | Command::Path(_)
+        | Command::Rain(_)
         | Command::Size(..) => true,
         Command::ClipAt(ms) => match (clipping, clock.0) {
             (Some(start), Some(now)) => now >= start + ms,
