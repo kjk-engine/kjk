@@ -1211,13 +1211,21 @@ fn spawn_runoff(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<RunoffMaterial>>,
     mut sheet_materials: ResMut<Assets<SheetMaterial>>,
-    mut buffers: ResMut<Assets<ShaderBuffer>>,
+    (mut buffers, drawn): (
+        ResMut<Assets<ShaderBuffer>>,
+        Option<Res<crate::atmosphere::LookFilesInProfile>>,
+    ),
 ) {
     for e in &old {
         commands.entity(e).despawn();
     }
     if !splashes.0.is_empty() {
         splashes.0 = Default::default();
+    }
+    // Without its material plugins (`LookFilesInProfile`) the runoff would
+    // not be drawn, so it is not spawned, and lands no splashes.
+    if !drawn.is_some_and(|drawn| drawn.0) {
+        return;
     }
     let Some(look) = scene.0.look.as_deref().and_then(read_look) else {
         return;

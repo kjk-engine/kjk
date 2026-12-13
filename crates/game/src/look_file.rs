@@ -564,11 +564,13 @@ fn rain_config(table: &toml_edit::Table, rain: &toml_edit::Table) -> Option<Rain
     })
 }
 
-/// Whether an enabled mod of `profile` holds a look file
-/// (`looks/<module>.toml`), whether it is a mod folder or a packed mod.
-/// `base_dir` is the folder the profile's relative paths start from. The
-/// game reads this once when it starts (`atmosphere::LookFilesInProfile`).
-pub fn profile_has_looks(profile: &vfs::profile::Profile, base_dir: &std::path::Path) -> bool {
+/// Whether an enabled mod of `loaded` holds a look file
+/// (`looks/<module>.toml`), whether it is a mod folder or a packed mod. A
+/// packed mod is read from the profile's opened sources, never from disk
+/// again. The game asks this once when it starts
+/// (`atmosphere::rain_materials_wanted`).
+pub fn profile_has_looks(loaded: &crate::profile::LoadedProfile) -> bool {
+    let (profile, base_dir) = (&loaded.profile, &loaded.base_dir);
     use vfs::profile::LayerKind;
     let is_look = |path: &str| {
         let path = path.replace('\\', "/").to_ascii_lowercase();
@@ -600,9 +602,12 @@ pub fn profile_has_looks(profile: &vfs::profile::Profile, base_dir: &std::path::
                             is_look(&format!("looks/{}", file.file_name().to_string_lossy()))
                         })
                     }),
-                LayerKind::KjkMod => vfs::kjkm::KjkmArchive::open(&path).is_ok_and(|archive| {
-                    archive.entries().iter().any(|entry| is_look(&entry.path))
-                }),
+                LayerKind::KjkMod => match loaded.sources.get(&path) {
+                    Ok(record::ModSource::Archive(archive)) => {
+                        archive.entries().iter().any(|entry| is_look(&entry.path))
+                    }
+                    _ => false,
+                },
                 _ => false,
             }
         })

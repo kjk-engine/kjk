@@ -228,7 +228,10 @@ fn spawn_atmosphere(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut rain_materials: ResMut<Assets<RainMaterial>>,
     mut fog_grid: ResMut<crate::fog_grid::FogGridArea>,
-    old_atmos: Query<Entity, With<AtmosphereEntity>>,
+    (old_atmos, drawn): (
+        Query<Entity, With<AtmosphereEntity>>,
+        Option<Res<LookFilesInProfile>>,
+    ),
 ) {
     let Some(scene) = scene else { return };
     if !scene.is_changed() {
@@ -428,8 +431,9 @@ fn spawn_atmosphere(
         }
     }
 
-    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`)
-    if let Some(rain) = &look.rain {
+    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`),
+    // and only when its material plugin was added (`LookFilesInProfile`).
+    if let Some(rain) = look.rain.as_ref().filter(|_| drawn.is_some_and(|d| d.0)) {
         let zones = rain.zones_in_bevy();
         let cones = look.cones.iter().map(LightCone::in_bevy).collect();
         // Room for a downpour's drops beyond the look file's own.
@@ -586,16 +590,31 @@ fn animate_atmosphere(
     }
 }
 
-/// Whether the profile the game started with has a look file in one of its
-/// mods (`look_file::profile_has_looks`). Without one, the falling rain and
-/// the runoff add no material plugin, whose systems would run every frame
-/// in every area. A profile with look files chosen later in the menu draws
-/// its fog, puddles and wet surfaces at once, and its falling rain and
-/// runoff after the game starts again.
+/// Whether the game started with the falling rain's and the runoff's
+/// material plugins (`rain_materials_wanted`). Without them, whose systems
+/// would run every frame in every area, the rain and the runoff are not
+/// spawned. A profile with look files chosen later in the menu draws its
+/// fog, puddles and wet surfaces at once, and its falling rain and runoff
+/// after the game starts again.
 #[derive(Resource, Clone, Copy, Default)]
 pub struct LookFilesInProfile(pub bool);
 
-/// Whether the profile the game started with has a look file
+/// Whether the game starts with the rain's material plugins: kjk Studio
+/// always does, since its projects are mod folders whose look files can
+/// appear while it runs; a run does when a mod of its profile has a look
+/// file, or when the area it starts in has one that wants weather
+/// (`kjk module --profile`).
+pub fn rain_materials_wanted(
+    profile: Option<&crate::profile::LoadedProfile>,
+    scene: Option<&crate::viewer::LoadedScene>,
+    studio: bool,
+) -> bool {
+    studio
+        || profile.is_some_and(crate::look_file::profile_has_looks)
+        || scene.is_some_and(|scene| crate::look_file::Look::area(scene.look.as_deref()).is_some())
+}
+
+/// Whether the game starts with the rain's material plugins
 /// (`LookFilesInProfile`). A run that does not say has none.
 pub(crate) fn look_files_in_profile(app: &App) -> bool {
     app.world()
