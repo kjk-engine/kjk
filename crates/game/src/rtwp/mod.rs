@@ -87,7 +87,7 @@ pub struct ClassicFrameInput<'a> {
     pub view_pressed_mask: u64,
     pub ui_events: &'a [(u16, String, i32)],
     pub pause_reason_notice: Option<u16>,
-    pub hud_row: Option<rows::HudSyncRow>,
+    pub hud_row: Option<rows::HudSync>,
 }
 
 /// Cursor and raw world pick produced by one frame of the Classic HUD.
@@ -169,7 +169,7 @@ impl RtwpHudState {
             closing: row.closing,
             move_cancelled_at: self.move_cancelled_at,
             queue_len: row.queue_len,
-            queue: row.queued_slots(),
+            queue: rows::queued_slots(&row),
             round_start_ms: row.round_start_ms,
             round_ms: row.round_ms,
             debug_overlay: input.debug_overlay,

@@ -474,7 +474,7 @@ mod classic_checks {
     #[cfg(feature = "rig")]
     #[test]
     fn classic_hud_hover_and_mine_sighted_ranges_k1_and_tsl() {
-        use kjk_game::rtwp::rows::HudSyncRow;
+        use kjk_game::rtwp::rows::HudSync;
         use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::{BusValue, UiDataBus};
@@ -554,9 +554,9 @@ mod classic_checks {
                         view_pressed_mask: 0,
                         ui_events: &[],
                         pause_reason_notice: None,
-                        hud_row: Some(HudSyncRow {
+                        hud_row: Some(HudSync {
                             tsl,
-                            ..HudSyncRow::default()
+                            ..HudSync::default()
                         }),
                     };
 

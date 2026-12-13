@@ -1,0 +1,17 @@
+[package]
+name = "combat_rtwp_types"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared row layouts, mode identity, and action encodings for Classic KOTOR combat."
+
+# Only `sim_core`. `cargo xtask publish-check` and the approved test
+# `phase2a1_sim_core` fail when this crate names another one. The list of
+# allowed dependencies is `rules::audit::FIREWALLS`.
+[dependencies]
+sim_core.workspace = true
+
+[lints]
+workspace = true

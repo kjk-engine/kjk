@@ -2361,8 +2361,16 @@ version = "0.0.0"
 dependencies = [
  "collision",
  "combat_api",
+ "combat_rtwp_types",
  "mod_abi",
  "rules",
+ "sim_core",
+]
+
+[[package]]
+name = "combat_rtwp_types"
+version = "0.0.0"
+dependencies = [
  "sim_core",
 ]
 
@@ -3748,6 +3756,7 @@ dependencies = [
  "blake3",
  "collision",
  "collision_odyssey",
+ "combat_rtwp_types",
  "commands",
  "console",
  "dlss_wgpu",

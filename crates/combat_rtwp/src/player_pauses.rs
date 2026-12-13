@@ -18,6 +18,7 @@
 //! In K1 a door action holds back these two pauses as it holds back the
 //! Enemy Sighted pause (`sighted.rs`).
 
+use combat_rtwp_types::ClassicAction;
 use mod_abi::ActionCtx;
 use mod_abi::sim_v7::combatant_flags;
 
@@ -28,18 +29,12 @@ use crate::sighted;
 pub const TARGET_CHANGED: u16 = 8;
 pub const MENU_USED: u16 = 9;
 
-/// The `tag` of each input in `mod.toml`.
-mod tag {
-    pub const TARGET_CHANGED: u16 = 12;
-    pub const MENU_USED: u16 = 13;
-}
-
-/// Runs the input `ctx.tag` when it is one of the two pauses' inputs.
-/// Returns false for any other input.
-pub fn run(host: &mut Host<'_>, ctx: &ActionCtx) -> bool {
-    let (reason, setting, default) = match ctx.tag {
-        tag::TARGET_CHANGED => (TARGET_CHANGED, "autopause_target_changed", true),
-        tag::MENU_USED => (MENU_USED, "autopause_menu_used", false),
+/// Runs `action` when it is one of the two player-input pauses.
+/// Returns `false` for any other action.
+pub fn run(host: &mut Host<'_>, ctx: &ActionCtx, action: ClassicAction) -> bool {
+    let (reason, setting, default) = match action {
+        ClassicAction::TargetChanged => (TARGET_CHANGED, "autopause_target_changed", true),
+        ClassicAction::MenuUsed => (MENU_USED, "autopause_menu_used", false),
         _ => return false,
     };
     if crate::mode_active_actor(host, ctx.actor).is_none() || !host.setting_bool(setting, default) {

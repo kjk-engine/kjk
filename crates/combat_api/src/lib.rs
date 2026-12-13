@@ -7,7 +7,6 @@
 mod caps;
 mod mode;
 mod registry;
-mod row;
 mod world;
 
 pub use caps::ModeCaps;
@@ -18,7 +17,7 @@ pub use mod_abi::sim_v7::{
 };
 pub use mode::{CombatMode, ModeDescription};
 pub use registry::{CombatModeRegistry, CombatModeRegistryBuilder, RegisteredMode};
-pub use row::ComponentRow;
+pub use sim_core::ComponentRow;
 pub use sim_core::hooks::{
     ComponentLifetime, ComponentSize, ComponentSync, HookKey, SimSettingValue, ValidatedSimCmd,
 };

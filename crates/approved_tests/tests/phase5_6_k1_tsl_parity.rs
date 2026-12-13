@@ -1356,7 +1356,7 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
     #[cfg(feature = "rig")]
     {
         use kjk_game::rtwp::controls::{BIT_CANCEL, BIT_TARGET_NEXT};
-        use kjk_game::rtwp::rows::HudSyncRow;
+        use kjk_game::rtwp::rows::HudSync;
         use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::{BusValue, UiDataBus};
@@ -1374,7 +1374,7 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
             hud[12..14].copy_from_slice(&1u16.to_le_bytes());
             hud[7] = 3;
             hud[14..16].copy_from_slice(&999u16.to_le_bytes());
-            HudSyncRow::decode(&hud)
+            HudSync::decode(&hud)
         };
         let entities = vec![
             ViewEntity {

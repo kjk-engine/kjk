@@ -1,19 +1,18 @@
-//! The commands the player gives through the mod's inputs (spec section
-//! 1.2).
+//! The commands the player gives through the mode's inputs (spec section 1.2).
 //!
 //! Most commands only change the character's queue or target. They take no
 //! game time, so they work the same while the game is paused. The round
 //! clock runs the queued actions once the game goes on.
 
-use mod_abi::kotor_hud::{self, tag, use_consumable_flags};
+use combat_rtwp_types::actions::{ClassicAction, use_consumable_flags};
 use mod_abi::sim_v7::actor_flags;
 use mod_abi::{ActionCtx, NO_ID};
 
 use crate::cmd;
 use crate::host::Host;
-use crate::state::{ActorState, Slot, flags, kind, slot_flags, to_dm};
+use crate::state::{self, ActorState, Slot, flags, kind, slot_flags, to_dm};
 
-/// One command, read from an input's payload.
+/// One command applied to an actor's Classic combat state.
 enum Command {
     Push(Slot),
     Cancel(usize),
@@ -28,16 +27,16 @@ enum Command {
     },
 }
 
-/// Runs the input `ctx.tag` with its payload.
-pub fn run(host: &mut Host<'_>, ctx: &ActionCtx, payload: &[u8]) {
-    if ctx.tag == tag::MINE_SIGHTED {
+/// Runs one decoded [`ClassicAction`] from `ctx`.
+pub fn run(host: &mut Host<'_>, ctx: &ActionCtx, action: ClassicAction) {
+    if let ClassicAction::MineSighted { mine_id } = action {
         if crate::mode_active_actor(host, ctx.actor).is_some() {
             let others = host.combatants();
-            crate::sighted::mine_sighted(host, ctx, payload, &others);
+            crate::sighted::mine_sighted(host, ctx, mine_id, &others);
         }
         return;
     }
-    let Some((command, actor_override)) = read(ctx, payload) else {
+    let Some((command, actor_override)) = interpret(action) else {
         return;
     };
     let actor = if actor_override == NO_ID {
@@ -49,7 +48,7 @@ pub fn run(host: &mut Host<'_>, ctx: &ActionCtx, payload: &[u8]) {
         return;
     }
     // Without a row, classic combat is off and the input does nothing.
-    let Some(before) = ActorState::load(host, actor) else {
+    let Some(before) = state::load_actor(host, actor) else {
         return;
     };
     if refused_in_suit(host, actor, &command) {
@@ -57,107 +56,68 @@ pub fn run(host: &mut Host<'_>, ctx: &ActionCtx, payload: &[u8]) {
     }
     let mut st = before;
     apply(host, actor, command, &mut st);
-    st.store(host, actor, Some(&before));
+    state::store_actor(host, actor, &st, Some(&before));
 }
 
-/// Reads the shared payload of `ctx.tag` via `mod_abi::kotor_hud` and returns
-/// `(command, actor_override)` where `NO_ID` means `ctx.actor`.
-fn read(ctx: &ActionCtx, payload: &[u8]) -> Option<(Command, u32)> {
-    let trailing_actor = |bytes: &[u8]| {
-        if bytes.len() >= 4 {
-            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
-        } else {
-            NO_ID
-        }
-    };
-    match ctx.tag {
-        tag::QUEUE_PUSH if payload.is_empty() => {
-            Some((Command::Push(Slot::attack(ctx.target)), NO_ID))
-        }
-        tag::QUEUE_PUSH => {
-            let q = kotor_hud::decode_queue_push(payload)?;
-            Some((
-                Command::Push(Slot {
-                    kind: q.kind,
-                    flags: q.flags & slot_flags::FREE,
-                    row: q.row,
-                    target: q.target,
-                    point_dm: to_dm(q.point),
-                    item_id: 0,
-                }),
-                q.actor,
-            ))
-        }
-        tag::QUEUE_CANCEL => {
-            let (slot, actor) = kotor_hud::decode_queue_cancel(payload);
+/// Converts a decoded [`ClassicAction`] into a `(command, actor_override)` pair
+/// where `NO_ID` means `ctx.actor`.
+fn interpret(action: ClassicAction) -> Option<(Command, u32)> {
+    match action {
+        ClassicAction::QueuePush(q) => Some((
+            Command::Push(Slot {
+                kind: q.kind,
+                flags: q.flags & slot_flags::FREE,
+                row: q.row,
+                target: q.target,
+                point_dm: to_dm(q.point),
+                item_id: 0,
+            }),
+            q.actor,
+        )),
+        ClassicAction::QueueCancel { slot, actor } => {
             Some((Command::Cancel(usize::from(slot)), actor))
         }
-        tag::QUEUE_CLEAR => Some((Command::Clear, trailing_actor(payload))),
-        tag::CLICK_MOVE => {
-            let (point, actor) = kotor_hud::decode_click_move(payload)?;
-            Some((Command::Move(to_dm(point)), actor))
-        }
-        tag::SET_TARGET => {
-            let (target, actor) = kotor_hud::decode_set_target(payload)?;
-            Some((Command::Target(target), actor))
-        }
-        tag::SWAP_WEAPONS => Some((
+        ClassicAction::QueueClear { actor } => Some((Command::Clear, actor)),
+        ClassicAction::ClickMove { point, actor } => Some((Command::Move(to_dm(point)), actor)),
+        ClassicAction::SetTarget { target, actor } => Some((Command::Target(target), actor)),
+        ClassicAction::SwapWeapons { actor } => Some((
             Command::Push(Slot {
                 kind: kind::SWAP,
                 ..Slot::default()
             }),
-            trailing_actor(payload),
+            actor,
         )),
-        tag::USE_CONSUMABLE => {
-            let u = kotor_hud::decode_use_consumable(payload)?;
-            Some((
-                Command::Item {
-                    kind: u.kind,
-                    free: u.flags & use_consumable_flags::FREE != 0,
-                    target: u.target,
-                    item_id: u.item_id,
-                },
-                u.actor,
-            ))
-        }
-        tag::USE_CONSUMABLE_LEGACY => {
-            let u = kotor_hud::decode_use_consumable_legacy(payload)?;
-            Some((
-                Command::Item {
-                    kind: u.kind,
-                    free: u.flags & use_consumable_flags::FREE != 0,
-                    target: u.target,
-                    item_id: u.item_id,
-                },
-                u.actor,
-            ))
-        }
-        tag::USE_POWER => {
-            let p = kotor_hud::decode_use_power(payload)?;
-            Some((
-                Command::Push(Slot {
-                    kind: kind::POWER,
-                    row: p.row,
-                    target: p.target,
-                    point_dm: to_dm(p.point),
-                    ..Slot::default()
-                }),
-                p.actor,
-            ))
-        }
-        tag::USE_FEAT => {
-            let f = kotor_hud::decode_use_feat(payload)?;
-            Some((
-                Command::Push(Slot {
-                    kind: kind::FEAT,
-                    row: f.row,
-                    target: f.target,
-                    ..Slot::default()
-                }),
-                f.actor,
-            ))
-        }
-        _ => None,
+        ClassicAction::UseConsumable(u) | ClassicAction::UseConsumableLegacy(u) => Some((
+            Command::Item {
+                kind: u.kind,
+                free: u.flags & use_consumable_flags::FREE != 0,
+                target: u.target,
+                item_id: u.item_id,
+            },
+            u.actor,
+        )),
+        ClassicAction::UsePower(p) => Some((
+            Command::Push(Slot {
+                kind: kind::POWER,
+                row: p.row,
+                target: p.target,
+                point_dm: to_dm(p.point),
+                ..Slot::default()
+            }),
+            p.actor,
+        )),
+        ClassicAction::UseFeat(f) => Some((
+            Command::Push(Slot {
+                kind: kind::FEAT,
+                row: f.row,
+                target: f.target,
+                ..Slot::default()
+            }),
+            f.actor,
+        )),
+        ClassicAction::MineSighted { .. }
+        | ClassicAction::TargetChanged
+        | ClassicAction::MenuUsed => None,
     }
 }
 

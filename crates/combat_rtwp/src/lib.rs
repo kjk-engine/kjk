@@ -24,6 +24,8 @@ mod sighted;
 mod state;
 
 use combat_api::{CombatMode, CombatWorld, ModeCaps, ModeDescription};
+use combat_rtwp_types::ClassicAction;
+pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
 use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
 use mod_abi::{ActionCtx, NO_ID};
 
@@ -31,9 +33,6 @@ use crate::autopause::{Pending, Triggers};
 use crate::host::Host;
 use crate::rounds::Cx;
 use crate::state::{ActorState, flags};
-
-/// The Classic mode's mod identifier.
-pub const MOD_ID: &str = "kjk.kotor.classic_rtwp";
 
 /// Rule keys read from `rules/rtwp.toml` under `mods.kjk.kotor.classic_rtwp`.
 pub const RULE_KEYS: [&str; 61] = [
@@ -407,13 +406,13 @@ fn fight_over(host: &Host<'_>, id: u32, side: u16, st: &ActorState) -> bool {
 /// combat is active (fast path checks `actor` first), or `None` when the mode
 /// is off.
 pub(crate) fn mode_active_actor(host: &Host<'_>, actor: u32) -> Option<u32> {
-    if ActorState::load(host, actor).is_some() {
+    if state::load_actor(host, actor).is_some() {
         return Some(actor);
     }
     host.combatants()
         .into_iter()
         .map(|(id, _)| id)
-        .find(|&id| ActorState::load(host, id).is_some())
+        .find(|&id| state::load_actor(host, id).is_some())
 }
 
 /// Runs one step of classic combat.
@@ -436,9 +435,12 @@ fn combat_tick(host: &mut Host<'_>, ctx: &CombatStepCtx) {
     // A character who joined the fight after the mode turned on gets its
     // row now.
     for &(id, side) in &others {
-        match ActorState::load(host, id) {
-            None if fights(host, id, side) => ActorState::new(cx.game).store(host, id, None),
-            Some(st) if fight_over(host, id, side, &st) => ActorState::remove(host, id),
+        match state::load_actor(host, id) {
+            None if fights(host, id, side) => {
+                let st = ActorState::new(cx.game);
+                state::store_actor(host, id, &st, None);
+            }
+            Some(st) if fight_over(host, id, side, &st) => state::remove_actor(host, id),
             _ => {}
         }
     }
@@ -484,12 +486,15 @@ fn switch_on(host: &mut Host<'_>, ctx: &ModeChangeCtx, id: u32, side: u16) {
             st.set(flags::AUTO_ATTACK, true);
         }
     }
-    st.store(host, id, None);
+    state::store_actor(host, id, &st, None);
 }
 
 /// Runs one of the mode's inputs.
 fn on_action(host: &mut Host<'_>, ctx: &ActionCtx, payload: &[u8]) {
-    if !player_pauses::run(host, ctx) {
-        actions::run(host, ctx, payload);
+    let Some(action) = ClassicAction::decode_with_target(ctx.tag, payload, ctx.target) else {
+        return;
+    };
+    if !player_pauses::run(host, ctx, action) {
+        actions::run(host, ctx, action);
     }
 }

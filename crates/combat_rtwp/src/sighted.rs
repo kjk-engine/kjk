@@ -33,7 +33,7 @@ use crate::ai_bridge;
 use crate::autopause::{self, Pending, Triggers};
 use crate::host::Host;
 use crate::rounds::Cx;
-use crate::state::{ActorState, PartyMemory, flags};
+use crate::state::{self, PartyMemory, flags};
 
 /// The characters that players control among `others` (id and side bits)
 /// that stand: living and not knocked out.
@@ -102,7 +102,7 @@ fn left_combat(host: &mut Host<'_>, others: &[(u32, u16)]) -> bool {
         if side & combatant_flags::PARTY == 0 {
             continue;
         }
-        let Some(before) = ActorState::load(host, id) else {
+        let Some(before) = state::load_actor(host, id) else {
             continue;
         };
         let fighting = side & combatant_flags::IN_COMBAT != 0;
@@ -112,7 +112,7 @@ fn left_combat(host: &mut Host<'_>, others: &[(u32, u16)]) -> bool {
         left |= !fighting;
         let mut st = before;
         st.set(flags::IN_COMBAT_SEEN, fighting);
-        st.store(host, id, Some(&before));
+        state::store_actor(host, id, &st, Some(&before));
     }
     left
 }
@@ -146,7 +146,7 @@ pub fn tick(
     ctx: &CombatStepCtx,
     paused: bool,
 ) {
-    let before = PartyMemory::read(host, others);
+    let before = state::read_party(host, others);
     let mut memory = before;
     let now = cx.now;
     let rules = *host.rules();
@@ -194,19 +194,19 @@ pub fn tick(
             memory.enemy_seen = false;
         }
     }
-    memory.write(host, &before, others, now);
+    state::write_party(host, memory, &before, others, now);
 }
 
 /// Turning classic combat on in the middle of a fight does not pause the
 /// game: an enemy already in view counts as seen.
 pub fn switch_on(host: &mut Host<'_>, now: u64, others: &[(u32, u16)]) {
-    let before = PartyMemory::read(host, others);
+    let before = state::read_party(host, others);
     let mut memory = before;
     if sight(host, others).enemy {
         memory.enemy_seen = true;
         memory.seen_until_ms = now + host.rules().enemy_seen_ms;
     }
-    memory.write(host, &before, others, now);
+    state::write_party(host, memory, &before, others, now);
 }
 
 /// How far away a detected mine triggers Mine Sighted in KOTOR 2, in
@@ -232,19 +232,15 @@ fn mine_sight_range_cm(host: &Host<'_>, tsl: bool) -> i32 {
 pub fn mine_sighted(
     host: &mut Host<'_>,
     ctx: &mod_abi::ActionCtx,
-    payload: &[u8],
+    mine_id: u32,
     others: &[(u32, u16)],
 ) {
     if !Triggers::read(host).mine_sighted {
         return;
     }
-    let mine_id = payload
-        .first_chunk::<4>()
-        .map(|b| u32::from_le_bytes(*b))
-        .unwrap_or(ctx.target);
-    let tsl = ActorState::load(host, ctx.actor)
+    let tsl = state::load_actor(host, ctx.actor)
         .or_else(|| {
-            crate::mode_active_actor(host, ctx.actor).and_then(|id| ActorState::load(host, id))
+            crate::mode_active_actor(host, ctx.actor).and_then(|id| state::load_actor(host, id))
         })
         .is_some_and(|st| st.game != 0);
     if mine_id != mod_abi::NO_ID
@@ -253,7 +249,7 @@ pub fn mine_sighted(
     {
         return;
     }
-    if PartyMemory::read(host, others).held_reason != 0 {
+    if state::read_party(host, others).held_reason != 0 {
         return;
     }
     input_pause(host, ctx.now_ms, others, autopause::MINE_SIGHTED);
@@ -263,10 +259,10 @@ pub fn mine_sighted(
 /// delay's second has passed. In K1 every automatic pause goes through the
 /// same door delay.
 pub fn input_pause(host: &mut Host<'_>, now: u64, others: &[(u32, u16)], reason: u16) {
-    let before = PartyMemory::read(host, others);
+    let before = state::read_party(host, others);
     let mut memory = before;
     let mut pause = Pending::default();
     raise_or_hold(host, &mut memory, now, reason, &mut pause);
-    memory.write(host, &before, others, now);
+    state::write_party(host, memory, &before, others, now);
     pause.emit(host);
 }

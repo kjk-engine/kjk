@@ -315,7 +315,10 @@ fn may_name_the_mod(path: &Path) -> bool {
         || name.ends_with("_probes.rs")
         || path.components().any(|part| {
             let part = part.as_os_str();
-            part == "probes" || part == "approved_tests" || part == "combat_rtwp"
+            part == "probes"
+                || part == "approved_tests"
+                || part == "combat_rtwp"
+                || part == "combat_rtwp_types"
         })
 }
 

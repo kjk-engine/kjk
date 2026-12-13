@@ -808,7 +808,7 @@ fn classic_hud_queue_round_and_banners() {
 #[cfg(feature = "rig")]
 #[test]
 fn classic_hud_cursor_clicks_and_reticle() {
-    use kjk_game::rtwp::rows::HudSyncRow;
+    use kjk_game::rtwp::rows::HudSync;
     use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
 
     let hostile = 2;
@@ -846,7 +846,7 @@ fn classic_hud_cursor_clicks_and_reticle() {
     hud_bytes[5] = 3;
     hud_bytes[20..24].copy_from_slice(&1000u32.to_le_bytes());
     hud_bytes[24..26].copy_from_slice(&3000u16.to_le_bytes());
-    let hud_row = HudSyncRow::decode(&hud_bytes);
+    let hud_row = HudSync::decode(&hud_bytes);
 
     let pointer = ViewPointerState {
         cursor_x: 400.0,

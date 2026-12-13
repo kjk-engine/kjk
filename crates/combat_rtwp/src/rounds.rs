@@ -20,7 +20,7 @@ use crate::cmd;
 use crate::d20::{self, Mitigation, RoundInput, Side, outcome};
 use crate::feats;
 use crate::host::Host;
-use crate::state::{ActorState, Blow, MOST_BLOWS, Slot, blow_bits, flags, kind, slot_flags};
+use crate::state::{self, ActorState, Blow, MOST_BLOWS, Slot, blow_bits, flags, kind, slot_flags};
 
 /// A character who is stunned, paralyzed, asleep, knocked down, held or
 /// choked starts no round.
@@ -73,7 +73,7 @@ pub fn tick_actor(
     others: &[(u32, u16)],
     pause: &mut Pending,
 ) {
-    let Some(before) = ActorState::load(host, id) else {
+    let Some(before) = state::load_actor(host, id) else {
         return;
     };
     let Some(summary) = host.summary(id) else {
@@ -81,7 +81,7 @@ pub fn tick_actor(
     };
     let mut st = before;
     step(host, cx, id, side, &summary, others, &mut st, pause);
-    st.store(host, id, Some(&before));
+    state::store_actor(host, id, &st, Some(&before));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -170,7 +170,7 @@ fn step(
     }
     let moving = me.actor_flags & actor_flags::MOVING != 0;
     let manual_move = me.actor_flags & actor_flags::MANUAL_MOVE != 0;
-    st.follow_nav(moving);
+    crate::queue::follow_nav(st, moving);
     // The player walking the leader by hand (WASD / stick) empties its queue.
     // Passive velocity, knockback, or post-stop momentum never cancels it.
     if player && manual_move && (st.queue_len > 0 || st.has(flags::AUTO_ATTACK)) {
@@ -1159,7 +1159,7 @@ fn attack_round(
     // The melee stagger: the second fighter of a duel starts 1.5 seconds
     // after the first.
     let melee = !object_target && !d20::wields_ranged(&my_sheet) && !d20::wields_ranged(&foe_sheet);
-    if melee && let Some(other) = ActorState::load(host, target) {
+    if melee && let Some(other) = state::load_actor(host, target) {
         let start = other.round_start_ms + host.rules().stagger_ms;
         let dueling = other.has(flags::IN_ROUND) && other.round_target == id;
         if dueling && other.round_start_ms <= cx.now && cx.now < start {
