@@ -46,7 +46,11 @@
 //! weight plus its height times `blend_depth` (default 0.6), and the
 //! surfaces within `blend_soft` (default 0.15) of the highest are mixed.
 //! Their heights also sink the pixels by parallax, up to `relief_m`
-//! (default 0.04) under the face, within 16 m of the camera.
+//! (default 0.04) under the face, within 16 m of the camera. The relief
+//! casts its own shadows away from the main light, as dark as `shadow`
+//! (0.8). Its hollows are darker by `cavity` (0.4) and wet and glossy by
+//! `wet_hollows` (0.5). The colour and the roughness wander by `variation`
+//! (0.12) over tens of metres.
 //!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
 //! mask: shade comes from the lightmap in the shader instead. The ground
@@ -109,6 +113,30 @@ struct FileToml {
     blend_soft: f32,
     #[serde(default = "default_relief")]
     relief_m: f32,
+    #[serde(default = "default_shadow")]
+    shadow: f32,
+    #[serde(default = "default_cavity")]
+    cavity: f32,
+    #[serde(default = "default_variation")]
+    variation: f32,
+    #[serde(default = "default_wet_hollows")]
+    wet_hollows: f32,
+}
+
+fn default_shadow() -> f32 {
+    0.8
+}
+
+fn default_cavity() -> f32 {
+    0.4
+}
+
+fn default_variation() -> f32 {
+    0.12
+}
+
+fn default_wet_hollows() -> f32 {
+    0.5
 }
 
 fn default_relief() -> f32 {
@@ -193,6 +221,14 @@ pub struct Ground {
     /// How deep the surfaces' relief goes under the face, in metres, seen
     /// by parallax.
     pub relief_m: f32,
+    /// How dark the relief's own shadows are, from 0 to 1.
+    pub shadow: f32,
+    /// How much darker the relief's hollows are, from 0 to 1.
+    pub cavity: f32,
+    /// How much the colour and the roughness wander over tens of metres.
+    pub variation: f32,
+    /// How wet and glossy the relief's hollows are, from 0 to 1.
+    pub wet_hollows: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -266,6 +302,10 @@ impl Ground {
             blend_depth: parsed.blend_depth,
             blend_soft: parsed.blend_soft.max(0.001),
             relief_m: parsed.relief_m.clamp(0.0, 0.3),
+            shadow: parsed.shadow.clamp(0.0, 1.0),
+            cavity: parsed.cavity.clamp(0.0, 1.0),
+            variation: parsed.variation.clamp(0.0, 0.5),
+            wet_hollows: parsed.wet_hollows.clamp(0.0, 1.0),
         })
     }
 
@@ -669,6 +709,12 @@ impl AreaGround {
                 if self.surfaces.is_some() { 1.0 } else { 0.0 },
                 self.ground.relief_m,
             ),
+            look: Vec4::new(
+                self.ground.shadow,
+                self.ground.cavity,
+                self.ground.variation,
+                self.ground.wet_hollows,
+            ),
             ..GroundParams::default()
         };
         for (i, layer) in self.ground.layers.iter().enumerate() {
@@ -707,6 +753,10 @@ pub struct GroundParams {
     /// close to the highest surface another is still mixed in, z: 1 when
     /// the surfaces have pictures, w: how deep the relief goes in metres.
     pub blend: Vec4,
+    /// x: how dark the relief's shadows are, y: how much darker its
+    /// hollows are, z: how much the colour wanders, w: how wet its hollows
+    /// are.
+    pub look: Vec4,
 }
 
 /// How the floors the ground takes over are drawn.

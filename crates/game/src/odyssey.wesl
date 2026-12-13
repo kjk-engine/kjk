@@ -488,6 +488,9 @@ fn fog_colour_now() -> vec3<f32> {
 // much a surface's height counts where surfaces meet, y how close to the
 // highest another is still mixed in, z 1 when the surfaces have pictures,
 // w how deep the relief goes in metres.
+// look: x how dark the relief's own shadows are, y how much darker its
+// hollows are, z how much the colour wanders over tens of metres, w how
+// wet and glossy its hollows are.
 struct GroundParams {
     bounds: vec4<f32>,
     info: vec4<f32>,
@@ -495,7 +498,17 @@ struct GroundParams {
     shade: array<vec4<f32>, 4>,
     tiles: vec4<f32>,
     blend: vec4<f32>,
+    look: vec4<f32>,
 }
+// Where the view ray met the ground's relief (`ground_parallax`): game X
+// and Y, its depth from 0 (the top) to 1, and how much of the relief is
+// drawn there. With the pixel's layer weights, footprint and face, for
+// the relief's shadows (`ground_shadow`).
+var<private> ground_hit: vec4<f32>;
+var<private> ground_hit_w: vec4<f32>;
+var<private> ground_hit_across: vec2<f32>;
+var<private> ground_hit_along: vec2<f32>;
+var<private> ground_hit_face: vec3<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(39) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(40) var ground_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(41) var<storage, read> ground: GroundParams;
@@ -544,6 +557,10 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     let fade = 1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position));
     let game = ground_parallax(flat_game, w, across, along, face, eye, fade);
     let count = u32(ground.info.w);
+    ground_hit_w = w;
+    ground_hit_across = across;
+    ground_hit_along = along;
+    ground_hit_face = face;
     var colour: array<vec3<f32>, 4>;
     var pbr: array<vec4<f32>, 4>;
     var stand = vec4<f32>(-1.0e9);
@@ -573,7 +590,62 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     out.normal *= scale;
     out.roughness *= scale;
     out.occlusion *= scale;
+    // The height where the ray met the relief, 1 at its top.
+    let top = 1.0 - ground_hit.z;
+    // The hollows are darker, and wet: glossier and a little darker still.
+    out.occlusion *= 1.0 - ground.look.y * (1.0 - top);
+    let wet = ground.look.w * (1.0 - smoothstep(0.08, 0.4, top));
+    out.roughness = mix(out.roughness, 0.3, wet);
+    out.colour *= 1.0 - 0.25 * wet;
+    // Over tens of metres the colour and the roughness wander, so the
+    // repeats do not line up far away.
+    let wander = ground_wander(flat_game) * 2.0 - 1.0;
+    let drift = ground_wander(flat_game * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
+    out.colour *= 1.0 + ground.look.z * wander;
+    out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
+    out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
+}
+// A smooth noise from 0 to 1 over the ground at `game`: two value noises,
+// one with cells of 9 m and one of 23 m.
+fn ground_wander(game: vec2<f32>) -> f32 {
+    return 0.6 * ground_value_noise(game / 9.0) + 0.4 * ground_value_noise(game / 23.0 + vec2<f32>(3.7, 1.9));
+}
+fn ground_value_noise(p: vec2<f32>) -> f32 {
+    let cell = floor(p);
+    let f = p - cell;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = ground_hash(cell);
+    let b = ground_hash(cell + vec2<f32>(1.0, 0.0));
+    let c = ground_hash(cell + vec2<f32>(0.0, 1.0));
+    let d = ground_hash(cell + vec2<f32>(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+fn ground_hash(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+// How much of the light from `light` reaches the ground's relief where the
+// view ray met it, past the bumps between it and the light: eight steps up
+// toward the light, darker the more a bump stands over the ray.
+fn ground_shadow(light: vec3<f32>) -> f32 {
+    let face = ground_hit_face;
+    let rise = dot(light, face);
+    let relief = ground.blend.w * ground_hit.w;
+    let strength = ground.look.x * smoothstep(0.03, 0.25, rise);
+    if relief < 0.001 || strength < 0.001 || ground_hit.z < 0.02 {
+        return 1.0;
+    }
+    let side = vec2<f32>(dot(light, ground_along_x(face)), dot(light, ground_along_y(face)));
+    // How far across the ground the ray to the light goes for each unit of
+    // depth it climbs, at most as far as a light 10 degrees up would.
+    let reach = side / max(rise, 0.18) * relief;
+    var blocked = 0.0;
+    for (var i = 1; i <= 8; i++) {
+        let up = ground_hit.z * f32(i) / 8.0;
+        let depth = 1.0 - ground_height(ground_hit.xy + reach * up, ground_hit_w, ground_hit_across, ground_hit_along);
+        blocked = max(blocked, (ground_hit.z - up - depth) / up);
+    }
+    return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0);
 }
 // The directions of game X and game Y along a face with normal `face`.
 fn ground_along_x(face: vec3<f32>) -> vec3<f32> {
@@ -614,6 +686,7 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
 fn ground_parallax(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, fade: f32) -> vec2<f32> {
     let relief = ground.blend.w * fade;
     let up = dot(eye, face);
+    ground_hit = vec4<f32>(game, 1.0 - ground_height(game, w, across, along), fade);
     if relief < 0.001 || up < 0.05 {
         return game;
     }
@@ -638,7 +711,9 @@ fn ground_parallax(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2
     let before = last_under - last_depth;
     let after = under - depth;
     let cross = clamp(before / max(before - after, 1.0e-5), 0.0, 1.0);
-    return game + reach * mix(last_depth, depth, cross);
+    let sunk = mix(last_depth, depth, cross);
+    ground_hit = vec4<f32>(game + reach * sunk, sunk, fade);
+    return ground_hit.xy;
 }
 // The shading normal of a face with normal `face` under the ground's
 // `normal` (X and Y along game X and Y, which are Bevy X and -Z).
@@ -7422,6 +7497,21 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let plant_dark = clamp(plant_lights.directional_lights[0].color.r, 0.0, 1.0);
         contact_vis = contact_vis * mix(1.0, plant_lit, plant_dark * tex_glow_share(self_lit));
     }
+@if(GROUND_LAYERS) {
+    // The ground's relief shades its main light: the sun where it
+    // reaches, else the baked light's main direction, else the sky
+    // straight above, a little to the side.
+    if ground_on && pbr_on && raw_has_normal {
+        var ground_light = vec3<f32>(0.25, 0.94, 0.22);
+        if dir_str > 0.12 {
+            ground_light = dom_dir;
+        }
+        if probe_list.sun_way.w > 0.5 {
+            ground_light = probe_list.sun_way.xyz;
+        }
+        contact_vis = contact_vis * ground_shadow(normalize(ground_light));
+    }
+}
 }
 @if(HAS_HEIGHT_MAP) {
     // Ultra's ray-traced direct light draws this surface (`rt_direct_sample`).
