@@ -2868,9 +2868,7 @@ pub(crate) fn textures<'m>(
             .filter_map(|m| m.texture.as_deref())
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
-            let lower = name.to_ascii_lowercase();
-            companions.push(format!("{lower}_n"));
-            companions.push(format!("{lower}_rm"));
+            companions.extend(crate::material_maps::companions(name));
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
@@ -2891,13 +2889,15 @@ pub(crate) fn textures<'m>(
         })
         .collect();
     load_many(bumps, &mut textures, Some(&mut missing));
-    // Optional bump/normal maps for non-water surfaces and Override companion PBR textures (`_n`, `_rm`).
+    // Optional bump/normal maps for non-water surfaces, and the companion
+    // maps an override folder may hold (`material_maps::companions`).
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
         .chain(companions)
         .collect();
     load_many(all_bumps, &mut textures, None);
+    crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
 }
 

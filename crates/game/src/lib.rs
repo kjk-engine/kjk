@@ -145,6 +145,7 @@ pub mod lobby_guest;
 pub mod lobby_host;
 pub mod lock_on;
 mod lock_view;
+pub mod look_file;
 mod loose_parts;
 mod loose_sim;
 pub mod loose_view;
@@ -154,6 +155,7 @@ pub use loot::pointer_probes as loot_pointer_probes;
 mod made;
 mod map_view;
 pub mod material;
+pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;

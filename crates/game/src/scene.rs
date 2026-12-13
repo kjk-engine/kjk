@@ -2148,6 +2148,8 @@ pub(crate) struct Spawner<'t> {
     /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
     mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
     rest_box: Option<(Vec3, Vec3)>,
+    /// The glow maps, height maps and paint coats of its materials.
+    pub(crate) maps: crate::material_maps::AreaMaps,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2478,6 +2480,7 @@ impl<'t> Spawner<'t> {
             stunt_nodes: std::collections::HashSet::new(),
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
+            maps: crate::material_maps::AreaMaps::default(),
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -3160,6 +3163,15 @@ impl<'t> Spawner<'t> {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
                     });
+                    // Water draws its own surface, with none of the maps.
+                    let maps = texture.filter(|_| water_opt.is_none()).and_then(|name| {
+                        self.maps.of(
+                            name,
+                            rm_handle.is_some(),
+                            |companion| textures.get(companion).cloned(),
+                            self.irs,
+                        )
+                    });
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
                     } else {
@@ -3179,6 +3191,7 @@ impl<'t> Spawner<'t> {
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
+                    .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
@@ -3983,6 +3996,14 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
+    if !loaded.name.is_empty() {
+        spawner.maps = crate::material_maps::AreaMaps::of_area(
+            &crate::warmup::module_of(&loaded.name),
+            &loaded.models,
+            &loaded.textures,
+            |aux| images.add(material_image(aux)),
+        );
+    }
     spawner.in_scene_textures = true;
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
