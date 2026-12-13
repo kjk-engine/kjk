@@ -1,8 +1,8 @@
 # Weather and fog from look files
 
-An area's look file can give the area its own air and weather. The look file is `looks/<module>.toml`, in the folder that `KJK_REMASTER` names. `docs/TEXTURE-MAPS.md` describes the same file's keys for texture maps.
+An area's look file can give the area its own air and weather. The look file is `looks/<module>.toml` in a mod of the profile, a mod folder or a packed mod. When several mods have one, the latest in the load order wins. `docs/TEXTURE-MAPS.md` describes the same file's keys for texture maps.
 
-The game reads the look file once, when its area loads. A look file sets the area's air and weather only when it has at least one of the keys or tables below. A look file that tunes only texture maps leaves the area's fog, weather and materials as the area file makes them. An area without a look file is drawn exactly as before, and without `KJK_REMASTER` none of the passes below is added.
+The game reads the look file once, when its area loads. A look file sets the area's air and weather only when it has at least one of the keys or tables below. A look file that tunes only texture maps leaves the area's fog, weather and materials as the area file makes them. An area without a look file is drawn exactly as before. Until an area whose look file sets air or weather loads, the game compiles none of the passes below.
 
 Everything here is drawn only for the view. The game's rules never read it.
 

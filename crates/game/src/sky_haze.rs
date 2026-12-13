@@ -54,7 +54,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::rolloff::LightingMode;
 use crate::scene::SceneContent;
@@ -210,8 +210,18 @@ impl Plugin for SkyHazePlugin {
         render_app
             .init_resource::<SkyHazePending>()
             .init_resource::<ViewHazes>()
-            .add_systems(RenderStartup, init)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Render,
+                (
+                    // The pipelines are queued only once an area's look
+                    // file asks for air or weather, so a game without one
+                    // never compiles them.
+                    init.run_if(crate::atmosphere::queue_weather_pipelines::<Pipeline>),
+                    prepare.run_if(resource_exists::<Pipeline>),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
+            )
             .add_systems(
                 Core3d,
                 pass.after(Core3dSystems::MainPass)

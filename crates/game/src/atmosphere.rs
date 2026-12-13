@@ -1,9 +1,9 @@
 //! An area's air, drawn only for the view: rising steam, far speeder
 //! traffic, soft beams of lamp light and the falling rain, as its look file
 //! sets them (`look_file::AreaLook`). It also hands the fog grid the area's
-//! tuning. An area without a look file has none of it, and without
-//! `KJK_REMASTER` none of it runs (`WeatherAndFogPlugin`). Never read by
-//! `sim`.
+//! tuning. An area without a look file that sets air or weather has none
+//! of it, and until such an area loads, no weather pipeline is compiled
+//! (`WeatherAndFogPlugin`). Never read by `sim`.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::primitives::Aabb;
@@ -586,22 +586,50 @@ fn animate_atmosphere(
     }
 }
 
+/// Whether the loaded area's look file sets air or weather
+/// (`look_file::Look::area`). Until one does, the fog grid, the sky haze
+/// and the splashes queue no pipeline (`queue_weather_pipelines`).
+#[derive(Resource, bevy::render::extract_resource::ExtractResource, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct WeatherWanted(pub bool);
+
+fn follow_weather_wanted(scene: Res<SceneContent>, mut wanted: ResMut<WeatherWanted>) {
+    let now = crate::look_file::Look::area(scene.0.look.as_deref()).is_some();
+    if wanted.0 != now {
+        wanted.0 = now;
+    }
+}
+
+/// Whether a weather pass should queue its pipelines (`P`) now: an area
+/// wants weather and they are not queued yet. Once queued, they stay.
+pub(crate) fn queue_weather_pipelines<P: Resource>(
+    wanted: Option<Res<WeatherWanted>>,
+    pipeline: Option<Res<P>>,
+) -> bool {
+    pipeline.is_none() && wanted.is_some_and(|wanted| wanted.0)
+}
+
 /// The weather and fog of look files (`docs/WEATHER-AND-FOG.md`): the
 /// rain map and the weather profile, the fog grid and its beams, the sky
 /// haze, the falling rain with its splashes and runoff, and the steam,
-/// traffic and light cones. Look files are read only from the folder that
-/// `KJK_REMASTER` names, so without it none of this is added and no area
-/// pays for it. With it, an area without a look file that sets air or
-/// weather runs none of the per-frame work and keeps no GPU memory of it.
+/// traffic and light cones. Look files come from the profile's mods
+/// (`look_file`). An area without a look file that sets air or weather
+/// runs none of the per-frame work and keeps no GPU memory of it, and the
+/// passes' pipelines are queued only when the first such area loads.
 pub struct WeatherAndFogPlugin;
 
 impl Plugin for WeatherAndFogPlugin {
     fn build(&self, app: &mut App) {
         // `odyssey.wesl` imports these under `MATERIAL_WEATHER`.
         crate::rain::load_shaders(app);
-        if crate::look_file::root().is_none() {
-            return;
-        }
+        app.init_resource::<WeatherWanted>()
+            .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
+                WeatherWanted,
+            >::default())
+            .add_systems(
+                Update,
+                follow_weather_wanted.run_if(resource_exists_and_changed::<SceneContent>),
+            );
         app.add_plugins((
             crate::rain::RainPlugin,
             crate::weather_air::WeatherAirPlugin,

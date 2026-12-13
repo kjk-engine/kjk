@@ -58,7 +58,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
 use crate::rolloff::LightingMode;
@@ -459,8 +459,18 @@ impl Plugin for FogGridPlugin {
         };
         render_app
             .init_resource::<ViewGrids>()
-            .add_systems(RenderStartup, init)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Render,
+                (
+                    // The pipelines are queued only once an area's look
+                    // file asks for air or weather, so a game without one
+                    // never compiles them.
+                    init.run_if(crate::atmosphere::queue_weather_pipelines::<Pipeline>),
+                    prepare.run_if(resource_exists::<Pipeline>),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
+            )
             .add_systems(
                 Core3d,
                 pass.in_set(FogGridPass)
