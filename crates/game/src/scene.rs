@@ -3019,11 +3019,30 @@ impl<'t> Spawner<'t> {
         } else {
             0.0
         };
+        let own_glow = material::decal_glow(part.self_illum, diffuse);
+        // In a room, `light` is the bake's light that `room_flat_light`
+        // found for a mesh without a lightmap. A mesh that has a look of its
+        // own keeps it instead (`room_flat_light::takes_light`). A mesh that
+        // takes the light shows it in place of its dim grey glow, which
+        // would only add to it.
+        let light = light.filter(|_| {
+            !is_room
+                || crate::room_flat_light::takes_light(
+                    own_glow,
+                    switched > 0.0,
+                    [classic_surface, enhanced_surface]
+                        .iter()
+                        .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten)),
+                )
+        });
+        let flat_lit = is_room && light.is_some();
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
+            } else if flat_lit {
+                [0.0; 3]
             } else {
-                material::decal_glow(part.self_illum, diffuse)
+                own_glow
             },
             ambient: part.ambient,
             diffuse: part.diffuse,
