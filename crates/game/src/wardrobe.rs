@@ -60,6 +60,7 @@ pub struct Redress {
     /// The solver of its robe skirts and capes (`loose_parts::worn`).
     pub(crate) loose: Option<std::sync::Arc<crate::loose_parts::Model>>,
     pub head_arc_v: Option<f32>,
+    pub head_rest_turns: Option<std::sync::Arc<crate::viewer::RestTurns>>,
     /// The scene swap it was spawned in.
     pub generation: u32,
 }
@@ -268,6 +269,7 @@ fn spawn(
         acted,
         loose,
         head_arc_v,
+        head_rest_turns,
         ..
     } = read;
     let first = scene.models.len();
@@ -323,6 +325,7 @@ fn spawn(
         acted,
         loose,
         head_arc_v,
+        head_rest_turns,
         generation: 0,
     }
 }

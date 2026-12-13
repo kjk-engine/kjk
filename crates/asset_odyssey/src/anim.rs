@@ -433,7 +433,9 @@ pub fn clip_holding_rigid_rest(
     turns: &std::collections::HashMap<String, Vec<[f32; 4]>>,
 ) -> Option<AnimationIr> {
     let holds = |track: &NodeTrack| {
-        let Some(rests) = turns.get(&track.node.to_ascii_lowercase()) else {
+        let Some((_, rests)) =
+            (turns.iter()).find(|(node, _)| node.eq_ignore_ascii_case(&track.node))
+        else {
             return false;
         };
         !track.orientations.is_empty()
@@ -441,14 +443,16 @@ pub fn clip_holding_rigid_rest(
                 (track.orientations.iter()).all(|&(_, key)| quat_abs_dot(key, rest) >= REST_COS)
             })
     };
-    if !clip.tracks.iter().any(holds) {
+    let at: Vec<usize> = (clip.tracks.iter().enumerate())
+        .filter(|(_, track)| holds(track))
+        .map(|(at, _)| at)
+        .collect();
+    if at.is_empty() {
         return None;
     }
     let mut held = clip.clone();
-    for track in &mut held.tracks {
-        if holds(track) {
-            track.orientations.clear();
-        }
+    for at in at {
+        held.tracks[at].orientations.clear();
     }
     Some(held)
 }

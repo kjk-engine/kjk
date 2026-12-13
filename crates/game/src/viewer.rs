@@ -5047,7 +5047,7 @@ fn rigid_rest_turns_cached(
 /// clips from all of them (`clip_in`). Unlike `head_unsafe_nodes_in_chain`,
 /// the body itself is checked too, because the body's own clips also play
 /// on the head. Returns `None` when no model gives any node.
-fn head_rest_turns_in_chain(
+pub(crate) fn head_rest_turns_in_chain(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
     game: Game,
@@ -5080,11 +5080,11 @@ fn for_each_supermodel(
     let mut seen = vec![body.name.to_ascii_lowercase()];
     let mut next = next_supermodel(body, &mut seen);
     while let Some(super_name) = next {
-        let Some(parent) = cached(cache, resolver, &super_name)? else {
+        let Some(parent) = read_into(cache, resolver, &super_name)? else {
             break;
         };
-        visit(&parent);
-        next = next_supermodel(&parent, &mut seen);
+        visit(parent);
+        next = next_supermodel(parent, &mut seen);
     }
     Ok(())
 }
