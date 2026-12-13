@@ -346,7 +346,7 @@ pub(crate) const MINE_ICON: &str = "g_i_trapkit001";
 const STEALTH_ICON: &str = "i_mistealth";
 
 /// The kit the character whose own sheet is `sheet` lays next, as the lay
-/// picks it (`sim::traps::next_kit`), under the session's rule book.
+/// picks it (`sim::next_mine_kit`), under the session's rule book.
 pub(crate) fn laid_kit(
     snapshot: &sim::Snapshot,
     level: &sim::Level,
@@ -354,7 +354,7 @@ pub(crate) fn laid_kit(
     active: Option<&crate::profile::ActiveRules>,
 ) -> Option<sim::traps::LaidKit> {
     let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
-    sim::traps::next_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
+    sim::next_mine_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
 }
 
 /// The icon of the first of `templates` that names an item.

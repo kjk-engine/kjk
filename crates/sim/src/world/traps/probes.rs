@@ -967,6 +967,19 @@ fn keep_faction(world: &mut crate::world::SimWorld, id: u32, faction: u8) {
     world.set_script_state(state);
 }
 
+/// The probe's world with its mine (`MINE`) of the faction `FRIENDLY_1`,
+/// which stands at 100 with the player's faction both ways.
+fn friendly_mine_world(sheet: Sheet) -> Result<crate::world::SimWorld, String> {
+    world_shaped("probe_sprung", sheet, 1, 15, |data| {
+        if let Some(Placement::Own(mine)) = data.placements.get_mut(MINE as usize) {
+            mine.faction = FRIENDLY_1;
+        }
+        let (player, friend) = (usize::from(PLAYER), usize::from(FRIENDLY_1));
+        data.repute.rows[player][friend] = 100;
+        data.repute.rows[friend][player] = 100;
+    })
+}
+
 /// A skill check's line for `skill` came, and how it went.
 fn checked(notices: &[(Seat, Notice)], skill: u32) -> Option<(Option<u8>, bool)> {
     notices.iter().find_map(|(_, notice)| match notice {
@@ -1034,22 +1047,9 @@ pub(crate) fn skill_uses() -> Vec<(&'static str, Result<String, String>)> {
     // mine's faction turns hostile, the mine is hidden again. Once the
     // party has detected it, the mine is seen whatever its faction.
     run("friendly_mine_seen", &|| {
-        let mut world = world_shaped("probe_sprung", skilled(0, 0), 1, 15, |data| {
-            if let Some(Placement::Own(mine)) = data.placements.get_mut(MINE as usize) {
-                mine.faction = FRIENDLY_1;
-            }
-            let (player, friend) = (usize::from(PLAYER), usize::from(FRIENDLY_1));
-            data.repute.rows[player][friend] = 100;
-            data.repute.rows[friend][player] = 100;
-        })?;
+        let mut world = friendly_mine_world(skilled(0, 0))?;
         let friendly = stretch(&mut world, 1, 3, AWAY, &[]);
-        let id = friendly
-            .last
-            .entities
-            .iter()
-            .find(|entity| matches!(entity.kind, crate::Kind::Object(_, MINE)))
-            .map(|entity| entity.id.0)
-            .ok_or("no mine")?;
+        let id = mine_id(&friendly.last)?;
         let player = friendly
             .last
             .entities
@@ -1061,9 +1061,7 @@ pub(crate) fn skill_uses() -> Vec<(&'static str, Result<String, String>)> {
             .notices
             .iter()
             .any(|(_, notice)| matches!(notice, Notice::TrapSeen { .. }));
-        let mut state = world.script_state().clone();
-        state.traps.entry(id).or_default().faction = Some(HOSTILE_1);
-        world.set_script_state(state);
+        keep_faction(&mut world, id, HOSTILE_1);
         let hostile = stretch(&mut world, 4, 3, AWAY, &[]);
         let mut state = world.script_state().clone();
         state.traps.entry(id).or_default().detected_by.push(player);
@@ -1200,17 +1198,11 @@ pub(crate) fn skill_uses() -> Vec<(&'static str, Result<String, String>)> {
     });
     // A mine of a faction friendly to the party, like the militia's mines
     // at TSL's Khoonda, is seen without the hostile bit. Disarming it is
-    // refused. Recovering it works: Demolitions 12 takes 20 to 32 against
-    // 30, and the party holds its kit.
+    // refused. Recovering it works: Demolitions 12 out of combat, with the
+    // roll `interaction.checks.taken` gives, beats its recover DC, and the
+    // party holds its kit.
     run("friendly_mine_recovered_not_disarmed", &|| {
-        let mut world = world_shaped("probe_sprung", skilled(0, 12), 1, 15, |data| {
-            if let Some(Placement::Own(mine)) = data.placements.get_mut(MINE as usize) {
-                mine.faction = FRIENDLY_1;
-            }
-            let (player, friend) = (usize::from(PLAYER), usize::from(FRIENDLY_1));
-            data.repute.rows[player][friend] = 100;
-            data.repute.rows[friend][player] = 100;
-        })?;
+        let mut world = friendly_mine_world(skilled(0, 12))?;
         let tried = stretch(&mut world, 1, 10, BY_MINE, &[disarm(0, MINE)]);
         let bits = trap_bits(&tried.last, MINE);
         let refused_disarm = refused(&tried.notices, 0);
@@ -1452,7 +1444,7 @@ fn shown_kit(
         (snapshot.entities.iter()).find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))?;
     let sheets = (me.sheet.as_ref()?, me.fighter.as_ref()?);
     let (goods, now) = (&snapshot.goods, snapshot.time_ms);
-    crate::traps::next_kit(goods, world.level(), sheets, now, &rules::DEFAULTS)
+    super::next_kit(goods, world.level(), sheets, now, &rules::DEFAULTS)
 }
 
 /// `steps` steps at `at`, the lay key pressed on the first (held one step);
@@ -1696,10 +1688,10 @@ pub(crate) fn laying() -> Vec<(&'static str, Result<String, String>)> {
             format!("kit kept {kept}, {line:?}"),
         ))
     });
-    // Demolitions 4 out of combat takes 20 to 24. The party carries the
-    // minor kit (set against 15) and a deadly one (set against 25). The
-    // wheel shows the minor kit, the lay sets it, and the deadly kit is
-    // kept.
+    // Demolitions 4 out of combat, with the roll `interaction.checks.taken`
+    // gives, reaches the minor kit's set DC and not the deadly one's. The
+    // party carries both. The wheel shows the minor kit, the lay sets it,
+    // and the deadly kit is kept.
     run("lay_deadliest_settable", &|| {
         let mut world = world_shaped("probe_sprung", skilled(0, 4), 1, 15, with_deadly_row)?;
         give_kits(&mut world, 1);

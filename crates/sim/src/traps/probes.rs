@@ -85,9 +85,10 @@ fn best_kits() -> Vec<(&'static str, Result<String, String>)> {
     let deadly_over_strong = best_kit(&tsl, [25, 5], ALL);
     let tie = best_kit(&tsl, [16, 2], ALL);
     let every = best_kit(&tsl, 0..27, ALL);
-    // Demolitions 4 takes 20 out of combat to 24, which sets the minor
-    // fifth-type kit (11) and not the deadly one (26). With no Demolitions
-    // the deadliest is kept. Demolitions 3 with 5 ranks gains 2: 25.
+    // Demolitions 4 out of combat, with the roll `interaction.checks.taken`
+    // gives, sets the minor fifth-type kit (11) and not the deadly one
+    // (26). With no Demolitions the deadliest is kept. Demolitions 3 with
+    // the ranks of `traps.lay.ranks_for_bonus` gains `traps.lay.ranks_bonus`.
     let reach = super::lay_reach(4, 4, false);
     let settable = best_kit(&tsl, [14, 16], Some(reach));
     let unsettable = (

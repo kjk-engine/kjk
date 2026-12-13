@@ -24,7 +24,8 @@
 //!
 //! Disarming and recovering (S7, S8): a seat's `Action::Disarm` or
 //! `Recover` on a trap the party sees, within reach, with Demolitions,
-//! takes `traps::DISARM_MS`; moving off, attacking or falling ends it with
+//! takes `traps::DISARM_MS`. A disarm is refused on a trap that is not
+//! hostile to the party (`disarmable`), which may only be recovered; moving off, attacking or falling ends it with
 //! no check. Then `traps::disarm` or `recover` (out of combat taking
 //! `rules::interaction::checks::TAKEN`) decides: done, the trap gone (a disarm runs its `OnDisarm`, a recover
 //! gives the party its kit); failed; or sprung on whoever tried.
@@ -487,7 +488,7 @@ pub(crate) fn detect(
             let kept = state.traps.get(&id.0);
             let faction = faction(state, id, facts);
             if kept.is_some_and(|kept| kept.detected_by.contains(&looker.id.0))
-                || spares(&standing, character.faction, faction, book)
+                || !crate::traps::hostile(&standing, character.faction, faction, book)
                 || distance(middle(found), looker.position) - view.module.ranges.trap_radius_m
                     > book.traps.detect.range_m
             {
@@ -536,12 +537,6 @@ pub(crate) fn detect(
         &standing,
         book,
     );
-}
-
-/// Whether a creature of `looker` faction leaves a trap of `trap` faction
-/// alone: it is its own faction, or a faction friendly to it.
-fn spares(standing: &Standing<'_>, looker: u8, trap: u8, book: &rules::RuleBook) -> bool {
-    !crate::traps::hostile(standing, looker, trap, book)
 }
 
 /// Sets which traps the party sees, after this step's detections. The
@@ -617,6 +612,41 @@ fn disarmable(view: &View, state: &State, target: &Thing, book: &rules::RuleBook
     };
     let standing = view.module.repute.with(&state.reputation);
     crate::traps::hostile(&standing, party, faction(state, target.id, facts), book)
+}
+
+/// The kit a character lays next, as the lay picks it
+/// (`traps::laid_kit`): the deadliest kit the character can set. `worn` is
+/// the character's own sheet, and `fighter` holds what changes it at
+/// `now_ms`. The catalog and `traps.2da` are those of `level`.
+pub fn next_kit(
+    goods: &crate::inventory::Goods,
+    level: &Level,
+    (worn, fighter): (&crate::combat::sheet::Sheet, &crate::combat::Fighter),
+    now_ms: u64,
+    book: &rules::RuleBook,
+) -> Option<crate::traps::LaidKit> {
+    let (library, module) = level.scripts().zip(level.module())?;
+    let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
+    let in_combat = fighter.in_combat(now_ms);
+    let reach = character_reach(Some(library), (worn, &now), in_combat, book);
+    crate::traps::laid_kit(goods, library.items(), &module.traps, reach)
+}
+
+/// A character's best check to lay a mine (`traps::lay_reach`), or none
+/// when it cannot use Demolitions (`stealth::total`). `worn` is the
+/// character's own sheet, and `now` is the sheet as its effects and items
+/// leave it.
+fn character_reach(
+    library: Option<&Library>,
+    (worn, now): (&crate::combat::sheet::Sheet, &crate::combat::sheet::Sheet),
+    in_combat: bool,
+    book: &rules::RuleBook,
+) -> Option<i16> {
+    let total = crate::stealth::total(library, worn, now, skills::DEMOLITIONS)?;
+    let ranks = worn.skills[skills::DEMOLITIONS];
+    Some(crate::traps::lay_reach_with_rules(
+        total, ranks, in_combat, book,
+    ))
 }
 
 /// Whether the trap `id` was made by a party member.
@@ -735,7 +765,7 @@ fn begin_laying(
             .map_or(body, |&(_, own)| own);
         let reach = user.character.and_then(|character| {
             let sheets = (&character.worn, &character.sheet);
-            crate::traps::character_reach(Some(library), sheets, character.in_combat, book)
+            character_reach(Some(library), sheets, character.in_combat, book)
         });
         let kits = kits(state, library.items());
         let rows = kits.iter().map(|(_, row)| *row);

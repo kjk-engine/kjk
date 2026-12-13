@@ -1018,7 +1018,8 @@ party carries that the character can set, in 2 s, standing still. A
 character can set a kit when its best possible check reaches the kit's
 `setdc` (`traps::lay_reach`). If it can set none, the deadliest kit is
 tried. A hostile trap the party has
-detected (Awareness) is drawn as its `traps.2da` model posed as its own
+detected (Awareness), and any trap of the party's faction or a faction
+friendly to it, is drawn as its `traps.2da` model posed as its own
 `detect` clip ends, with the dome over its 1.5 m trigger raised
 (`made::track_mines`). A mine the party laid, on the floor or on a lock,
 is drawn the same way, with the same dome. KOTOR 2 plays the `detect` clip
@@ -1031,7 +1032,9 @@ alike, whichever way the facet faces. In daylight the dome is pale sand. In
 a dim place it is a faint pink, and with no light at all it is red. The model turns the dome blue
 only in its `deactivate` clip, which KOTOR plays for a mine that is
 disarmed or recovered. kjk does not play that clip yet. The mine itself is
-grenade-sized. Disarm and Recover are on the use menu.
+grenade-sized. Recover is on the use menu, and Disarm too for a mine that
+is hostile to the party. A mine of the party's faction or a friendly one
+may only be recovered.
 A mine keeps the Demolitions its setter had as it set it (TSL's
 `OwnerDemolitionsSkill`, the total rank then: `TrapState::owner_demolitions`):
 its trap script reads it (`GetOwnerDemolitionsSkill`), and a mine set on a

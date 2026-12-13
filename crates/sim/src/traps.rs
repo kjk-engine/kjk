@@ -91,24 +91,6 @@ pub fn laid_kit(
     })
 }
 
-/// The kit a character lays next, as the lay picks it (`laid_kit`): the
-/// deadliest kit the character can set. `worn` is the character's own
-/// sheet, and `fighter` holds what changes it at `now_ms`. The catalog and
-/// `traps.2da` are those of `level`.
-pub fn next_kit(
-    goods: &crate::inventory::Goods,
-    level: &crate::Level,
-    (worn, fighter): (&crate::combat::sheet::Sheet, &crate::combat::Fighter),
-    now_ms: u64,
-    book: &rules::RuleBook,
-) -> Option<LaidKit> {
-    let (library, module) = level.scripts().zip(level.module())?;
-    let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
-    let in_combat = fighter.in_combat(now_ms);
-    let reach = character_reach(Some(library), (worn, &now), in_combat, book);
-    laid_kit(goods, library.items(), &module.traps, reach)
-}
-
 /// A `traps.2da` row.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TrapRow {
@@ -306,25 +288,6 @@ pub fn lay_reach_with_rules(
 ) -> i16 {
     let best_roll = in_combat.then(|| book.interaction.checks.die.min(255) as u8);
     lay_sum(total, base_ranks, best_roll, book)
-}
-
-/// A character's best check to lay a mine (`lay_reach`), or none when it
-/// cannot use Demolitions (`stealth::total`). `worn` is the character's own
-/// sheet, and `now` is the sheet as its effects and items leave it.
-pub fn character_reach(
-    library: Option<&crate::script::Library>,
-    (worn, now): (&crate::combat::sheet::Sheet, &crate::combat::sheet::Sheet),
-    in_combat: bool,
-    book: &rules::RuleBook,
-) -> Option<i16> {
-    use crate::combat::sheet::skills::DEMOLITIONS;
-    let total = crate::stealth::total(library, worn, now, DEMOLITIONS)?;
-    Some(lay_reach_with_rules(
-        total,
-        worn.skills[DEMOLITIONS],
-        in_combat,
-        book,
-    ))
 }
 
 /// Whether a creature walking in springs a trap: hostile (`standing`
