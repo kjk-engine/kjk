@@ -9504,8 +9504,16 @@ fn place<T: Transforms>(
             // Two blades in a stance keep the pose they have from outside:
             // brought into view, both were held straight out before the
             // eyes. Their blocks and parries are brought into view.
-            // The JA pose's share left under the clips laid over it in turn.
-            let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
+            // The JA pose's share left under the whole-body clips laid over it
+            // in turn (including a standing unarmed finisher or kick charge),
+            // and the share left on the upper body / head under upper-body
+            // unarmed clips as well.
+            let under: f32 = shown
+                .iter()
+                .map(|&(_, _, weight)| 1.0 - weight)
+                .chain(punched[0].map(|(_, _, weight)| 1.0 - weight))
+                .product();
+            let head_under: f32 = under * punched[1].map_or(1.0, |(_, _, weight)| 1.0 - weight);
             let dual_stance = in_stance && style == Some(Style::Dual);
             let steady = eye.is_some()
                 && at.alive
@@ -9769,7 +9777,7 @@ fn place<T: Transforms>(
             // turns to whom it looks at in a conversation.
             let level = Hold {
                 heading: None,
-                share: under,
+                share: head_under,
                 alive: at.alive,
                 crouched: crouches(&at.state),
                 armed,
