@@ -346,6 +346,8 @@ pub struct LoadedScene {
     pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
     pub water_sdf: Option<(bevy::image::Image, crate::water_sdf::WaterSdfParams)>,
+    /// The area's rain occlusion map, made off the main thread.
+    pub rain_map: Option<Arc<crate::rain::RainMap>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -3917,6 +3919,7 @@ pub fn module_scene_with(
         stored_lightmaps,
         fitted_lights: None,
         water_sdf: None,
+        rain_map: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -3992,6 +3995,9 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
+    // Only an area whose look file has rain has a rain map (`rain::wanted`).
+    scene.rain_map = crate::rain::build(&scene);
+    laps.lap("rain map");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()
     {
