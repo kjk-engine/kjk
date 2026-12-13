@@ -124,6 +124,12 @@ struct ShapeVertex {
     top: bool,
     /// A real mesh's own normal, in the template's space (Z up).
     normal: Option<Vec3>,
+    /// The frond or leaf of a real mesh it belongs to (`find_fronds`): x a
+    /// number from 0 to 1 that the frond's vertices share, y how far along
+    /// the frond it is (0 its root, 1 its farthest point), z how much it
+    /// flutters (0 to 1), w the frond's length as a share of the plant's
+    /// height. All 0 on cards and blades.
+    frond: Vec4,
 }
 
 /// The shapes a tuft can take and how they are drawn.
@@ -184,6 +190,9 @@ const KIND_LIE: u32 = 64;
 /// A plant of the flora, shaded by its kind's `flora::Shading`. The
 /// prototype shapes (`Shape`) are not.
 const KIND_SHADED: u32 = 128;
+/// A real mesh whose fronds and leaves each sway on their own
+/// (`flora::Sway`, `find_fronds`).
+const KIND_FRONDS: u32 = 256;
 
 /// A kind of plant as `grass.wesl`'s `Kind` reads it.
 #[derive(Clone, Copy, Debug)]
@@ -214,6 +223,8 @@ struct KindGpu {
     floor: f32,
     /// How it is shaded (`KIND_SHADED`).
     shading: crate::flora::Shading,
+    /// How its fronds move (`KIND_FRONDS`).
+    sway: crate::flora::Sway,
 }
 
 /// KOTOR's grass is whole to 15 m and gone at 30 m (`grass::NEAR_M`,
@@ -236,6 +247,7 @@ impl Default for KindGpu {
             top_cell: 0,
             floor: 0.0,
             shading: crate::flora::Shading::default(),
+            sway: crate::flora::Sway::default(),
         }
     }
 }
@@ -380,6 +392,7 @@ fn carpet_card(angle: f32, out: &mut Vec<ShapeVertex>) {
         ground: true,
         top: false,
         normal: None,
+        frond: Vec4::ZERO,
     };
     out.extend([
         at(0.0, 0.0),
@@ -409,6 +422,7 @@ fn card(angle: f32, width: f32, rows: usize, bow: f32, lean: f32, out: &mut Vec<
                 ground: false,
                 top: false,
                 normal: None,
+                frond: Vec4::ZERO,
             };
             (at(-1.0, 0.0), at(1.0, 1.0))
         })
@@ -450,6 +464,7 @@ fn blade(
             ground: false,
             top: false,
             normal: None,
+            frond: Vec4::ZERO,
         };
         pairs.push((v(-1.0), v(1.0)));
     }
@@ -467,6 +482,7 @@ fn blade(
             ground: false,
             top: false,
             normal: None,
+            frond: Vec4::ZERO,
         },
     ]);
 }
@@ -483,6 +499,7 @@ fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>
             ground: false,
             top: false,
             normal: None,
+            frond: Vec4::ZERO,
         });
         template.resize(vertices, last);
     }
@@ -568,6 +585,7 @@ fn clumps(path: &std::path::Path) -> Option<Vec<Vec<ShapeVertex>>> {
                         ground: false,
                         top: false,
                         normal: None,
+                        frond: Vec4::ZERO,
                     }
                 })
                 .collect()
@@ -622,6 +640,7 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
         ground: false,
         top: true,
         normal: None,
+        frond: Vec4::ZERO,
     };
     out.extend([
         at(0.0, 0.0),
@@ -645,7 +664,8 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
     let read = clock.elapsed();
     let (mut points, mut uvs, mut normals) =
         (Vec::<Vec3>::new(), Vec::<Vec2>::new(), Vec::<Vec3>::new());
-    let mut objects: Vec<Vec<ShapeVertex>> = Vec::new();
+    // Each object's triangles, and each corner's point in the file.
+    let mut objects: Vec<(Vec<ShapeVertex>, Vec<usize>)> = Vec::new();
     let height = height.max(0.01);
     for line in text.lines() {
         let mut words = line.split_whitespace();
@@ -655,7 +675,7 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
                 .collect()
         };
         match line.split_whitespace().next() {
-            Some("o") => objects.push(Vec::new()),
+            Some("o") => objects.push((Vec::new(), Vec::new())),
             Some("v") => {
                 let n = numbers(4);
                 points.push(Vec3::new(n[1], n[2], n[3]));
@@ -669,7 +689,7 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
                 normals.push(Vec3::new(n[1], n[2], n[3]).normalize_or(Vec3::Z));
             }
             Some("f") => {
-                let corners: Vec<ShapeVertex> = line
+                let corners: Vec<(ShapeVertex, usize)> = line
                     .split_whitespace()
                     .skip(1)
                     .filter_map(|w| {
@@ -679,33 +699,50 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
                                 .filter(|i| *i > 0)
                                 .map(|i| i - 1)
                         };
-                        let p = points.get(index(parts.next())?)?;
+                        let point = index(parts.next())?;
+                        let p = points.get(point)?;
                         let t = index(parts.next()).and_then(|i| uvs.get(i)).copied();
                         let n = index(parts.next()).and_then(|i| normals.get(i)).copied();
                         let up = (p.z / height).max(0.0);
-                        Some(ShapeVertex {
-                            place: *p / height,
-                            sway: if lie { 0.0 } else { up },
-                            uv: t.unwrap_or(Vec2::ZERO),
-                            shade: 1.0,
-                            ground: false,
-                            top: false,
-                            normal: Some(n.unwrap_or(Vec3::Z)),
-                        })
+                        Some((
+                            ShapeVertex {
+                                place: *p / height,
+                                sway: if lie { 0.0 } else { up },
+                                uv: t.unwrap_or(Vec2::ZERO),
+                                shade: 1.0,
+                                ground: false,
+                                top: false,
+                                normal: Some(n.unwrap_or(Vec3::Z)),
+                                frond: Vec4::ZERO,
+                            },
+                            point,
+                        ))
                     })
                     .collect();
                 if objects.is_empty() {
-                    objects.push(Vec::new());
+                    objects.push((Vec::new(), Vec::new()));
                 }
-                let object = objects.last_mut().expect("pushed above");
+                let (object, ids) = objects.last_mut().expect("pushed above");
                 for k in 1..corners.len().saturating_sub(1) {
-                    object.extend([corners[0], corners[k], corners[k + 1]]);
+                    for (v, id) in [corners[0], corners[k], corners[k + 1]] {
+                        object.push(v);
+                        ids.push(id);
+                    }
                 }
             }
             _ => {}
         }
     }
-    objects.retain(|o| !o.is_empty());
+    objects.retain(|(o, _)| !o.is_empty());
+    let objects: Vec<Vec<ShapeVertex>> = objects
+        .into_iter()
+        .map(|(mut object, ids)| {
+            if !lie {
+                find_fronds(&mut object, &ids);
+            }
+            object
+        })
+        .collect();
     info!(
         "flora timing: mesh {}: read {} ms, parse {} ms",
         path.display(),
@@ -713,6 +750,160 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
         (clock.elapsed() - read).as_millis()
     );
     (!objects.is_empty()).then_some(objects)
+}
+
+/// A part of a plant whose lowest point stands higher than this share of
+/// the plant's height floats: it joins the part nearest to it.
+const FROND_ROOTED: f32 = 0.12;
+/// A floating part is matched to its neighbour by at most this many of its
+/// points.
+const FROND_PROBES: usize = 96;
+/// A frond's middle line is found in this many steps from root to tip.
+const FROND_STEPS: usize = 8;
+
+/// The fronds and leaves of one variant of a real mesh, a list of
+/// triangles whose corners are the file's points `ids`: each vertex's
+/// `ShapeVertex::frond`. A frond is a connected part of the mesh: corners
+/// of one triangle and corners of one point of the file belong together.
+/// Fronds that only touch, as at a fern's root, stay apart. A part that floats (its lowest point above
+/// `FROND_ROOTED`), such as a leaf blade apart from its stem, joins the part
+/// nearest to it. A frond's root is its lowest point. How far along it a
+/// vertex is is its distance from the root against the frond's farthest
+/// point. A vertex flutters more toward the tip and the further it is from
+/// the frond's middle line, which follows the frond's points in
+/// `FROND_STEPS` steps from root to tip.
+fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
+    let n = template.len().min(ids.len());
+    if n < 3 {
+        return;
+    }
+    fn root_of(parent: &mut [usize], mut a: usize) -> usize {
+        while parent[a] != a {
+            parent[a] = parent[parent[a]];
+            a = parent[a];
+        }
+        a
+    }
+    fn join(parent: &mut [usize], a: usize, b: usize) {
+        let (ra, rb) = (root_of(parent, a), root_of(parent, b));
+        if ra != rb {
+            parent[ra] = rb;
+        }
+    }
+    let mut parent: Vec<usize> = (0..n).collect();
+    for t in 0..n / 3 {
+        join(&mut parent, 3 * t, 3 * t + 1);
+        join(&mut parent, 3 * t, 3 * t + 2);
+    }
+    let mut first_of_point = std::collections::HashMap::new();
+    for (c, id) in ids.iter().enumerate().take(n) {
+        let first = *first_of_point.entry(*id).or_insert(c);
+        join(&mut parent, c, first);
+    }
+    let tallest = template[..n]
+        .iter()
+        .map(|v| v.place.z)
+        .fold(0.0f32, f32::max)
+        .max(1e-4);
+    // Each part's corners; then the floating parts join their neighbours.
+    let parts = |parent: &mut Vec<usize>| {
+        let mut parts: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+        for c in 0..n {
+            parts.entry(root_of(parent, c)).or_default().push(c);
+        }
+        let mut parts: Vec<Vec<usize>> = parts.into_values().collect();
+        parts.sort_by_key(|corners| corners[0]);
+        parts
+    };
+    let lowest = |corners: &[usize]| {
+        corners
+            .iter()
+            .map(|&c| template[c].place.z)
+            .fold(f32::MAX, f32::min)
+    };
+    for part in parts(&mut parent) {
+        if lowest(&part) <= FROND_ROOTED * tallest {
+            continue;
+        }
+        let me = root_of(&mut parent, part[0]);
+        let stride = part.len().div_ceil(FROND_PROBES).max(1);
+        let mut best = (f32::MAX, None);
+        for &probe in part.iter().step_by(stride) {
+            let p = template[probe].place;
+            for (c, v) in template[..n].iter().enumerate() {
+                let d = v.place.distance_squared(p);
+                if d < best.0 && root_of(&mut parent, c) != me {
+                    best = (d, Some(c));
+                }
+            }
+        }
+        if let (_, Some(c)) = best {
+            join(&mut parent, part[0], c);
+        }
+    }
+    for (number, frond) in parts(&mut parent).into_iter().enumerate() {
+        let root = frond
+            .iter()
+            .map(|&c| template[c].place)
+            .min_by(|a, b| a.z.total_cmp(&b.z))
+            .unwrap_or(Vec3::ZERO);
+        let length = frond
+            .iter()
+            .map(|&c| template[c].place.distance(root))
+            .fold(0.0f32, f32::max)
+            .max(1e-4);
+        let along = |c: usize| (template[c].place.distance(root) / length).clamp(0.0, 1.0);
+        // The middle line: the mean point of each step along the frond.
+        let mut sums = [(Vec3::ZERO, 0.0f32); FROND_STEPS];
+        for &c in &frond {
+            let step = ((along(c) * FROND_STEPS as f32) as usize).min(FROND_STEPS - 1);
+            sums[step].0 += template[c].place;
+            sums[step].1 += 1.0;
+        }
+        let mut middle = [root; FROND_STEPS];
+        let mut last = root;
+        for (step, (sum, count)) in sums.iter().enumerate() {
+            if *count > 0.0 {
+                last = *sum / *count;
+            }
+            middle[step] = last;
+        }
+        let middle_at = |a: f32| {
+            let x = (a * FROND_STEPS as f32 - 0.5).clamp(0.0, (FROND_STEPS - 1) as f32);
+            let k = (x as usize).min(FROND_STEPS - 2);
+            middle[k].lerp(middle[k + 1], x - k as f32)
+        };
+        let off = |c: usize| template[c].place.distance(middle_at(along(c)));
+        let widest = frond
+            .iter()
+            .map(|&c| off(c))
+            .fold(0.0f32, f32::max)
+            .max(1e-4);
+        let seed = {
+            let mut h = (number as u32).wrapping_mul(0x9e37_79b9) ^ 0x85eb_ca6b;
+            h ^= h >> 15;
+            h = h.wrapping_mul(0x2c1b_3c6d);
+            h ^= h >> 12;
+            (h >> 8) as f32 / 16_777_216.0
+        };
+        let measured: Vec<(usize, Vec4)> = frond
+            .iter()
+            .map(|&c| {
+                let a = along(c);
+                let flutter = (0.35 + 0.65 * off(c) / widest) * smooth(0.15, 0.9, a);
+                (c, Vec4::new(seed, a, flutter, length))
+            })
+            .collect();
+        for (c, measure) in measured {
+            template[c].frond = measure;
+        }
+    }
+}
+
+/// 0 below `low`, 1 above `high`, and a smooth step between.
+fn smooth(low: f32, high: f32, x: f32) -> f32 {
+    let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// Blades made here for a plant of the flora (`flora::KindShape::Blades`):
@@ -1078,6 +1269,7 @@ impl Shapes {
                 top_cell: kind.top_cell.unwrap_or(0),
                 floor: kind.floor,
                 shading: kind.shading,
+                sway: kind.sway,
                 ..KindGpu::default()
             };
             gpu.flags |= KIND_SHADED;
@@ -1112,7 +1304,7 @@ impl Shapes {
                     gpu.high = colour;
                     gpu.height = tall;
                     gpu.width = tall;
-                    gpu.flags |= KIND_MESH | KIND_WIDEN | if *lie { KIND_LIE } else { 0 };
+                    gpu.flags |= KIND_MESH | KIND_WIDEN | if *lie { KIND_LIE } else { KIND_FRONDS };
                     // A piece that lies on the ground keeps its own look.
                     if *lie {
                         gpu.flags &= !KIND_SHADED;
@@ -1373,7 +1565,12 @@ impl Shapes {
                 k.floor,
             ]);
             let shading = k.shading;
-            put(&[shading.occlusion, shading.round, shading.through, shading.tips]);
+            put(&[
+                shading.occlusion,
+                shading.round,
+                shading.through,
+                shading.tips,
+            ]);
             put(&[shading.vary, 0.0, 0.0, 0.0]);
             put(&[shading.relief, shading.sheen, shading.back, 0.0]);
             put(&[
@@ -1382,6 +1579,9 @@ impl Shapes {
                 shading.back_tint[2],
                 shading.back_bright,
             ]);
+            let sway = k.sway;
+            put(&[sway.lean, sway.bend, sway.speed, sway.spread]);
+            put(&[sway.flutter, sway.flutter_speed, 0.0, 0.0]);
         }
         for template in &self.templates {
             let measures = plant_measures(template);
@@ -1404,6 +1604,10 @@ impl Shapes {
                     m.up,
                     m.reach,
                     m.tip,
+                    v.frond.x,
+                    v.frond.y,
+                    v.frond.z,
+                    v.frond.w,
                 ]);
             }
         }
@@ -2379,9 +2583,73 @@ mod tests {
         let (_, _, up_slope) = at(32, 14);
         assert_eq!(middle, 255, "the middle is the highest");
         assert!(edge < 200, "the edge is low: {edge}");
-        assert!(right_slope < -20, "the height falls toward the right edge: {right_slope}");
+        assert!(
+            right_slope < -20,
+            "the height falls toward the right edge: {right_slope}"
+        );
         assert!(up_slope > 20, "and rises from the bottom edge: {up_slope}");
         assert_eq!(at(2, 2).0, 0, "outside the leaf is flat");
+    }
+
+    #[test]
+    fn each_frond_is_found_and_a_floating_leaf_joins_its_stem() {
+        let at = |x: f32, y: f32, z: f32| ShapeVertex {
+            place: Vec3::new(x, y, z),
+            sway: z,
+            uv: Vec2::ZERO,
+            shade: 1.0,
+            ground: false,
+            top: false,
+            normal: Some(Vec3::Z),
+            frond: Vec4::ZERO,
+        };
+        // Two thin fronds from the ground, as strips of two triangles, and
+        // a leaf that floats just past the second frond's tip.
+        let strip = |dx: f32, dy: f32, from: f32, to: f32| {
+            let (a, b) = (
+                at(dx * from, dy * from, from),
+                at(dx * from + 0.02, dy * from, from),
+            );
+            let (c, d) = (at(dx * to, dy * to, to), at(dx * to + 0.02, dy * to, to));
+            [a, b, c, b, d, c]
+        };
+        let mut plant: Vec<ShapeVertex> = Vec::new();
+        plant.extend(strip(0.5, 0.0, 0.0, 1.0));
+        plant.extend(strip(-0.5, 0.0, 0.0, 0.6));
+        plant.extend(strip(-0.5, 0.0, 0.62, 0.9));
+        // Each strip numbers its own points, as an OBJ file does: the two
+        // fronds touch at the root but share no point.
+        let ids: Vec<usize> = plant
+            .iter()
+            .enumerate()
+            .map(|(c, v)| {
+                let strip = c / 6;
+                let at = (v.place * 1000.0).round();
+                strip * 1_000_000 + (at.x as i64 + 500) as usize * 1000 + at.z as usize
+            })
+            .collect();
+        find_fronds(&mut plant, &ids);
+        let first = plant[0].frond;
+        let second = plant[6].frond;
+        let leaf = plant[12].frond;
+        assert_ne!(first.x, second.x, "two fronds, two numbers");
+        assert_eq!(
+            second.x, leaf.x,
+            "the floating leaf joins the frond under it"
+        );
+        assert!(plant[..6].iter().all(|v| v.frond.x == first.x));
+        assert!(
+            first.y < 0.01 && plant[2].frond.y > 0.95,
+            "root 0, tip near 1: {first:?}"
+        );
+        assert!(leaf.y > 0.6, "the leaf is far along its frond: {leaf:?}");
+        assert!(first.z < 0.01, "the root does not flutter: {first:?}");
+        assert!(
+            plant[2].frond.z > 0.3,
+            "the tip flutters: {:?}",
+            plant[2].frond
+        );
+        assert!(first.w > 1.0, "the frond's length: {first:?}");
     }
 
     #[test]
@@ -2394,6 +2662,7 @@ mod tests {
             ground: false,
             top: false,
             normal: None,
+            frond: Vec4::ZERO,
         };
         let mut ground = at(0.3, 0.0);
         ground.ground = true;

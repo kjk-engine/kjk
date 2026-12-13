@@ -267,6 +267,15 @@ struct Vertex {
     // The share of the plant's cover taken away at this vertex: the top
     // card, while the camera does not look down on it.
     fade_out: f32,
+    // The share of the wind's lean it takes (`flora::Sway`'s lean), 1 for
+    // grass, cards and blades.
+    lean: f32,
+    // Its frond's sway (`KIND_FRONDS`, `frond_push`): x the frond's phase,
+    // y how far (metres) the frond swings here, z how far it flutters here,
+    // w the flutter's phase here. 0 otherwise.
+    frond: vec4<f32>,
+    // The frond's swing and the flutter, in radians a second.
+    rates: vec2<f32>,
 }
 
 // `Vertex::kind`'s bit for the card that lies on the ground.
@@ -280,6 +289,7 @@ const KIND_TOP: u32 = 16u;
 const KIND_MESH: u32 = 32u;
 const KIND_LIE: u32 = 64u;
 const KIND_SHADED: u32 = 128u;
+const KIND_FRONDS: u32 = 256u;
 
 // A map of the shaped grass's plants, unlit and with no fade. `FLAT_KINDS`
 // draws each kind in its flat colour (the flora file's `map`), and
@@ -365,6 +375,7 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.far2 = grass.shape.y;
     v.flags = 0u;
     v.size = vec2<f32>(0.0);
+    v.lean = 1.0;
     return v;
 }
 } @else {
@@ -382,6 +393,10 @@ struct ShapeVertex {
     // its reach as shares of the plant's, w how far along the plant it
     // stands, from the root to the tips.
     look: vec4<f32>,
+    // Its frond (`grass_blades::find_fronds`): x a number the frond's
+    // vertices share, y how far along the frond it is, z how much it
+    // flutters, w the frond's length as a share of the plant's height.
+    motion: vec4<f32>,
 }
 // A kind of plant (`grass_blades::KindGpu`).
 struct Kind {
@@ -406,6 +421,10 @@ struct Kind {
     // back's tint (rgb) and brightness (w).
     leaf: vec4<f32>,
     back_tint: vec4<f32>,
+    // Its fronds' sway (`flora::Sway`), when `KIND_FRONDS`: x lean, y bend,
+    // z speed, w spread; and `flutter.x` the flutter, `flutter.y` its speed.
+    sway: vec4<f32>,
+    flutter: vec4<f32>,
 }
 struct ShapeList {
     // x vertices a tuft, y shapes, z the sheet's cells across and down (0:
@@ -573,6 +592,25 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.position = tuft.base_yaw.xyz + vec3<f32>(across + lean, (corner.place.z - TUFT_SINK) * tall);
     v.uv = corner.uv.xy;
     v.sway = corner.place.w;
+    v.lean = 1.0;
+    if (flags & KIND_FRONDS) != 0u {
+        // Each frond its own phase, amount and speed, and each plant its
+        // own: three numbers from the frond's and the plant's dice.
+        let m = corner.motion;
+        let pick = fract(m.x * vec3<f32>(1.0, 7.13, 3.71) + dice.xyz);
+        let amount = kind.sway.y * (1.0 + 0.5 * kind.sway.w * (2.0 * pick.y - 1.0));
+        v.lean = kind.sway.x;
+        v.frond = vec4<f32>(
+            6.2831853 * pick.x,
+            amount * m.w * tall * m.y * m.y,
+            kind.flutter.x * tall * m.z,
+            dot(corner.place.xyz, vec3<f32>(37.0, 29.0, 23.0)),
+        );
+        v.rates = 6.2831853 * vec2<f32>(
+            kind.sway.z * (1.0 + 0.3 * kind.sway.w * (2.0 * pick.z - 1.0)),
+            kind.flutter.y * (0.85 + 0.3 * pick.y),
+        );
+    }
     let has_normals = (shape_list.counts.w & 2u) != 0u;
     let on_ground = !has_normals && corner.uv.w > 0.5 && corner.uv.w < 1.5;
     let on_top = !has_normals && corner.uv.w > 1.5;
@@ -757,15 +795,49 @@ fn pushed(base: vec3<f32>, eye: vec3<f32>, sway: f32, seconds: f32) -> vec2<f32>
     return wind * sway * grass.shape.x * gust * near;
 }
 
+// A frond keeps this share of its motion in a still area, and takes the
+// whole of it in a wind of strength 1 (`grass::GrassParams::wind`).
+const FROND_STILL: f32 = 0.35;
+
+/// How far (Bevy's space, metres) the wind moves a vertex of a frond of a
+/// plant at `base`, seen from `eye`, `seconds` into the sway's clock
+/// (`KIND_FRONDS`). The frond swings downwind with the gusts and back, a
+/// little across the wind and up and down, more toward its tip; its
+/// leaflets flutter up and down, faster. Every term is a smooth function of
+/// the vertex's place on its frond, so the mesh does not tear.
+fn frond_push(base: vec3<f32>, eye: vec3<f32>, vertex: Vertex, seconds: f32) -> vec3<f32> {
+    let to_eye = base - eye;
+    let distance2 = dot(to_eye, to_eye);
+    let near2 = grass.shape.z;
+    let near = 1.0 - smoothstep(near2 * SWAY_EASE, near2, distance2);
+    let wind = vec2<f32>(grass.wind.x, -grass.wind.y);
+    let strength = length(wind);
+    let way = select(vec2<f32>(0.70710678), wind / max(strength, 1e-4), strength > 1e-4);
+    let power = mix(FROND_STILL, 1.0, min(strength, 2.0)) * near;
+    let gust = 0.6 + 0.4 * sin(seconds * 1.7 + base.x * 0.3 + base.z * 0.3);
+    let t = seconds * vertex.rates.x + vertex.frond.x;
+    let swing = vertex.frond.y;
+    let down = swing * (0.5 * gust + 0.5 * sin(t));
+    let across = swing * 0.45 * sin(0.71 * t + 2.0);
+    let flutter = vertex.frond.z * sin(seconds * vertex.rates.y + vertex.frond.w + 3.0 * vertex.frond.x);
+    let up = swing * 0.35 * sin(1.37 * t + 0.6) + flutter;
+    let side = vec2<f32>(-way.y, way.x);
+    let flat = way * down + side * (across + 0.4 * flutter);
+    return vec3<f32>(flat.x, up, flat.y) * power;
+}
+
 /// The vertex in the world, swayed, of a cluster at `base`.
 fn swayed(world_from_local: mat4x4<f32>, vertex: Vertex, base: vec3<f32>, eye: vec3<f32>, seconds: f32) -> vec3<f32> {
     var world = mesh_functions::mesh_position_local_to_world(
         world_from_local,
         vec4<f32>(vertex.position, 1.0)
     ).xyz;
-    let push = pushed(base, eye, vertex.sway, seconds);
+    let push = pushed(base, eye, vertex.sway, seconds) * vertex.lean;
     world.x += push.x;
     world.z += push.y;
+    if (vertex.flags & KIND_FRONDS) != 0u {
+        world += frond_push(base, eye, vertex, seconds);
+    }
     return world;
 }
 
