@@ -45,6 +45,7 @@ const GATHER_WALL_CAP: Duration = Duration::from_millis(800);
 const POLL_FAST_INTERVAL: Duration = Duration::from_millis(1500);
 const POLL_MEDIUM_INTERVAL: Duration = Duration::from_secs(5);
 const POLL_SLOW_INTERVAL: Duration = Duration::from_secs(15);
+const POLL_FULL_INTERVAL: Duration = Duration::from_secs(60);
 const POLL_FAST_WINDOW: Duration = Duration::from_secs(120);
 const POLL_MEDIUM_WINDOW: Duration = Duration::from_secs(600);
 const POLL_BACKOFF_MIN_SECS: u64 = 2;
@@ -255,15 +256,15 @@ impl Relay {
                 let mut cursor: u64 = 0;
                 let mut seen_guests: HashSet<u64> = HashSet::new();
                 let mut last_activity = Instant::now();
+                let mut was_full = false;
                 let mut backoff_secs: u64 = 0;
                 while !stop_thread.load(Ordering::Relaxed) {
-                    // Pause polling completely while all guest seats have active P2P routes.
-                    if connected_thread.load(Ordering::Relaxed) >= max_guests {
-                        if sleep_interruptible(&stop_thread, Duration::from_millis(500)) {
-                            return;
-                        }
-                        continue;
+                    let is_full = connected_thread.load(Ordering::Relaxed) >= max_guests;
+                    if was_full && !is_full {
+                        // A guest dropped: resume fast polling immediately for reconnects.
+                        last_activity = Instant::now();
                     }
+                    was_full = is_full;
 
                     let url = format!("{poll_base}/v1/rooms/{poll_code}/poll?after={cursor}");
                     match poll_room(poll_agent, &url, &poll_token) {
@@ -305,6 +306,26 @@ impl Relay {
                             }
                             if got_new {
                                 last_activity = Instant::now();
+                                continue;
+                            }
+                            // While all seats are full, keep a slow 60s heartbeat poll to
+                            // extend room TTL past 3 hours and still wake early if a seat opens.
+                            let full_now = connected_thread.load(Ordering::Relaxed) >= max_guests;
+                            if full_now {
+                                let deadline = Instant::now() + POLL_FULL_INTERVAL;
+                                while Instant::now() < deadline {
+                                    if stop_thread.load(Ordering::Relaxed) {
+                                        return;
+                                    }
+                                    if connected_thread.load(Ordering::Relaxed) < max_guests {
+                                        last_activity = Instant::now();
+                                        break;
+                                    }
+                                    let step = deadline
+                                        .saturating_duration_since(Instant::now())
+                                        .min(Duration::from_millis(200));
+                                    std::thread::sleep(step);
+                                }
                                 continue;
                             }
                             let idle = last_activity.elapsed();
@@ -441,8 +462,10 @@ impl Relay {
     /// Removes a disconnected peer so probing and key state are freed.
     pub fn remove_peer(&mut self, peer_id: u64) {
         self.engine.remove_peer(peer_id);
-        self.connected_peers
-            .store(self.engine.direct_peer_count(), Ordering::Relaxed);
+        self.connected_peers.store(
+            self.engine.direct_peer_count((self.clock)()),
+            Ordering::Relaxed,
+        );
     }
 
     /// Diagnostic status snapshot (STUN address and per-peer routes).
@@ -485,9 +508,10 @@ impl Relay {
                 Err(_) => break,
             }
         }
-        self.engine.poll_timers((self.clock)());
+        let now = (self.clock)();
+        self.engine.poll_timers(now);
         self.connected_peers
-            .store(self.engine.direct_peer_count(), Ordering::Relaxed);
+            .store(self.engine.direct_peer_count(now), Ordering::Relaxed);
         flush_udp(&self.socket, &mut self.engine);
     }
 }

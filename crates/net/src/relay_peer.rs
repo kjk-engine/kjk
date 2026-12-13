@@ -58,6 +58,9 @@ const PUNCH_SLOW_INTERVAL_US: u64 = 1_000_000;
 const PUNCH_MAX_DURATION_US: u64 = 30_000_000;
 const REACTIVE_CHALLENGE_MIN_US: u64 = 250_000;
 const MIGRATION_CHALLENGE_MIN_US: u64 = 1_000_000;
+/// A direct peer silent for >15s is no longer counted as occupying an active seat
+/// for poll throttling, so a dropped guest can reconnect immediately.
+const PEER_ACTIVE_WINDOW_US: u64 = 15_000_000;
 const REPLAY_WINDOW: u64 = 64;
 const MAX_INBOX: usize = 256;
 const MAX_OUTBOX: usize = 512;
@@ -384,6 +387,7 @@ struct RelayPeerState {
     /// Outstanding `PUNCH_PING` challenge nonces (`(nonce, pinned_addr)`).
     pending_nonces: VecDeque<([u8; 8], Option<SocketAddr>)>,
     last_challenge_at: Option<NetTime>,
+    last_rx_at: NetTime,
     punch_started: NetTime,
     punch_attempts: u8,
     next_punch_at: Option<NetTime>,
@@ -591,6 +595,7 @@ impl RelayEngine {
             direct_active: None,
             pending_nonces: VecDeque::with_capacity(MAX_PENDING_NONCES),
             last_challenge_at: None,
+            last_rx_at: now,
             punch_started: now,
             punch_attempts: 0,
             next_punch_at,
@@ -760,11 +765,14 @@ impl RelayEngine {
         self.peers.get(&peer_id).map(|p| p.route)
     }
 
-    /// Number of peers that currently have a validated direct route.
-    pub fn direct_peer_count(&self) -> usize {
+    /// Number of peers with a validated direct route that received authenticated
+    /// traffic within the last 15 seconds.
+    pub fn direct_peer_count(&self, now: NetTime) -> usize {
         self.peers
             .values()
-            .filter(|p| p.direct_active.is_some())
+            .filter(|p| {
+                p.direct_active.is_some() && now.since(p.last_rx_at) < PEER_ACTIVE_WINDOW_US
+            })
             .count()
     }
 
@@ -848,6 +856,7 @@ impl RelayEngine {
             && let Some((kind, verified_wire_id, nonce)) = peer.crypto.verify_punch(bytes)
             && verified_wire_id == peer.wire_peer_id
         {
+            peer.last_rx_at = now;
             match kind {
                 PUNCH_PING => {
                     // Always answer a valid authenticated Ping with a Pong echoing its nonce.
@@ -901,6 +910,7 @@ impl RelayEngine {
         let Some(plaintext) = peer.crypto.open(bytes) else {
             return;
         };
+        peer.last_rx_at = now;
         // Never overwrite `direct_active` on a passive packet; if the peer has no
         // route yet or its NAT rebound to a new address, send a rate-limited
         // challenge PING pinned to `from` and switch only once PONG returns.

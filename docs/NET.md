@@ -252,8 +252,9 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   `services/relay-signal/` (`https://relay.kjkengine.com`, running on
   Cloudflare Workers Free Plan). The Worker only swaps STUN/LAN UDP candidates
   and ephemeral X25519 public keys via instant short-polls with adaptive
-  backoff (`1.5s -> 5s -> 15s`, paused while all guest seats are filled, zero
-  SQLite writes on polls, ~1 room TTL write per 90 minutes); zero gameplay
+  backoff (`1.5s -> 5s -> 15s`, and a 60s heartbeat while all guest seats are
+  active so room TTL extends and dropped guests can reconnect, zero SQLite
+  writes on polls, ~1 room TTL write per 90 minutes); zero gameplay
   traffic touches it, and no TURN relay is used. Both peers discover their
   public UDP endpoint via `stun.cloudflare.com:3478` (no port forwarding
   required) and perform directional challenge-nonce UDP hole-punching (`KJKP`),

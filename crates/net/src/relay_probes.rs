@@ -335,10 +335,12 @@ pub fn probes() -> Probes {
         host.on_udp(t, rebound_guest, pkt);
     }
     let migrated_after_pong = host.peer_route(1) == Some(RouteKind::Direct(rebound_guest));
+    let active_now = host.direct_peer_count(t) == 1;
+    let idle_after_drop = host.direct_peer_count(t.plus(16_000_000)) == 0;
 
     probes.check(
         "relay: NAT rebind migrates Direct route only after pinned challenge Pong",
-        "decrypts rebound packet, challenges new addr, blocks spoofed Pong, migrates on verified Pong",
+        "decrypts rebound packet, challenges new addr, blocks spoofed Pong, migrates on verified Pong, drops idle peer count",
         rebind_payload
             .as_ref()
             .map(|d| d.bytes.as_slice())
@@ -346,9 +348,11 @@ pub fn probes() -> Probes {
             && stayed_before_pong
             && saw_challenge
             && spoof_migration_blocked
-            && migrated_after_pong,
+            && migrated_after_pong
+            && active_now
+            && idle_after_drop,
         format!(
-            "stayed={stayed_before_pong} challenge={saw_challenge} spoof_blocked={spoof_migration_blocked} migrated={migrated_after_pong} route={:?}",
+            "stayed={stayed_before_pong} challenge={saw_challenge} spoof_blocked={spoof_migration_blocked} migrated={migrated_after_pong} active={active_now} idle_drop={idle_after_drop} route={:?}",
             host.peer_route(1)
         ),
     );

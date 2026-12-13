@@ -11,8 +11,9 @@ unlimited) and X25519 + ChaCha20-Poly1305 encryption.
   bills usage without a cap.)
 - **Zero gameplay traffic touches this Worker:** It only swaps STUN/LAN UDP
   candidates and ephemeral X25519 public keys. Hosts use instant short-polls
-  with adaptive backoff (`1.5s -> 5s -> 15s`, paused completely while all seats
-  are filled), zero Durable Object wall-clock sleep, in-memory `ops` rate
+  with adaptive backoff (`1.5s -> 5s -> 15s`, and a 60s heartbeat while all
+  seats are active so room TTL extends and dropped guests can reconnect), zero
+  Durable Object wall-clock sleep, in-memory `ops` rate
   limiting, and lazy room TTL writes (~1 SQLite write per 90 minutes).
 - **Threat model & privacy:** Public keys are exchanged through this Worker
   without out-of-band fingerprint verification, so encryption protects against
