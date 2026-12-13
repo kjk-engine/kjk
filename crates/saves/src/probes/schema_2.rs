@@ -11,11 +11,12 @@
 //!   local;
 //! - restored over a module the party had been in, with a creature added
 //!   to the module since, the world queues no spawn script of the
-//!   placements the story had and no module load script. The added
-//!   creature's spawn script waits. The flag `GetLoadFromSaveGame` reads is
-//!   set. The module's entry script waits for the companion played, and the
-//!   area's for it and for the other companion. The trigger destroyed has
-//!   no object;
+//!   placements the story had. The module's load script waits, as K1 runs
+//!   it on every load, and so does the added creature's spawn script. The
+//!   flag `GetLoadFromSaveGame` reads is set. The module's entry script
+//!   waits for the companion played, and the area's for it and for the
+//!   other companion, and for no creature that was already there. The
+//!   trigger destroyed has no object;
 //! - restored over a module the party had not been in, every spawn script
 //!   and the module's load script wait, and the flag is not set;
 //! - a story asking the party to arrive at a waypoint puts the leader on
@@ -295,7 +296,7 @@ fn resumes(base: &Story, level: &sim::Level) -> Result<String, String> {
             "the newcomer's spawn script",
             resumed.waits(&spawn_script(NEWCOMER)),
         ),
-        ("no module load script", !resumed.waits(MODULE_LOAD)),
+        ("the module load script", resumed.waits(MODULE_LOAD)),
         (
             "the module's entry script for the companion played",
             played.is_some() && resumed.entering(MODULE_ENTER) == [played],

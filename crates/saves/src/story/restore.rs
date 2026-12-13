@@ -8,11 +8,12 @@
 //! (`SimWorld::from_snapshot`), as a save loads.
 //!
 //! When the party had been in the module before (its spawns ran), the
-//! restore resumes it as a save loads it. The placements the story's
-//! module had do not run their spawn scripts again, the module's load
-//! script does not run, and `GetLoadFromSaveGame` returns 1 to the entry
-//! scripts of the first step. A placement the module gained since the
-//! story was written comes alive as on a first visit.
+//! restore resumes it as a save loads it. The module's load script and
+//! its entry script run, and so does the area's entry script for the
+//! player. The placements the story's module had do not run their spawn
+//! scripts again, and `GetLoadFromSaveGame` returns 1 to the scripts of
+//! the first step. A placement the module gained since the story was
+//! written comes alive as on a first visit.
 //!
 //! Each module left is a stash entry the next arrival there reconciles
 //! with its placements (`sim::reconcile`): its roster names, at their
@@ -36,7 +37,7 @@ use sim::motion::{MotionState, UNIT};
 use sim::reconcile::{Origin, Renumber, renumber};
 use sim::script::party::{Kept, Npc, PUPPETS_JOINED, Puppet, Tutorials};
 use sim::script::xp::SWITCHED_OUT;
-use sim::script::{AREA, Holder, Hook, MODULE, Pending, State};
+use sim::script::{AREA, Holder, Hook, Pending, State};
 use sim::{
     EntityState, Guests, Kind, ObjectState, Place, Seat, SimId, SimWorld, Snapshot, Spawned,
     Stashed, WorldConfig,
@@ -856,16 +857,20 @@ impl Restore<'_> {
         }
     }
 
-    /// The module resumed, as a save of it loads. The placements the
-    /// story's module had do not run their spawn scripts again: every
-    /// placement but those the module gained since (`Renumber::added`),
-    /// which come alive as on a first visit. The module's load script does
-    /// not run, and `GetLoadFromSaveGame` returns 1 to the entry scripts of
-    /// the first step (`State::load_from_save`).
+    /// The module resumed, as a save of it loads. K1 queues the module's
+    /// load script, the module's entry script and the area's entry script
+    /// for the player on every load, and those stay queued. The placements
+    /// the story's module had do not run their spawn scripts again, and the
+    /// area's entry script does not run for a creature that was already
+    /// there. Both apply to every placement but those the module gained
+    /// since (`Renumber::added`), which come alive as on a first visit.
+    /// `GetLoadFromSaveGame` returns 1 to the scripts of the first step
+    /// (`State::load_from_save`), the area's entry script for the player
+    /// among them.
     fn resume(&mut self, moved: Option<&Renumber>) {
         let placed = self.level.placed();
         let added = moved.map_or(&[][..], |moved| moved.added.as_slice());
-        let spawns: BTreeMap<u32, &str> = self
+        let there: BTreeMap<u32, Option<&str>> = self
             .snapshot
             .entities
             .iter()
@@ -876,18 +881,22 @@ impl Restore<'_> {
                 let facts = placed
                     .get(number as usize)
                     .filter(|_| !added.contains(&number))?;
-                Some((entity.id.0, Hook::Spawn.of(facts)?))
+                Some((entity.id.0, Hook::Spawn.of(facts)))
             })
             .collect();
-        let load = self
+        let enter = self
             .level
             .module()
-            .and_then(|module| Hook::ModuleLoad.in_scripts(Holder::Module, &module.module_scripts));
+            .and_then(|module| Hook::Enter.in_scripts(Holder::Area, &module.area_scripts));
         self.state.pending.retain(|pending| {
             let script = Some(pending.script.as_str());
-            let spawn = spawns.get(&pending.caller.0).copied() == script;
-            let loads = pending.caller == MODULE && pending.entering.is_none() && load == script;
-            !spawn && !loads
+            let spawn = there.get(&pending.caller.0).copied().flatten() == script;
+            let entered = pending.caller == AREA
+                && enter == script
+                && pending
+                    .entering
+                    .is_some_and(|who| there.contains_key(&who.0));
+            !spawn && !entered
         });
         self.state.load_from_save = true;
     }
