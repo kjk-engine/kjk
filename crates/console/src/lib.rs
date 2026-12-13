@@ -27,7 +27,7 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-pub use path::{CameraPath, PathKey};
+pub use path::{CameraPath, PathKey, RainRamp};
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
 };
@@ -129,15 +129,21 @@ impl AudioMarks {
     }
 }
 
-/// The film clock (seconds), which `path` plays on: it starts at 0 when
-/// `path` runs, starts again at 0 on a film's first frame, and moves with
-/// the game's time. `None` before `path` has run.
+/// The film clock (seconds), which `path` and `rain` play on: it starts at
+/// 0 when either of them runs, starts again at 0 on a film's first frame,
+/// and moves with the game's time. `None` while neither plays.
 #[derive(Resource, Default, Debug)]
 pub struct Timeline(pub Option<f64>);
 
 /// The path `path` set the camera on, if any.
 #[derive(Resource, Default, Debug)]
 pub struct PathPlaying(pub Option<CameraPath>);
+
+/// The rain `rain` set, if any. While there is one, it alone sets how hard
+/// it rains in an area whose look file has a weather profile, whatever the
+/// weather's roll gives.
+#[derive(Resource, Default, Debug)]
+pub struct RainSet(pub Option<RainRamp>);
 
 /// A camera placement the scene applies on its next frame, then clears.
 #[derive(Resource, Default, Debug)]
@@ -226,6 +232,7 @@ impl Plugin for ConsolePlugin {
         .init_resource::<CameraRequest>()
         .init_resource::<Timeline>()
         .init_resource::<PathPlaying>()
+        .init_resource::<RainSet>()
         .insert_resource(AnimationTime(
             std::env::var("KJK_ANIM_HOLD")
                 .ok()
@@ -344,11 +351,18 @@ struct Active {
 struct Recording {
     started: Instant,
     times: Vec<u128>,
-    frames: std::sync::mpsc::Sender<Image>,
+    frames: std::sync::mpsc::SyncSender<Image>,
     /// Frames written so far, and the size of the first.
     written: Arc<AtomicUsize>,
     size: Arc<std::sync::Mutex<Option<UVec2>>>,
+    /// The first frame that could not be converted or written.
+    failed: Arc<std::sync::Mutex<Option<String>>>,
 }
+
+/// The most frames a film holds in memory before they are written. A
+/// frame captured beyond them waits until one is written, so a long film
+/// never fills the memory (a 1080p frame is about 8 MB).
+const QUEUED_FRAMES: usize = 8;
 
 /// A film on its own clock (`Command::FilmFrames`): its frames so far.
 struct Stepped {
@@ -363,36 +377,53 @@ impl Recording {
     /// A recording whose frames go to `path` as raw RGB, one after another,
     /// on a thread of its own (encoding a frame takes longer than one).
     fn new(path: PathBuf) -> Recording {
-        let (frames, incoming) = std::sync::mpsc::channel::<Image>();
+        let (frames, incoming) = std::sync::mpsc::sync_channel::<Image>(QUEUED_FRAMES);
         let written = Arc::new(AtomicUsize::new(0));
         let size = Arc::new(std::sync::Mutex::new(None));
-        let (count, first) = (written.clone(), size.clone());
+        let failed = Arc::new(std::sync::Mutex::new(None));
+        let (count, first, failure) = (written.clone(), size.clone(), failed.clone());
         std::thread::spawn(move || {
             use std::io::Write as _;
-            let file = std::fs::File::create(&path).map(std::io::BufWriter::new);
-            let mut file = match file {
-                Ok(file) => Some(file),
+            let fail = |why: String| {
+                error!(target: "console", "{}: {why}", path.display());
+                failure
+                    .lock()
+                    .expect("the recording's failure")
+                    .get_or_insert(why);
+            };
+            let mut file = match std::fs::File::create(&path) {
+                Ok(file) => Some(std::io::BufWriter::new(file)),
                 Err(error) => {
-                    error!(target: "console", "{}: {error}", path.display());
+                    fail(error.to_string());
                     None
                 }
             };
-            for image in incoming {
-                if let (Some(out), Ok(image)) = (file.as_mut(), image.try_into_dynamic()) {
-                    let rgb = image.to_rgb8();
-                    first
-                        .lock()
-                        .expect("the recording's size")
-                        .get_or_insert(UVec2::new(rgb.width(), rgb.height()));
-                    if let Err(error) = out.write_all(rgb.as_raw()) {
-                        error!(target: "console", "{}: {error}", path.display());
-                        file = None;
+            for (at, image) in incoming.into_iter().enumerate() {
+                if let Some(out) = file.as_mut() {
+                    match image.try_into_dynamic() {
+                        Ok(image) => {
+                            let rgb = image.to_rgb8();
+                            first
+                                .lock()
+                                .expect("the recording's size")
+                                .get_or_insert(UVec2::new(rgb.width(), rgb.height()));
+                            if let Err(error) = out.write_all(rgb.as_raw()) {
+                                fail(error.to_string());
+                                file = None;
+                            }
+                        }
+                        Err(error) => {
+                            fail(format!("frame {at} could not be converted: {error}"));
+                            file = None;
+                        }
                     }
                 }
                 count.fetch_add(1, Ordering::Release);
             }
-            if let Some(mut out) = file {
-                let _ = out.flush();
+            if let Some(mut out) = file
+                && let Err(error) = out.flush()
+            {
+                fail(error.to_string());
             }
         });
         Recording {
@@ -401,7 +432,13 @@ impl Recording {
             frames,
             written,
             size,
+            failed,
         }
+    }
+
+    /// Why the film failed, once a frame could not be converted or written.
+    fn failure(&self) -> Option<String> {
+        self.failed.lock().expect("the recording's failure").clone()
     }
 }
 
@@ -475,11 +512,12 @@ fn run_queue(
         ResMut<FrameMinimized>,
         ResMut<EditRequests>,
     ),
-    (time, mut step, mut timeline, mut path): (
+    (time, mut step, mut timeline, mut path, mut rain): (
         Res<Time>,
         ResMut<bevy::time::TimeUpdateStrategy>,
         ResMut<Timeline>,
         ResMut<PathPlaying>,
+        ResMut<RainSet>,
     ),
 ) {
     if let Some(clock) = &mut timeline.0 {
@@ -560,7 +598,19 @@ fn run_queue(
             Command::Camera(pose) => camera.0 = Some(*pose),
             Command::Path(playing) => {
                 path.0 = playing.clone();
-                timeline.0 = playing.as_ref().map(|_| 0.0);
+                if playing.is_some() {
+                    timeline.0 = Some(0.0);
+                } else if rain.0.is_none() {
+                    timeline.0 = None;
+                }
+            }
+            Command::Rain(ramp) => {
+                rain.0 = *ramp;
+                if ramp.is_some() {
+                    timeline.0.get_or_insert(0.0);
+                } else if path.0.is_none() {
+                    timeline.0 = None;
+                }
             }
             Command::Ui(words) => screens.0.push(words.clone()),
             Command::Vfx(words) => visuals.0.push(words.clone()),
@@ -713,6 +763,7 @@ fn run_queue(
         | Command::NetGraph(_)
         | Command::Edit(_)
         | Command::Path(_)
+        | Command::Rain(_)
         | Command::Size(..) => true,
         Command::ClipAt(ms) => match (clipping, clock.0) {
             (Some(start), Some(now)) => now >= start + ms,
@@ -773,6 +824,11 @@ fn run_queue(
                 }
                 Some(recording) => {
                     let written = recording.written.load(Ordering::Acquire);
+                    if let Some(why) = recording.failure() {
+                        let command = active.command.clone();
+                        fail(&mut exit, &command, &why);
+                        return;
+                    }
                     if written >= recording.times.len() {
                         let size = recording.size.lock().expect("the recording's size");
                         let size = size.map_or(String::from("0x0"), |s| format!("{}x{}", s.x, s.y));
@@ -801,10 +857,13 @@ fn run_queue(
             match &mut active.stepped {
                 None if settled >= SETTLED_FRAMES => {
                     // From the next frame on, the game's time moves one
-                    // frame's share of a second a frame.
+                    // frame's share of a second a frame. The film clock
+                    // starts here, so `follow_path` puts the camera at the
+                    // path's start for the first frame filmed.
                     *step = bevy::time::TimeUpdateStrategy::ManualDuration(
                         Duration::from_secs_f64(1.0 / f64::from(*fps)),
                     );
+                    timeline.0 = Some(0.0);
                     active.stepped = Some(Stepped {
                         recording: Recording::new(folder.0.join(format!("{name}.rgb"))),
                         shot: 0,
@@ -824,9 +883,6 @@ fn run_queue(
                     false
                 }
                 Some(stepped) if stepped.shot < *frames => {
-                    if stepped.shot == 0 {
-                        timeline.0 = Some(0.0);
-                    }
                     let sent = stepped.recording.frames.clone();
                     commands.spawn(screenshot(target)).observe(
                         move |captured: On<ScreenshotCaptured>| {
@@ -846,6 +902,11 @@ fn run_queue(
                     let written = recording.written.load(Ordering::Acquire);
                     if written != stepped.progress.0 {
                         stepped.progress = (written, Instant::now());
+                    }
+                    if let Some(why) = recording.failure() {
+                        let command = active.command.clone();
+                        fail(&mut exit, &command, &why);
+                        return;
                     }
                     if written >= recording.times.len() {
                         let size = recording.size.lock().expect("the recording's size");

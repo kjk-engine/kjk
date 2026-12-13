@@ -217,6 +217,7 @@ impl Job {
             return Err("a job needs at least one variant".into());
         }
         for view in &self.views {
+            check_name("a view", &view.name)?;
             if view.own {
                 continue;
             }
@@ -230,6 +231,7 @@ impl Job {
             }
         }
         for (index, variant) in self.variants.iter().enumerate() {
+            check_name("a variant", &variant.name)?;
             if self.variants[..index]
                 .iter()
                 .any(|other| other.name == variant.name)
@@ -268,6 +270,26 @@ impl Job {
         }
         Ok(())
     }
+}
+
+/// Refuses a name that cannot be one file name on every system. A job's,
+/// a view's and a variant's names name the folders and files of its
+/// pictures, and perf-job empties the job's picture folder first, so an
+/// empty name, `.` or `..` would empty the folder above it.
+pub fn check_name(what: &str, name: &str) -> Result<(), String> {
+    let forbidden = ['/', '\\', ':', '*', '?', '"', '<', '>', '|'];
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains(forbidden)
+        || name.chars().any(char::is_control)
+        || name.ends_with(['.', ' '])
+    {
+        return Err(format!(
+            "{what} is named {name:?}; a name must be one file name, without / \\ : * ? \" < > |, and not . or .."
+        ));
+    }
+    Ok(())
 }
 
 /// One block: a view, a variant, and its round.

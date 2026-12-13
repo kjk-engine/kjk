@@ -297,6 +297,10 @@ impl Material for GlowMaterial {
         }
         descriptor.primitive.cull_mode = None;
         let depth_only = key.bind_group_data.depth_only;
+        // A distortion is opaque by its alpha mode, as a depth-only shell is.
+        if !depth_only && descriptor.label.as_deref() == Some("opaque_mesh_pipeline") {
+            descriptor.label = Some(crate::detail_normals::TRANSMISSIVE_LABEL.into());
+        }
         let solid = key.bind_group_data.solid;
         if let Some(fragment) = descriptor.fragment.as_mut() {
             if key.bind_group_data.mask {

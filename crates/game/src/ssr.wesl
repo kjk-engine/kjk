@@ -7,6 +7,7 @@
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 import bevy_render::view::View;
+@if(RAIN_RINGS) import kjk::rain_ripples;
 
 @if(RAY_QUERIES) enable wgpu_ray_query;
 
@@ -15,8 +16,18 @@ struct SsrParams {
     bounds: vec4<u32>,
     // x: frame_count, y: debug_mode (1 = isolated SSR contribution), zw: unused.
     frame_debug: vec4<u32>,
-    // x: elapsed_secs for ocean SSR wave ripples, yzw: unused.
+    // x: elapsed_secs for ocean SSR wave ripples, y: the reflections'
+    // strength, z: 1 when the view blends its frames (TAA or DLSS), so a
+    // glossy reflection may change from frame to frame. w: how much rain
+    // falls now (`rain::RainIntensity`), which bends the puddles'
+    // reflections under `RAIN_RINGS`.
     wave_time: vec4<f32>,
+    // x: the share of the area's surroundings a missed reflection takes
+    // (`surroundings.rs`). yzw: unused.
+    surroundings: vec4<f32>,
+    // xyz: where the surroundings were shot, w: the radius of the sphere a
+    // missed reflection is read on (0 for infinitely far).
+    surroundings_sphere: vec4<f32>,
 }
 
 fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
@@ -24,22 +35,15 @@ fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
 }
 
-fn view_distance(depth: f32) -> f32 {
-    let projection = view.clip_from_view;
-    if projection[3][3] < 0.5 {
-        return projection[3][2] / max(depth, 1e-9);
-    }
-    return (projection[3][2] - depth) / projection[2][2];
-}
-
 @if(SSR_HALF_COMPOSITE) {
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var half_tex: texture_2d<f32>;
-@group(0) @binding(2) var depth_tex: texture_depth_2d;
-@group(0) @binding(3) var normal_tex: texture_2d<f32>;
-@group(0) @binding(4) var<uniform> view: View;
-@group(0) @binding(5) var<uniform> ssr: SsrParams;
+@group(0) @binding(2) var linear_sampler: sampler;
+@group(0) @binding(3) var<uniform> ssr: SsrParams;
 
+// The half-size reflections, read through the hardware's bilinear filter. A
+// half-size pixel that traced nothing holds zero, so it adds no reflection
+// and takes no light away.
 @fragment
 fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel_u = vec2<u32>(in.position.xy);
@@ -58,186 +62,12 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let vp_origin = vec2<f32>(ssr.bounds.xy);
     let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
-    let bounds_min_i = vec2<i32>(ssr.bounds.xy);
-    let bounds_max_i = max(vec2<i32>(ssr.bounds.zw) - vec2<i32>(1), bounds_min_i);
-    let half_dims = max(vec2<f32>(textureDimensions(half_tex)), vec2<f32>(1.0));
-    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
-@if(SS_OPT) {
-    let h_coord = max(((in.position.xy - vp_origin) / vp_size) * half_dims - vec2<f32>(0.5), vec2<f32>(0.0));
-    let h0 = vec2<i32>(floor(h_coord));
-    let f = h_coord - vec2<f32>(h0);
-
-    let c00 = clamp(h0, vec2<i32>(0), half_max);
-    let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), half_max);
-    let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), half_max);
-    let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), half_max);
-
-    let s00 = textureLoad(half_tex, c00, 0i);
-    let s10 = textureLoad(half_tex, c10, 0i);
-    let s01 = textureLoad(half_tex, c01, 0i);
-    let s11 = textureLoad(half_tex, c11, 0i);
-
-    // Fast miss exit: when all 4 half-res taps missed or are invalid, skip all
-    // 5 full-res depth loads, 5 normal loads, 5 normalizations, and 4 exp2 calls.
-    let max_a = max(max(s00.a, s10.a), max(s01.a, s11.a));
-    let sum_rgb = max(s00.rgb, vec3<f32>(0.0)) + max(s10.rgb, vec3<f32>(0.0))
-        + max(s01.rgb, vec3<f32>(0.0)) + max(s11.rgb, vec3<f32>(0.0));
-    if max_a <= 1e-5 && max(sum_rgb.r, max(sum_rgb.g, sum_rgb.b)) <= 1e-5 {
-        if ssr.frame_debug.y != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
-    }
-
-    // Smooth-region fast path: when all 4 taps are valid and closely agree,
-    // bilinear interpolation avoids full-res depth/normal bilateral fetches.
-    if s00.a >= 0.0 && s10.a >= 0.0 && s01.a >= 0.0 && s11.a >= 0.0 {
-        let min_rgb = min(min(s00.rgb, s10.rgb), min(s01.rgb, s11.rgb));
-        let max_rgb = max(max(s00.rgb, s10.rgb), max(s01.rgb, s11.rgb));
-        let diff_rgb = max_rgb - min_rgb;
-        let min_a = min(min(s00.a, s10.a), min(s01.a, s11.a));
-        if max(diff_rgb.r, max(diff_rgb.g, diff_rgb.b)) < 0.002 && (max_a - min_a) < 0.002 {
-            let top = mix(s00, s10, f.x);
-            let bot = mix(s01, s11, f.x);
-            let blended = mix(top, bot, f.y);
-            if ssr.frame_debug.y != 0u {
-                return vec4<f32>(sanitize_hdr(blended.rgb), 1.0);
-            }
-            let out_col = src.rgb * (1.0 - clamp(blended.a, 0.0, 1.0)) + blended.rgb;
-            return vec4<f32>(sanitize_hdr(out_col), 1.0);
-        }
-    }
-
-    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
-    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
-    let d = textureLoad(depth_tex, depth_i, 0i);
-    if d <= 1e-6 {
-        if ssr.frame_debug.y != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
-    }
-    let pixel_dist = view_distance(d);
-    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
-    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
-    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let has_n = dot(raw_n, raw_n) > 1e-6;
-    let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
-
-    let inv_depth_sigma = 1.0 / max(pixel_dist * 0.12, 0.20);
-    let samples = array<vec4<f32>, 4>(s00, s10, s01, s11);
-    let coords = array<vec2<i32>, 4>(c00, c10, c01, c11);
-    let bweights = array<f32, 4>(
-        (1.0 - f.x) * (1.0 - f.y),
-        f.x * (1.0 - f.y),
-        (1.0 - f.x) * f.y,
-        f.x * f.y,
-    );
-    var acc_refl = vec3<f32>(0.0);
-    var acc_atten = 0.0;
-    var w_sum = 0.0;
-    for (var k = 0u; k < 4u; k++) {
-        let s = samples[k];
-        if s.a < -0.5 {
-            continue;
-        }
-        let hc = coords[k];
-        let full_tap = clamp(
-            vec2<i32>(vp_origin + ((vec2<f32>(hc) + vec2<f32>(0.5)) / half_dims) * vp_size),
-            bounds_min_i,
-            bounds_max_i,
-        );
-        let tap_d = textureLoad(depth_tex, clamp(full_tap, vec2<i32>(0), depth_size_i - vec2<i32>(1)), 0i);
-        if tap_d <= 1e-6 {
-            continue;
-        }
-        let tap_dist = view_distance(tap_d);
-        let dw = exp2(-abs(pixel_dist - tap_dist) * (inv_depth_sigma * 1.44269504));
-
-        let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
-        var nw = 1.0;
-        if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
-            let tap_n = normalize(tap_raw_n);
-            let ndot = max(dot(center_n, tap_n), 0.0);
-            let ndot2 = ndot * ndot;
-            let ndot4 = ndot2 * ndot2;
-            nw = ndot4 * ndot4;
-        }
-        let w = bweights[k] * dw * max(nw, 0.01);
-        acc_refl = acc_refl + s.rgb * w;
-        acc_atten = acc_atten + max(s.a, 0.0) * w;
-        w_sum = w_sum + w;
-    }
-} @else {
-    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
-    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
-    let d = textureLoad(depth_tex, depth_i, 0i);
-    if d <= 1e-6 {
-        if ssr.frame_debug.y != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
-    }
-    let pixel_dist = view_distance(d);
-    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
-    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
-    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let has_n = dot(raw_n, raw_n) > 1e-6;
-    let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
-
-    let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
-    let h0 = vec2<i32>(floor(h_coord));
-    let f = fract(h_coord);
-
-    let inv_depth_sigma = 1.0 / max(pixel_dist * 0.12, 0.20);
-    var acc_refl = vec3<f32>(0.0);
-    var acc_atten = 0.0;
-    var w_sum = 0.0;
-    for (var dy = 0i; dy <= 1i; dy++) {
-        for (var dx = 0i; dx <= 1i; dx++) {
-            let hc = clamp(h0 + vec2<i32>(dx, dy), vec2<i32>(0), half_max);
-            let s = textureLoad(half_tex, hc, 0i);
-            if s.a < -0.5 {
-                continue;
-            }
-            let full_tap = clamp(bounds_min_i + hc * 2i, bounds_min_i, bounds_max_i);
-            let tap_d = textureLoad(depth_tex, clamp(full_tap, vec2<i32>(0), depth_size_i - vec2<i32>(1)), 0i);
-            if tap_d <= 1e-6 {
-                continue;
-            }
-            let tap_dist = view_distance(tap_d);
-            let dw = exp2(-abs(pixel_dist - tap_dist) * (inv_depth_sigma * 1.44269504));
-
-            let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
-            var nw = 1.0;
-            if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
-                let tap_n = normalize(tap_raw_n);
-                let ndot = max(dot(center_n, tap_n), 0.0);
-                let ndot2 = ndot * ndot;
-                let ndot4 = ndot2 * ndot2;
-                nw = ndot4 * ndot4;
-            }
-            let bx = select(1.0 - f.x, f.x, dx == 1i);
-            let by = select(1.0 - f.y, f.y, dy == 1i);
-            let w = bx * by * dw * max(nw, 0.01);
-            acc_refl = acc_refl + s.rgb * w;
-            acc_atten = acc_atten + max(s.a, 0.0) * w;
-            w_sum = w_sum + w;
-        }
-    }
-}
-
-    var refl = vec3<f32>(0.0);
-    var atten = 0.0;
-    if w_sum > 1e-4 {
-        let inv_w = 1.0 / w_sum;
-        refl = acc_refl * inv_w;
-        atten = clamp(acc_atten * inv_w, 0.0, 1.0);
-    }
+    let half_uv = clamp((in.position.xy - vp_origin) / vp_size, vec2<f32>(0.0), vec2<f32>(1.0));
+    let s = textureSampleLevel(half_tex, linear_sampler, half_uv, 0.0);
     if ssr.frame_debug.y != 0u {
-        return vec4<f32>(sanitize_hdr(refl), 1.0);
+        return vec4<f32>(sanitize_hdr(s.rgb), 1.0);
     }
-    let out_col = src.rgb * (1.0 - atten) + refl;
+    let out_col = src.rgb * (1.0 - clamp(s.a, 0.0, 1.0)) + s.rgb;
     return vec4<f32>(sanitize_hdr(out_col), 1.0);
 }
 } @else {
@@ -249,6 +79,40 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @group(0) @binding(5) var<uniform> ssr: SsrParams;
 @group(0) @binding(6) var water_spectrum_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_spectrum_sampler: sampler;
+fn view_distance(depth: f32) -> f32 {
+    let projection = view.clip_from_view;
+    if projection[3][3] < 0.5 {
+        return projection[3][2] / max(depth, 1e-9);
+    }
+    return (projection[3][2] - depth) / projection[2][2];
+}
+
+// The normal each surface was shaded with, after its normal map
+// (`detail_normals.rs`), folded onto an octahedron around the up axis.
+// Outside the -1 to 1 square where nothing wrote it.
+@group(1) @binding(0) var detail_normal_tex: texture_2d<f32>;
+@if(SSR_SURROUNDINGS) {
+// The area's surroundings (`surroundings.rs`): six square 90-degree views
+// stacked top to bottom, Bevy's +X, -X, +Z, -Z, +Y and -Y, each lightly
+// blurred on the left half and broadly on the right half.
+@group(1) @binding(1) var surroundings_tex: texture_2d<f32>;
+}
+
+fn decode_detail_normal(e: vec2<f32>) -> vec3<f32> {
+    var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    let fold = max(-n.y, 0.0);
+    n.x = n.x + select(fold, -fold, n.x >= 0.0);
+    n.z = n.z + select(fold, -fold, n.z >= 0.0);
+    return normalize(n);
+}
+
+fn detail_normal(pixel: vec2<i32>, fallback: vec3<f32>) -> vec3<f32> {
+    let e = textureLoad(detail_normal_tex, pixel, 0i).rg;
+    if any(abs(e) > vec2<f32>(1.0)) {
+        return fallback;
+    }
+    return decode_detail_normal(e);
+}
 @if(RAY_QUERIES) {
 const DDGI_NEAR_DIM_X: u32 = 16u;
 const DDGI_NEAR_DIM_Y: u32 = 8u;
@@ -561,6 +425,101 @@ fn world_from_screen(frame_uv: vec2<f32>, depth_val: f32) -> vec3<f32> {
     return world_h.xyz / (max(abs(world_h.w), 1e-6) * w_sign);
 }
 
+@if(SSR_SURROUNDINGS) {
+// The surroundings seen along `dir`: the lightly blurred copy for glossy
+// surfaces, the broadly blurred one past `roughness` 0.22, and a mix of
+// the two between 0.04 and 0.22.
+fn surroundings_sample(dir: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let a = abs(dir);
+    var face: u32;
+    var depth: f32;
+    var u_num: f32;
+    var v_num: f32;
+    if a.y >= a.x && a.y >= a.z {
+        let pos = dir.y >= 0.0;
+        face = select(5u, 4u, pos);
+        depth = a.y;
+        u_num = dir.z;
+        v_num = select(dir.x, -dir.x, pos);
+    } else if a.z >= a.x {
+        let pos = dir.z >= 0.0;
+        face = select(3u, 2u, pos);
+        depth = a.z;
+        u_num = select(dir.x, -dir.x, pos);
+        v_num = dir.y;
+    } else {
+        let pos = dir.x >= 0.0;
+        face = select(1u, 0u, pos);
+        depth = a.x;
+        u_num = select(-dir.z, dir.z, pos);
+        v_num = dir.y;
+    }
+    let inv_depth = 0.5 / max(depth, 1e-4);
+    let half_px = 0.5 / f32(textureDimensions(surroundings_tex).y / 6u);
+    let uv = clamp(
+        vec2<f32>(0.5 + u_num * inv_depth, 0.5 - v_num * inv_depth),
+        vec2<f32>(half_px),
+        vec2<f32>(1.0 - half_px),
+    );
+    let v = (f32(face) + uv.y) / 6.0;
+    if roughness <= 0.04 {
+        return textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), 0.0).rgb;
+    }
+    if roughness >= 0.22 {
+        return textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), 0.0).rgb;
+    }
+    let sharp = textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(uv.x * 0.5, v), 0.0).rgb;
+    let broad = textureSampleLevel(surroundings_tex, linear_sampler, vec2<f32>(0.5 + uv.x * 0.5, v), 0.0).rgb;
+    return mix(sharp, broad, smoothstep(0.04, 0.22, roughness));
+}
+
+// How much of the surroundings a surface reflects, from its Fresnel
+// reflectance `f0`, roughness and view angle (Karis's fit of the split-sum
+// lookup, "Physically Based Shading on Mobile"). A rough surface seen at a
+// grazing angle reflects far less than Schlick's term says.
+fn surroundings_brdf(f0: f32, roughness: f32, ndotv: f32) -> f32 {
+    let c0 = vec4<f32>(-1.0, -0.0275, -0.572, 0.022);
+    let c1 = vec4<f32>(1.0, 0.0425, 1.04, -0.04);
+    let r = roughness * c0 + c1;
+    let a004 = min(r.x * r.x, exp2(-9.28 * ndotv)) * r.x + r.y;
+    let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
+    return f0 * ab.x + ab.y;
+}
+
+// A reflection that found nothing on screen takes the area's surroundings,
+// weighted as a screen hit would be, times their share. The ray from
+// `origin` is read where it leaves the sphere around the point the picture
+// was shot from, so nearby lights land where they stand.
+fn surroundings_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, roughness: f32, half_mode: bool) -> vec4<f32> {
+    // Below the horizon the surroundings are the ground, which is on screen
+    // or seen from the wrong place in the picture: a surface facing down
+    // would mirror the lit floor in stripes.
+    let above = smoothstep(-0.05, 0.15, refl_dir.y);
+    let weight = clamp(max_weight * ssr.surroundings.x * above, 0.0, max_w);
+    if weight <= 1e-4 {
+        return ssr_miss(src, half_mode);
+    }
+    var dir = refl_dir;
+    let radius = ssr.surroundings_sphere.w;
+    if radius > 0.0 {
+        let oc = origin - ssr.surroundings_sphere.xyz;
+        let b = dot(oc, refl_dir);
+        let t = -b + sqrt(max(b * b - dot(oc, oc) + radius * radius, 0.0));
+        let exit = oc + refl_dir * max(t, 0.0);
+        dir = select(refl_dir, normalize(exit), dot(exit, exit) > 1e-6);
+    }
+    let refl = sanitize_hdr(surroundings_sample(dir, roughness) * weight);
+    if half_mode {
+        let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
+        return vec4<f32>(refl, select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated));
+    }
+    if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
+        return vec4<f32>(refl, 1.0);
+    }
+    return vec4<f32>(sanitize_hdr(src.rgb * (1.0 - weight * atten_base) + refl), 1.0);
+}
+}
+
 fn ssr_miss(src: vec4<f32>, half_mode: bool) -> vec4<f32> {
     if half_mode {
         return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
@@ -577,13 +536,13 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let src = textureLoad(scene_tex, pixel_i, 0i);
     if any(pixel_u < ssr.bounds.xy) || any(pixel_u >= ssr.bounds.zw) {
         if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return vec4<f32>(0.0);
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     if src.a < 2.5 {
         if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return vec4<f32>(0.0);
         }
         if ssr.frame_debug.y != 0u {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -595,7 +554,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let depth_val = textureLoad(depth_tex, depth_i, 0i);
     if depth_val <= 1e-6 {
         if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return vec4<f32>(0.0);
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
@@ -613,24 +572,41 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let frame_uv = (pixel_f - vp_origin) / vp_size;
     let world_pos = world_from_screen(frame_uv, depth_val);
 
-    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
-    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
-    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    if dot(raw_n, raw_n) <= 1e-6 {
-        if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    // A surface that is not water reads the normal the main pass shaded
+    // it with, and the prepass only where none was written. Water is told
+    // apart by its tag and its prepass normal.
+    let maybe_water = r_bin == 0u && s_bin == 15u;
+    var shaded = vec2<f32>(4.0);
+    if !maybe_water {
+        shaded = textureLoad(detail_normal_tex, pixel_i, 0i).rg;
     }
-    var surf_n = normalize(raw_n);
-    let is_water_ssr = (r_bin == 0u && s_bin == 15u && surf_n.y > 0.85);
+    var surf_n = vec3<f32>(0.0, 1.0, 0.0);
+    var is_water_ssr = false;
+    if all(abs(shaded) <= vec2<f32>(1.0)) {
+        surf_n = decode_detail_normal(shaded);
+    } else {
+        let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
+        let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
+        let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
+        if dot(raw_n, raw_n) <= 1e-6 {
+            if half_mode {
+                return vec4<f32>(0.0);
+            }
+            return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+        }
+        surf_n = normalize(raw_n);
+        is_water_ssr = maybe_water && surf_n.y > 0.85;
+        if maybe_water && !is_water_ssr {
+            surf_n = detail_normal(pixel_i, surf_n);
+        }
+    }
     let view_vec = view.world_position - world_pos;
     let cam_dist = length(view_vec);
     let view_dir = view_vec / max(cam_dist, 1e-4);
     if is_water_ssr {
         if cam_dist > 145.0 {
             if half_mode {
-                return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+                return vec4<f32>(0.0);
             }
             if ssr.frame_debug.y != 0u {
                 return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -640,6 +616,37 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let dw = sample_ssr_water_slope(world_pos.xz, ssr.wave_time.x, cam_dist);
         let rip_n = vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y);
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
+    }
+@if(RAIN_RINGS) {
+    // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) has its
+    // rings in its normal already. The rain's broad unrest also bends its
+    // reflection, so it never holds a still mirror at any distance. In a
+    // view that blends its frames, a fine scatter of many small drops, new
+    // every frame, also blurs it.
+    let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), !is_water_ssr && r_bin >= 1u && r_bin <= 2u && surf_n.y > 0.85);
+    if puddle > 0.0 && ssr.wave_time.w > 0.0 {
+        var rip = rain_ripples::unrest(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w);
+        if ssr.wave_time.z > 0.5 {
+            rip += rain_ripples::scatter(world_pos.xz, ssr.frame_debug.x, ssr.wave_time.w);
+        }
+        rip *= puddle;
+        surf_n = normalize(surf_n + vec3<f32>(rip.x, 0.0, rip.y));
+    }
+}
+    // A glossy but not mirror-smooth surface reflects a cone, not a line.
+    // In a view that blends its frames, a new random tilt of its normal
+    // every frame, as wide as its roughness makes the microfacets, averages
+    // into a blur as wide as that cone. A view that does not blend its
+    // frames would show the tilts as noise, so it keeps a sharp reflection.
+    if !is_water_ssr && ssr.wave_time.z > 0.5 && roughness > 0.001 {
+        let alpha = roughness * roughness;
+        var h = pixel_u.x * 1973u + pixel_u.y * 9277u + ssr.frame_debug.x * 26699u;
+        h = (h ^ (h >> 15u)) * 2246822519u;
+        h = (h ^ (h >> 13u)) * 3266489917u;
+        h = h ^ (h >> 16u);
+        let h2 = h * 747796405u + 2891336453u;
+        let r = vec3<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u), f32(h2 & 1023u)) / 511.5 - 1.0;
+        surf_n = normalize(surf_n + (r - surf_n * dot(r, surf_n)) * alpha * 1.6);
     }
     var refl_dir = reflect(-view_dir, surf_n);
     if is_water_ssr {
@@ -675,6 +682,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     var hit_t = 0.0;
     var best_delta = 0.0;
     var best_thick = 1.0;
+@if(SSR_SURROUNDINGS) {
+    // The ray passed behind something drawn in front of it, so it cannot
+    // see the area's surroundings either.
+    var blocked = false;
+}
     let max_steps = select(select(18u, 10u, half_mode), select(22u, 14u, half_mode), is_water_ssr);
     let max_dist = select(select(18.0, 12.0, half_mode), 140.0, is_water_ssr);
     let step_mult = select(select(1.20, 1.32, half_mode), select(1.24, 1.32, half_mode), is_water_ssr);
@@ -711,6 +723,11 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
                 clamp(0.32 + cur_step * 1.15, 0.32, 4.0),
                 is_water_ssr,
             );
+@if(SSR_SURROUNDINGS) {
+            if delta >= thickness && occ_dist > 0.5 {
+                blocked = true;
+            }
+}
             if delta > 0.015 && delta < thickness && !(is_water_ssr && abs(textureLoad(scene_tex, tap, 0i).a - 17.0) < 0.6) {
                 found = true;
                 hit_uv = uv;
@@ -742,13 +759,26 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
             );
         }
 }
-        if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u));
+@if(SSR_SURROUNDINGS) {
+        if !blocked {
+            let surroundings_weight = select(
+                surroundings_brdf(f0, roughness, ndotv) * refl_str * cam_fade * str_scale,
+                max_weight,
+                is_water_ssr,
+            );
+            return surroundings_reflection(
+                src,
+                origin,
+                refl_dir,
+                surroundings_weight * weight_fade,
+                select(0.78, 0.82, is_water_ssr) * max(str_scale, 1.0),
+                select(0.42, 0.65, is_water_ssr),
+                roughness,
+                half_mode,
+            );
         }
-        if ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+}
+        return ssr_miss(src, half_mode);
     }
 
     // Binary refinement steps for sub-step contact accuracy.
@@ -795,6 +825,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // Read scene radiance at hit point (clamped inside main_pass_viewport).
     let whole_size = max(vec2<f32>(tex_size_i), vec2<f32>(1.0));
     let sample_texel = clamp(vp_origin + hit_uv * vp_size, vp_origin + 0.5, vp_origin + vp_size - 0.5);
+    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
     let hit_i = clamp(vec2<i32>(sample_texel), vec2<i32>(0), norm_size_i - vec2<i32>(1));
     if is_water_ssr && abs(textureLoad(scene_tex, hit_i, 0i).a - 17.0) < 0.6 {
         if half_mode {

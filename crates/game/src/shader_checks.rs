@@ -173,10 +173,18 @@ impl Plugin for ShaderDiskPlugin {
 /// instead, or from `shader_dir` again when `dir` is `None`. A file that
 /// `dir` lacks is read from `shader_dir`, so a folder may hold only the
 /// shaders it changes. Only a shader whose source differs from the one in
-/// use is compiled again. Gives the names compiled again.
-pub(crate) fn use_folder(dir: Option<&Path>, shaders: &mut Assets<Shader>) -> Vec<String> {
+/// use is compiled again. Gives the names compiled again. Fails when a
+/// shader cannot be read, or when `dir` is given but kjk runs without
+/// `shader_dir`, so a variant never measures the shaders of another.
+pub(crate) fn use_folder(
+    dir: Option<&Path>,
+    shaders: &mut Assets<Shader>,
+) -> Result<Vec<String>, String> {
     let Some(base) = shader_dir() else {
-        return Vec::new();
+        return match dir {
+            Some(dir) => Err(no_shader_dir(dir)),
+            None => Ok(Vec::new()),
+        };
     };
     let on_disk = lock(&ON_DISK);
     let mut in_use = lock(&IN_USE);
@@ -189,10 +197,8 @@ pub(crate) fn use_folder(dir: Option<&Path>, shaders: &mut Assets<Shader>) -> Ve
             .map(|dir| dir.join(file_name))
             .filter(|file| file.is_file())
             .unwrap_or_else(|| base.join(file_name));
-        let Ok(source) = std::fs::read_to_string(&from) else {
-            warn!("perf server: {} not read", from.display());
-            continue;
-        };
+        let source = std::fs::read_to_string(&from)
+            .map_err(|error| format!("{}: {error}", from.display()))?;
         if in_use.get(name) == Some(&source) {
             continue;
         }
@@ -200,7 +206,23 @@ pub(crate) fn use_folder(dir: Option<&Path>, shaders: &mut Assets<Shader>) -> Ve
         in_use.insert(name.clone(), source);
         changed.push(name.clone());
     }
-    changed
+    Ok(changed)
+}
+
+/// Whether a shader folder can stand in for the shaders in use: only when
+/// they are read from `shader_dir`.
+pub(crate) fn folders_usable(dir: &Path) -> Result<(), String> {
+    match shader_dir() {
+        Some(_) => Ok(()),
+        None => Err(no_shader_dir(dir)),
+    }
+}
+
+fn no_shader_dir(dir: &Path) -> String {
+    format!(
+        "{}: kjk reads its shaders from inside itself, so another folder cannot replace them; start the server with KJK_SHADER_DIR set",
+        dir.display()
+    )
 }
 
 /// The source each shader from `shader_dir` was last compiled from.

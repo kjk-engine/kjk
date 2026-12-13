@@ -63,6 +63,7 @@ pub mod course;
 pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;
+mod detail_normals;
 pub mod dialogue_view;
 pub mod display;
 #[cfg(dlss)]
@@ -226,6 +227,7 @@ pub mod sky_haze;
 pub mod splash;
 pub mod ssr;
 pub mod sun;
+pub mod surroundings;
 pub mod view_mods;
 pub mod volumetrics;
 pub mod water_sdf;

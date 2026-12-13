@@ -2671,6 +2671,10 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     return spec;
 }
 
+// The normal the surface is shaded with, for the reflections
+// (`detail_normals.rs`). Zero where the surface has none.
+var<private> detail_normal: vec3<f32>;
+
 @if(HAS_PAINT_COAT || WET_SURFACE) {
 // A painted texel's clear coat (`maps.paint`), or rain's film of water
 // (`wet_surface`): x its share, y its roughness, z how bright the lights'
@@ -6139,6 +6143,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     }
 }
+    detail_normal = select(vec3<f32>(0.0), shade_normal, raw_has_normal);
     var pbr_spec = vec3<f32>(0.0);
 @if(HAS_DIR_LIGHTMAP_TEX) {
     var dir_mod = 1.0;
@@ -7771,8 +7776,37 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
 }
 }
 } @else {
+@if(DETAIL_NORMAL) {
+struct FragmentOut {
+    @location(0) colour: vec4<f32>,
+    @location(1) normal: vec2<f32>,
+}
+
+// `detail_normal` folded onto an octahedron around the up axis, or
+// `UNWRITTEN` (`detail_normals.rs`) without one.
+fn encode_detail_normal() -> vec2<f32> {
+    let n = detail_normal;
+    let sum = abs(n.x) + abs(n.y) + abs(n.z);
+    if sum < 1e-4 {
+        return vec2<f32>(4.0);
+    }
+    let p = n.xz / sum;
+    if n.y >= 0.0 {
+        return p;
+    }
+    let side = select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
+    return (vec2<f32>(1.0) - abs(p.yx)) * side;
+}
+
+@fragment
+fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
+    let value = shade(in, is_front);
+    return FragmentOut(value, encode_detail_normal());
+}
+} @else {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
     return shade(in, is_front);
+}
 }
 }

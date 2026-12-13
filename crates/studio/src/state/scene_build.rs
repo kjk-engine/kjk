@@ -255,6 +255,7 @@ pub(super) fn proving_ground_scene(
         water_sdf: None,
         rain_map: None,
         look: None,
+        surroundings: None,
         runoff: None,
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),
         missing_models: Vec::new(),

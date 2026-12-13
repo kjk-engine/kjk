@@ -346,6 +346,9 @@ pub struct LoadedScene {
     pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
     pub water_sdf: Option<(bevy::image::Image, crate::water_sdf::WaterSdfParams)>,
+    /// The area's surroundings for missed reflections, read and blurred off
+    /// the main thread, when a texture pack has a picture of them.
+    pub surroundings: Option<crate::surroundings::Surroundings>,
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
     /// The area's look file, read once off the main thread
@@ -4095,6 +4098,7 @@ pub fn module_scene_with(
         stored_lightmaps,
         fitted_lights: None,
         water_sdf: None,
+        surroundings: None,
         rain_map: None,
         look: crate::look_file::Look::read(module),
         runoff: None,
@@ -4173,6 +4177,8 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
+    scene.surroundings = crate::surroundings::read(module);
+    laps.lap("surroundings");
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);
     laps.lap("rain map");

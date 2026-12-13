@@ -100,6 +100,14 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+   - Adds `set_render_pipeline_hook`. The function it sets sees every render
+     pipeline's descriptor as `queue_render_pipeline` queues it, and may
+     change it. While a view has the normal prepass, kjk's main opaque pass
+     has a second colour target for the shading normals
+     (`crates/game/src/detail_normals.rs`). wgpu draws a pipeline only in a
+     pass with the same colour targets, so the hook gives that target to
+     every pipeline of the pass, Bevy's `StandardMaterial` ones included,
+     whose `specialize` kjk cannot change.
 3. `bevy_render/src/view/window/frame_gen.rs` (plus call-site hooks in
    `view/window/mod.rs` and `renderer/mod.rs`):
    - Adds the `WindowPresenter` trait and `PrimaryWindowPresenter` resource so
@@ -198,9 +206,11 @@ Its Metal backend hands a merged acceleration structure's transform buffer
 to Metal as it is. Metal reads four columns of three numbers, while wgpu
 writes three rows of four. So `matrix_bytes` in
 `crates/game/src/ray_structures.rs` writes the matrices as columns under
-Metal. When wgpu is upgraded, check whether `wgpu-hal` now reorders the
-buffer itself. If it does, `matrix_bytes` must stop doing it, or every room
-stands at a scrambled place for Metal's rays again.
+Metal. This covers every merged structure: the rooms and the chunks of
+settled placeables and doors. When wgpu is upgraded, check whether
+`wgpu-hal` now reorders the buffer itself. If it does, `matrix_bytes` must
+stop doing it, or every room, settled placeable and door stands at a
+scrambled place for Metal's rays again.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 

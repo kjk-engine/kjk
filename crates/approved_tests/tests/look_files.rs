@@ -85,3 +85,21 @@ fn far_plane_is_the_look_files() {
     assert_eq!(look("view_far = 3000.0\n").view_far, Some(3000.0));
     assert_eq!(look("view_far = 5\n").view_far, Some(100.0));
 }
+
+/// A weather profile's value is exactly the look file's own at the
+/// profile's rain, its clear value in clear weather and its downpour value
+/// at rain 1, on straight lines between them (`weather_air::Curve`). Ported
+/// from the Nar Shaddaa slice, as David asked on 2026-12-13.
+#[test]
+fn curve_is_exact_at_the_profile_rain() {
+    let curve = kjk_game::weather_air::Curve {
+        clear: 0.004_f32,
+        at_rain: 0.012,
+        downpour: 0.02,
+    };
+    assert_eq!(curve.at(0.8, 0.8), 0.012);
+    assert_eq!(curve.at(0.0, 0.8), 0.004);
+    assert!((curve.at(1.0, 0.8) - 0.02).abs() < 1e-7);
+    assert!((curve.at(0.4, 0.8) - 0.008).abs() < 1e-7);
+    assert!((curve.at(0.9, 0.8) - 0.016).abs() < 1e-6);
+}

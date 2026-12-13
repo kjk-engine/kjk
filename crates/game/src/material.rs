@@ -4570,6 +4570,10 @@ impl Material for OdysseyMaterial {
             swayed(descriptor, layout)?;
         }
         descriptor.primitive.cull_mode = cull_mode;
+        // Under Enhanced lighting a surface writes the normal it shades with
+        // for the reflections, in a view that has the target for it.
+        let detail_normal =
+            key.enhanced && !key.particles && crate::detail_normals::takes_target(descriptor);
         if let Some(fragment) = descriptor.fragment.as_mut() {
             prune_fragment_defs(&mut fragment.shader_defs, false);
             // With the structures available, a view that blends its frames
@@ -4761,6 +4765,12 @@ impl Material for OdysseyMaterial {
                     "NORMAL_PREPASS" => ao_debug_normals,
                     _ => true,
                 });
+            if detail_normal {
+                fragment.shader_defs.push("DETAIL_NORMAL".into());
+                fragment
+                    .targets
+                    .push(crate::detail_normals::target(ColorWrites::ALL));
+            }
             canonicalize_shader_defs(&mut fragment.shader_defs);
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {

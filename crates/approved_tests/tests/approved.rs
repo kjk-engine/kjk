@@ -10466,7 +10466,11 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 16] = [
+const PREPASS_READERS: [(&str, &str); 17] = [
+    (
+        "detail_normals.rs",
+        "The main pass's shading normal target reads the normal prepass texture to give the target the same size. It exists only in a view that already has the normal prepass, so it declares nothing.",
+    ),
     (
         "saber_capsule.rs",
         "While a lightsaber blade is lit and the depth prepass is left out, `saber_capsule::fill_depth` copies the main pass's depth into the prepass's depth texture for the blade's shader. It reads no prepass and declares nothing.",

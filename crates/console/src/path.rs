@@ -44,10 +44,13 @@ impl CameraPath {
         if keys.windows(2).any(|pair| pair[1].at <= pair[0].at) {
             return Err("a path's keys must be in rising time".into());
         }
+        // Each yaw turns the short way from the one before. It moves by
+        // whole turns only, so two equal yaws stay exactly equal, and a
+        // held shot (`slope`) holds still.
         for index in 1..keys.len() {
             let before = keys[index - 1].yaw;
-            let turn = (keys[index].yaw - before + 180.0).rem_euclid(360.0) - 180.0;
-            keys[index].yaw = before + turn;
+            let turns = ((keys[index].yaw - before) / 360.0).round();
+            keys[index].yaw -= turns * 360.0;
         }
         Ok(CameraPath { keys })
     }
@@ -171,4 +174,30 @@ impl CameraPath {
 fn channels(key: &PathKey) -> [f32; CHANNELS] {
     let [x, y, z] = key.position;
     [x, y, z, key.yaw, key.pitch, key.fov]
+}
+
+/// The rain's intensity going from `from` to `to` over `seconds`, starting
+/// `start` seconds into the film clock. It eases in and out (smoothstep),
+/// and holds `from` before and `to` after.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RainRamp {
+    pub from: f32,
+    pub to: f32,
+    pub seconds: f32,
+    pub start: f32,
+}
+
+impl RainRamp {
+    /// The intensity at `clock` seconds of the film clock.
+    pub fn at(&self, clock: f32) -> f32 {
+        let s = if self.seconds > 0.0 {
+            ((clock - self.start) / self.seconds).clamp(0.0, 1.0)
+        } else if clock >= self.start {
+            1.0
+        } else {
+            0.0
+        };
+        let eased = s * s * (3.0 - 2.0 * s);
+        self.from + (self.to - self.from) * eased
+    }
 }

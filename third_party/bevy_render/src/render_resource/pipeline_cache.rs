@@ -315,6 +315,15 @@ pub struct PipelineCache {
     needs_shader_reload: bool,
 }
 
+static RENDER_PIPELINE_HOOK: std::sync::OnceLock<fn(&mut RenderPipelineDescriptor)> =
+    std::sync::OnceLock::new();
+
+/// Sets a function that every render pipeline passes through when it is
+/// queued, before it is cached and created. Only the first call sets it.
+pub fn set_render_pipeline_hook(hook: fn(&mut RenderPipelineDescriptor)) {
+    let _ = RENDER_PIPELINE_HOOK.set(hook);
+}
+
 impl PipelineCache {
     /// Sets the `wgpu::PipelineCache` passed to every render, compute and mesh
     /// pipeline created by this cache.
@@ -525,8 +534,11 @@ impl PipelineCache {
     /// [`get_render_pipeline()`]: PipelineCache::get_render_pipeline
     pub fn queue_render_pipeline(
         &self,
-        descriptor: RenderPipelineDescriptor,
+        mut descriptor: RenderPipelineDescriptor,
     ) -> CachedRenderPipelineId {
+        if let Some(hook) = RENDER_PIPELINE_HOOK.get() {
+            hook(&mut descriptor);
+        }
         let mut new_pipelines = self
             .new_pipelines
             .lock()

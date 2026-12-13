@@ -3592,6 +3592,11 @@ pub struct SettingsPlugin;
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         let mut settings = Settings::load();
+        // The perf server switches options for each variant it measures.
+        // Those are not the player's choices, so they stay in memory.
+        if crate::perf_server::folder().is_some() {
+            settings.path = None;
+        }
         // A window's run whose last start did not get going with the
         // display it tried opens in a window, and says so.
         let windowed = !app
@@ -3628,6 +3633,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.ambient_occlusion())
             .insert_resource(settings.cloth())
             .insert_resource(settings.visual_settings())
+            .init_resource::<crate::visual_settings::AreaVisual>()
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
@@ -3701,7 +3707,7 @@ impl Settings {
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
-    mut settings: ResMut<Settings>,
+    (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
@@ -3714,10 +3720,11 @@ pub(crate) fn apply(
         ResMut<ModPadMap>,
         ResMut<crate::aim_assist::AimAssistTune>,
     ),
-    (mut volumes, mut display, mut camera): (
+    (mut volumes, mut display, mut camera, mut visual): (
         ResMut<Volumes>,
         ResMut<Display>,
         ResMut<camera_tune::CameraTune>,
+        ResMut<crate::visual_settings::VisualSettings>,
     ),
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
@@ -3725,10 +3732,9 @@ pub(crate) fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, mut visual, ui): (
+    (mut occlusion, mut cloth, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
-        ResMut<crate::visual_settings::VisualSettings>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -3759,7 +3765,7 @@ pub(crate) fn apply(
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
-        visual.set_if_neq(settings.visual_settings());
+        visual.set_if_neq(settings.visual_settings().in_area(&area_visual));
         crate::scene::set_anisotropy(settings.anisotropy());
         crate::fp_hands::set_sights(settings.aim_sights());
         crate::fp_hands::set_pistol_grip(settings.pistol_grip());
@@ -3781,6 +3787,10 @@ fn follow_area(
     scene: Option<Res<crate::scene::SceneContent>>,
     settings: Res<Settings>,
     mut lighting: ResMut<crate::rolloff::LightingMode>,
+    (mut visual, mut area_visual): (
+        ResMut<crate::visual_settings::VisualSettings>,
+        ResMut<crate::visual_settings::AreaVisual>,
+    ),
     materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
 ) {
     let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
@@ -3796,6 +3806,14 @@ fn follow_area(
         for _ in materials.iter_mut() {}
     }
     lighting.set_if_neq(settings.lighting());
+    // The area's look file tunes the visual settings while it is drawn.
+    let area = scene
+        .0
+        .look
+        .as_ref()
+        .map_or_else(Default::default, |look| look.visual);
+    area_visual.set_if_neq(area);
+    visual.set_if_neq(settings.visual_settings().in_area(&area));
 }
 
 #[cfg(feature = "probes")]
