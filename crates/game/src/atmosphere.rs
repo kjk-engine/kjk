@@ -575,6 +575,10 @@ fn animate_atmosphere(
             Visibility::Inherited
         };
         visibility.set_if_neq(shown);
+        // A hidden cone keeps its transform until it shows again.
+        if shown == Visibility::Hidden {
+            continue;
+        }
         let mid = beam.origin_bevy + beam.dir_bevy * (beam.length * 0.5);
         let to_cam = (cam_pos - mid).normalize_or_zero();
         // Unit quad +Y has V=0 (lamp apex) and -Y has V=1 (beam fadeout), so quad +Y = -dir_bevy.
