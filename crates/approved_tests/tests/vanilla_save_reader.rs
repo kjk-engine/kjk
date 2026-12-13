@@ -635,42 +635,73 @@ fn global_names_pair_by_position() {
     assert_eq!(numbers, [("n_last", -2), ("n_first", 127), ("n_mid", -128)]);
 }
 
-/// `ValBoolean` has exactly `count / 8 + 1` bytes, so a count that is a
-/// multiple of 8 has one byte more than its bits need. Any other size is a
-/// fault.
+/// `ValBoolean` needs one bit for each name, which is `count / 8` bytes
+/// rounded up. The game writes `count / 8 + 1` bytes, one more than that
+/// when the count is a multiple of 8. A longer buffer reads, and a shorter
+/// one is a fault that names the field.
 #[test]
-fn global_booleans_take_count_over_8_plus_1_bytes() {
-    for count in [0, 1, 7, 8, 9, 16, 160] {
-        let expected = count / 8 + 1;
-        for size in [expected - 1, expected, expected + 1] {
-            let mut fields = globals_fields();
-            fields.retain(|(label, _)| !matches!(*label, "CatBoolean" | "ValBoolean"));
-            fields.push(("CatBoolean", names("b", count)));
-            fields.push(("ValBoolean", GffValue::Void(vec![0xff; size])));
-            let mut synthetic = Synthetic::new();
-            *synthetic.file("GLOBALVARS.res") = gff(b"GVT ", fields);
-            let save = synthetic.read();
-            if size == expected {
-                let globals = save.globals.as_ref().expect("the expected size reads");
-                assert_eq!(globals.booleans.len(), count);
-                assert!(globals.booleans.iter().all(|(_, on)| *on), "{count}");
-                continue;
-            }
-            let error = save.globals.expect_err("another size is a fault");
+fn global_booleans_need_a_bit_for_each_name() {
+    let read = |count: usize, size: usize| {
+        let mut fields = globals_fields();
+        fields.retain(|(label, _)| !matches!(*label, "CatBoolean" | "ValBoolean"));
+        fields.push(("CatBoolean", names("b", count)));
+        fields.push(("ValBoolean", GffValue::Void(vec![0xff; size])));
+        let mut synthetic = Synthetic::new();
+        *synthetic.file("GLOBALVARS.res") = gff(b"GVT ", fields);
+        synthetic.read().globals
+    };
+    for count in [0usize, 1, 7, 8, 9, 16, 160] {
+        let needed = count.div_ceil(8);
+        let written = count / 8 + 1;
+        for size in [needed, written, written + 5] {
+            let globals = read(count, size).expect("a buffer with a bit for each name reads");
+            assert_eq!(globals.booleans.len(), count);
+            assert!(
+                globals.booleans.iter().all(|(_, on)| *on),
+                "{count} booleans in {size} bytes"
+            );
+        }
+        if needed > 0 {
+            let error = read(count, needed - 1).expect_err("a short buffer is a fault");
             assert_eq!(
                 (error.field.as_deref(), error.problem),
                 (
                     Some("ValBoolean"),
                     Problem::Length {
                         unit: "bytes",
-                        expected: expected as u64,
-                        found: size as u64,
-                        exact: true,
+                        expected: needed as u64,
+                        found: needed as u64 - 1,
+                        exact: false,
                     }
                 ),
-                "{count} booleans in {size} bytes"
+                "{count} booleans"
             );
         }
+    }
+}
+
+/// A list of global values longer than its names need reads, and its
+/// extra values are ignored. A save from a modded game or a save editor can
+/// have one.
+#[test]
+fn global_values_longer_than_needed_are_ignored() {
+    let plain = Synthetic::new().read().globals.expect("GLOBALVARS.res");
+    for label in ["ValBoolean", "ValNumber", "ValLocation", "ValString"] {
+        let mut fields = globals_fields();
+        for (known, value) in &mut fields {
+            if *known != label {
+                continue;
+            }
+            match value {
+                GffValue::Void(bytes) => bytes.extend([0xff; 7]),
+                GffValue::List(strings) => strings.push(node(0, vec![("String", text("extra"))])),
+                _ => panic!("{label} is a VOID field or a list"),
+            }
+        }
+        let mut synthetic = Synthetic::new();
+        *synthetic.file("GLOBALVARS.res") = gff(b"GVT ", fields);
+        let globals = synthetic.read().globals.expect(label);
+        assert_eq!(globals, plain, "{label}");
     }
 }
 
@@ -706,37 +737,33 @@ fn counts_that_do_not_match() {
         fields.push((label, value));
         ("PARTYTABLE.res", gff(b"PT  ", fields))
     };
-    let length = |unit, expected, found, exact| Problem::Length {
+    // A list of values shorter than its names need.
+    let short = |unit, expected, found| Problem::Length {
         unit,
         expected,
         found,
-        exact,
+        exact: false,
     };
     let cases = [
         (
             globals("ValBoolean", GffValue::Void(vec![0xff])),
             "ValBoolean",
-            length("bytes", 2, 1, true),
+            short("bytes", 2, 1),
         ),
         (
             globals("ValNumber", GffValue::Void(vec![1, 2])),
             "ValNumber",
-            length("bytes", 3, 2, true),
-        ),
-        (
-            globals("ValNumber", GffValue::Void(vec![1, 2, 3, 4])),
-            "ValNumber",
-            length("bytes", 3, 4, true),
+            short("bytes", 3, 2),
         ),
         (
             globals("ValLocation", GffValue::Void(vec![0; 47])),
             "ValLocation",
-            length("bytes", 48, 47, false),
+            short("bytes", 48, 47),
         ),
         (
             globals("ValString", list(vec![])),
             "ValString",
-            length("strings", 1, 0, true),
+            short("strings", 1, 0),
         ),
         (
             globals("ValNumber", text("not bytes")),
