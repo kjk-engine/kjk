@@ -494,10 +494,12 @@ pub(super) const SSRS: &[(&str, &str)] = &[
     ("full", strings::SSR_FULL),
 ];
 
+/// Volumetrics. Ultra is offered only on a card that traces rays (`offered`).
 pub(super) const VOLUMETRICS: &[(&str, &str)] = &[
     ("off", strings::VOLUMETRICS_OFF),
     ("low", strings::VOLUMETRICS_LOW),
     ("high", strings::VOLUMETRICS_HIGH),
+    (ULTRA, strings::VOLUMETRICS_ULTRA),
 ];
 
 /// The anti-aliasing's methods, as the Anti-Aliasing row names them.

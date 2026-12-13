@@ -174,6 +174,15 @@ struct Tie {
 }
 
 impl Pairs {
+    /// The timestamp writes of a compute pass, for the pair `pair`.
+    pub(crate) fn compute(&self, pair: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(self.first + pair * 2),
+            end_of_pass_write_index: Some(self.first + pair * 2 + 1),
+        }
+    }
+
     /// The timestamp writes of a render pass, for the pair `pair`.
     pub(crate) fn render(&self, pair: u32) -> wgpu::RenderPassTimestampWrites<'_> {
         wgpu::RenderPassTimestampWrites {

@@ -461,6 +461,10 @@ impl Plugin for ScenePlugin {
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
             .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins((
+                crate::atmosphere::AtmospherePlugin,
+                crate::weather_air::WeatherAirPlugin,
+            ))
+            .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,
                 crate::scene_fx::EffectsPlugin,
@@ -486,6 +490,7 @@ impl Plugin for ScenePlugin {
                 crate::prepasses::PrepassesPlugin,
                 crate::legacy_blend::LegacyBlendPlugin,
                 crate::ssr::SsrPlugin,
+                crate::rain::RainPlugin,
                 crate::volumetrics::VolumetricsPlugin,
                 crate::exposure::ExposurePlugin,
                 crate::rt_gi::RtGiPlugin,
@@ -498,6 +503,7 @@ impl Plugin for ScenePlugin {
                 crate::detail_normals::DetailNormalsPlugin,
                 crate::surroundings::SurroundingsPlugin,
             ))
+            .add_plugins(crate::atmosphere::AirPlugins)
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
             .add_systems(
@@ -1041,6 +1047,13 @@ pub(crate) fn camera_view() -> impl Bundle {
 pub(crate) fn view_clip() -> PerspectiveProjection {
     PerspectiveProjection {
         near: NEAR_M,
+        // A look file's sky may stand farther than Bevy's 1,000 m, such as
+        // the Refugee Landing Pad's sky dome at about 1,105 m.
+        far: if crate::look_file::root().is_some() {
+            3000.0
+        } else {
+            PerspectiveProjection::default().far
+        },
         ..default()
     }
 }
@@ -2187,6 +2200,8 @@ pub(crate) struct Spawner<'t> {
     rest_box: Option<(Vec3, Vec3)>,
     /// The glow maps, height maps and paint coats of its materials.
     pub(crate) maps: crate::material_maps::AreaMaps,
+    /// The air and weather of its area's look file, when it has one.
+    pub(crate) look: Option<crate::look_file::AreaLook>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2454,6 +2469,39 @@ pub(crate) fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
     rescaled
 }
 
+/// The weather a material of the area takes (`material::WeatherParams`),
+/// or none in an area without a look file. A room's floor takes the
+/// puddles. A room's surface, or one with a `_rm` map, gets wet. Water
+/// takes neither.
+fn weather_of(
+    look: Option<&crate::look_file::AreaLook>,
+    is_room: bool,
+    not_water: bool,
+    has_rm: bool,
+) -> Option<crate::material::WeatherParams> {
+    let look = look?;
+    let water = if is_room && not_water {
+        look.water_amount
+    } else {
+        0.0
+    };
+    let wet = if not_water && (is_room || has_rm) {
+        look.wet
+    } else {
+        Vec4::ZERO
+    };
+    let rain = if look.rain.is_some() && wet != Vec4::ZERO {
+        Vec4::new(look.rain_amount(), 1.0, 0.0, 0.0)
+    } else {
+        Vec4::ZERO
+    };
+    Some(crate::material::WeatherParams {
+        area: Vec4::new(water, 0.0, look.height_fog_density, look.height_fog_floor_y),
+        wet,
+        rain,
+    })
+}
+
 impl<'t> Spawner<'t> {
     /// Images for `textures` (each flip-book's frames too).
     pub fn new(
@@ -2532,6 +2580,7 @@ impl<'t> Spawner<'t> {
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
             maps: crate::material_maps::AreaMaps::default(),
+            look: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -3289,6 +3338,12 @@ impl<'t> Spawner<'t> {
                     .opaque_texture(opaque)
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
+                    .weather(weather_of(
+                        self.look.as_ref(),
+                        is_room,
+                        water_opt.is_none(),
+                        rm_handle.is_some(),
+                    ))
                     .pbr_rm(rm_handle)
                     .maps(maps)
                     .dir_lightmap(dir_handle)
@@ -4050,7 +4105,14 @@ fn update_water_sdf(
 /// room the VIS leaves out beyond an open door, a gap in a wall) shows as
 /// the far fog does.
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
-    let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    let mut rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    // An area's look file may set its own fog colour.
+    if !scene.0.name.is_empty()
+        && let Some(colour) = crate::look_file::load(&crate::warmup::module_of(&scene.0.name))
+            .and_then(|doc| crate::look_file::vec3(doc.as_table(), "fog_color"))
+    {
+        rgb = colour;
+    }
     commands.insert_resource(AreaFogColor(rgb));
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
@@ -4089,12 +4151,16 @@ pub(crate) fn spawn_scene(
     };
     queries.reset(&culling.bounds);
     let (images, mut stores) = assets.split();
+    let look = (!loaded.name.is_empty())
+        .then(|| crate::look_file::area(&crate::warmup::module_of(&loaded.name)))
+        .flatten();
     let mut spawner = Spawner::sharing(
         &loaded.textures,
-        loaded.area_light(),
+        crate::weather_air::made_fog_light(loaded, look.as_ref()),
         images,
         &loaded.images,
     );
+    spawner.look = look;
     if !loaded.name.is_empty() {
         spawner.maps = crate::material_maps::AreaMaps::of_area(
             loaded.look.as_deref(),

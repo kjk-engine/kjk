@@ -352,6 +352,8 @@ pub struct LoadedScene {
     /// The area's look file from the profile's mods (`look_file`), read
     /// once on the loader thread.
     pub look: Option<Arc<toml_edit::DocumentMut>>,
+    /// The area's rain occlusion map, made off the main thread.
+    pub rain_map: Option<Arc<crate::rain::RainMap>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -3940,6 +3942,7 @@ pub fn module_scene_with(
         water_sdf: None,
         surroundings: None,
         look: None,
+        rain_map: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -4018,6 +4021,9 @@ pub fn module_scene_with(
     scene.look = crate::look_file::load(resolver, module).map(Arc::new);
     scene.surroundings = crate::surroundings::read(resolver, module, scene.look.as_deref());
     laps.lap("surroundings");
+    // Only an area whose look file has rain has a rain map (`rain::wanted`).
+    scene.rain_map = crate::rain::build(&scene);
+    laps.lap("rain map");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()
     {

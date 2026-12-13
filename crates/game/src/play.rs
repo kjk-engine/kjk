@@ -393,7 +393,7 @@ pub fn compose(
     let mut probes = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
-    let (mut fitted_lights, mut water_sdf, mut surroundings) = (None, None, None);
+    let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map) = (None, None, None, None);
     let mut look = None;
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
@@ -442,6 +442,7 @@ pub fn compose(
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
         look = module.look;
+        rain_map = module.rain_map;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -499,6 +500,7 @@ pub fn compose(
         water_sdf,
         surroundings,
         look,
+        rain_map,
         entry: None,
         missing_models,
         rooms,
