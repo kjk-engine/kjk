@@ -990,6 +990,7 @@ pub fn resolve_cursor_texture<'a>(
 /// Reads both default arrow cursors (unpressed and pressed) for `game` in one
 /// executable read, falling back to textures (`gui_mp_defaultu` / `gui_mp_defaultd`)
 /// when the install has no executable or lacks a group.
+#[allow(clippy::type_complexity)]
 fn preload_default_cursors(
     ui: Option<&crate::ui_view::Ui>,
     images: &mut Assets<Image>,

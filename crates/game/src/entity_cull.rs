@@ -206,11 +206,14 @@ fn add_mesh((bounds, count): &mut Seen, mesh_box: Option<(Vec3, Vec3)>) {
     }
 }
 
+/// Marker additions that change whether an entity belongs to a room or sky.
+type AddedMarkers = Or<(Added<RoomOf>, Added<GrassOf>, Added<SkyBox>)>;
+
 /// Hierarchy-change signals that invalidate the per-mesh `Owner` cache.
 #[derive(SystemParam)]
 struct HierarchyChanges<'w, 's> {
     parents: Query<'w, 's, (), Changed<ChildOf>>,
-    markers: Query<'w, 's, (), Or<(Added<RoomOf>, Added<GrassOf>, Added<SkyBox>)>>,
+    markers: Query<'w, 's, (), AddedMarkers>,
 }
 
 impl HierarchyChanges<'_, '_> {
