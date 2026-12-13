@@ -53,6 +53,17 @@ pub(crate) fn folder() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
+/// How long the server may stay idle before it ends by itself, from
+/// `KJK_PERF_IDLE_EXIT` in seconds. `perf-job` gives it to the servers that
+/// only one job uses, so they end even when that job's client is killed.
+fn idle_limit() -> Option<Duration> {
+    std::env::var("KJK_PERF_IDLE_EXIT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+}
+
 /// Queries in the timer's query set (wgpu's most for one set).
 const QUERIES: u32 = 4096;
 /// The most passes one frame can time (`KJK_PERF_PASSES` overrides it).
@@ -92,7 +103,12 @@ impl Plugin for PerfServerPlugin {
             .add_plugins(ExtractResourcePlugin::<Tag>::default())
             .add_systems(console::FrameStart, frame_started)
             .add_systems(console::FrameEnd, frame_ended)
-            .add_systems(Update, serve.after(console::ConsoleQueue));
+            .add_systems(
+                Update,
+                serve
+                    .after(console::ConsoleQueue)
+                    .before(crate::settings::Applied),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -750,6 +766,40 @@ const OPTION_SETTINGS: &[(&str, &[&str])] = &[
     ("display.msaa", &["KJK_AA"]),
 ];
 
+/// Refuses a job this server cannot run as asked. A variant's option must
+/// have a row on the Graphics options screen: a job ends by putting back
+/// the options it started with, and only those rows are put back
+/// (`settings::RESTORE`), so another option would outlive the job. A
+/// variant's shader folder needs a server that reads its shaders from
+/// `KJK_SHADER_DIR`.
+fn runnable_here(job: &Job) -> Result<(), String> {
+    for variant in &job.variants {
+        if let Some(dir) = &variant.shaders {
+            crate::shader_checks::folders_usable(dir)
+                .map_err(|error| format!("variant {}: {error}", variant.name))?;
+        }
+        for key in variant.options.keys() {
+            if !ui::screens::graphics::keys().any(|row| row == key) {
+                return Err(format!(
+                    "variant {}: {key} is not on the Graphics options screen",
+                    variant.name
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The settings that turn off a group of effects when they are off.
+const MASTER_SWITCHES: &[&str] = &["KJK_PHASE5", "KJK_RT", "KJK_PHASE6"];
+
+/// Whether a setting's value turns its effect off, as `EnvOverrides` reads
+/// it.
+fn is_off(value: &str) -> bool {
+    let value = value.trim();
+    value.eq_ignore_ascii_case("off") || value == "0" || value.eq_ignore_ascii_case("false")
+}
+
 /// `base` with every field that differs between `before` and `after` taken
 /// from `after`. `base` is what the run showed (the area's look file
 /// changes some of it); `before` and `after` are what the options and the
@@ -910,6 +960,8 @@ struct Server {
     next_tag: u64,
     last_status: Option<Instant>,
     last_poll: Option<Instant>,
+    /// When the server last became idle.
+    idle_since: Option<Instant>,
 }
 
 impl Server {
@@ -920,6 +972,7 @@ impl Server {
             next_tag: 1,
             last_status: None,
             last_poll: None,
+            idle_since: None,
         }
     }
 }
@@ -999,6 +1052,13 @@ fn serve(
             std::thread::sleep(IDLE_SLEEP);
             let module = world.module();
             status_every_second(server, "idle", json!({ "area": module }));
+            let idle = server.idle_since.get_or_insert_with(Instant::now).elapsed();
+            if idle_limit().is_some_and(|limit| idle > limit) {
+                info!("perf server: idle for {} s, so it ends", idle.as_secs());
+                write_status(&server.folder, "stopped", json!({}));
+                exit.write(AppExit::Success);
+                return;
+            }
             if server
                 .last_poll
                 .is_some_and(|at| at.elapsed() < Duration::from_millis(400))
@@ -1046,7 +1106,7 @@ fn serve(
                     exit.write(AppExit::Success);
                     return;
                 }
-                Ok(job) => job.check().map(|()| job),
+                Ok(job) => job.check().and_then(|()| runnable_here(&job)).map(|()| job),
                 Err(error) => Err(error),
             };
             let job = match job {
@@ -1087,6 +1147,7 @@ fn serve(
                 _ => Step::Next,
             };
             let baseline_from_options = world.settings.visual_settings();
+            server.idle_since = None;
             server.phase = Phase::Running(Box::new(Running {
                 file: running,
                 started: Instant::now(),
@@ -1229,11 +1290,36 @@ fn overrides(
     baseline: &BTreeMap<String, String>,
     now: &BTreeMap<String, String>,
 ) -> BTreeMap<String, Option<String>> {
+    overrides_from(variant, baseline, now, |key| std::env::var(key).ok())
+}
+
+/// `overrides`, with the environment read through `env`.
+fn overrides_from(
+    variant: Option<&Variant>,
+    baseline: &BTreeMap<String, String>,
+    now: &BTreeMap<String, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<String, Option<String>> {
+    let changed = |option: &str| baseline.get(option) != now.get(option);
     let mut out: BTreeMap<String, Option<String>> = BTreeMap::new();
     for (option, settings) in OPTION_SETTINGS {
-        if baseline.get(*option) != now.get(*option) {
+        if changed(option) {
             for setting in *settings {
                 out.insert((*setting).to_string(), None);
+            }
+        }
+    }
+    // A master switch that was off kept every effect under it off. Lifting
+    // it for one option must not turn the others on, so each of the others
+    // is turned off by its own setting instead.
+    for master in MASTER_SWITCHES {
+        let lifted = out.contains_key(*master);
+        if !lifted || !env(master).as_deref().is_some_and(is_off) {
+            continue;
+        }
+        for (option, settings) in OPTION_SETTINGS {
+            if !changed(option) && settings.contains(master) {
+                out.insert(settings[0].to_string(), Some("off".into()));
             }
         }
     }
@@ -1247,10 +1333,17 @@ fn overrides(
 
 /// Puts `variant` in place (or the run's own state, for `None`): its
 /// shaders, its options and its settings. Gives the step that follows.
-fn put_in_place(run: &mut Running, variant: Option<usize>, world: &mut Reach) -> Step {
+fn put_in_place(
+    run: &mut Running,
+    variant: Option<usize>,
+    world: &mut Reach,
+) -> Result<Step, String> {
+    // Pipelines that failed before this switch, in the area's load or under
+    // another variant, are not this variant's.
+    run.failed_before = world.failed();
     let chosen = variant.map(|index| &run.job.variants[index]);
     let dir = chosen.and_then(|variant| variant.shaders.as_deref());
-    let changed = crate::shader_checks::use_folder(dir, &mut world.shaders);
+    let changed = crate::shader_checks::use_folder(dir, &mut world.shaders)?;
     if !changed.is_empty() {
         info!("perf server: compiling {}", changed.join(", "));
     }
@@ -1264,17 +1357,30 @@ fn put_in_place(run: &mut Running, variant: Option<usize>, world: &mut Reach) ->
             .intents
             .0
             .push(Intent::Setting(crate::settings::RESTORE.into(), back));
-        for (key, value) in options {
+        for (key, value) in preset_first(options) {
             world
                 .intents
                 .0
                 .push(Intent::Setting(key.clone(), value.clone()));
         }
         run.options_changed = !options.is_empty();
-        return Step::Options(2);
+        return Ok(Step::Options(2));
     }
-    settle_settings(run, variant, world)
+    Ok(settle_settings(run, variant, world))
 }
+
+/// `options` in the order they must be set. A preset sets many options at
+/// once, so it comes first, and the options a variant names beside it
+/// change the preset's values instead of being overwritten by them.
+fn preset_first(options: &BTreeMap<String, String>) -> impl Iterator<Item = (&String, &String)> {
+    let preset = options.get_key_value(PRESET_KEY);
+    preset
+        .into_iter()
+        .chain(options.iter().filter(|(key, _)| key.as_str() != PRESET_KEY))
+}
+
+/// The option a variant's `preset=NAME` becomes.
+const PRESET_KEY: &str = "display.preset";
 
 /// Once the options are in place: the settings, then the wait for
 /// pipelines.
@@ -1332,7 +1438,7 @@ fn advance(
                         photo.script(&["own", "show"]);
                         photo.set_quiet(false);
                     }
-                    run.step = put_in_place(run, None, world);
+                    run.step = put_in_place(run, None, world)?;
                     return Ok(false);
                 }
                 return Ok(true);
@@ -1389,7 +1495,7 @@ fn advance(
             if run.variant != Some(block.variant) {
                 run.variant = Some(block.variant);
                 *world.tag = settle_tag;
-                run.step = put_in_place(run, Some(block.variant), world);
+                run.step = put_in_place(run, Some(block.variant), world)?;
                 return Ok(false);
             }
             *world.tag = settle_tag;

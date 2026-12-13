@@ -3574,6 +3574,11 @@ pub struct SettingsPlugin;
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         let mut settings = Settings::load();
+        // The perf server switches options for each variant it measures.
+        // Those are not the player's choices, so they stay in memory.
+        if crate::perf_server::folder().is_some() {
+            settings.path = None;
+        }
         // A window's run whose last start did not get going with the
         // display it tried opens in a window, and says so.
         let windowed = !app
