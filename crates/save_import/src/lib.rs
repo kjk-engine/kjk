@@ -73,6 +73,9 @@ pub struct Translation {
     /// The custom dialogue tokens of the module the party is in
     /// (`Mod_Tokens`): each token's number and its text.
     pub tokens: Vec<(u32, String)>,
+    /// The known mods the save's game had and the known mods kjk's install
+    /// has, which a kjk save keeps in its record of the import.
+    pub mods: mods::Compared,
     pub report: Report,
 }
 
@@ -176,6 +179,13 @@ fn translate_into(
             install: install.key(),
         });
     }
+    // The mods are compared before anything can refuse the save, so that a
+    // refusal can name a mod.
+    out.mods = mods::Compared {
+        save: mods::Fingerprint::of_save(save, game),
+        install: install.fingerprint(),
+    };
+    let compared = &out.mods;
     let report = &mut out.report;
     let saved_globals = save
         .globals
@@ -209,8 +219,12 @@ fn translate_into(
             return Err(broken(&format!("module {current} in kjk's install"), why));
         }
         Err(_) => {
+            let by = mods::of_module(game, &current);
             return Err(Refusal::MissingModule {
-                by: mods::of_module(&current),
+                needs: by
+                    .and_then(mods::Known::needs)
+                    .filter(|needed| !compared.install.has(*needed)),
+                by,
                 module: current,
             });
         }
@@ -263,7 +277,9 @@ fn translate_into(
     let story = &mut out.story;
     story.schema = STORY_SCHEMA;
     story.game = game.key().to_string();
-    story.globals = globals::globals(saved_globals, install, report);
+    let taken = globals::globals(saved_globals, install, report);
+    story.globals = taken.globals;
+    mods::compare(game, compared, taken.undeclared, taken.lacking, report);
     let mut index = templates::ItemIndex::new(install, visited.clone());
     let mut items = items::Items {
         index: &mut index,
@@ -302,6 +318,7 @@ fn translate_into(
     // The modules visited, the one the party is in among them.
     let mut explored: BTreeMap<String, Explored> = BTreeMap::new();
     let mut totals = modules::Totals::default();
+    let installed = install.modules();
     let mut combat = party_facts.combat;
     for module in &archive.modules {
         let name = module.name.as_str();
@@ -316,15 +333,14 @@ fn translate_into(
                 });
                 continue;
             }
+            (_, Err(_)) if !installed.iter().any(|module| module == name) => {
+                totals.missing(name, mods::of_module(game, name));
+                continue;
+            }
             (_, Err(why)) => {
                 report.push(Fact::ModuleLeftOut {
                     module: name.to_string(),
-                    why: match mods::of_module(name) {
-                        Some(by) => {
-                            format!("kjk's install does not have it. It probably comes from {by}")
-                        }
-                        None => format!("kjk's install does not have it ({why})"),
-                    },
+                    why: format!("kjk's install has it, but it does not read ({why})"),
                 });
                 continue;
             }
@@ -339,6 +355,12 @@ fn translate_into(
                 continue;
             }
         };
+        // The known mod that changed the module in kjk's install, if one
+        // did, and whether the save's game had it.
+        let by = facts
+            .layer
+            .as_deref()
+            .and_then(|layer| mods::of_layer(&compared.install, game, name, layer));
         let visit = modules::Visit {
             name,
             archive: saved,
@@ -346,11 +368,12 @@ fn translate_into(
             facts,
             here: here.then_some(party_facts.tags.as_slice()),
             companions: &party_facts.companions,
+            save_has_mod: by.is_some_and(|by| compared.save.has(by)),
         };
         let matched = modules::module(&visit, &mut items, report);
         modules::report_module(name, &matched, report);
         combat |= here && matched.combat;
-        totals.add(&matched);
+        totals.add(name, &matched, by);
         // The area's properties: the `.git`'s values win over the `.are`'s.
         let properties = git.properties.as_ref();
         if properties.map_or(facts.unescapable, |properties| properties.unescapable) {
@@ -361,23 +384,9 @@ fn translate_into(
         {
             story.transit.insert(name.to_string(), transit);
         }
-        if let Some(info) = saved
-            .info
-            .as_ref()
-            .ok()
-            .filter(|info| !info.events.is_empty())
-        {
-            report.push(Fact::Events {
-                module: name.to_string(),
-                count: info.events.len(),
-            });
-        }
-        if !git.items.is_empty() {
-            report.push(Fact::FloorItems {
-                module: name.to_string(),
-                count: git.items.len(),
-            });
-        }
+        let events = saved.info.as_ref().map_or(0, |info| info.events.len());
+        totals.events(name, events, here);
+        totals.floor(name, git.items.len());
         if let Some(Ok(map)) = &git.map
             && let Some(grid) = maps::explored(name, map, facts, report)
         {

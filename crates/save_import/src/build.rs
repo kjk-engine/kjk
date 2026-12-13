@@ -38,6 +38,7 @@ use sim::{Level, Save, SimWorld, WorldConfig};
 use ui::intent::CharacterDesc;
 
 use crate::install::Install;
+use crate::mods::Fingerprint;
 use crate::report::Fact;
 use crate::{Translation, box_of};
 
@@ -761,23 +762,17 @@ fn character_id(game: &str, made: &CharacterDesc) -> u64 {
     u64::from_le_bytes(bytes)
 }
 
-/// The mods the import found, by name: those whose globals are in the
-/// original save, and those in kjk's install.
-fn mods(translation: &Translation) -> Vec<String> {
-    let mut found: Vec<String> = translation
-        .report
-        .facts
+/// The known mods of one side's fingerprint, as a kjk save records them.
+pub fn recorded(fingerprint: &Fingerprint) -> Vec<saves::ImportedMod> {
+    fingerprint
+        .mods
         .iter()
-        .filter_map(|fact| match fact {
-            Fact::SaveMod { by, .. } | Fact::InstallMod { by: Some(by), .. } => {
-                Some(by.to_string())
-            }
-            _ => None,
+        .map(|found| saves::ImportedMod {
+            name: found.by.short().to_string(),
+            version: found.version.words().unwrap_or_default(),
+            evidence: found.evidence(),
         })
-        .collect();
-    found.sort();
-    found.dedup();
-    found
+        .collect()
 }
 
 /// `meta.json` of the save built from `vanilla`.
@@ -836,7 +831,8 @@ fn meta(
             game: again.game.clone(),
             save: info.map_or_else(String::new, |info| info.save_name.clone()),
             folder: vanilla.folder.clone(),
-            mods: mods(translation),
+            save_mods: recorded(&translation.mods.save),
+            install_mods: recorded(&translation.mods.install),
             date: saves::now(),
             editor: editor.version.clone(),
             report: String::new(),

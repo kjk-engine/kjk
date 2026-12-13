@@ -187,9 +187,12 @@ pub struct Imported {
     /// name of its folder.
     pub save: String,
     pub folder: String,
-    /// The mods the import found in the original save or in kjk's install,
-    /// by name.
-    pub mods: Vec<String>,
+    /// The known mods the original save's game had, as the save's globals
+    /// and modules show them.
+    pub save_mods: Vec<ImportedMod>,
+    /// The known mods kjk's install had when the save was imported, as its
+    /// globals, modules and files show them.
+    pub install_mods: Vec<ImportedMod>,
     /// When the import ran, in Unix seconds.
     pub date: u64,
     /// The release of the save editor that imported it.
@@ -197,6 +200,20 @@ pub struct Imported {
     /// The file in kjk's `logs` folder that holds the import's full report.
     /// Empty when the report was not written.
     pub report: String,
+}
+
+/// A known mod that an import found in the original save's game or in
+/// kjk's install.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportedMod {
+    /// The short name players know the mod by, such as `TSLRCM`.
+    pub name: String,
+    /// The mod's version in words, such as "in version 1.10.0 or later".
+    /// Empty when the evidence does not tell the version.
+    pub version: String,
+    /// What showed the mod, in words, such as "67 of its globals".
+    pub evidence: String,
 }
 
 /// The key the save screens group a save's character by: the number made

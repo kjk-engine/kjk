@@ -18,6 +18,7 @@ use std::sync::Arc;
 use fmt_odyssey::ResType;
 use fmt_odyssey::erf::ErfKind;
 use fmt_odyssey::gff::{GffStruct, GffValue, LocString};
+use save_import::mods::{Fingerprint, Known, Version};
 use save_import::{
     CreatureTemplate, Fact, Install, Library, ModuleFacts, ObjectTemplate, PAZAAK_CARDS, Placed,
     Refusal, Report, TableRows, Translation, build,
@@ -74,6 +75,7 @@ fn placed(kind: ObjectKind, tag: &str, position: [f32; 3]) -> Placed {
         appearance: None,
         faction: None,
         mod_added: false,
+        mod_placed: false,
         kjk_added: false,
     }
 }
@@ -235,7 +237,7 @@ impl Setup {
             self.game,
             self.globals
                 .into_iter()
-                .map(|(name, kind)| (name.to_string(), kind))
+                .map(|(name, kind)| (name.to_ascii_lowercase(), kind))
                 .collect(),
             Catalog::new(self.items),
             self.factions,
@@ -448,16 +450,18 @@ fn info(game: Game) -> Fields {
     fields
 }
 
-/// Booleans `B_Known`, the TSLRCM global `cut_bao_g0t0_3`, the K1CP global
-/// `k1cp_test` and the unknown `mystery`; the number `N_Known` as 254, the
-/// string `S_Known` and the location `L_Known`.
-fn globals() -> Fields {
+/// The booleans `booleans` with their values, the number `N_Known` as 254,
+/// the string `S_Known` and the location `L_Known`.
+fn globals_of(booleans: &[(&str, bool)]) -> Fields {
+    let names: Vec<&str> = booleans.iter().map(|(name, _)| *name).collect();
+    // The games keep 8 booleans in a byte, the first in its highest bit.
+    let mut bits = vec![0u8; booleans.len().div_ceil(8)];
+    for (number, _) in booleans.iter().enumerate().filter(|(_, (_, on))| *on) {
+        bits[number / 8] |= 0x80 >> (number % 8);
+    }
     vec![
-        (
-            "CatBoolean",
-            catalog(&["B_Known", "cut_bao_g0t0_3", "k1cp_test", "mystery"]),
-        ),
-        ("ValBoolean", GffValue::Void(vec![0b1011_0000])),
+        ("CatBoolean", catalog(&names)),
+        ("ValBoolean", GffValue::Void(bits)),
         ("CatNumber", catalog(&["N_Known"])),
         ("ValNumber", GffValue::Void(vec![254])),
         ("CatLocation", catalog(&["L_Known"])),
@@ -471,6 +475,12 @@ fn globals() -> Fields {
             list(vec![node(0, vec![("String", text("hello"))])]),
         ),
     ]
+}
+
+/// The globals of a save of the original game, without mods: `B_Known` is
+/// set.
+fn globals() -> Fields {
+    globals_of(&[("B_Known", true)])
 }
 
 /// A list of nodes, each with one integer field.
@@ -645,10 +655,11 @@ impl Tagged for GffStruct {
     }
 }
 
-/// A synthetic save of `game`, standing in the module `here`. Each field is
-/// a part a test may change before the save is built.
+/// A synthetic save of a game. Each field is a part a test may change
+/// before the save is built.
 struct Save {
-    game: Game,
+    /// The module the party stands in, at first `here`.
+    here: String,
     info: Fields,
     globals: Fields,
     party: Fields,
@@ -669,7 +680,7 @@ struct Save {
 impl Save {
     fn new(game: Game) -> Save {
         Save {
-            game,
+            here: here(game).into(),
             info: info(game),
             globals: globals(),
             party: party(game),
@@ -682,6 +693,19 @@ impl Save {
             pifo: None,
             pc: None,
         }
+    }
+
+    /// Puts the party in module `module`, with the default area.
+    fn stand_in(&mut self, module: &str) {
+        self.here = module.into();
+        self.info = with(self.info.clone(), vec![("LASTMODULE", text(module))]);
+    }
+
+    /// Adds the booleans `names`, unset, to the globals.
+    fn add_globals(&mut self, names: &[&str]) {
+        let mut booleans = vec![("B_Known", true)];
+        booleans.extend(names.iter().map(|name| (*name, false)));
+        self.globals = globals_of(&booleans);
     }
 
     fn module(&self, area: Fields, primary: Option<&Fields>) -> Inner {
@@ -713,7 +737,7 @@ impl Save {
 
     fn synthetic(&self) -> Synthetic {
         let mut game = vec![(
-            here(self.game).to_string(),
+            self.here.clone(),
             ResType::SAV,
             self.module(self.area.clone(), Some(&self.player)),
         )];
@@ -875,15 +899,14 @@ fn vanilla_save_translates_whole() {
 fn globals_taken_by_name() {
     for game in GAMES {
         let mut setup = Setup::new(game);
-        setup.globals.extend([
-            ("cut_bao_g0t0_3", Global::Boolean),
-            ("262tel_hand_send", Global::Boolean),
-        ]);
-        let translation = Save::new(game).translate(&setup.install());
+        setup.globals.push(("B_Unset", Global::Boolean));
+        let translation = translated_with(setup, |save| {
+            save.globals = globals_of(&[("B_Known", true), ("b_unset", false)]);
+        });
         let globals = &translation.story.globals;
         assert_eq!(
             globals.booleans,
-            BTreeMap::from([("b_known".into(), true), ("cut_bao_g0t0_3".into(), false)])
+            BTreeMap::from([("b_known".into(), true), ("b_unset".into(), false)])
         );
         assert_eq!(globals.numbers, BTreeMap::from([("n_known".into(), -2)]));
         assert_eq!(
@@ -894,21 +917,6 @@ fn globals_taken_by_name() {
             globals.places,
             BTreeMap::from([("l_known".into(), ([1.0, 2.0, 3.0], 90.0))])
         );
-        let facts = &translation.report.facts;
-        assert!(facts.contains(&Fact::UndeclaredGlobals {
-            names: vec!["mystery".into()]
-        }));
-        assert!(facts.contains(&Fact::SaveMod {
-            by: save_import::mods::K1CP,
-            names: vec!["k1cp_test".into()],
-        }));
-        // The install has a TSLRCM global the save lacks, and the save has
-        // another: an older TSLRCM.
-        assert!(facts.contains(&Fact::InstallMod {
-            by: Some(save_import::mods::TSLRCM),
-            globals: 1,
-            older: true,
-        }));
     }
 }
 
@@ -1543,8 +1551,10 @@ fn matching_moved_creatures_bags_bashed_doors_and_mods() {
             ]
         );
         let facts = &translation.report.facts;
+        // The install names no mod, so the save's game cannot have had it.
         assert!(facts.contains(&Fact::ModPlacements {
-            module: here(game).into(),
+            by: None,
+            modules: vec![here(game).into()],
             count: 1,
         }));
         assert!(!has(&translation, |fact| matches!(
@@ -1642,8 +1652,8 @@ fn matching_objects_scripts_made() {
         );
         let facts = &translation.report.facts;
         assert!(facts.contains(&Fact::Unmade {
-            module: here(game).into(),
             count: 1,
+            modules: vec![here(game).into()],
             tags: vec!["spawned_box".into()],
         }));
         assert!(facts.contains(&Fact::CreatureItems { count: 1 }));
@@ -1770,6 +1780,518 @@ fn companions_and_creatures_of_modules_left() {
                 .report
                 .facts
                 .contains(&Fact::LeftCreatures { count: 1 })
+        );
+    }
+}
+
+// --- Mods ----------------------------------------------------------------------
+
+/// The globals of mod `by`, each declared as a boolean.
+fn declared(by: Known) -> impl Iterator<Item = (&'static str, Global)> {
+    by.globals().iter().map(|name| (*name, Global::Boolean))
+}
+
+/// `names` sorted as the report lists globals, ignoring case.
+fn sorted(names: &[&str]) -> Vec<String> {
+    let mut names: Vec<String> = names.iter().map(|name| name.to_string()).collect();
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    names
+}
+
+/// Whether a fact is about mods or about globals that no known mod adds.
+fn about_mods(fact: &Fact) -> bool {
+    matches!(
+        fact,
+        Fact::SaveMod { .. }
+            | Fact::InstallMod { .. }
+            | Fact::ModVersions { .. }
+            | Fact::ModsMatch { .. }
+            | Fact::UndeclaredGlobals { .. }
+            | Fact::UnknownInstallGlobals { .. }
+            | Fact::ModPlacements { .. }
+            | Fact::MissingModules { .. }
+    )
+}
+
+/// The known mod a fact names, if any.
+fn named_mod(fact: &Fact) -> Option<Known> {
+    match fact {
+        Fact::SaveMod { by, .. }
+        | Fact::InstallMod { by, .. }
+        | Fact::ModVersions { by, .. }
+        | Fact::ModsMatch { by, .. } => Some(*by),
+        Fact::ModPlacements { by, .. } | Fact::MissingModules { by, .. } => *by,
+        _ => None,
+    }
+}
+
+/// Each known mod shows by its own evidence, and only in its own game. A
+/// Steam Workshop item alone is no evidence.
+#[test]
+fn mod_fingerprints() {
+    struct Row {
+        what: &'static str,
+        game: Game,
+        globals: Vec<(String, Global)>,
+        modules: &'static [&'static str],
+        resources: &'static [&'static str],
+        workshop: &'static [u64],
+        shows: Vec<(Known, Version)>,
+    }
+    let booleans = |names: &[&str]| -> Vec<(String, Global)> {
+        names
+            .iter()
+            .map(|name| (name.to_string(), Global::Boolean))
+            .collect()
+    };
+    let row = |what, game, globals| Row {
+        what,
+        game,
+        globals,
+        modules: &[],
+        resources: &[],
+        workshop: &[],
+        shows: Vec::new(),
+    };
+    let tslrcm = Known::Tslrcm.globals();
+    let older: Vec<&str> = tslrcm
+        .iter()
+        .copied()
+        .filter(|name| *name != "000_Disciple_Found")
+        .collect();
+    let both: Vec<&str> = tslrcm
+        .iter()
+        .chain(Known::M478ep.globals())
+        .copied()
+        .collect();
+    // K1R 1.2's 59 globals: the 6 it renames the puzzle's globals to, its
+    // Jolee fight as a number, and 52 more of its own.
+    let mut k1r = booleans(Known::K1r.globals());
+    k1r.push(("K1R_JOLEE_FIGHT".into(), Global::Number));
+    k1r.extend((0..52).map(|n| (format!("K1R_TEST_{n}"), Global::Boolean)));
+    let every = |found: usize, of: usize| Version::Globals { found, of };
+    let rows = [
+        Row {
+            shows: vec![(Known::Tslrcm, every(67, 67))],
+            ..row("every TSLRCM global", Game::Kotor2, booleans(tslrcm))
+        },
+        Row {
+            shows: vec![(Known::Tslrcm, every(66, 67))],
+            ..row("an older TSLRCM", Game::Kotor2, booleans(&older))
+        },
+        Row {
+            modules: &["235tel"],
+            shows: vec![(Known::Tslrcm, Version::Unknown)],
+            ..row("a TSLRCM module alone", Game::Kotor2, Vec::new())
+        },
+        Row {
+            modules: &["801dro"],
+            shows: vec![
+                (Known::Tslrcm, every(67, 67)),
+                (Known::M478ep, every(68, 68)),
+            ],
+            ..row("TSLRCM and M4-78EP", Game::Kotor2, booleans(&both))
+        },
+        Row {
+            shows: vec![(Known::K1cp, Version::K1cpSince110)],
+            ..row(
+                "K1CP 1.10.0",
+                Game::Kotor1,
+                booleans(&[save_import::mods::K1CP_XOR_SPAWNED]),
+            )
+        },
+        Row {
+            resources: &["cp_tar_usable"],
+            shows: vec![(Known::K1cp, Version::K1cpBefore110)],
+            ..row("K1CP before 1.10.0", Game::Kotor1, Vec::new())
+        },
+        Row {
+            shows: vec![(Known::K1r, Version::K1r12)],
+            ..row("K1R 1.2", Game::Kotor1, k1r)
+        },
+        Row {
+            shows: vec![(Known::K1r, Version::K1rBefore12)],
+            ..row(
+                "K1R before 1.2",
+                Game::Kotor1,
+                booleans(&["K1R_CRA_CRYST", "K1R_JOLEE_FIGHT"]),
+            )
+        },
+        Row {
+            workshop: &[485_537_937],
+            ..row("TSLRCM's Workshop item alone", Game::Kotor2, Vec::new())
+        },
+        row(
+            "TSLRCM's globals in a KOTOR save",
+            Game::Kotor1,
+            booleans(tslrcm),
+        ),
+        row("no mod", Game::Kotor2, booleans(&["B_Known"])),
+    ];
+    for row in rows {
+        let set = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let found = Fingerprint::of(
+            row.game,
+            &row.globals,
+            &set(row.modules),
+            &set(row.resources),
+            row.workshop,
+        );
+        let shows: Vec<(Known, Version)> = found
+            .mods
+            .iter()
+            .map(|found| (found.by, found.version))
+            .collect();
+        assert_eq!(shows, row.shows, "{}", row.what);
+    }
+}
+
+/// One import for each case of the plan's comparison of the save's mods
+/// with the install's. Every line about a known mod names it in full.
+#[test]
+fn mods_compared() {
+    struct Case {
+        what: &'static str,
+        game: Game,
+        /// The booleans the save has beyond the default ones.
+        save: Vec<&'static str>,
+        /// The booleans the install declares beyond the default ones.
+        install: Vec<&'static str>,
+        /// Fields of the save's area that name a mod's resources.
+        named: Fields,
+        /// The scripts in the install's override folders.
+        scripts: &'static [&'static str],
+        facts: Vec<Fact>,
+        warned: bool,
+        /// Words the report must have.
+        words: &'static [&'static str],
+    }
+    let case = |what, game| Case {
+        what,
+        game,
+        save: Vec::new(),
+        install: Vec::new(),
+        named: Vec::new(),
+        scripts: &[],
+        facts: Vec::new(),
+        warned: true,
+        words: &[],
+    };
+    let tslrcm = Known::Tslrcm.globals();
+    let m478ep = Known::M478ep.globals();
+    let all_tslrcm = Version::Globals { found: 67, of: 67 };
+    let xor = save_import::mods::K1CP_XOR_SPAWNED;
+    // K1CP before 1.10.0 shows in a save by a script or an object that
+    // K1CP names with `cp_`.
+    let k1cp_before = |what, named| Case {
+        install: vec![xor],
+        named,
+        scripts: &["cp_tar_usable"],
+        facts: vec![Fact::ModVersions {
+            by: Known::K1cp,
+            save: Version::K1cpBefore110,
+            install: Version::K1cpSince110,
+            unset: vec![xor.into()],
+            left_out: Vec::new(),
+        }],
+        ..case(what, Game::Kotor1)
+    };
+    let placeables = |tags: &[&str]| {
+        let at = |n: usize| [5.0 + n as f32, 5.0, 0.0];
+        let placeables = tags
+            .iter()
+            .enumerate()
+            .map(|(n, tag)| still(tag, at(n), vec![]));
+        ("Placeable List", list(placeables.collect()))
+    };
+    let mut cases: Vec<Case> = GAMES
+        .into_iter()
+        .map(|game| Case {
+            warned: false,
+            ..case("a save without mods into an install without mods", game)
+        })
+        .collect();
+    cases.extend([
+        Case {
+            install: tslrcm.to_vec(),
+            facts: vec![Fact::InstallMod {
+                by: Known::Tslrcm,
+                version: all_tslrcm,
+                globals: 67,
+            }],
+            words: &["You cannot use savegames made with vanilla Sith Lords"],
+            ..case("a TSL save without mods into a TSLRCM install", Game::Kotor2)
+        },
+        Case {
+            save: tslrcm.to_vec(),
+            facts: vec![Fact::SaveMod {
+                by: Known::Tslrcm,
+                version: all_tslrcm,
+                globals: sorted(tslrcm),
+                renamed: Vec::new(),
+            }],
+            words: &[
+                "install TSLRCM into the game folder kjk uses, or subscribe to it on the Steam Workshop",
+            ],
+            ..case("a TSLRCM save into an install without mods", Game::Kotor2)
+        },
+        Case {
+            save: tslrcm.iter().chain(m478ep).copied().collect(),
+            install: tslrcm.to_vec(),
+            facts: vec![
+                Fact::ModsMatch {
+                    by: Known::Tslrcm,
+                    version: all_tslrcm,
+                },
+                Fact::SaveMod {
+                    by: Known::M478ep,
+                    version: Version::Globals { found: 68, of: 68 },
+                    globals: sorted(m478ep),
+                    renamed: Vec::new(),
+                },
+            ],
+            words: &["install M4-78EP into the game folder kjk uses"],
+            ..case(
+                "a TSLRCM and M4-78EP save into a TSLRCM install",
+                Game::Kotor2,
+            )
+        },
+        k1cp_before(
+            "a save of K1CP before 1.10.0 with its script into a newer K1CP install",
+            vec![("OnEnter", resref("cp_tar_usable"))],
+        ),
+        k1cp_before(
+            "a save of K1CP before 1.10.0 with its object into a newer K1CP install",
+            vec![placeables(&["chest", "cp_test_wall"])],
+        ),
+        Case {
+            install: vec![xor],
+            facts: vec![Fact::InstallMod {
+                by: Known::K1cp,
+                version: Version::K1cpSince110,
+                globals: 1,
+            }],
+            words: &["K1CP_XOR_SPAWNED, which K1CP added in version 1.10.0"],
+            ..case("a save without mods into a K1CP install", Game::Kotor1)
+        },
+        Case {
+            save: vec!["K1R_CRA_CRYST", "K1R_JOLEE_FIGHT"],
+            install: vec!["UNK_PUZG_DONE"],
+            facts: vec![Fact::SaveMod {
+                by: Known::K1r,
+                version: Version::K1rBefore12,
+                globals: sorted(&["K1R_CRA_CRYST", "K1R_JOLEE_FIGHT"]),
+                renamed: vec!["UNK_PUZG_DONE".into()],
+            }],
+            words: &["install K1R into the game folder kjk uses, then import the save again"],
+            ..case("a K1R save into an install without K1R", Game::Kotor1)
+        },
+    ]);
+    cases.extend(GAMES.into_iter().map(|game| Case {
+        save: vec!["mystery"],
+        install: vec!["enigma"],
+        facts: vec![
+            Fact::UndeclaredGlobals {
+                names: vec!["mystery".into()],
+            },
+            Fact::UnknownInstallGlobals { count: 1 },
+        ],
+        ..case("globals that no known mod adds", game)
+    }));
+    for case in cases {
+        let mut setup = Setup::new(case.game);
+        setup
+            .globals
+            .extend(case.install.iter().map(|name| (*name, Global::Boolean)));
+        let mut install = setup.install();
+        install.sources.scripts = case.scripts.iter().map(|name| name.to_string()).collect();
+        let mut save = Save::new(case.game);
+        save.add_globals(&case.save);
+        save.area = with(save.area, case.named);
+        let translation = save.translate(&install);
+        let report = &translation.report;
+        let what = format!("{:?}, {}:\n{report}", case.game, case.what);
+        assert_eq!(report.refusal, None, "{what}");
+        let facts: Vec<Fact> = report
+            .facts
+            .iter()
+            .filter(|fact| about_mods(fact))
+            .cloned()
+            .collect();
+        assert_eq!(facts, case.facts, "{what}");
+        assert_eq!(report.warnings().any(about_mods), case.warned, "{what}");
+        for fact in &facts {
+            if let Some(by) = named_mod(fact) {
+                assert!(fact.to_string().contains(by.name()), "{what}");
+            }
+        }
+        let text = report.to_string();
+        for words in case.words {
+            assert!(text.contains(words), "{what}\nlacks: {words}");
+        }
+    }
+}
+
+/// A save whose party stands in a module that kjk's install lacks is
+/// refused. When a known mod adds the module, the refusal names the mod,
+/// and the mod it needs when the install lacks that one too.
+#[test]
+fn refused_in_a_module_of_a_mod() {
+    let game = Game::Kotor2;
+    // Whether the install has TSLRCM, the module, the mod that adds it and
+    // the mod that one needs.
+    let rows = [
+        (
+            "M4-78EP over TSLRCM",
+            true,
+            "801dro",
+            Some(Known::M478ep),
+            None,
+        ),
+        (
+            "M4-78EP alone",
+            false,
+            "801dro",
+            Some(Known::M478ep),
+            Some(Known::Tslrcm),
+        ),
+        ("TSLRCM", false, "235tel", Some(Known::Tslrcm), None),
+        (
+            "a mod the import does not know",
+            false,
+            "999new",
+            None,
+            None,
+        ),
+    ];
+    for (what, has_tslrcm, module, by, needs) in rows {
+        let mut setup = Setup::new(game);
+        if has_tslrcm {
+            setup.globals.extend(declared(Known::Tslrcm));
+        }
+        let install = setup.install();
+        let mut save = Save::new(game);
+        save.stand_in(module);
+        let refusal = save.translate(&install).report.refusal;
+        assert_eq!(
+            refusal,
+            Some(Refusal::MissingModule {
+                module: module.into(),
+                by,
+                needs,
+            }),
+            "{what}"
+        );
+        let text = refusal.map_or(String::new(), |refusal| refusal.to_string());
+        for known in by.into_iter().chain(needs) {
+            assert!(text.contains(known.name()), "{what}: {text}");
+        }
+    }
+}
+
+/// Visited modules that kjk's install lacks are listed in one line for
+/// each mod that adds them.
+#[test]
+fn missing_modules_listed_by_mod() {
+    let game = Game::Kotor2;
+    let mut setup = Setup::new(game);
+    setup.globals.extend(declared(Known::Tslrcm));
+    let translation = translated_with(setup, |save| {
+        save.add_globals(Known::Tslrcm.globals());
+        for module in ["801dro", "802dro", "999new"] {
+            save.visited.push((module, Vec::new()));
+        }
+    });
+    let facts = &translation.report.facts;
+    for missing in [
+        Fact::MissingModules {
+            by: Some(Known::M478ep),
+            modules: vec!["801dro".into(), "802dro".into()],
+        },
+        Fact::MissingModules {
+            by: None,
+            modules: vec!["999new".into()],
+        },
+    ] {
+        assert!(facts.contains(&missing), "{}", translation.report);
+    }
+}
+
+/// Placements that TSLRCM in kjk's install added count as destroyed when
+/// the save's game had TSLRCM's version of the module, and never otherwise.
+/// The module itself tells the version when TSLRCM put a waypoint where the
+/// original game has none. Otherwise the save's globals tell whether its
+/// game had TSLRCM. One line of the report lists every module where the
+/// placements were spared.
+#[test]
+fn mod_placements_by_the_version_the_save_had() {
+    let game = Game::Kotor2;
+    // The module as TSLRCM makes it: a waypoint and a guard that it added.
+    let modded = |module: &str, placed_waypoint: bool| {
+        let mut facts = module_facts();
+        facts.placements.extend([
+            Placed {
+                mod_added: true,
+                mod_placed: placed_waypoint,
+                ..placed(ObjectKind::Waypoint, "wp_mod", [40.0, 40.0, 0.0])
+            },
+            Placed {
+                mod_added: true,
+                ..guard([45.0, 0.0, 0.0])
+            },
+        ]);
+        facts.layer = Some(format!("workshop/485537937/modules/{module}.mod"));
+        facts
+    };
+    let added_guard = key(6, "creature", "guard");
+    // Whether the save shows the waypoint, whether the install marks it as
+    // put where the original game has none, whether the save has TSLRCM's
+    // globals, and whether the added guard counts as destroyed.
+    let rows = [
+        ("the save shows TSLRCM's waypoint", true, true, false, true),
+        ("the save lacks TSLRCM's waypoint", false, true, true, false),
+        ("no waypoint, a save with TSLRCM", false, false, true, true),
+        (
+            "no waypoint, a save without TSLRCM",
+            false,
+            false,
+            false,
+            false,
+        ),
+    ];
+    for (what, shows, placed_waypoint, has_tslrcm, destroyed) in rows {
+        let mut setup = Setup::new(game);
+        setup.globals.extend(declared(Known::Tslrcm));
+        for module in [here(game), there(game)] {
+            setup
+                .shelf
+                .modules
+                .insert(module.into(), modded(module, placed_waypoint));
+        }
+        let translation = translated_with(setup, |save| {
+            if has_tslrcm {
+                save.add_globals(Known::Tslrcm.globals());
+            }
+            if shows {
+                let waypoints = vec![still("wp_mod", [40.0, 40.0, 0.0], vec![])];
+                save.area.push(("WaypointList", list(waypoints)));
+            }
+            save.visited.push((there(game), save.area.clone()));
+        });
+        let report = &translation.report;
+        for module in [here(game), there(game)] {
+            let gone = &translation.story.visited[module].destroyed;
+            assert_eq!(gone.contains(&added_guard), destroyed, "{what}, {module}");
+        }
+        let spared = Fact::ModPlacements {
+            by: Some(Known::Tslrcm),
+            modules: vec![here(game).into(), there(game).into()],
+            count: 4,
+        };
+        assert_eq!(
+            report.facts.contains(&spared),
+            !destroyed,
+            "{what}:\n{report}"
         );
     }
 }
@@ -2069,17 +2591,18 @@ fn build_of(
     build::build(&vanilla, &translation, &install, level, None, &editor)
 }
 
-/// The import of `save` into the saves folder `root`, with its log in
-/// `logs`: built, and written only when every check passed, as the save
-/// editor writes it.
+/// The import of `save` of `game` into the saves folder `root`, with its
+/// log in `logs`: built, and written only when every check passed, as the
+/// save editor writes it.
 fn import(
+    game: Game,
     save: &Save,
     level: &sim::Level,
     change: impl FnOnce(&mut Translation),
     root: &std::path::Path,
     logs: &std::path::Path,
 ) -> Result<(build::Built, String), build::Failure> {
-    let built = build_of(save, ground_setup(save.game, level), level, change)?;
+    let built = build_of(save, ground_setup(game, level), level, change)?;
     let id = build::write(&built, root, Some(logs), &built.text()).expect("the save is written");
     Ok((built, id))
 }
@@ -2131,12 +2654,27 @@ fn build_writes_an_imported_save() {
     ];
     for game in GAMES {
         let level = ground(game);
+        // A known mod of the game that kjk's install shows, which the
+        // import's record keeps.
+        let found = save_import::mods::Found {
+            by: Known::of(game).next().expect("each game has a known mod"),
+            version: Version::Unknown,
+            globals: ["a_global".to_string()].into(),
+            modules: Default::default(),
+            resources: 0,
+            workshop: None,
+        };
         for (case, change) in cases {
             let dir = scratch(&format!("{}-{}", game.key(), case.replace(' ', "-")));
             let (root, logs) = (dir.join("saves"), dir.join("logs"));
             let mut save = ground_save(game, &level);
             change(&mut save, &level);
-            let (built, id) = import(&save, &level, |_| {}, &root, &logs)
+            let with_mod = |translation: &mut Translation| {
+                translation.mods.install = Fingerprint {
+                    mods: vec![found.clone()],
+                };
+            };
+            let (built, id) = import(game, &save, &level, with_mod, &root, &logs)
                 .unwrap_or_else(|failure| panic!("{game:?}, {case}: {failure}"));
             assert_eq!(id, "0001", "{case}");
             let files = names_in(&root.join(&id));
@@ -2151,6 +2689,13 @@ fn build_writes_an_imported_save() {
             let imported = meta.imported.as_ref().expect("the import's record");
             assert_eq!(imported.folder, "000001 - Game0");
             assert_eq!(imported.editor, "0.0.0");
+            assert_eq!(imported.save_mods, vec![], "{case}");
+            let recorded = saves::ImportedMod {
+                name: found.by.short().to_string(),
+                version: String::new(),
+                evidence: "1 of its globals".to_string(),
+            };
+            assert_eq!(imported.install_mods, vec![recorded], "{case}");
             assert_eq!(names_in(&logs), vec![imported.report.clone()], "{case}");
             // Writing the story stamps it with the build and the time.
             let story = saves::read_story(&root, &id).expect("the story reads back");
@@ -2206,7 +2751,7 @@ fn build_failure_writes_nothing() {
             let dir = scratch(&format!("{}-failure-{check:?}", game.key()));
             let (root, logs) = (dir.join("saves"), dir.join("logs"));
             let save = ground_save(game, &level);
-            let failure = match import(&save, &level, change, &root, &logs) {
+            let failure = match import(game, &save, &level, change, &root, &logs) {
                 Ok(_) => panic!("{game:?}: the check {check:?} passed"),
                 Err(failure) => failure,
             };
@@ -2231,7 +2776,8 @@ fn build_writes_a_new_slot() {
             std::fs::create_dir_all(root.join(id)).expect("a slot");
             std::fs::write(root.join(id).join("save.kjkv"), id).expect("a save");
         }
-        let (_, id) = import(&ground_save(game, &level), &level, |_| {}, &root, &logs)
+        let save = ground_save(game, &level);
+        let (_, id) = import(game, &save, &level, |_| {}, &root, &logs)
             .unwrap_or_else(|failure| panic!("{game:?}: {failure}"));
         assert_eq!(id, "0004");
         assert_eq!(names_in(&root), vec!["0001", "0003", "0004"]);

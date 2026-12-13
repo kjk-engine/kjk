@@ -1,6 +1,9 @@
 //! Translates every original KOTOR or KOTOR 2 save under some folders and
-//! writes each save's import report to an output folder. It prints how
-//! long each save took and a count of each refusal and each kind of fact.
+//! writes each save's import report to an output folder. It prints the
+//! known mods each install has, how long each save took, and a count of
+//! each refusal and each kind of fact. For each folder given, it prints how
+//! many of its saves show each set of known mods, and how many of them the
+//! import refused.
 //!
 //! `cargo run --release -p save_import --example translate_saves -- <out> <folder>...`
 //!
@@ -14,6 +17,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use save_import::mods::Fingerprint;
 use save_import::{Install, Refusal, Report};
 use vfs::Game;
 
@@ -78,14 +82,22 @@ fn main() {
                 if install.is_ok() { "read" } else { "missing" },
                 started.elapsed().as_millis()
             );
+            if let Ok(install) = &install {
+                print_mods("  ", &install.fingerprint());
+            }
             (game, install)
         })
         .collect();
 
     let mut saves = Vec::new();
-    for root in roots {
+    let mut of_root = Vec::new();
+    for (number, root) in roots.iter().enumerate() {
         save_folders(root, &mut saves);
+        of_root.resize(saves.len(), number);
     }
+    // For each folder given, how many saves show each set of known mods,
+    // and how many the import refused.
+    let mut tallies: Vec<(BTreeMap<String, usize>, usize)> = vec![Default::default(); roots.len()];
 
     let mut index = String::new();
     let mut kinds: BTreeMap<String, usize> = BTreeMap::new();
@@ -106,7 +118,7 @@ fn main() {
                     match save_import::game_of(&save) {
                         Err(refusal) => {
                             report.refusal = Some(refusal);
-                            report
+                            (report, None)
                         }
                         Ok(game) => {
                             let install = installs
@@ -114,13 +126,16 @@ fn main() {
                                 .find(|(of, _)| *of == game)
                                 .map(|(_, install)| install);
                             match install {
-                                Some(Ok(install)) => save_import::translate(&save, install).report,
+                                Some(Ok(install)) => {
+                                    let translation = save_import::translate(&save, install);
+                                    (translation.report, Some(translation.mods.save))
+                                }
                                 Some(Err(why)) => {
                                     report.refusal = Some(Refusal::Broken {
                                         part: "the install".into(),
                                         why: why.clone(),
                                     });
-                                    report
+                                    (report, None)
                                 }
                                 None => unreachable!("both games' installs are opened"),
                             }
@@ -132,15 +147,27 @@ fn main() {
                         panics += 1;
                         "The translation panicked.\n".to_string()
                     }
-                    Ok(report) => {
+                    Ok((report, mods)) => {
+                        let tally = &mut tallies[of_root[number]];
                         if let Some(refusal) = &report.refusal {
                             *refusals.entry(kind(format!("{refusal:?}"))).or_default() += 1;
+                            tally.1 += 1;
                         }
+                        let mods = mods.unwrap_or_else(Fingerprint::default);
+                        let names = match mods.names() {
+                            names if names.is_empty() => "no known mod".to_string(),
+                            names => names.join(" and "),
+                        };
+                        *tally.0.entry(names).or_default() += 1;
                         for fact in &report.facts {
                             *kinds.entry(kind(format!("{fact:?}"))).or_default() += 1;
                         }
+                        let mut evidence = String::new();
+                        for found in &mods.mods {
+                            evidence.push_str(&format!("  {}\n", found.evidence()));
+                        }
                         format!(
-                            "{}: {}\n\n{report}",
+                            "{}: {}\n\nThe known mods of the save's game:\n{evidence}\n{report}",
                             report.game.unwrap_or("?"),
                             path.display()
                         )
@@ -163,6 +190,12 @@ fn main() {
         "{} saves, {unread} not read, {panics} panicked",
         saves.len()
     );
+    for (root, (mods, refused)) in roots.iter().zip(&tallies) {
+        println!("{}: {refused} refused", root.display());
+        for (names, count) in mods {
+            println!("  {names}: {count}");
+        }
+    }
     println!("Refusals:");
     for (name, count) in &refusals {
         println!("  {name}: {count}");
@@ -182,5 +215,15 @@ fn main() {
             last.1,
             total.as_secs_f32()
         );
+    }
+}
+
+/// Prints each known mod of `mods` and its evidence on a line of its own.
+fn print_mods(indent: &str, mods: &Fingerprint) {
+    if mods.mods.is_empty() {
+        println!("{indent}no known mod");
+    }
+    for found in &mods.mods {
+        println!("{indent}{}", found.evidence());
     }
 }

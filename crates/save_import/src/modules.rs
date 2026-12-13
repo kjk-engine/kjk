@@ -28,6 +28,22 @@
 //! story keeps it in `spawned`, made again from a template with its tag.
 //! A placeable, store or waypoint is kept so only when the matching is
 //! trusted. Otherwise it may be a placement the matching failed to find.
+//!
+//! A mod in kjk's install may have added placements to a module, or
+//! changed them. When the save's game had the same mod, those placements
+//! are matched like any other, so an enemy the mod added stays dead. When
+//! it did not, they never count as destroyed, because the player never met
+//! them. The save tells which. The doors, placeables, waypoints, stores and
+//! encounters that the mod put where the original game has none
+//! (`Placed::mod_placed`) stand in the save at those places when the save's
+//! game had the mod's version of the module. At least `HAD_MOD` of them
+//! must. Triggers are left out, because many scripts destroy their trigger
+//! once it fires. A module where the mod put no such object falls back on
+//! the mods' fingerprints: the save's game had the mod's version when it
+//! had the mod (`Visit::save_has_mod`). A save's game can have a mod and
+//! still keep the original version of a module. That happens when the
+//! player visited the module before installing the mod, because the game
+//! then loads the module's saved state and never reads the mod's.
 
 use std::collections::BTreeSet;
 
@@ -54,6 +70,23 @@ pub const REACH_M: f32 = 20.0;
 /// The fraction of a module's saved doors and placeables that must match
 /// for its destroyed placements to be trusted.
 pub const TRUSTED: f32 = 0.9;
+/// The fraction of the objects that do not move that a mod in kjk's
+/// install put where the original game has none, which must stand at their
+/// places in the save for the save's game to count as having had the mod's
+/// version of the module. Over the public saves, a module of the mod's
+/// version shows at least 85% of them, and a module of the original game
+/// or of an older version of the mod shows at most 40%.
+pub const HAD_MOD: f32 = 0.5;
+
+/// The kinds of objects that do not move and that scripts seldom destroy,
+/// whose places tell which version of a module the save's game had.
+const STILL_KINDS: [ObjectKind; 5] = [
+    ObjectKind::Door,
+    ObjectKind::Placeable,
+    ObjectKind::Waypoint,
+    ObjectKind::Store,
+    ObjectKind::Encounter,
+];
 
 /// A module of the save, as the import matches it.
 pub(crate) struct Visit<'a> {
@@ -67,6 +100,9 @@ pub(crate) struct Visit<'a> {
     /// The tags of every companion and puppet available. kjk makes them
     /// itself, so none of them is kept as an object that a script made.
     pub companions: &'a [String],
+    /// Whether the save's game had the mod that changed the module in kjk's
+    /// install, as the mods' fingerprints show it.
+    pub save_has_mod: bool,
 }
 
 /// What a module's matching found, beside its story entry.
@@ -76,8 +112,9 @@ pub(crate) struct Matched {
     /// The doors and placeables saved, and how many of them matched.
     pub saved: usize,
     pub matched: usize,
-    /// The placements a mod in kjk's install added or changed.
-    pub mod_added: usize,
+    /// The placements a mod in kjk's install added or changed, which the
+    /// save's game did not have, so none counts as destroyed.
+    pub mod_spared: usize,
     /// Whether a creature of the party in the module was in a combat
     /// round.
     pub combat: bool,
@@ -198,16 +235,21 @@ fn match_still(saved: &[Still], placements: &[Placed], kind: ObjectKind) -> Vec<
     out
 }
 
-/// How many of `objects` matched a placement that stands at their place.
-fn in_place(objects: &[&AreaObject], matches: &[Option<usize>], placements: &[Placed]) -> usize {
-    objects
-        .iter()
-        .zip(matches)
-        .filter(|(object, number)| {
-            number
-                .is_some_and(|number| flat(placements[number].position, object.position) <= STILL_M)
-        })
-        .count()
+/// Marks in `stands` each placement that the saved object at the same
+/// position of `at` matched and stands at the place of.
+fn stands_at(
+    stands: &mut [bool],
+    at: impl Iterator<Item = [f32; 3]>,
+    matches: &[Option<usize>],
+    placements: &[Placed],
+) {
+    for (position, number) in at.zip(matches) {
+        if let Some(number) = *number
+            && flat(placements[number].position, position) <= STILL_M
+        {
+            stands[number] = true;
+        }
+    }
 }
 
 /// The facing of a saved creature, in degrees from +X.
@@ -439,9 +481,43 @@ pub(crate) fn module(visit: &Visit, items: &mut Items, report: &mut Report) -> M
             .iter()
             .filter(|placeable| placed_tag(ObjectKind::Placeable, placeable))
             .count();
-    out.matched = in_place(&doors, &door_matches, placements)
-        + in_place(&placeables, &placeable_matches, placements);
+    // The placements a saved object stands at.
+    let mut stands = vec![false; placements.len()];
+    for (objects, matches) in [
+        (&doors, &door_matches),
+        (&placeables, &placeable_matches),
+        (&triggers, &trigger_matches),
+        (&stores, &store_matches),
+        (&encounters, &encounter_matches),
+    ] {
+        let at = objects.iter().map(|object| object.position);
+        stands_at(&mut stands, at, matches, placements);
+    }
+    let at = waypoints.iter().map(|waypoint| waypoint.position);
+    stands_at(&mut stands, at, &waypoint_matches, placements);
+    out.matched = (0..placements.len())
+        .filter(|&number| {
+            stands[number]
+                && matches!(
+                    placements[number].kind,
+                    ObjectKind::Door | ObjectKind::Placeable
+                )
+        })
+        .count();
     let trusted = out.saved == 0 || out.matched as f32 >= TRUSTED * out.saved as f32;
+    // Whether the save's game had the version of the module that a mod in
+    // kjk's install made.
+    let modded: Vec<usize> = (0..placements.len())
+        .filter(|&number| {
+            placements[number].mod_placed && STILL_KINDS.contains(&placements[number].kind)
+        })
+        .collect();
+    let seen = modded.iter().filter(|&&number| stands[number]).count();
+    let had_mod = if modded.is_empty() {
+        visit.save_has_mod
+    } else {
+        seen as f32 >= HAD_MOD * modded.len() as f32
+    };
     let mut maker = Maker {
         visit,
         items,
@@ -592,18 +668,19 @@ pub(crate) fn module(visit: &Visit, items: &mut Items, report: &mut Report) -> M
         }
     }
     // A placement nothing matched is destroyed, but not one of a kind the
-    // matching leaves alone, one that kjk or a mod in kjk's install added,
-    // or one of the party's own creatures. A companion who left a module
-    // with the party is gone from it, so their placement there is
-    // destroyed.
+    // matching leaves alone, one that kjk added, one that a mod in kjk's
+    // install added when the save's game did not have the mod, or one of
+    // the party's own creatures. A companion who left a module with the
+    // party is gone from it, so their placement there is destroyed.
     for (number, placed) in placements.iter().enumerate() {
-        out.mod_added += usize::from(placed.mod_added);
+        let mod_spared = placed.mod_added && !had_mod;
+        out.mod_spared += usize::from(mod_spared);
         let matchable = matches!(
             placed.kind,
             ObjectKind::Creature | ObjectKind::Door | ObjectKind::Placeable | ObjectKind::Trigger
         );
         let destroyed = gone[number] || (matchable && !found[number]);
-        let spared = placed.kjk_added || placed.mod_added || party.contains(&placed.tag);
+        let spared = placed.kjk_added || mod_spared || party.contains(&placed.tag);
         // When too few doors and placeables matched, the matching cannot
         // tell a destroyed placement from one it failed to find.
         if trusted && destroyed && !spared {
@@ -794,7 +871,8 @@ fn changed(creature: &Creature, placed: &Placed, key: OriginKey) -> Option<Story
     (out.at.is_some() || out.hp.is_some() || out.faction.is_some()).then_some(out)
 }
 
-/// What the matching of every module found, for the report.
+/// What the matching of every module found, for the report, which gives
+/// each kind of fact one line for all modules.
 #[derive(Debug, Default)]
 pub(crate) struct Totals {
     containers: usize,
@@ -804,10 +882,24 @@ pub(crate) struct Totals {
     resetting: usize,
     left_changed: usize,
     creature_items: usize,
+    /// Objects that scripts made whose template the install lacks: how
+    /// many, in which modules, and their tags.
+    unmade: (usize, Vec<String>, BTreeSet<String>),
+    /// Items on the floor: how many, and in which modules.
+    floor: (usize, Vec<String>),
+    /// Pending events: the module the party is in and how many it has,
+    /// then how many the modules the party has left have, and which.
+    events_here: (String, usize),
+    events_left: (usize, Vec<String>),
+    /// Visited modules the install lacks, by the known mod that adds them.
+    missing: std::collections::BTreeMap<Option<crate::mods::Known>, Vec<String>>,
+    spared: crate::mods::Spared,
 }
 
 impl Totals {
-    pub fn add(&mut self, matched: &Matched) {
+    /// Adds module `name`'s matching, whose mod-added placements belong
+    /// to `by`.
+    pub fn add(&mut self, name: &str, matched: &Matched, by: Option<crate::mods::Known>) {
         let module = &matched.module;
         self.containers += module.contents.len();
         self.stores += module.stores.len();
@@ -816,10 +908,66 @@ impl Totals {
         self.resetting += matched.resetting;
         self.left_changed += matched.left_changed;
         self.creature_items += matched.creature_items;
+        if !matched.unmade.is_empty() {
+            self.unmade.0 += matched.unmade.len();
+            self.unmade.1.push(name.to_string());
+            self.unmade.2.extend(matched.unmade.iter().cloned());
+        }
+        self.spared.add(by, name, matched.mod_spared);
+    }
+
+    /// Adds `count` items on the floor of module `name`.
+    pub fn floor(&mut self, name: &str, count: usize) {
+        if count > 0 {
+            self.floor.0 += count;
+            self.floor.1.push(name.to_string());
+        }
+    }
+
+    /// Adds `count` pending events of module `name`, where the party is
+    /// when `here`.
+    pub fn events(&mut self, name: &str, count: usize, here: bool) {
+        if here {
+            self.events_here = (name.to_string(), count);
+        } else if count > 0 {
+            self.events_left.0 += count;
+            self.events_left.1.push(name.to_string());
+        }
+    }
+
+    /// Adds a visited module the install lacks, which `by` adds.
+    pub fn missing(&mut self, name: &str, by: Option<crate::mods::Known>) {
+        self.missing.entry(by).or_default().push(name.to_string());
     }
 
     /// Pushes the report's facts of every module's matching.
-    pub fn report(&self, report: &mut Report) {
+    pub fn report(self, report: &mut Report) {
+        for (by, modules) in self.missing {
+            report.push(Fact::MissingModules { by, modules });
+        }
+        let (module, current) = self.events_here;
+        let (left, modules) = self.events_left;
+        if current + left > 0 {
+            report.push(Fact::Events {
+                module,
+                current,
+                left,
+                modules,
+            });
+        }
+        let (count, modules) = self.floor;
+        if count > 0 {
+            report.push(Fact::FloorItems { count, modules });
+        }
+        let (count, modules, tags) = self.unmade;
+        if count > 0 {
+            report.push(Fact::Unmade {
+                count,
+                modules,
+                tags: tags.into_iter().collect(),
+            });
+        }
+        self.spared.report(report);
         if self.containers + self.stores + self.made + self.encounters > 0 {
             report.push(Fact::Objects {
                 containers: self.containers,
@@ -854,22 +1002,6 @@ pub(crate) fn report_module(name: &str, matched: &Matched, report: &mut Report) 
             module: name.to_string(),
             matched: matched.matched,
             saved: matched.saved,
-        });
-    }
-    if matched.mod_added > 0 {
-        report.push(Fact::ModPlacements {
-            module: name.to_string(),
-            count: matched.mod_added,
-        });
-    }
-    if !matched.unmade.is_empty() {
-        let mut tags = matched.unmade.clone();
-        tags.sort();
-        tags.dedup();
-        report.push(Fact::Unmade {
-            module: name.to_string(),
-            count: matched.unmade.len(),
-            tags,
         });
     }
 }
