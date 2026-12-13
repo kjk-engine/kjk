@@ -93,9 +93,17 @@ fn tube(eye: vec3<f32>, ray: vec3<f32>, a: vec3<f32>, along: vec3<f32>, top: f32
 fn scene_distance(frag: vec4<f32>, eye: vec3<f32>) -> f32 {
     var far = 1.0e9;
 @if(DEPTH_PREPASS) {
-    // Under multi-sample anti-aliasing, this reads the first sample.
     let at = clamp(vec2<i32>(frag.xy), vec2<i32>(0), vec2<i32>(textureDimensions(depth_prepass_texture)) - 1);
-    let depth = textureLoad(depth_prepass_texture, at, 0i);
+    var depth = textureLoad(depth_prepass_texture, at, 0i);
+@if(MULTISAMPLED) {
+    // Bevy uses reverse-Z: taking the largest (nearest) depth across all MSAA
+    // subsamples prevents a background sample 0 from bleeding blade glow onto
+    // the hilt's anti-aliased silhouette edges.
+    let samples = i32(textureNumSamples(depth_prepass_texture));
+    for (var s = 1i; s < samples; s = s + 1i) {
+        depth = max(depth, textureLoad(depth_prepass_texture, at, s));
+    }
+}
     if depth > 1.0e-7 {
         let ndc = frag_coord_to_ndc(frag);
         far = length(position_ndc_to_world(vec3<f32>(ndc.xy, depth)) - eye);
