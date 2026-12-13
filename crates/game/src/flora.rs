@@ -151,10 +151,6 @@ pub struct Shading {
     /// tint, multiplied in.
     pub back_bright: f32,
     pub back_tint: [f32; 3],
-    /// How deep each leaf of a mesh folds into a V along its middle, as a
-    /// share of the leaf's half width (0 flat). The fold moves the mesh's
-    /// vertices when the kind is built.
-    pub fold: f32,
 }
 
 impl Default for Shading {
@@ -165,12 +161,11 @@ impl Default for Shading {
             through: 0.4,
             tips: 0.25,
             vary: 1.0,
-            relief: 0.6,
-            sheen: 0.3,
+            relief: 0.8,
+            sheen: 0.2,
             back: 0.4,
             back_bright: 1.15,
             back_tint: [1.0; 3],
-            fold: 0.0,
         }
     }
 }
@@ -190,7 +185,6 @@ struct ShadingToml {
     back: Option<f32>,
     back_bright: Option<f32>,
     back_tint: Option<[f32; 3]>,
-    fold: Option<f32>,
 }
 
 impl ShadingToml {
@@ -210,7 +204,6 @@ impl ShadingToml {
                 .back_tint
                 .unwrap_or(under.back_tint)
                 .map(|c| c.clamp(0.0, 4.0)),
-            fold: self.fold.unwrap_or(under.fold).clamp(0.0, 1.0),
         }
     }
 }

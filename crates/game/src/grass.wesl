@@ -402,8 +402,8 @@ struct Kind {
     // differs from the next.
     shading: vec4<f32>,
     vary: vec4<f32>,
-    // Its leaves (`flora::Shading`): x relief, y sheen, z back, w fold;
-    // and its back's tint (rgb) and brightness (w).
+    // Its leaves (`flora::Shading`): x relief, y sheen, z back; and its
+    // back's tint (rgb) and brightness (w).
     leaf: vec4<f32>,
     back_tint: vec4<f32>,
 }
@@ -1232,10 +1232,10 @@ const RELIEF_TILT: f32 = 1.0;
 // The sheen's soft lobe toward the sky (its power, and its share against
 // the sun's) and its narrow lobe toward the sun. A leaf seen edge-on
 // catches up to `SHEEN_GRAZE` times more.
-const SHEEN_SKY_POWER: f32 = 4.0;
-const SHEEN_SKY: f32 = 0.6;
-const SHEEN_SUN_POWER: f32 = 24.0;
-const SHEEN_GRAZE: f32 = 2.0;
+const SHEEN_SKY_POWER: f32 = 32.0;
+const SHEEN_SKY: f32 = 1.0;
+const SHEEN_SUN_POWER: f32 = 48.0;
+const SHEEN_GRAZE: f32 = 1.5;
 
 /// The normal `seen` tilted by the relief's `slope` (across and up the
 /// picture) times `amount`, in the picture's frame on the surface, made

@@ -1373,7 +1373,7 @@ impl Shapes {
             let shading = k.shading;
             put(&[shading.occlusion, shading.round, shading.through, shading.tips]);
             put(&[shading.vary, 0.0, 0.0, 0.0]);
-            put(&[shading.relief, shading.sheen, shading.back, shading.fold]);
+            put(&[shading.relief, shading.sheen, shading.back, 0.0]);
             put(&[
                 shading.back_tint[0],
                 shading.back_tint[1],
