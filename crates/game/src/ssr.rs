@@ -179,12 +179,13 @@ struct Pipeline {
     surroundings_layout: BindGroupLayoutDescriptor,
     sampler: Sampler,
     fullscreen: FullscreenShader,
-    /// The trace pipelines, by the view's format and whether the area has
-    /// surroundings (`surroundings`).
-    ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
-    rt_ids: HashMap<(TextureFormat, bool), CachedRenderPipelineId>,
-    half_trace_ids: HashMap<bool, CachedRenderPipelineId>,
-    half_trace_rt_ids: HashMap<bool, CachedRenderPipelineId>,
+    /// The trace pipelines, by the view's format, whether the area has
+    /// surroundings (`surroundings`) and whether it has rain
+    /// (`rain::RainArea`).
+    ids: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
+    rt_ids: HashMap<(TextureFormat, bool, bool), CachedRenderPipelineId>,
+    half_trace_ids: HashMap<(bool, bool), CachedRenderPipelineId>,
+    half_trace_rt_ids: HashMap<(bool, bool), CachedRenderPipelineId>,
     half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
@@ -320,7 +321,10 @@ fn prepare(
     cache: Res<PipelineCache>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
-    surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
+    (surroundings, rain): (
+        Option<Res<crate::surroundings::AreaSurroundings>>,
+        Option<Res<crate::rain::RainArea>>,
+    ),
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView, Option<&PipelineId>), With<SsrEnabled>>,
 ) {
@@ -337,6 +341,9 @@ fn prepare(
     let use_rt = pipeline.rt_layout.is_some()
         && visual.rt_reflections
         && queries.as_deref().is_some_and(|q| q.traced && !q.held);
+    // In an area with rain, the puddles' reflections bend with it
+    // (`RAIN_RINGS`). Every other area keeps the shader without it.
+    let rings = rain.is_some_and(|rain| rain.0);
     for (entity, view, existing) in &views {
         let format = view.target_format;
         let next = if half_mode {
@@ -345,7 +352,7 @@ fn prepare(
             } else {
                 &mut pipeline.half_trace_ids
             };
-            let half_trace = *map.entry(env).or_insert_with(|| {
+            let half_trace = *map.entry((env, rings)).or_insert_with(|| {
                 let (layout, mut shader_defs, label) = if use_rt {
                     (
                         pipeline.rt_layout.as_ref().unwrap().clone(),
@@ -358,6 +365,9 @@ fn prepare(
                 shader_defs.push(ShaderDefVal::from("SSR_HALF_TRACE"));
                 if env {
                     shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
+                }
+                if rings {
+                    shader_defs.push(ShaderDefVal::from("RAIN_RINGS"));
                 }
                 if ss_opt {
                     shader_defs.push(ShaderDefVal::from("SS_OPT"));
@@ -417,7 +427,7 @@ fn prepare(
             } else {
                 &mut pipeline.ids
             };
-            let full = *map.entry((format, env)).or_insert_with(|| {
+            let full = *map.entry((format, env, rings)).or_insert_with(|| {
                 let (layout, mut shader_defs, label) = if use_rt {
                     (
                         pipeline.rt_layout.as_ref().unwrap().clone(),
@@ -429,6 +439,9 @@ fn prepare(
                 };
                 if env {
                     shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
+                }
+                if rings {
+                    shader_defs.push(ShaderDefVal::from("RAIN_RINGS"));
                 }
                 if ss_opt {
                     shader_defs.push(ShaderDefVal::from("SS_OPT"));
@@ -489,7 +502,10 @@ fn pass(
     frame: Res<FrameCount>,
     time: Res<Time>,
     gpu_images: Res<RenderAssets<GpuImage>>,
-    shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    (shader_buffers, rain): (
+        Res<RenderAssets<GpuShaderBuffer>>,
+        Option<Res<crate::rain::RainIntensity>>,
+    ),
     (queries, structures, rt_gi): SsrRtRes<'_>,
     surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
     compiled: Res<crate::warmup::Compiled>,
@@ -582,7 +598,7 @@ fn pass(
             time.elapsed_secs(),
             visual.ssr_strength,
             if jittered { 1.0 } else { 0.0 },
-            0.0,
+            rain.map_or(0.0, |rain| rain.0),
         ),
         surroundings: Vec4::new(surroundings_strength, 0.0, 0.0, 0.0),
         surroundings_sphere,
