@@ -26,12 +26,10 @@ use crate::relay_peer::{
 };
 use crate::{Datagram, Peer, Transport, encode_relay_code, parse_relay_code};
 
-/// Default signaling Worker URL baked into builds once deployed.
+/// Default signaling Worker URL baked into builds.
 ///
-/// Deploy `services/relay-signal/` (`npx wrangler deploy`) and set this to your
-/// Worker URL (e.g. `"https://kjk-relay-signal.<subdomain>.workers.dev"`), or
-/// set `KJK_RELAY_URL` in the environment without recompiling.
-pub const DEFAULT_RELAY_URL: &str = "";
+/// Overridable via `KJK_RELAY_URL` (or `--relay-url`) without recompiling.
+pub const DEFAULT_RELAY_URL: &str = "https://relay.kjkengine.com";
 
 /// Environment variable overriding [`DEFAULT_RELAY_URL`].
 pub const RELAY_URL_ENV: &str = "KJK_RELAY_URL";

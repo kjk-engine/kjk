@@ -2,6 +2,10 @@ name = "kjk-relay-signal"
 main = "src/index.ts"
 compatibility_date = "2026-01-01"
 
+routes = [
+  { pattern = "relay.kjkengine.com", custom_domain = true }
+]
+
 [vars]
 STUN_HOST = "stun.cloudflare.com:3478"
 TURN_HOST = "turn.cloudflare.com:3478"
