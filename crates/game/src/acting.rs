@@ -684,8 +684,11 @@ impl UnarmedSwings {
             let at = at + elapsed * CHARGE_RELEASE_SPEED;
             let weight = weight * (1.0 - elapsed / CHARGE_RELEASE_BLEND);
             // The legs kick, so the wind-up stays on the upper body.
-            let upper = find(UNARMED_CHARGE + UPPER).unwrap_or(anim);
-            return [Some((upper, at.min(anim.length()), weight)), None];
+            let at = at.min(anim.length());
+            return match find(UNARMED_CHARGE + UPPER) {
+                Some(upper) => [None, Some((upper, at, weight))],
+                None => [Some((anim, at, weight)), None],
+            };
         }
         let Some(finisher) = self.current else {
             return [None, None];

@@ -9469,11 +9469,13 @@ fn place<T: Transforms>(
             if !suppress_shows {
                 shown.extend(shows_shown);
             }
+            let punched = unarmed.shown(acted, ms);
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
             // clip (or while `gait` is still catching up to `legs_yaw`),
             // the body turns at `body.root` instead.
-            let turn_root = !shown.is_empty() || facing.is_some();
+            let turn_root =
+                !shown.is_empty() || punched.iter().any(Option::is_some) || facing.is_some();
             let faces = facing.or(figure.yaw()).unwrap_or(0.0);
             let facing_deg = faces + figure.rising_turn(ms);
             body.facing = Some(facing_deg);
@@ -9533,8 +9535,16 @@ fn place<T: Transforms>(
             // Two blades in a stance keep the pose they have from outside:
             // brought into view, both were held straight out before the
             // eyes. Their blocks and parries are brought into view.
-            // The JA pose's share left under the clips laid over it in turn.
-            let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
+            // The JA pose's share left under the whole-body clips laid over it
+            // in turn (including a standing unarmed finisher or kick charge),
+            // and the share left on the upper body / head under upper-body
+            // unarmed clips as well.
+            let under: f32 = shown
+                .iter()
+                .map(|&(_, _, weight)| 1.0 - weight)
+                .chain(punched[0].map(|(_, _, weight)| 1.0 - weight))
+                .product();
+            let head_under: f32 = under * punched[1].map_or(1.0, |(_, _, weight)| 1.0 - weight);
             let dual_stance = in_stance && style == Some(Style::Dual);
             let steady = eye.is_some()
                 && at.alive
@@ -9798,7 +9808,7 @@ fn place<T: Transforms>(
             // turns to whom it looks at in a conversation.
             let level = Hold {
                 heading: None,
-                share: under,
+                share: head_under,
                 alive: at.alive,
                 crouched: crouches(&at.state),
                 armed,
@@ -9850,7 +9860,6 @@ fn place<T: Transforms>(
                 }
             };
             let swung = baton.shown(acted, ms);
-            let punched = unarmed.shown(acted, ms).into_iter().flatten();
             // A body a blast throws keeps its JA pose, which its ragdoll
             // starts from (`as_drawn_dead`).
             let whole = under <= 1.0 - WHOLE && gripping.is_none() && aims.is_empty();
@@ -9869,7 +9878,7 @@ fn place<T: Transforms>(
                     &mut (shown.into_iter())
                         .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
                         .chain(swung)
-                        .chain(punched),
+                        .chain(punched.into_iter().flatten()),
                     transforms,
                 );
                 plant(
@@ -10016,7 +10025,7 @@ fn place<T: Transforms>(
                     // by itself (`grenade_aim`).
                     .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
                     .chain(swung)
-                    .chain(punched),
+                    .chain(punched.into_iter().flatten()),
                 transforms,
             );
             // The hands that hold guns before the eyes close round them
