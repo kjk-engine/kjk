@@ -657,7 +657,8 @@ fn old_unpause_snapshot_loads() {
             cursor = end;
         }
         out.extend_from_slice(&current[cursor..ai_styles_at]);
-        // Set snapshot version (bytes 4..8) to PHASE5_9C_MODE_SWITCH.
+        // The snapshot version (bytes 4..8) is named, not counted down from
+        // the current one, so a later snapshot bump leaves it right.
         out[4..8].copy_from_slice(&sim::since::snapshot::PHASE5_9C_MODE_SWITCH.1.to_le_bytes());
         // Insert retired 9-byte unpause field.
         out.push(rule_byte);
