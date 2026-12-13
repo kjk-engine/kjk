@@ -1178,8 +1178,8 @@ impl Install {
     /// for local caches (`Install::world` and `Install::fast_world_digest`).
     pub fn full_profile_digest(&self) -> Option<[u8; 32]> {
         *self.full_profile_digest.get_or_init(|| {
-            let edition = self.loaded.as_ref().map(|loaded| loaded.rules.edition());
-            self.full_profile_digest_at_edition(edition.unwrap_or_default())
+            let edition = (self.loaded.as_ref()).map_or(0, |loaded| loaded.rules.edition());
+            self.full_profile_digest_at_edition(edition)
         })
     }
 
