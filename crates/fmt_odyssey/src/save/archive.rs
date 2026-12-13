@@ -28,9 +28,12 @@ pub struct SaveGame {
     pub companions: Vec<Numbered>,
     /// `availpupN.utc`, KOTOR 2's puppets, such as Bao-Dur's Remote.
     pub puppets: Vec<Numbered>,
-    /// `pc.utc`. It is the real player character while a companion is in
-    /// control (`PT_CONTROLLED_NP` is 0 or more), and a leftover from the
-    /// last switch at any other time.
+    /// `pc.utc`. KOTOR 2 writes it in every save. K1 writes it at the first
+    /// switch to a companion and never deletes it. It is the player
+    /// character only while a companion is in control (`PT_CONTROLLED_NP`
+    /// is 0 or more). At any other time it is an old copy, and the player
+    /// character is in a `Mod_PlayerList`. `VanillaSave::player` finds the
+    /// player character.
     pub pc: Option<Part<Creature>>,
     /// `inventory.res`, the party's shared inventory.
     pub inventory: Part<Vec<Item>>,
@@ -66,7 +69,7 @@ pub struct ModuleArchive {
     /// can differ from the module's: K1's `end_m01aa` keeps `m01aa.git`.
     pub area: Option<String>,
     /// The area's `.git`: every object in the area as it is now, the
-    /// area's own locals, and its `AreaProperties`.
+    /// area's own locals, its `AreaProperties` and its `AreaMap`.
     pub git: Part<AreaState>,
     /// The area's `.are`, as a GFF tree.
     pub are: Part<Gff>,
@@ -136,6 +139,11 @@ impl SaveGame {
                     [
                         archive.info.as_ref().err(),
                         archive.git.as_ref().err(),
+                        archive
+                            .git
+                            .as_ref()
+                            .ok()
+                            .and_then(|git| git.map.as_ref()?.as_ref().err()),
                         archive.are.as_ref().err(),
                     ]
                     .into_iter()

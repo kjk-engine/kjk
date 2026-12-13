@@ -13,12 +13,17 @@
 //!   its area's `.git` and its area's `.are`. It also contains each
 //!   companion's `availnpcN.utc`, KOTOR 2's puppets in `availpupN.utc`, the
 //!   party's `inventory.res`, the reputation table `repute.fac`, and
-//!   `pc.utc`.
+//!   `pc.utc`. `pc.utc` is the player character only while a companion is
+//!   in control (`VanillaSave::player`).
 //! - `Screen.tga`, the screenshot, becomes `Screenshot`.
 //! - `pifo.ifo`, which only an autosave has, becomes `ModuleInfo`.
 //!
+//! The GFF files have the version `V3.2`. The K1 code asks for `V2.0` when
+//! it writes `GLOBALVARS.res`, so the reader accepts both versions.
+//!
 //! The reader keeps the whole GFF tree of every creature, item, object and
 //! area beside the fields it reads, so the translator can read any field.
+//! The save format is described in `docs/VANILLA-SAVES.md`.
 //!
 //! The reader never panics. It checks every count and offset against the
 //! bytes before it uses them, and it limits sizes and counts (the
@@ -45,9 +50,9 @@ use std::path::Path;
 
 pub use archive::{ModuleArchive, ModuleSave, Numbered, SaveGame};
 pub use records::{
-    AreaObject, AreaProperties, AreaState, AutosaveParams, Availability, Creature, Equipped,
-    Faction, GalaxyMap, Globals, Item, JournalEntry, Locals, Location, Member, ModuleInfo,
-    PartyTable, Player, Points, Reputation, SaveInfo, Screenshot, Standing,
+    AreaMap, AreaObject, AreaProperties, AreaState, AutosaveParams, Availability, Creature,
+    Equipped, Event, Faction, GalaxyMap, Globals, Item, JournalEntry, Locals, Location, Member,
+    ModuleInfo, PartyTable, Player, Points, Reputation, SaveInfo, Screenshot, Standing,
 };
 pub use source::{read_folder, read_path, read_zip};
 
@@ -100,7 +105,7 @@ pub struct VanillaSave {
     pub party: Part<PartyTable>,
     /// `SAVEGAME.sav`.
     pub game: Part<SaveGame>,
-    /// `Screen.tga`. KOTOR 2's autosaves have none.
+    /// `Screen.tga`. Autosaves have none.
     pub screen: Part<Screenshot>,
     /// `pifo.ifo`, or `None` when the folder has none. Only autosaves
     /// have one.
@@ -130,6 +135,43 @@ impl VanillaSave {
             out.push(error);
         }
         out
+    }
+
+    /// The player character, from the place the game keeps it in. The
+    /// result is `None` when the part that has the player character did not
+    /// read.
+    ///
+    /// 1. While a companion is in control (`PT_CONTROLLED_NP` is 0 or
+    ///    more), the player character is `pc.utc`. The current module's
+    ///    `Mod_PlayerList` then has the companion.
+    /// 2. Otherwise, in an autosave, it is the first player in
+    ///    `pifo.ifo`'s `Mod_PlayerList`. No `pifo.ifo` among the real saves
+    ///    has the field `Mod_IsPrimaryPlr`.
+    /// 3. Otherwise, it is the primary player of the current module's
+    ///    `Module.ifo`. The current module is `LASTMODULE`.
+    ///
+    /// KOTOR 2 writes `pc.utc` in every save, and K1 keeps it after the
+    /// first switch to a companion. Outside a switch it is an old copy, so
+    /// the file alone does not say who the player character is.
+    pub fn player(&self) -> Option<&Creature> {
+        if self.party.as_ref().ok()?.controlled_npc >= 0 {
+            return self.game.as_ref().ok()?.pc.as_ref()?.as_ref().ok();
+        }
+        if let Some(pifo) = &self.pifo {
+            let first = pifo.as_ref().ok()?.players.first()?;
+            return Some(&first.creature);
+        }
+        let current = &self.info.as_ref().ok()?.last_module;
+        let game = self.game.as_ref().ok()?;
+        let module = game.modules.iter().find(|module| module.name == *current)?;
+        module
+            .archive
+            .as_ref()
+            .ok()?
+            .info
+            .as_ref()
+            .ok()?
+            .primary_player()
     }
 }
 
@@ -165,11 +207,19 @@ pub enum Problem {
     /// The file is of another type than its name says, such as a GFF of
     /// type `UTC` named `GLOBALVARS.res`.
     FileType { expected: String, found: String },
-    /// The field is of another GFF type than the reader reads.
+    /// The field is of another GFF type than the reader reads, or its value
+    /// is out of range.
     FieldType { expected: &'static str },
-    /// The field has fewer values than its list of names needs.
-    Short { needed: u64, found: u64 },
-    /// A count field differs from the length of the list it counts.
+    /// The field has another length than the reader expects. `unit` names
+    /// what is counted, such as "bytes". When `exact` is false, a longer
+    /// field is fine and only a shorter one is a fault.
+    Length {
+        unit: &'static str,
+        expected: u64,
+        found: u64,
+        exact: bool,
+    },
+    /// A count field differs from the length of what it counts.
     Count { declared: i64, found: u64 },
     /// A Switch file whose zlib stream does not decompress.
     Compression(String),
@@ -223,11 +273,17 @@ impl fmt::Display for Problem {
                 write!(f, "is of type {found:?}, not {expected:?}")
             }
             Problem::FieldType { expected } => write!(f, "is not {expected}"),
-            Problem::Short { needed, found } => {
-                write!(f, "has {found} values, and its names need {needed}")
+            Problem::Length {
+                unit,
+                expected,
+                found,
+                exact,
+            } => {
+                let how = if *exact { "exactly" } else { "at least" };
+                write!(f, "has {found} {unit}, and {how} {expected} were expected")
             }
             Problem::Count { declared, found } => {
-                write!(f, "says {declared}, and its list has {found}")
+                write!(f, "says {declared}, but {found} were found")
             }
             Problem::Compression(error) => write!(f, "does not decompress ({error})"),
             Problem::Zip(error) => write!(f, "does not read as a save in a zip ({error})"),
@@ -265,11 +321,15 @@ const SCREEN_FILE: &str = "Screen.tga";
 const PIFO_FILE: &str = "pifo.ifo";
 
 /// The usual name of the save file `name` names in any case, or `None`
-/// for a file the reader does not read.
+/// for a file the reader does not read. The screenshot is found by its name
+/// without the extension, because one K1 save among the public downloads
+/// names it `Screen.`.
 pub fn save_file(name: &str) -> Option<&'static str> {
+    let stem = name.split_once('.').map_or(name, |(stem, _)| stem);
     SAVE_FILES
         .into_iter()
         .find(|known| known.eq_ignore_ascii_case(name))
+        .or_else(|| stem.eq_ignore_ascii_case("screen").then_some(SCREEN_FILE))
 }
 
 /// Reads a save from its files in memory: (file name, bytes). Files the
@@ -302,9 +362,8 @@ pub(crate) fn assemble(
 ) -> VanillaSave {
     let mut found: [Option<Part<Vec<u8>>>; 6] = Default::default();
     for (name, bytes) in files {
-        let Some(slot) = SAVE_FILES
-            .iter()
-            .position(|known| known.eq_ignore_ascii_case(&name))
+        let Some(slot) =
+            save_file(&name).and_then(|known| SAVE_FILES.iter().position(|file| *file == known))
         else {
             continue;
         };
