@@ -524,6 +524,40 @@ fn ground_map_colour(world: vec3<f32>, lit: f32) -> vec3<f32> {
     return ground.colours[best].rgb;
 }
 }
+// The map of the ground's layers (`ground::GroundView::Masks`): a floor the
+// ground takes over shows the colour of its strongest layer, unlit, in
+// place of `value`.
+fn with_ground_map(in: VertexOutput, value: vec4<f32>) -> vec4<f32> {
+@if(GROUND_LAYERS) {
+    if u32(ground.info.z) == 1u {
+        var lit = 1.0;
+@if(HAS_LIGHTMAP_TEX && VERTEX_UVS_B) {
+        if (params.flags & HAS_LIGHTMAP) != 0u {
+            lit = dot(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb, LUMA);
+        }
+}
+        return vec4<f32>(ground_map_colour(in.world_position.xyz, lit), 1.0);
+    }
+    // The lightmap's brightness under the ground (`GroundView::Shade`), to
+    // set the layers' shade by: blue under 0.1, cyan 0.2, green 0.3,
+    // yellow 0.4, red 0.5 and over.
+    if u32(ground.info.z) == 2u {
+        var lit = 1.0;
+@if(HAS_LIGHTMAP_TEX && VERTEX_UVS_B) {
+        if (params.flags & HAS_LIGHTMAP) != 0u {
+            lit = dot(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb, LUMA);
+        }
+}
+        let t = clamp(lit / 0.5, 0.0, 1.0) * 4.0;
+        let ramp = array<vec3<f32>, 5>(
+            vec3<f32>(0.1, 0.2, 1.0), vec3<f32>(0.0, 0.9, 0.9), vec3<f32>(0.1, 0.9, 0.2),
+            vec3<f32>(1.0, 0.9, 0.1), vec3<f32>(1.0, 0.15, 0.1));
+        let i = min(u32(t), 3u);
+        return vec4<f32>(mix(ramp[i], ramp[i + 1u], t - f32(i)), 1.0);
+    }
+}
+    return value;
+}
 @if(HAS_EMISSIVE_MAP) {
 // The light the glow map (`<diffuse>_e`) adds at `uv`, linear.
 fn glow_map(uv: vec2<f32>) -> vec3<f32> {
@@ -5811,18 +5845,6 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         texel = vec4<f32>(parallax_wall_colour(texel.rgb, uv), texel.a);
     }
 }
-@if(GROUND_LAYERS) {
-    // The map of the ground's layers (`ground::GroundView::Masks`).
-    if u32(ground.info.z) == 1u {
-        var lit = 1.0;
-@if(HAS_LIGHTMAP_TEX) {
-        if (params.flags & HAS_LIGHTMAP) != 0u {
-            lit = dot(textureSample(lightmap_texture, lightmap_sampler, uv2).rgb, LUMA);
-        }
-}
-        texel = vec4<f32>(ground_map_colour(in.world_position.xyz, lit), 1.0);
-    }
-}
     // A texture without alpha (DXT1 kept in blocks): its transparent texel
     // is opaque black, as the games drew DXT1.
     if (params.flags & OPAQUE_TEXTURE) != 0u {
@@ -7862,13 +7884,13 @@ fn encode_detail_normal() -> vec2<f32> {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
-    let value = shade(in, is_front);
+    let value = with_ground_map(in, shade(in, is_front));
     return FragmentOut(value, encode_detail_normal());
 }
 } @else {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    return shade(in, is_front);
+    return with_ground_map(in, shade(in, is_front));
 }
 }
 }

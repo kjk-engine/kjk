@@ -471,7 +471,7 @@ impl Link {
                         }
                         None => {
                             self.link_state.record_error(line);
-                            "ground view takes masks or off".to_string()
+                            "ground view takes masks, shade or off".to_string()
                         }
                     },
                     // A picture of the view alone, with no panel over it.

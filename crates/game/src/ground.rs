@@ -467,6 +467,9 @@ pub enum GroundView {
     Off = 0,
     /// Each cell in the colour of its strongest layer, unlit.
     Masks = 1,
+    /// The lightmap's brightness under the ground, as a ramp of colours
+    /// from blue (dark) to red (0.5 and over), to set the layers' shade by.
+    Shade = 2,
 }
 
 impl GroundView {
@@ -474,6 +477,7 @@ impl GroundView {
         match word {
             "off" => Some(GroundView::Off),
             "masks" | "map" => Some(GroundView::Masks),
+            "shade" => Some(GroundView::Shade),
             _ => None,
         }
     }
