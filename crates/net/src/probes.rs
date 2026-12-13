@@ -109,7 +109,7 @@ pub type Group = (&'static str, fn() -> Probes);
 
 /// Every group, in the order `all` runs them.
 pub fn groups() -> Vec<Group> {
-    vec![
+    let mut list: Vec<Group> = vec![
         ("wire", wire_probes),
         ("reliable", || reliable(RELIABLE_SECONDS)),
         ("rtt", rtt),
@@ -126,7 +126,10 @@ pub fn groups() -> Vec<Group> {
             crate::session::probes::transport_fix_probes,
         ),
         ("rewinds", crate::session::rewind_probes::probes),
-    ]
+    ];
+    #[cfg(feature = "relay")]
+    list.push(("relay", relay_probes));
+    list
 }
 
 /// Every probe.
@@ -2716,5 +2719,489 @@ pub fn mutation(count: u64) -> Probes {
     );
     probes.measure("mutation.inputs", count as f64, "inputs");
     probes.measure("mutation.panics", c.panics as f64, "panics");
+    probes
+}
+
+/// Deterministic sans-IO probes for the join-code relay stack: code parsing,
+/// STUN/TURN codec, E2E AEAD crypto, direct hole-punching, forced TURN fallback,
+/// TURN refresh, and mid-session TURN -> Direct upgrade.
+#[cfg(feature = "relay")]
+pub fn relay_probes() -> Probes {
+    use crate::relay_peer::{
+        Candidate, CandidateKind, PeerCrypto, RelayEngine, Role, RouteKind, decode_hex32,
+        encode_hex32,
+    };
+    use crate::stun_turn::{self, AuthParams};
+    use std::collections::BTreeMap;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use x25519_dalek::{PublicKey, StaticSecret};
+
+    let mut probes = Probes::default();
+
+    // 1. Join code parsing & Peer::Relay packing.
+    let parsed_prefixed = crate::parse_relay_code("code:k7p4mx");
+    let parsed_bare = crate::parse_relay_code("k7p-4mx");
+    let rejected_ambiguous = crate::parse_relay_code("code:O0I1L2");
+    let rejected_plain_word = crate::parse_relay_code("Bastila");
+    let encoded = crate::encode_relay_code("k7p-4mx");
+    let decoded = encoded.and_then(crate::decode_relay_code);
+    let guest_not_code = crate::decode_relay_code(1);
+    probes.check(
+        "relay: join code parsing and packing",
+        "accepts prefixed/hyphenated codes, rejects ambiguous/plain words, round-trips Peer::Relay",
+        parsed_prefixed.as_deref() == Some("K7P-4MX")
+            && parsed_bare.as_deref() == Some("K7P-4MX")
+            && rejected_ambiguous.is_none()
+            && rejected_plain_word.is_none()
+            && decoded.as_deref() == Some("K7P-4MX")
+            && guest_not_code.is_none(),
+        format!(
+            "prefixed={parsed_prefixed:?} bare={parsed_bare:?} decoded={decoded:?} guest1={guest_not_code:?}"
+        ),
+    );
+
+    // 2. STUN/TURN wire codec + HMAC-SHA1 MESSAGE-INTEGRITY + malformed input safety.
+    let tx_id = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let auth = AuthParams {
+        username: "kjk-user".into(),
+        password: "kjk-password".into(),
+        realm: "cloudflare.com".into(),
+        nonce: "nonce-12345".into(),
+    };
+    let alloc_pkt = stun_turn::encode_allocate_request(tx_id, Some(&auth));
+    let mi_ok = stun_turn::verify_message_integrity(&alloc_pkt, &auth);
+    let mut bad_auth = auth.clone();
+    bad_auth.password = "wrong".into();
+    let mi_rejects = !stun_turn::verify_message_integrity(&alloc_pkt, &bad_auth);
+    let chan_pkt = stun_turn::encode_channel_data(0x4005, b"hello-turn").expect("valid channel");
+    let chan_dec = stun_turn::decode_channel_data(&chan_pkt);
+    let malformed_safe = [
+        &b""[..],
+        &b"\x00\x01\x00\x04"[..],
+        &[0u8; 20],
+        &[0x40, 0x00, 0x00, 0xFF, 1, 2],
+    ]
+    .iter()
+    .all(|bad| {
+        stun_turn::decode_message(bad).is_err() && stun_turn::decode_channel_data(bad).is_none()
+    });
+    probes.check(
+        "relay: STUN/TURN codec and MESSAGE-INTEGRITY",
+        "HMAC-SHA1 verifies valid auth, rejects wrong password, ChannelData round-trips, malformed inputs rejected",
+        mi_ok
+            && mi_rejects
+            && chan_dec == Some((0x4005, &b"hello-turn"[..]))
+            && malformed_safe,
+        format!("mi_ok={mi_ok} mi_rejects={mi_rejects} chan={chan_dec:?} malformed_safe={malformed_safe}"),
+    );
+
+    // 3. E2E PeerCrypto: seal/open, tamper rejection, replay rejection, out-of-order, punch MAC.
+    let host_secret = StaticSecret::from([0x11u8; 32]);
+    let guest_secret = StaticSecret::from([0x22u8; 32]);
+    let host_pub = PublicKey::from(&host_secret).to_bytes();
+    let guest_pub = PublicKey::from(&guest_secret).to_bytes();
+    let hex_ok = decode_hex32(&encode_hex32(&host_pub)) == Some(host_pub);
+    let mut c_host = PeerCrypto::new(&host_secret, guest_pub, Role::Host);
+    let mut c_guest = PeerCrypto::new(&guest_secret, host_pub, Role::Guest);
+    let pkt1 = c_host.seal(b"snapshot-1").expect("seal 1");
+    let pkt2 = c_host.seal(b"snapshot-2").expect("seal 2");
+    let ooo2 = c_guest.open(&pkt2);
+    let ooo1 = c_guest.open(&pkt1);
+    let replay_blocked = c_guest.open(&pkt1).is_none();
+    let mut tampered = c_host.seal(b"snapshot-3").expect("seal 3");
+    let last = tampered.len() - 1;
+    tampered[last] ^= 0x01;
+    let tamper_blocked = c_guest.open(&tampered).is_none();
+    let punch = c_host.make_punch(0, 7);
+    let punch_ok = c_guest.verify_punch(&punch) == Some((0, 7));
+    let mut bad_punch = punch;
+    bad_punch[28] ^= 0x80;
+    let punch_rejects = c_guest.verify_punch(&bad_punch).is_none();
+    probes.check(
+        "relay: E2E crypto, anti-replay, and punch auth",
+        "out-of-order decrypts, replays & bit-flips rejected, punch MAC authenticated",
+        hex_ok
+            && ooo2.as_deref() == Some(b"snapshot-2".as_slice())
+            && ooo1.as_deref() == Some(b"snapshot-1".as_slice())
+            && replay_blocked
+            && tamper_blocked
+            && punch_ok
+            && punch_rejects,
+        format!(
+            "hex_ok={hex_ok} replay_blocked={replay_blocked} tamper_blocked={tamper_blocked} punch_ok={punch_ok}"
+        ),
+    );
+
+    // Mini virtual STUN + TURN server for deterministic NAT scenarios.
+    struct MockTurn {
+        server_addr: SocketAddr,
+        realm: String,
+        nonce: String,
+        password: String,
+        next_port: u16,
+        /// client_addr -> relayed_addr
+        allocs: BTreeMap<SocketAddr, SocketAddr>,
+        /// relayed_addr -> client_addr
+        by_relayed: BTreeMap<SocketAddr, SocketAddr>,
+        /// (client_addr, channel) -> target_addr
+        channels: BTreeMap<(SocketAddr, u16), SocketAddr>,
+        /// (client_addr, target_addr) -> channel
+        rev_channels: BTreeMap<(SocketAddr, SocketAddr), u16>,
+        relayed_packets: u64,
+        refresh_count: u64,
+    }
+
+    impl MockTurn {
+        fn new(server_addr: SocketAddr) -> Self {
+            Self {
+                server_addr,
+                realm: "cloudflare.com".into(),
+                nonce: "mock-nonce-1".into(),
+                password: "secret".into(),
+                next_port: 40_000,
+                allocs: BTreeMap::new(),
+                by_relayed: BTreeMap::new(),
+                channels: BTreeMap::new(),
+                rev_channels: BTreeMap::new(),
+                relayed_packets: 0,
+                refresh_count: 0,
+            }
+        }
+
+        fn on_packet(&mut self, from: SocketAddr, bytes: &[u8]) -> Vec<(SocketAddr, Vec<u8>)> {
+            let mut out = Vec::new();
+            if let Some((chan, payload)) = stun_turn::decode_channel_data(bytes) {
+                if let (Some(&src_relayed), Some(&target)) =
+                    (self.allocs.get(&from), self.channels.get(&(from, chan)))
+                    && let Some(&dst_client) = self.by_relayed.get(&target)
+                {
+                    self.relayed_packets += 1;
+                    if let Some(&dst_chan) = self.rev_channels.get(&(dst_client, src_relayed)) {
+                        if let Some(framed) = stun_turn::encode_channel_data(dst_chan, payload) {
+                            out.push((dst_client, framed));
+                        }
+                    } else {
+                        out.push((
+                            dst_client,
+                            stun_turn::encode_data_indication([9u8; 12], src_relayed, payload),
+                        ));
+                    }
+                }
+                return out;
+            }
+            let Ok(msg) = stun_turn::decode_message(bytes) else {
+                return out;
+            };
+            match msg.msg_type {
+                stun_turn::BINDING_REQUEST => {
+                    out.push((from, stun_turn::encode_binding_success(msg.tx_id, from)));
+                }
+                stun_turn::ALLOCATE_REQUEST => {
+                    if msg.username.is_none() {
+                        out.push((
+                            from,
+                            stun_turn::encode_error_401(
+                                stun_turn::ALLOCATE_ERROR,
+                                msg.tx_id,
+                                &self.realm,
+                                &self.nonce,
+                            ),
+                        ));
+                    } else {
+                        let auth = AuthParams {
+                            username: msg.username.unwrap_or_else(String::new),
+                            password: self.password.clone(),
+                            realm: self.realm.clone(),
+                            nonce: self.nonce.clone(),
+                        };
+                        if stun_turn::verify_message_integrity(bytes, &auth) {
+                            let relayed = *self.allocs.entry(from).or_insert_with(|| {
+                                let port = self.next_port;
+                                self.next_port += 1;
+                                let addr = SocketAddr::new(
+                                    IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1)),
+                                    port,
+                                );
+                                self.by_relayed.insert(addr, from);
+                                addr
+                            });
+                            out.push((
+                                from,
+                                stun_turn::encode_allocate_success(msg.tx_id, relayed, from, 600),
+                            ));
+                        }
+                    }
+                }
+                stun_turn::REFRESH_REQUEST => {
+                    self.refresh_count += 1;
+                    let life = msg.lifetime.unwrap_or(600);
+                    out.push((from, stun_turn::encode_refresh_success(msg.tx_id, life)));
+                }
+                stun_turn::CREATE_PERMISSION_REQUEST => {
+                    out.push((
+                        from,
+                        stun_turn::encode_empty_success(
+                            stun_turn::CREATE_PERMISSION_SUCCESS,
+                            msg.tx_id,
+                        ),
+                    ));
+                }
+                stun_turn::CHANNEL_BIND_REQUEST => {
+                    if let (Some(chan), Some(peer)) = (msg.channel_number, msg.peer_addr) {
+                        self.channels.insert((from, chan), peer);
+                        self.rev_channels.insert((from, peer), chan);
+                        out.push((
+                            from,
+                            stun_turn::encode_empty_success(
+                                stun_turn::CHANNEL_BIND_SUCCESS,
+                                msg.tx_id,
+                            ),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+            out
+        }
+    }
+
+    let stun_turn_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(198, 51, 100, 99)), 3478);
+    let host_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10)), 50_001);
+    let guest_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 20)), 50_002);
+
+    let step_pair = |host: &mut RelayEngine,
+                     guest: &mut RelayEngine,
+                     turn: &mut MockTurn,
+                     now: NetTime,
+                     allow_direct: bool| {
+        host.poll_timers(now);
+        guest.poll_timers(now);
+        for _ in 0..8 {
+            let mut moved = false;
+            while let Some((to, pkt)) = host.poll_udp_out() {
+                moved = true;
+                if to == turn.server_addr {
+                    for (dst, reply) in turn.on_packet(host_addr, &pkt) {
+                        if dst == host_addr {
+                            host.on_udp(now, turn.server_addr, &reply);
+                        } else if dst == guest_addr {
+                            guest.on_udp(now, turn.server_addr, &reply);
+                        }
+                    }
+                } else if to == guest_addr && allow_direct {
+                    guest.on_udp(now, host_addr, &pkt);
+                }
+            }
+            while let Some((to, pkt)) = guest.poll_udp_out() {
+                moved = true;
+                if to == turn.server_addr {
+                    for (dst, reply) in turn.on_packet(guest_addr, &pkt) {
+                        if dst == host_addr {
+                            host.on_udp(now, turn.server_addr, &reply);
+                        } else if dst == guest_addr {
+                            guest.on_udp(now, turn.server_addr, &reply);
+                        }
+                    }
+                } else if to == host_addr && allow_direct {
+                    host.on_udp(now, guest_addr, &pkt);
+                }
+            }
+            if !moved {
+                break;
+            }
+        }
+    };
+
+    // 4. Cone <-> Cone direct P2P hole-punch wins with 0 TURN data packets.
+    {
+        let mut turn = MockTurn::new(stun_turn_addr);
+        let mut host = RelayEngine::new(
+            Role::Host,
+            [0x31u8; 32],
+            10,
+            Some(stun_turn_addr),
+            Some(stun_turn_addr),
+            Some(("host".into(), "secret".into())),
+            false,
+        );
+        let mut guest = RelayEngine::new(
+            Role::Guest,
+            [0x42u8; 32],
+            20,
+            Some(stun_turn_addr),
+            Some(stun_turn_addr),
+            Some(("guest".into(), "secret".into())),
+            false,
+        );
+        let mut t = NetTime(0);
+        host.start_gather(t);
+        guest.start_gather(t);
+        step_pair(&mut host, &mut guest, &mut turn, t, true);
+        let h_cands = host.local_candidates();
+        let g_cands = guest.local_candidates();
+        let code_id = crate::encode_relay_code("K7P-4MX").expect("code");
+        host.add_peer(t, 1, guest.local_pubkey(), &g_cands);
+        guest.add_peer(t, code_id, host.local_pubkey(), &h_cands);
+        t = t.plus(20_000);
+        step_pair(&mut host, &mut guest, &mut turn, t, true);
+        host.send_app(t, 1, b"direct-from-host");
+        guest.send_app(t, code_id, b"direct-from-guest");
+        step_pair(&mut host, &mut guest, &mut turn, t, true);
+        let got_at_guest = guest.recv_app();
+        let got_at_host = host.recv_app();
+        let direct_ok = matches!(host.peer_route(1), Some(RouteKind::Direct(_)))
+            && matches!(guest.peer_route(code_id), Some(RouteKind::Direct(_)))
+            && got_at_guest.as_ref().map(|d| d.bytes.as_slice()) == Some(b"direct-from-host")
+            && got_at_host.as_ref().map(|d| d.bytes.as_slice()) == Some(b"direct-from-guest")
+            && turn.relayed_packets == 0;
+        probes.check(
+            "relay: direct P2P hole-punch wins with zero TURN traffic",
+            "both sides promote to Direct and exchange encrypted payloads with 0 relayed packets",
+            direct_ok,
+            format!(
+                "host_route={:?} guest_route={:?} turn_relayed={}",
+                host.peer_route(1),
+                guest.peer_route(code_id),
+                turn.relayed_packets
+            ),
+        );
+    }
+
+    // 5. Strict/Symmetric NAT (direct blocked) -> TURN ChannelData fallback + 15-min refresh
+    //    followed by mid-session upgrade to Direct when direct path opens.
+    {
+        let mut turn = MockTurn::new(stun_turn_addr);
+        let mut host = RelayEngine::new(
+            Role::Host,
+            [0x53u8; 32],
+            30,
+            Some(stun_turn_addr),
+            Some(stun_turn_addr),
+            Some(("host".into(), "secret".into())),
+            false,
+        );
+        let mut guest = RelayEngine::new(
+            Role::Guest,
+            [0x64u8; 32],
+            40,
+            Some(stun_turn_addr),
+            Some(stun_turn_addr),
+            Some(("guest".into(), "secret".into())),
+            false,
+        );
+        let mut t = NetTime(0);
+        host.start_gather(t);
+        guest.start_gather(t);
+        step_pair(&mut host, &mut guest, &mut turn, t, false);
+        let h_cands = host.local_candidates();
+        let g_cands = guest.local_candidates();
+        let code_id = crate::encode_relay_code("M8N-2QR").expect("code");
+        host.add_peer(t, 1, guest.local_pubkey(), &g_cands);
+        guest.add_peer(t, code_id, host.local_pubkey(), &h_cands);
+        t = t.plus(20_000);
+        step_pair(&mut host, &mut guest, &mut turn, t, false);
+
+        host.send_app(t, 1, b"turn-from-host");
+        guest.send_app(t, code_id, b"turn-from-guest");
+        step_pair(&mut host, &mut guest, &mut turn, t, false);
+        let turn_guest = guest.recv_app();
+        let turn_host = host.recv_app();
+        let turn_ok = matches!(host.peer_route(1), Some(RouteKind::Turn(_)))
+            && matches!(guest.peer_route(code_id), Some(RouteKind::Turn(_)))
+            && turn_guest.as_ref().map(|d| (d.from, d.bytes.as_slice()))
+                == Some((Peer::Relay(code_id), b"turn-from-host"))
+            && turn_host.as_ref().map(|d| (d.from, d.bytes.as_slice()))
+                == Some((Peer::Relay(1), b"turn-from-guest"))
+            && turn.relayed_packets == 2;
+        probes.check(
+            "relay: symmetric NAT falls back to TURN ChannelData",
+            "both sides route encrypted payloads over TURN when direct UDP is blocked",
+            turn_ok,
+            format!(
+                "host_route={:?} guest_route={:?} turn_relayed={}",
+                host.peer_route(1),
+                guest.peer_route(code_id),
+                turn.relayed_packets
+            ),
+        );
+
+        // Advance virtual time 15 minutes (900 s) in 60 s steps to verify TURN allocation refresh.
+        for _ in 0..15 {
+            t = t.plus(60_000_000);
+            step_pair(&mut host, &mut guest, &mut turn, t, false);
+        }
+        let refreshed_ok = turn.refresh_count >= 4;
+        probes.check(
+            "relay: TURN allocation refreshes across long sessions",
+            "host and guest refresh TURN allocations before 600 s expiry",
+            refreshed_ok,
+            format!("refreshes={}", turn.refresh_count),
+        );
+
+        // Now open the direct path: next periodic punch probe promotes both sides to Direct!
+        let relayed_before = turn.relayed_packets;
+        t = t.plus(6_000_000);
+        step_pair(&mut host, &mut guest, &mut turn, t, true);
+        host.send_app(t, 1, b"upgraded-direct");
+        step_pair(&mut host, &mut guest, &mut turn, t, true);
+        let upgraded = guest.recv_app();
+        let upgrade_ok = matches!(host.peer_route(1), Some(RouteKind::Direct(_)))
+            && matches!(guest.peer_route(code_id), Some(RouteKind::Direct(_)))
+            && upgraded.as_ref().map(|d| (d.from, d.bytes.as_slice()))
+                == Some((Peer::Relay(code_id), b"upgraded-direct"))
+            && turn.relayed_packets == relayed_before;
+        probes.check(
+            "relay: mid-session TURN -> Direct upgrade keeps Peer identity",
+            "opening direct path promotes route with 0 extra TURN packets and same Peer::Relay",
+            upgrade_ok,
+            format!(
+                "host_route={:?} guest_route={:?} extra_turn={}",
+                host.peer_route(1),
+                guest.peer_route(code_id),
+                turn.relayed_packets - relayed_before
+            ),
+        );
+    }
+
+    // 6. relay_only mode never emits direct probes or uses direct candidates.
+    {
+        let mut host = RelayEngine::new(
+            Role::Host,
+            [0x75u8; 32],
+            50,
+            Some(stun_turn_addr),
+            Some(stun_turn_addr),
+            Some(("host".into(), "secret".into())),
+            true,
+        );
+        let t = NetTime(0);
+        host.start_gather(t);
+        let mut only_turn = true;
+        while let Some((to, pkt)) = host.poll_udp_out() {
+            let msg = stun_turn::decode_message(&pkt).ok();
+            if to != stun_turn_addr
+                || msg.as_ref().map(|m| m.msg_type) != Some(stun_turn::ALLOCATE_REQUEST)
+            {
+                only_turn = false;
+            }
+        }
+        host.add_peer(
+            t,
+            1,
+            [0x88u8; 32],
+            &[Candidate {
+                kind: CandidateKind::Srflx,
+                addr: guest_addr,
+            }],
+        );
+        let no_direct_punch = host.poll_udp_out().is_none();
+        probes.check(
+            "relay: relay_only skips STUN and direct UDP probes",
+            "only TURN Allocate sent during gather; zero packets sent to peer srflx IP",
+            only_turn && no_direct_punch,
+            format!("only_turn={only_turn} no_direct_punch={no_direct_punch}"),
+        );
+    }
+
     probes
 }

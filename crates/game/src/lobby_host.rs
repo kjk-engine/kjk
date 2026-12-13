@@ -402,8 +402,11 @@ pub fn open_with_profile(
     let net = OpenNet::open_with_policy(socket, SLOTS as u8, credentials, None, allow_client_mods)?;
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
-    let address =
-        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip} : {port}"));
+    let lan = local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip} : {port}"));
+    let address = match net.relay_code() {
+        Some(code) => format!("{code} ({lan})"),
+        None => lan,
+    };
     info!(
         target: "lobby",
         party = ?chosen.current,

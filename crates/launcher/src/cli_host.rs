@@ -99,6 +99,18 @@ pub(crate) struct HostArgs {
     /// always offers it; scripted hosts only when asked
     #[arg(long)]
     steam: bool,
+    /// Open a short join-code room (`XXX-XXX`) backed by STUN UDP hole-punching
+    /// and Cloudflare Realtime TURN fallback (no port opened). Uses
+    /// `KJK_RELAY_URL` or `--relay-url`
+    #[arg(long)]
+    relay: bool,
+    /// Force TURN relay only (skip direct UDP hole-punching; hides host IP).
+    /// Implies `--relay`
+    #[arg(long)]
+    relay_only: bool,
+    /// Override the join-code signaling Worker URL (default: `KJK_RELAY_URL`)
+    #[arg(long)]
+    relay_url: Option<String>,
     /// The saber rules this session plays by, over the setting, as `kjk
     /// play --saber-rules`: `ja` or `advanced`; those who join play by the
     /// host's
@@ -262,6 +274,9 @@ pub(crate) fn run(
         password: args.password.as_deref(),
         made: None,
         steam: args.steam,
+        relay: args.relay,
+        relay_only: args.relay_only,
+        relay_url: args.relay_url.as_deref(),
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
         // The command line hosts straight into the game, with no lobby.

@@ -150,12 +150,35 @@ pub fn address(host: &str) -> Result<SocketAddr, String> {
         .ok_or(format!("{host}: no address"))
 }
 
-/// The host `host` names: `steam:<id>`, an address, or else a Steam friend
-/// hosting now by name (any case). Steam is opened only for a name that is
-/// no address.
+/// Process-wide CLI override for join-code relay options (`--relay-url`,
+/// `--relay-only`), falling back to `KJK_RELAY_URL` / `KJK_RELAY_ONLY`.
+#[cfg(feature = "relay")]
+static RELAY_OVERRIDE: Mutex<(Option<String>, bool)> = Mutex::new((None, false));
+
+/// Sets optional relay signaling URL and `relay_only` mode for upcoming joins.
+pub fn configure_relay(url: Option<String>, relay_only: bool) {
+    #[cfg(feature = "relay")]
+    {
+        let mut slot = RELAY_OVERRIDE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = (url, relay_only);
+    }
+    #[cfg(not(feature = "relay"))]
+    {
+        let _ = (url, relay_only);
+    }
+}
+
+/// The host `host` names: `steam:<id>`, a join code (`code:XXX-XXX` or
+/// `XXX-XXX`), an address, or else a Steam friend hosting now by name (any
+/// case). Steam is opened only for a name that is no address.
 pub fn peer(host: &str) -> Result<Peer, String> {
     if let Some(id) = net::parse_steam(host) {
         return Ok(Peer::Steam(id));
+    }
+    if let Some(code_id) = net::encode_relay_code(host) {
+        return Ok(Peer::Relay(code_id));
     }
     let by_address = address(host);
     #[cfg(feature = "steam")]
@@ -170,13 +193,26 @@ pub fn peer(host: &str) -> Result<Peer, String> {
 }
 
 /// The socket a player joins `host` from: UDP on any free port for an
-/// address, Steam for a Steam ID.
+/// address, Steam for a Steam ID, or a join-code relay for a room code.
 fn socket_for(host: Peer, clock: net::io::Clock) -> Result<Socket, String> {
     match host {
         #[cfg(feature = "steam")]
         Peer::Steam(_) => net::io::Steam::open(clock).map(Socket::steam),
         #[cfg(not(feature = "steam"))]
         Peer::Steam(_) => Err("this build joins by address only (no Steam)".into()),
+        #[cfg(feature = "relay")]
+        Peer::Relay(id) => {
+            let code = net::decode_relay_code(id)
+                .ok_or_else(|| format!("{host}: invalid relay join code"))?;
+            let (url_override, relay_only) = RELAY_OVERRIDE
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone();
+            let config = net::io::RelayConfig::resolve(url_override.as_deref(), relay_only)?;
+            net::io::Relay::join(&code, config, clock).map(Socket::relay)
+        }
+        #[cfg(not(feature = "relay"))]
+        Peer::Relay(_) => Err("this build does not include join-code relay support".into()),
         Peer::Addr(address) => {
             let local: SocketAddr = if address.is_ipv4() {
                 "0.0.0.0:0"
@@ -511,7 +547,7 @@ fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
     let seconds = net::handshake::GIVE_UP_US / 1_000_000;
     let port = match host {
         Peer::Addr(address) => address.port(),
-        Peer::Local(_) | Peer::Steam(_) => PORT,
+        Peer::Local(_) | Peer::Steam(_) | Peer::Relay(_) => PORT,
     };
     let advice = match host {
         _ if heard => format!(
@@ -522,6 +558,9 @@ fn no_answer(host: Peer, heard: bool, unreachable: bool) -> String {
         ),
         Peer::Steam(_) => format!(
             "The host did not answer through Steam within {seconds} seconds. Check that the host has finished loading and is still hosting."
+        ),
+        Peer::Relay(_) => format!(
+            "The host did not answer through the join-code relay within {seconds} seconds. Check that the join code is right and that the host is still hosting."
         ),
         Peer::Addr(_) | Peer::Local(_) => format!(
             "The host did not answer within {seconds} seconds. Check that this is the host's address and that the host has finished loading. The host's firewall must let kjk receive UDP on port {port}. Windows usually treats a VPN network, such as Radmin VPN or Hamachi, as a public network, so the host must allow kjk on public networks too."
@@ -698,6 +737,7 @@ impl Joined {
         let clock = client.clock();
         let path = match self.joining.host {
             Peer::Steam(_) => "Steam P2P",
+            Peer::Relay(_) => "Relay P2P/TURN",
             Peer::Addr(_) => "UDP Direct",
             Peer::Local(_) => "Loopback",
         };
@@ -1305,6 +1345,7 @@ pub(crate) fn advance(
     }
     let path = match joined.joining.host {
         Peer::Steam(_) => "steam",
+        Peer::Relay(_) => "relay",
         _ => "udp",
     };
     #[cfg_attr(not(feature = "steam"), allow(unused_mut))]

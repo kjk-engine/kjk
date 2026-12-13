@@ -421,6 +421,12 @@ pub struct HostSpec<'a> {
     /// Steam friends join too (through Steam's relays, no port opened),
     /// where Steam is running.
     pub steam: bool,
+    /// Open a join-code relay room (STUN hole-punching + Cloudflare TURN fallback).
+    pub relay: bool,
+    /// Force TURN relay only (skip direct UDP hole-punching, hide host IP).
+    pub relay_only: bool,
+    /// Optional signaling Worker URL override (otherwise `KJK_RELAY_URL` / default).
+    pub relay_url: Option<&'a str>,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
     /// The co-op lobby already listening, whose players are kept: no port
@@ -445,12 +451,14 @@ pub fn default_allow_client_mods(level: &sim::Level) -> bool {
 }
 
 /// A socket bound to `address` that IPv4 players can reach too, with Steam
-/// beside it when `steam` asks and Steam is running.
+/// beside it when `steam` asks and Steam is running, and a join-code relay
+/// beside it when configured (menu hosting).
 pub fn listen_socket(
     address: std::net::SocketAddr,
     steam: bool,
 ) -> Result<net::io::Socket, String> {
-    listen_socket_for(address, steam, 3)
+    let socket = listen_socket_for(address, steam, 3)?;
+    beside_relay(socket, false, None, false)
 }
 
 /// Like `listen_socket`, sizing socket buffers for `seats`.
@@ -484,10 +492,13 @@ pub fn host_session(
     }
     let socket = match spec.lobby {
         Some(open) => solo::Listening::Lobby(Box::new(open)),
-        None => solo::Listening::Socket(Box::new(net::netem::Netem::new(
-            listen_socket_for(spec.address, spec.steam, spec.seats)?,
-            spec.conditions,
-        ))),
+        None => {
+            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
+            if spec.relay || spec.relay_only {
+                raw = beside_relay(raw, true, spec.relay_url, spec.relay_only)?;
+            }
+            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
+        }
     };
     let ByHandParty {
         followers,
@@ -610,6 +621,50 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
     #[cfg(not(feature = "steam"))]
     outln!("no Steam in this build: players join by address");
     socket
+}
+
+/// `socket` with a join-code relay beside it (`io::Relay`). When `required` is
+/// false (menu lobby), missing relay configuration or signaling errors are
+/// logged without blocking local/Steam hosting.
+fn beside_relay(
+    socket: net::io::Socket,
+    required: bool,
+    url_override: Option<&str>,
+    relay_only: bool,
+) -> Result<net::io::Socket, String> {
+    #[cfg(feature = "relay")]
+    {
+        let config = match net::io::RelayConfig::resolve(url_override, relay_only) {
+            Ok(cfg) => cfg,
+            Err(why) if required => return Err(why),
+            Err(_) => return Ok(socket),
+        };
+        let waker = socket.waker();
+        match net::io::Relay::host(config, solo::clock(), waker) {
+            Ok(relay) => {
+                let code = relay.code().to_string();
+                outln!(
+                    "join code: {code} (kjk join {code}{})",
+                    if relay_only { " --relay-only" } else { "" }
+                );
+                Ok(socket.with_relay(relay))
+            }
+            Err(why) if required => Err(why),
+            Err(why) => {
+                outln!("join-code relay unavailable ({why}): players join by address");
+                Ok(socket)
+            }
+        }
+    }
+    #[cfg(not(feature = "relay"))]
+    {
+        let _ = (url_override, relay_only);
+        if required {
+            Err("this build does not include join-code relay support (feature `relay`)".into())
+        } else {
+            Ok(socket)
+        }
+    }
 }
 
 /// The world data (`Fingerprint::world`) of each of `games` this machine

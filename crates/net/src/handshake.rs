@@ -383,6 +383,10 @@ fn hash_peer(hasher: &mut blake3::Hasher, peer: Peer) {
             hasher.update(&[7]);
             hasher.update(&id.to_le_bytes());
         }
+        Peer::Relay(id) => {
+            hasher.update(&[8]);
+            hasher.update(&id.to_le_bytes());
+        }
     }
 }
 
@@ -414,6 +418,10 @@ fn hash_host(hasher: &mut blake3::Hasher, peer: Peer) {
         }
         Peer::Steam(id) => {
             hasher.update(&[7]);
+            hasher.update(&id.to_le_bytes());
+        }
+        Peer::Relay(id) => {
+            hasher.update(&[8]);
             hasher.update(&id.to_le_bytes());
         }
     }

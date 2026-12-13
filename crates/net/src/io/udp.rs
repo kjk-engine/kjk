@@ -118,6 +118,21 @@ impl Waker {
         }
     }
 
+    /// Waits on `extra` sockets (when no `Udp` transport is present) and `waker`.
+    #[cfg(feature = "relay")]
+    pub(super) fn wait_sockets_with(&self, extra: &[&UdpSocket], timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        if let Some(inner) = &self.inner {
+            sys::wait_sockets(extra, Some(inner), timeout);
+        } else if !extra.is_empty() {
+            sys::wait_sockets(extra, None, timeout);
+        } else {
+            std::thread::sleep(timeout);
+        }
+    }
+
     /// Sleeps up to `timeout` or until `wake()` fires (used when there is no
     /// UDP socket, e.g. Steam-only connections).
     pub(super) fn wait_alone(&self, timeout: Duration) {
@@ -237,7 +252,7 @@ impl Udp {
     pub fn address(&self) -> Option<SocketAddr> {
         match self.local {
             Peer::Addr(address) => Some(address),
-            Peer::Local(_) | Peer::Steam(_) => None,
+            Peer::Local(_) | Peer::Steam(_) | Peer::Relay(_) => None,
         }
     }
 
@@ -264,11 +279,24 @@ impl Udp {
     /// Waits until a datagram is ready on any bound socket, `waker` fires,
     /// or `timeout` passes.
     pub(super) fn wait_with(&self, timeout: Duration, waker: Option<&Waker>) {
+        self.wait_with_extra(&[], timeout, waker);
+    }
+
+    /// Like [`Self::wait_with`], also polling `extra` UDP sockets (e.g. `io::Relay`).
+    pub(super) fn wait_with_extra(
+        &self,
+        extra: &[&UdpSocket],
+        timeout: Duration,
+        waker: Option<&Waker>,
+    ) {
         if timeout.is_zero() {
             return;
         }
         let wake_inner = waker.and_then(|w| w.inner.as_deref());
-        sys::wait_sockets(&self.sockets, wake_inner, timeout);
+        let mut all: Vec<&UdpSocket> = Vec::with_capacity(self.sockets.len() + extra.len());
+        all.extend(self.sockets.iter());
+        all.extend_from_slice(extra);
+        sys::wait_sockets(&all, wake_inner, timeout);
     }
 
     /// The socket to send to `to` from, and the address as that socket
@@ -353,6 +381,12 @@ impl Udp {
 }
 
 /// OS-specific socket options, multi-socket readiness polling, and wakeup.
+/// Configures receive/send buffers and Windows connreset on a raw socket.
+#[cfg(feature = "relay")]
+pub(super) fn configure_raw_socket(socket: &UdpSocket, config: SocketConfig) -> Option<usize> {
+    sys::configure_socket(socket, config)
+}
+
 #[cfg(unix)]
 mod sys {
     use std::net::UdpSocket;
@@ -467,7 +501,7 @@ mod sys {
     }
 
     pub(super) fn wait_sockets(
-        sockets: &[UdpSocket],
+        sockets: &[&UdpSocket],
         waker: Option<&WakerInner>,
         timeout: Duration,
     ) {
@@ -639,7 +673,7 @@ mod sys {
     }
 
     pub(super) fn wait_sockets(
-        sockets: &[UdpSocket],
+        sockets: &[&UdpSocket],
         waker: Option<&WakerInner>,
         timeout: Duration,
     ) {
@@ -698,7 +732,7 @@ mod sys {
     }
 
     pub(super) fn wait_sockets(
-        _sockets: &[UdpSocket],
+        _sockets: &[&UdpSocket],
         _waker: Option<&WakerInner>,
         timeout: Duration,
     ) {
