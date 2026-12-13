@@ -1808,7 +1808,12 @@ pub fn detonates(clip: &AnimationIr, from: f32, to: f32) -> bool {
 /// Whether `clip` passed a `detonate` event in the `dt` seconds up to its
 /// moment `at`, `elapsed` seconds after it began: a looping clip whose
 /// moment has just come round (`elapsed` past `at`) passes its end first.
+/// A clip whose time did not move on (`dt` of 0, as while the game is
+/// paused) passes nothing, even when it stands on an event.
 pub fn detonates_over(clip: &AnimationIr, (at, elapsed): (f32, f32), dt: f32) -> bool {
+    if dt <= 0.0 {
+        return false;
+    }
     let from = if elapsed > at && at < dt {
         at - dt + clip.length
     } else {

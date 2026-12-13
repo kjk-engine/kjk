@@ -163,9 +163,9 @@ impl Stepping<'_> {
 
 /// The scene's models that move of themselves, which of its `own_fx` were
 /// bound, the next emitter's seed, the clock they were last shown at
-/// and how far it went since the frame before. The sim's clock (`sim_ms`,
-/// `sim_dt`) is kept the same way, for the placeables that play on it: a
-/// pause stops them, and their `detonate` events with them.
+/// and how far it went since the frame before. The sim's clock (`sim_ms`)
+/// is kept too, for the clips that play on it: a pause stops them, and
+/// their `detonate` events with them.
 #[derive(Resource)]
 struct Movers {
     movers: Vec<Mover>,
@@ -174,7 +174,6 @@ struct Movers {
     seconds: Option<f32>,
     dt: f32,
     sim_ms: Option<f64>,
-    sim_dt: f32,
 }
 
 impl Default for Movers {
@@ -186,7 +185,6 @@ impl Default for Movers {
             seconds: None,
             dt: 0.0,
             sim_ms: None,
-            sim_dt: 0.0,
         }
     }
 }
@@ -194,15 +192,16 @@ impl Default for Movers {
 /// A room, placeable or creature's body spawned: which of the scene's
 /// `own_fx`, its root and node entities, its clips bound to its nodes (by
 /// lowercase name, those that move any), the clips playing this frame with
-/// their moments and how long ago each began (past its moment once a loop
-/// has come round), a body's clips' moments the frame before, its animated
+/// their moments, how long ago each began (past its moment once a loop
+/// has come round) and how far the clock it plays on went since the frame
+/// before, a body's clips' moments the frame before, its animated
 /// meshes once found, its emitters, and a placeable's look.
 struct Mover {
     fx: usize,
     root: Entity,
     nodes: Vec<Entity>,
     animators: BTreeMap<String, Animator>,
-    moments: Vec<(Arc<AnimationIr>, f32, f32)>,
+    moments: Vec<(Arc<AnimationIr>, f32, f32, f32)>,
     names: Vec<String>,
     was: Vec<(Arc<AnimationIr>, f32)>,
     spaces: Vec<Mat4>,
@@ -314,8 +313,9 @@ impl Look {
         changed
     }
 
-    /// The clip it plays at `now` (sim ms; `seconds` the animations' clock)
-    /// and how far in: its way to its look once, a blow's `damage` once
+    /// The clip it plays at `now` (sim ms; `seconds` the animations' clock),
+    /// how far in, and the step of the clock it plays on (`sim_dt` or `dt`):
+    /// its way to its look once, a blow's `damage` once
     /// while it is closed (as the executable plays it), then its look's
     /// loop. The loop starts at its first key once the way there has
     /// played, as the executable starts every new animation; Korriban's last
@@ -324,31 +324,32 @@ impl Look {
     fn playing(
         &self,
         clips: &BTreeMap<String, Arc<AnimationIr>>,
-        now: f64,
-        seconds: f32,
-    ) -> Option<(Arc<AnimationIr>, f32, f32)> {
+        (now, sim_dt): (f64, f32),
+        (seconds, dt): (f32, f32),
+    ) -> Option<(Arc<AnimationIr>, f32, f32, f32)> {
         let after = |since: f64| (((now - since) / 1000.0) as f32).max(0.0);
         let once = |clip: Option<&Arc<AnimationIr>>, since: Option<f64>| {
             let clip = clip?;
             let at = after(since?);
-            (at < clip.length).then(|| (clip.clone(), at, at))
+            (at < clip.length).then(|| (clip.clone(), at, at, sim_dt))
         };
         let damage = clips.get("damage").filter(|_| self.state == look::CLOSED);
         once(self.way.as_ref(), self.since)
             .or_else(|| once(damage, self.hit))
             .or_else(|| {
                 let clip = self.held.as_ref()?;
-                let elapsed = match self.since {
+                let (elapsed, step) = match self.since {
                     Some(since) => {
                         let way = self.way.as_ref().map_or(0.0, |way| way.length);
-                        (after(since) - way).max(0.0)
+                        ((after(since) - way).max(0.0), sim_dt)
                     }
-                    None => seconds,
+                    None => (seconds, dt),
                 };
                 Some((
                     clip.clone(),
                     elapsed % clip.length.max(f32::EPSILON),
                     elapsed,
+                    step,
                 ))
             })
     }
@@ -543,14 +544,16 @@ fn pose(
             Some(presented.0.current().area_sound.clone()),
         )
     });
-    movers.sim_dt = (movers.sim_ms.replace(now)).map_or(0.0, |was| {
+    let sim_dt = (movers.sim_ms.replace(now)).map_or(0.0, |was| {
         (((now - was) / 1000.0) as f32).clamp(0.0, STEP_MAX)
     });
-    let looped = |clip: &Arc<AnimationIr>, elapsed: f32| {
+    let dt = movers.dt;
+    let looped = |clip: &Arc<AnimationIr>, elapsed: f32, step: f32| {
         (
             clip.clone(),
             elapsed % clip.length.max(f32::EPSILON),
             elapsed,
+            step,
         )
     };
     for mover in &mut movers.movers {
@@ -573,19 +576,21 @@ fn pose(
                     .and_then(|asked| asked.room(*room))
                     .and_then(|asked| {
                         let since = ((now - asked.since_ms as f64).max(0.0) / 1000.0) as f32;
-                        Some(looped(scripted.get(&asked.anim)?, since))
+                        Some(looped(scripted.get(&asked.anim)?, since, sim_dt))
                     });
-                let looping = loops.iter().map(|clip| looped(clip, seconds));
+                let looping = loops.iter().map(|clip| looped(clip, seconds, dt));
                 mover.moments.extend(looping.chain(script));
             }
             (Plays::Look { clips, .. }, Some(look)) => {
-                mover.moments.extend(look.playing(clips, now, seconds));
+                mover
+                    .moments
+                    .extend(look.playing(clips, (now, sim_dt), (seconds, dt)));
             }
             (Plays::Look { .. }, None) => {}
             // Posed by the cast: only its emitters are keyed here.
             (Plays::Body, _) => {
                 let playing = bodies.0.get(&own.model).into_iter().flatten();
-                (mover.moments).extend(playing.map(|(clip, at)| (clip.clone(), *at, *at)));
+                (mover.moments).extend(playing.map(|(clip, at)| (clip.clone(), *at, *at, dt)));
             }
         }
         mover.names.resize_with(mover.moments.len(), String::new);
@@ -597,7 +602,7 @@ fn pose(
         if !staged.0.contains(&own.model) {
             let mut pose_hash = 0xcbf2_9ce4_8422_2325u64;
             let mut posed_placeable = false;
-            for ((clip, at, _), name) in mover.moments.iter().zip(&mover.names) {
+            for ((clip, at, ..), name) in mover.moments.iter().zip(&mover.names) {
                 if let Some(animator) = mover.animators.get(name) {
                     animator.pose(*at, &mut transforms);
                     if matches!(own.plays, Plays::Look { .. }) {
@@ -637,7 +642,7 @@ fn pose(
             );
         }
         for lit in mover.lit.iter_mut().flatten() {
-            for ((_, at, _), name) in mover.moments.iter().zip(&mover.names) {
+            for ((_, at, ..), name) in mover.moments.iter().zip(&mover.names) {
                 lit.key(&own.fx, name, *at);
             }
             lit.show(&mut materials, animated.as_deref_mut());
@@ -681,7 +686,7 @@ fn draw(
         return;
     }
     let mut carried = Vec::new();
-    let (loaded, dt, sim_dt) = (&scene.0, movers.dt, movers.sim_dt);
+    let (loaded, dt) = (&scene.0, movers.dt);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
     let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
@@ -728,7 +733,7 @@ fn draw(
             (mover.was.iter().rev()).find_map(|(clip, at)| (clip.name == name).then_some(*at))
         };
         let body_detonated = body
-            && mover.moments.iter().any(|(clip, at, _)| {
+            && mover.moments.iter().any(|(clip, at, ..)| {
                 was(&clip.name).is_some_and(|from| model_fx::detonates(clip, from, *at))
             });
         let shown = visibility
@@ -740,7 +745,7 @@ fn draw(
                 mover
                     .moments
                     .iter()
-                    .map(|(clip, at, _)| (clip.clone(), *at)),
+                    .map(|(clip, at, ..)| (clip.clone(), *at)),
             );
         }
         let room_fx = matches!(own.plays, Plays::Room { .. });
@@ -755,7 +760,7 @@ fn draw(
                 .get(mover.root)
                 .map_or(Mat4::IDENTITY, |t| t.to_matrix());
             let playing: Vec<(&str, f32)> = (mover.names.iter().map(String::as_str))
-                .zip(mover.moments.iter().map(|(_, at, _)| *at))
+                .zip(mover.moments.iter().map(|(_, at, ..)| *at))
                 .collect();
             let lit = ir.lights.iter().zip(&mover.light_nodes);
             carried.extend(
@@ -798,10 +803,6 @@ fn draw(
             _ => None,
         }
         .map(|(clip, end)| (clip.name.to_ascii_lowercase(), end));
-        let clip_dt = match (&own.plays, &mover.look) {
-            (Plays::Look { .. }, Some(look)) if look.since.is_some() => sim_dt,
-            _ => dt,
-        };
         let mover_view = camera.and_then(|(_, projection, cam_world, vh, bias)| {
             model_fx::quad_view(
                 cam_world,
@@ -828,9 +829,9 @@ fn draw(
             if let Some((name, end)) = &after_damage {
                 spray.key(&own.fx, name, *end);
             }
-            for ((clip, at, elapsed), name) in mover.moments.iter().zip(&mover.names) {
+            for ((clip, at, elapsed, step), name) in mover.moments.iter().zip(&mover.names) {
                 spray.key(&own.fx, name, *at);
-                detonated |= !body && model_fx::detonates_over(clip, (*at, *elapsed), clip_dt);
+                detonated |= !body && model_fx::detonates_over(clip, (*at, *elapsed), *step);
             }
             stepping.push(Stepping {
                 spray,
@@ -944,7 +945,7 @@ fn draw(
                         },
                         "clips": own.plays.clips().map(|clip| (&clip.name, clip.length)).collect::<Vec<_>>(),
                         "look": mover.look.as_ref().map(|look| look.state),
-                        "playing": mover.moments.iter().map(|(clip, at, _)| (&clip.name, at)).collect::<Vec<_>>(),
+                        "playing": mover.moments.iter().map(|(clip, at, ..)| (&clip.name, at)).collect::<Vec<_>>(),
                         "posed": mover.animators.len(),
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
                         "emitters": mover.sprays.len(),
@@ -1028,8 +1029,8 @@ fn loop_start_probe() -> Result<String, String> {
     .map(|clip| (clip.name.clone(), clip))
     .collect();
     let moment = |look: &Look, now: f64| {
-        look.playing(&clips, now, CLOCK)
-            .map(|(clip, at, _)| (clip.name.clone(), at))
+        look.playing(&clips, (now, 0.0), (CLOCK, 0.0))
+            .map(|(clip, at, ..)| (clip.name.clone(), at))
     };
     let near = |got: &Option<(String, f32)>, name: &str, at: f32| {
         got.as_ref()
