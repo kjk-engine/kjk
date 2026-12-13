@@ -1254,7 +1254,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
             good_evil: worn.good_evil,
             extra_attacks: f.effects.sum(Modifies::Attacks, self.now).clamp(0, 10) as u8,
             armor_dex_cap: sheet.dex_cap.unwrap_or(u8::MAX),
-            sneak_attack_dice: passive::best_tier(&sheet.feats, &feats::SNEAK_ATTACK) as u8,
+            sneak_attack_dice: combat_rules::sneak::sneak_attack_dice_classic(&sheet.feats),
             dual_strike_rank: passive::best_tier(&sheet.feats, &feats::DUAL_STRIKE) as u8,
             close_combat_rank: passive::best_tier(&sheet.feats, &feats::CLOSE_COMBAT) as u8,
             twf_rank: passive::best_tier(&sheet.feats, &feats::TWO_WEAPON_FIGHTING) as u8,

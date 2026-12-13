@@ -1014,37 +1014,28 @@ pub fn sneak_eligible(
     dist_cm: i32,
     game: u8,
 ) -> bool {
-    if att.sheet.sneak_attack_dice == 0
-        || target.summary.actor_flags & actor_flags::OBJECT_TARGET != 0
-    {
-        return false;
-    }
     let rules = host.rules();
-    let in_range = !is_ranged || dist_cm <= rules.sneak_range_cm;
-    if helpless(target.summary, game) || (in_range && !host.seen(target.id, att.id)) {
-        return target.sheet.immunity_mask & (IMMUNE_SNEAK | IMMUNE_CRIT) == 0;
-    }
-    in_range && off_facing(att.summary, target.summary, rules.sneak_facing_deg)
+    let input = combat_rules::sneak::ClassicSneakInput {
+        sneak_attack_dice: att.sheet.sneak_attack_dice,
+        target_is_object: target.summary.actor_flags & actor_flags::OBJECT_TARGET != 0,
+        target_immune: target.sheet.immunity_mask & (IMMUNE_SNEAK | IMMUNE_CRIT) != 0,
+        target_helpless: helpless(target.summary, game),
+        target_sees_attacker: host.seen(target.id, att.id),
+        is_ranged,
+        dist_cm,
+        range_cm: rules.sneak_range_cm,
+        off_facing: off_facing(att.summary, target.summary, rules.sneak_facing_deg),
+    };
+    combat_rules::sneak::sneak_eligible_classic(&input)
 }
 
 /// Whether `att` stands more than `angle_deg` (0 to 90) off the direction
 /// `target` faces, measured in 3D. An attacker in the target's own spot
 /// counts as off its facing.
 fn off_facing(att: &SimActorSummary, target: &SimActorSummary, angle_deg: f32) -> bool {
-    let d = [
-        att.pos_m[0] - target.pos_m[0],
-        att.pos_m[1] - target.pos_m[1],
-        att.pos_m[2] - target.pos_m[2],
-    ];
-    let len_sq = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
     let (sin_y, cos_y) = collision::trig::sin_cos_deg(target.yaw_deg);
     let (_, cos_limit) = collision::trig::sin_cos_deg(angle_deg);
-    // dot / len < cos_limit, kept free of a square root.
-    let dot = d[0] * cos_y + d[1] * sin_y;
-    if len_sq <= 1e-8 {
-        return true;
-    }
-    dot < 0.0 || dot * dot < cos_limit * cos_limit * len_sq
+    combat_rules::sneak::off_facing_classic(att.pos_m, target.pos_m, sin_y, cos_y, cos_limit)
 }
 
 /// Rolls `count` dice of `sides` applying Easy difficulty damage-die weighting

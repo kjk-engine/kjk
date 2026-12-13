@@ -8,3 +8,4 @@
 pub mod deflect;
 pub mod forms;
 pub mod rows;
+pub mod sneak;

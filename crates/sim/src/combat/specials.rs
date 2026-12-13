@@ -64,8 +64,6 @@
 //! through (`world::harm`). Uncanny Dodge (56, 57) spares a target the hits
 //! from behind.
 
-use std::f32::consts::FRAC_1_SQRT_2;
-
 use collision::UNIT;
 
 use crate::combat::Fighter;
@@ -788,23 +786,10 @@ pub fn pull_with_rules(
 /// facing `yaw` (degrees; ground plane only).
 pub fn behind(origin: [f32; 3], yaw: f32, from: [f32; 3]) -> bool {
     let (sin, cos) = math::sin_cos_deg(yaw);
-    let (dx, dy) = (from[0] - origin[0], from[1] - origin[1]);
-    let length = (dx * dx + dy * dy).sqrt();
-    length > 0.0 && dx * cos + dy * sin < -length * FRAC_1_SQRT_2
+    combat_rules::sneak::behind_realtime(origin, sin, cos, from)
 }
 
-/// How a sneak attack finds its target.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Exposure {
-    /// The attacker is in the target's rear 90° (`behind`).
-    pub behind: bool,
-    /// Stunned, knocked down or gripped.
-    pub held: bool,
-    /// A creature that had no one to fight, or not yet aware of its foe.
-    pub unaware: bool,
-    /// From attacker to target (units).
-    pub distance: f32,
-}
+pub use combat_rules::sneak::Exposure;
 
 /// The d6s of sneak attack `attacker` adds to a weapon's hit on `target`.
 pub fn sneak_dice(attacker: &Sheet, target: &Sheet, exposure: Exposure) -> u8 {
@@ -818,13 +803,6 @@ pub fn sneak_dice_with_rules(
     exposure: Exposure,
     book: &rules::RuleBook,
 ) -> u8 {
-    let tier = attacker.feats.count(&feats::SNEAK_ATTACK);
-    let dodges = target.feats.count(&feats::UNCANNY_DODGE) > 0;
-    let open = exposure.held || exposure.unaware || (exposure.behind && !dodges);
     let reach = book.feats.sneak_attack.reach_m / UNIT;
-    if tier > 0 && open && exposure.distance <= reach {
-        tier
-    } else {
-        0
-    }
+    combat_rules::sneak::sneak_dice_realtime(&attacker.feats, &target.feats, exposure, reach)
 }
