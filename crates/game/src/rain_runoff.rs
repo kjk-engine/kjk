@@ -95,6 +95,10 @@ const DRAG_S: f32 = 0.6;
 const DOWN_Y: f32 = -0.25;
 /// A face whose slope's sine is under this is flat: its water does not run.
 const FLAT_SIN: f32 = 0.03;
+/// How far past the rain zones, across, the runoff still takes the meshes'
+/// triangles. Water runs downhill at under 1 m/s and falls for at most
+/// `LONGEST_FALL_S`, so neither it nor the wind takes it this far.
+const ZONE_MARGIN_M: f32 = 10.0;
 /// Water that has run this far on a slope moves at the film's full speed.
 const FULL_RUN_M: f32 = 3.0;
 /// The longest a drop or a stream falls before it is let go of (seconds):
@@ -288,15 +292,19 @@ struct Grid {
     tris: Vec<[Vec3; 3]>,
     /// Each triangle's face, `u32::MAX` for one too small to be a face.
     faces: Vec<u32>,
+    /// The lowest point of any triangle. Water below it meets nothing.
+    floor: f32,
 }
 
 impl Grid {
     fn new(tris: Vec<[Vec3; 3]>, faces: Vec<u32>) -> Self {
         let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        let mut floor = f32::MAX;
         for t in &tris {
             for p in t {
                 lo = lo.min(p.xz());
                 hi = hi.max(p.xz());
+                floor = floor.min(p.y);
             }
         }
         if lo.x > hi.x {
@@ -328,6 +336,7 @@ impl Grid {
             cells,
             tris,
             faces,
+            floor,
         }
     }
 
@@ -399,12 +408,13 @@ fn arc(origin: Vec3, launch: Vec3, wind: Vec3, t: f32) -> Vec3 {
 }
 
 /// The seconds water launched at `origin` falls before it meets a mesh,
-/// or `None` when it falls further than `LONGEST_FALL_S`.
+/// or `None` when it falls further than `LONGEST_FALL_S` or below every
+/// triangle.
 fn landing(grid: &Grid, origin: Vec3, launch: Vec3, wind: Vec3) -> Option<f32> {
     let step = 1.0 / 90.0;
     let mut t = 0.004;
     let mut p = arc(origin, launch, wind, t);
-    while t < LONGEST_FALL_S {
+    while t < LONGEST_FALL_S && p.y >= grid.floor {
         let next = arc(origin, launch, wind, t + step);
         if let Some((s, _)) = grid.hit(p, next) {
             return Some(t + s * step);
@@ -455,6 +465,26 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
         }
     }
 
+    // Only the triangles in and around the rain zones can catch water or
+    // be where it lands: the sky dome and the far skyline are left out, and
+    // the grid's cells stay small.
+    let keep = look
+        .zones
+        .iter()
+        .copied()
+        .reduce(|(lo, hi), (zone_lo, zone_hi)| (lo.min(zone_lo), hi.max(zone_hi)))
+        .map(|(lo, hi)| {
+            (
+                Vec3::new(lo.x - ZONE_MARGIN_M, f32::MIN, lo.z - ZONE_MARGIN_M),
+                Vec3::new(hi.x + ZONE_MARGIN_M, hi.y + 1.0, hi.z + ZONE_MARGIN_M),
+            )
+        });
+    let kept = |t: [Vec3; 3]| {
+        keep.is_none_or(|(lo, hi)| {
+            let (a, b) = (t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2]));
+            a.cmple(hi).all() && b.cmpge(lo).all()
+        })
+    };
     let mut weld: HashMap<[i32; 3], u32> = HashMap::new();
     let mut verts: Vec<Vec3> = Vec::new();
     let mut faces: Vec<Face> = Vec::new();
@@ -514,6 +544,9 @@ fn build(scene: &LoadedScene, exposure: &RainExposure, look: &RunoffLook) -> Vec
                     continue;
                 }
                 let (pa, pb, pc) = (verts[a as usize], verts[b as usize], verts[c as usize]);
+                if !kept([pa, pb, pc]) {
+                    continue;
+                }
                 landing_tris.push([pa, pb, pc]);
                 let cross = (pb - pa).cross(pc - pa);
                 let area = 0.5 * cross.length();
