@@ -31,6 +31,9 @@ level_data.workspace = true
 loose = { workspace = true, features = ["probes"] }
 loose_wear.workspace = true
 map_build.workspace = true
+# `vanilla_save_reader` builds Nintendo Switch files (zlib) and zips.
+miniz_oxide.workspace = true
+zip = { version = "9", default-features = false, features = ["deflate"] }
 mod_abi.workspace = true
 net = { workspace = true, features = ["probes"] }
 original_find.workspace = true
