@@ -561,8 +561,12 @@ pub struct UpgradeItem {
     pub kind: UpgradeKind,
     pub slots: Vec<UpgradeSlot>,
     /// The parts of its description, from which the bench writes it again
-    /// with the visit's changes.
+    /// with the visit's changes. Its requirements are the item's own,
+    /// without those of the upgrades in its slots.
     pub text: ItemText,
+    /// The headings of requirements in the order this game lists them
+    /// (`assets::with_fitted_requirements`).
+    pub headings: Vec<Vec<u8>>,
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it
@@ -686,6 +690,9 @@ pub struct UpgradePart {
     /// threat of the weapon it is fitted to.
     pub edges: Vec<crate::assets::Edge>,
     pub row: Option<u8>,
+    /// What a character needs to use the item it is fitted to, besides the
+    /// item's own requirements (KOTOR 2's upgrade items).
+    pub requirements: Vec<crate::assets::Requirements>,
 }
 
 /// An upgrade the party carries that a slot lists: its object id, how it

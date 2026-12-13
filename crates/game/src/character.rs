@@ -392,10 +392,11 @@ fn item_text(
     fitted: &[ItemLook],
     bao_dur_met: bool,
 ) -> ItemText {
-    let requirements = if fitted.iter().all(|upgrade| upgrade.requirements.is_empty()) {
+    let added = || fitted.iter().flat_map(ItemLook::requirements_when_fitted);
+    let requirements = if added().next().is_none() {
         look.requirements.clone()
     } else {
-        let added = fitted.iter().flat_map(|upgrade| &upgrade.requirements);
+        let added = added();
         let order = assets.requirement_headings();
         ui::assets::with_fitted_requirements(&look.requirements, added, &order)
     };
@@ -419,15 +420,16 @@ const NO_DESCRIPTION: u32 = 32172;
 
 /// `item_text` as the upgrade bench tells it (KOTOR 2's item property
 /// description): KOTOR's "No Description Set" for an item with no text,
-/// and none of the rulebook's lines.
+/// and none of the rulebook's lines. Its requirements are the item's own.
+/// The bench adds those of the upgrades in its slots (`UpgradePart`), as
+/// the player fits and takes them out.
 fn bench_text(
     assets: &mut GuiAssets,
     look: &ItemLook,
     item: Option<&Item>,
     bao_dur_met: bool,
 ) -> ItemText {
-    let fitted = fitted_looks(assets, item);
-    let mut parts = item_text(assets, look, item, &fitted, bao_dur_met);
+    let mut parts = item_text(assets, look, item, &[], bao_dur_met);
     if parts.text.is_empty() {
         parts.text = assets
             .text(Source::Campaign, NO_DESCRIPTION)
@@ -1250,6 +1252,7 @@ fn upgrades(
                 kind,
                 slots,
                 text: bench_text(assets, &look, Some(item), bao_dur_met),
+                headings: assets.requirement_headings(),
             })
         })
         .collect()
@@ -1293,6 +1296,7 @@ fn part(assets: &mut GuiAssets, template: &str, row: Option<u8>) -> UpgradePart 
             .collect(),
         edges: look.edges.clone(),
         row,
+        requirements: look.requirements_when_fitted().to_vec(),
     }
 }
 

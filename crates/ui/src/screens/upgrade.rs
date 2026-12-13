@@ -32,9 +32,9 @@ const KINDS: [(&str, UpgradeKind); 4] = [
 
 const ITEMS: &str = "LB_UPGRADELIST";
 
-/// `item`'s description as the bench tells it: its stats with the
-/// `upgrade.2da` bits `fitted`, then the stats of what `holds` puts in
-/// TSL's slots, then its text.
+/// `item`'s description as the bench tells it: its requirements with those
+/// of what `holds` puts in TSL's slots, its stats with the `upgrade.2da`
+/// bits `fitted`, then the stats of what is in the slots, then its text.
 fn written<'a>(
     item: &'a UpgradeItem,
     holds: impl Fn(usize) -> Option<&'a UpgradePart>,
@@ -44,6 +44,13 @@ fn written<'a>(
         .filter(|at| item.slots[*at].at.is_some())
         .filter_map(holds)
         .collect();
+    let needs = parts.iter().flat_map(|part| &part.requirements);
+    let mut text = std::borrow::Cow::Borrowed(&item.text);
+    if needs.clone().next().is_some() {
+        let own = &item.text.requirements;
+        let requirements = crate::assets::with_fitted_requirements(own, needs, &item.headings);
+        text.to_mut().requirements = requirements;
+    }
     let added = parts
         .iter()
         .flat_map(|part| part.stats.iter().map(Vec::as_slice));
@@ -51,7 +58,7 @@ fn written<'a>(
         .iter()
         .flat_map(|part| part.edges.iter().cloned())
         .collect();
-    item.text.written(fitted, added, &edges)
+    text.written(fitted, added, &edges)
 }
 
 /// A label showing `words`.

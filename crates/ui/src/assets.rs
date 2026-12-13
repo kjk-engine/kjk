@@ -153,6 +153,11 @@ pub struct ItemLook {
     /// What a character needs to use it, under a heading each
     /// (`requirements`), which its description lists before its stats.
     pub requirements: Vec<Requirements>,
+    /// The requirements of an item whose own description lists none
+    /// (`NO_REQUIREMENTS`), such as a lightsaber crystal's. The lightsaber
+    /// it is fitted to lists them (`ItemLook::requirements_when_fitted`).
+    /// Empty for every other item.
+    pub unlisted_requirements: Vec<Requirements>,
     /// What it does, a line each (`stats`): its base damage or defence,
     /// then its properties, each in force or not by its upgrade
     /// (`ItemLook::in_force`).
@@ -347,6 +352,15 @@ pub fn fitted_row(fitted: u32, row: u8) -> bool {
 }
 
 impl ItemLook {
+    /// What a character needs to use the item this upgrade is fitted to,
+    /// listed or not in the upgrade's own description.
+    pub fn requirements_when_fitted(&self) -> &[Requirements] {
+        match self.requirements.is_empty() {
+            true => &self.unlisted_requirements,
+            false => &self.requirements,
+        }
+    }
+
     /// Its stats in force with the upgrades `fitted` (bits, as
     /// `sim::inventory::Item::upgrades`) besides its template's own, as
     /// `session::items` has them (`sim::inventory::has_upgrade`).
@@ -2051,11 +2065,12 @@ impl GuiAssets {
         } else {
             ItemKind::Misc
         };
-        let requirements = if item_type.is_some_and(|kind| NO_REQUIREMENTS.contains(&kind)) {
-            Vec::new()
-        } else {
-            self.requirements(base, properties)
-        };
+        let (requirements, unlisted_requirements) =
+            if item_type.is_some_and(|kind| NO_REQUIREMENTS.contains(&kind)) {
+                (Vec::new(), self.requirements(base, properties))
+            } else {
+                (self.requirements(base, properties), Vec::new())
+            };
         let stats = self.stats(base, properties);
         let critical = base.and_then(|row| self.critical(row));
         let edges = self.edges(properties);
@@ -2066,6 +2081,7 @@ impl GuiAssets {
             cost: root.uint("Cost").unwrap_or(0),
             description,
             requirements,
+            unlisted_requirements,
             stats,
             critical,
             edges,
