@@ -29,9 +29,6 @@ const BLOCK_CELLS: u32 = 96u;
 const BLOCK_LIGHTS: u32 = 256u;
 const PI: f32 = 3.14159265;
 const MAX_POCKETS: u32 = 24u;
-// At Ultra, the most lamps each cell traces a ray to: the brightest there.
-// The others are cut by their beam maps, or not at all, as at High.
-const RAY_LAMPS: u32 = 6u;
 
 struct FogGrid {
     world_from_view: mat4x4<f32>,
@@ -517,16 +514,6 @@ fn inject(
 
     var light_in = vec3<f32>(0.0);
     var on_drop = vec3<f32>(0.0);
-    // The lamps kept for rays (`RAY_LAMPS`): each one's light before the
-    // ray, how bright it is, and what its beam maps need if it is dropped.
-    var ray_light: array<vec3<f32>, RAY_LAMPS>;
-    var ray_at: array<vec3<f32>, RAY_LAMPS>;
-    var ray_weight: array<f32, RAY_LAMPS>;
-    var ray_idx: array<u32, RAY_LAMPS>;
-    var ray_along: array<vec2<f32>, RAY_LAMPS>;
-    for (var r = 0u; r < RAY_LAMPS; r++) {
-        ray_weight[r] = 0.0;
-    }
     for (var k = 0u; k < listed; k++) {
         let idx = block_lights[k];
         let light = lights[min(idx, arrayLength(&lights) - 1u)];
@@ -565,46 +552,18 @@ fn inject(
         let atten = w2 * core2 / (core2 + d2);
         var vis = 1.0;
         let at = light.pos_radius.xyz + light.way.xyz * along;
-        let light_here = light.colour_core.rgb * (atten * cone * phase(dot(d * inv_d, to_cam), g));
+        var traced = false;
 @if(FOG_RAYS) {
         if beams.counts.y != 0u && atten * cone > 0.002 {
-            let weight = dot(light_here, vec3<f32>(0.2126, 0.7152, 0.0722));
-            var low = 0u;
-            for (var r = 1u; r < RAY_LAMPS; r++) {
-                if ray_weight[r] < ray_weight[low] {
-                    low = r;
-                }
-            }
-            if weight > ray_weight[low] {
-                // The dimmest kept lamp makes room, and is cut by its maps.
-                if ray_weight[low] > 0.0 {
-                    var dropped = 1.0;
-                    if ray_idx[low] < beam_count {
-                        dropped = beam_lit(ray_idx[low], ray_at[low], world, ray_along[low].x, ray_along[low].y);
-                    }
-                    light_in += ray_light[low] * dropped;
-                }
-                ray_light[low] = light_here;
-                ray_at[low] = at;
-                ray_weight[low] = weight;
-                ray_idx[low] = idx;
-                ray_along[low] = vec2<f32>(along, light.way.w);
-                continue;
-            }
+            vis = ray_lit(world, at, 0.5);
+            traced = true;
         }
 }
-        if is_beam {
+        if !traced && is_beam {
             vis = beam_lit(idx, at, world, along, light.way.w);
         }
-        light_in += light_here * vis;
+        light_in += light.colour_core.rgb * (atten * cone * vis * phase(dot(d * inv_d, to_cam), g));
     }
-@if(FOG_RAYS) {
-    for (var r = 0u; r < RAY_LAMPS; r++) {
-        if ray_weight[r] > 0.0 {
-            light_in += ray_light[r] * ray_lit(world, ray_at[r], 0.5);
-        }
-    }
-}
     // The sky's light where the sky is open, and the sun's where nothing
     // stands between it and the cell.
     let sun_light = fog.air_sun.rgb * phase(dot(-fog.air_sun_way.xyz, to_cam), g);
