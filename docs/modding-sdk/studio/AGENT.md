@@ -144,7 +144,7 @@ Studio's Agent workspace also accepts viewport, inspection, template, conversati
   - `bake`, `bake keep`, `bake drop`, `bake renew`, `audit`, `play`, `mod version [<semver>]`, `export [<folder>]`.
 - **Remaster files:**
   - `reload` (or `remaster reload`) reads the drawn area's remaster files again from the project and the profile's mods: the flora file and its sheet of plant pictures, the look file and the picture of the area's surroundings, the light file, and the room and model replacements. The answer names the systems that changed, or says `ok: nothing changed`. A change to the flora file alone places the plants again without drawing the area again. Any other change draws the area again. These files are not saved by Studio, so an agent may write them in the project folder directly before sending `reload`.
-  - `flora view layers` draws each flora layer in the colour of its height (feet pale green, hips yellow, head red, above blue), unlit and with no fade. `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again.
+  - `flora view layers` draws each flora layer in the colour of its height (feet pale green, hips yellow, head red, above blue), unlit and with no fade. `flora view kinds` draws each plant kind in its flora file's `map` colour. `flora view off` draws the plants again. The flora draws only with temporal anti-aliasing, so start Studio with `KJK_AA=taa` to see it.
 - **Workspace UI:** `ui file level <module>`, `ui file new <name>`, `ui file open [<project>]`, `ui view [<script>]`, `ui conversation`, `ui link off`, `ui quit`.
 
 ## Examples
