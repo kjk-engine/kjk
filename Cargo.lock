@@ -288,6 +288,7 @@ dependencies = [
  "bumps",
  "collision",
  "collision_odyssey",
+ "combat_rtwp",
  "commands",
  "console",
  "edit",
@@ -2343,6 +2344,16 @@ name = "colorchoice"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
+
+[[package]]
+name = "combat_rtwp"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "mod_abi",
+ "rules",
+ "sim_core",
+]
 
 [[package]]
 name = "combine"
@@ -6748,6 +6759,7 @@ dependencies = [
  "blake3",
  "collision",
  "collision_odyssey",
+ "combat_rtwp",
  "fmt_odyssey",
  "level_data",
  "lz4_flex",

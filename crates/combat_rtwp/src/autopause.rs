@@ -12,8 +12,9 @@
 //! module (`MOD_NOTICE_TAG_PAUSE_REASON`) so the HUD shows the matching banner.
 
 use mod_abi::sim_v7::{SimCmdRequestPause, sim_cmd};
+use sim_core::hooks::ValidatedSimCmd;
 
-use crate::host;
+use crate::host::Host;
 
 pub const ENEMY_SIGHTED: u16 = 1;
 pub const ROUND_END: u16 = 2;
@@ -49,22 +50,22 @@ impl Pending {
     }
 
     /// Asks the host for the pause that matters most.
-    pub fn emit(self) {
+    pub fn emit(self, host: &mut Host<'_>) {
         if let Some(reason) = self.0 {
-            request(reason, 0);
+            request(host, reason, 0);
         }
     }
 }
 
 /// Emits `RequestPause` with `reason` and `flags`.
-pub fn request(reason: u16, flags: u16) -> i32 {
-    host::emit(&SimCmdRequestPause {
+pub fn request(host: &mut Host<'_>, reason: u16, flags: u16) -> i32 {
+    host.emit(ValidatedSimCmd::RequestPause(SimCmdRequestPause {
         kind: sim_cmd::REQUEST_PAUSE,
         flags,
         reason_tag: reason,
         caller_seat: u8::MAX,
         pad: 0,
-    })
+    }))
 }
 
 /// The settings that turn each of the 7 autopause triggers on or off.
@@ -79,15 +80,15 @@ pub struct Triggers {
 }
 
 impl Triggers {
-    pub fn read() -> Self {
+    pub fn read(host: &Host<'_>) -> Self {
         Triggers {
-            enemy_sighted: host::setting_bool("autopause_enemy_sighted", true),
-            party_down: host::setting_bool("autopause_party_down", true),
-            round_end: host::setting_bool("autopause_round_end", false),
-            mine_sighted: host::setting_bool("autopause_mine_sighted", true),
-            target_defeated: host::setting_bool("autopause_target_defeated", false),
-            weapon_ineffective: host::setting_bool("autopause_weapon_ineffective", false),
-            party_injured: host::setting_bool("autopause_party_injured", false),
+            enemy_sighted: host.setting_bool("autopause_enemy_sighted", true),
+            party_down: host.setting_bool("autopause_party_down", true),
+            round_end: host.setting_bool("autopause_round_end", false),
+            mine_sighted: host.setting_bool("autopause_mine_sighted", true),
+            target_defeated: host.setting_bool("autopause_target_defeated", false),
+            weapon_ineffective: host.setting_bool("autopause_weapon_ineffective", false),
+            party_injured: host.setting_bool("autopause_party_injured", false),
         }
     }
 }

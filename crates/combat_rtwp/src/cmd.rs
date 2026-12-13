@@ -1,5 +1,5 @@
-//! Builders of the `SimCmd`s the module emits. Each returns the host's
-//! status: 0, or a negative `SIM_ERR_*` code.
+//! Builders of the `ValidatedSimCmd`s that Classic combat emits. Each returns
+//! the host's status: 0, or a negative `SIM_ERR_*` code.
 
 use mod_abi::NO_ID;
 use mod_abi::sim_v7::{
@@ -8,73 +8,75 @@ use mod_abi::sim_v7::{
     SimCmdSetFighterTarget, SimCmdSetNavGoal, SimCmdStartCastPower, SimCmdSwitchWeaponSet,
     SimCmdUseConsumable, cast_flags, combat_log_category, nav_flags, sim_cmd, temp_mod_flags,
 };
+use sim_core::hooks::ValidatedSimCmd;
 
-use crate::host::emit;
+use crate::host::Host;
 
-pub fn set_target(actor: u32, target: u32) -> i32 {
-    emit(&SimCmdSetFighterTarget {
+pub fn set_target(host: &mut Host<'_>, actor: u32, target: u32) -> i32 {
+    host.emit(ValidatedSimCmd::SetFighterTarget(SimCmdSetFighterTarget {
         kind: sim_cmd::SET_FIGHTER_TARGET,
         flags: 0,
         actor,
         target,
-    })
+    }))
 }
 
-pub fn combat_until(actor: u32, until_ms: u64) -> i32 {
-    emit(&SimCmdSetCombatUntil {
+pub fn combat_until(host: &mut Host<'_>, actor: u32, until_ms: u64) -> i32 {
+    host.emit(ValidatedSimCmd::SetCombatUntil(SimCmdSetCombatUntil {
         kind: sim_cmd::SET_COMBAT_UNTIL,
         flags: 0,
         actor,
         until_ms,
-    })
+    }))
 }
 
 /// Sends `actor` running to `target` until it stands within `range_m`.
-pub fn chase(actor: u32, target: u32, range_m: f32) -> i32 {
-    emit(&SimCmdSetNavGoal {
+pub fn chase(host: &mut Host<'_>, actor: u32, target: u32, range_m: f32) -> i32 {
+    host.emit(ValidatedSimCmd::SetNavGoal(SimCmdSetNavGoal {
         kind: sim_cmd::SET_NAV_GOAL,
         flags: nav_flags::RUN | nav_flags::FACE_TARGET | nav_flags::USE_TARGET_ENTITY,
         actor,
         target,
         point_m: [0.0; 3],
         range_m,
-    })
+    }))
 }
 
 /// Sends `actor` to `point_m` until it stands within `range_m`, running if
 /// `run` is set and walking if not.
-pub fn walk_to(actor: u32, point_m: [f32; 3], range_m: f32, run: bool) -> i32 {
-    emit(&SimCmdSetNavGoal {
+pub fn walk_to(host: &mut Host<'_>, actor: u32, point_m: [f32; 3], range_m: f32, run: bool) -> i32 {
+    host.emit(ValidatedSimCmd::SetNavGoal(SimCmdSetNavGoal {
         kind: sim_cmd::SET_NAV_GOAL,
         flags: if run { nav_flags::RUN } else { 0 },
         actor,
         target: NO_ID,
         point_m,
         range_m,
-    })
+    }))
 }
 
-pub fn stop(actor: u32) -> i32 {
-    emit(&SimCmdCancelNavGoal {
+pub fn stop(host: &mut Host<'_>, actor: u32) -> i32 {
+    host.emit(ValidatedSimCmd::CancelNavGoal(SimCmdCancelNavGoal {
         kind: sim_cmd::CANCEL_NAV_GOAL,
         flags: 0,
         actor,
-    })
+    }))
 }
 
 /// Launches a deterministic ballistic Force Jump arc toward `target` up to
 /// `range_m` metres.
-pub fn force_leap(actor: u32, target: u32, range_m: f32) -> i32 {
-    emit(&SimCmdForceLeap {
+pub fn force_leap(host: &mut Host<'_>, actor: u32, target: u32, range_m: f32) -> i32 {
+    host.emit(ValidatedSimCmd::ForceLeap(SimCmdForceLeap {
         kind: sim_cmd::FORCE_LEAP,
         flags: 0,
         actor,
         target,
         range_m,
-    })
+    }))
 }
 
 pub fn exchange(
+    host: &mut Host<'_>,
     attacker: u32,
     target: u32,
     swing_row: u16,
@@ -82,25 +84,33 @@ pub fn exchange(
     hit_ms: u16,
     flags: u16,
 ) -> i32 {
-    emit(&SimCmdPlayCombatExchange {
-        kind: sim_cmd::PLAY_COMBAT_EXCHANGE,
-        flags,
-        attacker,
-        target,
-        swing_row,
-        answer_row,
-        hit_ms,
-        duration_ms: 1500,
-        bolt_style: 0,
-        bolt_color: 0,
-        pad: 0,
-    })
+    host.emit(ValidatedSimCmd::PlayCombatExchange(
+        SimCmdPlayCombatExchange {
+            kind: sim_cmd::PLAY_COMBAT_EXCHANGE,
+            flags,
+            attacker,
+            target,
+            swing_row,
+            answer_row,
+            hit_ms,
+            duration_ms: 1500,
+            bolt_style: 0,
+            bolt_color: 0,
+            pad: 0,
+        },
+    ))
 }
 
 /// Casts the Force power `spell_row` on `target`, or at `point_m` when
 /// there is no target. The caster pays its Force points.
-pub fn cast(caster: u32, target: u32, point_m: [f32; 3], spell_row: u16) -> i32 {
-    emit(&SimCmdStartCastPower {
+pub fn cast(
+    host: &mut Host<'_>,
+    caster: u32,
+    target: u32,
+    point_m: [f32; 3],
+    spell_row: u16,
+) -> i32 {
+    host.emit(ValidatedSimCmd::StartCastPower(SimCmdStartCastPower {
         kind: sim_cmd::START_CAST_POWER,
         flags: if target == NO_ID {
             cast_flags::AT_POINT
@@ -112,13 +122,13 @@ pub fn cast(caster: u32, target: u32, point_m: [f32; 3], spell_row: u16) -> i32 
         target_pos: point_m,
         spell_row,
         pad: 0,
-    })
+    }))
 }
 
 /// Uses one of `actor`'s items on `target`. The item's stack goes down by
 /// one.
-pub fn use_item(actor: u32, target: u32, item_id: u32, spell_row: u16) -> i32 {
-    emit(&SimCmdUseConsumable {
+pub fn use_item(host: &mut Host<'_>, actor: u32, target: u32, item_id: u32, spell_row: u16) -> i32 {
+    host.emit(ValidatedSimCmd::UseConsumable(SimCmdUseConsumable {
         kind: sim_cmd::USE_CONSUMABLE,
         flags: 0,
         actor,
@@ -126,62 +136,68 @@ pub fn use_item(actor: u32, target: u32, item_id: u32, spell_row: u16) -> i32 {
         item_id,
         spell_row,
         pad: 0,
-    })
+    }))
 }
 
 /// Sets mine kit `item_id` for `actor` at `point_m` (actor's position when `flags == 0`).
-pub fn lay_mine(actor: u32, item_id: u32, point_m: [f32; 3]) -> i32 {
-    emit(&SimCmdLayMine {
+pub fn lay_mine(host: &mut Host<'_>, actor: u32, item_id: u32, point_m: [f32; 3]) -> i32 {
+    host.emit(ValidatedSimCmd::LayMine(SimCmdLayMine {
         kind: sim_cmd::LAY_MINE,
         flags: 0,
         actor,
         item_id,
         point_m,
-    })
+    }))
 }
 
-pub fn swap_weapons(actor: u32) -> i32 {
-    emit(&SimCmdSwitchWeaponSet {
+pub fn swap_weapons(host: &mut Host<'_>, actor: u32) -> i32 {
+    host.emit(ValidatedSimCmd::SwitchWeaponSet(SimCmdSwitchWeaponSet {
         kind: sim_cmd::SWITCH_WEAPON_SET,
         flags: 0,
         actor,
-    })
+    }))
 }
 
 /// Lowers `actor`'s defense by `penalty` for `ms` milliseconds, as an
 /// active feat does for the round it is used in.
-pub fn defense_penalty(actor: u32, penalty: i16, ms: u64) -> i32 {
-    emit(&SimCmdApplyTempRoundMod {
-        kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
-        flags: temp_mod_flags::DURATION_MS,
-        actor,
-        expires_ms: ms,
-        ac_delta: penalty,
-        ..SimCmdApplyTempRoundMod::default()
-    })
+pub fn defense_penalty(host: &mut Host<'_>, actor: u32, penalty: i16, ms: u64) -> i32 {
+    host.emit(ValidatedSimCmd::ApplyTempRoundMod(
+        SimCmdApplyTempRoundMod {
+            kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
+            flags: temp_mod_flags::DURATION_MS,
+            actor,
+            expires_ms: ms,
+            ac_delta: penalty,
+            ..SimCmdApplyTempRoundMod::default()
+        },
+    ))
 }
 
 /// Stuns `actor` for `ms` milliseconds.
-pub fn stun(actor: u32, ms: u64) -> i32 {
-    emit(&SimCmdApplyTempRoundMod {
-        kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
-        flags: temp_mod_flags::DURATION_MS | temp_mod_flags::STUN,
-        actor,
-        expires_ms: ms,
-        ..SimCmdApplyTempRoundMod::default()
-    })
+pub fn stun(host: &mut Host<'_>, actor: u32, ms: u64) -> i32 {
+    host.emit(ValidatedSimCmd::ApplyTempRoundMod(
+        SimCmdApplyTempRoundMod {
+            kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
+            flags: temp_mod_flags::DURATION_MS | temp_mod_flags::STUN,
+            actor,
+            expires_ms: ms,
+            ..SimCmdApplyTempRoundMod::default()
+        },
+    ))
 }
 
 /// Knocks `actor` down for `ms` milliseconds (TSL Power Attack / Power Blast
 /// critical knockback).
-pub fn knockdown(actor: u32, ms: u64) -> i32 {
-    emit(&SimCmdApplyTempRoundMod {
-        kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
-        flags: temp_mod_flags::DURATION_MS | temp_mod_flags::KNOCKDOWN,
-        actor,
-        expires_ms: ms,
-        ..SimCmdApplyTempRoundMod::default()
-    })
+pub fn knockdown(host: &mut Host<'_>, actor: u32, ms: u64) -> i32 {
+    host.emit(ValidatedSimCmd::ApplyTempRoundMod(
+        SimCmdApplyTempRoundMod {
+            kind: sim_cmd::APPLY_TEMP_ROUND_MOD,
+            flags: temp_mod_flags::DURATION_MS | temp_mod_flags::KNOCKDOWN,
+            actor,
+            expires_ms: ms,
+            ..SimCmdApplyTempRoundMod::default()
+        },
+    ))
 }
 
 /// Keys for structured combat log lines (`SimCmdEmitCombatLog::strref_or_key`).
@@ -203,8 +219,15 @@ pub mod log_key {
 
 /// Writes one line of `category` with the key `key` and the numbers `args`
 /// to the combat log.
-fn log(actor: u32, target: u32, category: u16, key: u32, args: [i32; 6]) -> i32 {
-    emit(&SimCmdEmitCombatLog {
+fn log(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    category: u16,
+    key: u32,
+    args: [i32; 6],
+) -> i32 {
+    host.emit(ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
         kind: sim_cmd::EMIT_COMBAT_LOG,
         flags: 0,
         actor,
@@ -213,13 +236,14 @@ fn log(actor: u32, target: u32, category: u16, key: u32, args: [i32; 6]) -> i32 
         category,
         pad: 0,
         args,
-    })
+    }))
 }
 
 /// Writes an attack roll to the combat log. `args` holds `[d20, roll_bonus,
 /// target_defense, landed (0/1), damage, crit (0/1)]`.
-pub fn log_attack(actor: u32, target: u32, args: [i32; 6]) -> i32 {
+pub fn log_attack(host: &mut Host<'_>, actor: u32, target: u32, args: [i32; 6]) -> i32 {
     log(
+        host,
         actor,
         target,
         combat_log_category::ATTACK,
@@ -230,14 +254,24 @@ pub fn log_attack(actor: u32, target: u32, args: [i32; 6]) -> i32 {
 
 /// Writes a damage breakdown line (critical hit, sneak attack, or reflected
 /// damage) to the combat log.
-pub fn log_damage(actor: u32, target: u32, key: u32, damage: i32, crit: bool, sneak: bool) -> i32 {
+pub fn log_damage(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    key: u32,
+    damage: i32,
+    crit: bool,
+    sneak: bool,
+) -> i32 {
     let args = [damage, i32::from(crit), i32::from(sneak), 0, 0, 0];
-    log(actor, target, combat_log_category::DAMAGE, key, args)
+    log(host, actor, target, combat_log_category::DAMAGE, key, args)
 }
 
 /// Writes a Fortitude saving throw line (Critical Strike / Sniper Shot Stun or
 /// TSL Power Attack / Power Blast Knockback) to the combat log.
+#[allow(clippy::too_many_arguments)]
 pub fn log_save(
+    host: &mut Host<'_>,
     actor: u32,
     target: u32,
     key: u32,
@@ -247,11 +281,12 @@ pub fn log_save(
     saved: bool,
 ) -> i32 {
     let args = [d20, bonus, dc, i32::from(saved), key as i32, 0];
-    log(actor, target, combat_log_category::SAVE, key, args)
+    log(host, actor, target, combat_log_category::SAVE, key, args)
 }
 
 /// Writes a Blaster Bolt Deflection / Reflection line to the combat log.
 pub fn log_deflect(
+    host: &mut Host<'_>,
     actor: u32,
     target: u32,
     deflect_total: i32,
@@ -272,13 +307,20 @@ pub fn log_deflect(
         0,
         0,
     ];
-    log(actor, target, combat_log_category::DEFLECT, key, args)
+    log(host, actor, target, combat_log_category::DEFLECT, key, args)
 }
 
 /// Writes an Energy Shield absorption line to the combat log.
-pub fn log_shield(actor: u32, target: u32, absorbed: i32, remaining: i32) -> i32 {
+pub fn log_shield(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    absorbed: i32,
+    remaining: i32,
+) -> i32 {
     let args = [absorbed, remaining, 0, 0, 0, 0];
     log(
+        host,
         actor,
         target,
         combat_log_category::SHIELD,
@@ -288,18 +330,20 @@ pub fn log_shield(actor: u32, target: u32, absorbed: i32, remaining: i32) -> i32
 }
 
 /// Writes a combat status line (e.g., weapon ineffective) to the combat log.
-pub fn log_status(actor: u32, target: u32, key: u32, args: [i32; 6]) -> i32 {
-    log(actor, target, combat_log_category::STATUS, key, args)
+pub fn log_status(host: &mut Host<'_>, actor: u32, target: u32, key: u32, args: [i32; 6]) -> i32 {
+    log(host, actor, target, combat_log_category::STATUS, key, args)
 }
 
-pub fn feedback(entity: u32, feedback_kind: u16, value: i32) -> i32 {
-    emit(&SimCmdEmitFloatingFeedback {
-        kind: sim_cmd::EMIT_FLOATING_FEEDBACK,
-        flags: 0,
-        entity,
-        strref_or_key: 0,
-        value,
-        feedback_kind,
-        pad: 0,
-    })
+pub fn feedback(host: &mut Host<'_>, entity: u32, feedback_kind: u16, value: i32) -> i32 {
+    host.emit(ValidatedSimCmd::EmitFloatingFeedback(
+        SimCmdEmitFloatingFeedback {
+            kind: sim_cmd::EMIT_FLOATING_FEEDBACK,
+            flags: 0,
+            entity,
+            strref_or_key: 0,
+            value,
+            feedback_kind,
+            pad: 0,
+        },
+    ))
 }

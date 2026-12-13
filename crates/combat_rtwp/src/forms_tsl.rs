@@ -8,6 +8,7 @@
 
 use mod_abi::sim_v7::{CombatSheetView, weapon_flags, weapon_flags_ext};
 
+use crate::Rules;
 use crate::d20::TSL;
 
 /// `spells.2da` rows for all 7 Lightsaber Forms and 4 Force Forms.
@@ -231,9 +232,9 @@ pub fn crit_mult_bonus(attacker: &CombatSheetView, game: u8) -> i32 {
 }
 
 /// Form critical confirmation roll bonus (Juyo `+4` from `rtwp.toml`).
-pub fn crit_confirm_bonus(attacker: &CombatSheetView, game: u8) -> i32 {
+pub fn crit_confirm_bonus(attacker: &CombatSheetView, game: u8, rules: &Rules) -> i32 {
     if active_form(attacker, game) == rows::JUYO {
-        crate::rules().crit_confirm_juyo_bonus_tsl
+        rules.crit_confirm_juyo_bonus_tsl
     } else {
         active_profile(attacker, game).crit_confirm
     }

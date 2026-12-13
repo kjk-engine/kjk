@@ -7,8 +7,9 @@
 
 use mod_abi::sim_v7::{CombatSheetView, WeaponView, sheet_flags, weapon_flags, weapon_flags_ext};
 
+use crate::Rules;
 use crate::d20::{K1, TSL};
-use crate::host;
+use crate::host::Host;
 
 pub const STR: usize = 0;
 pub const DEX: usize = 1;
@@ -132,9 +133,9 @@ pub fn feat_of(row: u16) -> Option<Feat> {
 }
 
 /// The highest rank of `list` that `entity` has (`0..=list.len()`).
-pub fn rank_of(entity: u32, list: &[u16]) -> u8 {
+pub fn rank_of(host: &Host<'_>, entity: u32, list: &[u16]) -> u8 {
     list.iter()
-        .rposition(|&row| host::has_feat(entity, row))
+        .rposition(|&row| host.has_feat(entity, row))
         .map_or(0, |i| i as u8 + 1)
 }
 
@@ -146,24 +147,23 @@ pub fn base_force_dc(sheet: &CombatSheetView) -> i32 {
 }
 
 /// Force Jump rank (`0..=3`) of `entity`.
-pub fn force_jump_rank(entity: u32) -> u8 {
-    rank_of(entity, &rows::FORCE_JUMP)
+pub fn force_jump_rank(host: &Host<'_>, entity: u32) -> u8 {
+    rank_of(host, entity, &rows::FORCE_JUMP)
 }
 
 /// Opening Force Jump strike attack bonus (`0 / +2 / +4`) and damage bonus
 /// (`0 / +2 / +4`) for Force Jump I, II and III in both games.
-pub fn force_jump_bonuses(rank: u8) -> (i32, i32) {
+pub fn force_jump_bonuses(rank: u8, rules: &Rules) -> (i32, i32) {
     if rank == 0 {
         return (0, 0);
     }
     let idx = usize::from(rank.min(3) - 1);
-    let r = crate::rules();
-    (r.force_jump_attack[idx], r.force_jump_damage[idx])
+    (rules.force_jump_attack[idx], rules.force_jump_damage[idx])
 }
 
 /// Precise Shot rank (`0..=5`) of `entity`.
-pub fn precise_shot_rank(entity: u32) -> u8 {
-    rank_of(entity, &rows::PRECISE_SHOT)
+pub fn precise_shot_rank(host: &Host<'_>, entity: u32) -> u8 {
+    rank_of(host, entity, &rows::PRECISE_SHOT)
 }
 
 /// Precise Shot I–V ranged damage bonus (`+1/+2/+4/+6/+8`, `data/rules/feats.toml`).
@@ -179,27 +179,27 @@ pub fn precise_shot_deflect_penalty(rank: u8) -> i32 {
 /// TSL prestige weapon damage bonus: highest rank of Increase Combat Damage
 /// I–III (`153..=155`, all weapons) or Increase Melee Damage I–III (`172..=174`,
 /// melee only). The two feat lines do not stack.
-pub fn prestige_damage_bonus(entity: u32, is_ranged: bool, game: u8) -> i32 {
+pub fn prestige_damage_bonus(host: &Host<'_>, entity: u32, is_ranged: bool, game: u8) -> i32 {
     if game != TSL {
         return 0;
     }
-    let combat = i32::from(rank_of(entity, &rows::INCREASE_COMBAT_DAMAGE)) * 2;
+    let combat = i32::from(rank_of(host, entity, &rows::INCREASE_COMBAT_DAMAGE)) * 2;
     let melee = if is_ranged {
         0
     } else {
-        i32::from(rank_of(entity, &rows::INCREASE_MELEE_DAMAGE)) * 2
+        i32::from(rank_of(host, entity, &rows::INCREASE_MELEE_DAMAGE)) * 2
     };
     combat.max(melee)
 }
 
 /// TSL Unarmed Specialist I–VIII (`1d4..8d4`) + Echani Strike I–III (`1d4..3d4`)
 /// total `d4` dice count for unarmed attacks.
-pub fn unarmed_extra_d4(entity: u32, game: u8) -> u32 {
+pub fn unarmed_extra_d4(host: &Host<'_>, entity: u32, game: u8) -> u32 {
     if game != TSL {
         return 0;
     }
-    u32::from(rank_of(entity, &rows::UNARMED_SPECIALIST))
-        + u32::from(rank_of(entity, &rows::ECHANI_STRIKE))
+    u32::from(rank_of(host, entity, &rows::UNARMED_SPECIALIST))
+        + u32::from(rank_of(host, entity, &rows::ECHANI_STRIKE))
 }
 
 /// What an active feat changes in one round.
@@ -241,13 +241,13 @@ pub fn feat_mods(
     game: u8,
     rapid_shot_prop: bool,
     sniper_prop: bool,
+    rules: &Rules,
 ) -> FeatMods {
     let Some(feat) = feat else {
         return FeatMods::default();
     };
     let idx = usize::from(feat.rank.clamp(1, 3) - 1);
     let tsl = game == TSL;
-    let rules = crate::rules();
     match feat.family {
         Family::Power => FeatMods {
             attack: -3,

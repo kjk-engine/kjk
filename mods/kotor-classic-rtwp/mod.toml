@@ -6,9 +6,8 @@
 # options screen, also in the middle of a fight. The rules follow
 # docs/rtwp-cleanroom-spec.md, which describes them in its own words.
 #
-# The module reads the game from each call and plays the rules of either
-# game. The KOTOR 1 package in `mods/kotor-classic-rtwp-k1/` uses the same two
-# WASM modules, built from this folder, with KOTOR 1's 3-slot HUD layout.
+# The KOTOR 1 package in `mods/kotor-classic-rtwp-k1/` uses the same native
+# rules and view WASM module, with KOTOR 1's 4-slot HUD layout.
 #
 # The view module asks for a free cursor with `set_cursor_mode`. The host
 # gives a free cursor to the view module of any switchable `[sim]` mod while
@@ -29,7 +28,6 @@ description = "Classic KOTOR combat for kjk. Characters fight in 3-second rounds
 [capabilities]
 rules = true
 ui = true
-wasm = true
 view_wasm = true
 scripts = true
 inputs = true
@@ -88,77 +86,6 @@ exported_prefixes = ["rtwp.public."]
 entry = "scripts/rtwp_events.rhai"
 priority = 50
 topics = ["rtwp.*"]
-
-[wasm]
-module = "kotor_classic_rtwp.wasm"
-rules = [
-    "round_ms",
-    "stagger_ms",
-    "combat_hold_ms",
-    "enemy_sighted_m",
-    "apr_cap_k1",
-    "apr_cap_tsl",
-    "max_blow_damage",
-    "enemy_sighted_pause_m",
-    "enemy_seen_ms",
-    "door_delay_ms",
-    "door_recheck_ms",
-    "ranged_close_m",
-    "ranged_close_tsl_m",
-    "sneak_range_m",
-    "sneak_facing_deg",
-    "dodge_cap",
-    "crit_confirm_juyo_bonus_tsl",
-    "ignore_pain_share_1",
-    "ignore_pain_share_2",
-    "ignore_pain_share_3",
-    "force_jump_attack_1",
-    "force_jump_attack_2",
-    "force_jump_attack_3",
-    "force_jump_damage_1",
-    "force_jump_damage_2",
-    "force_jump_damage_3",
-    "special_attack_defense_1",
-    "special_attack_defense_2",
-    "special_attack_defense_3",
-    "special_attack_defense_ms",
-    "rapid_shot_defense_1",
-    "rapid_shot_defense_2",
-    "rapid_shot_defense_3",
-    "rapid_shot_attack_1",
-    "rapid_shot_attack_2",
-    "rapid_shot_attack_3",
-    "rapid_shot_property_ease",
-    "dual_strike_attack_1",
-    "dual_strike_attack_2",
-    "dual_strike_attack_3",
-    "strength_offhand_share",
-    "strength_two_hand_share",
-    "sniper_property_attack_tsl",
-    "bbd_reflect_margin",
-    "bbd_force_redirection_bonus_tsl",
-    "attack_effect_cap_k1",
-    "attack_effect_cap_tsl",
-    "damage_effect_cap_k1",
-    "damage_effect_cap_tsl",
-    "misc_damage_crit_mult_k1",
-    "misc_damage_crit_mult_tsl",
-    "helpless_ac_penalty",
-    "power_attack_shield_drain_tsl",
-    "crush_opposition_passive_1",
-    "crush_opposition_passive_2",
-    "inspire_followers_passive_1",
-    "inspire_followers_passive_2",
-    "easy_min_pc_damage_pct",
-    "easy_max_npc_damage_pct",
-    "pc_cha_attack_bonus_tsl",
-    "free_item_cooldown_ms",
-]
-
-[wasm.hooks]
-kjk_on_action = 0
-kjk_combat_tick = 0
-kjk_on_mode_change = 0
 
 [view_wasm]
 module = "kotor_classic_rtwp_view.wasm"

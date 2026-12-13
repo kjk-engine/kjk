@@ -21,7 +21,7 @@
 use mod_abi::ActionCtx;
 use mod_abi::sim_v7::combatant_flags;
 
-use crate::host;
+use crate::host::Host;
 use crate::sighted;
 
 /// The pause reasons that the view module shows as K1's banners.
@@ -36,23 +36,22 @@ mod tag {
 
 /// Runs the input `ctx.tag` when it is one of the two pauses' inputs.
 /// Returns false for any other input.
-pub fn run(ctx: &ActionCtx) -> bool {
+pub fn run(host: &mut Host<'_>, ctx: &ActionCtx) -> bool {
     let (reason, setting, default) = match ctx.tag {
         tag::TARGET_CHANGED => (TARGET_CHANGED, "autopause_target_changed", true),
         tag::MENU_USED => (MENU_USED, "autopause_menu_used", false),
         _ => return false,
     };
-    if crate::mode_active_actor(ctx.actor).is_none() || !host::setting_bool(setting, default) {
+    if crate::mode_active_actor(host, ctx.actor).is_none() || !host.setting_bool(setting, default) {
         return true;
     }
-    let mut list = [(mod_abi::NO_ID, 0); crate::MOST_COMBATANTS];
-    let others = crate::combatants(&mut list);
+    let others = host.combatants();
     // K1 asks whether the character that the player controls is in combat.
     // Here that is the character who pressed the key.
     let in_combat = (others.iter())
         .any(|&(id, side)| id == ctx.actor && side & combatant_flags::IN_COMBAT != 0);
     if reason == MENU_USED || in_combat {
-        sighted::input_pause(ctx.now_ms, others, reason);
+        sighted::input_pause(host, ctx.now_ms, &others, reason);
     }
     true
 }

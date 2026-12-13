@@ -13,14 +13,15 @@ use mod_abi::sim_v7::{
     SimCmdAdvanceScriptAction, SimCmdFireScriptEvent, advance_status, combatant_flags,
     script_action_kind, script_event_kind, script_queue_flags, sim_cmd,
 };
+use sim_core::hooks::ValidatedSimCmd;
 
-use crate::host;
+use crate::host::Host;
 use crate::state::{Slot, kind, slot_flags, to_dm};
 
 /// The next action of `entity` from its NWScript queue, if the front action
 /// is a combat action.
-pub fn script_action(entity: u32) -> Option<Slot> {
-    let head = host::script_head(entity)?;
+pub fn script_action(host: &Host<'_>, entity: u32) -> Option<Slot> {
+    let head = host.script_head(entity)?;
     if head.queue_len == 0 {
         return None;
     }
@@ -38,7 +39,7 @@ pub fn script_action(entity: u32) -> Option<Slot> {
         // fighter to read, and the engine strikes the object once a round by
         // itself. TSL's Bao-Dur opens the Telos base's force fields that way.
         script_action_kind::ATTACK
-            if head.target_id != NO_ID && host::summary(head.target_id).is_some() =>
+            if head.target_id != NO_ID && host.summary(head.target_id).is_some() =>
         {
             Some(slot(kind::ATTACK, 0))
         }
@@ -61,36 +62,38 @@ pub fn script_action(entity: u32) -> Option<Slot> {
 
 /// Whether the front action of the NWScript queue of `entity` is an attack,
 /// a feat or a Force power: an order to fight.
-pub fn script_fights(entity: u32) -> bool {
-    script_action(entity)
+pub fn script_fights(host: &Host<'_>, entity: u32) -> bool {
+    script_action(host, entity)
         .is_some_and(|slot| matches!(slot.kind, kind::ATTACK | kind::FEAT | kind::POWER))
 }
 
 /// Ends the front action of the NWScript queue of `entity`.
-pub fn advance(entity: u32, status: u8) {
-    host::emit(&SimCmdAdvanceScriptAction {
-        kind: sim_cmd::ADVANCE_SCRIPT_ACTION,
-        flags: 0,
-        actor: entity,
-        status,
-        pad: [0; 3],
-    });
+pub fn advance(host: &mut Host<'_>, entity: u32, status: u8) {
+    host.emit(ValidatedSimCmd::AdvanceScriptAction(
+        SimCmdAdvanceScriptAction {
+            kind: sim_cmd::ADVANCE_SCRIPT_ACTION,
+            flags: 0,
+            actor: entity,
+            status,
+            pad: [0; 3],
+        },
+    ));
 }
 
 /// Ends the front action of the NWScript queue of `entity` as done, if it is
 /// still the action of kind `kind` on `target` that the module took from it.
-pub fn completed(entity: u32, kind: u8, target: u32) {
-    if still_front(entity, kind, target) {
-        advance(entity, advance_status::COMPLETED);
+pub fn completed(host: &mut Host<'_>, entity: u32, kind: u8, target: u32) {
+    if still_front(host, entity, kind, target) {
+        advance(host, entity, advance_status::COMPLETED);
     }
 }
 
 /// Ends the front action of the NWScript queue of `entity` as failed, if it
 /// is still the action of kind `kind` on `target` that the module took from
 /// it.
-pub fn failed(entity: u32, kind: u8, target: u32) {
-    if still_front(entity, kind, target) {
-        advance(entity, advance_status::FAILED);
+pub fn failed(host: &mut Host<'_>, entity: u32, kind: u8, target: u32) {
+    if still_front(host, entity, kind, target) {
+        advance(host, entity, advance_status::FAILED);
     }
 }
 
@@ -102,16 +105,16 @@ pub fn failed(entity: u32, kind: u8, target: u32) {
 /// Forge, Malak's script clears his attack in the middle of a round and sends
 /// him walking to a captive Jedi to drain. The end of the old round must not
 /// end that walk, or Malak stops where he stands and never drains the Jedi.
-fn still_front(entity: u32, kind: u8, target: u32) -> bool {
-    script_action(entity).is_some_and(|front| {
+fn still_front(host: &Host<'_>, entity: u32, kind: u8, target: u32) -> bool {
+    script_action(host, entity).is_some_and(|front| {
         front.kind == kind && (front.target == NO_ID || front.target == target)
     })
 }
 
 /// Runs the `OnCombatRoundEnd` script of `entity`, which picks its next
 /// action.
-pub fn end_round(entity: u32) {
-    host::emit(&SimCmdFireScriptEvent {
+pub fn end_round(host: &mut Host<'_>, entity: u32) {
+    host.emit(ValidatedSimCmd::FireScriptEvent(SimCmdFireScriptEvent {
         kind: sim_cmd::FIRE_SCRIPT_EVENT,
         flags: 0,
         actor: entity,
@@ -121,7 +124,7 @@ pub fn end_round(entity: u32) {
         other: NO_ID,
         perception: 0,
         pad: [0; 3],
-    });
+    }));
 }
 
 /// The foes of a character with the side bits `side`: the hostile
@@ -141,7 +144,13 @@ pub fn foe_side(side: u16) -> u16 {
 /// hostile to the party, and a hostile character's foes are the party. A
 /// character on neither side fights whoever is hostile to it, as KOTOR's
 /// nearest enemy by reputation.
-pub fn nearest_foe(entity: u32, side: u16, others: &[(u32, u16)], reach_cm: i32) -> Option<u32> {
+pub fn nearest_foe(
+    host: &Host<'_>,
+    entity: u32,
+    side: u16,
+    others: &[(u32, u16)],
+    reach_cm: i32,
+) -> Option<u32> {
     let foes = foe_side(side);
     let mut best: Option<(i32, u32)> = None;
     for &(id, other_side) in others {
@@ -151,7 +160,7 @@ pub fn nearest_foe(entity: u32, side: u16, others: &[(u32, u16)], reach_cm: i32)
             continue;
         }
         let foe = if foes == 0 {
-            host::relation(entity, id) == mod_abi::sim_v7::relation::HOSTILE
+            host.relation(entity, id) == mod_abi::sim_v7::relation::HOSTILE
         } else {
             other_side & foes != 0
         };
@@ -160,15 +169,16 @@ pub fn nearest_foe(entity: u32, side: u16, others: &[(u32, u16)], reach_cm: i32)
         }
         // Undetected stealthed / invisible enemies cannot trigger Enemy Sighted
         // or be auto-targeted.
-        if host::summary(id)
+        if host
+            .summary(id)
             .is_some_and(|s| s.actor_flags & mod_abi::sim_v7::actor_flags::STEALTH != 0)
         {
             continue;
         }
-        let Some(dist) = host::distance_cm(entity, id) else {
+        let Some(dist) = host.distance_cm(entity, id) else {
             continue;
         };
-        if dist <= reach_cm && best.is_none_or(|(d, _)| dist < d) && host::los(entity, id) {
+        if dist <= reach_cm && best.is_none_or(|(d, _)| dist < d) && host.los(entity, id) {
             best = Some((dist, id));
         }
     }

@@ -1,0 +1,17 @@
+[package]
+name = "combat_rtwp"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Classic KOTOR real-time-with-pause combat rules."
+
+[dependencies]
+collision.workspace = true
+mod_abi.workspace = true
+rules.workspace = true
+sim_core.workspace = true
+
+[lints]
+workspace = true

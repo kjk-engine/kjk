@@ -22,11 +22,10 @@
 
 use std::path::PathBuf;
 
-#[cfg(feature = "wasm-mods")]
-use sim::hooks::HookKey;
 use sim::hooks::{
     ComponentDescriptor, ComponentLifetime, ComponentMirrorRule, ComponentSize, ComponentSync,
-    Hooks, ModHooks, ModInputRange, ModSettingDefault, ModeCaps, SimModeSpec, SimSettingValue,
+    HookKey, Hooks, ModHooks, ModInputRange, ModSettingDefault, ModeCaps, SimModeSpec,
+    SimSettingValue,
 };
 
 /// One mod input resolved in load order at profile mount (`[inputs.<id>]`).
@@ -888,6 +887,7 @@ pub struct ProfileMods {
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
+    classic_rtwp: Option<(u32, combat_rtwp::Rules)>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -1312,6 +1312,25 @@ pub fn hooks_of_full_with_mirrors(
             motion_require_component.insert(wasm.load_index, desc.local_index);
         }
     }
+    let classic_rtwp = (!mods.iter().any(|m| m.id == combat_rtwp::MOD_ID))
+        .then(|| {
+            components
+                .iter()
+                .find(|d| d.mod_id == combat_rtwp::MOD_ID)
+                .map(|d| d.mod_index)
+                .or_else(|| {
+                    inputs
+                        .entries
+                        .iter()
+                        .find(|e| e.mod_id == combat_rtwp::MOD_ID && e.mod_index != u16::MAX)
+                        .map(|e| u32::from(e.mod_index))
+                })
+        })
+        .flatten()
+        .map(|mod_index| {
+            mod_ids.insert(mod_index, combat_rtwp::MOD_ID.to_string());
+            (mod_index, combat_rtwp::Rules::from_rule_book(rules))
+        });
     #[cfg(feature = "wasm-mods")]
     {
         let mut modules = Vec::new();
@@ -1331,6 +1350,7 @@ pub fn hooks_of_full_with_mirrors(
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
+                classic_rtwp,
                 modules,
             });
         }
@@ -1362,12 +1382,13 @@ pub fn hooks_of_full_with_mirrors(
             mod_feat_rows,
             motion_require_feat,
             motion_require_component,
+            classic_rtwp,
             modules,
         })
     }
     #[cfg(not(feature = "wasm-mods"))]
     {
-        let _ = (rules, rows);
+        let _ = rows;
         match mods.first() {
             Some(wasm) => Err(unsupported(&wasm.id)),
             None => Ok(ProfileMods {
@@ -1385,6 +1406,7 @@ pub fn hooks_of_full_with_mirrors(
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
+                classic_rtwp,
             }),
         }
     }
@@ -1397,7 +1419,6 @@ impl ModHooks for ProfileMods {
     /// memory. A module that fails then is left out and the reason is
     /// printed to standard error.
     fn hooks(&self) -> Hooks {
-        #[cfg_attr(not(feature = "wasm-mods"), allow(unused_mut))]
         let mut hooks = Hooks {
             input_ranges: self.input_ranges.clone(),
             pause_actions: self.pause_actions.iter().copied().collect(),
@@ -1414,6 +1435,17 @@ impl ModHooks for ProfileMods {
             motion_require_component: self.motion_require_component.clone(),
             ..Default::default()
         };
+        if let Some((mod_index, rules)) = self.classic_rtwp {
+            let key = HookKey {
+                priority: 0,
+                mod_index,
+                entry: 0,
+            };
+            let mode = combat_rtwp::ClassicMode::new(mod_index, rules);
+            let _ = hooks.action.insert(key, Box::new(mode));
+            let _ = hooks.combat_tick.insert(key, Box::new(mode));
+            let _ = hooks.mode_change.insert(key, Box::new(mode));
+        }
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             let handle = match module.compiled.guest() {

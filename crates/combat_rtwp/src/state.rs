@@ -14,7 +14,8 @@
 
 use mod_abi::NO_ID;
 
-use crate::host;
+use crate::Rules;
+use crate::host::Host;
 
 pub const COMP_ACTOR: u16 = 0;
 pub const COMP_HUD: u16 = 1;
@@ -158,30 +159,30 @@ impl PartyMemory {
 
     /// The newest copy among the party members of `others` (id and side
     /// bits), or an empty memory.
-    pub fn read(others: &[(u32, u16)]) -> Self {
+    pub fn read(host: &Host<'_>, others: &[(u32, u16)]) -> Self {
         let mut newest: Option<Self> = None;
         for &(id, _) in party(others) {
             let mut buf = [0u8; PARTY_BYTES];
-            let n = host::read_component(id, COMP_PARTY, &mut buf);
+            let n = host.read_component(id, COMP_PARTY, &mut buf);
             if let Some(memory) = Self::decode(&buf[..n])
                 && newest.is_none_or(|old| memory.written_ms >= old.written_ms)
             {
                 newest = Some(memory);
             }
         }
-        newest.unwrap_or_default()
+        newest.unwrap_or(PartyMemory::default())
     }
 
     /// Writes the memory, stamped `now`, on every party member of `others`
     /// when it differs from `before`.
-    pub fn write(mut self, before: &Self, others: &[(u32, u16)], now: u64) {
+    pub fn write(mut self, host: &mut Host<'_>, before: &Self, others: &[(u32, u16)], now: u64) {
         if self == *before {
             return;
         }
         self.written_ms = now;
         let bytes = self.encode();
         for &(id, _) in party(others) {
-            host::write_component(id, COMP_PARTY, &bytes);
+            host.write_component(id, COMP_PARTY, &bytes);
         }
     }
 }
@@ -492,33 +493,33 @@ impl ActorState {
     }
 
     /// The character's row, or `None` while classic combat is off for it.
-    pub fn load(entity: u32) -> Option<Self> {
+    pub fn load(host: &Host<'_>, entity: u32) -> Option<Self> {
         let mut buf = [0u8; ACTOR_BYTES];
-        let n = host::read_component(entity, COMP_ACTOR, &mut buf);
+        let n = host.read_component(entity, COMP_ACTOR, &mut buf);
         Self::decode(&buf[..n])
     }
 
     /// Writes the row and the HUD row that follows from it. Each is written
     /// only when it changed, so a quiet step sends nothing to the players.
-    pub fn store(&self, entity: u32, before: Option<&ActorState>) {
+    pub fn store(&self, host: &mut Host<'_>, entity: u32, before: Option<&ActorState>) {
         if before == Some(self) {
             return;
         }
-        host::write_component(entity, COMP_ACTOR, &self.encode());
-        let hud = self.hud();
+        host.write_component(entity, COMP_ACTOR, &self.encode());
+        let hud = self.hud(host.rules());
         let mut old = [0u8; HUD_BYTES];
-        let n = host::read_component(entity, COMP_HUD, &mut old);
+        let n = host.read_component(entity, COMP_HUD, &mut old);
         if n != HUD_BYTES || old != hud {
-            host::write_component(entity, COMP_HUD, &hud);
+            host.write_component(entity, COMP_HUD, &hud);
         }
     }
 
     /// Removes the character's rows: its own two and its copy of the
     /// party's memory.
-    pub fn remove(entity: u32) {
-        host::remove_component(entity, COMP_ACTOR);
-        host::remove_component(entity, COMP_HUD);
-        host::remove_component(entity, COMP_PARTY);
+    pub fn remove(host: &mut Host<'_>, entity: u32) {
+        host.remove_component(entity, COMP_ACTOR);
+        host.remove_component(entity, COMP_HUD);
+        host.remove_component(entity, COMP_PARTY);
     }
 
     /// The front action of the queue.
@@ -541,7 +542,7 @@ impl ActorState {
     /// | 24..26 | the length of a round in milliseconds |
     /// | 26..28 | rounds fought |
     /// | 28..32 | the target of the front slot |
-    pub fn hud(&self) -> [u8; HUD_BYTES] {
+    pub fn hud(&self, rules: &Rules) -> [u8; HUD_BYTES] {
         let mut b = [0u8; HUD_BYTES];
         b[0] = 1;
         let in_round = self.has(flags::IN_ROUND);
@@ -588,7 +589,7 @@ impl ActorState {
         }
         put(&mut b, 16, &self.target.to_le_bytes());
         put(&mut b, 20, &(self.round_start_ms as u32).to_le_bytes());
-        put(&mut b, 24, &(crate::rules().round_ms as u16).to_le_bytes());
+        put(&mut b, 24, &(rules.round_ms as u16).to_le_bytes());
         put(&mut b, 26, &self.rounds.to_le_bytes());
         let front = self.front().map_or(NO_ID, |slot| slot.target);
         put(&mut b, 28, &front.to_le_bytes());

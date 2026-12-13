@@ -11,9 +11,10 @@ use mod_abi::sim_v7::{
     weapon_flags_ext,
 };
 
+use crate::Rules;
 use crate::feats::{self, Family, Feat, FeatMods, rows as feat_rows};
 use crate::forms_tsl;
-use crate::host::{self, roll, roll_dice};
+use crate::host::Host;
 use crate::state::{Blow, MOST_BLOWS, blow_bits};
 
 pub const K1: u8 = 0;
@@ -104,8 +105,8 @@ pub fn wields_lightsaber(sheet: &CombatSheetView) -> bool {
     present(w) && w.weapon_flags_ext & weapon_flags_ext::LIGHTSABER != 0
 }
 
-pub fn has_force_jump(entity: u32) -> bool {
-    feats::force_jump_rank(entity) > 0
+pub fn has_force_jump(host: &Host<'_>, entity: u32) -> bool {
+    feats::force_jump_rank(host, entity) > 0
 }
 
 /// Whether the character fights with two weapons or a double-bladed one.
@@ -147,7 +148,7 @@ fn in_front_arc(att: &SimActorSummary, target: &SimActorSummary) -> bool {
     if dx * dx + dy * dy <= 1e-8 {
         return true;
     }
-    let (sin_y, cos_y) = mod_abi::wasm::host::sin_cos_deg(target.yaw_deg);
+    let (sin_y, cos_y) = collision::trig::sin_cos_deg(target.yaw_deg);
     dx * cos_y + dy * sin_y >= 0.0
 }
 
@@ -173,8 +174,14 @@ fn versus_matches(w: &WeaponView, target: &CombatSheetView) -> bool {
 
 /// The attack bonus of `hand` against `target` (spec sections 2.2 & 5.1),
 /// without the active feat or Force Jump opening bonus.
-pub fn attack_bonus(att: &Side, target: &Side, hand: usize, dist_cm: i32, game: u8) -> i32 {
-    let rules = crate::rules();
+pub fn attack_bonus(
+    att: &Side,
+    target: &Side,
+    hand: usize,
+    dist_cm: i32,
+    game: u8,
+    rules: &Rules,
+) -> i32 {
     let sheet = att.sheet;
     let w = weapon(sheet, hand);
     let ext = w.weapon_flags_ext;
@@ -275,8 +282,8 @@ pub fn attack_bonus(att: &Side, target: &Side, hand: usize, dist_cm: i32, game: 
 /// A helpless defender loses a positive Dexterity bonus and takes
 /// `-helpless_ac_penalty` (-4). In TSL, the defender's active Lightsaber Form
 /// adds its target-vs-others Defense modifier.
-pub fn defense_against(target: &Side, attacker: &Side, game: u8) -> i32 {
-    let rules = crate::rules();
+pub fn defense_against(host: &Host<'_>, target: &Side, attacker: &Side, game: u8) -> i32 {
+    let rules = host.rules();
     let is_helpless = helpless(target.summary, game);
     let dex = i32::from(target.sheet.defense_dex);
     let dodge = i32::from(target.sheet.defense_effects);
@@ -285,7 +292,7 @@ pub fn defense_against(target: &Side, attacker: &Side, game: u8) -> i32 {
     let hidden = attacker.sheet.sheet_flags & sheet_flags::STEALTH_ACTIVE != 0;
     let counted = if hidden {
         dex_bonus.min(0)
-    } else if host::seen(target.id, attacker.id) {
+    } else if host.seen(target.id, attacker.id) {
         dex_bonus + dodge.min(rules.dodge_cap)
     } else {
         0
@@ -391,10 +398,11 @@ pub struct Mitigation {
     /// The difficulty's damage multiplier in percent.
     difficulty_pct: i32,
     game: u8,
+    rules: Rules,
 }
 
 impl Mitigation {
-    pub fn of(target: &Side, game: u8, difficulty_pct: u16) -> Self {
+    pub fn of(host: &Host<'_>, target: &Side, game: u8, difficulty_pct: u16) -> Self {
         let sheet = target.sheet;
         let shield_up =
             target.summary.actor_flags & mod_abi::sim_v7::actor_flags::SHIELD_ACTIVE != 0;
@@ -419,16 +427,17 @@ impl Mitigation {
                 i32::from(sheet.shield_remaining)
             },
             shield_endless: endless,
-            improved_toughness: host::has_feat(target.id, feat_rows::IMPROVED_TOUGHNESS),
-            wookiee: feats::rank_of(target.id, &feat_rows::WOOKIEE_TOUGHNESS),
-            ignore_pain: feats::rank_of(target.id, &feat_rows::IGNORE_PAIN)
-                .max(feats::rank_of(target.id, &feat_rows::INNER_STRENGTH)),
+            improved_toughness: host.has_feat(target.id, feat_rows::IMPROVED_TOUGHNESS),
+            wookiee: feats::rank_of(host, target.id, &feat_rows::WOOKIEE_TOUGHNESS),
+            ignore_pain: feats::rank_of(host, target.id, &feat_rows::IGNORE_PAIN)
+                .max(feats::rank_of(host, target.id, &feat_rows::INNER_STRENGTH)),
             difficulty_pct: i32::from(if difficulty_pct == 0 {
                 100
             } else {
                 difficulty_pct
             }),
             game,
+            rules: *host.rules(),
         }
     }
 
@@ -452,7 +461,7 @@ impl Mitigation {
         if self.game == K1 {
             return self.k1_mitigate(d, bit, apply);
         }
-        let rules = crate::rules();
+        let rules = self.rules;
         let mut d = d.max(0);
         // 1. Immunity and vulnerability in percent.
         if typed {
@@ -669,15 +678,22 @@ const SWING_MS: u32 = 1500;
 
 /// Rolls every attack of one round of `att` against `target` (spec sections
 /// 2 to 5). The blows land spread over the first 1.5 seconds of the round.
-pub fn roll_round(att: &Side, target: &Side, input: &RoundInput, mit: &mut Mitigation) -> Round {
+pub fn roll_round(
+    host: &mut Host<'_>,
+    att: &Side,
+    target: &Side,
+    input: &RoundInput,
+    mit: &mut Mitigation,
+) -> Round {
     let game = input.game;
+    let rules = *host.rules();
     let main_w = weapon(att.sheet, 0);
     let rapid_prop = main_w.reserved & WF_RAPID_SHOT_PROP != 0;
     let sniper_prop = main_w.reserved & WF_SNIPER_PROP != 0;
-    let mods = feats::feat_mods(input.feat, game, rapid_prop, sniper_prop);
+    let mods = feats::feat_mods(input.feat, game, rapid_prop, sniper_prop, &rules);
     let (main, off) = attacks(att.sheet, input.feat, &mods, game, input.apr_cap);
     let total = main + off;
-    let defense = defense_against(target, att, game);
+    let defense = defense_against(host, target, att, game);
     let mut out = Round {
         blows: [Blow::default(); MOST_BLOWS],
         len: 0,
@@ -698,8 +714,10 @@ pub fn roll_round(att: &Side, target: &Side, input: &RoundInput, mit: &mut Mitig
             game,
             hand_w.reserved & WF_RAPID_SHOT_PROP != 0,
             hand_w.reserved & WF_SNIPER_PROP != 0,
+            &rules,
         );
         let mut blow = roll_attack(
+            host,
             att,
             target,
             hand,
@@ -742,8 +760,8 @@ pub struct SaveRoll {
 
 /// Rolls `target`'s Fortitude save against `dc` (spec section 4.4). A
 /// natural 1 always fails and a natural 20 always succeeds.
-fn fortitude_save(target: &CombatSheetView, dc: i32) -> SaveRoll {
-    let d20 = roll(20) as i32;
+fn fortitude_save(host: &mut Host<'_>, target: &CombatSheetView, dc: i32) -> SaveRoll {
+    let d20 = host.roll(20) as i32;
     let bonus = i32::from(target.saves[0]);
     let saved = d20 == 20 || (d20 != 1 && d20 + bonus >= dc);
     SaveRoll {
@@ -757,6 +775,7 @@ fn fortitude_save(target: &CombatSheetView, dc: i32) -> SaveRoll {
 /// Rolls a Critical Strike / Sniper Shot Stun Fortitude save at delivery time.
 /// Returns `None` when the target is immune to Stun or Mind-Affecting effects.
 pub fn roll_crit_stun_save(
+    host: &mut Host<'_>,
     att: &CombatSheetView,
     target_id: u32,
     target: &CombatSheetView,
@@ -764,19 +783,20 @@ pub fn roll_crit_stun_save(
     dc_base: i32,
 ) -> Option<SaveRoll> {
     let immune = target.immunity_mask & (IMMUNE_MIND | IMMUNE_STUN) != 0
-        || host::has_feat(target_id, feat_rows::FORCE_IMMUNITY_STUN);
-    (!immune).then(|| fortitude_save(target, feats::crit_stun_dc(att, ranged, dc_base)))
+        || host.has_feat(target_id, feat_rows::FORCE_IMMUNITY_STUN);
+    (!immune).then(|| fortitude_save(host, target, feats::crit_stun_dc(att, ranged, dc_base)))
 }
 
 /// Rolls a TSL Power Attack / Power Blast Knockback Fortitude save at delivery
 /// time. Returns `None` when the target is immune to Knockdown.
 pub fn roll_power_knockback_save(
+    host: &mut Host<'_>,
     att: &CombatSheetView,
     target: &CombatSheetView,
     ranged: bool,
 ) -> Option<SaveRoll> {
     let immune = target.immunity_mask & IMMUNE_KNOCKDOWN != 0;
-    (!immune).then(|| fortitude_save(target, feats::power_knockback_dc(att, ranged)))
+    (!immune).then(|| fortitude_save(host, target, feats::power_knockback_dc(att, ranged)))
 }
 
 /// Result of a Blaster Bolt Deflection check against an incoming ranged hit.
@@ -796,6 +816,7 @@ enum DeflectResult {
 /// - Reflects back at shooter when `DeflectTotal >= attack_total + 6` and the
 ///   defender has lightsaber BBD or TSL Force Redirection (`163`).
 fn check_bbd(
+    host: &mut Host<'_>,
     att: &Side,
     target: &Side,
     att_weapon: &WeaponView,
@@ -808,12 +829,12 @@ fn check_bbd(
     if game == TSL && att_weapon.reserved & WF_NON_DEFLECTABLE != 0 {
         return DeflectResult::None;
     }
-    let rules = crate::rules();
+    let rules = *host.rules();
     let w = &target.sheet.weapons[0];
     let saber = present(w) && w.weapon_flags_ext & weapon_flags_ext::LIGHTSABER != 0;
-    let jd_rank = feats::rank_of(target.id, &feat_rows::JEDI_DEFENSE);
-    let has_force_deflect = game == TSL && host::has_power(target.id, POWER_FORCE_DEFLECTION);
-    let has_force_redirect = game == TSL && host::has_power(target.id, POWER_FORCE_REDIRECTION);
+    let jd_rank = feats::rank_of(host, target.id, &feat_rows::JEDI_DEFENSE);
+    let has_force_deflect = game == TSL && host.has_power(target.id, POWER_FORCE_DEFLECTION);
+    let has_force_redirect = game == TSL && host.has_power(target.id, POWER_FORCE_REDIRECTION);
     let front_arc = in_front_arc(att.summary, target.summary);
     let saber_eligible = saber && jd_rank > 0 && front_arc;
     if !saber_eligible && !has_force_deflect && !has_force_redirect {
@@ -822,7 +843,7 @@ fn check_bbd(
     let wm_deflect = if game == TSL
         && saber
         && target.sheet.weapon_master_level > 0
-        && host::has_feat(target.id, feat_rows::WM_DEFLECT)
+        && host.has_feat(target.id, feat_rows::WM_DEFLECT)
     {
         1 + i32::from(target.sheet.weapon_master_level.saturating_sub(1)) / 2
     } else {
@@ -841,11 +862,11 @@ fn check_bbd(
         0
     };
     let precise_penalty = if game == TSL {
-        feats::precise_shot_deflect_penalty(feats::precise_shot_rank(att.id))
+        feats::precise_shot_deflect_penalty(feats::precise_shot_rank(host, att.id))
     } else {
         0
     };
-    let deflect_total = roll(20) as i32
+    let deflect_total = host.roll(20) as i32
         + i32::from(target.sheet.bab)
         + jd_bonus
         + saber_bonus
@@ -866,6 +887,7 @@ fn check_bbd(
 
 #[allow(clippy::too_many_arguments)]
 fn roll_attack(
+    host: &mut Host<'_>,
     att: &Side,
     target: &Side,
     hand: usize,
@@ -876,14 +898,15 @@ fn roll_attack(
     mit: &mut Mitigation,
 ) -> Blow {
     let game = input.game;
+    let rules = *host.rules();
     let w = weapon(att.sheet, hand);
     let (leap_atk, leap_dmg) = if opening_leap {
-        feats::force_jump_bonuses(input.force_jump_rank)
+        feats::force_jump_bonuses(input.force_jump_rank, &rules)
     } else {
         (0, 0)
     };
-    let ab = attack_bonus(att, target, hand, input.dist_cm, game) + mods.attack + leap_atk;
-    let d20 = roll(20) as i32;
+    let ab = attack_bonus(att, target, hand, input.dist_cm, game, &rules) + mods.attack + leap_atk;
+    let d20 = host.roll(20) as i32;
     let total = d20 + ab;
     let assured = att.sheet.sheet_flags & sheet_flags::ASSURED_HIT != 0;
     // A test run's mighty character (`--mighty`). In KOTOR 2 the engine
@@ -902,7 +925,7 @@ fn roll_attack(
     // Both K1 and TSL run Blaster Bolt Deflection BEFORE natural-1 and AC miss
     // checks, so shots that would miss AC can still be deflected or reflected.
     if ranged(w) && !is_object {
-        match check_bbd(att, target, w, total, game) {
+        match check_bbd(host, att, target, w, total, game) {
             DeflectResult::None => {}
             DeflectResult::Deflected { deflect_total } => {
                 blow.outcome = outcome::DEFLECTED;
@@ -913,7 +936,7 @@ fn roll_attack(
                 blow.outcome = outcome::DEFLECTED;
                 blow.flags |= blow_bits::REFLECTED;
                 blow.shield_drain = deflect_total.clamp(0, i32::from(u16::MAX)) as u16;
-                let (raw, damage_type) = reflected_bolt(att, hand, game);
+                let (raw, damage_type) = reflected_bolt(host, att, hand, game);
                 blow.damage = raw.clamp(0, i32::from(i16::MAX)) as i16;
                 blow.damage_type = damage_type;
                 return blow;
@@ -941,9 +964,9 @@ fn roll_attack(
     let threat = !is_object && d20 >= 21 - width && target.sheet.immunity_mask & IMMUNE_CRIT == 0;
     // C1: Confirmation roll has no automatic result in either K1 or TSL: a 20
     // can fail and a 1 can confirm. TSL Juyo adds +4 (`crit_confirm_juyo_bonus_tsl`).
-    let form_confirm = forms_tsl::crit_confirm_bonus(att.sheet, game);
+    let form_confirm = forms_tsl::crit_confirm_bonus(att.sheet, game, &rules);
     let crit = threat && {
-        let confirm = roll(20) as i32;
+        let confirm = host.roll(20) as i32;
         confirm + ab + form_confirm >= defense
     };
     blow.outcome = match (crit, d20 == 20 || assured) {
@@ -960,7 +983,7 @@ fn roll_attack(
         1
     };
     let (damage, drain, damage_type, sneak, ineffective) =
-        damage(att, target, hand, leap_dmg, input, mods, mult, mit);
+        damage(host, att, target, hand, leap_dmg, input, mods, mult, mit);
     blow.damage = damage.clamp(0, i32::from(i16::MAX)) as i16;
     blow.shield_drain = drain.clamp(0, i32::from(u16::MAX)) as u16;
     blow.damage_type = damage_type;
@@ -982,21 +1005,21 @@ fn roll_attack(
 /// drains the shooter's shield. The difficulty then scales the damage
 /// ([`Mitigation::scaled`]). A reflected bolt deals its damage
 /// directly and is never deflected again.
-fn reflected_bolt(shooter: &Side, hand: usize, game: u8) -> (i32, u8) {
+fn reflected_bolt(host: &mut Host<'_>, shooter: &Side, hand: usize, game: u8) -> (i32, u8) {
     let w = weapon(shooter.sheet, hand);
     let dice = if present(w) && w.dice > 0 {
-        roll_dice(u32::from(w.dice), u32::from(w.die))
+        host.roll_dice(u32::from(w.dice), u32::from(w.die))
     } else {
-        roll_dice(1, 6)
+        host.roll_dice(1, 6)
     };
     let mut base = dice + i32::from(w.damage_bonus);
-    base += roll_dice(u32::from(w.bonus_dice), u32::from(w.bonus_die));
+    base += host.roll_dice(u32::from(w.bonus_dice), u32::from(w.bonus_die));
     if game == TSL {
-        base += feats::precise_shot_damage(feats::precise_shot_rank(shooter.id));
+        base += feats::precise_shot_damage(feats::precise_shot_rank(host, shooter.id));
     }
     base = base.max(1);
     let types = if present(w) { w.damage_types } else { 1 };
-    let main_type = Mitigation::of(shooter, game, 100).best_type(base, types);
+    let main_type = Mitigation::of(host, shooter, game, 100).best_type(base, types);
     (base, main_type)
 }
 
@@ -1009,15 +1032,22 @@ fn reflected_bolt(shooter: &Side, hand: usize, game: u8) -> (i32, u8) {
 ///
 /// Immunity to sneak attacks or critical hits protects only in the first two
 /// cases.
-pub fn sneak_eligible(att: &Side, target: &Side, is_ranged: bool, dist_cm: i32, game: u8) -> bool {
+pub fn sneak_eligible(
+    host: &Host<'_>,
+    att: &Side,
+    target: &Side,
+    is_ranged: bool,
+    dist_cm: i32,
+    game: u8,
+) -> bool {
     if att.sheet.sneak_attack_dice == 0
         || target.summary.actor_flags & actor_flags::OBJECT_TARGET != 0
     {
         return false;
     }
-    let rules = crate::rules();
+    let rules = host.rules();
     let in_range = !is_ranged || dist_cm <= rules.sneak_range_cm;
-    if helpless(target.summary, game) || (in_range && !host::seen(target.id, att.id)) {
+    if helpless(target.summary, game) || (in_range && !host.seen(target.id, att.id)) {
         return target.sheet.immunity_mask & (IMMUNE_SNEAK | IMMUNE_CRIT) == 0;
     }
     in_range && off_facing(att.summary, target.summary, rules.sneak_facing_deg)
@@ -1033,8 +1063,8 @@ fn off_facing(att: &SimActorSummary, target: &SimActorSummary, angle_deg: f32) -
         att.pos_m[2] - target.pos_m[2],
     ];
     let len_sq = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    let (sin_y, cos_y) = mod_abi::wasm::host::sin_cos_deg(target.yaw_deg);
-    let (_, cos_limit) = mod_abi::wasm::host::sin_cos_deg(angle_deg);
+    let (sin_y, cos_y) = collision::trig::sin_cos_deg(target.yaw_deg);
+    let (_, cos_limit) = collision::trig::sin_cos_deg(angle_deg);
     // dot / len < cos_limit, kept free of a square root.
     let dot = d[0] * cos_y + d[1] * sin_y;
     if len_sq <= 1e-8 {
@@ -1046,11 +1076,18 @@ fn off_facing(att: &SimActorSummary, target: &SimActorSummary, angle_deg: f32) -
 /// Rolls `count` dice of `sides` applying Easy difficulty damage-die weighting
 /// (`diffsettings.2da`: `MinPCDamagePercent` for party attackers,
 /// `MaxNPCDamagePercent` for enemies attacking party) in both games.
-fn roll_damage_dice(count: u32, sides: u32, att_party: bool, target_party: bool, diff: u8) -> i32 {
+fn roll_damage_dice(
+    host: &mut Host<'_>,
+    count: u32,
+    sides: u32,
+    att_party: bool,
+    target_party: bool,
+    diff: u8,
+) -> i32 {
     if count == 0 || sides == 0 {
         return 0;
     }
-    let rules = crate::rules();
+    let rules = *host.rules();
     let min_die = if diff == 0 && att_party && !target_party && rules.easy_min_pc_damage_pct > 0 {
         (sides * rules.easy_min_pc_damage_pct / 100).max(1)
     } else {
@@ -1064,7 +1101,7 @@ fn roll_damage_dice(count: u32, sides: u32, att_party: bool, target_party: bool,
     };
     let mut sum = 0i32;
     for _ in 0..count {
-        let mut r = roll(sides);
+        let mut r = host.roll(sides);
         if r < min_die {
             r = min_die;
         }
@@ -1080,6 +1117,7 @@ fn roll_damage_dice(count: u32, sides: u32, att_party: bool, target_party: bool,
 /// flag, and ineffective flag (`raw > 0 && mitigated == 0`).
 #[allow(clippy::too_many_arguments)]
 fn damage(
+    host: &mut Host<'_>,
     att: &Side,
     target: &Side,
     hand: usize,
@@ -1089,7 +1127,7 @@ fn damage(
     mult: i32,
     mit: &mut Mitigation,
 ) -> (i32, i32, u8, bool, bool) {
-    let rules = crate::rules();
+    let rules = *host.rules();
     let game = input.game;
     let sheet = att.sheet;
     let w = weapon(sheet, hand);
@@ -1102,7 +1140,7 @@ fn damage(
             .is_some_and(|f| !f.ranged && f.family == Family::Power);
     let unarmed = !present(w) || w.weapon_flags_ext & weapon_flags_ext::UNARMED != 0;
     let extra_d4 = if unarmed {
-        feats::unarmed_extra_d4(att.id, game)
+        feats::unarmed_extra_d4(host, att.id, game)
     } else {
         0
     };
@@ -1115,6 +1153,7 @@ fn damage(
     for _ in 0..rolls {
         dice += if present(w) && w.dice > 0 {
             roll_damage_dice(
+                host,
                 u32::from(w.dice),
                 u32::from(w.die),
                 att_party,
@@ -1122,18 +1161,20 @@ fn damage(
                 input.difficulty,
             )
         } else {
-            roll_damage_dice(1, 4, att_party, target_party, input.difficulty)
+            roll_damage_dice(host, 1, 4, att_party, target_party, input.difficulty)
         };
         dice += roll_damage_dice(
+            host,
             u32::from(w.bonus_dice),
             u32::from(w.bonus_die),
             att_party,
             target_party,
             input.difficulty,
         );
-        dice += roll_damage_dice(extra_d4, 4, att_party, target_party, input.difficulty);
+        dice += roll_damage_dice(host, extra_d4, 4, att_party, target_party, input.difficulty);
         if versus_own_type && w.versus_dice > 0 {
             dice += roll_damage_dice(
+                host,
                 u32::from(w.versus_dice),
                 u32::from(w.versus_die),
                 att_party,
@@ -1148,11 +1189,11 @@ fn damage(
         mult_flat += 2;
     }
     if !is_ranged {
-        mult_flat += strength_damage(sheet, hand, game);
+        mult_flat += strength_damage(sheet, hand, game, &rules);
     } else if game == TSL {
-        mult_flat += feats::precise_shot_damage(feats::precise_shot_rank(att.id));
+        mult_flat += feats::precise_shot_damage(feats::precise_shot_rank(host, att.id));
     }
-    mult_flat += feats::prestige_damage_bonus(att.id, is_ranged, game);
+    mult_flat += feats::prestige_damage_bonus(host, att.id, is_ranged, game);
     mult_flat += forms_tsl::damage_bonus(sheet, game);
     mult_flat += mods.damage + leap_dmg;
 
@@ -1175,6 +1216,7 @@ fn damage(
     let mut base = (dice + mult_flat * mult + once_flat).max(1);
     if mult > 1 {
         base += roll_damage_dice(
+            host,
             u32::from(w.massive_dice),
             u32::from(w.massive_die),
             att_party,
@@ -1182,9 +1224,10 @@ fn damage(
             input.difficulty,
         ) + i32::from(w.massive_bonus);
     }
-    let sneak = sneak_eligible(att, target, is_ranged, input.dist_cm, game);
+    let sneak = sneak_eligible(host, att, target, is_ranged, input.dist_cm, game);
     if sneak {
         base += roll_damage_dice(
+            host,
             u32::from(sheet.sneak_attack_dice),
             6,
             att_party,
@@ -1208,6 +1251,7 @@ fn damage(
         let mut v_dmg = 0;
         for _ in 0..rolls {
             v_dmg += roll_damage_dice(
+                host,
                 u32::from(w.versus_dice),
                 u32::from(w.versus_die),
                 att_party,
@@ -1229,6 +1273,7 @@ fn damage(
         let mut e_dice = 0;
         for _ in 0..rolls {
             e_dice += roll_damage_dice(
+                host,
                 u32::from(extra.dice),
                 u32::from(extra.die),
                 att_party,
@@ -1253,12 +1298,11 @@ fn damage(
 /// melee hit. KOTOR 2 adds `strength_offhand_share` (50%) off-hand, and
 /// `strength_two_hand_share` (150%) only with a one-handed blade or two-handed
 /// weapon and an empty off-hand (never a stun baton).
-fn strength_damage(sheet: &CombatSheetView, hand: usize, game: u8) -> i32 {
+fn strength_damage(sheet: &CombatSheetView, hand: usize, game: u8, rules: &Rules) -> i32 {
     let s = i32::from(sheet.ability_mods[feats::STR]);
     if s <= 0 || game == K1 {
         return s;
     }
-    let rules = crate::rules();
     let main = &sheet.weapons[0];
     let double = main.weapon_flags & weapon_flags::DOUBLE != 0;
     let unarmed = !present(main) || main.weapon_flags_ext & weapon_flags_ext::UNARMED != 0;
