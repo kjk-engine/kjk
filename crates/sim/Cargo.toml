@@ -11,6 +11,7 @@ bevy_ecs.workspace = true
 blake3.workspace = true
 collision.workspace = true
 combat_api.workspace = true
+combat_rules.workspace = true
 fmt_odyssey.workspace = true
 rules.workspace = true
 script_ncs.workspace = true

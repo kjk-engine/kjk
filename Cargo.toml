@@ -23,6 +23,7 @@ asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
 combat_api = { path = "crates/combat_api" }
+combat_rules = { path = "crates/combat_rules" }
 combat_rtwp = { path = "crates/combat_rtwp" }
 combat_rtwp_types = { path = "crates/combat_rtwp_types" }
 mod_abi = { path = "crates/mod_abi" }

@@ -2,7 +2,8 @@
 //! rulebook`): every rule read by the code, and no number the sim plays by
 //! kept outside the book. A literal constant in `crates/sim`,
 //! `crates/sim_core`, `crates/mod_abi`, `crates/combat_api`,
-//! `crates/combat_rtwp_types`, or `crates/combat_rtwp` is either a rule's
+//! `crates/combat_rules`, `crates/combat_rtwp_types`, or `crates/combat_rtwp`
+//! is either a rule's
 //! alias or listed in `data/rules/not-rules.txt` with why it is no rule (a
 //! table's row, a bit flag, a format's version).
 
@@ -21,6 +22,8 @@ pub const SIM_CORE: &str = "crates/sim_core/src";
 pub const MOD_ABI: &str = "crates/mod_abi/src";
 /// Where the sources of the combat mode contract crate are, below the workspace root.
 pub const COMBAT_API: &str = "crates/combat_api/src";
+/// Where the sources of the shared combat rules crate are, below the workspace root.
+pub const COMBAT_RULES: &str = "crates/combat_rules/src";
 /// Where the sources of the Classic combat types crate are, below the workspace root.
 pub const COMBAT_RTWP_TYPES: &str = "crates/combat_rtwp_types/src";
 /// Where the sources of the Classic combat mode are, below the workspace root.
@@ -48,9 +51,11 @@ pub struct Firewall {
 /// "The core crate"). `sim_core` may depend only on `mod_abi`. A mod
 /// depends on `mod_abi`, so `mod_abi` may depend on nothing (`docs/WASM.md`).
 /// Both `sim` and every native combat mode depend on `combat_api`, so it may
-/// depend only on `sim_core`, `rules`, and `mod_abi`. Both `combat_rtwp` and
-/// `game` depend on `combat_rtwp_types`, so it may depend only on `sim_core`.
-pub const FIREWALLS: [Firewall; 4] = [
+/// depend only on `sim_core`, `rules`, and `mod_abi`. Both `sim` and
+/// `combat_rtwp` depend on `combat_rules`, so it may depend only on `rules`
+/// and `sim_core`. Both `combat_rtwp` and `game` depend on
+/// `combat_rtwp_types`, so it may depend only on `sim_core`.
+pub const FIREWALLS: [Firewall; 5] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -62,6 +67,10 @@ pub const FIREWALLS: [Firewall; 4] = [
     Firewall {
         manifest: "crates/combat_api/Cargo.toml",
         allowed: &["sim_core", "rules", "mod_abi"],
+    },
+    Firewall {
+        manifest: "crates/combat_rules/Cargo.toml",
+        allowed: &["rules", "sim_core"],
     },
     Firewall {
         manifest: "crates/combat_rtwp_types/Cargo.toml",
@@ -130,9 +139,9 @@ fn is_probe(file: &str) -> bool {
 }
 
 /// The constants `crates/sim`, `crates/sim_core`, `crates/mod_abi`,
-/// `crates/combat_api`, `crates/combat_rtwp_types`, and `crates/combat_rtwp`
-/// write as a literal number (or an array or tuple of them), their probes left
-/// out.
+/// `crates/combat_api`, `crates/combat_rules`, `crates/combat_rtwp_types`,
+/// and `crates/combat_rtwp` write as a literal number (or an array or tuple of
+/// them), their probes left out.
 pub fn literal_constants(root: &Path) -> Vec<Literal> {
     let mut out = Vec::new();
     for path in [
@@ -140,6 +149,7 @@ pub fn literal_constants(root: &Path) -> Vec<Literal> {
         SIM_CORE,
         MOD_ABI,
         COMBAT_API,
+        COMBAT_RULES,
         COMBAT_RTWP_TYPES,
         COMBAT_RTWP,
     ]

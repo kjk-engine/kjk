@@ -8,52 +8,22 @@
 //! Sense, the droids' Logic Upgrades) are `acbonus.2da`'s class columns,
 //! which the sheet already adds.
 
+pub use combat_rules::rows::{Game, best_tier};
+
 use crate::combat::sheet::{Delivery, Feats, Sheet, Weapon, build, feats};
-
-/// The game whose rules a feat follows where K1 and TSL differ.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Game {
-    #[default]
-    K1,
-    Tsl,
-}
-
-impl Game {
-    /// From a module's game name (`k1`, `tsl`).
-    pub fn named(name: &str) -> Game {
-        if name.eq_ignore_ascii_case("tsl") {
-            Game::Tsl
-        } else {
-            Game::K1
-        }
-    }
-}
 
 /// The talk tables' (K1's and TSL's) "You do not have the proficiencies
 /// required to equip that item.": an equip `may_equip` refuses.
 pub const NOT_PROFICIENT: u32 = 1475;
 
 fn tier(feats: &Feats, line: &[u16]) -> i32 {
-    i32::from(feats.count(line))
-}
-
-/// The highest tier of `line` a sheet holds, from 1; 0 for none. KOTOR 2
-/// grants some lines' later tiers at class levels whatever the tiers
-/// before them (a Scout's Targeting III at level 9), so a line's rule reads
-/// its highest tier, not how many of its rows are held.
-pub fn best_tier(feats: &Feats, line: &[u16]) -> usize {
-    line.iter()
-        .rposition(|row| feats.has(*row))
-        .map_or(0, |at| at + 1)
+    combat_rules::rows::count_tier(feats, line)
 }
 
 /// `values`' entry for the highest tier of `line` the sheet holds
 /// (`best_tier`), or `none` without one.
 fn by_tier<T: Copy>(feats: &Feats, line: &[u16], values: &[T], none: T) -> T {
-    best_tier(feats, line)
-        .checked_sub(1)
-        .and_then(|at| values.get(at).copied())
-        .unwrap_or(none)
+    combat_rules::rows::by_tier(feats, line, values, none)
 }
 
 /// Targeting I to VIII: their bonus to hit with a ranged weapon
