@@ -43,13 +43,38 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(Command::Import(options)) => import_save(&options),
-        Ok(Command::Window) => match window() {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("kjk save editor: {error}");
-                ExitCode::FAILURE
-            }
+        Ok(Command::Window) => match std::env::var_os("KJK_EDITOR_PICTURES") {
+            Some(folder) => pictures(&std::path::PathBuf::from(folder)),
+            None => match window() {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("kjk save editor: {error}");
+                    ExitCode::FAILURE
+                }
+            },
         },
+    }
+}
+
+/// Pictures of the import window's states, drawn without a window, into
+/// `folder` (`ui::pictures`).
+fn pictures(folder: &std::path::Path) -> ExitCode {
+    let written = save_editor::model::fonts::system()
+        .map_err(|why| format!("no font to draw with: {why}"))
+        .and_then(|fonts| ui::pictures(folder, fonts));
+    match written {
+        Ok(written) => {
+            eprintln!(
+                "{} pictures written into {}",
+                written.len(),
+                folder.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(why) => {
+            eprintln!("kjk save editor: {why}");
+            ExitCode::FAILURE
+        }
     }
 }
 

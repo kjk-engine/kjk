@@ -22,6 +22,7 @@ pub use dir_index::{CaseCollision, DirIndex, FileCopy, WorkshopFolder};
 pub use discover::{
     Discovery, Install, JA_MOD_VAR, MAX_WORKSHOP_ITEMS, MovieDuels, Refusal, Source, Store,
     WORKSHOP_VAR, WorkshopItem, WorkshopItems, discover, install_at, movie_duels_archive,
+    steam_libraries,
 };
 pub use provider::ResourceProvider;
 pub use sim_files::{SimEntry, sim_entry};

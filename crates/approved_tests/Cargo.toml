@@ -134,5 +134,11 @@ required-features = ["wasm"]
 name = "studio_baselines"
 required-features = ["rig"]
 
+# The save editor's window for importing saves of the original games: only
+# with the editor's API, like `save_edits`.
+[[test]]
+name = "vanilla_save_window"
+required-features = ["editor"]
+
 [lints]
 workspace = true

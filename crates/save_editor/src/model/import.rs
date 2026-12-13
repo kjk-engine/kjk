@@ -1,6 +1,9 @@
 //! A save of the original KOTOR or KOTOR 2 imported as a kjk save, without
 //! a window (`docs/vanilla-save-import-plan.md`). The command line
-//! `kjk-save-editor --import` runs it, and so will the editor's window.
+//! `kjk-save-editor --import` runs it (`run`). The editor's import window
+//! (`model::importer`) runs its two steps on their own: `check` when the
+//! player checks a save, and `build` with `save_import::build::write` when
+//! the player imports it.
 //!
 //! The import reads the original save, translates it with kjk's install of
 //! its game (`save_import::translate`), builds and checks a kjk save from
@@ -9,9 +12,12 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use save_import::build::{self, Editor};
-use save_import::{Install, Report};
+use fmt_odyssey::save::VanillaSave;
+use save_import::build::{self, Built, Editor, Failure};
+use save_import::{Install, Report, Translation};
+use vfs::Game;
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,58 +132,108 @@ pub fn logs() -> Option<PathBuf> {
     store::kjk_folder(|name| std::env::var(name).ok()).map(|folder| folder.join("logs"))
 }
 
+/// A save read and translated with kjk's install of its game: what a
+/// check leaves for the build.
+pub struct Translated {
+    pub vanilla: VanillaSave,
+    pub game: Game,
+    pub install: Arc<Install>,
+    pub translation: Translation,
+}
+
+/// What reading and translating a save came to.
+pub enum Checked {
+    /// The save could not be read: the reader's reason.
+    Unread(String),
+    /// The save's files do not agree on its game, so it was not translated.
+    /// The report has the refusal.
+    Refused(Report),
+    /// kjk's install of the save's game could not be opened: why.
+    NoInstall { game: Game, why: String },
+    /// The save translated. Its report says whether the import is refused.
+    Translated(Box<Translated>),
+}
+
+/// The save at `path` read and translated with kjk's install of its game,
+/// which `install` opens.
+pub fn check(path: &Path, install: impl FnOnce(Game) -> Result<Arc<Install>, String>) -> Checked {
+    let vanilla = match fmt_odyssey::save::read_path(path) {
+        Ok(vanilla) => vanilla,
+        Err(error) => return Checked::Unread(error.to_string()),
+    };
+    let game = match save_import::game_of(&vanilla) {
+        Ok(game) => game,
+        Err(refusal) => {
+            return Checked::Refused(Report {
+                save: vanilla.folder.clone(),
+                refusal: Some(refusal),
+                ..Report::default()
+            });
+        }
+    };
+    let install = match install(game) {
+        Ok(install) => install,
+        Err(why) => return Checked::NoInstall { game, why },
+    };
+    let translation = save_import::translate(&vanilla, &install);
+    Checked::Translated(Box::new(Translated {
+        vanilla,
+        game,
+        install,
+        translation,
+    }))
+}
+
+/// The kjk save `translated` makes: its module planned with the installs
+/// `discovery` finds, restored and checked. Nothing is written.
+pub fn build(translated: &Translated, discovery: &vfs::Discovery) -> Result<Built, Failure> {
+    let Translated {
+        vanilla,
+        game,
+        install,
+        translation,
+    } = translated;
+    let portraits = edit::InstallSource::open(discovery, *game)
+        .ok()
+        .and_then(|source| session::portraits::Portraits::read(&source));
+    build::plan(discovery, *game, &translation.story).and_then(|level| {
+        build::build(
+            vanilla,
+            translation,
+            install,
+            &level,
+            portraits.as_ref(),
+            &editor(),
+        )
+    })
+}
+
 /// The import `options` asks for, with the installs `discovery` finds,
 /// its report kept in `logs`.
 pub fn run(options: &Options, discovery: &vfs::Discovery, logs: Option<&Path>) -> Outcome {
-    let vanilla = match fmt_odyssey::save::read_path(&options.save) {
-        Ok(vanilla) => vanilla,
-        Err(error) => {
+    let open = |game| Install::open(discovery, game).map(Arc::new);
+    let translated = match check(&options.save, open) {
+        Checked::Unread(error) => {
             return Outcome::stopped(format!(
                 "The save at {} could not be read. {error}\n",
                 options.save.display()
             ));
         }
-    };
-    let game = match save_import::game_of(&vanilla) {
-        Ok(game) => game,
-        Err(refusal) => {
-            let report = Report {
-                save: vanilla.folder.clone(),
-                refusal: Some(refusal),
-                ..Report::default()
-            };
-            return Outcome::stopped(report.to_string());
-        }
-    };
-    let install = match Install::open(discovery, game) {
-        Ok(install) => install,
-        Err(why) => {
+        Checked::Refused(report) => return Outcome::stopped(report.to_string()),
+        Checked::NoInstall { game, why } => {
             return Outcome::stopped(format!(
                 "kjk's install of {} could not be opened, so the save cannot be imported. {why}\n",
                 save_import::report::game_name(game.key())
             ));
         }
+        Checked::Translated(translated) => translated,
     };
-    let translation = save_import::translate(&vanilla, &install);
-    let mut text = translation.report.to_string();
-    if translation.report.refusal.is_some() {
+    let mut text = translated.translation.report.to_string();
+    if translated.translation.report.refusal.is_some() {
         return Outcome::stopped(text);
     }
-    let portraits = edit::InstallSource::open(discovery, game)
-        .ok()
-        .and_then(|source| session::portraits::Portraits::read(&source));
-    let built = build::plan(discovery, game, &translation.story).and_then(|level| {
-        build::build(
-            &vanilla,
-            &translation,
-            &install,
-            &level,
-            portraits.as_ref(),
-            &editor(),
-        )
-    });
     text.push('\n');
-    let built = match built {
+    let built = match build(&translated, discovery) {
         Ok(built) => built,
         Err(failure) => {
             text.push_str(&format!("{failure}\n"));
