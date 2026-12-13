@@ -471,13 +471,6 @@ fn fog_range_now() -> vec2<f32> {
 fn fog_colour_now() -> vec3<f32> {
     return params.fog_color.rgb + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
 }
-} @else {
-fn fog_range_now() -> vec2<f32> {
-    return params.fog_range.xy;
-}
-fn fog_colour_now() -> vec3<f32> {
-    return params.fog_color.rgb;
-}
 }
 @if(HAS_EMISSIVE_MAP) {
 // The light the glow map (`<diffuse>_e`) adds at `uv`, linear.
@@ -5018,6 +5011,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if (params.flags & FOG) != 0u
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u)
     {
+@if(MATERIAL_WEATHER) {
         let fog_dist = length(in.world_position.xyz - view.world_position);
         let fog_range = fog_range_now();
         let fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
@@ -5031,6 +5025,20 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 colour = mix(colour, fog_colour_now(), fog_amount);
             }
         }
+} @else {
+        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        if fog_amount > 0.0 {
+            if linear_output {
+                let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+                let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
+                let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+                colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
+            } else {
+                colour = mix(colour, params.fog_color.rgb, fog_amount);
+            }
+        }
+}
     }
     if (params.flags & ADD_FADE) != 0u {
         colour = colour * clamp(tint.a, 0.0, 1.0);
@@ -5554,13 +5562,13 @@ fn finish_surface(
     let fog_active = (params.flags & FOG) != 0u
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
+@if(MATERIAL_WEATHER) {
         let fog_dist = length(in.world_position.xyz - view.world_position);
         let fog_range = fog_range_now();
         var fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
         // How much of the light over 1 the fog keeps: a look file's fog of
         // low ground leaves the far sky's lamps brighter.
         var hdr_keep = 1.0 - fog_amount;
-@if(MATERIAL_WEATHER) {
         // The fog that fills low ground, such as a pit, under the look
         // file's `height_fog_density`.
         if linear_output && weather.area.z > 0.001 {
@@ -5577,7 +5585,6 @@ fn finish_surface(
             fog_amount = mix(near_fog, sky_fog, sky_t);
             hdr_keep = mix(1.0 - fog_amount * 0.35, 1.0, sky_t);
         }
-}
         if fog_amount > 0.0 {
             if linear_output {
                 // Blend [0, 1] perceptually so distant fog matches Classic contrast
@@ -5590,6 +5597,22 @@ fn finish_surface(
                 colour = mix(colour, fog_colour_now(), fog_amount);
             }
         }
+} @else {
+        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
+        if fog_amount > 0.0 {
+            if linear_output {
+                // Blend [0, 1] perceptually so distant fog matches Classic contrast
+                // instead of washing out shadow detail in linear light.
+                let base_lin = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+                let over_lin = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
+                let fogged_gamma = mix(encode_22(base_lin), params.fog_color.rgb, fog_amount);
+                colour = decode_22(fogged_gamma) + over_lin * (1.0 - fog_amount);
+            } else {
+                colour = mix(colour, params.fog_color.rgb, fog_amount);
+            }
+        }
+}
     }
     // The own body near the first-person eye is cut away (`near_cut`), gated
     // behind `NEAR_CUT` so every other opaque mesh compiles without `discard`
