@@ -1159,12 +1159,12 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
 }
 
 // ============================================================================
-// 8. End-to-End WASM Mod Stacking + 2-Player Co-op RTwP Soak & LAN Bandwidth
+// 8. End-to-End Mod Stacking + 2-Player Co-op RTwP Soak & LAN Bandwidth
 // ============================================================================
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
-mod wasm_soak {
+mod classic_soak {
     use super::*;
+    #[cfg(feature = "wasm")]
     use mod_abi::view::{
         ViewEntity, ViewFrameInfo, ViewPointerState, ViewScreenPoint, WorldPickResult, cursor_icon,
         entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind, pointer_flags,
@@ -1177,20 +1177,29 @@ mod wasm_soak {
     use record::{ModManifest, SolvedMod};
     use session::mod_hooks;
     use sim::TickRate;
+    #[cfg(feature = "wasm")]
     use std::collections::BTreeSet;
+    #[cfg(feature = "wasm")]
     use std::path::{Path, PathBuf};
+    #[cfg(feature = "wasm")]
     use std::sync::OnceLock;
+    #[cfg(feature = "wasm")]
     use wasm_host::Host;
+    #[cfg(feature = "wasm")]
     use wasm_host::view::{
         CompiledView, ViewBusValue, ViewFrameInput, ViewGuest, ViewGuestConfig, ViewStepResult,
         validate_view,
     };
 
-    const RTWP_ID: &str = "kjk.kotor.classic_rtwp";
+    const RTWP_ID: &str = combat_rtwp::MOD_ID;
+    #[cfg(feature = "wasm")]
     const BLEED_ID: &str = "sith-bleed";
+    #[cfg(feature = "wasm")]
     const BLEED_HUD_ID: &str = "sith-bleed-hud";
+    #[cfg(feature = "wasm")]
     const BLEED_SPELL_ROW: u16 = 310;
 
+    #[cfg(feature = "wasm")]
     struct BuiltStack {
         rtwp_root: PathBuf,
         bleed_root: PathBuf,
@@ -1198,6 +1207,7 @@ mod wasm_soak {
         bleed_hud_wasm: Vec<u8>,
     }
 
+    #[cfg(feature = "wasm")]
     fn copy_tree(src: &Path, dst: &Path) {
         std::fs::create_dir_all(dst).expect("mkdir");
         for entry in std::fs::read_dir(src).expect("read_dir") {
@@ -1216,6 +1226,7 @@ mod wasm_soak {
         }
     }
 
+    #[cfg(feature = "wasm")]
     fn build_stack() -> Option<&'static BuiltStack> {
         static BUILT: OnceLock<Option<BuiltStack>> = OnceLock::new();
         BUILT
@@ -1223,10 +1234,6 @@ mod wasm_soak {
                 let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phase5-7-stack");
                 let ws = approved_tests::workspace();
 
-                let rtwp_sim_dir = approved_tests::build_wasm(
-                    &ws.join("mods/kotor-classic-rtwp/wasm"),
-                    &scratch.join("target-rtwp-sim"),
-                )?;
                 let rtwp_view_dir = approved_tests::build_wasm(
                     &ws.join("mods/kotor-classic-rtwp/view_wasm"),
                     &scratch.join("target-rtwp-view"),
@@ -1236,11 +1243,6 @@ mod wasm_soak {
 
                 let rtwp_root = scratch.join("mod-rtwp");
                 copy_tree(&ws.join("mods/kotor-classic-rtwp"), &rtwp_root);
-                std::fs::copy(
-                    rtwp_sim_dir.join("kotor_classic_rtwp.wasm"),
-                    rtwp_root.join("kotor_classic_rtwp.wasm"),
-                )
-                .expect("copy rtwp sim wasm");
                 let rtwp_view_wasm =
                     std::fs::read(rtwp_view_dir.join("kotor_classic_rtwp_view.wasm"))
                         .expect("read rtwp view wasm");
@@ -1281,6 +1283,7 @@ mod wasm_soak {
     /// - View WASM emits `gui_mp_killu` in TSL and `gui_mp_attacku` in K1 for
     ///   both hovered hostile cursor and `reticle_icon`, and `gui_mp_dismineu`
     ///   for mines.
+    #[cfg(feature = "wasm")]
     #[test]
     fn mod_stacking_classic_rtwp_with_sith_bleed_and_hud() {
         let Some(stack) = build_stack() else {
@@ -1629,14 +1632,11 @@ mod wasm_soak {
     ///   (32 B/entity) + wire delta bandwidth well within LAN budget.
     #[test]
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
-        let Some(stack) = build_stack() else {
-            return;
-        };
+        let rtwp_root = approved_tests::workspace().join("mods/kotor-classic-rtwp");
 
         let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&stack.rtwp_root.join("mod.toml"))
-                .expect("rtwp manifest"),
-            root: stack.rtwp_root.clone(),
+            manifest: ModManifest::from_file(&rtwp_root.join("mod.toml")).expect("rtwp manifest"),
+            root: rtwp_root.clone(),
             profile_index: None,
         }];
         let indices = record::sim_mod_indices(&solved);
@@ -1647,7 +1647,7 @@ mod wasm_soak {
         let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
         let mut book = rules::RuleBook::defaults();
         book.apply_mod_toml(
-            &std::fs::read_to_string(stack.rtwp_root.join("rules/rtwp.toml")).expect("rules"),
+            &std::fs::read_to_string(rtwp_root.join("rules/rtwp.toml")).expect("rules"),
             RTWP_ID,
         )
         .expect("rules");

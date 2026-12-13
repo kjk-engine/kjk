@@ -10,7 +10,6 @@
 //!   `force.cast`, `Action::Cast` refused while `force.cast` is replaced, and
 //!   save refusal during a pause or pending switch.
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod classic_mock;
 
 use std::collections::BTreeMap;
@@ -1183,15 +1182,11 @@ fn finding_n1_conversation_end_keeps_scripted_and_death_poses() {
 
 /// Case 5: a Classic round started before a conversation drops its unlanded
 /// blows and deals NO blow after the conversation increments `conversations`.
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 #[test]
 fn case_5_classic_round_started_before_conversation_deals_no_blow_after() {
     use classic_mock::*;
 
-    let Some(art) = built() else {
-        return;
-    };
-    let mut guest = load_sim_guest(art);
+    let mut guest = load_sim_guest();
     let mut host = MockSimHost::new();
     host.hit_ms = 600;
     host.conversations = 0;

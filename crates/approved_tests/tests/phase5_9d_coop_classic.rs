@@ -6,7 +6,6 @@
 //!
 //! Covers every case of design doc section 6.4 and owner decision 10.1.
 
-#[cfg(feature = "wasm")]
 mod classic_mock;
 
 use std::collections::BTreeMap;
@@ -541,16 +540,12 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 //    mode off during pause keeps pause
 // ============================================================================
 
-#[cfg(feature = "wasm")]
 #[test]
 fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_companion() {
     use record::{ModManifest, SolvedMod};
     use session::mod_hooks;
 
     let root = approved_tests::workspace().join("mods/kotor-classic-rtwp");
-    if !root.join("kotor_classic_rtwp.wasm").is_file() {
-        return;
-    }
     let solved = vec![SolvedMod {
         manifest: ModManifest::from_file(&root.join("mod.toml")).expect("manifest"),
         root: root.clone(),
@@ -1004,16 +999,12 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
     );
 }
 
-#[cfg(feature = "wasm")]
 #[test]
 fn classic_wasm_enemy_sighted_skips_only_talking_players_in_coop() {
-    use classic_mock::{MockSimHost, built, fighter, load_sim_guest, melee_weapon};
+    use classic_mock::{MockSimHost, fighter, load_sim_guest, melee_weapon};
     use mod_abi::sim_v7::{combat_ctx_flags, combatant_flags};
 
-    let Some(art) = built() else {
-        return;
-    };
-    let mut guest = load_sim_guest(art);
+    let mut guest = load_sim_guest();
     const HOST: u32 = 1;
     const GUEST1: u32 = 2;
     const GUEST2: u32 = 3;

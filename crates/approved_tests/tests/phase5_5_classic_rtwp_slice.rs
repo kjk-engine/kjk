@@ -1,19 +1,15 @@
-//! PR 5.5: the mod `kjk.kotor.classic_rtwp`, classic KOTOR combat with real
-//! time and pause, as a playable vertical slice that can be switched on and
-//! off in the middle of a fight.
-//!
-//! The tests build the mod's two WASM modules from `mods/kotor-classic-rtwp`
-//! and load the mod the way a profile loads it. Where the Rust target
-//! `wasm32-unknown-unknown` is missing, they pass without running
-//! (`approved_tests::build_wasm`).
-
-#![cfg(all(feature = "wasm", feature = "script-mods"))]
+//! PR 5.5: Classic KOTOR combat (`kjk.kotor.classic_rtwp`, real time with
+//! pause) as a playable vertical slice that can be switched on and off in the
+//! middle of a fight.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+#[cfg(feature = "wasm")]
+use std::sync::OnceLock;
 
 use fmt_odyssey::gui::{Control, Gui};
+#[cfg(feature = "wasm")]
 use mod_abi::view::{
     ViewEntity, ViewFrameInfo, ViewPointerState, ViewScreenPoint, ViewUiEvent, WorldPickResult,
     cursor_icon, cursor_mode, entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind,
@@ -33,14 +29,15 @@ use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRat
 use ui::bus::BusValue;
 use ui::screens::hud;
 use ui::vm::ViewModel;
+#[cfg(feature = "wasm")]
 use wasm_host::{
     CompiledView, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig,
     ViewStepResult, validate_view,
 };
 
-const MOD_ID: &str = "kjk.kotor.classic_rtwp";
+const MOD_ID: &str = combat_rtwp::MOD_ID;
 
-/// The mod's files besides its two modules.
+/// The mod's package files.
 const MOD_FILES: [&str; 6] = [
     "mod.toml",
     "rules/rtwp.toml",
@@ -49,7 +46,7 @@ const MOD_FILES: [&str; 6] = [
     "ui/tokens.json",
     "scripts/rtwp_events.rhai",
 ];
-const SIM_MODULE: &str = "kotor_classic_rtwp.wasm";
+#[cfg(feature = "wasm")]
 const VIEW_MODULE: &str = "kotor_classic_rtwp_view.wasm";
 
 /// The world's component tables of the mod, in the order `mod.toml`
@@ -66,26 +63,28 @@ const TOGGLE_PAUSE: u16 = 6;
 /// character's NWScript queue.
 const FROM_SCRIPT: u32 = 1 << 5;
 
-/// The mod folder with both modules built and copied beside `mod.toml`,
-/// once per test binary.
-fn built() -> Option<&'static Path> {
+fn mod_root() -> PathBuf {
+    approved_tests::workspace().join("mods/kotor-classic-rtwp")
+}
+
+/// The built view module copied into a scratch mod folder, once per test binary.
+#[cfg(feature = "wasm")]
+fn built_view() -> Option<&'static Path> {
     static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let source = approved_tests::workspace().join("mods/kotor-classic-rtwp");
+            let source = mod_root();
             let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic-rtwp");
             let target = scratch.join("target");
-            let modules = approved_tests::build_wasm(&source.join("wasm"), &target)?;
-            approved_tests::build_wasm(&source.join("view_wasm"), &target)?;
+            let modules = approved_tests::build_wasm(&source.join("view_wasm"), &target)?;
             let root = scratch.join("mod");
             let copies = MOD_FILES
                 .iter()
                 .map(|file| (source.join(file), root.join(file)))
-                .chain(
-                    [SIM_MODULE, VIEW_MODULE]
-                        .iter()
-                        .map(|module| (modules.join(module), root.join(module))),
-                );
+                .chain(std::iter::once((
+                    modules.join(VIEW_MODULE),
+                    root.join(VIEW_MODULE),
+                )));
             for (from, to) in copies {
                 std::fs::create_dir_all(to.parent().expect("a folder")).expect("mod folder");
                 std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
@@ -220,7 +219,7 @@ fn u32_at(row: &[u8], at: usize) -> u32 {
     u32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]])
 }
 
-/// The `rtwp_actor` fields the tests read (`mods/kotor-classic-rtwp/wasm/src/state.rs`).
+/// The `rtwp_actor` fields the tests read (`crates/combat_rtwp/src/state.rs`).
 fn flags(row: &[u8]) -> u32 {
     u32_at(row, 4)
 }
@@ -292,9 +291,8 @@ fn blows_since(snapshot: &Snapshot, since: u64) -> usize {
 /// the simulation: a crowd fight with the mod runs exactly as without it.
 #[test]
 fn manifest_package_and_no_change_while_off() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
     assert_eq!(manifest.id, MOD_ID);
     assert_eq!(
@@ -345,17 +343,16 @@ fn manifest_package_and_no_change_while_off() {
     let names: Vec<&str> = components.iter().map(|c| c.component_id.as_str()).collect();
     assert_eq!(names, ["rtwp_actor", "rtwp_hud_sync", "rtwp_party"]);
 
-    // The packed mod reads back the same manifest and modules.
+    // The packed mod reads back the same manifest and files.
     let files: Vec<(String, Vec<u8>)> = MOD_FILES
         .iter()
-        .chain(&[SIM_MODULE, VIEW_MODULE])
         .map(|file| {
             let bytes = std::fs::read(root.join(file)).expect("a mod file");
             (file.to_string(), bytes)
         })
         .collect();
     let packed = KjkmArchive::pack_entries(&files, Compression::Deflate).expect("pack");
-    let path = root.with_file_name("classic_rtwp.kjkmod");
+    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic_rtwp.kjkmod");
     std::fs::write(&path, packed).expect("write the package");
     let package = ModSource::open(&path).expect("open the package");
     assert_eq!(package.manifest().expect("packed manifest"), manifest);
@@ -556,6 +553,7 @@ fn manifest_package_and_no_change_while_off() {
         assert!(stock_errors.is_empty(), "{}: {stock_errors:?}", game.key());
     }
 
+    #[cfg(feature = "script-mods")]
     script_host::ScriptModule::load(
         MOD_ID,
         &read(&root.join("scripts/rtwp_events.rhai")),
@@ -581,9 +579,8 @@ fn manifest_package_and_no_change_while_off() {
 /// only the queues: no time passes and no character moves.
 #[test]
 fn paused_queue_edits_take_no_time() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let (level, mut start) = sim::timing::crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -650,9 +647,8 @@ fn paused_queue_edits_take_no_time() {
 /// goes on exactly as the one it was saved from.
 #[test]
 fn rounds_roll_d20_and_replay_deterministically() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mods = profile(root);
     let mut a = Run::crowd(&level, &start, Some(Arc::clone(&mods)));
@@ -712,9 +708,8 @@ fn rounds_roll_d20_and_replay_deterministically() {
 /// character that the script names, in rounds that come from its script.
 #[test]
 fn script_queue_drives_hostile_rounds() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let (level, mut start) = sim::timing::crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -778,6 +773,7 @@ fn script_queue_drives_hostile_rounds() {
 /// One frame of the view module with the mode on, the game paused for an
 /// enemy sighting, the cursor over a hostile character and a click on the
 /// second queue slot.
+#[cfg(feature = "wasm")]
 fn view_frame(mode_on: bool, paused: bool) -> ViewFrameInput {
     let mut hud = vec![0u8; 32];
     hud[0] = 1;
@@ -858,6 +854,7 @@ fn view_frame(mode_on: bool, paused: bool) -> ViewFrameInput {
     }
 }
 
+#[cfg(feature = "wasm")]
 fn view_step(view: &mut ViewGuest, input: ViewFrameInput) -> ViewFrameOutput {
     match view.step(Arc::new(input)) {
         ViewStepResult::Ok(out) => out,
@@ -871,9 +868,10 @@ fn view_step(view: &mut ViewGuest, input: ViewFrameInput) -> ViewFrameOutput {
 /// a queue slot cancels it. The module fills the queue pictures, the
 /// queue count, the round bar, the reticle and the pause banner with its
 /// reason. With the mode off, it asks for nothing.
+#[cfg(feature = "wasm")]
 #[test]
 fn view_module_cursor_clicks_and_hud() {
-    let Some(root) = built() else {
+    let Some(root) = built_view() else {
         return;
     };
     let bytes = std::fs::read(root.join(VIEW_MODULE)).expect("the view module");
@@ -1000,9 +998,8 @@ fn view_module_cursor_clicks_and_hud() {
 /// the mode is off and when it is on.
 #[test]
 fn engine_pause_and_retired_toggle_pause_tag() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, Some(profile(root)));
 
@@ -1040,9 +1037,8 @@ fn engine_pause_and_retired_toggle_pause_tag() {
 /// the module removes its rows and the game's own combat goes on.
 #[test]
 fn live_switch_between_game_combat_and_classic_combat() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, Some(profile(root)));
     let fighting = loop {
@@ -1098,10 +1094,8 @@ fn live_switch_between_game_combat_and_classic_combat() {
 /// Sighted pause itself is tested with R15.
 #[test]
 fn queued_attack_runs_to_a_far_target() {
-    let Some(root) = built() else {
-        return;
-    };
-    let (mut run, player, hostiles) = approach_run(root, &[[6.0, -10.0, 0.0]]);
+    let root = mod_root();
+    let (mut run, player, hostiles) = approach_run(&root, &[[6.0, -10.0, 0.0]]);
     let sith = hostiles[0];
     let start = run
         .act(mod_action(QUEUE_PUSH, attack(sith.0, None)))
@@ -1137,11 +1131,9 @@ fn queued_attack_runs_to_a_far_target() {
 /// by hand, the player covers at least 3 m.
 #[test]
 fn queued_attack_runs_on_with_the_pause_rules_on() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
     let soldiers = [[6.0, -10.0, 0.0], [7.0, -8.0, 0.0], [7.0, -12.0, 0.0]];
-    let (mut run, player, hostiles) = approach_run(root, &soldiers);
+    let (mut run, player, hostiles) = approach_run(&root, &soldiers);
     assert_eq!(hostiles.len(), soldiers.len());
     let start = run
         .act(mod_action(QUEUE_PUSH, attack(hostiles[0].0, None)))
@@ -1220,9 +1212,8 @@ fn approach_run(root: &Path, soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) 
 /// door, clears the queue, and never fires Enemy Sighted or Target Defeated.
 #[test]
 fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
-    let Some(root) = built() else {
-        return;
-    };
+    let root = mod_root();
+    let root = root.as_path();
     let ground = sim::determinism::proving_ground();
     let mut data = (**ground.module().expect("proving ground module")).clone();
     // Configure the proving ground's real door (index 0, with collision brush)

@@ -1,5 +1,5 @@
 //! K1's Target Changed and Menu Used pauses (R15 of `PARITY-FIXES.md`), run
-//! in the built Classic mod against the mock host.
+//! in the Classic mode against the mock host.
 //!
 //! In K1 the game pauses for Target Changed when the player presses the next
 //! target or the previous target key while the character that the player
@@ -7,8 +7,6 @@
 //! Menu Used when the player scrolls a column of the target menu or a slot
 //! of the action bar. This pause is off by default. Both pauses wait for the
 //! delay that a door action starts, like every other automatic pause in K1.
-
-#![cfg(all(feature = "wasm", feature = "script-mods"))]
 
 mod classic_mock;
 
@@ -168,10 +166,9 @@ fn run(guest: &mut SimGuest, case: &Case) -> (Vec<u16>, Vec<u16>) {
 
 #[test]
 fn target_changed_and_menu_used_pauses() {
-    let Some(art) = built() else { return };
     let mut failed = Vec::new();
     for case in CASES {
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let (at_once, later) = run(&mut guest, case);
         let ok = at_once == case.at_once && later == case.later;
         let mark = if ok { "ok  " } else { "FAIL" };
@@ -187,8 +184,7 @@ fn target_changed_and_menu_used_pauses() {
 /// K1's defaults. The sim module's own defaults match them.
 #[test]
 fn both_packages_declare_the_pauses() {
-    let Some(art) = built() else { return };
-    for root in [&art.tsl_root, &art.k1_root] {
+    for root in [tsl_mod_root(), k1_mod_root()] {
         let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
         for (id, tag) in [
             ("target_changed", TAG_TARGET_CHANGED),
@@ -216,9 +212,10 @@ fn both_packages_declare_the_pauses() {
 }
 
 /// The Classic view module shows K1's words for the two pauses.
+#[cfg(feature = "wasm")]
 #[test]
 fn view_banners_for_the_pauses() {
-    let Some(art) = built() else { return };
+    let Some(art) = built_view() else { return };
     let mut view = load_view_guest(art);
     let banners = [
         (TARGET_CHANGED, "PAUSED: Target Changed"),

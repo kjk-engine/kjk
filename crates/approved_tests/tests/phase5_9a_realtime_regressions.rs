@@ -18,7 +18,6 @@
 //! The tests of findings 1, 5, 14, 17 and 19 need `--features rig`, because
 //! their code is in the game's and the launcher's libraries.
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod classic_mock;
 
 /// Prints each probe's finding and fails when any probe failed or fewer
@@ -98,20 +97,17 @@ fn dueling_leaves_out_a_stun_baton_in_k1() {
             "the real-time defence with base item {row}, TSL {tsl}"
         );
     }
-    #[cfg(all(feature = "wasm", feature = "script-mods"))]
     classic_dueling::leaves_out_a_stun_baton();
 }
 
-/// The Classic mod's own Dueling rule for finding 3.
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
+/// The Classic mode's own Dueling rule for finding 3.
 mod classic_dueling {
     use super::classic_mock::*;
 
     /// The attack bonus of a K1 fighter's first blow in one Classic round
     /// with `weapon`, with Master Dueling (`rank` 3) or without it (0).
     fn first_bonus(weapon: WeaponView, rank: u8) -> i32 {
-        let art = built().expect("the Classic mod builds");
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = MockSimHost::new();
         let mut attacker = fighter(1, true, [0.0; 3], weapon);
         attacker.sheet.dueling_rank = rank;
@@ -126,13 +122,9 @@ mod classic_dueling {
         i32::from(blow.roll_bonus)
     }
 
-    /// In K1, the Classic mod adds Master Dueling's +3 with a one-handed
+    /// In K1, the Classic mode adds Master Dueling's +3 with a one-handed
     /// blade and nothing with a stun baton.
     pub fn leaves_out_a_stun_baton() {
-        if built().is_none() {
-            println!("the Classic mod's Dueling skipped: the mod did not build");
-            return;
-        }
         let baton = WeaponView {
             delivery: 2,
             ..melee_weapon(false)

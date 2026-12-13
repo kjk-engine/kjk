@@ -9,6 +9,7 @@ pub use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub use std::path::{Path, PathBuf};
 pub use std::sync::{Arc, OnceLock};
 
+pub use combat_rtwp::ClassicMode;
 pub use mod_abi::NO_ID;
 pub use mod_abi::sim_v7::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ModeChangeCtx,
@@ -16,6 +17,7 @@ pub use mod_abi::sim_v7::{
     cc_flags, combat_ctx_flags, combat_log_category, combatant_flags, exchange_flags,
     feedback_kind, relation, sheet_flags, temp_mod_flags, weapon_flags, weapon_flags_ext,
 };
+#[cfg(feature = "wasm")]
 pub use mod_abi::view::{
     ViewEntity, ViewFrameInfo, ViewInputState, ViewScreenPoint, ViewUiEvent, WorldPickResult,
     cursor_icon, entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind, pointer_flags,
@@ -32,14 +34,14 @@ pub use sim::hooks::{
 };
 pub use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 pub use vfs::Game;
+#[cfg(feature = "wasm")]
 pub use wasm_host::{
     CompiledView, Guest, GuestHandle, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput,
     ViewGuest, ViewGuestConfig, ViewStepResult, WasmCombatTick, WasmModAction, WasmModeChange,
     validate, validate_view,
 };
 
-pub const MOD_ID: &str = "kjk.kotor.classic_rtwp";
-pub const SIM_MODULE: &str = "kotor_classic_rtwp.wasm";
+pub const MOD_ID: &str = combat_rtwp::MOD_ID;
 pub const VIEW_MODULE: &str = "kotor_classic_rtwp_view.wasm";
 
 pub const K1: u8 = 0;
@@ -60,24 +62,42 @@ pub const MOD_FILES: [&str; 6] = [
     "scripts/rtwp_events.rhai",
 ];
 
-pub struct BuiltArtifacts {
-    pub sim_wasm: PathBuf,
+pub fn tsl_mod_root() -> PathBuf {
+    approved_tests::workspace().join("mods/kotor-classic-rtwp")
+}
+
+pub fn k1_mod_root() -> PathBuf {
+    approved_tests::workspace().join("mods/kotor-classic-rtwp-k1")
+}
+
+pub struct SimGuest(pub ClassicMode);
+
+pub fn load_sim_guest() -> SimGuest {
+    SimGuest(ClassicMode::from_numbers(
+        0,
+        &[
+            3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
+        ],
+    ))
+}
+
+#[cfg(feature = "wasm")]
+pub struct BuiltViewArtifacts {
     pub view_wasm: PathBuf,
     pub tsl_root: PathBuf,
     pub k1_root: PathBuf,
 }
 
-pub fn built() -> Option<&'static BuiltArtifacts> {
-    static BUILT: OnceLock<Option<BuiltArtifacts>> = OnceLock::new();
+#[cfg(feature = "wasm")]
+pub fn built_view() -> Option<&'static BuiltViewArtifacts> {
+    static BUILT: OnceLock<Option<BuiltViewArtifacts>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let ws = approved_tests::workspace();
-            let tsl_src = ws.join("mods/kotor-classic-rtwp");
-            let k1_src = ws.join("mods/kotor-classic-rtwp-k1");
+            let tsl_src = tsl_mod_root();
+            let k1_src = k1_mod_root();
             let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic-rtwp-56");
             let target = scratch.join("target");
-            let modules = approved_tests::build_wasm(&tsl_src.join("wasm"), &target)?;
-            approved_tests::build_wasm(&tsl_src.join("view_wasm"), &target)?;
+            let modules = approved_tests::build_wasm(&tsl_src.join("view_wasm"), &target)?;
 
             let copy_pkg = |src: &Path, dst: &Path| {
                 for file in MOD_FILES {
@@ -86,16 +106,13 @@ pub fn built() -> Option<&'static BuiltArtifacts> {
                     std::fs::create_dir_all(to.parent().expect("parent")).expect("mkdir");
                     std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
                 }
-                for m in [SIM_MODULE, VIEW_MODULE] {
-                    std::fs::copy(modules.join(m), dst.join(m)).expect("copy wasm");
-                }
+                std::fs::copy(modules.join(VIEW_MODULE), dst.join(VIEW_MODULE)).expect("copy wasm");
             };
             let tsl_root = scratch.join("tsl");
             let k1_root = scratch.join("k1");
             copy_pkg(&tsl_src, &tsl_root);
             copy_pkg(&k1_src, &k1_root);
-            Some(BuiltArtifacts {
-                sim_wasm: modules.join(SIM_MODULE),
+            Some(BuiltViewArtifacts {
                 view_wasm: modules.join(VIEW_MODULE),
                 tsl_root,
                 k1_root,
@@ -104,33 +121,8 @@ pub fn built() -> Option<&'static BuiltArtifacts> {
         .as_ref()
 }
 
-pub struct SimGuest {
-    pub action: WasmModAction,
-    pub tick: WasmCombatTick,
-    pub mode: WasmModeChange,
-}
-
-pub fn load_sim_guest(art: &BuiltArtifacts) -> SimGuest {
-    let bytes = std::fs::read(&art.sim_wasm).expect("read sim wasm");
-    let host = Host::with_cache(None).expect("wasm host");
-    let validated = validate(MOD_ID, &bytes).expect("validate sim wasm");
-    let guest = Guest::load_with(
-        &host,
-        &validated,
-        &[
-            3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
-        ],
-    )
-    .expect("load sim guest");
-    let handle = GuestHandle::new(guest);
-    SimGuest {
-        action: WasmModAction::new(&handle).expect("action hook"),
-        tick: WasmCombatTick::new(&handle, 0).expect("combat tick hook"),
-        mode: WasmModeChange::new(&handle, 0).expect("mode change hook"),
-    }
-}
-
-pub fn load_view_guest(art: &BuiltArtifacts) -> ViewGuest {
+#[cfg(feature = "wasm")]
+pub fn load_view_guest(art: &BuiltViewArtifacts) -> ViewGuest {
     let bytes = std::fs::read(&art.view_wasm).expect("read view wasm");
     let host = Host::with_cache(None).expect("wasm host");
     let validated = validate_view(MOD_ID, &bytes).expect("validate view wasm");
@@ -261,7 +253,7 @@ impl MockSimHost {
             game,
             flags: 0,
         };
-        guest.mode.on_mode_change(&ctx, true, self);
+        guest.0.on_mode_change(&ctx, true, self);
         self.cmds.clear();
     }
 
@@ -300,7 +292,7 @@ impl MockSimHost {
         let mut comp_writes = Vec::new();
         self.caller_actor = Some(actor);
         guest
-            .action
+            .0
             .on_action_v7(&ctx, payload, &[], &mut out, &mut comp_writes, self);
         self.caller_actor = None;
     }
@@ -339,7 +331,7 @@ impl MockSimHost {
             pad2: 0,
             conversations: self.conversations,
         };
-        guest.tick.combat_tick(&ctx, self);
+        guest.0.combat_tick(&ctx, self);
     }
 
     sent_cmds! {

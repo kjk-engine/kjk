@@ -6,7 +6,6 @@
 //!
 //! Covers every case of design doc Part 4 and Section 9.6.
 
-#[cfg(feature = "wasm")]
 mod classic_mock;
 
 use std::collections::BTreeMap;
@@ -550,7 +549,6 @@ fn sim_lay_mine_spawns_party_mine_and_consumes_kit() {
     );
 }
 
-#[cfg(feature = "wasm")]
 mod wasm_tests {
     use super::*;
     use classic_mock::*;
@@ -594,8 +592,7 @@ mod wasm_tests {
     /// NOT the plain Medpac (101) with the lower id.
     #[test]
     fn advanced_medpac_exact_item_id_is_used_by_round() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
 
@@ -629,8 +626,7 @@ mod wasm_tests {
     /// to another item of the same kind, and emits a combat log line (`ITEM_MISSING`).
     #[test]
     fn missing_queued_item_fails_with_log_and_never_uses_other_item() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
         host.paused = true;
@@ -674,8 +670,7 @@ mod wasm_tests {
     /// with `item_id = 0` and uses the first item of its kind.
     #[test]
     fn v1_actor_row_loads_and_uses_first_item_of_kind() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
 
@@ -716,8 +711,7 @@ mod wasm_tests {
     /// with the exact mine kit `item_id`.
     #[test]
     fn k1_mine_slot_emits_lay_mine_with_exact_item_id() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
 
@@ -749,8 +743,7 @@ mod wasm_tests {
     /// target & no actor (`actor = NO_ID`).
     #[test]
     fn mod_reads_engine_shared_payloads_including_actor_or_target_omitted() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         let a2 = host.actors.get_mut(&2).expect("actor 2");
         a2.summary.driver_seat = u8::MAX; // AI companion commanded by seat 0
@@ -812,9 +805,10 @@ mod wasm_tests {
 
     /// `frame_flags::TSL` reaches `view_wasm` and `view_wasm` never
     /// defaults to TSL when the TSL bit is clear and no `rtwp_hud_sync` row exists.
+    #[cfg(feature = "wasm")]
     #[test]
     fn tsl_bit_reaches_view_wasm_without_defaulting_to_tsl() {
-        let Some(art) = built() else { return };
+        let Some(art) = built_view() else { return };
         let mut view = load_view_guest(art);
 
         let hostile_pick = Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
@@ -891,10 +885,10 @@ mod wasm_tests {
     /// the pause break and joins the Classic mod's queue in the same step!
     #[test]
     fn inventory_use_item_routes_through_classic_mod_and_queues_while_paused() {
-        let Some(art) = built() else { return };
+        let k1_root = k1_mod_root();
         let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&art.k1_root.join("mod.toml")).expect("k1 manifest"),
-            root: art.k1_root.clone(),
+            manifest: ModManifest::from_file(&k1_root.join("mod.toml")).expect("k1 manifest"),
+            root: k1_root.clone(),
             profile_index: None,
         }];
         let indices = record::sim_mod_indices(&solved);
@@ -905,7 +899,7 @@ mod wasm_tests {
         let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
         let mut book = rules::RuleBook::defaults();
         book.apply_mod_toml(
-            &std::fs::read_to_string(art.k1_root.join("rules/rtwp.toml")).expect("rules"),
+            &std::fs::read_to_string(k1_root.join("rules/rtwp.toml")).expect("rules"),
             MOD_ID,
         )
         .expect("apply rules");

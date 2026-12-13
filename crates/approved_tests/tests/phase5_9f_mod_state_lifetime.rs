@@ -5,7 +5,6 @@
 //!
 //! Covers every case of design doc Part 5, Section 1.9, Section 6.3, and Section 9.7.
 
-#[cfg(feature = "wasm")]
 mod classic_mock;
 
 use std::collections::BTreeMap;
@@ -543,7 +542,6 @@ fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve
     );
 }
 
-#[cfg(feature = "wasm")]
 mod wasm_tests {
     use super::*;
     use classic_mock::*;
@@ -553,8 +551,7 @@ mod wasm_tests {
     /// get a round and cleanup, also when the mode turns on with all 81 in a fight!
     #[test]
     fn eighty_one_combatants_paging_mode_on_rounds_and_cleanup() {
-        let Some(art) = built() else { return };
-        let mut guest = load_sim_guest(art);
+        let mut guest = load_sim_guest();
         let mut host = MockSimHost::new();
 
         // Actor 1: party leader at origin.
@@ -636,6 +633,7 @@ mod wasm_tests {
 
     /// Direct WASM probe of `list_active_combatants_from` returning the exact
     /// total across pages of 64 (0..64 -> 81, 64..128 -> 81, 81..145 -> 81).
+    #[cfg(feature = "wasm")]
     #[test]
     fn list_active_combatants_from_pages_return_exact_total() {
         use wasm_encoder::{
@@ -818,10 +816,10 @@ mod wasm_tests {
     /// nor delayed (5s door delay), because `rtwp_party` has `lifetime = "area"`.
     #[test]
     fn enemy_sighted_after_area_change_is_neither_skipped_nor_delayed() {
-        let Some(art) = built() else { return };
+        let k1_root = k1_mod_root();
         let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&art.k1_root.join("mod.toml")).expect("k1 manifest"),
-            root: art.k1_root.clone(),
+            manifest: ModManifest::from_file(&k1_root.join("mod.toml")).expect("k1 manifest"),
+            root: k1_root.clone(),
             profile_index: None,
         }];
         let indices = record::sim_mod_indices(&solved);
@@ -832,7 +830,7 @@ mod wasm_tests {
         let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
         let mut book = rules::RuleBook::defaults();
         book.apply_mod_toml(
-            &std::fs::read_to_string(art.k1_root.join("rules/rtwp.toml")).expect("rules"),
+            &std::fs::read_to_string(k1_root.join("rules/rtwp.toml")).expect("rules"),
             MOD_ID,
         )
         .expect("apply rules");

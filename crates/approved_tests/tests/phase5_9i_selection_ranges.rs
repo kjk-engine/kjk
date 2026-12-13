@@ -16,8 +16,7 @@
 //! - S4: TSL selection clear after 0.5 s of sustained direct movement at or
 //!   above 0.25 m/s out of combat (never in K1 or in combat).
 //! - S5: Mine Sighted range — 30 m in K1 and 10 m in TSL, verified through the
-//!   compiled `kotor_classic_rtwp_view.wasm` and `kotor_classic_rtwp.wasm`
-//!   modules.
+//!   compiled `kotor_classic_rtwp_view.wasm` module and `combat_rtwp`.
 
 use session::view_rig::{
     Selectable, SelectionFrame, SelectionMemory, classic_select, cycle_classic_targets,
@@ -424,14 +423,14 @@ fn tsl_clear_selection_while_moving() {
     }
 }
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod classic_mock;
 
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod wasm_checks {
     use super::classic_mock::*;
+    #[cfg(feature = "wasm")]
     use super::*;
 
+    #[cfg(feature = "wasm")]
     fn make_hud(tsl: bool) -> Vec<u8> {
         let mut b = [0u8; 32];
         b[0] = 1;
@@ -441,6 +440,7 @@ mod wasm_checks {
         b.to_vec()
     }
 
+    #[cfg(feature = "wasm")]
     fn pick_for(kind: ObjectKindRow, id: u32, pos: [f32; 3]) -> WorldPickResult {
         let (hit_kind, object_kind, flags) = match kind {
             ObjectKindRow::HostileCreature => (
@@ -482,9 +482,10 @@ mod wasm_checks {
         }
     }
 
+    #[cfg(feature = "wasm")]
     #[test]
     fn view_wasm_hover_and_mine_sighted_ranges_k1_and_tsl() {
-        let Some(art) = built() else { return };
+        let Some(art) = built_view() else { return };
         let step_view = |view: &mut ViewGuest, input: ViewFrameInput| -> ViewFrameOutput {
             match view.step(Arc::new(input)) {
                 ViewStepResult::Ok(o) => o,
@@ -611,8 +612,6 @@ mod wasm_checks {
 
     #[test]
     fn sim_wasm_mine_sighted_range_k1_and_tsl() {
-        let Some(art) = built() else { return };
-
         let cases: [(&str, u8, f32, bool); 10] = [
             ("K1", K1, 9.0, true),
             ("K1", K1, 11.0, true),
@@ -627,7 +626,7 @@ mod wasm_checks {
         ];
 
         for (label, game, dist_m, want_pause) in cases {
-            let mut guest = load_sim_guest(art);
+            let mut guest = load_sim_guest();
             let mut host = MockSimHost::new();
             host.actors
                 .insert(1, fighter(1, true, [0.0, 0.0, 0.0], melee_weapon(false)));
