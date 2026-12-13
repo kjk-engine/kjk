@@ -163,7 +163,9 @@ impl Stepping<'_> {
 
 /// The scene's models that move of themselves, which of its `own_fx` were
 /// bound, the next emitter's seed, the clock they were last shown at
-/// and how far it went since the frame before.
+/// and how far it went since the frame before. The sim's clock (`sim_ms`,
+/// `sim_dt`) is kept the same way, for the placeables that play on it: a
+/// pause stops them, and their `detonate` events with them.
 #[derive(Resource)]
 struct Movers {
     movers: Vec<Mover>,
@@ -171,6 +173,8 @@ struct Movers {
     seed: u32,
     seconds: Option<f32>,
     dt: f32,
+    sim_ms: Option<f64>,
+    sim_dt: f32,
 }
 
 impl Default for Movers {
@@ -181,6 +185,8 @@ impl Default for Movers {
             seed: 1,
             seconds: None,
             dt: 0.0,
+            sim_ms: None,
+            sim_dt: 0.0,
         }
     }
 }
@@ -537,6 +543,9 @@ fn pose(
             Some(presented.0.current().area_sound.clone()),
         )
     });
+    movers.sim_dt = (movers.sim_ms.replace(now)).map_or(0.0, |was| {
+        (((now - was) / 1000.0) as f32).clamp(0.0, STEP_MAX)
+    });
     let looped = |clip: &Arc<AnimationIr>, elapsed: f32| {
         (
             clip.clone(),
@@ -672,7 +681,7 @@ fn draw(
         return;
     }
     let mut carried = Vec::new();
-    let (loaded, dt) = (&scene.0, movers.dt);
+    let (loaded, dt, sim_dt) = (&scene.0, movers.dt, movers.sim_dt);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
     let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
@@ -789,6 +798,10 @@ fn draw(
             _ => None,
         }
         .map(|(clip, end)| (clip.name.to_ascii_lowercase(), end));
+        let clip_dt = match (&own.plays, &mover.look) {
+            (Plays::Look { .. }, Some(look)) if look.since.is_some() => sim_dt,
+            _ => dt,
+        };
         let mover_view = camera.and_then(|(_, projection, cam_world, vh, bias)| {
             model_fx::quad_view(
                 cam_world,
@@ -817,7 +830,7 @@ fn draw(
             }
             for ((clip, at, elapsed), name) in mover.moments.iter().zip(&mover.names) {
                 spray.key(&own.fx, name, *at);
-                detonated |= !body && model_fx::detonates_over(clip, (*at, *elapsed), dt);
+                detonated |= !body && model_fx::detonates_over(clip, (*at, *elapsed), clip_dt);
             }
             stepping.push(Stepping {
                 spray,
