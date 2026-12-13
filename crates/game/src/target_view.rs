@@ -363,12 +363,13 @@ fn sheet_of(
 
 /// Whether `entity` (placed with `facts`) is hostile to the player: a
 /// creature by its faction, as the standings scripts left are (Tatooine's
-/// Sand People at peace with the party are not), or a trap the sim marks
-/// hostile to the party (`sim::trap::HOSTILE`). The sim judges a trap by
-/// its real faction, which for a laid or script-made mine is its maker's
-/// and not its template's. The target block draws such a target red, and
-/// the interaction
-/// reticle round it is the combat reticle. A party member is never hostile,
+/// Sand People at peace with the party are not), or a trap. A mine is
+/// hostile when the sim marks it hostile to the party (`sim::trap::HOSTILE`).
+/// The sim judges a mine by its real faction, which for a laid or
+/// script-made mine is its maker's and not its template's. A trapped door or
+/// placeable is hostile by its own faction, as a creature is: a trapped
+/// neutral container is still opened. The target block draws such a target
+/// red, and the interaction reticle round it is the combat reticle. A party member is never hostile,
 /// whatever its faction says, as lock-on and aim assist take it
 /// (`lock_on::enemy`): a companion under a script's hostile faction is not
 /// stepped to as an enemy.
@@ -395,9 +396,12 @@ fn hostile_to_player(
         level
             .module()
             .is_some_and(|module| module.traps.get(usize::from(trap.row)).is_some())
-    }) && entity
-        .object
-        .is_some_and(|object| object.trap & sim::trap::HOSTILE != 0);
+    }) && match entity.kind {
+        sim::Kind::Object(ObjectKind::Trigger, _) => entity
+            .object
+            .is_some_and(|object| object.trap & sim::trap::HOSTILE != 0),
+        _ => against(facts.faction),
+    };
     creature || trap
 }
 
