@@ -38,7 +38,7 @@ use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResources, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction,
     OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
-    ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureSampleType,
+    SamplerBindingType, ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureSampleType,
     TextureViewDimension, UnpreparedBindingResource,
 };
 use bevy::render::renderer::RenderDevice;
@@ -1862,6 +1862,7 @@ pub struct WeatherBound {
     #[uniform(36)]
     params: WeatherParams,
     #[texture(37, filterable = false)]
+    #[sampler(39, sampler_type = "non_filtering")]
     rain_map: Handle<Image>,
     #[storage(38, read_only)]
     rain_map_params: Handle<ShaderBuffer>,
@@ -1955,7 +1956,7 @@ fn maps_entries() -> [BindGroupLayoutEntry; 4] {
 }
 
 /// `WeatherBound`'s bindings, read by the fragment stage alone.
-fn weather_entries() -> [BindGroupLayoutEntry; 3] {
+fn weather_entries() -> [BindGroupLayoutEntry; 4] {
     [
         BindGroupLayoutEntry {
             binding: 36,
@@ -1985,6 +1986,12 @@ fn weather_entries() -> [BindGroupLayoutEntry; 3] {
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 39,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::NonFiltering),
             count: None,
         },
     ]

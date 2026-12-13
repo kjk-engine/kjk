@@ -457,10 +457,12 @@ struct WeatherParams {
 // The area's rain occlusion map (`kjk::rain_map`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(37) var rain_map_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(38) var<storage, read> rain_map_params: rain_map::RainMapParams;
+// The rain map's sampler, which does not filter, for its gathers.
+@group(constants::MATERIAL_BIND_GROUP) @binding(39) var rain_map_sampler: sampler;
 // The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under
 // a roof or a parked ship, 1 under open sky.
 fn rain_exposure(world_pos: vec3<f32>) -> f32 {
-    return rain_map::exposure(rain_map_texture, rain_map_params, world_pos);
+    return rain_map::exposure_gathered(rain_map_texture, rain_map_sampler, rain_map_params, world_pos);
 }
 // The fog's near and far distances now: the material's, as the weather
 // (`weather_air.rs`) moves them.
