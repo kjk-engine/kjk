@@ -7,9 +7,10 @@
 //! public keys, all packets flow directly peer-to-peer over UDP, end-to-end
 //! encrypted (`relay_peer::PeerCrypto`).
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, ToSocketAddrs, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -37,18 +38,23 @@ pub const RELAY_ENABLE_ENV: &str = "KJK_RELAY";
 
 const REQUIRED_HEADER_NAME: &str = "X-KJK-Relay";
 const REQUIRED_HEADER_VALUE: &str = "1";
-const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
-const LONG_POLL_SECS: u64 = 20;
-const LONG_POLL_HTTP_TIMEOUT: Duration = Duration::from_secs(LONG_POLL_SECS + 6);
+const HTTP_TIMEOUT: Duration = Duration::from_secs(4);
 const DELETE_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_JSON_BODY_BYTES: u64 = 65_536;
-const GATHER_WALL_CAP: Duration = Duration::from_millis(1800);
-const POLL_ERROR_BACKOFF: Duration = Duration::from_millis(1000);
+const GATHER_WALL_CAP: Duration = Duration::from_millis(800);
+const POLL_FAST_INTERVAL: Duration = Duration::from_millis(1500);
+const POLL_MEDIUM_INTERVAL: Duration = Duration::from_secs(5);
+const POLL_SLOW_INTERVAL: Duration = Duration::from_secs(15);
+const POLL_FAST_WINDOW: Duration = Duration::from_secs(120);
+const POLL_MEDIUM_WINDOW: Duration = Duration::from_secs(600);
+const POLL_BACKOFF_MIN_SECS: u64 = 2;
+const POLL_BACKOFF_MAX_SECS: u64 = 60;
+const POLL_RETRY_AFTER_MAX_SECS: u64 = 300;
 const MAX_UDP_READS_PER_PUMP: usize = 256;
 const RECV_BUF_LEN: usize = 2048;
 
+static TLS_CONFIG: OnceLock<Result<ureq::tls::TlsConfig, String>> = OnceLock::new();
 static STANDARD_AGENT: OnceLock<Result<ureq::Agent, String>> = OnceLock::new();
-static LONG_POLL_AGENT: OnceLock<Result<ureq::Agent, String>> = OnceLock::new();
 static DELETE_AGENT: OnceLock<Result<ureq::Agent, String>> = OnceLock::new();
 
 /// Configuration for opening a host or guest join-code transport.
@@ -150,13 +156,24 @@ struct JoinRoomResp {
 #[derive(Debug, Deserialize)]
 struct PollResp {
     guests: Vec<PolledGuest>,
+    #[serde(default)]
+    cursor: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
 struct PolledGuest {
     guest_id: u64,
+    #[serde(default)]
+    ready_seq: Option<u64>,
     pubkey: String,
     candidates: Vec<WireCandidate>,
+}
+
+enum PollError {
+    /// Unrecoverable room/auth failure (401/403/404): stop polling immediately.
+    Permanent(u16),
+    /// Transient failure (429/5xx/network): back off exponentially or honor `Retry-After`.
+    Retryable { retry_after: Option<u64> },
 }
 
 struct JoinedGuest {
@@ -176,13 +193,15 @@ pub struct Relay {
     send_buf: Vec<u8>,
     new_guests: Option<Receiver<JoinedGuest>>,
     stop: Arc<AtomicBool>,
+    room_alive: Arc<AtomicBool>,
+    connected_peers: Arc<AtomicUsize>,
     close_info: Option<(String, String, String)>,
 }
 
 impl Relay {
     /// Opens a hosted join-code room, discovers STUN/LAN UDP candidates,
-    /// publishes them to the signaling Worker, and spawns a lightweight
-    /// HTTP long-polling thread for incoming guests.
+    /// publishes them to the signaling Worker, and spawns an adaptive
+    /// short-polling thread for incoming guests (pauses when all seats are full).
     pub fn host(
         config: RelayConfig,
         seats: u8,
@@ -192,10 +211,14 @@ impl Relay {
         let agent = standard_agent()?;
         let create_url = format!("{}/v1/rooms", config.signal_url);
         let created: CreateRoomResp = post_json_empty(agent, &create_url, None)?;
+        let room_code = parse_relay_code(&created.code)
+            .ok_or_else(|| "signaling server returned invalid room code".to_string())?;
+        let local_id = encode_relay_code(&room_code)
+            .ok_or_else(|| "signaling server returned unencodable room code".to_string())?;
 
         let (socket, mut engine, stun_addr) = setup_engine(
             Role::Host,
-            created.code.clone(),
+            room_code.clone(),
             0,
             &created.ice,
             seats,
@@ -203,7 +226,7 @@ impl Relay {
         )?;
         let candidates = gather_candidates(&socket, &mut engine, &clock, stun_addr);
 
-        let host_url = format!("{}/v1/rooms/{}/host", config.signal_url, created.code);
+        let host_url = format!("{}/v1/rooms/{room_code}/host", config.signal_url);
         let req = CandidatesReq {
             pubkey: encode_hex32(&engine.local_pubkey()),
             candidates: to_wire_candidates(&candidates),
@@ -212,33 +235,55 @@ impl Relay {
 
         let (tx, rx) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
+        let room_alive = Arc::new(AtomicBool::new(true));
+        let connected_peers = Arc::new(AtomicUsize::new(0));
+        let max_guests = usize::from(seats.saturating_sub(1)).max(1);
+
         let stop_thread = Arc::clone(&stop);
+        let alive_thread = Arc::clone(&room_alive);
+        let connected_thread = Arc::clone(&connected_peers);
         let poll_base = config.signal_url.clone();
-        let poll_code = created.code.clone();
+        let poll_code = room_code.clone();
         let poll_token = created.host_token.clone();
         let _ = std::thread::Builder::new()
             .name("kjk-relay-signal".into())
             .spawn(move || {
-                let Ok(poll_agent) = long_poll_agent() else {
+                let Ok(poll_agent) = standard_agent() else {
+                    alive_thread.store(false, Ordering::Relaxed);
                     return;
                 };
-                let mut after: u64 = 0;
+                let mut cursor: u64 = 0;
+                let mut seen_guests: HashSet<u64> = HashSet::new();
+                let mut last_activity = Instant::now();
+                let mut backoff_secs: u64 = 0;
                 while !stop_thread.load(Ordering::Relaxed) {
-                    let url = format!(
-                        "{poll_base}/v1/rooms/{poll_code}/poll?after={after}&wait={LONG_POLL_SECS}"
-                    );
-                    match get_json::<PollResp>(poll_agent, &url, Some(&poll_token)) {
+                    // Pause polling completely while all guest seats have active P2P routes.
+                    if connected_thread.load(Ordering::Relaxed) >= max_guests {
+                        if sleep_interruptible(&stop_thread, Duration::from_millis(500)) {
+                            return;
+                        }
+                        continue;
+                    }
+
+                    let url = format!("{poll_base}/v1/rooms/{poll_code}/poll?after={cursor}");
+                    match poll_room(poll_agent, &url, &poll_token) {
                         Ok(resp) => {
+                            backoff_secs = 0;
+                            let mut advanced = resp.cursor.unwrap_or(cursor);
+                            let mut got_new = false;
                             for g in resp.guests {
-                                // Validate monotonic non-code guest IDs to prevent cursor freezes.
+                                if let Some(seq) = g.ready_seq {
+                                    advanced = advanced.max(seq);
+                                } else {
+                                    advanced = advanced.max(g.guest_id);
+                                }
                                 if g.guest_id == 0
-                                    || g.guest_id <= after
                                     || g.guest_id > 10_000
                                     || decode_relay_code(g.guest_id).is_some()
+                                    || !seen_guests.insert(g.guest_id)
                                 {
                                     continue;
                                 }
-                                after = g.guest_id;
                                 if let Some(pubkey) = decode_hex32(&g.pubkey) {
                                     let cands = from_wire_candidates(&g.candidates);
                                     if tx
@@ -251,18 +296,45 @@ impl Relay {
                                     {
                                         return;
                                     }
+                                    got_new = true;
                                     waker.wake();
                                 }
                             }
+                            if advanced > cursor {
+                                cursor = advanced;
+                            }
+                            if got_new {
+                                last_activity = Instant::now();
+                                continue;
+                            }
+                            let idle = last_activity.elapsed();
+                            let wait = if idle < POLL_FAST_WINDOW {
+                                POLL_FAST_INTERVAL
+                            } else if idle < POLL_MEDIUM_WINDOW {
+                                POLL_MEDIUM_INTERVAL
+                            } else {
+                                POLL_SLOW_INTERVAL
+                            };
+                            if sleep_interruptible(&stop_thread, wait) {
+                                return;
+                            }
                         }
-                        Err(_) => {
-                            // Back off briefly on transient errors (or exit on stop).
-                            let deadline = Instant::now() + POLL_ERROR_BACKOFF;
-                            while Instant::now() < deadline {
-                                if stop_thread.load(Ordering::Relaxed) {
-                                    return;
-                                }
-                                std::thread::sleep(Duration::from_millis(50));
+                        Err(PollError::Permanent(_status)) => {
+                            alive_thread.store(false, Ordering::Relaxed);
+                            return;
+                        }
+                        Err(PollError::Retryable { retry_after }) => {
+                            backoff_secs = if backoff_secs == 0 {
+                                POLL_BACKOFF_MIN_SECS
+                            } else {
+                                (backoff_secs.saturating_mul(2)).min(POLL_BACKOFF_MAX_SECS)
+                            };
+                            let wait_secs = retry_after
+                                .map(|ra| ra.clamp(1, POLL_RETRY_AFTER_MAX_SECS))
+                                .unwrap_or(backoff_secs)
+                                .max(backoff_secs);
+                            if sleep_interruptible(&stop_thread, Duration::from_secs(wait_secs)) {
+                                return;
                             }
                         }
                     }
@@ -270,9 +342,9 @@ impl Relay {
             })
             .map_err(|error| format!("relay poller thread: {error}"))?;
 
-        let local = Peer::Relay(encode_relay_code(&created.code).unwrap_or(0));
+        let local = Peer::Relay(local_id);
         Ok(Self {
-            code: created.code.clone(),
+            code: room_code.clone(),
             local,
             socket,
             clock,
@@ -281,7 +353,9 @@ impl Relay {
             send_buf: Vec::with_capacity(MAX_RELAY_UDP),
             new_guests: Some(rx),
             stop,
-            close_info: Some((config.signal_url, created.code, created.host_token)),
+            room_alive,
+            connected_peers,
+            close_info: Some((config.signal_url, room_code, created.host_token)),
         })
     }
 
@@ -338,6 +412,8 @@ impl Relay {
             send_buf: Vec::with_capacity(MAX_RELAY_UDP),
             new_guests: None,
             stop: Arc::new(AtomicBool::new(false)),
+            room_alive: Arc::new(AtomicBool::new(true)),
+            connected_peers: Arc::new(AtomicUsize::new(0)),
             close_info: None,
         })
     }
@@ -352,14 +428,33 @@ impl Relay {
         self.engine.peer_route(peer_id)
     }
 
+    /// Shared handle reporting whether the hosted signaling room is still active.
+    pub fn room_alive_handle(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.room_alive)
+    }
+
+    /// Whether the hosted signaling room is still active (false once expired/revoked).
+    pub fn room_alive(&self) -> bool {
+        self.room_alive.load(Ordering::Relaxed)
+    }
+
     /// Removes a disconnected peer so probing and key state are freed.
     pub fn remove_peer(&mut self, peer_id: u64) {
         self.engine.remove_peer(peer_id);
+        self.connected_peers
+            .store(self.engine.direct_peer_count(), Ordering::Relaxed);
     }
 
     /// Diagnostic status snapshot (STUN address and per-peer routes).
     pub fn status(&self) -> RelayStatus {
         self.engine.status()
+    }
+
+    /// Time until the engine's next punch/STUN timer fires, if any.
+    pub(super) fn next_timeout(&self) -> Option<Duration> {
+        let dl = self.engine.next_deadline()?;
+        let now = (self.clock)();
+        Some(Duration::from_micros(dl.since(now)).max(Duration::from_millis(1)))
     }
 
     /// Underlying UDP socket so `Socket::wait` sleeps directly on OS readiness.
@@ -391,6 +486,8 @@ impl Relay {
             }
         }
         self.engine.poll_timers((self.clock)());
+        self.connected_peers
+            .store(self.engine.direct_peer_count(), Ordering::Relaxed);
         flush_udp(&self.socket, &mut self.engine);
     }
 }
@@ -582,24 +679,46 @@ fn from_wire_candidates(wire: &[WireCandidate]) -> Vec<Candidate> {
         .collect()
 }
 
-fn make_agent(timeout: Duration) -> Result<ureq::Agent, String> {
-    let loaded = rustls_native_certs::load_native_certs();
-    let certs: Vec<ureq::tls::Certificate<'static>> = loaded
-        .certs
-        .into_iter()
-        .map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())
-        .collect();
-    if certs.is_empty() {
-        return Err("no OS root TLS certificates found for HTTPS signaling".into());
+fn sleep_interruptible(stop: &AtomicBool, dur: Duration) -> bool {
+    let deadline = Instant::now() + dur;
+    while Instant::now() < deadline {
+        if stop.load(Ordering::Relaxed) {
+            return true;
+        }
+        let step = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        std::thread::sleep(step);
     }
-    // `ring` builds cleanly without CMake/NASM (`aws-lc-rs`) and passes `cargo-deny`.
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
-    let tls = ureq::tls::TlsConfig::builder()
-        .provider(ureq::tls::TlsProvider::Rustls)
-        .unversioned_rustls_crypto_provider(provider)
-        .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
-        .build();
+    stop.load(Ordering::Relaxed)
+}
+
+fn shared_tls_config() -> Result<ureq::tls::TlsConfig, String> {
+    TLS_CONFIG
+        .get_or_init(|| {
+            let loaded = rustls_native_certs::load_native_certs();
+            let certs: Vec<ureq::tls::Certificate<'static>> = loaded
+                .certs
+                .into_iter()
+                .map(|c| ureq::tls::Certificate::from_der(c.as_ref()).to_owned())
+                .collect();
+            if certs.is_empty() {
+                return Err("no OS root TLS certificates found for HTTPS signaling".into());
+            }
+            // `ring` builds cleanly without CMake/NASM (`aws-lc-rs`) and passes `cargo-deny`.
+            #[allow(deprecated)]
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            Ok(ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::Rustls)
+                .unversioned_rustls_crypto_provider(provider)
+                .root_certs(ureq::tls::RootCerts::new_with_certs(&certs))
+                .build())
+        })
+        .clone()
+}
+
+fn make_agent(timeout: Duration) -> Result<ureq::Agent, String> {
+    let tls = shared_tls_config()?;
     Ok(ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
         .max_redirects(0)
@@ -611,13 +730,6 @@ fn make_agent(timeout: Duration) -> Result<ureq::Agent, String> {
 fn standard_agent() -> Result<&'static ureq::Agent, String> {
     STANDARD_AGENT
         .get_or_init(|| make_agent(HTTP_TIMEOUT))
-        .as_ref()
-        .map_err(Clone::clone)
-}
-
-fn long_poll_agent() -> Result<&'static ureq::Agent, String> {
-    LONG_POLL_AGENT
-        .get_or_init(|| make_agent(LONG_POLL_HTTP_TIMEOUT))
         .as_ref()
         .map_err(Clone::clone)
 }
@@ -684,29 +796,42 @@ fn put_json<T: Serialize>(
     Ok(())
 }
 
-fn get_json<R: for<'de> Deserialize<'de>>(
-    agent: &ureq::Agent,
-    url: &str,
-    bearer: Option<&str>,
-) -> Result<R, String> {
-    let mut req = agent
+fn poll_room(agent: &ureq::Agent, url: &str, bearer: &str) -> Result<PollResp, PollError> {
+    let mut resp = agent
         .get(url)
-        .header(REQUIRED_HEADER_NAME, REQUIRED_HEADER_VALUE);
-    if let Some(tok) = bearer {
-        req = req.header("Authorization", &format!("Bearer {tok}"));
+        .header(REQUIRED_HEADER_NAME, REQUIRED_HEADER_VALUE)
+        .header("Authorization", &format!("Bearer {bearer}"))
+        .config()
+        .http_status_as_error(false)
+        .build()
+        .call()
+        .map_err(|_| PollError::Retryable { retry_after: None })?;
+    let status = resp.status().as_u16();
+    if (200..300).contains(&status) {
+        return resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_JSON_BODY_BYTES)
+            .read_json::<PollResp>()
+            .map_err(|_| PollError::Retryable { retry_after: None });
     }
-    let mut resp = req.call().map_err(|err| format_http_error(url, err))?;
-    resp.body_mut()
-        .with_config()
-        .limit(MAX_JSON_BODY_BYTES)
-        .read_json::<R>()
-        .map_err(|err| format!("decode {url}: {err}"))
+    if matches!(status, 401 | 403 | 404) {
+        return Err(PollError::Permanent(status));
+    }
+    let retry_after = resp
+        .headers()
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<u64>().ok());
+    Err(PollError::Retryable { retry_after })
 }
 
 fn format_http_error(url: &str, err: ureq::Error) -> String {
     match err {
         ureq::Error::StatusCode(404) => "room code not found or expired".into(),
-        ureq::Error::StatusCode(409) => "host is still initializing; try again in a moment".into(),
+        ureq::Error::StatusCode(409) => {
+            "room is full or host is still initializing; try again in a moment".into()
+        }
         ureq::Error::StatusCode(429) => {
             "too many join-code requests; wait a moment and try again".into()
         }

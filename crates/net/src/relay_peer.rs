@@ -50,12 +50,14 @@ const PUNCH_PING: u8 = 0;
 const PUNCH_PONG: u8 = 1;
 
 const STUN_RETRY_US: u64 = 250_000;
-const STUN_MAX_ATTEMPTS: u8 = 5;
-const GATHER_TIMEOUT_US: u64 = 1_500_000;
+const STUN_MAX_ATTEMPTS: u8 = 3;
+const GATHER_TIMEOUT_US: u64 = 800_000;
 const PUNCH_INTERVAL_US: u64 = 50_000;
 const PUNCH_BURST_ATTEMPTS: u8 = 30;
 const PUNCH_SLOW_INTERVAL_US: u64 = 1_000_000;
 const PUNCH_MAX_DURATION_US: u64 = 30_000_000;
+const REACTIVE_CHALLENGE_MIN_US: u64 = 250_000;
+const MIGRATION_CHALLENGE_MIN_US: u64 = 1_000_000;
 const REPLAY_WINDOW: u64 = 64;
 const MAX_INBOX: usize = 256;
 const MAX_OUTBOX: usize = 512;
@@ -379,8 +381,9 @@ struct RelayPeerState {
     crypto: PeerCrypto,
     direct_candidates: Vec<SocketAddr>,
     direct_active: Option<SocketAddr>,
-    /// Outstanding `PUNCH_PING` challenge nonces awaiting a matching `PUNCH_PONG`.
-    pending_nonces: VecDeque<[u8; 8]>,
+    /// Outstanding `PUNCH_PING` challenge nonces (`(nonce, pinned_addr)`).
+    pending_nonces: VecDeque<([u8; 8], Option<SocketAddr>)>,
+    last_challenge_at: Option<NetTime>,
     punch_started: NetTime,
     punch_attempts: u8,
     next_punch_at: Option<NetTime>,
@@ -388,20 +391,29 @@ struct RelayPeerState {
 }
 
 impl RelayPeerState {
-    fn record_nonce(&mut self, nonce: [u8; 8]) {
+    fn record_nonce(&mut self, nonce: [u8; 8], pinned: Option<SocketAddr>) {
         if self.pending_nonces.len() >= MAX_PENDING_NONCES {
             self.pending_nonces.pop_front();
         }
-        self.pending_nonces.push_back(nonce);
+        self.pending_nonces.push_back((nonce, pinned));
     }
 
-    fn consume_nonce(&mut self, nonce: [u8; 8]) -> bool {
-        if let Some(pos) = self.pending_nonces.iter().position(|n| *n == nonce) {
+    fn consume_nonce(&mut self, nonce: [u8; 8], from: SocketAddr) -> bool {
+        if let Some(pos) = self
+            .pending_nonces
+            .iter()
+            .position(|(n, pinned)| *n == nonce && pinned.is_none_or(|p| p == from))
+        {
             self.pending_nonces.remove(pos);
             true
         } else {
             false
         }
+    }
+
+    fn can_challenge(&self, now: NetTime, min_interval_us: u64) -> bool {
+        self.last_challenge_at
+            .is_none_or(|last| now.since(last) >= min_interval_us)
     }
 }
 
@@ -578,6 +590,7 @@ impl RelayEngine {
             direct_candidates,
             direct_active: None,
             pending_nonces: VecDeque::with_capacity(MAX_PENDING_NONCES),
+            last_challenge_at: None,
             punch_started: now,
             punch_attempts: 0,
             next_punch_at,
@@ -705,7 +718,7 @@ impl RelayEngine {
                 continue;
             }
             let nonce = next_prf_nonce(&prf_key, &mut prf_counter);
-            peer.record_nonce(nonce);
+            peer.record_nonce(nonce, None);
             let probe = peer.crypto.make_punch(PUNCH_PING, peer.wire_peer_id, nonce);
             for &addr in &peer.direct_candidates {
                 if outbox.len() < MAX_OUTBOX {
@@ -747,6 +760,14 @@ impl RelayEngine {
         self.peers.get(&peer_id).map(|p| p.route)
     }
 
+    /// Number of peers that currently have a validated direct route.
+    pub fn direct_peer_count(&self) -> usize {
+        self.peers
+            .values()
+            .filter(|p| p.direct_active.is_some())
+            .count()
+    }
+
     /// Diagnostic snapshot of STUN address and per-peer routes.
     pub fn status(&self) -> RelayStatus {
         RelayStatus {
@@ -782,7 +803,7 @@ impl RelayEngine {
                 peer.next_punch_at = None;
             } else {
                 let nonce = next_prf_nonce(&prf_key, &mut prf_counter);
-                peer.record_nonce(nonce);
+                peer.record_nonce(nonce, None);
                 let probe = peer.crypto.make_punch(PUNCH_PING, peer.wire_peer_id, nonce);
                 for &addr in &peer.direct_candidates {
                     if outbox.len() < MAX_OUTBOX {
@@ -811,7 +832,7 @@ impl RelayEngine {
         }
     }
 
-    fn handle_punch(&mut self, _now: NetTime, from: SocketAddr, bytes: &[u8]) {
+    fn handle_punch(&mut self, now: NetTime, from: SocketAddr, bytes: &[u8]) {
         let wire_id = u64::from_le_bytes([
             bytes[5], bytes[6], bytes[7], bytes[8], bytes[9], bytes[10], bytes[11], bytes[12],
         ]);
@@ -833,19 +854,22 @@ impl RelayEngine {
                     let pong = peer.crypto.make_punch(PUNCH_PONG, peer.wire_peer_id, nonce);
                     replies.push((from, pong.to_vec()));
                     // If we haven't validated a direct route yet, send our own challenged Ping
-                    // to `from` so we prove two-way reachability before locking `direct_active`.
-                    if peer.direct_active.is_none() {
+                    // to `from` (rate-limited to avoid 2x reflection amplification).
+                    if peer.direct_active.is_none()
+                        && peer.can_challenge(now, REACTIVE_CHALLENGE_MIN_US)
+                    {
                         let challenge = next_prf_nonce(&prf_key, &mut prf_counter);
-                        peer.record_nonce(challenge);
+                        peer.record_nonce(challenge, Some(from));
+                        peer.last_challenge_at = Some(now);
                         let ping = peer
                             .crypto
                             .make_punch(PUNCH_PING, peer.wire_peer_id, challenge);
                         replies.push((from, ping.to_vec()));
                     }
                 }
-                // Promote `direct_active` ONLY when the remote peer echoes one of our
-                // pending challenge nonces (proves two-way reachability of `from`).
-                PUNCH_PONG if peer.consume_nonce(nonce) => {
+                // Promote or migrate `direct_active` ONLY when the remote peer echoes one
+                // of our pending challenge nonces from the matching address.
+                PUNCH_PONG if peer.consume_nonce(nonce, from) => {
                     peer.direct_active = Some(from);
                     peer.route = RouteKind::Direct(from);
                     peer.next_punch_at = None;
@@ -877,14 +901,24 @@ impl RelayEngine {
         let Some(plaintext) = peer.crypto.open(bytes) else {
             return;
         };
-        // Never overwrite an already-validated `direct_active` on a passive packet;
-        // if no route is active yet, trigger a challenged probe to validate `from`.
+        // Never overwrite `direct_active` on a passive packet; if the peer has no
+        // route yet or its NAT rebound to a new address, send a rate-limited
+        // challenge PING pinned to `from` and switch only once PONG returns.
         let mut probe_reply = None;
-        if peer.direct_active.is_none() && peer.direct_candidates.contains(&from) {
+        let should_challenge = match peer.direct_active {
+            None => {
+                peer.direct_candidates.contains(&from)
+                    && peer.can_challenge(now, REACTIVE_CHALLENGE_MIN_US)
+            }
+            Some(active) if active != from => peer.can_challenge(now, MIGRATION_CHALLENGE_MIN_US),
+            Some(_) => false,
+        };
+        if should_challenge {
             let prf_key = *self.prf_key;
             let mut prf_counter = self.prf_counter;
             let challenge = next_prf_nonce(&prf_key, &mut prf_counter);
-            peer.record_nonce(challenge);
+            peer.record_nonce(challenge, Some(from));
+            peer.last_challenge_at = Some(now);
             probe_reply = Some((
                 from,
                 peer.crypto

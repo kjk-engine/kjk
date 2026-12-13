@@ -246,20 +246,26 @@ Co-op on top of it (seats and bodies, holds, save copies): `COOP.md`.
   (`launcher/build.rs`); `--no-default-features --features probes` builds
   without it, and so does the release (`cargo xtask dist`, docs/RELEASE.md),
   which ships no Valve code.
-- **By join code (`io::relay`, the `relay` feature, on by default)**:
+- **By join code (`io::relay`, the `relay` feature, on by default and included in release packages)**:
   beside UDP and Steam, a host opens a short room code (`XXX-XXX`, e.g.
   `K7P-4MX`) backed by the $0 Cloudflare STUN-only signaling Worker in
   `services/relay-signal/` (`https://relay.kjkengine.com`, running on
   Cloudflare Workers Free Plan). The Worker only swaps STUN/LAN UDP candidates
-  and ephemeral X25519 public keys using 20-second HTTP long-polling (~1
-  SQLite write per 90 minutes); zero gameplay traffic touches it, and no TURN
-  relay is used. Both peers discover their public UDP endpoint via
-  `stun.cloudflare.com:3478` (no port forwarding required) and perform
-  directional challenge-nonce UDP hole-punching (`KJKP`). Every `Peer::Relay`
-  datagram (`KJKE`) is end-to-end encrypted (`X25519` + full-transcript
+  and ephemeral X25519 public keys via instant short-polls with adaptive
+  backoff (`1.5s -> 5s -> 15s`, paused while all guest seats are filled, zero
+  SQLite writes on polls, ~1 room TTL write per 90 minutes); zero gameplay
+  traffic touches it, and no TURN relay is used. Both peers discover their
+  public UDP endpoint via `stun.cloudflare.com:3478` (no port forwarding
+  required) and perform directional challenge-nonce UDP hole-punching (`KJKP`),
+  with challenged address migration if a NAT mapping rebinds mid-session. Every
+  `Peer::Relay` datagram (`KJKE`) is encrypted (`X25519` + full-transcript
   `BLAKE3` KDF + `ChaCha20-Poly1305` with a 64-packet anti-replay window).
-  Override the signaling URL with `KJK_RELAY_URL` / `--relay-url`, or disable
-  automatic menu-lobby join codes with `KJK_RELAY=0`.
+  Because public keys are exchanged via the signaling Worker without
+  out-of-band verification, encryption protects against network eavesdroppers
+  rather than a compromised signaling Worker, and joining reveals the host's
+  public/LAN IP candidates to anyone with the code. Override the signaling URL
+  with `KJK_RELAY_URL` / `--relay-url`, or disable automatic menu-lobby join
+  codes with `KJK_RELAY=0`.
 - Refused players are told why: another build, "Your KOTOR files do not match
   the host's. The override folder differs.", "the host's 3 seats are all taken". The data
   compared is each game's world groups alone

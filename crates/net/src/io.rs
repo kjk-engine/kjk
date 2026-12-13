@@ -144,6 +144,14 @@ impl Socket {
         None
     }
 
+    /// Shared handle reporting whether the hosted relay room is still alive.
+    pub fn relay_room_alive(&self) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        #[cfg(feature = "relay")]
+        return self.relay.as_ref().map(Relay::room_alive_handle);
+        #[cfg(not(feature = "relay"))]
+        None
+    }
+
     /// The UDP receive buffer the OS gave, where it was asked.
     pub fn recv_buffer(&self) -> Option<usize> {
         self.udp.as_ref()?.recv_buffer()
@@ -193,6 +201,11 @@ impl Socket {
             timeout.min(STEAM_POLL)
         } else {
             timeout
+        };
+        #[cfg(feature = "relay")]
+        let timeout = match self.relay.as_ref().and_then(Relay::next_timeout) {
+            Some(next) => timeout.min(next),
+            None => timeout,
         };
         #[cfg(feature = "relay")]
         let relay_sock = self.relay.as_ref().map(Relay::raw_socket);

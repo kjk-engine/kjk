@@ -2,14 +2,23 @@
 
 This Worker gives `kjk` short multiplayer join codes (`XXX-XXX`) with direct
 peer-to-peer UDP NAT hole-punching (`stun.cloudflare.com:3478`, free and
-unlimited) and end-to-end X25519 + ChaCha20-Poly1305 encryption.
+unlimited) and X25519 + ChaCha20-Poly1305 encryption.
 
-- **$0.00 billing guarantee:** No TURN server, no metered bandwidth, no secrets
-  required. Runs on **Cloudflare Workers Free Plan**, which hard-stops at
-  100,000 requests/day with zero overage billing.
+- **$0.00 billing guarantee (Workers Free Plan):** No TURN server, no metered
+  bandwidth, and no paid secrets. **Keep this Cloudflare account on the Workers
+  Free Plan**, which hard-stops at 100,000 requests/day with zero overage
+  billing. (Upgrading the account to Workers Paid removes the hard stop and
+  bills usage without a cap.)
 - **Zero gameplay traffic touches this Worker:** It only swaps STUN/LAN UDP
-  candidates and X25519 public keys during room setup, using 20-second HTTP
-  long-polling and ~1 SQLite write per 90 minutes per active room.
+  candidates and ephemeral X25519 public keys. Hosts use instant short-polls
+  with adaptive backoff (`1.5s -> 5s -> 15s`, paused completely while all seats
+  are filled), zero Durable Object wall-clock sleep, in-memory `ops` rate
+  limiting, and lazy room TTL writes (~1 SQLite write per 90 minutes).
+- **Threat model & privacy:** Public keys are exchanged through this Worker
+  without out-of-band fingerprint verification, so encryption protects against
+  passive/active eavesdroppers on the network path, **not** a compromised
+  signaling Worker. Joining a room also reveals the host's public IP and LAN IP
+  candidate to anyone holding the room code (treat join codes like invites).
 
 ---
 
@@ -28,14 +37,13 @@ Expected response:
 {"ok":true,"mode":"stun-only","stun":"stun.cloudflare.com:3478"}
 ```
 
-### Recommended Free Edge Protection (1 click in Cloudflare Dashboard)
-1. **If you previously created a TURN app or TURN secrets:** delete the TURN
-   app in Cloudflare Dashboard → **Realtime → TURN Server** and remove any old
-   secrets (`npx wrangler secret delete CF_TURN_KEY_ID` / `CF_TURN_API_TOKEN`).
-2. **Add a Free WAF Rate Limiting rule** on `kjkengine.com` → **Security → WAF → Rate limiting rules**:
-   - Match: Hostname equals `relay.kjkengine.com`
-   - Limit: e.g. `30 requests per 10 seconds` → **Block** (stopped at Cloudflare's edge before invoking the Worker).
-   - `workers_dev = false` is set in `wrangler.toml` so attackers cannot bypass your zone WAF via `*.workers.dev`.
+### Recommended Free Edge Protection (Cloudflare Dashboard)
+1. **Free WAF Rate Limiting rule** on `kjkengine.com` → **Security → Security rules → Rate limiting rule**:
+   - Match: **URI Path** starts with `/v1/rooms`
+   - Limit: `40 requests per 10 seconds` → **Block** for `10 seconds` (stopped at Cloudflare's edge before invoking the Worker).
+2. **Free WAF Custom rule** (blocks scanners/browsers missing the client header before invoking the Worker):
+   - Match: Hostname equals `relay.kjkengine.com` AND URI Path starts with `/v1/` AND `http.request.headers["x-kjk-relay"][0] ne "1"` → **Block**.
+3. `workers_dev = false` is set in `wrangler.toml` so attackers cannot bypass your zone WAF via `*.workers.dev`.
 
 ---
 

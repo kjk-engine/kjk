@@ -291,6 +291,8 @@ pub struct OpenNet {
     steam: Option<u64>,
     /// The host's short join code (`XXX-XXX`), where a relay is beside the socket.
     relay_code: Option<String>,
+    /// Shared flag cleared if the hosted signaling room expires or is revoked.
+    relay_room_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Each lobby slot's simulation seat when the game starts
     /// (`seat_slots`); empty keeps each slot in the seat of its number.
     seats: Vec<(usize, Seat)>,
@@ -329,6 +331,7 @@ impl OpenNet {
         let recv_buffer = socket.inner().recv_buffer();
         let steam = socket.inner().steam_id();
         let relay_code = socket.inner().relay_code().map(str::to_string);
+        let relay_room_alive = socket.inner().relay_room_alive();
         let hosted = Arc::new(Mutex::new(Hosted {
             server,
             host_end,
@@ -349,6 +352,7 @@ impl OpenNet {
             recv_buffer,
             steam,
             relay_code,
+            relay_room_alive,
             seats: Vec::new(),
         })
     }
@@ -373,8 +377,16 @@ impl OpenNet {
         self.steam.is_some()
     }
 
-    /// The room's join code (`XXX-XXX`), where a relay is beside the socket.
+    /// The room's join code (`XXX-XXX`), where a relay is beside the socket
+    /// and the signaling room is still active.
     pub fn relay_code(&self) -> Option<&str> {
+        if self
+            .relay_room_alive
+            .as_ref()
+            .is_some_and(|alive| !alive.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return None;
+        }
         self.relay_code.as_deref()
     }
 

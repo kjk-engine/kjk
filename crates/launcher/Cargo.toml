@@ -95,7 +95,7 @@ probes = [
 editor_tools = ["collision/audit"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
 steam = ["game/steam"]
-# Hosting and joining by short room code (`game/relay`: STUN + Cloudflare TURN).
+# Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).
 relay = ["game/relay"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
 dlss = ["game/dlss"]

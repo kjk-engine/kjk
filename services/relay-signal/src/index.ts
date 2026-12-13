@@ -4,8 +4,9 @@
 // Zero TURN billing risk, zero gameplay traffic:
 // 1. Issues short join codes (`XXX-XXX`) backed by a per-room SQLite Durable Object.
 // 2. Exchanges STUN/LAN UDP address candidates and ephemeral X25519 public keys.
-// 3. Uses HTTP long-polling (up to 25s) and lazy TTL writes (~1 SQLite write per
-//    90 min) so hundreds of host-hours/day fit inside Cloudflare's $0 Free plan.
+// 3. Uses instant short-polls (no DO wall-clock sleep), in-memory ops rate limits,
+//    and lazy room TTL writes (~1 SQLite write per 90 min) to maximize capacity
+//    within Cloudflare's Workers Free Plan ($0 hard-stopped daily limits).
 
 export interface Env {
   RELAY_ROOM: DurableObjectNamespace;
@@ -31,7 +32,8 @@ const CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
 const MAX_CANDIDATES = 8;
 const MAX_BODY_BYTES = 4096;
 const PUBKEY_HEX_LEN = 64;
-const MAX_LONG_POLL_SECS = 25;
+const UNREADY_GUEST_TTL_SECS = 30;
+const MAX_LIFETIME_JOINS_PER_ROOM = 256;
 const REQUIRED_CLIENT_HEADER = "x-kjk-relay";
 
 function parsePositiveInt(raw: string | undefined, fallback: number): number {
@@ -50,8 +52,15 @@ function jsonResponse(body: unknown, status = 200): Response {
   });
 }
 
-function errorResponse(status: number, error: string): Response {
-  return jsonResponse({ error }, status);
+function errorResponse(status: number, error: string, retryAfterSeconds?: number): Response {
+  const headers: Record<string, string> = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  };
+  if (retryAfterSeconds !== undefined && retryAfterSeconds > 0) {
+    headers["retry-after"] = String(Math.ceil(retryAfterSeconds));
+  }
+  return new Response(JSON.stringify({ error }), { status, headers });
 }
 
 export function normalizeCode(raw: string): string | null {
@@ -244,15 +253,49 @@ async function readBoundedJson(request: Request): Promise<Record<string, unknown
   const lenHeader = request.headers.get("content-length");
   if (lenHeader) {
     const declared = Number.parseInt(lenHeader, 10);
-    if (!Number.isFinite(declared) || declared > MAX_BODY_BYTES) return null;
+    if (!Number.isFinite(declared) || declared < 0 || declared > MAX_BODY_BYTES) return null;
+  }
+  let bytes: Uint8Array;
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value) continue;
+        total += value.byteLength;
+        if (total > MAX_BODY_BYTES) {
+          await reader.cancel().catch(() => {});
+          return null;
+        }
+        chunks.push(value);
+      }
+    } catch {
+      return null;
+    }
+    bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+  } else {
+    try {
+      const buf = await request.arrayBuffer();
+      if (buf.byteLength > MAX_BODY_BYTES) return null;
+      bytes = new Uint8Array(buf);
+    } catch {
+      return null;
+    }
   }
   let text: string;
   try {
-    text = await request.text();
+    text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
   } catch {
     return null;
   }
-  if (text.length > MAX_BODY_BYTES) return null;
   try {
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
@@ -269,16 +312,23 @@ async function checkQuota(
   env: Env,
   bucket: string,
   limit: number,
-  windowSeconds: number
-): Promise<boolean> {
+  windowSeconds: number,
+  persist: boolean
+): Promise<{ ok: boolean; retryAfter?: number }> {
   const id = env.QUOTA_GUARD.idFromName(bucket);
   const stub = env.QUOTA_GUARD.get(id);
   const res = await stub.fetch("https://quota.internal/consume", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ bucket, limit, window_seconds: windowSeconds }),
+    body: JSON.stringify({ bucket, limit, window_seconds: windowSeconds, persist }),
   });
-  return res.ok;
+  if (res.ok) return { ok: true };
+  const retryRaw = res.headers.get("retry-after");
+  const retryParsed = retryRaw ? Number.parseInt(retryRaw, 10) : NaN;
+  return {
+    ok: false,
+    retryAfter: Number.isFinite(retryParsed) && retryParsed > 0 ? retryParsed : undefined,
+  };
 }
 
 function stunIceConfig(env: Env): IceConfig {
@@ -307,8 +357,13 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
   if (method === "POST" && path === "/v1/rooms") {
     const maxRooms = parsePositiveInt(env.MAX_ROOMS_PER_IP_PER_HOUR, 10);
-    if (!(await checkQuota(env, `create:${ip}`, maxRooms, 3600))) {
-      return errorResponse(429, "too many rooms created from this address; try again later");
+    const quota = await checkQuota(env, `create:${ip}`, maxRooms, 3600, true);
+    if (!quota.ok) {
+      return errorResponse(
+        429,
+        "too many rooms created from this address; try again later",
+        quota.retryAfter
+      );
     }
 
     const roomTtl = parsePositiveInt(env.ROOM_TTL_SECONDS, 10800);
@@ -363,8 +418,13 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
 
   if (method === "POST" && rest === "join") {
     const maxJoins = parsePositiveInt(env.MAX_JOINS_PER_IP_PER_HOUR, 30);
-    if (!(await checkQuota(env, `join:${ip}`, maxJoins, 3600))) {
-      return errorResponse(429, "too many join attempts from this address; try again later");
+    const quota = await checkQuota(env, `join:${ip}`, maxJoins, 3600, true);
+    if (!quota.ok) {
+      return errorResponse(
+        429,
+        "too many join attempts from this address; try again later",
+        quota.retryAfter
+      );
     }
 
     const roomStub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(code));
@@ -390,14 +450,20 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   }
 
   // All remaining routes require a 64-hex bearer token AND per-IP rate limiting
-  // BEFORE waking any RelayRoom Durable Object.
+  // BEFORE waking any RelayRoom Durable Object. `ops` buckets stay in-memory so
+  // polls perform zero SQLite writes.
   const token = bearerToken(request);
   if (!token) {
     return errorResponse(401, "missing or malformed bearer token");
   }
-  const maxOps = parsePositiveInt(env.MAX_OPS_PER_IP_PER_HOUR, 600);
-  if (!(await checkQuota(env, `ops:${ip}`, maxOps, 3600))) {
-    return errorResponse(429, "too many relay requests from this address; try again later");
+  const maxOps = parsePositiveInt(env.MAX_OPS_PER_IP_PER_HOUR, 1200);
+  const opsQuota = await checkQuota(env, `ops:${ip}`, maxOps, 3600, false);
+  if (!opsQuota.ok) {
+    return errorResponse(
+      429,
+      "too many relay requests from this address; try again later",
+      opsQuota.retryAfter
+    );
   }
 
   const roomStub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(code));
@@ -458,12 +524,6 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     if (!Number.isSafeInteger(after) || after < 0) {
       return errorResponse(400, "invalid after cursor");
     }
-    const waitRaw = url.searchParams.get("wait") || "0";
-    const waitParsed = Number.parseInt(waitRaw, 10);
-    const waitSeconds =
-      Number.isFinite(waitParsed) && waitParsed > 0
-        ? Math.min(waitParsed, MAX_LONG_POLL_SECS)
-        : 0;
     const roomTtl = parsePositiveInt(env.ROOM_TTL_SECONDS, 10800);
     return roomStub.fetch("https://room.internal/poll", {
       method: "POST",
@@ -471,7 +531,6 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
       body: JSON.stringify({
         host_token: token,
         after,
-        wait_seconds: waitSeconds,
         ttl_seconds: roomTtl,
       }),
     });
@@ -495,6 +554,8 @@ interface RoomRecord {
   host_candidates: Candidate[];
   expires_at: number;
   next_guest_id: number;
+  next_ready_seq: number;
+  active_guest_ids: number[];
 }
 
 interface GuestRecord {
@@ -503,34 +564,42 @@ interface GuestRecord {
   pubkey: string | null;
   candidates: Candidate[];
   ready: boolean;
+  ready_seq: number;
+  created_at: number;
 }
 
 export class RelayRoom {
   private storage: DurableObjectStorage;
   private cachedRoom: RoomRecord | null | undefined = undefined;
   private cachedGuests = new Map<number, GuestRecord>();
-  private pollWaiters: Array<() => void> = [];
+  private ackedSeq = 0;
 
   constructor(state: DurableObjectState) {
     this.storage = state.storage;
   }
 
-  private wakeWaiters(): void {
-    const list = this.pollWaiters;
-    this.pollWaiters = [];
-    for (const wake of list) wake();
-  }
-
   private async loadRoom(now: number): Promise<RoomRecord | null> {
     if (this.cachedRoom === undefined) {
       const stored = await this.storage.get<RoomRecord>("room");
+      if (stored) {
+        // Backfill fields for rooms persisted before schema additions.
+        if (!Number.isFinite(stored.next_ready_seq) || stored.next_ready_seq < 1) {
+          stored.next_ready_seq = 1;
+        }
+        if (!Array.isArray(stored.active_guest_ids)) {
+          stored.active_guest_ids = [];
+          for (let id = 1; id < stored.next_guest_id; id++) {
+            stored.active_guest_ids.push(id);
+          }
+        }
+      }
       this.cachedRoom = stored ?? null;
     }
     if (this.cachedRoom && this.cachedRoom.expires_at <= now) {
       await this.storage.deleteAll();
       this.cachedRoom = null;
       this.cachedGuests.clear();
-      this.wakeWaiters();
+      this.ackedSeq = 0;
     }
     return this.cachedRoom;
   }
@@ -547,17 +616,24 @@ export class RelayRoom {
   }
 
   private async readyGuestsAfter(room: RoomRecord, after: number) {
-    const guests: Array<{ guest_id: number; pubkey: string; candidates: Candidate[] }> = [];
-    for (let id = after + 1; id < room.next_guest_id; id++) {
+    const guests: Array<{
+      guest_id: number;
+      ready_seq: number;
+      pubkey: string;
+      candidates: Candidate[];
+    }> = [];
+    for (const id of room.active_guest_ids) {
       const guest = await this.loadGuest(id);
-      if (guest && guest.ready && guest.pubkey) {
+      if (guest && guest.ready && guest.pubkey && guest.ready_seq > after) {
         guests.push({
           guest_id: guest.guest_id,
+          ready_seq: guest.ready_seq,
           pubkey: guest.pubkey,
           candidates: guest.candidates,
         });
       }
     }
+    guests.sort((a, b) => a.ready_seq - b.ready_seq);
     return guests;
   }
 
@@ -582,6 +658,8 @@ export class RelayRoom {
         host_candidates: [],
         expires_at: now + body.ttl_seconds,
         next_guest_id: 1,
+        next_ready_seq: 1,
+        active_guest_ids: [],
       };
       const created = await this.storage.transaction(async (txn) => {
         const prev = await txn.get<RoomRecord>("room");
@@ -604,6 +682,7 @@ export class RelayRoom {
       }
       this.cachedRoom = record;
       this.cachedGuests.clear();
+      this.ackedSeq = 0;
       return jsonResponse({ ok: true }, 201);
     }
 
@@ -645,22 +724,54 @@ export class RelayRoom {
       if (!room.host_pubkey) {
         return errorResponse(409, "host is still initializing; retry shortly");
       }
-      if (room.next_guest_id > body.max_guests) {
-        return errorResponse(429, "room has reached its join attempt limit");
+      if (room.next_guest_id > MAX_LIFETIME_JOINS_PER_ROOM) {
+        return errorResponse(409, "room is closed to new joins");
       }
+
+      // Prune expired unready guests (>30s) and already-delivered guests so a
+      // griefer or long session with reconnects cannot permanently wedge the room.
+      const keptIds: number[] = [];
+      const expiredIds: number[] = [];
+      for (const id of room.active_guest_ids) {
+        const g = await this.loadGuest(id);
+        if (!g) continue;
+        const expiredUnready = !g.ready && now - g.created_at > UNREADY_GUEST_TTL_SECS;
+        const delivered = g.ready && g.ready_seq > 0 && g.ready_seq <= this.ackedSeq;
+        if (expiredUnready || delivered) {
+          expiredIds.push(id);
+        } else {
+          keptIds.push(id);
+        }
+      }
+
+      if (keptIds.length >= body.max_guests) {
+        return errorResponse(409, "room is full");
+      }
+
       const guestId = room.next_guest_id;
       room.next_guest_id += 1;
+      keptIds.push(guestId);
+      room.active_guest_ids = keptIds;
+
       const guest: GuestRecord = {
         guest_id: guestId,
         guest_token: body.guest_token,
         pubkey: null,
         candidates: [],
         ready: false,
+        ready_seq: 0,
+        created_at: now,
       };
       await this.storage.transaction(async (txn) => {
+        if (expiredIds.length > 0) {
+          await txn.delete(expiredIds.map((id) => `guest:${id}`));
+        }
         await txn.put("room", room);
         await txn.put(`guest:${guestId}`, guest);
       });
+      for (const id of expiredIds) {
+        this.cachedGuests.delete(id);
+      }
       this.cachedRoom = room;
       this.cachedGuests.set(guestId, guest);
       return jsonResponse({
@@ -682,12 +793,20 @@ export class RelayRoom {
       if (!guest || !constantTimeEqual(guest.guest_token, body.guest_token)) {
         return errorResponse(403, "invalid room or token");
       }
+      if (!guest.ready && now - guest.created_at > UNREADY_GUEST_TTL_SECS) {
+        return errorResponse(403, "join slot expired; retry joining");
+      }
       guest.pubkey = body.pubkey;
       guest.candidates = body.candidates;
       guest.ready = true;
-      await this.storage.put(`guest:${body.guest_id}`, guest);
+      guest.ready_seq = room.next_ready_seq;
+      room.next_ready_seq += 1;
+      await this.storage.transaction(async (txn) => {
+        await txn.put("room", room);
+        await txn.put(`guest:${body.guest_id}`, guest);
+      });
+      this.cachedRoom = room;
       this.cachedGuests.set(body.guest_id, guest);
-      this.wakeWaiters();
       return jsonResponse({ ok: true });
     }
 
@@ -695,11 +814,14 @@ export class RelayRoom {
       const body = (await request.json()) as {
         host_token: string;
         after: number;
-        wait_seconds: number;
         ttl_seconds: number;
       };
       if (!constantTimeEqual(room.host_token, body.host_token)) {
         return errorResponse(403, "invalid room or token");
+      }
+
+      if (body.after > this.ackedSeq) {
+        this.ackedSeq = body.after;
       }
 
       // Only extend persisted TTL when less than half remains (~1 write / 90 min).
@@ -712,27 +834,12 @@ export class RelayRoom {
         this.cachedRoom = room;
       }
 
-      let guests = await this.readyGuestsAfter(room, body.after);
-      if (guests.length === 0 && body.wait_seconds > 0) {
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(() => {
-            this.pollWaiters = this.pollWaiters.filter((fn) => fn !== onWake);
-            resolve();
-          }, body.wait_seconds * 1000);
-          const onWake = () => {
-            clearTimeout(timer);
-            resolve();
-          };
-          this.pollWaiters.push(onWake);
-        });
-        const current = await this.loadRoom(Math.floor(Date.now() / 1000));
-        guests = current ? await this.readyGuestsAfter(current, body.after) : [];
-      }
-
-      const nowAfter = Math.floor(Date.now() / 1000);
+      const guests = await this.readyGuestsAfter(room, body.after);
+      const cursor = guests.reduce((max, g) => Math.max(max, g.ready_seq), body.after);
       return jsonResponse({
         guests,
-        expires_in: Math.max(0, room.expires_at - nowAfter),
+        cursor,
+        expires_in: Math.max(0, room.expires_at - now),
       });
     }
 
@@ -744,7 +851,7 @@ export class RelayRoom {
       await this.storage.deleteAll();
       this.cachedRoom = null;
       this.cachedGuests.clear();
-      this.wakeWaiters();
+      this.ackedSeq = 0;
       return jsonResponse({ ok: true });
     }
 
@@ -758,7 +865,7 @@ export class RelayRoom {
       await this.storage.deleteAll();
       this.cachedRoom = null;
       this.cachedGuests.clear();
-      this.wakeWaiters();
+      this.ackedSeq = 0;
     }
   }
 }
@@ -781,10 +888,12 @@ export class QuotaGuard {
       bucket: string;
       limit: number;
       window_seconds: number;
+      persist?: boolean;
     };
+    const persist = body.persist !== false;
     const now = Math.floor(Date.now() / 1000);
     if (this.cached === undefined) {
-      this.cached = (await this.storage.get<QuotaState>("state")) ?? null;
+      this.cached = persist ? ((await this.storage.get<QuotaState>("state")) ?? null) : null;
     }
 
     let state: QuotaState;
@@ -797,16 +906,19 @@ export class QuotaGuard {
     }
 
     if (state.count >= body.limit) {
-      return errorResponse(429, "quota exceeded");
+      const retryAfter = Math.max(1, state.window_start + body.window_seconds - now);
+      return errorResponse(429, "quota exceeded", retryAfter);
     }
 
     state.count += 1;
-    await this.storage.transaction(async (txn) => {
-      await txn.put("state", state);
-      if (isNewWindow) {
-        await txn.setAlarm((state.window_start + body.window_seconds + 60) * 1000);
-      }
-    });
+    if (persist) {
+      await this.storage.transaction(async (txn) => {
+        await txn.put("state", state);
+        if (isNewWindow) {
+          await txn.setAlarm((state.window_start + body.window_seconds + 60) * 1000);
+        }
+      });
+    }
     this.cached = state;
     return jsonResponse({ ok: true, remaining: body.limit - state.count });
   }

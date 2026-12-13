@@ -298,5 +298,60 @@ pub fn probes() -> Probes {
         ),
     );
 
+    // 7. NAT rebind / address migration: authenticated app packet from a new port triggers a
+    //    pinned challenge PING, does NOT immediately switch route, and migrates only after the
+    //    verified PONG returns from that exact new port.
+    t = t.plus(2_000_000);
+    let rebound_guest: SocketAddr = "198.51.100.77:59999".parse().expect("addr");
+    guest.send_app(t, code_id, b"after-rebind");
+    while let Some((to, pkt)) = guest.poll_udp_out() {
+        if to == host_addr {
+            host.on_udp(t, rebound_guest, &pkt);
+        }
+    }
+    // Payload is decrypted immediately, but route stays on old address until PONG confirms!
+    let rebind_payload = host.recv_app();
+    let stayed_before_pong = host.peer_route(1) == Some(RouteKind::Direct(guest_addr));
+    // Relay the challenge PING from host to guest, and return PONG from rebound_guest
+    let mut saw_challenge = false;
+    while let Some((to, pkt)) = host.poll_udp_out() {
+        if to == rebound_guest {
+            saw_challenge = true;
+            guest.on_udp(t, host_addr, &pkt);
+        }
+    }
+    // First test that replaying the PONG from a spoofed address does NOT migrate!
+    let mut guest_pongs = Vec::new();
+    while let Some((to, pkt)) = guest.poll_udp_out() {
+        if to == host_addr {
+            guest_pongs.push(pkt);
+        }
+    }
+    for pkt in &guest_pongs {
+        host.on_udp(t, spoof_addr, pkt);
+    }
+    let spoof_migration_blocked = host.peer_route(1) == Some(RouteKind::Direct(guest_addr));
+    for pkt in &guest_pongs {
+        host.on_udp(t, rebound_guest, pkt);
+    }
+    let migrated_after_pong = host.peer_route(1) == Some(RouteKind::Direct(rebound_guest));
+
+    probes.check(
+        "relay: NAT rebind migrates Direct route only after pinned challenge Pong",
+        "decrypts rebound packet, challenges new addr, blocks spoofed Pong, migrates on verified Pong",
+        rebind_payload
+            .as_ref()
+            .map(|d| d.bytes.as_slice())
+            == Some(b"after-rebind")
+            && stayed_before_pong
+            && saw_challenge
+            && spoof_migration_blocked
+            && migrated_after_pong,
+        format!(
+            "stayed={stayed_before_pong} challenge={saw_challenge} spoof_blocked={spoof_migration_blocked} migrated={migrated_after_pong} route={:?}",
+            host.peer_route(1)
+        ),
+    );
+
     probes
 }

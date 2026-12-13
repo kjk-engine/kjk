@@ -561,10 +561,14 @@ impl LobbyHost {
 
     /// The lobby as this host's screen shows it.
     pub fn view(&self) -> LobbyView {
+        let join_code = self.net.as_ref().map_or_else(
+            || self.join_code.clone(),
+            |net| net.relay_code().map(str::to_string),
+        );
         LobbyView {
             host: true,
             address: self.address.clone(),
-            join_code: self.join_code.clone(),
+            join_code,
             steam: self.steam,
             ..view(&self.lobby, 0)
         }
