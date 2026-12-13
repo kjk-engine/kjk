@@ -2078,7 +2078,7 @@ impl OdysseyMaterial {
 /// `as_bind_group` adds for ray queries are not among them. A bind group
 /// with no handle in its bindings is never made anew, so the material keeps
 /// the buffers it was prepared with, as it did on Bevy 0.19.
-fn owned_bindings(
+pub(crate) fn owned_bindings(
     builder: BindGroupBuilder,
     shader_buffers: &RenderAssets<GpuShaderBuffer>,
 ) -> BindingResources {

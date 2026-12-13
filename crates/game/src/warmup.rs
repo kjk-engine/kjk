@@ -500,7 +500,7 @@ fn spawn_pair_stand_ins(
     let mut glow_cache: HashMap<usize, Handle<GlowMaterial>> = HashMap::new();
     let mut refraction_handle: Option<Handle<RefractionMaterial>> = None;
     let mut heat_haze_handle: Option<Handle<HeatHazeMaterial>> = None;
-    let mut grass_cache: HashMap<bool, Handle<GrassMaterial>> = HashMap::new();
+    let mut grass_cache: HashMap<(bool, bool), Handle<GrassMaterial>> = HashMap::new();
 
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
@@ -551,21 +551,33 @@ fn spawn_pair_stand_ins(
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
-            ["grass", motion, topo, skinned, attrs] => {
-                let (Some(motion), Some(sample)) =
-                    (parse_bool_flag(motion), get_shape(topo, skinned, attrs))
-                else {
+            ["grass", kind, topo, skinned, attrs] => {
+                // 0 the patch, 1 its motion twin, 2 the patch on the Ultra
+                // path (`grass::GrassContact`).
+                let (Some((motion, contact)), Some(sample)) = (
+                    match *kind {
+                        "0" => Some((false, false)),
+                        "1" => Some((true, false)),
+                        "2" => Some((false, true)),
+                        _ => None,
+                    },
+                    get_shape(topo, skinned, attrs),
+                ) else {
                     continue;
                 };
                 let handle = grass_cache
-                    .entry(motion)
+                    .entry((motion, contact))
                     .or_insert_with(|| {
                         materials.grass.add(GrassMaterial {
                             params: GrassParams::default(),
                             art: None,
                             lightmap: None,
                             clock: crate::grass::CLOCK,
+                            probes: crate::light_probes::AREA_PROBES,
+                            lights: crate::material::AREA_LIGHTS,
                             motion,
+                            contact,
+                            shaped: None,
                         })
                     })
                     .clone();
@@ -799,6 +811,7 @@ fn collect_pairs<'a>(
         if let Some(shape) = shape_line(read, &mesh.0, skin) {
             push(format!("grass 0 {shape}"));
             push(format!("grass 1 {shape}"));
+            push(format!("grass 2 {shape}"));
         }
     }
     // A blade drawn as a capsule (`saber_capsule`) may light in any scene.
@@ -1291,7 +1304,7 @@ fn facts(compiled: Res<Compiled>, mut facts: ResMut<console::DumpFacts>) {
 
 /// The vertex attributes a remembered layout can name: those the scene's
 /// meshes are made of.
-const ATTRIBUTES: [(&str, MeshVertexAttribute); 10] = [
+const ATTRIBUTES: [(&str, MeshVertexAttribute); 11] = [
     ("position", Mesh::ATTRIBUTE_POSITION),
     ("normal", Mesh::ATTRIBUTE_NORMAL),
     ("uv0", Mesh::ATTRIBUTE_UV_0),
@@ -1301,6 +1314,7 @@ const ATTRIBUTES: [(&str, MeshVertexAttribute); 10] = [
     ("weights", Mesh::ATTRIBUTE_JOINT_WEIGHT),
     ("sway", crate::grass::SWAY),
     ("base", crate::grass::BASE),
+    ("ground", crate::grass::GROUND),
     ("dangly", crate::dangly::SLOT),
 ];
 

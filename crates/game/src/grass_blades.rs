@@ -1,0 +1,1670 @@
+//! The Ultra path's grass shapes (step 4 of the Ultra grass plan in
+//! `docs/research/2026-12-12-youtube-grass-technique.md`).
+//!
+//! On the Ultra path (`grass::GrassContact`) a tuft can be drawn as more
+//! than KOTOR's one upright quad. An area with a flora file (`flora`) draws
+//! its layers of plants from the file's sheet: each tuft three curved cards
+//! cut from its plant's cell. For tests, `KJK_GRASS_BLADES` draws an area
+//! without a file in one of the first prototypes: crossed cards, curved
+//! cards cut from a new grass picture, small clumps of modelled blades, or
+//! blades made here with no picture. Those keep each tuft's quarter of the
+//! area's texture by the area's chances.
+//!
+//! A patch's mesh holds no data of its own. `grass.wesl` takes each vertex
+//! from two lists by the vertex's number: the patch's tufts
+//! (`tuft_list`) and the shapes a tuft can take (`shape_list`), so a tuft
+//! of a few hundred triangles costs a few bytes a vertex.
+
+use asset_odyssey::grass::Tuft;
+use asset_odyssey::texture::{Encoding, TextureIr};
+use bevy::asset::RenderAssetUsages;
+use bevy::mesh::{MeshVertexAttribute, PrimitiveTopology, VertexFormat};
+use bevy::prelude::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// The shapes a tuft can take on the Ultra path.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Shape {
+    /// Three of KOTOR's own quads, crossed.
+    Cross,
+    /// Three curved cards cut from a new grass picture (`cards.png`).
+    Cards,
+    /// Small clumps of modelled blades (`clumps.obj`, `clumps.png`).
+    Clumps,
+    /// Blades made here, with no picture.
+    Blades,
+}
+
+/// A prototype shape for an area without a flora file, asked for by
+/// `KJK_GRASS_BLADES` (`cross`, `cards`, `clumps` or `blades`); none
+/// otherwise, and the area draws KOTOR's quads.
+pub fn shape() -> Option<Shape> {
+    match std::env::var("KJK_GRASS_BLADES").ok().as_deref() {
+        Some("cards") => Some(Shape::Cards),
+        Some("cross") => Some(Shape::Cross),
+        Some("clumps") => Some(Shape::Clumps),
+        Some("blades") => Some(Shape::Blades),
+        _ => None,
+    }
+}
+
+/// The Grass Density setting (`settings::GRASS_DENSITY`), as the next area
+/// loaded reads it.
+static DENSITY: AtomicU32 = AtomicU32::new(0x3f80_0000);
+
+/// Takes the Grass Density setting for the next area loaded.
+pub fn set_density(density: f32) {
+    DENSITY.store(density.clamp(0.25, 8.0).to_bits(), Ordering::Relaxed);
+}
+
+/// The Grass Density setting (1 Normal, 2 Dense, 4 Very Dense), or
+/// `KJK_GRASS_DENSITY` for a test.
+pub fn setting() -> f32 {
+    std::env::var("KJK_GRASS_DENSITY")
+        .ok()
+        .and_then(|value| value.parse::<f32>().ok())
+        .filter(|factor| *factor > 0.0)
+        .unwrap_or_else(|| f32::from_bits(DENSITY.load(Ordering::Relaxed)))
+}
+
+/// How many times the area's density a prototype shape's tufts are placed
+/// at, for an area whose grass texture is `texture`. `None` when no
+/// prototype is asked for, or its art is missing.
+pub fn density(texture: &str) -> Option<f32> {
+    let shape = shape()?;
+    let needs = match shape {
+        Shape::Cross | Shape::Blades => None,
+        Shape::Cards => Some("cards.png"),
+        Shape::Clumps => Some("clumps.obj"),
+    };
+    if let Some(file) = needs {
+        art(texture, file)?;
+    }
+    Some(setting())
+}
+
+/// The new grass art `file` for the area grass texture `texture`:
+/// `<KJK_REMASTER>/grass/<texture>/<file>`, or `KJK_GRASS_ART/<file>` for a
+/// test. An area whose texture has no art draws KOTOR's quads.
+fn art(texture: &str, file: &str) -> Option<PathBuf> {
+    let path = match std::env::var_os("KJK_GRASS_ART").filter(|v| !v.is_empty()) {
+        Some(folder) => PathBuf::from(folder).join(file),
+        None => crate::look_file::root()?
+            .join("grass")
+            .join(texture.to_ascii_lowercase())
+            .join(file),
+    };
+    path.is_file().then_some(path)
+}
+
+/// A shaped patch's vertices: one attribute of 4 bytes, never read, which
+/// only gives the mesh its number of vertices.
+pub const SLOT: MeshVertexAttribute =
+    MeshVertexAttribute::new("GrassSlot", 988_540_920, VertexFormat::Float32);
+
+/// A mesh of `count` vertices that hold nothing (`grass.wesl` pulls them).
+pub fn blank_mesh(count: usize) -> Mesh {
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(SLOT, vec![0.0f32; count])
+}
+
+/// One vertex of a tuft's shape. `place` is across the ground in quads
+/// (x, y, before the tuft's turn) and up as a share of the tuft's height
+/// (z); `sway` its share of the wind's push; `uv` its place on the picture
+/// (on its quarter when the shape is quartered), v rising up the plant;
+/// `shade` the blade's own brightness.
+#[derive(Clone, Copy, Debug)]
+struct ShapeVertex {
+    place: Vec3,
+    sway: f32,
+    uv: Vec2,
+    shade: f32,
+    /// On a card that lies on the ground (the flora's `carpet_cell`).
+    ground: bool,
+}
+
+/// The shapes a tuft can take and how they are drawn.
+pub struct Shapes {
+    /// Every shape has this many vertices (a triangle list).
+    pub vertices: usize,
+    templates: Vec<Vec<ShapeVertex>>,
+    /// The picture is a sheet of this many cells across and down, one
+    /// kind of plant each, the shape's uv on its kind's cell; 0 when the
+    /// uv is on the whole picture.
+    columns: u32,
+    /// The shape samples a picture; else every texel is solid.
+    textured: bool,
+    /// Per kind of plant: how it is drawn (`KindGpu`).
+    kinds: Vec<KindGpu>,
+    /// The picture the shape samples, when not the area's.
+    pub art: Option<TextureIr>,
+}
+
+/// The most kinds of plant (`grass.wesl`'s `KINDS`).
+const KINDS: usize = crate::flora::MOST_KINDS;
+
+/// `KindGpu::flags`: a card lies on the ground under the plant
+/// (`carpet_cell`).
+const KIND_CARPET: u32 = 1;
+/// Far away, the plant is one flat card turned to the camera.
+const KIND_FLAT_FAR: u32 = 2;
+/// It fades with a dither between the camera and the main character.
+const KIND_CAMERA_FADE: u32 = 4;
+/// Its cards widen with the tuft's size, as they grow taller.
+const KIND_WIDEN: u32 = 8;
+
+/// A kind of plant as `grass.wesl`'s `Kind` reads it.
+#[derive(Clone, Copy, Debug)]
+struct KindGpu {
+    /// The colour multiplied in at the root and at the top.
+    low: Vec3,
+    high: Vec3,
+    /// The tuft's height as a share of quad × size.
+    height: f32,
+    /// Its colour in the map pictures, and how high its layer stands
+    /// (`flora::Height`, 0 to 3).
+    map: Vec3,
+    tier: f32,
+    /// Its cell of the sheet, its flags, and the carpet's cell.
+    cell: u32,
+    flags: u32,
+    carpet_cell: u32,
+    /// Whole to this distance from the camera (metres), gone at the next,
+    /// and flat from the third (0: never).
+    near_m: f32,
+    far_m: f32,
+    flat_m: f32,
+    /// Its cards' width against a quad.
+    width: f32,
+}
+
+/// KOTOR's grass is whole to 15 m and gone at 30 m (`grass::NEAR_M`,
+/// `FAR_M`).
+impl Default for KindGpu {
+    fn default() -> KindGpu {
+        KindGpu {
+            low: Vec3::ONE,
+            high: Vec3::ONE,
+            height: 1.0,
+            map: Vec3::ONE,
+            tier: 0.0,
+            cell: 0,
+            flags: 0,
+            carpet_cell: 0,
+            near_m: 15.0,
+            far_m: 30.0,
+            flat_m: 0.0,
+            width: 1.0,
+        }
+    }
+}
+
+/// What a quarter of a grass picture holds: the plant's height as a share
+/// of the quarter, and its mean colour low and high on the plant (stored
+/// values), and overall.
+#[derive(Clone, Copy, Debug)]
+struct Quarter {
+    fill: f32,
+    low: Vec3,
+    high: Vec3,
+    mean: Vec3,
+}
+
+/// The quarters of an RGBA8 picture whose row 0 is the plants' bottom (the
+/// grass texture's stored order), in the executable's order: lower left,
+/// lower right, upper left, upper right.
+fn quarters(rgba: &[u8], width: usize, height: usize) -> [Quarter; 4] {
+    std::array::from_fn(|q| {
+        let (qw, qh) = (width / 2, height / 2);
+        let (u0, v0) = ((q % 2) * qw, (q / 2) * qh);
+        let solid = |x: usize, y: usize| {
+            let i = ((v0 + y) * width + u0 + x) * 4;
+            (rgba[i + 3] > 102).then(|| {
+                Vec3::new(
+                    f32::from(rgba[i]),
+                    f32::from(rgba[i + 1]),
+                    f32::from(rgba[i + 2]),
+                ) / 255.0
+            })
+        };
+        let mut top = 0;
+        for y in 0..qh {
+            if (0..qw).any(|x| solid(x, y).is_some()) {
+                top = y + 1;
+            }
+        }
+        let fill = (top as f32 / qh.max(1) as f32).max(0.1);
+        let mean_of = |from: f32, to: f32| {
+            let (mut sum, mut count) = (Vec3::ZERO, 0.0);
+            for y in (from * top as f32) as usize..((to * top as f32) as usize).min(qh) {
+                for x in 0..qw {
+                    if let Some(c) = solid(x, y) {
+                        sum += c;
+                        count += 1.0;
+                    }
+                }
+            }
+            (count > 0.0).then(|| sum / count)
+        };
+        let mean = mean_of(0.0, 1.0).unwrap_or(Vec3::splat(0.35));
+        Quarter {
+            fill,
+            low: mean_of(0.0, 0.35).unwrap_or(mean),
+            high: mean_of(0.6, 1.0).unwrap_or(mean),
+            mean,
+        }
+    })
+}
+
+/// A texture's first level as RGBA8, rows in stored order.
+fn rgba_of(texture: &TextureIr) -> Option<Vec<u8>> {
+    let texture = if texture.encoding == Encoding::Rgba8 {
+        texture.clone()
+    } else {
+        texture.decoded()
+    };
+    texture.mips.first().cloned()
+}
+
+/// A PNG as an RGBA8 texture whose row 0 is the picture's bottom row, so
+/// that v rises up the picture as it rises up a KOTOR grass quad.
+fn picture(path: &std::path::Path) -> Option<TextureIr> {
+    let image = image::open(path)
+        .inspect_err(|why| warn!("grass art {}: {why}", path.display()))
+        .ok()?
+        .into_rgba8();
+    let (width, height) = image.dimensions();
+    let rows = image.into_raw();
+    let stride = width as usize * 4;
+    let mut flipped = Vec::with_capacity(rows.len());
+    for row in rows.chunks_exact(stride).rev() {
+        flipped.extend_from_slice(row);
+    }
+    Some(TextureIr {
+        width,
+        height,
+        encoding: Encoding::Rgba8,
+        mips: asset_odyssey::texture::made_mips(flipped, width as usize, height as usize),
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts {
+            alpha: true,
+            ..Default::default()
+        },
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    })
+}
+
+/// A little generator for the shapes made here, the same every run.
+struct Dice(u32);
+
+impl Dice {
+    fn unit(&mut self) -> f32 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 17;
+        self.0 ^= self.0 << 5;
+        (self.0 >> 8) as f32 / (1u32 << 24) as f32
+    }
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.unit()
+    }
+}
+
+/// A quad strip from `rows` (left, right) pairs, bottom first, as a
+/// triangle list.
+fn strip(rows: &[(ShapeVertex, ShapeVertex)], out: &mut Vec<ShapeVertex>) {
+    for pair in rows.windows(2) {
+        let ((a, b), (c, d)) = (pair[0], pair[1]);
+        out.extend([a, b, c, b, d, c]);
+    }
+}
+
+/// Half the width, in quads, of the card that lies on the ground under a
+/// base layer tuft.
+const CARPET_HALF: f32 = 0.3;
+
+/// A square card lying on the ground under the tuft, turned by `angle`,
+/// showing the carpet from above.
+fn carpet_card(angle: f32, out: &mut Vec<ShapeVertex>) {
+    let (along, side) = (
+        Vec2::from_angle(angle),
+        Vec2::from_angle(angle + std::f32::consts::FRAC_PI_2),
+    );
+    let at = |u: f32, v: f32| ShapeVertex {
+        place: ((along * (u * 2.0 - 1.0) + side * (v * 2.0 - 1.0)) * CARPET_HALF).extend(0.0),
+        sway: 0.0,
+        uv: Vec2::new(u, v),
+        shade: 1.0,
+        ground: true,
+    };
+    out.extend([
+        at(0.0, 0.0),
+        at(1.0, 0.0),
+        at(0.0, 1.0),
+        at(1.0, 0.0),
+        at(1.0, 1.0),
+        at(0.0, 1.0),
+    ]);
+}
+
+/// A card `width` quads wide, standing at `angle` through the tuft's
+/// point, in `rows` rows, its middle bowed out along its face by `bow`
+/// quads at the top, and leaning along its face by `lean`.
+fn card(angle: f32, width: f32, rows: usize, bow: f32, lean: f32, out: &mut Vec<ShapeVertex>) {
+    let along = Vec3::new(angle.cos(), angle.sin(), 0.0);
+    let face = Vec3::new(-angle.sin(), angle.cos(), 0.0);
+    let pairs: Vec<_> = (0..=rows)
+        .map(|row| {
+            let t = row as f32 / rows as f32;
+            let out_by = face * (bow * t * t + lean * t);
+            let at = |side: f32, u: f32| ShapeVertex {
+                place: along * side * width / 2.0 + out_by + Vec3::Z * t,
+                sway: t,
+                uv: Vec2::new(u, t),
+                shade: 1.0,
+                ground: false,
+            };
+            (at(-1.0, 0.0), at(1.0, 1.0))
+        })
+        .collect();
+    strip(&pairs, out);
+}
+
+/// One blade made here: from `root` (quads), `tall` of the tuft's height,
+/// `wide` quads at the root, bending out along `way` by `bend` quads at
+/// the tip, in `segments` segments to a point.
+#[allow(clippy::too_many_arguments)]
+fn blade(
+    root: Vec2,
+    way: Vec2,
+    tall: f32,
+    wide: f32,
+    bend: f32,
+    turn: f32,
+    segments: usize,
+    shade: f32,
+    out: &mut Vec<ShapeVertex>,
+) {
+    let flat = Vec3::new(turn.cos(), turn.sin(), 0.0);
+    let point = |t: f32| {
+        Vec3::new(root.x, root.y, 0.0)
+            + Vec3::new(way.x, way.y, 0.0) * bend * t.powf(1.7)
+            + Vec3::Z * tall * (t - 0.25 * bend * t * t)
+    };
+    let mut pairs = Vec::new();
+    for s in 0..segments {
+        let t = s as f32 / segments as f32;
+        let half = wide / 2.0 * (1.0 - t).powf(0.6);
+        let at = point(t);
+        let v = |side: f32| ShapeVertex {
+            place: at + flat * side * half,
+            sway: at.z,
+            uv: Vec2::new((side + 1.0) / 2.0, t),
+            shade,
+            ground: false,
+        };
+        pairs.push((v(-1.0), v(1.0)));
+    }
+    strip(&pairs, out);
+    let (left, right) = *pairs.last().expect("a blade has a segment");
+    let tip = point(1.0);
+    out.extend([
+        left,
+        right,
+        ShapeVertex {
+            place: tip,
+            sway: tip.z,
+            uv: Vec2::new(0.5, 1.0),
+            shade,
+            ground: false,
+        },
+    ]);
+}
+
+/// Every template padded to the longest with triangles of no area.
+fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>) {
+    let vertices = templates.iter().map(Vec::len).max().unwrap_or(0);
+    for template in &mut templates {
+        let last = template.last().copied().unwrap_or(ShapeVertex {
+            place: Vec3::ZERO,
+            sway: 0.0,
+            uv: Vec2::ZERO,
+            shade: 1.0,
+            ground: false,
+        });
+        template.resize(vertices, last);
+    }
+    (vertices, templates)
+}
+
+/// The clumps of `clumps.obj`: each object (`o`) a template, its triangles
+/// in the model's metres, Z up, standing on its lowest point. They are
+/// scaled so that the tallest stands 1 high and keeps its width.
+fn clumps(path: &std::path::Path) -> Option<Vec<Vec<ShapeVertex>>> {
+    let text = std::fs::read_to_string(path)
+        .inspect_err(|why| warn!("grass clumps {}: {why}", path.display()))
+        .ok()?;
+    let (mut points, mut uvs) = (Vec::<Vec3>::new(), Vec::<Vec2>::new());
+    let mut objects: Vec<Vec<(usize, usize)>> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split_whitespace();
+        let numbers = |words: std::str::SplitWhitespace| -> Vec<f32> {
+            words.filter_map(|w| w.parse().ok()).collect()
+        };
+        match words.next() {
+            Some("o") => objects.push(Vec::new()),
+            Some("v") => {
+                let n = numbers(words);
+                points.push(Vec3::new(n[0], n[1], n[2]));
+            }
+            Some("vt") => {
+                let n = numbers(words);
+                uvs.push(Vec2::new(n[0], n[1]));
+            }
+            Some("f") => {
+                let corners: Vec<(usize, usize)> = words
+                    .filter_map(|w| {
+                        let mut parts = w.split('/');
+                        let p = parts.next()?.parse::<usize>().ok()?;
+                        let t = parts.next()?.parse::<usize>().ok()?;
+                        Some((p - 1, t - 1))
+                    })
+                    .collect();
+                if objects.is_empty() {
+                    objects.push(Vec::new());
+                }
+                let object = objects.last_mut().expect("pushed above");
+                for k in 1..corners.len().saturating_sub(1) {
+                    object.extend([corners[0], corners[k], corners[k + 1]]);
+                }
+            }
+            _ => {}
+        }
+    }
+    let tallest = objects
+        .iter()
+        .map(|object| {
+            let zs = object.iter().map(|&(p, _)| points[p].z);
+            zs.clone().fold(f32::MIN, f32::max) - zs.fold(f32::MAX, f32::min)
+        })
+        .fold(0.0f32, f32::max)
+        .max(1e-3);
+    let templates: Vec<Vec<ShapeVertex>> = objects
+        .iter()
+        .filter(|object| !object.is_empty())
+        .map(|object| {
+            let low = object
+                .iter()
+                .map(|&(p, _)| points[p].z)
+                .fold(f32::MAX, f32::min);
+            let centre = object
+                .iter()
+                .map(|&(p, _)| points[p].truncate())
+                .sum::<Vec2>()
+                / object.len() as f32;
+            object
+                .iter()
+                .map(|&(p, t)| {
+                    let at = points[p];
+                    let up = (at.z - low) / tallest;
+                    ShapeVertex {
+                        // Across in heights: a tuft about 0.9 quads tall.
+                        place: ((at.truncate() - centre) / tallest * 0.9).extend(up),
+                        sway: up,
+                        uv: uvs.get(t).copied().unwrap_or(Vec2::ZERO),
+                        shade: 1.0,
+                        ground: false,
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    (!templates.is_empty()).then_some(templates)
+}
+
+/// Three curved cards through the tuft's point, cut from a sheet whose
+/// cells are as wide as they are tall (`flora`) or from a grass picture,
+/// with a card lying on the ground under the tuft when `carpet`; in six
+/// variations.
+fn curved_cards(dice: &mut Dice, square: bool, carpet: bool) -> Vec<Vec<ShapeVertex>> {
+    (0..6)
+        .map(|_| {
+            let mut out = Vec::new();
+            let start = dice.between(0.0, std::f32::consts::PI);
+            for k in 0..3 {
+                let angle =
+                    start + k as f32 * std::f32::consts::FRAC_PI_3 + dice.between(-0.2, 0.2);
+                let bow = dice.between(0.08, 0.22) * if k % 2 == 0 { 1.0 } else { -1.0 };
+                let wide = if square {
+                    dice.between(0.9, 1.0)
+                } else {
+                    dice.between(0.75, 0.95)
+                };
+                card(angle, wide, 3, bow, dice.between(-0.05, 0.05), &mut out);
+            }
+            if carpet {
+                carpet_card(dice.between(0.0, std::f32::consts::TAU), &mut out);
+            }
+            out
+        })
+        .collect()
+}
+
+impl Shapes {
+    /// The shapes of an area's flora (`flora::Flora`): curved cards cut
+    /// from the file's sheet, for an area whose own grass texture is `area`
+    /// and whose quads are `quad` metres. `None` when the sheet does not
+    /// read.
+    pub fn flora(flora: &crate::flora::Flora, area: &TextureIr, quad: f32) -> Option<Shapes> {
+        let rgba = rgba_of(area)?;
+        let own = quarters(&rgba, area.width as usize, area.height as usize);
+        let art = picture(&flora.sheet)?;
+        let mut dice = Dice(0x9e37_79b9);
+        let (vertices, templates) = padded(curved_cards(&mut dice, true, true));
+        // The whole sheet leans toward the area's colour, so its kinds keep
+        // their colours apart. A pastel kind keeps its hue: only the
+        // tint's brightness.
+        let whole = art_mean(&art);
+        let own_mean = own.iter().map(|q| q.mean).sum::<Vec3>() / 4.0;
+        let tint = toward(own_mean, whole, flora.toward_area);
+        let grey = Vec3::splat(flora.pastel_lift * tint.dot(Vec3::new(0.299, 0.587, 0.114)));
+        let mut kinds = vec![KindGpu::default(); KINDS];
+        for (i, kind) in flora.kinds.iter().enumerate() {
+            let colour = if kind.pastel { grey } else { tint };
+            kinds[i] = KindGpu {
+                low: colour,
+                high: colour,
+                height: flora.cell_m * kind.scale / quad.max(0.1),
+                map: Vec3::from_array(kind.map),
+                cell: kind.cell,
+                flags: if kind.carpet { KIND_CARPET } else { 0 },
+                carpet_cell: kind.carpet_cell.unwrap_or(flora.carpet_cell),
+                ..KindGpu::default()
+            };
+        }
+        Some(Shapes {
+            vertices,
+            templates,
+            columns: flora.columns,
+            textured: true,
+            kinds,
+            art: Some(art),
+        })
+    }
+
+    /// The kinds the tufts are drawn as: each plant a layer grows, with
+    /// the layer's distances and how it fades. Returns the shapes and, per
+    /// layer and plant (an index of `Flora::kinds`), the kind its tufts are
+    /// drawn as (`tuft_bytes`). Past `KINDS` in all, a plant is drawn as
+    /// the first kind.
+    pub fn with_layers(mut self, flora: &crate::flora::Flora, quad: f32) -> (Shapes, Vec<Vec<u8>>) {
+        let mut kinds = Vec::with_capacity(KINDS);
+        let mut slots = Vec::with_capacity(flora.layers.len());
+        for layer in &flora.layers {
+            let mut slot = vec![0u8; flora.kinds.len()];
+            for plant in layer.plants() {
+                if kinds.len() == KINDS {
+                    bevy::log::warn!("flora: more than {KINDS} plants in the layers");
+                    break;
+                }
+                let mut kind = self.kinds[usize::from(plant)];
+                kind.near_m = layer.fade_m.0;
+                kind.far_m = layer.fade_m.1;
+                kind.flat_m = layer.flat_from_m.unwrap_or(0.0);
+                kind.tier = layer.height as u32 as f32;
+                if layer.flat_from_m.is_some() {
+                    kind.flags |= KIND_FLAT_FAR;
+                }
+                if layer.camera_fade {
+                    kind.flags |= KIND_CAMERA_FADE;
+                }
+                if layer.widen {
+                    // As wide as its cell, against its height.
+                    kind.flags |= KIND_WIDEN;
+                    kind.width =
+                        flora.cell_m * flora.kinds[usize::from(plant)].scale / quad.max(0.1);
+                }
+                slot[usize::from(plant)] = kinds.len() as u8;
+                kinds.push(kind);
+            }
+            slots.push(slot);
+        }
+        kinds.resize(KINDS, KindGpu::default());
+        self.kinds = kinds;
+        (self, slots)
+    }
+
+    /// The shapes of the prototype `shape` for an area without a flora
+    /// file whose grass texture is `texture`.
+    pub fn new(shape: Shape, texture: &str, area: &TextureIr) -> Option<Shapes> {
+        let rgba = rgba_of(area)?;
+        let own = quarters(&rgba, area.width as usize, area.height as usize);
+        let mut dice = Dice(0x9e37_79b9);
+        let (templates, quartered, textured, art) = match shape {
+            Shape::Cards => {
+                let art = picture(&art(texture, "cards.png")?)?;
+                (curved_cards(&mut dice, false, false), true, true, Some(art))
+            }
+            Shape::Cross => {
+                let mut out = Vec::new();
+                for k in 0..3 {
+                    card(
+                        k as f32 * std::f32::consts::FRAC_PI_3,
+                        1.0,
+                        1,
+                        0.0,
+                        0.0,
+                        &mut out,
+                    );
+                }
+                (vec![out], true, true, None)
+            }
+            Shape::Clumps => {
+                let picture = picture(&art(texture, "clumps.png")?)?;
+                (
+                    clumps(&art(texture, "clumps.obj")?)?,
+                    false,
+                    true,
+                    Some(picture),
+                )
+            }
+            Shape::Blades => {
+                let templates = (0..8)
+                    .map(|_| {
+                        let mut out = Vec::new();
+                        let count = 14;
+                        for _ in 0..count {
+                            let r = 0.28 * dice.unit().sqrt();
+                            let a = dice.between(0.0, std::f32::consts::TAU);
+                            let root = Vec2::new(a.cos(), a.sin()) * r;
+                            let lean = dice.between(-0.6, 0.6);
+                            let way = Vec2::new((a + lean).cos(), (a + lean).sin());
+                            blade(
+                                root,
+                                way,
+                                dice.between(0.55, 1.0),
+                                dice.between(0.025, 0.045),
+                                dice.between(0.08, 0.38),
+                                dice.between(0.0, std::f32::consts::TAU),
+                                4,
+                                dice.between(0.8, 1.15),
+                                &mut out,
+                            );
+                        }
+                        out
+                    })
+                    .collect();
+                (templates, false, false, None)
+            }
+        };
+        let (vertices, templates) = padded(templates);
+        let art_quarters = art.as_ref().and_then(|art| {
+            let rgba = rgba_of(art)?;
+            Some(quarters(&rgba, art.width as usize, art.height as usize))
+        });
+        let mut kinds = vec![KindGpu::default(); KINDS];
+        for (v, kind) in kinds.iter_mut().enumerate().take(4) {
+            kind.cell = v as u32;
+            match (shape, &art_quarters) {
+                (Shape::Cross, _) => {}
+                (Shape::Cards, Some(art)) => {
+                    // The card stands so its plant is as tall as the
+                    // area's, and leans toward the area's colour.
+                    kind.height = own[v].fill / art[v].fill;
+                    kind.low = toward(own[v].mean, art[v].mean, TOWARD_AREA);
+                    kind.high = kind.low;
+                }
+                (Shape::Clumps, Some(_)) => {
+                    let whole = art_mean(art.as_ref().expect("clumps have art"));
+                    kind.height = own[v].fill;
+                    kind.low = toward(own[v].mean, whole, TOWARD_AREA);
+                    kind.high = kind.low;
+                }
+                _ => {
+                    kind.height = own[v].fill;
+                    kind.low = own[v].low;
+                    kind.high = own[v].high;
+                }
+            }
+        }
+        Some(Shapes {
+            vertices,
+            templates,
+            columns: if quartered { 2 } else { 0 },
+            textured,
+            kinds,
+            art,
+        })
+    }
+
+    /// The shapes as `grass.wesl`'s `shape_list` reads them.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut put = |values: &[f32]| {
+            for value in values {
+                out.extend(value.to_le_bytes());
+            }
+        };
+        put(&[
+            f32::from_bits(self.vertices as u32),
+            f32::from_bits(self.templates.len() as u32),
+            f32::from_bits(self.columns),
+            f32::from_bits(u32::from(self.textured)),
+        ]);
+        for k in &self.kinds {
+            put(&[k.low.x, k.low.y, k.low.z, k.height]);
+            put(&[k.high.x, k.high.y, k.high.z, 0.0]);
+            put(&[k.map.x, k.map.y, k.map.z, k.tier]);
+            put(&[
+                f32::from_bits(k.cell),
+                f32::from_bits(k.flags),
+                f32::from_bits(k.carpet_cell),
+                k.width,
+            ]);
+            put(&[
+                k.near_m * k.near_m,
+                k.far_m * k.far_m,
+                k.flat_m * k.flat_m,
+                0.0,
+            ]);
+        }
+        for template in &self.templates {
+            for v in template {
+                put(&[
+                    v.place.x,
+                    v.place.y,
+                    v.place.z,
+                    v.sway,
+                    v.uv.x,
+                    v.uv.y,
+                    v.shade,
+                    if v.ground { 1.0 } else { 0.0 },
+                ]);
+            }
+        }
+        out
+    }
+
+    /// A patch's tufts as `grass.wesl`'s `tuft_list` reads them, each with
+    /// its kind (`kinds`, an index of the shapes' kinds; the tuft's own
+    /// quarter of the area's texture when none), its ground light and its
+    /// colour where the patch is lit per tuft.
+    pub fn tuft_bytes(
+        &self,
+        tufts: &[Tuft],
+        ground: &[[f32; 3]],
+        colours: Option<&[[f32; 4]]>,
+        kinds: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let mut out = Vec::with_capacity(tufts.len() * 64);
+        let templates = self.templates.len().max(1) as u32;
+        // A test: every tuft of one kind (`KJK_GRASS_ONLY_VARIANT`).
+        let only = std::env::var("KJK_GRASS_ONLY_VARIANT")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok())
+            .filter(|v| usize::from(*v) < KINDS);
+        for (index, tuft) in tufts.iter().enumerate() {
+            let [x, y, z] = tuft.position;
+            let pick = (x.to_bits()
+                ^ y.to_bits().rotate_left(11)
+                ^ (index as u32).wrapping_mul(0x9e37_79b9))
+            .wrapping_mul(0x85eb_ca6b)
+                >> 7;
+            let kind = only
+                .or_else(|| kinds.and_then(|k| k.get(index).copied()))
+                .unwrap_or(tuft.variant);
+            let bits = u32::from(kind) | ((pick % templates) << 5);
+            let g = ground.get(index).copied().unwrap_or([1.0; 3]);
+            let c = colours
+                .and_then(|c| c.get(index))
+                .copied()
+                .unwrap_or([1.0; 4]);
+            for value in [
+                x,
+                y,
+                z,
+                tuft.yaw,
+                tuft.lightmap_uv[0],
+                tuft.lightmap_uv[1],
+                tuft.size,
+                f32::from_bits(bits),
+                g[0],
+                g[1],
+                g[2],
+                f32::from_bits(slope_bits(tuft.normal)),
+                c[0],
+                c[1],
+                c[2],
+                c[3],
+            ] {
+                out.extend(value.to_le_bytes());
+            }
+        }
+        out
+    }
+}
+
+/// The ground's normal across (x, y) as two signed 16-bit numbers, as
+/// `unpack2x16snorm` reads them.
+fn slope_bits(normal: [f32; 3]) -> u32 {
+    let half = |c: f32| u32::from((c.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16);
+    half(normal[0]) | (half(normal[1]) << 16)
+}
+
+/// How much of the way a prototype's new art is turned toward the area's
+/// own colour. All the way made the darkest of KOTOR's quarters (Dxun's
+/// leafy weed) draw nearly black.
+const TOWARD_AREA: f32 = 0.6;
+
+/// The colour that turns new art of mean `art` the share `share` of the
+/// way to `own`.
+fn toward(own: Vec3, art: Vec3, share: f32) -> Vec3 {
+    let ratio = own / art.max(Vec3::splat(0.02));
+    Vec3::new(
+        ratio.x.powf(share),
+        ratio.y.powf(share),
+        ratio.z.powf(share),
+    )
+}
+
+/// The mean colour of a picture's solid texels.
+fn art_mean(art: &TextureIr) -> Vec3 {
+    let Some(rgba) = rgba_of(art) else {
+        return Vec3::ONE;
+    };
+    let (mut sum, mut count) = (Vec3::ZERO, 0.0);
+    for p in rgba.as_chunks::<4>().0 {
+        if p[3] > 102 {
+            sum += Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0;
+            count += 1.0;
+        }
+    }
+    if count > 0.0 { sum / count } else { Vec3::ONE }
+}
+
+/// Where a tuft stands among the area's walkmesh: metres to the nearest
+/// water, obstacle (a face no one walks on, or the walkmesh's edge), path
+/// (a walkable face no grass grows on), walkable face, and gate (a door, or
+/// a trigger zone, inside which it is 0), each at most `FIELD_REACH_M`, and
+/// how upright its ground is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fields {
+    pub water: f32,
+    pub obstacle: f32,
+    pub path: f32,
+    pub up: f32,
+    pub walk: f32,
+    pub gate: f32,
+    /// The tuft stands under drawn water (`water_faces`): no plant grows
+    /// there, so none covers the water.
+    pub submerged: bool,
+    /// The tuft stands over a face of the walkmesh (within 1.5 m of its
+    /// height).
+    pub over_walk: bool,
+}
+
+/// A door or a trigger zone, which plants above the hip keep clear of
+/// (`flora::Layer::clear_m`): a door's point, or a trigger's outline (game
+/// space).
+#[derive(Debug, Clone)]
+pub enum Gate {
+    Door([f32; 3]),
+    Zone(Vec<[f32; 3]>),
+}
+
+const FIELD_REACH_M: f32 = 12.0;
+const FIELD_CELL_M: f32 = 2.0;
+
+/// What a walkmesh surface is to the plants.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ground {
+    Grass,
+    Water,
+    Obstacle,
+    Path,
+    Other,
+}
+
+/// The material given to a drawn water triangle (`water_faces`) among the
+/// walkmesh faces.
+pub const DRAWN_WATER: u32 = u32::MAX;
+
+fn ground_of(surfaces: Option<&collision_odyssey::Surfaces>, material: u32) -> Ground {
+    if material == DRAWN_WATER {
+        return Ground::Water;
+    }
+    let Some(row) = surfaces.and_then(|s| s.rows.get(material as usize)) else {
+        return Ground::Other;
+    };
+    match row.label.to_ascii_lowercase().as_str() {
+        "water" | "puddles" | "swamp" | "mud" | "deepwater" => Ground::Water,
+        "dirt" | "stone" | "wood" | "carpet" | "metal" | "leaves" => Ground::Path,
+        "notdefined" | "trigger" | "door" | "crap" => Ground::Other,
+        _ if row.grass => Ground::Grass,
+        _ if !row.walk => Ground::Obstacle,
+        _ => Ground::Other,
+    }
+}
+
+/// Points along each face of a kind, on a grid of `FIELD_CELL_M` cells.
+struct PointGrid(std::collections::HashMap<(i32, i32), Vec<Vec2>>);
+
+impl PointGrid {
+    fn cell(p: Vec2) -> (i32, i32) {
+        (
+            (p.x / FIELD_CELL_M).floor() as i32,
+            (p.y / FIELD_CELL_M).floor() as i32,
+        )
+    }
+    fn add(&mut self, p: Vec2) {
+        self.0.entry(Self::cell(p)).or_default().push(p);
+    }
+    /// Points along a segment, no farther apart than half a cell.
+    fn add_segment(&mut self, a: Vec2, b: Vec2) {
+        let steps = ((a.distance(b) / (FIELD_CELL_M * 0.5)).ceil() as usize).max(1);
+        for i in 0..=steps {
+            self.add(a.lerp(b, i as f32 / steps as f32));
+        }
+    }
+    fn nearest(&self, p: Vec2) -> f32 {
+        let (cx, cy) = Self::cell(p);
+        let reach = (FIELD_REACH_M / FIELD_CELL_M).ceil() as i32;
+        let mut best = FIELD_REACH_M * FIELD_REACH_M;
+        for dx in -reach..=reach {
+            for dy in -reach..=reach {
+                for q in self.0.get(&(cx + dx, cy + dy)).into_iter().flatten() {
+                    best = best.min(q.distance_squared(p));
+                }
+            }
+        }
+        best.sqrt()
+    }
+}
+
+/// Whether `p` lies inside the polygon `outline` (seen from above).
+fn inside(outline: &[Vec2], p: Vec2) -> bool {
+    let mut odd = false;
+    for i in 0..outline.len() {
+        let (a, b) = (outline[i], outline[(i + 1) % outline.len()]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (p.y - a.y) / (b.y - a.y) * (b.x - a.x) {
+            odd = !odd;
+        }
+    }
+    odd
+}
+
+/// Triangles (game space) by the cells of a grid they reach, seen from
+/// above.
+#[derive(Default)]
+struct FaceGrid(std::collections::HashMap<(i32, i32), Vec<[[f32; 3]; 3]>>);
+
+impl FaceGrid {
+    const CELL_M: f32 = 2.0;
+
+    fn add(&mut self, t: [[f32; 3]; 3]) {
+        let cell = |v: f32| (v / Self::CELL_M).floor() as i32;
+        let (lx, hx) = (
+            cell(t[0][0].min(t[1][0]).min(t[2][0])),
+            cell(t[0][0].max(t[1][0]).max(t[2][0])),
+        );
+        let (ly, hy) = (
+            cell(t[0][1].min(t[1][1]).min(t[2][1])),
+            cell(t[0][1].max(t[1][1]).max(t[2][1])),
+        );
+        if (hx - lx + 1) * (hy - ly + 1) > 4096 {
+            return;
+        }
+        for x in lx..=hx {
+            for y in ly..=hy {
+                self.0.entry((x, y)).or_default().push(t);
+            }
+        }
+    }
+
+    /// A triangle lies under or over `p` within 1.5 m of its height.
+    fn covers(&self, p: [f32; 3]) -> bool {
+        let key = (
+            (p[0] / Self::CELL_M).floor() as i32,
+            (p[1] / Self::CELL_M).floor() as i32,
+        );
+        self.0.get(&key).is_some_and(|list| {
+            list.iter().any(|[a, b, c]| {
+                let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+                if d.abs() < 1e-6 {
+                    return false;
+                }
+                let u = ((b[1] - c[1]) * (p[0] - c[0]) + (c[0] - b[0]) * (p[1] - c[1])) / d;
+                let v = ((c[1] - a[1]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[1] - c[1])) / d;
+                let w = 1.0 - u - v;
+                u >= -1e-4
+                    && v >= -1e-4
+                    && w >= -1e-4
+                    && (p[2] - (u * a[2] + v * b[2] + w * c[2])).abs() < 1.5
+            })
+        })
+    }
+}
+
+/// The point stands inside a water triangle seen from above and below its
+/// surface (with 5 cm to spare).
+fn under_water(pools: &[[[f32; 3]; 3]], p: [f32; 3]) -> bool {
+    pools.iter().any(|[a, b, c]| {
+        let (lo_x, hi_x) = (a[0].min(b[0]).min(c[0]), a[0].max(b[0]).max(c[0]));
+        let (lo_y, hi_y) = (a[1].min(b[1]).min(c[1]), a[1].max(b[1]).max(c[1]));
+        if p[0] < lo_x || p[0] > hi_x || p[1] < lo_y || p[1] > hi_y {
+            return false;
+        }
+        let d = (b[1] - c[1]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[1] - c[1]);
+        if d.abs() < 1e-6 {
+            return false;
+        }
+        let u = ((b[1] - c[1]) * (p[0] - c[0]) + (c[0] - b[0]) * (p[1] - c[1])) / d;
+        let v = ((c[1] - a[1]) * (p[0] - c[0]) + (a[0] - c[0]) * (p[1] - c[1])) / d;
+        let w = 1.0 - u - v;
+        u >= 0.0 && v >= 0.0 && w >= 0.0 && p[2] < u * a[2] + v * b[2] + w * c[2] + 0.05
+    })
+}
+
+/// Each shaped tuft's `Fields`, from every room's walkmesh faces (game
+/// space, with their materials). The walkmesh's open edges, where no other
+/// face continues it, count as obstacles: rocks, trees and walls are often
+/// holes in it.
+pub fn place_fields(
+    patches: &mut [crate::viewer::GrassPatch],
+    faces: &[(u32, [[f32; 3]; 3])],
+    surfaces: Option<&collision_odyssey::Surfaces>,
+    gates: &[Gate],
+) {
+    let key = |p: [f32; 3]| ((p[0] * 50.0).round() as i64, (p[1] * 50.0).round() as i64);
+    // Each edge by its two corners: how many faces share it, and its ends.
+    type Corner = (i64, i64);
+    let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2)> =
+        Default::default();
+    let mut water = PointGrid(Default::default());
+    let mut obstacle = PointGrid(Default::default());
+    let mut path = PointGrid(Default::default());
+    let mut walkable = PointGrid(Default::default());
+    let mut gate = PointGrid(Default::default());
+    let mut walkmesh = FaceGrid::default();
+    for (material, corners) in faces {
+        let ground = ground_of(surfaces, *material);
+        if *material != DRAWN_WATER {
+            walkmesh.add(*corners);
+            if surfaces
+                .and_then(|s| s.rows.get(*material as usize))
+                .is_some_and(|row| row.walk)
+            {
+                let flat = corners.map(|c| Vec2::new(c[0], c[1]));
+                for i in 0..3 {
+                    walkable.add_segment(flat[i], flat[(i + 1) % 3]);
+                }
+                walkable.add((flat[0] + flat[1] + flat[2]) / 3.0);
+            }
+        }
+        let flat = corners.map(|c| Vec2::new(c[0], c[1]));
+        let grid = match ground {
+            Ground::Water => Some(&mut water),
+            Ground::Obstacle => Some(&mut obstacle),
+            Ground::Path => Some(&mut path),
+            _ => None,
+        };
+        if let Some(grid) = grid {
+            for i in 0..3 {
+                grid.add_segment(flat[i], flat[(i + 1) % 3]);
+            }
+            grid.add((flat[0] + flat[1] + flat[2]) / 3.0);
+        }
+        if *material == DRAWN_WATER {
+            continue;
+        }
+        for i in 0..3 {
+            let (a, b) = (key(corners[i]), key(corners[(i + 1) % 3]));
+            let edge = if a < b { (a, b) } else { (b, a) };
+            edges
+                .entry(edge)
+                .and_modify(|e| e.0 += 1)
+                .or_insert((1, flat[i], flat[(i + 1) % 3]));
+        }
+    }
+    let mut labels: std::collections::BTreeMap<String, usize> = Default::default();
+    for (material, _) in faces {
+        let label = if *material == DRAWN_WATER {
+            "drawn water".to_string()
+        } else {
+            surfaces.map_or("?", |s| s.label(*material)).to_string()
+        };
+        *labels.entry(label).or_default() += 1;
+    }
+    bevy::log::info!("grass fields: walkmesh faces by surface {labels:?}");
+    for (count, a, b) in edges.values() {
+        if *count == 1 {
+            obstacle.add_segment(*a, *b);
+        }
+    }
+    let mut zones: Vec<Vec<Vec2>> = Vec::new();
+    for g in gates {
+        match g {
+            Gate::Door(at) => gate.add(Vec2::new(at[0], at[1])),
+            Gate::Zone(outline) => {
+                let flat: Vec<Vec2> = outline.iter().map(|c| Vec2::new(c[0], c[1])).collect();
+                for i in 0..flat.len() {
+                    gate.add_segment(flat[i], flat[(i + 1) % flat.len()]);
+                }
+                zones.push(flat);
+            }
+        }
+    }
+    let pools: Vec<[[f32; 3]; 3]> = faces
+        .iter()
+        .filter(|(material, _)| *material == DRAWN_WATER)
+        .map(|(_, corners)| *corners)
+        .collect();
+    for patch in patches.iter_mut() {
+        let Some(blades) = patch.blades.as_mut() else {
+            continue;
+        };
+        blades.fields = blades
+            .tufts
+            .iter()
+            .map(|tuft| {
+                let at = Vec2::new(tuft.position[0], tuft.position[1]);
+                Fields {
+                    water: water.nearest(at),
+                    obstacle: obstacle.nearest(at),
+                    path: path.nearest(at),
+                    up: tuft.up,
+                    walk: walkable.nearest(at),
+                    gate: if zones.iter().any(|z| inside(z, at)) {
+                        0.0
+                    } else {
+                        gate.nearest(at)
+                    },
+                    submerged: under_water(&pools, tuft.position),
+                    over_walk: walkmesh.covers(tuft.position),
+                }
+            })
+            .collect();
+    }
+    let submerged: usize = patches
+        .iter()
+        .filter_map(|patch| patch.blades.as_ref())
+        .map(|blades| blades.fields.iter().filter(|f| f.submerged).count())
+        .sum();
+    bevy::log::info!("grass fields: {submerged} tufts under drawn water are left out");
+    let shore: Vec<[f32; 3]> = patches
+        .iter()
+        .filter_map(|patch| patch.blades.as_ref())
+        .flat_map(|blades| blades.tufts.iter().zip(&blades.fields))
+        .filter(|(_, fields)| fields.water < 4.0)
+        .map(|(tuft, _)| tuft.position)
+        .collect();
+    if !shore.is_empty() {
+        let low = shore.iter().fold([f32::MAX; 3], |a, p| {
+            std::array::from_fn(|i| a[i].min(p[i]))
+        });
+        let high = shore.iter().fold([f32::MIN; 3], |a, p| {
+            std::array::from_fn(|i| a[i].max(p[i]))
+        });
+        bevy::log::info!(
+            "grass fields: {} tufts within 4 m of water, from {low:?} to {high:?}",
+            shore.len()
+        );
+        let mut near = shore.clone();
+        near.sort_by(|a, b| {
+            let d = |p: &[f32; 3]| (p[0] + 110.0).powi(2) + (p[1] + 135.0).powi(2);
+            d(a).total_cmp(&d(b))
+        });
+        let picks: Vec<_> = near.iter().step_by(40).take(8).collect();
+        bevy::log::info!("grass fields: shore near the landing {picks:?}");
+    }
+}
+
+/// Grass covers the ground every metre from `from` to `to` (one gap of a
+/// metre allowed), and the ground never rises a metre above the line
+/// between them.
+fn clear_line(floor: &std::collections::HashMap<(i32, i32), f32>, from: Vec3, to: Vec3) -> bool {
+    let steps = (from.truncate().distance(to.truncate()).ceil() as usize).max(1);
+    let mut gaps = 0;
+    for i in 1..steps {
+        let p = from.lerp(to, i as f32 / steps as f32);
+        let near = (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (dx, dy)))
+            .filter_map(|(dx, dy)| floor.get(&(p.x.floor() as i32 + dx, p.y.floor() as i32 + dy)))
+            .copied()
+            .fold(f32::MIN, f32::max);
+        if near == f32::MIN {
+            gaps += 1;
+        } else if near > p.z + 1.0 {
+            return false;
+        }
+    }
+    gaps <= 1
+}
+
+/// A medium layer tuft for `log_showcase`: its point, kind and light rank.
+type ShowTuft = ([f32; 3], u8, f32);
+
+/// A test (`KJK_GRASS_SHOWCASE`): log, for each part of the flora, the
+/// place where it shows best and a camera that looks at it, as photo
+/// mode's `photo on` takes it (x y z pitch yaw, pitch down above 0, yaw 0
+/// along x). `medium` holds the medium layer's tufts (point, kind, light
+/// rank); `ground` every tuft's point, where a camera may stand.
+/// `medium`'s kinds are the cells of the plants on the flora sheet that
+/// Dxun's file lists.
+pub fn log_showcase(area: &str, medium: &[([f32; 3], u8, f32)], ground: &[[f32; 3]]) {
+    const BROAD: u8 = 3;
+    const FLOWERS: u8 = 4;
+    const PURPLE: u8 = 8;
+    const REEDS: u8 = 10;
+    const BLUE_FERN: u8 = 11;
+    const LILAC: u8 = 12;
+    const BANK: u8 = 13;
+    const CELL: f32 = 3.0;
+    let cell = |p: [f32; 3]| ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32);
+    let mut grid: std::collections::HashMap<(i32, i32), Vec<ShowTuft>> = Default::default();
+    for t in medium {
+        grid.entry(cell(t.0)).or_default().push(*t);
+    }
+    let around = |c: (i32, i32)| -> Vec<([f32; 3], u8, f32)> {
+        (-1..=1)
+            .flat_map(|dx| (-1..=1).map(move |dy| (c.0 + dx, c.1 + dy)))
+            .filter_map(|k| grid.get(&k))
+            .flatten()
+            .copied()
+            .collect()
+    };
+    type Score = fn(&[([f32; 3], u8, f32)]) -> f32;
+    let shows: [(&str, Score); 6] = [
+        ("blue-ferns", |l| {
+            l.iter().filter(|t| t.1 == BLUE_FERN).count() as f32
+        }),
+        ("lilac", |l| {
+            l.iter().filter(|t| t.1 == LILAC).count() as f32
+        }),
+        ("broad-shade", |l| {
+            l.iter()
+                .filter(|t| (t.1 == BROAD || t.1 == PURPLE) && t.2 < 0.35)
+                .count() as f32
+        }),
+        ("flowers-sun", |l| {
+            l.iter().filter(|t| t.1 == FLOWERS && t.2 > 0.5).count() as f32
+        }),
+        ("shore", |l| {
+            l.iter().filter(|t| t.1 == REEDS || t.1 == BANK).count() as f32
+        }),
+        ("blend", |l| {
+            let mut kinds: Vec<u8> = l.iter().map(|t| t.1).collect();
+            kinds.sort_unstable();
+            kinds.dedup();
+            let n = l.len().max(1) as f32;
+            kinds
+                .iter()
+                .map(|k| (l.iter().filter(|t| t.1 == *k).count() as f32 / n).min(0.25))
+                .sum::<f32>()
+                * n.sqrt()
+        }),
+    ];
+    // The ground's height on a 1 m grid, where grass grows.
+    let mut floor: std::collections::HashMap<(i32, i32), f32> = Default::default();
+    for p in ground {
+        floor.insert((p[0].floor() as i32, p[1].floor() as i32), p[2]);
+    }
+    let mut used: Vec<Vec3> = Vec::new();
+    for (name, score) in shows {
+        let mut ranked: Vec<_> = grid
+            .keys()
+            .map(|c| around(*c))
+            .filter(|l| !l.is_empty())
+            .collect();
+        ranked.sort_by(|a, b| score(b).total_cmp(&score(a)));
+        let mut places: Vec<(Vec3, f32)> = Vec::new();
+        for list in ranked {
+            let centre = list
+                .iter()
+                .fold(Vec3::ZERO, |a, t| a + Vec3::from_array(t.0))
+                / list.len() as f32;
+            if used
+                .iter()
+                .chain(places.iter().map(|p| &p.0))
+                .all(|u| u.distance(centre) > 12.0)
+            {
+                places.push((centre, score(&list)));
+            }
+            if places.len() == 4 {
+                break;
+            }
+        }
+        for (place, (centre, worth)) in places.into_iter().enumerate() {
+            used.push(centre);
+            let crowd = |p: Vec3| grid.get(&cell(p.to_array())).map_or(0, Vec::len);
+            // Stand 6 to 9 metres off, on open ground at about the same
+            // height, seen from two opposite sides.
+            let mut stands: Vec<Vec3> = ground
+                .iter()
+                .map(|p| Vec3::from_array(*p))
+                .filter(|p| {
+                    let d = (p.truncate() - centre.truncate()).length();
+                    (6.0..9.0).contains(&d)
+                        && (p.z - centre.z).abs() < 2.0
+                        && clear_line(&floor, *p, centre)
+                })
+                .collect();
+            stands.sort_by_key(|p| crowd(*p));
+            let Some(first) = stands.first().copied() else {
+                continue;
+            };
+            let way = (first - centre).truncate();
+            let second = stands
+                .iter()
+                .copied()
+                .find(|p| (*p - centre).truncate().dot(way) < 0.0);
+            for (side, stand) in [Some(first), second].into_iter().flatten().enumerate() {
+                for (view, up, back) in [("eye", 1.7, 0.0), ("third", 2.8, 2.5)] {
+                    let flat = (centre - stand).truncate().normalize_or_zero();
+                    let eye = stand - (flat * back).extend(0.0) + Vec3::Z * up;
+                    let look = centre + Vec3::Z * 0.4 - eye;
+                    let yaw = look.y.atan2(look.x).to_degrees();
+                    let pitch = (-look.z).atan2(look.truncate().length()).to_degrees();
+                    bevy::log::info!(
+                        "grass showcase {area} {name}-{place}{side}-{view}: {:.1} {:.1} {:.1} {:.0} {:.0} (score {worth:.0})",
+                        eye.x,
+                        eye.y,
+                        eye.z,
+                        pitch,
+                        yaw
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The light a lightmap holds at `uv` (its first level, the nearest texel),
+/// as a brightness.
+pub fn light_at(map: &TextureIr, uv: [f32; 2]) -> Option<f32> {
+    let (w, h) = (map.width as usize, map.height as usize);
+    let x = ((uv[0].fract() + 1.0).fract() * w as f32) as usize % w.max(1);
+    let y = ((uv[1].fract() + 1.0).fract() * h as f32) as usize % h.max(1);
+    let i = y * w + x;
+    let rgb = match map.encoding {
+        Encoding::Rgba16Float => {
+            let level = map.mips.first()?;
+            let half = |k: usize| {
+                let b = level.get(i * 8 + k * 2..i * 8 + k * 2 + 2)?;
+                Some(half_to_f32(u16::from_le_bytes([b[0], b[1]])))
+            };
+            Vec3::new(half(0)?, half(1)?, half(2)?)
+        }
+        _ => {
+            let rgba = rgba_of(map)?;
+            let p = rgba.get(i * 4..i * 4 + 3)?;
+            Vec3::new(f32::from(p[0]), f32::from(p[1]), f32::from(p[2])) / 255.0
+        }
+    };
+    Some(rgb.dot(Vec3::new(0.299, 0.587, 0.114)))
+}
+
+fn half_to_f32(h: u16) -> f32 {
+    let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+    let exp = (h >> 10) & 0x1f;
+    let man = f32::from(h & 0x3ff);
+    sign * match exp {
+        0 => man * 2f32.powi(-24),
+        31 => f32::INFINITY,
+        e => (1.0 + man / 1024.0) * 2f32.powi(i32::from(e) - 15),
+    }
+}
+
+/// `values` as ranks from 0 to 1 among themselves.
+pub fn ranked(values: &[f32]) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    order.sort_by(|a, b| values[*a].total_cmp(&values[*b]));
+    let mut out = vec![0.5; values.len()];
+    let last = values.len().saturating_sub(1).max(1) as f32;
+    for (rank, index) in order.into_iter().enumerate() {
+        out[index] = rank as f32 / last;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rules of Dxun's plants as they were written in code before the
+    /// flora files (commit 400675a92), to check that Dxun's file gives the
+    /// same plants.
+    #[allow(dead_code)]
+    mod before_the_file {
+        use super::super::Fields;
+        use bevy::prelude::*;
+        const FIELD_REACH_M: f32 = 12.0;
+        /// The kinds of plant of a flora sheet, by cell (bottom row first). The
+        /// base layer draws `BASE`, `BASE_B` and `TRAMPLED`; the medium layer the
+        /// rest.
+        pub mod kind {
+            /// Short jungle grass, the even base under everything.
+            pub const BASE: u8 = 0;
+            /// Tall grass with seed heads, in the open.
+            pub const TALL: u8 = 1;
+            /// Ferns, in shade, by water and by rocks.
+            pub const FERN: u8 = 2;
+            /// Broad leaves, in deep shade by water and rocks.
+            pub const BROAD: u8 = 3;
+            /// Low plants with flowers, in sunny clearings.
+            pub const FLOWERS: u8 = 4;
+            /// A leafy weed (nettle), along rocks and walls.
+            pub const WEED: u8 = 5;
+            /// Short trampled grass and straw, along paths.
+            pub const TRAMPLED: u8 = 6;
+            /// A second short jungle grass, so the base does not repeat.
+            pub const BASE_B: u8 = 7;
+            /// Purple broad leaves, Onderon's glimmering broadleaf, in shade.
+            pub const PURPLE: u8 = 8;
+            /// The base layer's carpet seen from above, on the cards that lie on
+            /// the ground under its tufts.
+            pub const CARPET: u8 = 9;
+            /// Reeds and cattails, at the water's edge.
+            pub const REEDS: u8 = 10;
+            /// Pastel blue ferns, in shade.
+            pub const BLUE_FERN: u8 = 11;
+            /// Pastel lilac bushes, in half shade and by rocks.
+            pub const LILAC: u8 = 12;
+            /// Broad-leaved bank plants (anthurium), on wet ground behind the
+            /// reeds.
+            pub const BANK: u8 = 13;
+            /// A medium layer tuft that grows nothing.
+            pub const NONE: u8 = 255;
+            /// The kinds whose own colour is kept: the area's colour only sets
+            /// their brightness.
+            pub const COLOURED: [u8; 3] = [PURPLE, BLUE_FERN, LILAC];
+        }
+
+        /// A smooth noise from 0 to 1 over the ground, `scale_m` metres to a wave.
+        fn drift(p: Vec2, scale_m: f32, seed: u32) -> f32 {
+            let q = p / scale_m;
+            let (i, f) = (q.floor(), q - q.floor());
+            let corner = |x: f32, y: f32| {
+                let h = ((x as i32 as u32).wrapping_mul(0x8da6_b343)
+                    ^ (y as i32 as u32).wrapping_mul(0xd816_3841)
+                    ^ seed.wrapping_mul(0xcb1a_b31f))
+                .wrapping_mul(0x9e37_79b9);
+                (h >> 8) as f32 / (1u32 << 24) as f32
+            };
+            let s = f * f * (Vec2::splat(3.0) - 2.0 * f);
+            let (a, b) = (corner(i.x, i.y), corner(i.x + 1.0, i.y));
+            let (c, d) = (corner(i.x, i.y + 1.0), corner(i.x + 1.0, i.y + 1.0));
+            let top = a + (b - a) * s.x;
+            let bottom = c + (d - c) * s.x;
+            top + (bottom - top) * s.y
+        }
+
+        fn smooth(edge0: f32, edge1: f32, x: f32) -> f32 {
+            let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+
+        /// A number from 0 to 1 that stays with the point `p`.
+        fn point_dice(p: [f32; 3], salt: u32) -> f32 {
+            let h = (p[0].to_bits() ^ p[1].to_bits().rotate_left(13) ^ salt)
+                .wrapping_mul(0x85eb_ca6b)
+                .rotate_left(7)
+                .wrapping_mul(0xc2b2_ae35);
+            (h >> 8) as f32 / (1u32 << 24) as f32
+        }
+
+        /// The plant of each tuft at `points` (game space), from its `fields` and
+        /// its `light` (0 the darkest ground of the area, 1 the brightest). The
+        /// tufts before `medium_from` are the base layer's: short grass, trampled
+        /// grass on paths. The rest are the medium layer's: each grows the plant
+        /// whose group covers its point, or nothing (`kind::NONE`). A group is
+        /// where a smooth noise about a dozen metres across passes a threshold on
+        /// ground that suits its plant; its middle is solid and its edge about
+        /// two metres wide.
+        pub fn kinds(
+            points: &[[f32; 3]],
+            fields: &[Fields],
+            light: &[f32],
+            medium_from: usize,
+        ) -> Vec<u8> {
+            use kind::*;
+            points
+                .iter()
+                .enumerate()
+                .map(|(index, point)| {
+                    let at = Vec2::new(point[0], point[1]);
+                    let f = fields.get(index).copied().unwrap_or(Fields {
+                        water: FIELD_REACH_M,
+                        obstacle: FIELD_REACH_M,
+                        path: FIELD_REACH_M,
+                        up: 1.0,
+                        walk: 0.0,
+                        gate: FIELD_REACH_M,
+                        submerged: false,
+                        over_walk: true,
+                    });
+                    if f.submerged {
+                        return NONE;
+                    }
+                    let pathy = 1.0 - smooth(0.4, 2.2, f.path);
+                    if index < medium_from {
+                        if point_dice(*point, 1) < pathy {
+                            return TRAMPLED;
+                        }
+                        return if drift(at, 14.0, 4) > 0.5 {
+                            BASE_B
+                        } else {
+                            BASE
+                        };
+                    }
+                    let lit = light.get(index).copied().unwrap_or(0.5);
+                    let shade = 1.0 - smooth(0.2, 0.5, lit);
+                    let wet = 1.0 - smooth(1.5, 6.0, f.water);
+                    let rocky = 1.0 - smooth(0.8, 4.0, f.obstacle);
+                    let steep = smooth(0.92, 0.7, f.up);
+                    let sunny = (1.0 - shade) * (1.0 - 0.6 * wet);
+                    let group = |seed: u32, scale: f32, share: f32| {
+                        let edge = 1.0 - share;
+                        smooth(edge - 0.06, edge + 0.06, drift(at, scale, seed))
+                    };
+                    // The shore: reeds right at the water, bank plants behind them.
+                    let shore = 1.0 - smooth(1.5, 4.5, f.water);
+                    let bank = (1.0 - smooth(3.5, 8.0, f.water)) * (1.0 - shore);
+                    let mut w = [0.0f32; 14];
+                    // Reeds grow in clumps with gaps, so the water shows between them.
+                    w[REEDS as usize] = shore * group(9, 5.0, 0.45);
+                    w[BANK as usize] = bank * group(10, 9.0, 0.4);
+                    // In some zones about 20 metres across, the ferns' groups turn
+                    // pastel blue and the broad leaves' and the weed's lilac, so
+                    // the colours stand as whole groups.
+                    let blue_zone = smooth(0.5, 0.6, drift(at, 20.0, 13));
+                    let lilac_zone = smooth(0.5, 0.6, drift(at, 20.0, 14));
+                    w[FERN as usize] = (0.7 * wet)
+                        .max(0.9 * shade)
+                        .max(0.8 * rocky)
+                        .max(0.7 * steep)
+                        * group(2, 12.0, 0.5);
+                    w[BROAD as usize] = shade * wet.max(rocky) * group(5, 11.0, 0.5);
+                    w[PURPLE as usize] = shade * group(3, 13.0, 0.25);
+                    w[WEED as usize] = rocky * (1.0 - 0.5 * shade) * group(7, 10.0, 0.4);
+                    w[TALL as usize] = sunny * (1.0 - rocky) * group(1, 14.0, 0.35);
+                    w[BLUE_FERN as usize] = w[FERN as usize] * blue_zone;
+                    w[FERN as usize] *= 1.0 - blue_zone;
+                    w[LILAC as usize] = w[BROAD as usize].max(w[WEED as usize]) * lilac_zone;
+                    w[BROAD as usize] *= 1.0 - lilac_zone;
+                    w[WEED as usize] *= 1.0 - lilac_zone;
+                    w[FLOWERS as usize] = sunny * group(6, 11.0, 0.3);
+                    let present = w.iter().copied().fold(0.0, f32::max) * (1.0 - pathy);
+                    if point_dice(*point, 2) >= present {
+                        return NONE;
+                    }
+                    // Where two groups meet, the stronger takes most of the tufts.
+                    let total: f32 = w.iter().map(|x| x.powi(4)).sum();
+                    let mut pick = point_dice(*point, 3) * total;
+                    for (k, weight) in w.iter().enumerate() {
+                        let weight = weight.powi(4);
+                        if weight > 0.0 && pick < weight {
+                            return k as u8;
+                        }
+                        pick -= weight;
+                    }
+                    NONE
+                })
+                .collect()
+        }
+    }
+
+    /// Dxun's flora file (`kjk-support/dxun-grass/remaster/flora/401dxn.toml`)
+    /// as it was written from the rules above.
+    const DXUN: &str = include_str!("../tests/data/flora-dxun.toml");
+
+    #[test]
+    fn dxun_file_gives_the_plants_the_code_gave() {
+        let flora = crate::flora::Flora::parse_for_test(DXUN, 2.0).unwrap();
+        let mut seed = 0x1234_5678u32;
+        let mut unit = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            (seed >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut points, mut fields, mut lights) = (Vec::new(), Vec::new(), Vec::new());
+        for _ in 0..40_000 {
+            points.push([unit() * 200.0 - 100.0, unit() * 200.0 - 100.0, unit() * 5.0]);
+            fields.push(Fields {
+                water: unit() * 12.0,
+                obstacle: unit() * 12.0,
+                path: unit() * 4.0,
+                up: 0.6 + unit() * 0.4,
+                walk: 0.0,
+                gate: 12.0,
+                submerged: unit() < 0.02,
+                over_walk: true,
+            });
+            lights.push(unit());
+        }
+        let half = points.len() / 2;
+        let old = before_the_file::kinds(&points, &fields, &lights, half);
+        let mut differ = 0;
+        for i in 0..points.len() {
+            let layer = &flora.layers[usize::from(i >= half)];
+            let f = fields[i];
+            let chosen = layer.choose(&crate::flora::Place {
+                measures: [f.water, f.obstacle, f.path, f.up, lights[i], f.walk, f.gate],
+                at: points[i],
+                barred: f.submerged,
+            });
+            let cell = flora
+                .kinds
+                .get(usize::from(chosen))
+                .map_or(crate::flora::NONE, |k| k.cell as u8);
+            differ += usize::from(cell != old[i]);
+        }
+        assert_eq!(differ, 0, "{differ} of {} tufts differ", points.len());
+    }
+}

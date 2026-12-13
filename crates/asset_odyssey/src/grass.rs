@@ -32,6 +32,11 @@ pub struct Tuft {
     pub variant: u8,
     pub size: f32,
     pub lightmap_uv: [f32; 2],
+    /// How upright the face it grows on is: its normal's Z, 1 on level
+    /// ground.
+    pub up: f32,
+    /// The unit normal of the face it grows on, pointing up.
+    pub normal: [f32; 3],
 }
 
 /// A node's place in the room model: a turn (w, x, y, z), then a shift.
@@ -126,8 +131,134 @@ pub fn faces(model: &Model, grass: &[bool]) -> GrassFaces {
     GrassFaces { faces, lightmap }
 }
 
+/// Every face of the room's walkmesh (its AABB mesh), in the model's space,
+/// with its surface material.
+pub fn walk_faces(model: &Model) -> Vec<(u32, [[f32; 3]; 3])> {
+    let Some((node, placement)) = walkmesh_node(&model.root, &Placement::IDENTITY) else {
+        return Vec::new();
+    };
+    let Some(mesh) = node.mesh.as_ref() else {
+        return Vec::new();
+    };
+    mesh.faces
+        .iter()
+        .filter_map(|face| {
+            let corner = |i: usize| mesh.positions.get(usize::from(face.vertices[i])).copied();
+            Some((
+                face.material,
+                [
+                    placement.point(corner(0)?),
+                    placement.point(corner(1)?),
+                    placement.point(corner(2)?),
+                ],
+            ))
+        })
+        .collect()
+}
+
+/// The triangles of the room's drawn meshes whose texture is water (its
+/// name holds "water", "watr" or "wtr"), in the model's space. Dxun's
+/// walkmeshes mark no water; its pools and streams are only drawn.
+pub fn water_faces(model: &Model) -> Vec<[[f32; 3]; 3]> {
+    fn walk(node: &Node, parent: &Placement, out: &mut Vec<[[f32; 3]; 3]>) {
+        let here = parent.child(node);
+        if let Some(mesh) = &node.mesh
+            && mesh.aabb.is_none()
+            && ["water", "watr", "wtr"]
+                .iter()
+                .any(|word| mesh.textures[0].to_lowercase().contains(word))
+        {
+            for face in &mesh.faces {
+                let corner = |i: usize| mesh.positions.get(usize::from(face.vertices[i])).copied();
+                if let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) {
+                    out.push([here.point(a), here.point(b), here.point(c)]);
+                }
+            }
+        }
+        for child in &node.children {
+            walk(child, &here, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(&model.root, &Placement::IDENTITY, &mut out);
+    out
+}
+
+/// The faces of the room's drawn meshes (not its walkmesh) whose texture
+/// name starts with one of `textures` (lowercase) and whose normal's height
+/// is at least `min_up`, in the model's space, with their lightmap
+/// coordinates where the mesh has some. Plants that grow beside the
+/// walkmesh are placed on them.
+pub fn ground_faces(model: &Model, textures: &[String], min_up: f32) -> GrassFaces {
+    fn walk(
+        node: &Node,
+        parent: &Placement,
+        textures: &[String],
+        min_up: f32,
+        out: &mut Vec<GrassFace>,
+    ) {
+        let here = parent.child(node);
+        if let Some(mesh) = &node.mesh
+            && mesh.aabb.is_none()
+            && mesh.render
+            && mesh.skin.is_none()
+            && textures
+                .iter()
+                .any(|t| mesh.textures[0].to_lowercase().starts_with(t.as_str()))
+        {
+            for face in &mesh.faces {
+                let corner = |i: usize| mesh.positions.get(usize::from(face.vertices[i])).copied();
+                let uv = |i: usize| {
+                    mesh.uv2
+                        .get(usize::from(face.vertices[i]))
+                        .copied()
+                        .unwrap_or([0.0; 2])
+                };
+                let (Some(a), Some(b), Some(c)) = (corner(0), corner(1), corner(2)) else {
+                    continue;
+                };
+                let corners = [here.point(a), here.point(b), here.point(c)];
+                let e1: [f32; 3] = std::array::from_fn(|i| corners[1][i] - corners[0][i]);
+                let e2: [f32; 3] = std::array::from_fn(|i| corners[2][i] - corners[0][i]);
+                let n = cross(e1, e2);
+                let length = n.iter().map(|c| c * c).sum::<f32>().sqrt();
+                if length <= 0.0 || n[2].abs() / length < min_up {
+                    continue;
+                }
+                out.push(GrassFace {
+                    corners,
+                    lightmap: [uv(0), uv(1), uv(2)],
+                });
+            }
+        }
+        for child in &node.children {
+            walk(child, &here, textures, min_up, out);
+        }
+    }
+    let mut faces = Vec::new();
+    walk(&model.root, &Placement::IDENTITY, textures, min_up, &mut faces);
+    GrassFaces {
+        faces,
+        lightmap: None,
+    }
+}
+
 /// The tufts of a room placed at `offset`, as the executable places them.
 pub fn tufts(faces: &GrassFaces, grass: &AreaGrass, offset: [f32; 3]) -> Vec<Tuft> {
+    denser_tufts(faces, grass, offset, 1.0, 0)
+}
+
+/// The tufts of a room placed at `offset` by the executable's rules, with
+/// `factor` times the area's density. Each face draws on from the same
+/// seed, so its first tufts are the executable's own, and more (or fewer)
+/// follow from the same sequence.
+pub fn denser_tufts(
+    faces: &GrassFaces,
+    grass: &AreaGrass,
+    offset: [f32; 3],
+    factor: f32,
+    salt: u32,
+) -> Vec<Tuft> {
     // The executable's order of the variants: LL, LR, UL, UR; the ARE's
     // chances are UL, UR, LL, LR.
     let [ul, ur, ll, lr] = grass.chances;
@@ -140,9 +271,21 @@ pub fn tufts(faces: &GrassFaces, grass: &AreaGrass, offset: [f32; 3]) -> Vec<Tuf
             .map(|c| std::array::from_fn(|i| c[i] + offset[i]));
         let edge = |to: [f32; 3]| std::array::from_fn(|i| to[i] - v0[i]);
         let normal = cross(edge(v1), edge(v2));
-        let area = 0.5 * normal.iter().map(|c| c * c).sum::<f32>().sqrt();
-        let count = (area * grass.density) as usize;
-        let mut rand = MsvcRand((v0[0] + v1[1] + v2[2]) as i32 as u32);
+        let length = normal.iter().map(|c| c * c).sum::<f32>().sqrt();
+        let area = 0.5 * length;
+        let up = if length > 0.0 {
+            (normal[2] / length).abs()
+        } else {
+            1.0
+        };
+        let unit = if length > 0.0 {
+            let sign = if normal[2] < 0.0 { -1.0 } else { 1.0 };
+            normal.map(|c| c * sign / length)
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        let count = (area * grass.density * factor) as usize;
+        let mut rand = MsvcRand((v0[0] + v1[1] + v2[2]) as i32 as u32 ^ salt);
         for _ in 0..count {
             let draws = [rand.unit(), rand.unit(), rand.unit()];
             let sum: f32 = draws.iter().sum();
@@ -170,6 +313,8 @@ pub fn tufts(faces: &GrassFaces, grass: &AreaGrass, offset: [f32; 3]) -> Vec<Tuf
                 yaw,
                 variant,
                 size,
+                up,
+                normal: unit,
                 lightmap_uv: std::array::from_fn(|i| {
                     blend(&face.lightmap[0], &face.lightmap[1], &face.lightmap[2], i)
                 }),

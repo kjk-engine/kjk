@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 13] = [
+pub(super) const QUALITY: [Row; 14] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -174,6 +174,12 @@ pub(super) const QUALITY: [Row; 13] = [
         strings::GRASS_HELP,
         Kind::Toggle(true),
     ),
+    sub(row(
+        "display.grass_density",
+        strings::GRASS_DENSITY,
+        strings::GRASS_DENSITY_HELP,
+        Kind::Step(Values::Choice(GRASS_DENSITIES, "1")),
+    )),
     row(
         ANISOTROPY_KEY,
         strings::ANISOTROPY,
@@ -492,6 +498,13 @@ pub(super) const SSRS: &[(&str, &str)] = &[
     ("off", strings::SSR_OFF),
     ("half", strings::SSR_HALF),
     ("full", strings::SSR_FULL),
+];
+
+/// The grass's densities, as the Grass Density row names them.
+pub(super) const GRASS_DENSITIES: &[(&str, &str)] = &[
+    ("1", strings::GRASS_DENSITY_NORMAL),
+    ("2", strings::GRASS_DENSITY_DENSE),
+    ("4", strings::GRASS_DENSITY_VERY_DENSE),
 ];
 
 /// Volumetrics. Ultra is offered only on a card that traces rays, in an area

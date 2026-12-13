@@ -13,12 +13,28 @@
 // pixel they cover (the alpha test's) moved since the last frame: its sway
 // then, by the clock's previous reading `clock.y`, to its sway now, as the
 // camera saw both. They write no depth (see `grass.rs`).
+//
+// On the Ultra path (`GRASS_CONTACT`, `grass::GrassContact`) the patch is
+// alpha tested and opaque. It writes its depth and motion in the prepass
+// itself. A texel past the alpha test is kept with the chance its alpha
+// times the fade gives (`kept`), the same in both passes, so TAA's average
+// is the blended grass. The main pass darkens it by contact shadows marched
+// through the prepass's depth, as the ground's are (`screen_contact_shadow`
+// in `odyssey.wesl`).
+//
+// The Ultra path lights it as its ground is lit, with a blade's shape and
+// each tuft's own colour (`grass.rs`, `list_light`, `shaped`, `varied`).
 
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
-@if(!PREPASS_PIPELINE) import kjk::lighting::{decode_22, flash, fog};
+@if(!PREPASS_PIPELINE) import kjk::lighting::{decode_22, encode_22, flash, fog};
+@if(!PREPASS_PIPELINE && GRASS_CONTACT) import kjk::rain_map;
+@if(!PREPASS_PIPELINE && GRASS_CONTACT && DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(GRASS_SHAPED) import bevy_pbr::render::mesh_bindings::mesh;
+@if(!PREPASS_PIPELINE && GRASS_CONTACT) import bevy_pbr::render::shadows::fetch_directional_shadow;
+@if(!PREPASS_PIPELINE && GRASS_CONTACT) import bevy_pbr::render::mesh_view_bindings::lights as plant_lights;
 
 struct GrassParams {
     ambient: vec4<f32>,
@@ -32,6 +48,8 @@ struct GrassParams {
     // (0: none); its colour.
     flash_at: vec4<f32>,
     flash_colour: vec4<f32>,
+    // xyz: the room's origin (game space), see `grass.rs`.
+    origin: vec4<f32>,
 }
 
 // `GrassParams::shape.w`: see `grass.rs`.
@@ -40,6 +58,7 @@ const LIGHTMAPPED: u32 = 2u;
 const BAKED: u32 = 4u;
 const LINEAR_LIGHTMAP: u32 = 8u;
 const VERTEX_LIT: u32 = 16u;
+const GROUND_LIGHTMAP: u32 = 32u;
 // A baked area's room lightmaps are stored at 1 / `BAKED_GAIN` of their
 // level, as in `odyssey.wesl`.
 const BAKED_GAIN: f32 = 2.0;
@@ -50,11 +69,234 @@ const ALPHA_TEST: f32 = 0.4;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var art_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(3) var lightmap_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(4) var lightmap_sampler: sampler;
-// The sway's clock (`grass::CLOCK`): x its reading in seconds, y its reading
-// the frame before.
-@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> clock: vec4<f32>;
+// The sway's clock and the views (`grass::CLOCK`). `now`: x the clock's
+// reading in seconds, y its reading the frame before, z 1 when the main
+// pass is linear, w the frame of the Ultra path's dither. `eye`: the scene
+// camera's place (w 1 when known), which the sun's shadow pass fades and
+// sways the plants by. `focus`: the main character's chest (w the radius
+// about the line from the camera to it in which plants fade, 0 for none).
+struct Clock {
+    now: vec4<f32>,
+    eye: vec4<f32>,
+    focus: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(5) var<storage, read> clock_list: Clock;
 
+// The head of `light_probes::ProbeList`: the live sun, its way with w 1 when
+// there is one.
+struct ProbeHead {
+    mode: u32,
+    lamps_off: u32,
+    sun_way: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(6) var<storage, read> probes: ProbeHead;
+
+// The head of `odyssey.wesl`'s `LightList` and its lights, as far as the
+// Ultra path reads them (`material::AREA_LIGHTS`).
+struct GpuLight {
+    position_radius: vec4<f32>,
+    color_multiplier: vec4<f32>,
+    kind: vec4<u32>,
+    way: vec4<f32>,
+    unseen: vec4<u32>,
+    aim: vec4<f32>,
+}
+struct LightList {
+    flash_at: vec4<f32>,
+    flash_colour: vec4<f32>,
+    sun_pos_valid: vec4<f32>,
+    sun_color: vec4<f32>,
+    count: u32,
+    enhanced: u32,
+    combat_count: u32,
+    visual_scales: u32,
+    lights: array<GpuLight, 32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(7) var<storage, read> lights: LightList;
+
+@if(GRASS_BOUNCE) {
+// The bounce light's probe volume (`rt_gi.rs`), read as `odyssey.wesl`'s
+// `ddgi_sample` reads it. A fight's bounced light is in the near probes
+// alone.
+struct DdgiHeader {
+    near_origin_flags: vec4<i32>,
+    near_spacing_frame: vec4<f32>,
+    far_origin_unused: vec4<i32>,
+    far_spacing_maxd: vec4<f32>,
+    cam_center: vec4<f32>,
+    sky_ambient: vec4<f32>,
+    bounce_params: vec4<f32>,
+    far_params: vec4<f32>,
+}
+struct DdgiProbe {
+    irrad: array<vec4<f32>, 6>,
+    dyn_irrad: array<vec4<f32>, 6>,
+    vis: array<vec4<f32>, 6>,
+    cell_state: vec4<i32>,
+    reloc: vec4<f32>,
+}
+struct DdgiVolume {
+    header: DdgiHeader,
+    probes: array<DdgiProbe, 6144>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(8) var<storage, read> ddgi: DdgiVolume;
+
+const RT_GI_BIT: u32 = 256u;
+// `near_origin_flags.w`: the volume is live, a fight's light is in it, only
+// the far probes are updated (`rt_gi.rs`).
+const DDGI_LIVE: i32 = 1;
+const DDGI_FIGHT: i32 = 32;
+const DDGI_FAR_ONLY: i32 = 64;
+const DDGI_NEAR_DIM: vec3<i32> = vec3<i32>(16, 8, 16);
+
+fn ddgi_chebyshev(dist: f32, mean: f32, mean_sq: f32) -> f32 {
+    if dist <= mean {
+        return 1.0;
+    }
+    let variance = max(mean_sq - mean * mean, 0.05);
+    let diff = dist - mean;
+    let cheb = variance / (variance + diff * diff);
+    return clamp(cheb * cheb, 0.0, 1.0);
+}
+
+/// A fight's light bounced to `world_pos` facing `n` (linear), and how
+/// much of it the near probes cover (w). Black when no fight lights the
+/// volume or the probes are off.
+fn fight_bounce(world_pos: vec3<f32>, n: vec3<f32>, view_dir: vec3<f32>) -> vec4<f32> {
+    let flags = ddgi.header.near_origin_flags.w;
+    if (lights.enhanced & RT_GI_BIT) == 0u
+        || (flags & (DDGI_LIVE | DDGI_FIGHT)) != (DDGI_LIVE | DDGI_FIGHT)
+        || (flags & DDGI_FAR_ONLY) != 0
+    {
+        return vec4<f32>(0.0);
+    }
+    let origin = ddgi.header.near_origin_flags.xyz;
+    let spacing = max(ddgi.header.near_spacing_frame.xyz, vec3<f32>(0.1));
+    let p_bias = world_pos + n * 0.12 + view_dir * 0.06;
+    let d_rel = abs(p_bias - ddgi.header.cam_center.xyz) / (vec3<f32>(5.75, 2.15, 5.75) * spacing);
+    let r = max(length(d_rel.xz), d_rel.y);
+    if r >= 1.0 {
+        return vec4<f32>(0.0);
+    }
+    let edge_fade = 1.0 - smoothstep(0.68, 1.0, r);
+    let nw = n * n;
+    let ax = select(1u, 0u, n.x > 0.0);
+    let ay = select(3u, 2u, n.y > 0.0);
+    let az = select(5u, 4u, n.z > 0.0);
+    let grid_f = p_bias / spacing - vec3<f32>(0.5);
+    let base_cell = vec3<i32>(floor(grid_f));
+    let frac = grid_f - vec3<f32>(base_cell);
+    var sum_irr = vec3<f32>(0.0);
+    var sum_w = 0.0;
+    var cov_w = 0.0;
+    for (var corner = 0; corner < 8; corner++) {
+        let d = vec3<i32>(corner & 1, (corner >> 1) & 1, (corner >> 2) & 1);
+        let cell = base_cell + d;
+        if any(cell < origin) || any(cell >= origin + DDGI_NEAR_DIM) {
+            continue;
+        }
+        let tri = select(1.0 - frac.x, frac.x, d.x == 1)
+            * select(1.0 - frac.y, frac.y, d.y == 1)
+            * select(1.0 - frac.z, frac.z, d.z == 1);
+        if tri <= 1e-4 {
+            continue;
+        }
+        let slot = (u32(cell.x) & 15u) | ((u32(cell.y) & 7u) << 4u) | ((u32(cell.z) & 15u) << 7u);
+        let cs = ddgi.probes[slot].cell_state;
+        if cs.w <= 0 || any(cs.xyz != cell) {
+            continue;
+        }
+        let valid_w = 1.0 - smoothstep(0.25, 0.45, ddgi.probes[slot].vis[0].w);
+        if valid_w <= 1e-4 {
+            continue;
+        }
+        cov_w = cov_w + tri * valid_w;
+        let probe_pos = (vec3<f32>(cell) + vec3<f32>(0.5)) * spacing + ddgi.probes[slot].reloc.xyz;
+        let to_p = probe_pos - p_bias;
+        let dist = length(to_p);
+        let dir_p = to_p / max(dist, 1e-4);
+        let wrap_w = smoothstep(-0.15, 0.35, dot(dir_p, n));
+        let dw = dir_p * dir_p;
+        let vx = ddgi.probes[slot].vis[select(0u, 1u, dir_p.x > 0.0)].xy;
+        let vy = ddgi.probes[slot].vis[select(2u, 3u, dir_p.y > 0.0)].xy;
+        let vz = ddgi.probes[slot].vis[select(4u, 5u, dir_p.z > 0.0)].xy;
+        let vm = vx * dw.x + vy * dw.y + vz * dw.z;
+        let cheb_w = max(ddgi_chebyshev(dist, vm.x, vm.y), 0.05);
+        let w = tri * valid_w * max(wrap_w, 0.04) * cheb_w;
+        let irr = ddgi.probes[slot].dyn_irrad[ax].rgb * nw.x
+            + ddgi.probes[slot].dyn_irrad[ay].rgb * nw.y
+            + ddgi.probes[slot].dyn_irrad[az].rgb * nw.z;
+        sum_irr = sum_irr + irr * w;
+        sum_w = sum_w + w;
+    }
+    let irr = select(vec3<f32>(0.0), (sum_irr / max(sum_w, 1e-4)) * ddgi.header.bounce_params.z, sum_w > 1e-4);
+    return vec4<f32>(irr, clamp(edge_fade * smoothstep(0.0, 0.25, cov_w), 0.0, 1.0));
+}
+}
+
+// A vertex as the shaders below read it, from the mesh's attributes
+// (`vertex_of`) or, for a shaped patch, from its lists.
 struct Vertex {
+    instance_index: u32,
+    position: vec3<f32>,
+    uv: vec2<f32>,
+    uv_b: vec2<f32>,
+    sway: f32,
+    base: vec3<f32>,
+    color: vec4<f32>,
+    ground: vec3<f32>,
+    // A shaped tuft's colour (`grass_blades`), 1 otherwise.
+    tint: vec3<f32>,
+    // A shaped tuft's kind of plant.
+    kind: u32,
+    // Whole to this distance², gone from the next (`fade_at`).
+    near2: f32,
+    far2: f32,
+    // A shaped tuft's kind's flags (`grass_blades::KIND_*`).
+    flags: u32,
+    // A shaped tuft's half width and height in metres, 0 otherwise.
+    size: vec2<f32>,
+}
+
+// `Vertex::kind`'s bit for the card that lies on the ground.
+const ON_GROUND: u32 = 256u;
+// `grass_blades`'s kind flags.
+const KIND_CARPET: u32 = 1u;
+const KIND_FLAT_FAR: u32 = 2u;
+const KIND_CAMERA_FADE: u32 = 4u;
+const KIND_WIDEN: u32 = 8u;
+
+// A map of the shaped grass's plants, unlit and with no fade. `FLAT_KINDS`
+// draws each kind in its flat colour (the flora file's `map`), and
+// `FLAT_LAYERS` each layer in the colour of its height: feet pale green,
+// hips yellow, head red, above blue. The cards on the ground under the
+// carpet's kinds are dark green. Both off in the game.
+const FLAT_KINDS: bool = false;
+const FLAT_LAYERS: bool = false;
+
+fn tier_colour(tier: f32) -> vec3<f32> {
+    switch u32(tier + 0.5) {
+        case 0u: { return vec3<f32>(0.55, 0.8, 0.45); }
+        case 1u: { return vec3<f32>(0.95, 0.85, 0.15); }
+        case 2u: { return vec3<f32>(0.9, 0.15, 0.1); }
+        default: { return vec3<f32>(0.2, 0.35, 0.95); }
+    }
+}
+
+/// The place the plants are judged from: the scene camera's. The sun's
+/// shadow pass is drawn from the sun, so it takes the camera's place from
+/// `clock_list`.
+fn judged_from() -> vec3<f32> {
+@if(GRASS_SHADOW) {
+    if clock_list.eye.w > 0.5 {
+        return clock_list.eye.xyz;
+    }
+}
+    return view.world_position;
+}
+
+@if(!GRASS_SHAPED) {
+struct Attributes {
     @builtin(instance_index) instance_index: u32,
     @location(0) position: vec3<f32>,
     @location(1) uv: vec2<f32>,
@@ -62,23 +304,273 @@ struct Vertex {
     @location(3) sway: f32,
     @location(4) base: vec3<f32>,
     @if(GRASS_VERTEX_LIT) @location(5) color: vec4<f32>,
+    @if(GRASS_GROUND) @location(6) ground: vec3<f32>,
 }
 
+fn vertex_of(a: Attributes) -> Vertex {
+    var v: Vertex;
+    v.instance_index = a.instance_index;
+    v.position = a.position;
+    v.uv = a.uv;
+    v.uv_b = a.uv_b;
+    v.sway = a.sway;
+    v.base = a.base;
+    v.color = vec4<f32>(1.0);
+@if(GRASS_VERTEX_LIT) {
+    v.color = a.color;
+}
+    v.ground = vec3<f32>(1.0);
+@if(GRASS_GROUND) {
+    v.ground = a.ground;
+}
+    v.tint = vec3<f32>(1.0);
+    v.kind = 0u;
+    v.near2 = grass.shape.z;
+    v.far2 = grass.shape.y;
+    v.flags = 0u;
+    v.size = vec2<f32>(0.0);
+    return v;
+}
+} @else {
+// A shaped patch (`grass_blades`): the patch's tufts and the shapes a tuft
+// takes, which every vertex is pulled from by its number in the mesh.
+struct ShapeVertex {
+    // xy across the ground in quads, z up as a share of the tuft's height,
+    // w the share of the wind's push.
+    place: vec4<f32>,
+    // xy on the picture, z the blade's own brightness, w 1 on the card
+    // that lies on the ground under a base layer tuft.
+    uv: vec4<f32>,
+}
+// A kind of plant (`grass_blades::KindGpu`).
+struct Kind {
+    // rgb the colour at the root, w the height as a share of quad × size.
+    low: vec4<f32>,
+    // rgb the colour at the top.
+    high: vec4<f32>,
+    // rgb its flat colour (`FLAT_KINDS`), w how high its layer stands.
+    map: vec4<f32>,
+    // x its cell of the sheet, y its flags, z the carpet's cell, w its
+    // width against a quad (as f32 bits).
+    info: vec4<u32>,
+    // x whole to this distance², y gone from it, z flat from it (0: never).
+    reach: vec4<f32>,
+}
+struct ShapeList {
+    // x vertices a tuft, y shapes, z the sheet's cells across and down (0:
+    // the uv is on the whole picture), w a picture is sampled.
+    counts: vec4<u32>,
+    kinds: array<Kind, 32>,
+    vertices: array<ShapeVertex>,
+}
+struct ShapedTuft {
+    // xyz its point (game space), w its turn.
+    base_yaw: vec4<f32>,
+    // xy its lightmap place, z its size, w its kind (5 bits) and shape.
+    place: vec4<f32>,
+    // rgb its ground light, w its ground's normal across (two snorm16).
+    ground: vec4<f32>,
+    colour: vec4<f32>,
+}
+@group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> tuft_list: array<ShapedTuft>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> shape_list: ShapeList;
+@if(!PREPASS_PIPELINE && GRASS_CONTACT) {
+@group(constants::MATERIAL_BIND_GROUP) @binding(11) var<storage, read> rain_map_params: rain_map::RainMapParams;
+}
+
+struct Attributes {
+    @builtin(instance_index) instance_index: u32,
+    @builtin(vertex_index) vertex_index: u32,
+}
+
+// How much a shaped tuft differs from the next: its height by up to
+// `TUFT_TALLER` either way, its lean by up to `TUFT_LEAN` (across, as a
+// share of its height), its brightness by up to `TUFT_BRIGHTER` either way,
+// and one tuft in `1 / (1 - TUFT_DRY_FROM)` turning dry by up to
+// `TUFT_DRY` toward `DRY_TINT`.
+const TUFT_TALLER: f32 = 0.22;
+const TUFT_LEAN: f32 = 0.18;
+const TUFT_BRIGHTER: f32 = 0.14;
+const TUFT_DRY_FROM: f32 = 0.8;
+const TUFT_DRY: f32 = 0.5;
+const DRY_TINT: vec3<f32> = vec3<f32>(1.25, 1.05, 0.55);
+// A shaped tuft stands this share of its height in the ground. Its cards
+// are upright, so on a slope their bottom edge stood clear of the ground
+// on one side, a straight line under the plants' dense base.
+const TUFT_SINK: f32 = 0.12;
+// The card under a base layer tuft (`grass_blades::kind::CARPET`) lies
+// this many metres above the ground, on one tuft in `1 / CARPET_SHARE`,
+// and is darkened by `CARPET_SHADE`, so a gap in the carpet reads as grass
+// in shadow, not as soil.
+const CARPET_LIFT: f32 = 0.03;
+const CARPET_SHARE: f32 = 0.6;
+const CARPET_SHADE: f32 = 0.7;
+const CARPET_CELL: u32 = 9u;
+// No card lies on ground steeper than this (the sine of 25 degrees): there
+// a flat card sank into the curved bank on one side and floated on the
+// other.
+const CARPET_STEEPEST: f32 = 0.42;
+
+/// Four numbers from 0 to 1 that stay with the tuft at `base`.
+fn tuft_dice(base: vec3<f32>) -> vec4<f32> {
+    var h = vec4<u32>(bitcast<vec3<u32>>(base), 0x9e3779b9u);
+    h = h * 1664525u + 1013904223u;
+    h.x += h.y * h.w; h.y += h.z * h.x; h.z += h.x * h.y; h.w += h.y * h.z;
+    h = h ^ (h >> vec4<u32>(16u));
+    h.x += h.y * h.w; h.y += h.z * h.x; h.z += h.x * h.y; h.w += h.y * h.z;
+    return vec4<f32>(h >> vec4<u32>(8u)) / 16777216.0;
+}
+
+/// The corners of a flat card, as two triangles: across from 0 to 1 and up
+/// from 0 to 1.
+fn flat_corner(c: u32) -> vec2<f32> {
+    switch c {
+        case 0u: { return vec2<f32>(0.0, 0.0); }
+        case 1u, 3u: { return vec2<f32>(1.0, 0.0); }
+        case 4u: { return vec2<f32>(1.0, 1.0); }
+        default: { return vec2<f32>(0.0, 1.0); }
+    }
+}
+
+fn vertex_of(a: Attributes) -> Vertex {
+    let n = a.vertex_index - mesh[a.instance_index].first_vertex_index;
+    let per = max(shape_list.counts.x, 1u);
+    let tuft = tuft_list[min(n / per, max(arrayLength(&tuft_list), 1u) - 1u)];
+    let bits = bitcast<u32>(tuft.place.w);
+    let variant = bits & 31u;
+    let shape = min(bits >> 5u, max(shape_list.counts.y, 1u) - 1u);
+    let corner = shape_list.vertices[shape * per + n % per];
+    let kind = shape_list.kinds[variant];
+    let flags = kind.info.y;
+    let quad = grass.shape.x;
+    let dice = tuft_dice(tuft.base_yaw.xyz);
+    let tall = quad * tuft.place.z * kind.low.w * (1.0 + TUFT_TALLER * (2.0 * dice.x - 1.0));
+    // A kind that widens with its size is as wide against its height as
+    // its cell; else its cards are a quad wide, as the first ones were.
+    var wide = quad * bitcast<f32>(kind.info.w);
+    if (flags & KIND_WIDEN) != 0u {
+        wide = wide * tuft.place.z;
+    }
+    let turn = tuft.base_yaw.w;
+    let c = cos(turn);
+    let s = sin(turn);
+    let across = vec2<f32>(
+        corner.place.x * c - corner.place.y * s,
+        corner.place.x * s + corner.place.y * c,
+    ) * wide;
+    var v: Vertex;
+    v.instance_index = a.instance_index;
+    v.flags = flags;
+    v.size = vec2<f32>(0.5 * wide, tall);
+    v.near2 = kind.reach.x;
+    v.far2 = kind.reach.y;
+    let lean_turn = dice.y * 6.2831853;
+    let lean = vec2<f32>(cos(lean_turn), sin(lean_turn)) * (TUFT_LEAN * dice.z * corner.place.z * tall);
+    v.position = tuft.base_yaw.xyz + vec3<f32>(across + lean, (corner.place.z - TUFT_SINK) * tall);
+    v.uv = corner.uv.xy;
+    v.sway = corner.place.w;
+    let on_ground = corner.uv.w > 0.5;
+    var cell_kind = kind.info.x;
+    if on_ground {
+        let slope = unpack2x16snorm(bitcast<u32>(tuft.ground.w));
+        if (flags & KIND_CARPET) == 0u || fract(dice.w * 13.7 + dice.y) > CARPET_SHARE || length(slope) > CARPET_STEEPEST {
+            v.position = tuft.base_yaw.xyz;
+        } else {
+            let up = sqrt(max(1.0 - dot(slope, slope), 0.05));
+            v.position = tuft.base_yaw.xyz + vec3<f32>(across, CARPET_LIFT - dot(slope, across) / up);
+        }
+        cell_kind = kind.info.z;
+    }
+    // Far away, a kind that turns flat is one card turned to the camera:
+    // the template's first six corners make it, the rest meet at the
+    // tuft's point.
+    if (flags & KIND_FLAT_FAR) != 0u && kind.reach.z > 0.0 {
+        let world_from_local = mesh_functions::get_world_from_local(a.instance_index);
+        let base_world = (world_from_local * vec4<f32>(tuft.base_yaw.xyz, 1.0)).xyz;
+        let to_eye = judged_from() - base_world;
+        if dot(to_eye, to_eye) > kind.reach.z {
+            let c = n % per;
+            if c < 6u {
+                // The camera's side in the tuft's own space: the mesh only
+                // turns and moves, so its transpose turns back.
+                let turn_back = transpose(mat3x3<f32>(
+                    world_from_local[0].xyz,
+                    world_from_local[1].xyz,
+                    world_from_local[2].xyz,
+                ));
+                let way = turn_back * to_eye;
+                let side = normalize(vec2<f32>(-way.y, way.x) + vec2<f32>(1e-5, 0.0));
+                let f = flat_corner(c);
+                v.position = tuft.base_yaw.xyz + vec3<f32>(side * (f.x - 0.5) * wide, (f.y - TUFT_SINK) * tall);
+                v.uv = f;
+                v.sway = f.y;
+            } else {
+                v.position = tuft.base_yaw.xyz;
+            }
+            cell_kind = kind.info.x;
+        }
+    }
+    let columns = shape_list.counts.z;
+    if columns != 0u {
+        let cell = vec2<f32>(f32(cell_kind % columns), f32(cell_kind / columns));
+        // A sheet's cells keep a texel clear at their edges.
+        v.uv = (clamp(v.uv, vec2<f32>(0.004), vec2<f32>(0.996)) + cell) / f32(columns);
+    }
+    v.kind = variant;
+    v.uv_b = tuft.place.xy;
+    v.base = tuft.base_yaw.xyz;
+    v.color = tuft.colour;
+    v.ground = tuft.ground.rgb;
+    let dry = TUFT_DRY * smoothstep(TUFT_DRY_FROM, 1.0, dice.w);
+    let bright = 1.0 + TUFT_BRIGHTER * (2.0 * fract(dice.x * 7.31 + dice.z) - 1.0);
+    v.tint = mix(kind.low.rgb, kind.high.rgb, corner.place.w) * corner.uv.z
+        * mix(vec3<f32>(1.0), DRY_TINT, dry) * bright;
+    if on_ground {
+        v.tint = kind.low.rgb * CARPET_SHADE * bright;
+        v.kind = variant | ON_GROUND;
+    }
+    return v;
+}
+}
+
+/// The picture at `uv` (the view's mip bias, as on the scene's surfaces):
+/// solid white for a shape with no picture.
+fn art_at(uv: vec2<f32>) -> vec4<f32> {
+@if(GRASS_SHAPED) {
+    if shape_list.counts.w == 0u {
+        return vec4<f32>(1.0);
+    }
+}
+    return textureSampleBias(art_texture, art_sampler, uv, view.mip_bias);
+}
+
+// The prepass and the main pass must place every texel at the same depth:
+// the main pass draws only where its depth is at least the prepass's.
+// Without `@invariant` the two pipelines may compute the position with
+// different rounding, and whole tufts then went missing from the main pass,
+// showing the clear colour.
 @if(PREPASS_PIPELINE) {
 struct Varyings {
-    @builtin(position) position: vec4<f32>,
+    @builtin(position) @invariant position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @if(MOTION_VECTOR_PREPASS) @location(1) world_position: vec3<f32>,
     @if(MOTION_VECTOR_PREPASS) @location(2) previous_world_position: vec3<f32>,
+    @if(GRASS_CONTACT) @location(3) fade: f32,
 }
 } @else {
 struct Varyings {
-    @builtin(position) position: vec4<f32>,
+    @builtin(position) @invariant position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) uv_b: vec2<f32>,
     @location(2) world_position: vec3<f32>,
     @location(3) fade: f32,
     @if(GRASS_VERTEX_LIT) @location(4) color: vec3<f32>,
+    @if(GRASS_CONTACT) @location(5) sway: f32,
+    @if(GRASS_CONTACT) @location(6) @interpolate(flat) base: vec3<f32>,
+    @if(GRASS_CONTACT) @location(7) @interpolate(flat) origin: vec3<f32>,
+    @if(GRASS_CONTACT) @location(8) @interpolate(flat) ground: vec3<f32>,
+    @if(GRASS_SHAPED) @location(9) tint: vec3<f32>,
+    @if(GRASS_SHAPED) @location(10) @interpolate(flat) kind: u32,
 }
 }
 
@@ -119,37 +611,108 @@ fn base_of(world_from_local: mat4x4<f32>, vertex: Vertex) -> vec3<f32> {
     ).xyz;
 }
 
-/// The cluster's alpha at `base`: whole to the near radius, nothing at the
-/// far one.
-fn fade_at(base: vec3<f32>) -> f32 {
-    let to_eye = base - view.world_position;
+/// The cluster's alpha at `base`: whole to the near radius² `near2`,
+/// nothing at the far one `far2`.
+fn fade_at(base: vec3<f32>, near2: f32, far2: f32) -> f32 {
+    if FLAT_KINDS || FLAT_LAYERS {
+        return 1.0;
+    }
+    let to_eye = base - judged_from();
     let distance2 = dot(to_eye, to_eye);
-    let far2 = grass.shape.y;
-    let near2 = grass.shape.z;
     return clamp(1.0 - (distance2 - near2) / (far2 - near2), 0.0, 1.0);
 }
 
-/// Whether the cluster at `base` is past the far radius: then its four
+/// Whether the cluster at `base` is past the far radius² `far2`: then its
 /// corners go to one point and nothing is drawn.
-fn beyond(base: vec3<f32>) -> bool {
-    let to_eye = base - view.world_position;
-    return dot(to_eye, to_eye) >= grass.shape.y;
+fn beyond(base: vec3<f32>, far2: f32) -> bool {
+    if FLAT_KINDS || FLAT_LAYERS {
+        return false;
+    }
+    let to_eye = base - judged_from();
+    return dot(to_eye, to_eye) >= far2;
+}
+
+// A plant that fades for the main character (`KIND_CAMERA_FADE`) keeps
+// `CAMERA_KEPT` of its texels when any of it can stand between the camera
+// and the character's chest. The whole plant fades as one, judged from its
+// middle: it fades fully when its middle is within half the radius
+// `clock_list.focus.w` plus `CAMERA_REACH_KEPT` of its own reach of the
+// line from the camera to the chest, and not at all past the radius plus
+// its whole reach. Its reach is the larger of its half width and half
+// height. A plant level with the character still fades, and one more than
+// `CAMERA_BEHIND` of the line's length behind the chest does not. The
+// camera must be within `CAMERA_NEAR2` (metres²) of the character, as a
+// third-person camera is.
+const CAMERA_KEPT: f32 = 0.12;
+const CAMERA_NEAR2: f32 = 64.0;
+const CAMERA_REACH_KEPT: f32 = 0.6;
+const CAMERA_BEHIND: f32 = 0.15;
+
+/// How much of a plant whose middle is at `middle` and whose reach is
+/// `reach` metres it keeps, when it fades for the main character.
+fn camera_fade(middle: vec3<f32>, reach: f32, flags: u32) -> f32 {
+    if (flags & KIND_CAMERA_FADE) == 0u || clock_list.focus.w <= 0.0 {
+        return 1.0;
+    }
+    let eye = view.world_position;
+    let line = clock_list.focus.xyz - eye;
+    let length2 = dot(line, line);
+    if length2 > CAMERA_NEAR2 || length2 < 0.01 {
+        return 1.0;
+    }
+    let along = dot(middle - eye, line) / length2;
+    let t = clamp(along, 0.0, 1.0);
+    let off = length(middle - (eye + line * t));
+    let radius = clock_list.focus.w;
+    let inside = (1.0 - smoothstep(0.5 * radius + CAMERA_REACH_KEPT * reach, radius + reach, off))
+        * (1.0 - smoothstep(1.0, 1.0 + CAMERA_BEHIND, along));
+    return mix(1.0, CAMERA_KEPT, inside);
+}
+
+/// The middle of the plant of `vertex`, and its reach (`camera_fade`).
+fn plant_middle(world_from_local: mat4x4<f32>, vertex: Vertex) -> vec4<f32> {
+    let middle = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(vertex.base + vec3<f32>(0.0, 0.0, 0.5 * vertex.size.y), 1.0)
+    ).xyz;
+    return vec4<f32>(middle, max(vertex.size.x, 0.5 * vertex.size.y));
+}
+
+/// Whether the Ultra path keeps the texel of alpha `alpha` at `pixel`: past
+/// the alpha test, and by a dither of this frame's (`clock.w`) below
+/// `alpha` times the cluster's `fade`.
+fn kept(alpha: f32, fade: f32, pixel: vec2<f32>) -> bool {
+@if(GRASS_SHADOW) {
+    // The sun's shadow takes no dither, so it does not flicker.
+    return alpha > ALPHA_TEST && fade > 0.5;
+}
+    let shifted = pixel + vec2<f32>(5.588238 * clock_list.now.w);
+    let dither = fract(52.9829189 * fract(dot(shifted, vec2<f32>(0.06711056, 0.00583715))));
+    return alpha > ALPHA_TEST && alpha * fade > dither;
 }
 
 @if(PREPASS_PIPELINE) {
 
 @vertex
-fn vertex(vertex: Vertex) -> Varyings {
+fn vertex(attributes: Attributes) -> Varyings {
+    let vertex = vertex_of(attributes);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let base = base_of(world_from_local, vertex);
     var out: Varyings;
-    if beyond(base) {
+    if beyond(base, vertex.far2) {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         return out;
     }
-    let world = swayed(world_from_local, vertex, base, view.world_position, clock.x);
+    let world = swayed(world_from_local, vertex, base, judged_from(), clock_list.now.x);
     out.position = position_world_to_clip(world);
     out.uv = vertex.uv;
+@if(GRASS_CONTACT) {
+    out.fade = fade_at(base, vertex.near2, vertex.far2);
+@if(!GRASS_SHADOW) {
+    let middle = plant_middle(world_from_local, vertex);
+    out.fade = out.fade * camera_fade(middle.xyz, middle.w, vertex.flags);
+}
+}
 @if(MOTION_VECTOR_PREPASS) {
     out.world_position = world;
     // The last frame's: its transform, its eye (the inverse of its rigid
@@ -163,7 +726,7 @@ fn vertex(vertex: Vertex) -> Varyings {
         vertex,
         base_of(previous_from_local, vertex),
         last_eye,
-        clock.y,
+        clock_list.now.y,
     );
 }
     return out;
@@ -171,7 +734,12 @@ fn vertex(vertex: Vertex) -> Varyings {
 
 /// Whether the main pass draws this texel at all (its alpha test).
 fn covered(in: Varyings) -> bool {
-    return textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias).a > ALPHA_TEST;
+    let alpha = art_at(in.uv).a;
+@if(GRASS_CONTACT) {
+    return kept(alpha, in.fade, in.position.xy);
+} @else {
+    return alpha > ALPHA_TEST;
+}
 }
 
 @if(MOTION_VECTOR_PREPASS) {
@@ -205,30 +773,301 @@ fn fragment(in: Varyings) {
 } @else {
 
 @vertex
-fn vertex(vertex: Vertex) -> Varyings {
+fn vertex(attributes: Attributes) -> Varyings {
+    let vertex = vertex_of(attributes);
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     let base = base_of(world_from_local, vertex);
     var out: Varyings;
-    if beyond(base) {
+    if beyond(base, vertex.far2) {
         out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
         return out;
     }
-    let world = swayed(world_from_local, vertex, base, view.world_position, clock.x);
+    let world = swayed(world_from_local, vertex, base, view.world_position, clock_list.now.x);
     out.position = position_world_to_clip(world);
     out.uv = vertex.uv;
     out.uv_b = vertex.uv_b;
     out.world_position = world;
-    out.fade = fade_at(base);
+    let middle = plant_middle(world_from_local, vertex);
+    out.fade = fade_at(base, vertex.near2, vertex.far2) * camera_fade(middle.xyz, middle.w, vertex.flags);
 @if(GRASS_VERTEX_LIT) {
     out.color = vertex.color.rgb;
 }
+@if(GRASS_SHAPED) {
+    out.tint = vertex.tint;
+    out.kind = vertex.kind;
+}
+@if(GRASS_CONTACT) {
+    out.sway = vertex.sway;
+    out.base = base;
+    out.ground = vertex.ground;
+    out.origin = mesh_functions::mesh_position_local_to_world(
+        world_from_local,
+        vec4<f32>(grass.origin.xyz, 1.0)
+    ).xyz;
+}
     return out;
+}
+
+@if(GRASS_CONTACT && DEPTH_PREPASS) {
+// How dark a contact shadow on the grass is at most, how far (metres, near
+// the camera) the march looks toward the light, in how many steps, and how
+// deep a caster in front of the ray is taken to be. The ground's are 0.36,
+// 0.32, 6 and 0.14: so short a march finds almost no other blade or rock
+// from a blade, which needs about 1.5 m.
+const CONTACT_DARK: f32 = 0.7;
+const CONTACT_REACH: f32 = 1.5;
+const CONTACT_STEPS: u32 = 12u;
+const CONTACT_THICK: f32 = 0.5;
+
+fn view_distance(depth: f32) -> f32 {
+    let projection = view.clip_from_view;
+    if projection[3][3] < 0.5 {
+        return projection[3][2] / max(depth, 1e-9);
+    }
+    return (projection[3][2] - depth) / projection[2][2];
+}
+
+fn ign_noise(pixel_xy: vec2<f32>) -> f32 {
+    return fract(52.9829189 * fract(dot(pixel_xy, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+/// The light a blade at `world_pos` gets past what stands toward
+/// `light_dir` in the prepass's depth, from 1 (none in the way) down: the
+/// ground's march (`screen_contact_shadow`), started from the blade
+/// itself. The blade's own quad, on the plane through `world_pos` square
+/// to `plane_normal`, is in that depth too, and a depth on it is not taken
+/// for something in the way.
+fn grass_contact(world_pos: vec3<f32>, plane_normal: vec3<f32>, light_dir: vec3<f32>, pixel_xy: vec2<f32>) -> f32 {
+    let cam_vec = view.world_position - world_pos;
+    let cam_dist_sq = dot(cam_vec, cam_vec);
+    if cam_dist_sq > 484.0 {
+        return 1.0;
+    }
+    let cam_dist = sqrt(cam_dist_sq);
+    let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
+    let origin = world_pos + light_dir * (0.015 + cam_dist * 0.0012);
+    let max_len = CONTACT_REACH + min(cam_dist * 0.012, 0.33);
+    let steps = CONTACT_STEPS;
+    let step_len = max_len / f32(steps);
+    let jitter = ign_noise(pixel_xy);
+    let min_thick = 0.012 + cam_dist * 0.0015;
+    let max_thick = CONTACT_THICK + cam_dist * 0.012;
+    let own_gap = 0.02 + cam_dist * 0.002;
+    let vp_origin = view.main_pass_viewport.xy;
+    let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
+    let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
+    let vp_min_i = clamp(vec2<i32>(vp_origin), vec2<i32>(0), tex_max);
+    let vp_max_i = clamp(vec2<i32>(vp_origin + vp_size) - vec2<i32>(1), vp_min_i, tex_max);
+    let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
+    let clip_dir = view.clip_from_world * vec4<f32>(light_dir, 0.0);
+    let own_reach = dot(world_pos - view.world_position, plane_normal);
+    var occluded = 0.0;
+    for (var i = 0u; i < steps; i++) {
+        let march_t = (f32(i) + 0.35 + 0.65 * jitter) * step_len;
+        let clip_pos = clip_origin + clip_dir * march_t;
+        if clip_pos.w <= 1e-4 {
+            break;
+        }
+        let ndc_xy = clip_pos.xy / clip_pos.w;
+        if abs(ndc_xy.x) > 1.0 || abs(ndc_xy.y) > 1.0 {
+            break;
+        }
+        let frame_uv = vec2<f32>(ndc_xy.x * 0.5 + 0.5, 0.5 - ndc_xy.y * 0.5);
+        let tap = clamp(vec2<i32>(vp_origin + frame_uv * vp_size), vp_min_i, vp_max_i);
+        let occ_depth = textureLoad(depth_prepass_texture, tap, 0i);
+        if occ_depth <= 1e-6 {
+            continue;
+        }
+        let ray_dist = view_distance(clip_pos.z / clip_pos.w);
+        let occ_dist = view_distance(occ_depth);
+        let delta = ray_dist - occ_dist;
+        if delta <= min_thick || delta >= max_thick {
+            continue;
+        }
+        // Where the view ray through this point of the march crosses the
+        // blade's own plane, as a share of the way to the point.
+        let across = dot(origin + light_dir * march_t - view.world_position, plane_normal);
+        if abs(across) > 1e-5 && abs(occ_dist - ray_dist * own_reach / across) < own_gap {
+            continue;
+        }
+        let edge_fade = smoothstep(0.0, 0.08, min(frame_uv.x, 1.0 - frame_uv.x))
+            * smoothstep(0.0, 0.08, min(frame_uv.y, 1.0 - frame_uv.y));
+        let weight = (1.0 - march_t / max_len) * (1.0 - smoothstep(min_thick, max_thick, delta)) * edge_fade;
+        occluded = max(occluded, weight);
+        if occluded > 0.85 {
+            break;
+        }
+    }
+    return 1.0 - occluded * CONTACT_DARK * dist_fade;
+}
+
+/// The light the grass's contact shadows follow, and how much of them it
+/// takes: the ground's (`odyssey.wesl`), the live sun's way where there is
+/// one, else straight down from above at a lower weight. 0.38 from above
+/// left 402dxn's grass with almost no shadows.
+fn grass_contact_light() -> vec4<f32> {
+    if probes.sun_way.w > 0.5 {
+        return vec4<f32>(normalize(probes.sun_way.xyz), 0.85);
+    }
+    return vec4<f32>(0.0, 1.0, 0.0, 0.6);
+}
+}
+
+@if(GRASS_CONTACT) {
+// The Ultra path's look. A blade keeps `ROOT_KEPT` of its light at the
+// ground, and all of it from `ROOT_SPAN` of the way up. Its normal leans out
+// from the tuft's centre by up to `BEND_OUT` and toward the camera's side of
+// the card by `BEND_FACE`, against 1 straight up. A blade seen against a
+// light passes on up to `THROUGH` of that light, narrowing by
+// `THROUGH_POWER` away from the light. Each tuft's colour turns its hue by
+// up to `HUE_TURN` radians and its brightness by up to `SHADE_SPREAD`.
+const ROOT_KEPT: f32 = 0.55;
+const ROOT_SPAN: f32 = 0.6;
+const BEND_OUT: f32 = 0.9;
+const BEND_FACE: f32 = 0.35;
+const THROUGH: f32 = 0.35;
+const THROUGH_POWER: f32 = 6.0;
+const HUE_TURN: f32 = 0.12;
+const SHADE_SPREAD: f32 = 0.10;
+// Without a sun (`shaped`): the share of the ground's light a blade keeps
+// facing straight up, and facing sideways.
+const SKY_UP: f32 = 1.1;
+const SKY_SIDE: f32 = 0.55;
+// `odyssey.wesl`'s light kinds.
+const LIGHT_DYNAMIC_TYPE_ALL: u32 = 1u;
+const LIGHT_COMBAT: u32 = 1u;
+const MAX_LIGHTS: u32 = 32u;
+
+/// Two numbers from -1 to 1 that stay with the tuft at `base`.
+fn tuft_hash(base: vec3<f32>) -> vec2<f32> {
+    let p = floor(base.xz * 64.0);
+    let a = fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let b = fract(sin(dot(p, vec2<f32>(269.5, 183.3))) * 43758.5453);
+    return vec2<f32>(a, b) * 2.0 - vec2<f32>(1.0);
+}
+
+/// The texture's colour, its hue turned and its brightness moved by the
+/// tuft's own numbers. The turn is about the grey axis (YIQ), so the
+/// brightness stays as it was.
+fn varied(rgb: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
+    let h = tuft_hash(base);
+    let y = dot(rgb, vec3<f32>(0.299, 0.587, 0.114));
+    let i = dot(rgb, vec3<f32>(0.596, -0.274, -0.322));
+    let q = dot(rgb, vec3<f32>(0.211, -0.523, 0.312));
+    let turn = h.x * HUE_TURN;
+    let i2 = i * cos(turn) - q * sin(turn);
+    let q2 = i * sin(turn) + q * cos(turn);
+    let turned = vec3<f32>(
+        y + 0.956 * i2 + 0.621 * q2,
+        y - 0.272 * i2 - 0.647 * q2,
+        y - 1.106 * i2 + 1.703 * q2,
+    );
+    return max(turned * (1.0 + h.y * SHADE_SPREAD), vec3<f32>(0.0));
+}
+
+/// The blade's normal at `world` of the tuft standing at `base`, on a card
+/// square to `card`.
+fn bent_normal(world: vec3<f32>, base: vec3<f32>, card: vec3<f32>) -> vec3<f32> {
+    var out = world - base;
+    out.y = 0.0;
+    let along = length(out);
+    let out_way = select(vec3<f32>(0.0), out / max(along, 1e-5), along > 1e-4);
+    let half_width = 0.5 * grass.shape.x;
+    let face = select(-card, card, dot(card, view.world_position - world) > 0.0);
+    return normalize(
+        vec3<f32>(0.0, 1.0, 0.0)
+        + out_way * (BEND_OUT * saturate(along / max(half_width, 1e-3)))
+        + face * BEND_FACE
+    );
+}
+
+/// How much of a light coming from `way` passes through a blade seen
+/// along `eye_way` (from the eye to the blade).
+fn through(eye_way: vec3<f32>, way: vec3<f32>) -> f32 {
+    return THROUGH * pow(saturate(dot(eye_way, way)), THROUGH_POWER);
+}
+
+/// The area's lights at `world`, as `odyssey.wesl` sums them for a room's
+/// mesh with no lightmap: a static mesh takes only the lights meant for
+/// everything, each judged from the room's `origin`, the ambient-only ones
+/// with no direction and the others by how the blade's `normal` faces
+/// them. A stored level of light, stopped at 1 by the caller.
+fn list_light(world: vec3<f32>, origin: vec3<f32>, normal: vec3<f32>, eye_way: vec3<f32>) -> vec3<f32> {
+    var ambient = vec3<f32>(0.0);
+    var diffuse = vec3<f32>(0.0);
+    let count = min(lights.count, MAX_LIGHTS);
+    for (var i = 0u; i < count; i++) {
+        let light = lights.lights[i];
+        if light.kind.z == LIGHT_COMBAT || light.kind.y != LIGHT_DYNAMIC_TYPE_ALL {
+            continue;
+        }
+        let at = light.position_radius.xyz;
+        let radius = light.position_radius.w;
+        let reach = 1.0 - smoothstep(0.9 * radius, radius, length(at - origin));
+        if reach <= 0.0 {
+            continue;
+        }
+        let to_light = at - world;
+        let distance = length(to_light);
+        let way = to_light / max(1e-4, distance);
+        let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
+        let strength = ((reach * light.color_multiplier.w) * falloff) * light.color_multiplier.rgb;
+        if light.kind.x != 0u {
+            ambient = ambient + strength;
+        } else {
+            diffuse = diffuse + strength * (max(0.0, dot(normal, way)) + through(eye_way, way));
+        }
+    }
+    return ambient + diffuse;
+}
+
+/// What the blade's shape does to a baked light that the ground under it
+/// took facing up: the sun's facing on the blade over its facing on the
+/// ground, and the sun through the blade. Without a sun the ground's light
+/// is taken to come from the sky above. A blade facing straight up then
+/// keeps `SKY_UP` of it, and one facing sideways `SKY_SIDE`, so that a
+/// tuft has a lit top and darker sides.
+fn shaped(normal: vec3<f32>, eye_way: vec3<f32>) -> f32 {
+    if probes.sun_way.w < 0.5 {
+        let up = saturate(normal.y);
+        return mix(SKY_SIDE, SKY_UP, up * up);
+    }
+    let sun = normalize(probes.sun_way.xyz);
+    let ground = max(sun.y, 0.0) + 0.25;
+    let blade = max(dot(normal, sun), 0.0) + 0.25;
+    return clamp(blade / ground, 0.5, 1.5) + through(eye_way, sun);
+}
+}
+
+@if(GRASS_CONTACT) {
+/// The fog over the grass at `world`, as the rooms under it take it
+/// (`odyssey.wesl`): the weather's fog range and colour now
+/// (`rain_map::fog_range_now`), and in linear light a blend made on the
+/// stored values, so that a dark blade keeps its contrast as the ground
+/// does. A blend in linear light turned 402dxn's dark grass into flat
+/// sheets of the fog's colour over a mud that stayed dark.
+fn room_fog(colour: vec3<f32>, world: vec3<f32>, linear: bool) -> vec3<f32> {
+    let range = rain_map::fog_range_now(rain_map_params, grass.fog_range.xy);
+    let fog_colour = grass.fog_color.rgb
+        + select(vec3<f32>(0.0), rain_map_params.fog_shift.rgb, rain_map_params.weather.w > 0.5);
+    let distance = length(world - view.world_position);
+    let amount = 1.0 - clamp((range.y - distance) / max(range.y - range.x, 1e-4), 0.0, 1.0);
+    if amount <= 0.0 {
+        return colour;
+    }
+    if !linear {
+        return mix(colour, fog_colour, amount);
+    }
+    let base = clamp(colour, vec3<f32>(0.0), vec3<f32>(1.0));
+    let over = max(colour - vec3<f32>(1.0), vec3<f32>(0.0));
+    return decode_22(mix(encode_22(base), fog_colour, amount)) + over * (1.0 - amount);
+}
 }
 
 /// The motion twin's main pass: every corner at one point, nothing drawn
 /// (it draws only in the prepass).
 @vertex
-fn hidden(vertex: Vertex) -> Varyings {
+fn hidden(attributes: Attributes) -> Varyings {
     var out: Varyings;
     out.position = vec4<f32>(0.0, 0.0, 0.0, 1.0);
 @if(GRASS_VERTEX_LIT) {
@@ -239,29 +1078,88 @@ fn hidden(vertex: Vertex) -> Varyings {
 
 @fragment
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
+@if(GRASS_CONTACT) {
+    let plane_normal = normalize(cross(dpdx(in.world_position), dpdy(in.world_position)));
+}
     // The view's mip bias, as on the scene's surfaces (`odyssey.wesl`); the
     // lightmap takes none.
-    let texel = textureSampleBias(art_texture, art_sampler, in.uv, view.mip_bias);
+    let texel = art_at(in.uv);
+@if(GRASS_CONTACT) {
+    if !kept(texel.a, in.fade, in.position.xy) {
+        discard;
+    }
+} @else {
     if texel.a <= ALPHA_TEST {
         discard;
     }
+}
 @if(OVERDRAW_DEBUG) {
     return vec4<f32>(0.0, 1.0 / f32(constants::OVERDRAW_SCALE), 0.0, 1.0);
 }
     let flags = u32(grass.shape.w);
-    let has_lightmap = (flags & LIGHTMAPPED) != 0u;
+    var has_lightmap = (flags & LIGHTMAPPED) != 0u;
+@if(GRASS_CONTACT) {
+    // A tuft over a ground mesh with no lightmap has a place off the map
+    // (`grass::GROUND_UNLIT`) and is lit as a patch with none.
+    let ground_unlit = in.uv_b.x < -4.0;
+    has_lightmap = has_lightmap || ((flags & GROUND_LIGHTMAP) != 0u && !ground_unlit);
+}
     var mapped = vec3<f32>(1.0);
     if has_lightmap {
         mapped = textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb;
     }
     let is_linear_lightmap = has_lightmap && (flags & LINEAR_LIGHTMAP) != 0u;
-    let linear_main = clock.z > 0.5;
+    let linear_main = clock_list.now.z > 0.5;
     // A lightning flash adds its light, as on the scene's surfaces.
     var lit = vec3<f32>(0.0);
     if grass.flash_at.w > 0.0 {
         lit = flash(in.world_position, grass.flash_at, grass.flash_colour.rgb);
     }
     var colour: vec3<f32>;
+    var albedo = texel.rgb;
+    // The share of the light the blade's shape keeps: its root and its
+    // facing (the Ultra path).
+    var shape = vec3<f32>(1.0);
+    var blade_normal = vec3<f32>(0.0, 1.0, 0.0);
+    var root_kept = 1.0;
+    var eye_to_blade = vec3<f32>(0.0, 0.0, -1.0);
+@if(GRASS_CONTACT) {
+    var own = texel.rgb;
+@if(GRASS_SHAPED) {
+    own = own * in.tint;
+    if FLAT_KINDS || FLAT_LAYERS {
+        if (in.kind & ON_GROUND) != 0u {
+            return vec4<f32>(0.18, 0.32, 0.14, 1.0);
+        }
+        let kind = shape_list.kinds[in.kind & 31u];
+        if FLAT_LAYERS {
+            return vec4<f32>(tier_colour(kind.map.w), 1.0);
+        }
+        return vec4<f32>(kind.map.rgb, 1.0);
+    }
+}
+    albedo = varied(own, in.base);
+    let eye_way = normalize(in.world_position - view.world_position);
+    let normal = bent_normal(in.world_position, in.base, plane_normal);
+    let root = mix(ROOT_KEPT, 1.0, smoothstep(0.0, ROOT_SPAN, in.sway));
+    blade_normal = normal;
+    root_kept = root;
+    eye_to_blade = eye_way;
+    shape = vec3<f32>(root * shaped(normal, eye_way));
+    // Where the room has no lightmap, the ground under the grass is lit by
+    // its mesh's self-illumination and the area's lights meant for static
+    // meshes (`odyssey.wesl`), and so is the grass (`grass::ground_light`).
+    // That light is the ground's facing up, so the blade's shape bends it.
+    var vertex_lit_patch = false;
+@if(GRASS_VERTEX_LIT) {
+    vertex_lit_patch = (flags & VERTEX_LIT) != 0u;
+}
+    if !has_lightmap && !vertex_lit_patch {
+        let own = in.ground * shape;
+        mapped = own + list_light(in.world_position, in.origin, normal, eye_way) * root;
+        shape = vec3<f32>(1.0);
+    }
+}
 @if(GRASS_VERTEX_LIT) {
     let is_vertex_lit = (flags & VERTEX_LIT) != 0u && !has_lightmap;
     let base_lm = select(max(mapped, vec3<f32>(0.0)), max(in.color, vec3<f32>(0.0)), is_vertex_lit);
@@ -273,11 +1171,11 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if use_linear {
         // `.klm` lightmaps and `VERTEX_LIT` probe colors hold true linear HDR
         // radiance with no half-gain multiplier or gamma 2.2 encoding.
-        var lightmap = base_lm;
+        var lightmap = base_lm * decode_22(shape);
         if grass.flash_at.w > 0.0 {
             lightmap = lightmap + decode_22(lit);
         }
-        let linear_colour = decode_22(texel.rgb) * lightmap;
+        let linear_colour = decode_22(albedo) * lightmap;
         if linear_main {
             colour = linear_colour;
         } else {
@@ -285,20 +1183,58 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         }
     } else {
         let gain = select(1.0, BAKED_GAIN, (flags & BAKED) != 0u);
-        let lightmap = select(vec3<f32>(1.0), mapped * gain, has_lightmap);
-        colour = texel.rgb * min(lightmap + lit, vec3<f32>(1.0));
+        var lightmap = select(vec3<f32>(1.0), mapped * gain, has_lightmap);
+@if(GRASS_CONTACT) {
+        if !has_lightmap {
+            lightmap = mapped;
+        }
+}
+        colour = albedo * min(lightmap * shape + lit, vec3<f32>(1.0));
         if linear_main {
             colour = decode_22(colour);
         }
     }
+@if(GRASS_CONTACT && DEPTH_PREPASS) {
+    let light = grass_contact_light();
+    let shadow = grass_contact(in.world_position, plane_normal, light.xyz, in.position.xy);
+    colour = colour * mix(1.0, shadow, light.w);
+}
+@if(GRASS_CONTACT) {
+    // The tall plants' shadows (`flora_shadow`), which only the plants
+    // cast, as the ground takes them (`odyssey.wesl`).
+    if plant_lights.n_directional_lights > 0u {
+        let plant_z = (view.view_from_world * vec4<f32>(in.world_position, 1.0)).z;
+        let plant_lit = fetch_directional_shadow(0u, vec4<f32>(in.world_position, 1.0), blade_normal, plant_z, in.position.xy);
+        // The light's illuminance holds how dark the shadow is at most
+        // (`flora_shadow::DARK_SUN`, `DARK_SKY`).
+        let plant_dark = clamp(plant_lights.directional_lights[0].color.r, 0.0, 1.0);
+        colour = colour * mix(1.0, plant_lit, plant_dark);
+    }
+}
+@if(GRASS_BOUNCE) {
+    // A fight's light bounced off what is about the blade, as the ground
+    // adds it where it takes no other ray-traced light (`odyssey.wesl`).
+    if linear_main {
+        let fight = fight_bounce(in.world_position, blade_normal, -eye_to_blade);
+        colour = colour + decode_22(albedo) * fight.rgb * (fight.w * root_kept);
+    }
+}
     if (flags & FOGGED) != 0u {
+@if(GRASS_CONTACT) {
+        colour = room_fog(colour, in.world_position, linear_main);
+} @else {
         var fog_col = grass.fog_color.rgb;
         if linear_main {
             fog_col = decode_22(fog_col);
         }
         colour = fog(colour, in.world_position, grass.fog_range, fog_col);
+}
     }
+@if(GRASS_CONTACT) {
+    return vec4<f32>(colour, 1.0);
+} @else {
     return vec4<f32>(colour, texel.a * in.fade);
+}
 }
 
 }

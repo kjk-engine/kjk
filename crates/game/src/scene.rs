@@ -1969,7 +1969,7 @@ fn node_parent(
 /// hold it. The node's stored `world` matrix is not used, because models built
 /// by hand (the probes' among them) leave it at identity. A rest pose has no
 /// scale or mirroring, as a node keeps only a position and a turn.
-fn node_rest_transforms(nodes: &[asset_odyssey::model::NodeIr]) -> Vec<Mat4> {
+pub(crate) fn node_rest_transforms(nodes: &[asset_odyssey::model::NodeIr]) -> Vec<Mat4> {
     let n = nodes.len();
     let mut resolved: Vec<Option<Mat4>> = vec![None; n];
     fn compute(

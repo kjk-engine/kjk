@@ -1346,7 +1346,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 92] = [
+const DEFAULTS: [(&str, &str); 93] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1363,6 +1363,7 @@ const DEFAULTS: [(&str, &str); 92] = [
     ("sound.movie", "1.00"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
+    (GRASS_DENSITY, "1"),
     ("display.mode", "window"),
     ("display.size", ""),
     ("display.vsync", "true"),
@@ -1831,6 +1832,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.ao_strength",
             EFFECTS,
             "display.grass",
+            GRASS_DENSITY,
             ANISOTROPY,
             CLOTH,
         ],
@@ -1948,9 +1950,13 @@ pub const RESTORE: &str = "restore";
 /// A setting changed since, by an older build that kept the note, stays.
 pub const UNDO_ON_START: &str = "display.undo_on_start";
 
+/// How many times KOTOR's density the Ultra path's grass shapes grow at
+/// (`grass_blades`): 1, 2 or 4.
+pub const GRASS_DENSITY: &str = "display.grass_density";
+
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
-const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
+const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
     "display.msaa",
     "display.lighting",
     "display.bloom",
@@ -1967,6 +1973,7 @@ const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.soft_particles",
     EFFECTS,
     "display.grass",
+    GRASS_DENSITY,
     ANISOTROPY,
 ];
 
@@ -2184,7 +2191,7 @@ impl Settings {
         } else {
             "enhanced"
         };
-        let bundle: [(&str, &str); 16] = match preset {
+        let bundle: [(&str, &str); 17] = match preset {
             "classic" => [
                 ("display.lighting", "classic"),
                 ("display.bloom", "1.00"),
@@ -2201,6 +2208,7 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
+                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "16"),
             ],
             "low" => [
@@ -2219,6 +2227,7 @@ impl Settings {
                 ("display.soft_particles", "false"),
                 (EFFECTS, "low"),
                 ("display.grass", "true"),
+                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "8"),
             ],
             "medium" => [
@@ -2237,6 +2246,7 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
+                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "16"),
             ],
             "high" => [
@@ -2255,6 +2265,7 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
+                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "16"),
             ],
             "ultra" => [
@@ -2273,6 +2284,7 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
+                (GRASS_DENSITY, "2"),
                 (ANISOTROPY, "16"),
             ],
             _ => return false,
@@ -2749,6 +2761,12 @@ impl Settings {
             sharpening: self.fraction(ui::screens::options::SHARPENING, crate::sharpen::MEDIUM),
             gamma: crate::display::gamma(self.fraction("display.gamma", 0.5)),
             grass: get("display.grass") != "false",
+            grass_density: {
+                // The next area's placement reads it off the main thread.
+                let density = get(GRASS_DENSITY).parse().unwrap_or(1.0);
+                crate::grass_blades::set_density(density);
+                density
+            },
             frame_gen: crate::frame_gen::env_override()
                 .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
         }

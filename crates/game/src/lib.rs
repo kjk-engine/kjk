@@ -113,6 +113,7 @@ mod gpu_load;
 pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass;
+pub mod grass_blades;
 mod grenade_view;
 pub mod grip_view;
 mod ground_lean;

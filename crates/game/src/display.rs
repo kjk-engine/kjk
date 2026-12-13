@@ -98,6 +98,9 @@ pub struct Display {
     pub gamma: f32,
     /// The area's grass is drawn (`grass::option`).
     pub grass: bool,
+    /// How many times KOTOR's density the Ultra path's grass shapes grow
+    /// at (`grass_blades`), from the next area loaded.
+    pub grass_density: f32,
     /// Frame generation mode (`frame_gen`).
     pub frame_gen: crate::frame_gen::FrameGenMode,
 }
@@ -113,6 +116,7 @@ impl Default for Display {
             sharpening: crate::sharpen::MEDIUM,
             gamma: 1.0,
             grass: true,
+            grass_density: 1.0,
             frame_gen: crate::frame_gen::FrameGenMode::Off,
         }
     }
