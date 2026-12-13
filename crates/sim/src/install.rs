@@ -546,6 +546,8 @@ pub(crate) fn assemble(
             roster: before.roster.as_deref().cloned(),
             mod_components: stashed_all,
             authority_components: stashed_auth,
+            // The arrival made the ones its stash entry had (`reconcile`).
+            awaited: Vec::new(),
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -582,6 +584,7 @@ pub(crate) fn assemble(
                 entities: &mut stashed.entities,
                 spawned: &mut stashed.spawned,
                 roster: &mut stashed.roster,
+                awaited: &mut stashed.awaited,
                 next_id: &mut next_id,
                 snap: Restamp::of(&stashed.place, &place).is_some(),
             };
@@ -1118,7 +1121,7 @@ pub(crate) fn anew(
     next_id: &mut u32,
     others: &[EntityState],
 ) -> Vec<EntityState> {
-    let mut entities: Vec<EntityState> = numbers
+    let entities: Vec<EntityState> = numbers
         .iter()
         .filter_map(|&index| {
             let object = instances.get(index)?;
@@ -1127,6 +1130,17 @@ pub(crate) fn anew(
             Some(placed(id, index, object))
         })
         .collect();
+    settled(level, instances, entities, others)
+}
+
+/// `entities`, new in the module, with their creatures settled one after
+/// another (`settle`), with the doors as they and `others` leave them.
+pub(crate) fn settled(
+    level: &Level,
+    instances: &Instances,
+    mut entities: Vec<EntityState>,
+    others: &[EntityState],
+) -> Vec<EntityState> {
     let states = level.states(objects(others).chain(objects(&entities)));
     level.with(states.as_deref(), |world| {
         settle(level, world, instances, &mut entities)
@@ -1139,7 +1153,7 @@ pub(crate) fn anew(
 /// as its template has it (`Fighter::hurt_as`). A creature that starts
 /// alive stands. A creature that starts dead lies dead there, with no fall
 /// played.
-fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
+pub(crate) fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
     let (player, fighter) = if object.kind == ObjectKind::Creature {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
         let mut origin = math::scale(object.position, 1.0 / UNIT);

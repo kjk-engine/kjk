@@ -23,7 +23,10 @@
 //!   it, facing its way. One naming a waypoint the module lacks puts the
 //!   leader at the story's position and says so;
 //! - a story of schema 1 reads every field schema 2 added as empty, and it
-//!   restores and writes again as itself.
+//!   restores and writes again as itself;
+//! - a story of schema 2 written before the module objects were kept (by
+//!   phase 2a of the import) reads them as empty, and it restores and
+//!   writes again as itself.
 
 use std::sync::Arc;
 
@@ -83,6 +86,10 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("story_resumes_a_module", resumes(&base, &level)),
         ("story_arrives_at_a_waypoint", arrives(&base, &level)),
         ("story_schema_1_restores", schema_1(&base, &level)),
+        (
+            "story_without_module_objects_restores",
+            phase_2a(&base, &level),
+        ),
     ]
 }
 
@@ -381,6 +388,9 @@ const SCHEMA_2_TOP: [&str; 8] = [
 const SCHEMA_2_PLACE: [&str; 1] = ["at_waypoint"];
 const SCHEMA_2_CHARACTER: [&str; 2] = ["locals", "unspent"];
 const SCHEMA_2_MODULE: [&str; 3] = ["module_locals", "area_locals", "creatures"];
+const SCHEMA_2_ITEM: [&str; 1] = ["infinite"];
+/// The module objects, the last fields schema 2 added.
+const MODULE_OBJECTS: [&str; 4] = ["spawned", "contents", "stores", "encounters"];
 
 /// `value` (a JSON object) without `keys`.
 fn without(value: &mut serde_json::Value, keys: &[&str]) {
@@ -388,6 +398,27 @@ fn without(value: &mut serde_json::Value, keys: &[&str]) {
         for key in keys {
             fields.remove(*key);
         }
+    }
+}
+
+/// Each module of `value` (a story's JSON) without `keys`.
+fn modules_without(value: &mut serde_json::Value, keys: &[&str]) {
+    let modules = value["visited"].as_object_mut();
+    for kept in modules.into_iter().flat_map(|modules| modules.values_mut()) {
+        without(kept, keys);
+    }
+}
+
+/// Each item the party holds in `value` (a story's JSON) without `keys`.
+fn items_without(value: &mut serde_json::Value, keys: &[&str]) {
+    let holders = value["items"].as_object_mut();
+    let items = holders
+        .into_iter()
+        .flat_map(|holders| holders.values_mut())
+        .filter_map(|items| items.as_array_mut())
+        .flatten();
+    for item in items {
+        without(item, keys);
     }
 }
 
@@ -400,13 +431,9 @@ fn schema_1(base: &Story, level: &sim::Level) -> Result<String, String> {
     for character in value["party"].as_array_mut().into_iter().flatten() {
         without(character, &SCHEMA_2_CHARACTER);
     }
-    for kept in value["visited"]
-        .as_object_mut()
-        .into_iter()
-        .flat_map(|modules| modules.values_mut())
-    {
-        without(kept, &SCHEMA_2_MODULE);
-    }
+    modules_without(&mut value, &SCHEMA_2_MODULE);
+    modules_without(&mut value, &MODULE_OBJECTS);
+    items_without(&mut value, &SCHEMA_2_ITEM);
     let old: Story = serde_json::from_value(value).map_err(|error| error.to_string())?;
     let mut want = story;
     want.schema = 1;
@@ -414,6 +441,28 @@ fn schema_1(base: &Story, level: &sim::Level) -> Result<String, String> {
     check(
         old == want,
         "a story of schema 1 reads schema 2's fields as empty".into(),
+    )?;
+    round_trip(&old, level, &[], &[])
+}
+
+/// `every_fact` as phase 2a of the import wrote it: schema 2, without the
+/// module objects and without whether an item never runs out.
+fn phase_2a(base: &Story, level: &sim::Level) -> Result<String, String> {
+    let story = every_fact(base, level)?;
+    let mut value = serde_json::to_value(&story).map_err(|error| error.to_string())?;
+    modules_without(&mut value, &MODULE_OBJECTS);
+    items_without(&mut value, &SCHEMA_2_ITEM);
+    let old: Story = serde_json::from_value(value).map_err(|error| error.to_string())?;
+    let mut want = story;
+    for kept in want.visited.values_mut() {
+        (kept.spawned, kept.contents, kept.stores, kept.encounters) = Default::default();
+    }
+    for item in want.items.values_mut().flatten() {
+        item.infinite = None;
+    }
+    check(
+        old == want,
+        "a story without the module objects reads them as empty".into(),
     )?;
     round_trip(&old, level, &[], &[])
 }

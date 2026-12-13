@@ -3,6 +3,7 @@
 use super::*;
 use sim::probe::check;
 
+mod objects;
 mod schema_2;
 
 /// A refusal case: its name, the refusal expected, the change made.
@@ -295,6 +296,7 @@ pub fn story_probes() -> sim::probe::Checks {
         ),
     ];
     checks.extend(schema_2::checks());
+    checks.extend(objects::checks());
     let _ = std::fs::remove_dir_all(&root);
     checks
 }
@@ -781,8 +783,8 @@ fn restores_items_elsewhere(level: &sim::Level, save: &sim::Save) -> Result<Stri
 
 /// An item with every field set to something other than a default comes
 /// back from its story entry as it was, on an item made from its template,
-/// but for the holder and `infinite`, which the story leaves out on
-/// purpose. A field `Item` gains and the story misses shows here.
+/// but for the holder, which the story leaves out on purpose. A field
+/// `Item` gains and the story misses shows here.
 fn item_carries_every_field() -> Result<String, String> {
     use sim::inventory::Item;
     let item = Item {
@@ -814,11 +816,7 @@ fn item_carries_every_field() -> Result<String, String> {
         fitted: Vec::new(),
     };
     story::StoryItem::of(&item).apply(&mut made);
-    let expected = Item {
-        holder: 9,
-        infinite: false,
-        ..item
-    };
+    let expected = Item { holder: 9, ..item };
     check(
         made == expected,
         format!("restored {made:?}, expected {expected:?}"),
