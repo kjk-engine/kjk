@@ -44,7 +44,7 @@ When several people or programs share a machine, `--lock CMD` or the `KJK_PERF_L
 
 ## Areas
 
-An area file gives the module to load, the `KJK_*` settings to start it with, the game's settings file to start from, and the camera views. `areas/tar_m02ae.json` in this crate is the Taris Upper City Cantina with two views. A camera is `x y z yaw pitch [fov]`. A relative `settings` path is read from the area file's folder. `--area` takes an area's name in `HOME/areas`, or the path of an area file. The game's install folders (`KJK_KOTOR1`, `KJK_KOTOR2`) come from the environment, or from the area's `env`.
+An area file gives the module to load, the `KJK_*` settings to start it with, the game's settings file to start from, and the camera views. `areas/tar_m02ae.json` in this crate is the Taris Upper City Cantina with two views. A camera is `x y z yaw pitch [fov]`. An area file may also name a mod profile file under `profile`, such as the Nar Shaddaa slice's `profile-mods.toml`. perf-job then starts the server with `kjk --profile` and that file, and the profile's mods give the area its look file, its surroundings picture and its texture maps. Without `profile`, the server runs on the bare install. A relative `settings` or `profile` path is read from the area file's folder. A server started with one profile is started again for an area with another. `--area` takes an area's name in `HOME/areas`, or the path of an area file. The game's install folders (`KJK_KOTOR1`, `KJK_KOTOR2`) come from the environment, or from the area's `env`.
 
 ## Running a job
 

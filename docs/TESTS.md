@@ -297,6 +297,12 @@ companion map, with the game's own override folder mounted.
 `companion_map_of_an_animated_tsl_texture` runs on the TSL install. It
 checks that a glow map for the animated force wall `tel_force_wall_1` is
 read as one image, without the force wall's flip-book TXI.
+The test `perf_job_area_profile`, in `perf_job_areas.rs`, was added on
+2026-12-13 for pull request 1200 and awaits approval. It checks that a perf
+server area file may name a mod profile file, that a relative path is taken
+from the area file's folder, and that the server is then started with
+`--profile` and that file. An area without a profile starts the server with
+no `--profile`.
 The test `look_files_in_mods` was added to `companion_maps` on 2026-12-13
 for pull request 1200 and awaits approval. It runs without an install. It
 checks that an area's look file (`looks/<module>.toml`) and its
