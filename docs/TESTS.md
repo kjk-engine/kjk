@@ -399,6 +399,17 @@ characters had numbers is keyed by what was made in character creation, and
 the key read back from a save is the key it was written with. It is not an
 approved test, and it runs only through
 `kjk sim probes --only "save bookmarks"`.
+The probe `generic_medpac_used_without_a_target` of the group "enemy
+talents" was proposed on 2026-12-13 and awaits approval. So do the change to
+the probe `generic_medpac_dropped` and the test `enemy_talents`, which now
+expects at least 15 probes. In the new probe a hurt enemy that fights no one
+runs a generic combat script that uses a medpac on the enemy itself. The
+enemy keeps the talent and uses one of its own 3 medpacs, so 2 are left. The
+probe `generic_medpac_dropped` now gives the enemy a fight target, the
+player, because the engine's chooser chooses only for an enemy that fights
+someone. It still expects the medpac to be dropped and all 3 medpacs to be
+kept. Both probes run in the test `enemy_talents` and through
+`kjk sim probes --only "enemy talents"` (`PARITY-FIXES.md`, V1).
 The checks `save_groups`, `save_groups_pad`, `chargen_name_keyboard` and
 `bar_bumper_click` were added to `gui_layouts` on 2026-12-12 and await
 approval. `save_groups` checks the save screens with the mouse and the

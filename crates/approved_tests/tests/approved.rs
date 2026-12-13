@@ -5345,7 +5345,11 @@ fn companion_talents() {
 
 /// The talents an enemy's combat scripts queue (`kjk sim probes --only
 /// "enemy talents"`). A Force power and a medpac that an enemy's generic
-/// combat script queues are dropped, because the engine chooses them. A
+/// combat script queues are dropped, because the engine chooses them. The
+/// medpac case's enemy fights the player. A hurt enemy that fights no one
+/// keeps the medpac it uses on itself and uses it, because the engine
+/// chooses only for an enemy that fights someone (changed 2026-12-13,
+/// awaiting approval). A
 /// feat from the same script becomes an attack on the feat's target,
 /// because the engine chooses the enemy's feat line (changed 2026-11-20).
 /// A feat the same script uses at a location becomes an attack on the
@@ -5362,7 +5366,7 @@ fn enemy_talents() {
     probed(
         "enemy talents",
         &sim::companion_talent_probes::enemy_probes(),
-        14,
+        15,
     );
 }
 
