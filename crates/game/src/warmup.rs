@@ -578,6 +578,7 @@ fn spawn_pair_stand_ins(
                             motion,
                             contact,
                             shaped: None,
+                            relief: None,
                         })
                     })
                     .clone();

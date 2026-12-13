@@ -402,11 +402,16 @@ struct Kind {
     // differs from the next.
     shading: vec4<f32>,
     vary: vec4<f32>,
+    // Its leaves (`flora::Shading`): x relief, y sheen, z back, w fold;
+    // and its back's tint (rgb) and brightness (w).
+    leaf: vec4<f32>,
+    back_tint: vec4<f32>,
 }
 struct ShapeList {
     // x vertices a tuft, y shapes, z the sheet's cells across and down (0:
     // the uv is on the whole picture), w bit 1 a picture is sampled, bit 2
-    // the vertices carry their own normals (`uv.w`, folded).
+    // the vertices carry their own normals (`uv.w`, folded), bit 3 the
+    // picture has a relief (`relief_texture`).
     counts: vec4<u32>,
     kinds: array<Kind, 32>,
     vertices: array<ShapeVertex>,
@@ -424,6 +429,11 @@ struct ShapedTuft {
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> tuft_list: array<ShapedTuft>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(10) var<storage, read> shape_list: ShapeList;
+// The relief of the picture's leaves (`grass_blades::relief`): r the height
+// from the outline, g and b its slope across and up the picture.
+@group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
+// `shape_list.counts.w`'s bit for a picture with a relief.
+const HAS_RELIEF: u32 = 4u;
 
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
@@ -1215,6 +1225,53 @@ fn glow(seen: vec3<f32>, eye_way: vec3<f32>, share: f32) -> f32 {
 }
 }
 
+@if(GRASS_SHAPED) {
+// How far the relief tilts a leaf's normal at its steepest
+// (`flora::Shading::relief` 1), against 1 for the normal itself.
+const RELIEF_TILT: f32 = 1.0;
+// The sheen's soft lobe toward the sky (its power, and its share against
+// the sun's) and its narrow lobe toward the sun. A leaf seen edge-on
+// catches up to `SHEEN_GRAZE` times more.
+const SHEEN_SKY_POWER: f32 = 4.0;
+const SHEEN_SKY: f32 = 0.6;
+const SHEEN_SUN_POWER: f32 = 24.0;
+const SHEEN_GRAZE: f32 = 2.0;
+
+/// The normal `seen` tilted by the relief's `slope` (across and up the
+/// picture) times `amount`, in the picture's frame on the surface, made
+/// from the world's and the uv's screen derivatives.
+fn relief_normal(
+    seen: vec3<f32>,
+    world_dx: vec3<f32>,
+    world_dy: vec3<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    slope: vec2<f32>,
+    amount: f32,
+) -> vec3<f32> {
+    let dy_perp = cross(world_dy, seen);
+    let dx_perp = cross(seen, world_dx);
+    let along_u = dy_perp * uv_dx.x + dx_perp * uv_dy.x;
+    let along_v = dy_perp * uv_dx.y + dx_perp * uv_dy.y;
+    let scale = inverseSqrt(max(max(dot(along_u, along_u), dot(along_v, along_v)), 1e-24));
+    let tilt = (along_u * slope.x + along_v * slope.y) * scale;
+    return normalize(seen - tilt * (amount * RELIEF_TILT));
+}
+
+/// The sheen of a leaf facing `normal` seen along `eye_way`: a soft lobe
+/// where its reflection looks at the sky, and a narrow one where it looks
+/// at the sun, brighter when the leaf is seen edge-on.
+fn sheen(normal: vec3<f32>, eye_way: vec3<f32>) -> f32 {
+    let bounced = reflect(eye_way, normal);
+    var lobe = SHEEN_SKY * pow(saturate(bounced.y), SHEEN_SKY_POWER);
+    if probes.sun_way.w >= 0.5 {
+        lobe = lobe + pow(saturate(dot(bounced, normalize(probes.sun_way.xyz))), SHEEN_SUN_POWER);
+    }
+    let edge_on = 1.0 - saturate(dot(-eye_way, normal));
+    return lobe * (1.0 + (SHEEN_GRAZE - 1.0) * edge_on * edge_on * edge_on);
+}
+}
+
 @if(GRASS_CONTACT) {
 /// The fog over the grass at `world`, as the rooms under it take it
 /// (`odyssey.wesl`): the weather's fog range and colour now
@@ -1256,6 +1313,16 @@ fn hidden(attributes: Attributes) -> Varyings {
 fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 @if(GRASS_CONTACT) {
     let plane_normal = normalize(cross(dpdx(in.world_position), dpdy(in.world_position)));
+}
+@if(GRASS_SHAPED) {
+    // The relief's slope here and the picture's frame on the surface, taken
+    // before any branch, as derivatives need.
+    let relief_slope = textureSampleBias(relief_texture, art_sampler, in.uv, view.mip_bias).gb * 2.0
+        - vec2<f32>(1.0);
+    let world_dx = dpdx(in.world_position);
+    let world_dy = dpdy(in.world_position);
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
 }
     // The view's mip bias, as on the scene's surfaces (`odyssey.wesl`); the
     // lightmap takes none.
@@ -1320,6 +1387,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var spread = 1.0;
     var bend = 1.0;
     var through_share = 0.0;
+    var sheen_share = 0.0;
 @if(GRASS_SHAPED) {
     // A kind shaded by its `flora::Shading`: its spread of colours, how
     // far its normals bend out, and the light through its leaves. Its
@@ -1346,14 +1414,38 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // from the plant's middle by its `round`, so the plant shades as one
     // rounded mass. Near its base it takes the floor's colour and the
     // floor's normal, so it meets the ground with no line.
-    if dot(in.normal, in.normal) > 0.25 {
-        let own_normal = normalize(in.normal);
+    let has_own_normal = dot(in.normal, in.normal) > 0.25;
+    var own_normal = vec3<f32>(0.0, 1.0, 0.0);
+    if has_own_normal {
+        own_normal = normalize(in.normal);
         seen = select(-own_normal, own_normal, dot(own_normal, eye_way) < 0.0);
-        normal = seen;
+    }
+    // The leaf's own relief (`flora::Shading::relief`): its normal tilts
+    // away from the leaf's middle by the slope of its height from the
+    // outline, in the picture's frame on the surface.
+    var leaf_normal = seen;
+    if shaded && (shape_list.counts.w & HAS_RELIEF) != 0u && shading_kind.leaf.x > 0.0 {
+        leaf_normal = relief_normal(seen, world_dx, world_dy, uv_dx, uv_dy, relief_slope, shading_kind.leaf.x);
+    }
+    if has_own_normal {
+        normal = leaf_normal;
         if shaded && dot(in.rounded, in.rounded) > 0.25 {
-            normal = normalize(mix(seen, normalize(in.rounded), shading_kind.shading.y));
+            normal = normalize(mix(leaf_normal, normalize(in.rounded), shading_kind.shading.y));
         }
         root = 1.0;
+        // The back of a leaf (`flora::Shading::back`) is paler and greyer.
+        if shaded && dot(own_normal, eye_way) > 0.0 {
+            let grey = vec3<f32>(dot(albedo, vec3<f32>(0.299, 0.587, 0.114)));
+            albedo = mix(albedo, grey, shading_kind.leaf.z) * shading_kind.back_tint.w
+                * shading_kind.back_tint.rgb;
+        }
+    } else {
+        normal = normalize(normal + (leaf_normal - seen));
+    }
+    // The leaf's sheen (`flora::Shading::sheen`), as a share of the light
+    // it takes.
+    if shaded && shading_kind.leaf.y > 0.0 {
+        sheen_share = shading_kind.leaf.y * sheen(leaf_normal, eye_way);
     }
     if in.floor.w > 0.0 {
         albedo = mix(albedo, in.floor.rgb, in.floor.w);
@@ -1412,6 +1504,15 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
             colour = decode_22(colour);
         }
     }
+@if(GRASS_SHAPED) {
+    // The sheen is white: the light the leaf takes (its colour over its
+    // albedo, by brightness), times its share.
+    if sheen_share > 0.0 {
+        let base = select(albedo, decode_22(albedo), linear_main);
+        let grey = vec3<f32>(0.299, 0.587, 0.114);
+        colour = colour + vec3<f32>(sheen_share * dot(colour, grey) / max(dot(base, grey), 0.02));
+    }
+}
 @if(GRASS_CONTACT && DEPTH_PREPASS) {
     let light = grass_contact_light();
     let shadow = grass_contact(in.world_position, plane_normal, light.xyz, in.position.xy);

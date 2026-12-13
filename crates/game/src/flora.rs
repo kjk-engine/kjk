@@ -136,6 +136,25 @@ pub struct Shading {
     /// How much one plant's colour differs from the next one's: 1 is the
     /// grass's own spread of brightness, hue and dry tufts, 0 none.
     pub vary: f32,
+    /// How much each leaf bulges in its middle and rolls down at its edges,
+    /// from 0 (flat) to 1. The leaf's outline is the picture's alpha edge:
+    /// how far each texel is from it is measured when the kind is built.
+    pub relief: f32,
+    /// How bright the soft highlight a leaf catches along its length is,
+    /// from 0 (none) to 1. It follows the leaf's relief, and it shows under
+    /// the sky's light as under a sun.
+    pub sheen: f32,
+    /// How much paler and greyer the back of a leaf is than its front, from
+    /// 0 (the same) to 1 (grey). Only meshes have a back.
+    pub back: f32,
+    /// The back's brightness against the front's (1 the same), and its
+    /// tint, multiplied in.
+    pub back_bright: f32,
+    pub back_tint: [f32; 3],
+    /// How deep each leaf of a mesh folds into a V along its middle, as a
+    /// share of the leaf's half width (0 flat). The fold moves the mesh's
+    /// vertices when the kind is built.
+    pub fold: f32,
 }
 
 impl Default for Shading {
@@ -146,6 +165,12 @@ impl Default for Shading {
             through: 0.4,
             tips: 0.25,
             vary: 1.0,
+            relief: 0.6,
+            sheen: 0.3,
+            back: 0.4,
+            back_bright: 1.15,
+            back_tint: [1.0; 3],
+            fold: 0.0,
         }
     }
 }
@@ -160,6 +185,12 @@ struct ShadingToml {
     through: Option<f32>,
     tips: Option<f32>,
     vary: Option<f32>,
+    relief: Option<f32>,
+    sheen: Option<f32>,
+    back: Option<f32>,
+    back_bright: Option<f32>,
+    back_tint: Option<[f32; 3]>,
+    fold: Option<f32>,
 }
 
 impl ShadingToml {
@@ -171,6 +202,15 @@ impl ShadingToml {
             through: self.through.unwrap_or(under.through).clamp(0.0, 1.0),
             tips: self.tips.unwrap_or(under.tips).clamp(0.0, 0.9),
             vary: self.vary.unwrap_or(under.vary).clamp(0.0, 4.0),
+            relief: self.relief.unwrap_or(under.relief).clamp(0.0, 1.0),
+            sheen: self.sheen.unwrap_or(under.sheen).clamp(0.0, 1.0),
+            back: self.back.unwrap_or(under.back).clamp(0.0, 1.0),
+            back_bright: self.back_bright.unwrap_or(under.back_bright).clamp(0.0, 4.0),
+            back_tint: self
+                .back_tint
+                .unwrap_or(under.back_tint)
+                .map(|c| c.clamp(0.0, 4.0)),
+            fold: self.fold.unwrap_or(under.fold).clamp(0.0, 1.0),
         }
     }
 }

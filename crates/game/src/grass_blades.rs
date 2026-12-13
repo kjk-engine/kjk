@@ -143,6 +143,9 @@ pub struct Shapes {
     kinds: Vec<KindGpu>,
     /// The picture the shape samples, when not the area's.
     pub art: Option<TextureIr>,
+    /// The relief of its picture's leaves (`relief`), which bends the
+    /// normals of the kinds shaded with `flora::Shading::relief`.
+    pub relief: Option<TextureIr>,
     /// The flora's kinds that are not cards, each drawn apart from the
     /// rest (`split`): their shapes, and each plant's group (0 the cards,
     /// then one per entry of `others`).
@@ -155,6 +158,7 @@ pub struct Shapes {
 struct Group {
     templates: Vec<Vec<ShapeVertex>>,
     art: Option<TextureIr>,
+    relief: Option<TextureIr>,
     normals: bool,
 }
 
@@ -853,6 +857,161 @@ fn plant_measures(template: &[ShapeVertex]) -> Vec<PlantMeasure> {
         .collect()
 }
 
+/// The relief is made from a picture no wider than this many texels: a
+/// larger picture's smaller mip level is used.
+const RELIEF_MOST: u32 = 2048;
+
+/// The relief of the leaves of `art`: for each texel, a height that rises
+/// from 0 at the leaf's outline (the alpha test's edge) to 1 in its middle,
+/// in a rounded profile, and that height's slope across and up the
+/// picture. R holds the height, G and B the slopes (0.5 flat), each slope
+/// 1 where the height rises by its whole range over `RELIEF_WIDTH` of a
+/// typical leaf's half width. A leaf's half width is taken as the 80th
+/// percentile of the distance of its texels to the outline. Texels outside
+/// the leaves are flat. `None` when the picture has no cut-out leaves.
+fn relief(art: &TextureIr) -> Option<TextureIr> {
+    let rgba = rgba_of(art)?;
+    let (mut w, mut h) = (art.width as usize, art.height as usize);
+    // The level no wider than `RELIEF_MOST`, by halving the full picture.
+    let mut alpha: Vec<bool> = rgba
+        .chunks_exact(4)
+        .map(|p| f32::from(p[3]) / 255.0 > RELIEF_CUT)
+        .collect();
+    while w > RELIEF_MOST as usize || h > RELIEF_MOST as usize {
+        let (hw, hh) = (w / 2, h / 2);
+        let mut half = vec![false; hw * hh];
+        for y in 0..hh {
+            for x in 0..hw {
+                let n = [(0, 0), (1, 0), (0, 1), (1, 1)]
+                    .iter()
+                    .filter(|(dx, dy)| alpha[(y * 2 + dy) * w + x * 2 + dx])
+                    .count();
+                half[y * hw + x] = n >= 2;
+            }
+        }
+        alpha = half;
+        (w, h) = (hw, hh);
+    }
+    if !alpha.iter().any(|a| *a) || alpha.iter().all(|a| *a) {
+        return None;
+    }
+    let distance = distance_to_outline(&alpha, w, h);
+    let mut inside: Vec<f32> = distance.iter().copied().filter(|d| *d > 0.0).collect();
+    inside.sort_by(f32::total_cmp);
+    let half_width = inside[(inside.len() * 4 / 5).min(inside.len() - 1)].max(1.0);
+    let height: Vec<f32> = distance
+        .iter()
+        .map(|d| {
+            let t = (d / half_width).clamp(0.0, 1.0);
+            (1.0 - (1.0 - t) * (1.0 - t)).sqrt()
+        })
+        .collect();
+    let at = |x: isize, y: isize| -> f32 {
+        let (x, y) = (x.clamp(0, w as isize - 1) as usize, y.clamp(0, h as isize - 1) as usize);
+        height[y * w + x]
+    };
+    let mut out = vec![0u8; w * h * 4];
+    let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let (xi, yi) = (x as isize, y as isize);
+            let (mut sx, mut sy) = (0.0, 0.0);
+            if alpha[i] {
+                sx = (at(xi + 1, yi) - at(xi - 1, yi)) * 0.5 * half_width * RELIEF_WIDTH;
+                sy = (at(xi, yi + 1) - at(xi, yi - 1)) * 0.5 * half_width * RELIEF_WIDTH;
+            }
+            out[i * 4..i * 4 + 4].copy_from_slice(&[
+                byte(height[i]),
+                byte(0.5 + 0.5 * sx.clamp(-1.0, 1.0)),
+                byte(0.5 + 0.5 * sy.clamp(-1.0, 1.0)),
+                255,
+            ]);
+        }
+    }
+    Some(TextureIr {
+        width: w as u32,
+        height: h as u32,
+        encoding: Encoding::Rgba8,
+        mips: asset_odyssey::texture::made_mips(out, w, h),
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    })
+}
+
+/// The alpha that cuts a leaf from its picture (`grass.wesl`'s
+/// `ALPHA_TEST`).
+const RELIEF_CUT: f32 = 0.4;
+
+/// A relief slope of 1 (`relief`) is a rise of the whole height over this
+/// share of a typical leaf's half width.
+const RELIEF_WIDTH: f32 = 0.5;
+
+/// Each texel's distance, in texels, to the nearest texel outside the
+/// `inside` mask (0 outside), measured exactly (Felzenszwalb and
+/// Huttenlocher's two passes of lower parabolas).
+fn distance_to_outline(inside: &[bool], w: usize, h: usize) -> Vec<f32> {
+    const FAR: f64 = 1e20;
+    let mut grid: Vec<f64> = inside.iter().map(|i| if *i { FAR } else { 0.0 }).collect();
+    let mut line = vec![0.0f64; w.max(h)];
+    let mut out = vec![0.0f64; w.max(h)];
+    for x in 0..w {
+        for y in 0..h {
+            line[y] = grid[y * w + x];
+        }
+        lower_envelope(&line[..h], &mut out[..h]);
+        for y in 0..h {
+            grid[y * w + x] = out[y];
+        }
+    }
+    for y in 0..h {
+        line[..w].copy_from_slice(&grid[y * w..y * w + w]);
+        lower_envelope(&line[..w], &mut out[..w]);
+        grid[y * w..y * w + w].copy_from_slice(&out[..w]);
+    }
+    grid.iter().map(|d| d.sqrt() as f32).collect()
+}
+
+/// The squared distance transform of one line `f` (0 outside the mask, a
+/// huge number inside) into `out`.
+fn lower_envelope(f: &[f64], out: &mut [f64]) {
+    let n = f.len();
+    if n == 0 {
+        return;
+    }
+    let mut v = vec![0usize; n];
+    let mut z = vec![0.0f64; n + 1];
+    let mut k = 0usize;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    let cross = |q: usize, p: usize| {
+        let (qf, pf) = (q as f64, p as f64);
+        ((f[q] + qf * qf) - (f[p] + pf * pf)) / (2.0 * (qf - pf))
+    };
+    for q in 1..n {
+        let mut s = cross(q, v[k]);
+        while s <= z[k] {
+            k -= 1;
+            s = cross(q, v[k]);
+        }
+        k += 1;
+        v[k] = q;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    k = 0;
+    for (q, slot) in out.iter_mut().enumerate() {
+        while z[k + 1] < q as f64 {
+            k += 1;
+        }
+        let d = q as f64 - v[k] as f64;
+        *slot = d * d + f[v[k]];
+    }
+}
+
 /// A unit normal as two signed 16-bit numbers, folded onto an octahedron
 /// (`grass.wesl`'s `unfold`).
 fn octahedron_bits(n: Vec3) -> u32 {
@@ -959,6 +1118,7 @@ impl Shapes {
                     gpu.flags &= !(KIND_CARPET | KIND_TOP);
                     others.push(Group {
                         templates,
+                        relief: relief(&own_art),
                         art: Some(own_art),
                         normals: true,
                     });
@@ -976,6 +1136,7 @@ impl Shapes {
                     others.push(Group {
                         templates: flora_blades(&mut dice, *count, *width),
                         art: None,
+                        relief: None,
                         normals: false,
                     });
                     group_of[i] = others.len() as u8;
@@ -990,6 +1151,7 @@ impl Shapes {
             textured: true,
             normals: false,
             kinds,
+            relief: relief(&art),
             art: Some(art),
             others,
             group_of,
@@ -1022,6 +1184,7 @@ impl Shapes {
                 normals: group.normals,
                 kinds: kinds.clone(),
                 art: group.art,
+                relief: group.relief,
                 others: Vec::new(),
                 group_of: group_of.clone(),
             });
@@ -1167,6 +1330,7 @@ impl Shapes {
             normals: false,
             kinds,
             art,
+            relief: None,
             others: Vec::new(),
             group_of: Vec::new(),
         })
@@ -1184,7 +1348,11 @@ impl Shapes {
             f32::from_bits(self.vertices as u32),
             f32::from_bits(self.templates.len() as u32),
             f32::from_bits(self.columns),
-            f32::from_bits(u32::from(self.textured) | (u32::from(self.normals) << 1)),
+            f32::from_bits(
+                u32::from(self.textured)
+                    | (u32::from(self.normals) << 1)
+                    | (u32::from(self.relief.is_some()) << 2),
+            ),
         ]);
         for k in &self.kinds {
             put(&[k.low.x, k.low.y, k.low.z, k.height]);
@@ -1205,6 +1373,13 @@ impl Shapes {
             let shading = k.shading;
             put(&[shading.occlusion, shading.round, shading.through, shading.tips]);
             put(&[shading.vary, 0.0, 0.0, 0.0]);
+            put(&[shading.relief, shading.sheen, shading.back, shading.fold]);
+            put(&[
+                shading.back_tint[0],
+                shading.back_tint[1],
+                shading.back_tint[2],
+                shading.back_bright,
+            ]);
         }
         for template in &self.templates {
             let measures = plant_measures(template);
@@ -2167,6 +2342,45 @@ pub fn ranked(values: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_round_leaf_bulges_in_its_middle_and_rolls_down_at_its_edges() {
+        let size = 64usize;
+        let mut rgba = vec![0u8; size * size * 4];
+        for y in 0..size {
+            for x in 0..size {
+                let (dx, dy) = (x as f32 - 32.0, y as f32 - 32.0);
+                if dx.hypot(dy) < 20.0 {
+                    rgba[(y * size + x) * 4..(y * size + x) * 4 + 4].copy_from_slice(&[0, 200, 0, 255]);
+                }
+            }
+        }
+        let art = TextureIr {
+            width: size as u32,
+            height: size as u32,
+            encoding: Encoding::Rgba8,
+            mips: vec![rgba],
+            cube: false,
+            frames: 1,
+            facts: asset_odyssey::texture::TextureFacts::default(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        };
+        let relief = relief(&art).expect("a leaf has a relief");
+        let at = |x: usize, y: usize| {
+            let i = (y * size + x) * 4;
+            let p = &relief.mips[0][i..i + 4];
+            (p[0], i16::from(p[1]) - 128, i16::from(p[2]) - 128)
+        };
+        let (middle, _, _) = at(32, 32);
+        let (edge, right_slope, _) = at(50, 32);
+        let (_, _, up_slope) = at(32, 14);
+        assert_eq!(middle, 255, "the middle is the highest");
+        assert!(edge < 200, "the edge is low: {edge}");
+        assert!(right_slope < -20, "the height falls toward the right edge: {right_slope}");
+        assert!(up_slope > 20, "and rises from the bottom edge: {up_slope}");
+        assert_eq!(at(2, 2).0, 0, "outside the leaf is flat");
+    }
 
     #[test]
     fn a_plant_is_dark_at_its_middle_base_and_lit_at_its_top_and_tips() {
