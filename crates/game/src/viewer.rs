@@ -504,6 +504,9 @@ pub struct SceneGrass {
     pub missing_texture: bool,
     /// The area's flora (`flora`), when it has a file.
     pub flora: Option<crate::flora::Shared>,
+    /// The flora's shapes and chosen kinds, when they were made already in
+    /// the background (`FloraJob`); the grass makes them itself otherwise.
+    pub prepared: Option<crate::grass::Prepared>,
 }
 
 impl SceneGrass {
@@ -525,6 +528,7 @@ impl SceneGrass {
             patches: Vec::new(),
             missing_texture: !found,
             flora: None,
+            prepared: None,
         }
     }
 
@@ -3623,53 +3627,129 @@ fn place_flora(
 /// once `grass::FloraRedraw` changes. An area without grass has nothing to
 /// place.
 pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
-    let source = scene
-        .grass_source
-        .clone()
-        .ok_or_else(|| format!("{} has no grass", scene.name))?;
-    let (resolver, area) = (&source.resolver, source.area.as_ref());
-    let area_data = Arc::clone(&scene.area_data);
-    let clock = std::time::Instant::now();
-    let (mut grass, mut setup) = grass_setup(resolver, area, &area_data);
-    bevy::log::info!("flora timing: setup {} ms", clock.elapsed().as_millis());
-    if let Some(drawn) = grass.as_mut() {
-        let rooms = par_map(&area.rooms, |room| {
-            let parsed = parsed_or_left_out_arc(resolver, &room.model)?;
-            let ir = ModelIr::from_model(&parsed);
-            let grass = room_grass(&parsed, &ir, room, &setup, &area_data);
-            let walk = if setup.shaped() {
-                room_walk(&parsed, room)
-            } else {
-                Vec::new()
-            };
-            Some((grass, walk))
-        });
-        bevy::log::info!("flora timing: rooms {} ms (cumulative)", clock.elapsed().as_millis());
-        let mut area_walk = Vec::new();
-        for (index, (room, built)) in area.rooms.iter().zip(rooms).enumerate() {
-            let Some((grass, walk)) = built else {
-                continue;
-            };
-            area_walk.extend(walk);
-            if let Some((tufts, lightmap, ground, ground_lightmap, blades)) = grass {
-                drawn.patches.push(GrassPatch {
-                    room: index,
-                    tufts,
-                    lightmap,
-                    origin: room.position,
-                    ground,
-                    ground_lightmap,
-                    blades,
-                });
+    let job = FloraJob::new(scene, Arc::clone(&scene.area_data))?;
+    scene.grass = job.run();
+    Ok(())
+}
+
+/// The placing of an area's plants again, which owns what it reads, so it
+/// can run on another thread while the scene keeps drawing. `new` takes it
+/// from the loaded scene, and `run` places the plants and makes their
+/// shapes. The caller puts the result in `LoadedScene::grass`.
+pub struct FloraJob {
+    source: GrassSource,
+    area_data: Arc<crate::area_data::AreaData>,
+    /// The grass texture and the lightmaps the plants are chosen with.
+    textures: BTreeMap<String, TextureIr>,
+    /// The names of the textures looked for, found or not.
+    looked_for: std::collections::BTreeSet<String>,
+}
+
+impl FloraJob {
+    /// The job that places `scene`'s plants again from `area_data`.
+    pub fn new(
+        scene: &LoadedScene,
+        area_data: Arc<crate::area_data::AreaData>,
+    ) -> Result<FloraJob, String> {
+        let source = scene
+            .grass_source
+            .clone()
+            .ok_or_else(|| format!("{} has no grass", scene.name))?;
+        // The textures the grass reads: its own, and the lightmaps of the
+        // patches drawn now, which a new flora keeps.
+        let (mut textures, mut looked_for) = (BTreeMap::new(), std::collections::BTreeSet::new());
+        if let Some(grass) = &scene.grass {
+            let names = std::iter::once(&grass.texture).chain(
+                grass
+                    .patches
+                    .iter()
+                    .flat_map(|patch| patch.lightmap.iter().chain(patch.ground_lightmap.iter())),
+            );
+            for name in names {
+                looked_for.insert(name.clone());
+                if let Some(texture) = scene.textures.get(name) {
+                    textures.insert(name.clone(), texture.clone());
+                }
             }
         }
-        if setup.shaped() {
-            place_flora(resolver, area, drawn, &area_walk, setup.flora.take());
-        }
-        bevy::log::info!("flora timing: placed {} ms (cumulative)", clock.elapsed().as_millis());
+        Ok(FloraJob {
+            source,
+            area_data,
+            textures,
+            looked_for,
+        })
     }
-    scene.grass = grass;
-    Ok(())
+
+    /// The area's grass placed again from the job's area data, with its
+    /// plants' shapes ready. `None` when the area has no grass.
+    pub fn run(&self) -> Option<SceneGrass> {
+        let clock = std::time::Instant::now();
+        let (resolver, area) = (&self.source.resolver, self.source.area.as_ref());
+        let area_data = &self.area_data;
+        let (mut grass, mut setup) = grass_setup(resolver, area, area_data);
+        bevy::log::info!("flora timing: setup {} ms", clock.elapsed().as_millis());
+        if let Some(drawn) = grass.as_mut() {
+            let rooms = par_map(&area.rooms, |room| {
+                let parsed = parsed_or_left_out_arc(resolver, &room.model)?;
+                let ir = ModelIr::from_model(&parsed);
+                let grass = room_grass(&parsed, &ir, room, &setup, area_data);
+                let walk = if setup.shaped() {
+                    room_walk(&parsed, room)
+                } else {
+                    Vec::new()
+                };
+                Some((grass, walk))
+            });
+            bevy::log::info!(
+                "flora timing: rooms {} ms (cumulative)",
+                clock.elapsed().as_millis()
+            );
+            let mut area_walk = Vec::new();
+            for (index, (room, built)) in area.rooms.iter().zip(rooms).enumerate() {
+                let Some((grass, walk)) = built else {
+                    continue;
+                };
+                area_walk.extend(walk);
+                if let Some((tufts, lightmap, ground, ground_lightmap, blades)) = grass {
+                    drawn.patches.push(GrassPatch {
+                        room: index,
+                        tufts,
+                        lightmap,
+                        origin: room.position,
+                        ground,
+                        ground_lightmap,
+                        blades,
+                    });
+                }
+            }
+            if setup.shaped() {
+                place_flora(resolver, area, drawn, &area_walk, setup.flora.take());
+            }
+            bevy::log::info!(
+                "flora timing: placed {} ms (cumulative)",
+                clock.elapsed().as_millis()
+            );
+            // Every texture the plants are chosen with has to be here;
+            // otherwise the grass makes the shapes itself.
+            let known = std::iter::once(&drawn.texture)
+                .chain(
+                    drawn
+                        .patches
+                        .iter()
+                        .flat_map(|p| p.lightmap.iter().chain(p.ground_lightmap.iter())),
+                )
+                .all(|name| self.looked_for.contains(name));
+            if drawn.flora.is_some() && known {
+                let ready = crate::grass::prepare(&self.textures, drawn);
+                drawn.prepared = Some(crate::grass::Prepared(Arc::new(ready)));
+            }
+            bevy::log::info!(
+                "flora timing: prepared {} ms (cumulative)",
+                clock.elapsed().as_millis()
+            );
+        }
+        grass
+    }
 }
 
 /// The scene of `ir`'s area `area` using `level_data` and an optional `--bake`
