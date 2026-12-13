@@ -178,7 +178,7 @@ struct Pipeline {
     half_composite_ids: HashMap<TextureFormat, CachedRenderPipelineId>,
 }
 
-#[derive(Component)]
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
 struct PipelineId {
     full: Option<CachedRenderPipelineId>,
     half_trace: Option<CachedRenderPipelineId>,
@@ -186,7 +186,7 @@ struct PipelineId {
 }
 
 type SsrTraceBindKey = ([TextureViewId; 4], BufferId, Option<BufferId>, bool);
-type SsrCompBindKey = ([TextureViewId; 4], BufferId);
+type SsrCompBindKey = [TextureViewId; 2];
 
 struct ViewSsrCache {
     param_buf: Buffer,
@@ -260,10 +260,8 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, fullscreen: Res<Fulls
             ShaderStages::FRAGMENT,
             (
                 texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_depth_2d(),
-                texture_2d(TextureSampleType::Float { filterable: false }),
-                uniform_buffer::<ViewUniform>(true),
+                texture_2d(TextureSampleType::Float { filterable: true }),
+                sampler(SamplerBindingType::Filtering),
                 uniform_buffer::<SsrParams>(false),
             ),
         ),
@@ -302,7 +300,7 @@ fn prepare(
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
     mut pipeline: ResMut<Pipeline>,
-    views: Query<(Entity, &ExtractedView), With<SsrEnabled>>,
+    views: Query<(Entity, &ExtractedView, Option<&PipelineId>), With<SsrEnabled>>,
 ) {
     let pipeline = &mut *pipeline;
     let visual = crate::visual_settings::active(visual.as_deref());
@@ -311,9 +309,9 @@ fn prepare(
     let use_rt = pipeline.rt_layout.is_some()
         && visual.rt_reflections
         && queries.as_deref().is_some_and(|q| q.traced && !q.held);
-    for (entity, view) in &views {
+    for (entity, view, existing) in &views {
         let format = view.target_format;
-        if half_mode {
+        let next = if half_mode {
             let slot = if use_rt {
                 &mut pipeline.half_trace_rt_id
             } else {
@@ -377,11 +375,11 @@ fn prepare(
                         ..default()
                     })
                 });
-            commands.entity(entity).insert(PipelineId {
+            PipelineId {
                 full: None,
                 half_trace: Some(half_trace),
                 half_composite: Some(half_composite),
-            });
+            }
         } else {
             let map = if use_rt {
                 &mut pipeline.rt_ids
@@ -418,11 +416,14 @@ fn prepare(
                     ..default()
                 })
             });
-            commands.entity(entity).insert(PipelineId {
+            PipelineId {
                 full: Some(full),
                 half_trace: None,
                 half_composite: None,
-            });
+            }
+        };
+        if existing != Some(&next) {
+            commands.entity(entity).insert(next);
         }
     }
 }
@@ -673,15 +674,7 @@ fn pass(
         half_comp_render,
         entry.half_target.as_ref(),
     ) {
-        let comp_key = (
-            [
-                post.source.id(),
-                half_view.id(),
-                depth.texture.default_view.id(),
-                normal.texture.default_view.id(),
-            ],
-            view_buf_id,
-        );
+        let comp_key = [post.source.id(), half_view.id()];
         if let Some(pos) = entry
             .comp_bind_groups
             .iter()
@@ -703,9 +696,7 @@ fn pass(
                     &BindGroupEntries::sequential((
                         post.source,
                         half_view,
-                        &depth.texture.default_view,
-                        &normal.texture.default_view,
-                        view_binding,
+                        &pipeline.sampler,
                         entry.param_buf.as_entire_binding(),
                     )),
                 ),
@@ -753,7 +744,7 @@ fn pass(
                     multiview_mask: None,
                 });
             pass.set_pipeline(hc_render);
-            pass.set_bind_group(0, comp_bindings, &[view_offset.offset]);
+            pass.set_bind_group(0, comp_bindings, &[]);
             pass.draw(0..3, 0..1);
         }
     } else if let Some(render) = full_render {

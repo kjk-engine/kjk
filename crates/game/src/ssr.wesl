@@ -26,22 +26,15 @@ fn sanitize_hdr(c: vec3<f32>) -> vec3<f32> {
     return select(vec3<f32>(0.0), clamp(c, vec3<f32>(0.0), vec3<f32>(60000.0)), valid);
 }
 
-fn view_distance(depth: f32) -> f32 {
-    let projection = view.clip_from_view;
-    if projection[3][3] < 0.5 {
-        return projection[3][2] / max(depth, 1e-9);
-    }
-    return (projection[3][2] - depth) / projection[2][2];
-}
-
 @if(SSR_HALF_COMPOSITE) {
 @group(0) @binding(0) var scene_tex: texture_2d<f32>;
 @group(0) @binding(1) var half_tex: texture_2d<f32>;
-@group(0) @binding(2) var depth_tex: texture_depth_2d;
-@group(0) @binding(3) var normal_tex: texture_2d<f32>;
-@group(0) @binding(4) var<uniform> view: View;
-@group(0) @binding(5) var<uniform> ssr: SsrParams;
+@group(0) @binding(2) var linear_sampler: sampler;
+@group(0) @binding(3) var<uniform> ssr: SsrParams;
 
+// The half-size reflections, read through the hardware's bilinear filter. A
+// half-size pixel that traced nothing holds zero, so it adds no reflection
+// and takes no light away.
 @fragment
 fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let pixel_u = vec2<u32>(in.position.xy);
@@ -60,186 +53,12 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     let vp_origin = vec2<f32>(ssr.bounds.xy);
     let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
-    let bounds_min_i = vec2<i32>(ssr.bounds.xy);
-    let bounds_max_i = max(vec2<i32>(ssr.bounds.zw) - vec2<i32>(1), bounds_min_i);
-    let half_dims = max(vec2<f32>(textureDimensions(half_tex)), vec2<f32>(1.0));
-    let half_max = max(vec2<i32>(textureDimensions(half_tex)) - vec2<i32>(1), vec2<i32>(0));
-@if(SS_OPT) {
-    let h_coord = max(((in.position.xy - vp_origin) / vp_size) * half_dims - vec2<f32>(0.5), vec2<f32>(0.0));
-    let h0 = vec2<i32>(floor(h_coord));
-    let f = h_coord - vec2<f32>(h0);
-
-    let c00 = clamp(h0, vec2<i32>(0), half_max);
-    let c10 = clamp(h0 + vec2<i32>(1, 0), vec2<i32>(0), half_max);
-    let c01 = clamp(h0 + vec2<i32>(0, 1), vec2<i32>(0), half_max);
-    let c11 = clamp(h0 + vec2<i32>(1, 1), vec2<i32>(0), half_max);
-
-    let s00 = textureLoad(half_tex, c00, 0i);
-    let s10 = textureLoad(half_tex, c10, 0i);
-    let s01 = textureLoad(half_tex, c01, 0i);
-    let s11 = textureLoad(half_tex, c11, 0i);
-
-    // Fast miss exit: when all 4 half-res taps missed or are invalid, skip all
-    // 5 full-res depth loads, 5 normal loads, 5 normalizations, and 4 exp2 calls.
-    let max_a = max(max(s00.a, s10.a), max(s01.a, s11.a));
-    let sum_rgb = max(s00.rgb, vec3<f32>(0.0)) + max(s10.rgb, vec3<f32>(0.0))
-        + max(s01.rgb, vec3<f32>(0.0)) + max(s11.rgb, vec3<f32>(0.0));
-    if max_a <= 1e-5 && max(sum_rgb.r, max(sum_rgb.g, sum_rgb.b)) <= 1e-5 {
-        if ssr.frame_debug.y != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
-    }
-
-    // Smooth-region fast path: when all 4 taps are valid and closely agree,
-    // bilinear interpolation avoids full-res depth/normal bilateral fetches.
-    if s00.a >= 0.0 && s10.a >= 0.0 && s01.a >= 0.0 && s11.a >= 0.0 {
-        let min_rgb = min(min(s00.rgb, s10.rgb), min(s01.rgb, s11.rgb));
-        let max_rgb = max(max(s00.rgb, s10.rgb), max(s01.rgb, s11.rgb));
-        let diff_rgb = max_rgb - min_rgb;
-        let min_a = min(min(s00.a, s10.a), min(s01.a, s11.a));
-        if max(diff_rgb.r, max(diff_rgb.g, diff_rgb.b)) < 0.002 && (max_a - min_a) < 0.002 {
-            let top = mix(s00, s10, f.x);
-            let bot = mix(s01, s11, f.x);
-            let blended = mix(top, bot, f.y);
-            if ssr.frame_debug.y != 0u {
-                return vec4<f32>(sanitize_hdr(blended.rgb), 1.0);
-            }
-            let out_col = src.rgb * (1.0 - clamp(blended.a, 0.0, 1.0)) + blended.rgb;
-            return vec4<f32>(sanitize_hdr(out_col), 1.0);
-        }
-    }
-
-    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
-    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
-    let d = textureLoad(depth_tex, depth_i, 0i);
-    if d <= 1e-6 {
-        if ssr.frame_debug.y != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
-    }
-    let pixel_dist = view_distance(d);
-    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
-    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
-    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let has_n = dot(raw_n, raw_n) > 1e-6;
-    let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
-
-    let inv_depth_sigma = 1.0 / max(pixel_dist * 0.12, 0.20);
-    let samples = array<vec4<f32>, 4>(s00, s10, s01, s11);
-    let coords = array<vec2<i32>, 4>(c00, c10, c01, c11);
-    let bweights = array<f32, 4>(
-        (1.0 - f.x) * (1.0 - f.y),
-        f.x * (1.0 - f.y),
-        (1.0 - f.x) * f.y,
-        f.x * f.y,
-    );
-    var acc_refl = vec3<f32>(0.0);
-    var acc_atten = 0.0;
-    var w_sum = 0.0;
-    for (var k = 0u; k < 4u; k++) {
-        let s = samples[k];
-        if s.a < -0.5 {
-            continue;
-        }
-        let hc = coords[k];
-        let full_tap = clamp(
-            vec2<i32>(vp_origin + ((vec2<f32>(hc) + vec2<f32>(0.5)) / half_dims) * vp_size),
-            bounds_min_i,
-            bounds_max_i,
-        );
-        let tap_d = textureLoad(depth_tex, clamp(full_tap, vec2<i32>(0), depth_size_i - vec2<i32>(1)), 0i);
-        if tap_d <= 1e-6 {
-            continue;
-        }
-        let tap_dist = view_distance(tap_d);
-        let dw = exp2(-abs(pixel_dist - tap_dist) * (inv_depth_sigma * 1.44269504));
-
-        let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
-        var nw = 1.0;
-        if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
-            let tap_n = normalize(tap_raw_n);
-            let ndot = max(dot(center_n, tap_n), 0.0);
-            let ndot2 = ndot * ndot;
-            let ndot4 = ndot2 * ndot2;
-            nw = ndot4 * ndot4;
-        }
-        let w = bweights[k] * dw * max(nw, 0.01);
-        acc_refl = acc_refl + s.rgb * w;
-        acc_atten = acc_atten + max(s.a, 0.0) * w;
-        w_sum = w_sum + w;
-    }
-} @else {
-    let depth_size_i = vec2<i32>(textureDimensions(depth_tex));
-    let depth_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), depth_size_i - vec2<i32>(1));
-    let d = textureLoad(depth_tex, depth_i, 0i);
-    if d <= 1e-6 {
-        if ssr.frame_debug.y != 0u {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
-    }
-    let pixel_dist = view_distance(d);
-    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
-    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
-    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    let has_n = dot(raw_n, raw_n) > 1e-6;
-    let center_n = select(vec3<f32>(0.0, 1.0, 0.0), normalize(raw_n), has_n);
-
-    let h_coord = max((in.position.xy - vp_origin - vec2<f32>(0.5)) * 0.5, vec2<f32>(0.0));
-    let h0 = vec2<i32>(floor(h_coord));
-    let f = fract(h_coord);
-
-    let inv_depth_sigma = 1.0 / max(pixel_dist * 0.12, 0.20);
-    var acc_refl = vec3<f32>(0.0);
-    var acc_atten = 0.0;
-    var w_sum = 0.0;
-    for (var dy = 0i; dy <= 1i; dy++) {
-        for (var dx = 0i; dx <= 1i; dx++) {
-            let hc = clamp(h0 + vec2<i32>(dx, dy), vec2<i32>(0), half_max);
-            let s = textureLoad(half_tex, hc, 0i);
-            if s.a < -0.5 {
-                continue;
-            }
-            let full_tap = clamp(bounds_min_i + hc * 2i, bounds_min_i, bounds_max_i);
-            let tap_d = textureLoad(depth_tex, clamp(full_tap, vec2<i32>(0), depth_size_i - vec2<i32>(1)), 0i);
-            if tap_d <= 1e-6 {
-                continue;
-            }
-            let tap_dist = view_distance(tap_d);
-            let dw = exp2(-abs(pixel_dist - tap_dist) * (inv_depth_sigma * 1.44269504));
-
-            let tap_raw_n = textureLoad(normal_tex, clamp(full_tap, vec2<i32>(0), norm_size_i - vec2<i32>(1)), 0i).rgb * 2.0 - vec3<f32>(1.0);
-            var nw = 1.0;
-            if has_n && dot(tap_raw_n, tap_raw_n) > 1e-6 {
-                let tap_n = normalize(tap_raw_n);
-                let ndot = max(dot(center_n, tap_n), 0.0);
-                let ndot2 = ndot * ndot;
-                let ndot4 = ndot2 * ndot2;
-                nw = ndot4 * ndot4;
-            }
-            let bx = select(1.0 - f.x, f.x, dx == 1i);
-            let by = select(1.0 - f.y, f.y, dy == 1i);
-            let w = bx * by * dw * max(nw, 0.01);
-            acc_refl = acc_refl + s.rgb * w;
-            acc_atten = acc_atten + max(s.a, 0.0) * w;
-            w_sum = w_sum + w;
-        }
-    }
-}
-
-    var refl = vec3<f32>(0.0);
-    var atten = 0.0;
-    if w_sum > 1e-4 {
-        let inv_w = 1.0 / w_sum;
-        refl = acc_refl * inv_w;
-        atten = clamp(acc_atten * inv_w, 0.0, 1.0);
-    }
+    let half_uv = clamp((in.position.xy - vp_origin) / vp_size, vec2<f32>(0.0), vec2<f32>(1.0));
+    let s = textureSampleLevel(half_tex, linear_sampler, half_uv, 0.0);
     if ssr.frame_debug.y != 0u {
-        return vec4<f32>(sanitize_hdr(refl), 1.0);
+        return vec4<f32>(sanitize_hdr(s.rgb), 1.0);
     }
-    let out_col = src.rgb * (1.0 - atten) + refl;
+    let out_col = src.rgb * (1.0 - clamp(s.a, 0.0, 1.0)) + s.rgb;
     return vec4<f32>(sanitize_hdr(out_col), 1.0);
 }
 } @else {
@@ -251,21 +70,33 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 @group(0) @binding(5) var<uniform> ssr: SsrParams;
 @group(0) @binding(6) var water_spectrum_tex: texture_2d<f32>;
 @group(0) @binding(7) var water_spectrum_sampler: sampler;
+fn view_distance(depth: f32) -> f32 {
+    let projection = view.clip_from_view;
+    if projection[3][3] < 0.5 {
+        return projection[3][2] / max(depth, 1e-9);
+    }
+    return (projection[3][2] - depth) / projection[2][2];
+}
+
 // The normal each surface was shaded with, after its normal map
 // (`detail_normals.rs`), folded onto an octahedron around the up axis.
 // Outside the -1 to 1 square where nothing wrote it.
 @group(1) @binding(0) var detail_normal_tex: texture_2d<f32>;
+
+fn decode_detail_normal(e: vec2<f32>) -> vec3<f32> {
+    var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    let fold = max(-n.y, 0.0);
+    n.x = n.x + select(fold, -fold, n.x >= 0.0);
+    n.z = n.z + select(fold, -fold, n.z >= 0.0);
+    return normalize(n);
+}
 
 fn detail_normal(pixel: vec2<i32>, fallback: vec3<f32>) -> vec3<f32> {
     let e = textureLoad(detail_normal_tex, pixel, 0i).rg;
     if any(abs(e) > vec2<f32>(1.0)) {
         return fallback;
     }
-    var n = vec3<f32>(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
-    let fold = max(-n.y, 0.0);
-    n.x = n.x + select(fold, -fold, n.x >= 0.0);
-    n.z = n.z + select(fold, -fold, n.z >= 0.0);
-    return normalize(n);
+    return decode_detail_normal(e);
 }
 @if(RAY_QUERIES) {
 const DDGI_NEAR_DIM_X: u32 = 16u;
@@ -595,13 +426,13 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let src = textureLoad(scene_tex, pixel_i, 0i);
     if any(pixel_u < ssr.bounds.xy) || any(pixel_u >= ssr.bounds.zw) {
         if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return vec4<f32>(0.0);
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     if src.a < 2.5 {
         if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return vec4<f32>(0.0);
         }
         if ssr.frame_debug.y != 0u {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -613,7 +444,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let depth_val = textureLoad(depth_tex, depth_i, 0i);
     if depth_val <= 1e-6 {
         if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+            return vec4<f32>(0.0);
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
@@ -631,19 +462,33 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     let frame_uv = (pixel_f - vp_origin) / vp_size;
     let world_pos = world_from_screen(frame_uv, depth_val);
 
-    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
-    let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
-    let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
-    if dot(raw_n, raw_n) <= 1e-6 {
-        if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, -1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+    // A surface that is not water reads the normal the main pass shaded
+    // it with, and the prepass only where none was written. Water is told
+    // apart by its tag and its prepass normal.
+    let maybe_water = r_bin == 0u && s_bin == 15u;
+    var shaded = vec2<f32>(4.0);
+    if !maybe_water {
+        shaded = textureLoad(detail_normal_tex, pixel_i, 0i).rg;
     }
-    var surf_n = normalize(raw_n);
-    let is_water_ssr = (r_bin == 0u && s_bin == 15u && surf_n.y > 0.85);
-    if !is_water_ssr {
-        surf_n = detail_normal(pixel_i, surf_n);
+    var surf_n = vec3<f32>(0.0, 1.0, 0.0);
+    var is_water_ssr = false;
+    if all(abs(shaded) <= vec2<f32>(1.0)) {
+        surf_n = decode_detail_normal(shaded);
+    } else {
+        let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
+        let norm_i = clamp(vec2<i32>(pixel_u), vec2<i32>(0), norm_size_i - vec2<i32>(1));
+        let raw_n = textureLoad(normal_tex, norm_i, 0i).rgb * 2.0 - vec3<f32>(1.0);
+        if dot(raw_n, raw_n) <= 1e-6 {
+            if half_mode {
+                return vec4<f32>(0.0);
+            }
+            return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
+        }
+        surf_n = normalize(raw_n);
+        is_water_ssr = maybe_water && surf_n.y > 0.85;
+        if maybe_water && !is_water_ssr {
+            surf_n = detail_normal(pixel_i, surf_n);
+        }
     }
     let view_vec = view.world_position - world_pos;
     let cam_dist = length(view_vec);
@@ -651,7 +496,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     if is_water_ssr {
         if cam_dist > 145.0 {
             if half_mode {
-                return vec4<f32>(0.0, 0.0, 0.0, -1.0);
+                return vec4<f32>(0.0);
             }
             if ssr.frame_debug.y != 0u {
                 return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -667,7 +512,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // every frame, as wide as its roughness makes the microfacets, averages
     // into a blur as wide as that cone. A view that does not blend its
     // frames would show the tilts as noise, so it keeps a sharp reflection.
-    if !is_water_ssr && ssr.wave_time.z > 0.5 {
+    if !is_water_ssr && ssr.wave_time.z > 0.5 && roughness > 0.001 {
         let alpha = roughness * roughness;
         var h = pixel_u.x * 1973u + pixel_u.y * 9277u + ssr.frame_debug.x * 26699u;
         h = (h ^ (h >> 15u)) * 2246822519u;
@@ -831,6 +676,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // Read scene radiance at hit point (clamped inside main_pass_viewport).
     let whole_size = max(vec2<f32>(tex_size_i), vec2<f32>(1.0));
     let sample_texel = clamp(vp_origin + hit_uv * vp_size, vp_origin + 0.5, vp_origin + vp_size - 0.5);
+    let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
     let hit_i = clamp(vec2<i32>(sample_texel), vec2<i32>(0), norm_size_i - vec2<i32>(1));
     if is_water_ssr && abs(textureLoad(scene_tex, hit_i, 0i).a - 17.0) < 0.6 {
         if half_mode {
