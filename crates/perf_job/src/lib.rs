@@ -6,7 +6,7 @@
 //! writes its result to `results`, as JSON that the client prints.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -349,8 +349,44 @@ pub struct Area {
     /// The game's own settings file to start from (`settings.json`).
     #[serde(default)]
     pub settings: Option<PathBuf>,
+    /// A mod profile file (`profile-mods.toml`) the server is started with,
+    /// as `kjk --profile`. Its mods give the area's look file, surroundings
+    /// picture and texture maps. Without one, the server runs on the bare
+    /// install.
+    #[serde(default)]
+    pub profile: Option<PathBuf>,
     #[serde(default)]
     pub views: Vec<View>,
+}
+
+impl Area {
+    /// The area that `text`, an area file read from `file`, describes. A
+    /// relative `settings` or `profile` path is taken from the file's
+    /// folder.
+    pub fn parse(text: &str, file: &Path) -> Result<Area, String> {
+        let mut area: Area =
+            serde_json::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        if let Some(dir) = file.parent() {
+            for path in [&mut area.settings, &mut area.profile]
+                .into_iter()
+                .flatten()
+            {
+                if path.is_relative() {
+                    *path = dir.join(&*path);
+                }
+            }
+        }
+        Ok(area)
+    }
+
+    /// The arguments that start kjk on this area's profile: `--profile`
+    /// and its file, or none.
+    pub fn profile_args(&self) -> Vec<std::ffi::OsString> {
+        match &self.profile {
+            Some(profile) => vec!["--profile".into(), profile.clone().into_os_string()],
+            None => Vec::new(),
+        }
+    }
 }
 
 /// What the server gives back for a job: every block's frames, in the
