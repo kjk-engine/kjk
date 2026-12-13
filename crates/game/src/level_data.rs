@@ -207,6 +207,40 @@ impl BakeSource {
     }
 }
 
+/// A file inside one of the profile's mods: its mod and its path there.
+#[derive(Clone, Debug)]
+pub struct ModFileRef {
+    pub source: ModSource,
+    pub path: String,
+}
+
+impl ModFileRef {
+    /// The file's bytes, read with a packed mod's limit for one entry.
+    pub fn read(&self) -> Result<Vec<u8>, String> {
+        self.source
+            .read_file(&self.path, MAX_ENTRY_UNCOMPRESSED as u64)
+    }
+
+    /// When the file last changed, for a file on disk.
+    pub fn modified(&self) -> Option<std::time::SystemTime> {
+        match &self.source {
+            ModSource::Dir(root) => std::fs::metadata(root.join(&self.path))
+                .ok()?
+                .modified()
+                .ok(),
+            ModSource::Archive(_) => None,
+        }
+    }
+
+    /// Where the file is, for the log.
+    pub fn label(&self) -> String {
+        match &self.source {
+            ModSource::Dir(root) => root.join(&self.path).display().to_string(),
+            ModSource::Archive(_) => format!("a packed mod: {}", self.path),
+        }
+    }
+}
+
 /// Merged Studio level data for one opened install.
 #[derive(Clone, Default)]
 pub struct LevelData {
@@ -248,6 +282,10 @@ pub struct LevelData {
     /// `fitted_lights::remaster_lights`), as text, keyed by lowercase area
     /// name.
     pub light_files: BTreeMap<String, String>,
+    /// The latest mod's replacement of each room and model
+    /// (`rooms/<room>.glb`, `models/<model>.glb`, `replacement`), keyed by
+    /// that path in lower case.
+    pub replacement_files: BTreeMap<String, ModFileRef>,
     /// Explicit Jedi Academy install supplied when opening this install.
     ja_install: Option<vfs::Install>,
     /// Lazily opened `JaStack` for `ja_install`, cached for the install's
@@ -279,6 +317,7 @@ impl LevelData {
         let mut bake_layers: BTreeMap<String, Vec<(String, BakeSource)>> = BTreeMap::new();
         let mut flora_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
         let mut light_files: BTreeMap<String, String> = BTreeMap::new();
+        let mut replacement_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
 
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
@@ -386,6 +425,31 @@ impl LevelData {
                     continue;
                 };
                 light_files.insert(area.to_ascii_lowercase(), text);
+            }
+
+            // `rooms/<room>.glb` and `models/<model>.glb`. A later mod's
+            // file wins.
+            for folder in ["rooms", "models"] {
+                for rel in source.list_subdir(folder, "glb")? {
+                    let key = rel.to_ascii_lowercase();
+                    let Some(name) = key
+                        .strip_prefix(folder)
+                        .and_then(|rest| rest.strip_prefix('/'))
+                        .and_then(|rest| rest.strip_suffix(".glb"))
+                    else {
+                        continue;
+                    };
+                    if name.is_empty() || name.contains('/') {
+                        continue;
+                    }
+                    replacement_files.insert(
+                        key.clone(),
+                        ModFileRef {
+                            source: source.clone(),
+                            path: rel,
+                        },
+                    );
+                }
             }
 
             // `bakes/<module>/`
@@ -504,6 +568,7 @@ impl LevelData {
             notes: Vec::new(),
             flora_roots,
             light_files,
+            replacement_files,
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };

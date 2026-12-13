@@ -167,6 +167,7 @@ pub use loot::pointer_probes as loot_pointer_probes;
 mod made;
 mod map_view;
 pub mod material;
+pub mod model_glb;
 pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
@@ -214,6 +215,7 @@ pub mod rain_fall;
 pub mod rain_runoff;
 pub mod rain_splashes;
 pub mod recoil;
+pub mod replacement;
 pub mod report;
 pub mod report_perf;
 pub mod reticle_view;

@@ -3294,6 +3294,42 @@ fn room_lightmaps(rooms: &[RoomView], models: &[Placed]) -> BTreeSet<String> {
         .collect()
 }
 
+/// The lightmaps that the replacements of `rooms` add and the game files do
+/// not have (`replacement::room_new_lightmaps`).
+fn new_room_lightmaps(
+    level_data: &crate::level_data::LevelData,
+    rooms: &[RoomView],
+    models: &[Placed],
+) -> Vec<crate::replacement::NewLightmap> {
+    let mut out: Vec<crate::replacement::NewLightmap> = Vec::new();
+    for placed in rooms.iter().filter_map(|room| models.get(room.model?)) {
+        for new in crate::replacement::room_new_lightmaps(level_data, &placed.ir) {
+            if !out.iter().any(|known| known.name == new.name) {
+                out.push(new);
+            }
+        }
+    }
+    out
+}
+
+/// The stored picture of a new lightmap (`new_room_lightmaps`): the light
+/// its mesh showed before, which a bake replaces.
+fn new_lightmap_picture(new: &crate::replacement::NewLightmap) -> TextureIr {
+    const SIDE: u32 = 4;
+    let [r, g, b] = new.shown.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+    TextureIr {
+        width: SIDE,
+        height: SIDE,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: vec![[r, g, b, 255].repeat((SIDE * SIDE) as usize)],
+        cube: false,
+        frames: 1,
+        facts: Default::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    }
+}
+
 /// The scene of `ir`'s area `area`: rooms, doors and placeables, creatures.
 pub fn module_scene(
     resolver: &Resolver,
@@ -3461,6 +3497,9 @@ pub fn module_scene_with(
                 });
                 (tufts, lightmap, ground, ground_lightmap, blades)
             });
+            // Builds the room's replacement off the main thread, so the
+            // scene's spawn finds it built.
+            let _ = crate::replacement::draw_meshes(&level_data, &ir, true);
             let walk: Vec<(u32, [[f32; 3]; 3])> = if shaped_grass {
                 asset_odyssey::grass::walk_faces(&parsed)
                     .into_iter()
@@ -4042,7 +4081,13 @@ pub fn module_scene_with(
             textures.insert(name.clone(), texture);
         }
     }
-    let lm_names = room_lightmaps(&rooms, &models);
+    let mut lm_names = room_lightmaps(&rooms, &models);
+    for new in new_room_lightmaps(&level_data, &rooms, &models) {
+        textures
+            .entry(new.name.clone())
+            .or_insert_with(|| new_lightmap_picture(&new));
+        lm_names.insert(new.name);
+    }
     let (stored_lightmaps, dead_klms) = baked_lightmaps(&used, &lm_names, &mut textures);
     for (name, tex) in &mut textures {
         if lm_names.contains(&name.to_ascii_lowercase()) {
@@ -4861,6 +4906,23 @@ pub fn pull_backs(resolver: &Resolver) -> Vec<f32> {
                 .map(|row| table.float(row, "CU_PB_Range").unwrap_or(0.0))
                 .collect()
         })
+}
+
+/// Model + walkable world-space triangles exported for a single room.
+pub type RoomExport = (Option<ModelIr>, Vec<[[f32; 3]; 3]>);
+
+/// A room as `module_scene` builds it (same mesh order), with its walkable
+/// walkmesh faces in world space: what `kjk export-room` writes.
+pub fn room_for_export(resolver: &Resolver, room: &str) -> Result<RoomExport, String> {
+    let ir = parsed_or_left_out_arc(resolver, room).map(|parsed| ModelIr::from_model(&parsed));
+    let walkable = walkable_surfaces(resolver);
+    Ok((ir, floor(resolver, room, &walkable)?))
+}
+
+/// Any standalone placeable or door model as `kjk` builds it (same mesh
+/// order and node hierarchy): what `kjk export-model` writes.
+pub fn model_for_export(resolver: &Resolver, model: &str) -> Option<ModelIr> {
+    parsed_or_left_out_arc(resolver, model).map(|parsed| ModelIr::from_model(&parsed))
 }
 
 /// Rows of `surfacemat.2da` whose `Walk` is set (`collision_odyssey::Surfaces`).

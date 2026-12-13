@@ -2219,6 +2219,9 @@ pub(crate) struct Spawner<'t> {
     /// Its area's look file, when it has one: the materials take its
     /// weather (`weather_of`).
     pub(crate) look: Option<Arc<crate::look_file::Look>>,
+    /// The level data of the profile's mods, whose rooms and models may be
+    /// replaced (`replacement`). None draws every model as it is.
+    pub(crate) level_data: Option<Arc<crate::level_data::LevelData>>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2251,6 +2254,9 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
+    /// The level data of the profile's mods. Everything spawned in the area
+    /// later is drawn with its replacements too (`replacement`).
+    level_data: std::sync::Mutex<Option<Arc<crate::level_data::LevelData>>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -2565,6 +2571,11 @@ impl<'t> Spawner<'t> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        spawner.level_data = shared
+            .level_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         spawner
     }
 
@@ -2611,6 +2622,7 @@ impl<'t> Spawner<'t> {
             rest_box: None,
             maps: crate::material_maps::AreaMaps::default(),
             look: None,
+            level_data: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2801,12 +2813,25 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
+        // A mod's replacement of the room or the model (`replacement`), drawn
+        // only. A room whose replacement gives its meshes new lightmaps is
+        // drawn replaced only under a bake, the one thing that can light
+        // them.
+        let replaced = self.level_data.as_deref().and_then(|level_data| {
+            let drawn = crate::replacement::draw_meshes(level_data, &placed.ir, is_room)?;
+            (!is_room
+                || self.area.baked
+                || crate::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
+            .then_some(drawn)
+        });
+        let draw: &[asset_odyssey::model::MeshIr] =
+            replaced.as_deref().map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
-            crate::room_flat_light::light(&placed.ir, &placed.ir.meshes, self.irs)
+            crate::room_flat_light::light(&placed.ir, draw, self.irs)
         } else {
             Vec::new()
         };
-        for (part_index, part) in placed.ir.meshes.iter().enumerate() {
+        for (part_index, part) in draw.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
             // (`placeable_light::subdivide`), and the game draws it so.
@@ -4175,6 +4200,11 @@ pub(crate) fn spawn_scene(
         .look
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
+    *loaded
+        .images
+        .level_data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.level_data.clone());
     let mut spawner = Spawner::sharing(
         &loaded.textures,
         loaded.area_light(),
