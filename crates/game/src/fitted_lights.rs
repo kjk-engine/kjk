@@ -20,6 +20,12 @@
 //!   hidden lamps keep only `FILL_BESIDE` of that: the owner expects the
 //!   glowing fittings to be what lights the room (17 November 2026).
 //!
+//! - **An area's light file.** The file `lights/<area>.toml` of the
+//!   remaster content (`look_file::root`) changes the area's fitted lights
+//!   and adds lights to them (`remaster_lights`), and states its rooms'
+//!   levels for the bake (`remaster_levels`). Without the file nothing
+//!   changes.
+//!
 //! The survey of `kjk light-kinds` finds the lamps with the same code, so
 //! the pictures the owner approved and the game agree.
 
@@ -304,6 +310,7 @@ impl Fittings {
                     half: number(table.get("half")).unwrap_or(0.0),
                     aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
                     cone: number(table.get("cone")).unwrap_or(0.0),
+                    air: number(table.get("air")).unwrap_or(1.0),
                 })
             })();
             (placed.entry(area.to_ascii_lowercase()).or_default()).extend(light);
@@ -335,6 +342,9 @@ pub struct Light {
     /// for a light that shines all ways.
     pub aim: Vec3,
     pub cone: f32,
+    /// How much it lights the air (the volumetrics): 1 for a lamp, less for
+    /// a light that a remaster light file places with no lamp to show it.
+    pub air: f32,
 }
 
 /// What a kind of fitting does (an entry of `data/lights/<game>.toml`).
@@ -766,9 +776,187 @@ pub fn placed_for_area(
             half: light.half,
             aim: Vec3::from_array(light.aim),
             cone: light.cone,
+            air: 1.0,
         }));
     }
     out
+}
+
+/// The area a scene shows: its ARE's resref. A play scene's name is
+/// "play <who> in <module>", and a K1 module's name is not its area's, so
+/// the area's light file is found by the resref.
+fn area_of(loaded: &LoadedScene) -> String {
+    if loaded.weather.resref.is_empty() {
+        crate::warmup::module_of(&loaded.name)
+    } else {
+        loaded.weather.resref.to_ascii_lowercase()
+    }
+}
+
+/// The `[[placed]]` lights of an area's light file `text`, each with the
+/// texture it stands in for (`instead_of`), if any. An entry that names an
+/// area other than `area` is left out.
+fn placed_in(text: &str, area: &str) -> Vec<(Light, Option<String>)> {
+    let Ok(doc) = toml_edit::Document::parse(text) else {
+        return Vec::new();
+    };
+    let Some(tables) = (doc.get("placed")).and_then(toml_edit::Item::as_array_of_tables) else {
+        return Vec::new();
+    };
+    (tables.iter())
+        .filter(|table| {
+            (table.get("area").and_then(toml_edit::Item::as_str))
+                .is_none_or(|name| name.eq_ignore_ascii_case(area))
+        })
+        .filter_map(|table| {
+            let light = Light {
+                at: three(table.get("at"))?,
+                colour: three(table.get("colour"))?,
+                radius: number(table.get("radius"))?,
+                way: three(table.get("way")).unwrap_or(Vec3::ZERO),
+                half: number(table.get("half")).unwrap_or(0.0),
+                aim: three(table.get("aim")).unwrap_or(Vec3::ZERO),
+                cone: number(table.get("cone")).unwrap_or(0.0),
+                air: number(table.get("air")).unwrap_or(1.0),
+            };
+            let instead =
+                (table.get("instead_of").and_then(toml_edit::Item::as_str)).map(str::to_string);
+            Some((light, instead))
+        })
+        .collect()
+}
+
+/// The text of the area's light file, `lights/<area>.toml` under the
+/// remaster content's root (`look_file::root`), when the file is there.
+/// Without the file the area's lights are left as they are.
+pub fn remaster_file(area: &str) -> Option<String> {
+    let path = (crate::look_file::root()?)
+        .join("lights")
+        .join(format!("{}.toml", area.to_ascii_lowercase()));
+    match std::fs::read_to_string(&path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            bevy::log::warn!("light file {}: {error}", path.display());
+            None
+        }
+    }
+}
+
+/// How the area's light file changes its fitted lights, after `level`. A
+/// `[[change]]` finds the lights of one texture (`texture`, the name
+/// `KJK_FITTED_DUMP` gives as what a light is from) whose place lies within
+/// `within` metres of `near`. It sets their `reach` (metres), their
+/// `colour`, the way they shine (`aim`), how narrow (`cone`) and how much
+/// they light the air (`air`), and multiplies their colour by `strength`. A
+/// light is found by its place and not by its number in the list, so a
+/// change still finds its light when other lights join the list. Its
+/// `[[placed]]` lights are added after `level`, so they do not dim the
+/// room's other lamps. A placed light with `instead_of` stands in for a
+/// lamp of that texture that the game gives no light today. It is left out
+/// once a light of that texture lies within `CHANGE_WITHIN` of it, so it
+/// gives way to the lamp's own light when the game finds the lamp. The
+/// placed lights are added before the changes run, and a stand-in goes by
+/// its lamp's texture, so a change reaches the stand-in today and the
+/// lamp's own light later. A placed light without `instead_of` goes by
+/// `remaster`.
+fn remaster_lights(area: &str, text: &str, lights: &mut Vec<Light>, sources: &mut Vec<String>) {
+    let Ok(doc) = toml_edit::Document::parse(text) else {
+        bevy::log::warn!("light file lights/{area}.toml is not TOML, so its lights are left out");
+        return;
+    };
+    let placed = placed_in(text, area);
+    let wanted = placed.len();
+    let added: Vec<(Light, String)> = (placed.into_iter())
+        .filter(|(light, instead)| {
+            instead.as_deref().is_none_or(|texture| {
+                !(lights.iter().zip(sources.iter())).any(|(other, source)| {
+                    source.eq_ignore_ascii_case(texture)
+                        && other.at.distance(light.at) <= CHANGE_WITHIN
+                })
+            })
+        })
+        .map(|(light, instead)| (light, instead.unwrap_or_else(|| "remaster".to_string())))
+        .collect();
+    bevy::log::info!(
+        "light file lights/{area}.toml adds {} lights, and {} stand-ins give way to the game's own",
+        added.len(),
+        wanted - added.len()
+    );
+    for (light, source) in added {
+        lights.push(light);
+        sources.push(source);
+    }
+    let changes = (doc.get("change")).and_then(toml_edit::Item::as_array_of_tables);
+    for (entry, table) in changes
+        .into_iter()
+        .flat_map(|tables| tables.iter())
+        .enumerate()
+    {
+        let (Some(texture), Some(near)) = (
+            table.get("texture").and_then(toml_edit::Item::as_str),
+            three(table.get("near")),
+        ) else {
+            bevy::log::warn!(
+                "light file lights/{area}.toml: change {entry} needs a texture and near"
+            );
+            continue;
+        };
+        let within = number(table.get("within")).unwrap_or(CHANGE_WITHIN);
+        let mut found = 0;
+        for (light, source) in lights.iter_mut().zip(sources.iter()) {
+            if !source.eq_ignore_ascii_case(texture) || light.at.distance(near) > within {
+                continue;
+            }
+            found += 1;
+            if let Some(colour) = three(table.get("colour")) {
+                light.colour = colour;
+            }
+            if let Some(strength) = number(table.get("strength")) {
+                light.colour *= strength;
+            }
+            if let Some(reach) = number(table.get("reach")) {
+                light.radius = reach;
+            }
+            if let Some(aim) = three(table.get("aim")) {
+                light.aim = aim.normalize_or_zero();
+            }
+            if let Some(cone) = number(table.get("cone")) {
+                light.cone = cone;
+            }
+            if let Some(air) = number(table.get("air")) {
+                light.air = air;
+            }
+        }
+        if found == 0 {
+            bevy::log::warn!(
+                "light file lights/{area}.toml: change {entry} finds no {texture} light within {within} m of {near}"
+            );
+        }
+    }
+}
+
+/// How far from a change's `near` its lights may lie (metres).
+const CHANGE_WITHIN: f32 = 0.5;
+
+/// The rooms' levels that the area's light file states for the bake
+/// (`[[level]]`: a room and its level), as a levels file of
+/// `data/lights/levels/` holds them. `detail-bake` aims set `b` at them
+/// before any level its `--levels` file gives.
+pub fn remaster_levels(area: &str) -> Vec<(String, f32)> {
+    let Some(text) = remaster_file(area) else {
+        return Vec::new();
+    };
+    let Ok(doc) = toml_edit::Document::parse(&text) else {
+        return Vec::new();
+    };
+    let levels = (doc.get("level")).and_then(toml_edit::Item::as_array_of_tables);
+    (levels.into_iter().flat_map(|tables| tables.iter()))
+        .filter_map(|table| {
+            let room = table.get("room").and_then(toml_edit::Item::as_str)?;
+            Some((room.to_ascii_lowercase(), number(table.get("level"))?))
+        })
+        .collect()
 }
 
 /// A texture's colours (0 to 1, as stored) at its first level no wider or
@@ -844,6 +1032,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
                 half: 0.0,
                 aim,
                 cone: if aim == Vec3::ZERO { 0.0 } else { kind.cone },
+                air: 1.0,
             }
         }));
         return;
@@ -865,6 +1054,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
             half: 0.0,
             aim: Vec3::ZERO,
             cone: 0.0,
+            air: 1.0,
         }));
         return;
     }
@@ -898,6 +1088,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
             half,
             aim: if faces { facing } else { Vec3::ZERO },
             cone: if faces { kind.cone } else { 0.0 },
+            air: 1.0,
         });
     }
 }
@@ -1281,6 +1472,10 @@ fn explain(
         *room = room.or_else(|| room_over(loaded, light.at));
     }
     level(loaded, &mut found, &rooms, fittings);
+    let area = area_of(loaded);
+    if let Some(text) = remaster_file(&area) {
+        remaster_lights(&area, &text, &mut found, &mut sources);
+    }
 
     if let Some(path) = dump_to {
         dump(loaded, &found, &sources, &switched, path);
@@ -1727,6 +1922,7 @@ fn fill(loaded: &LoadedScene, lit_rooms: &BTreeSet<usize>) -> Vec<Light> {
             half: 0.0,
             aim: Vec3::ZERO,
             cone: 0.0,
+            air: 1.0,
         }));
     }
     bevy::log::info!(
@@ -2458,6 +2654,8 @@ pub struct GridLight {
     pub aim: bevy::math::Vec4,
     /// The room it is in, which decides the rooms it reaches.
     pub room: Option<usize>,
+    /// How much it lights the air (`Light::air`).
+    pub air: f32,
 }
 
 /// The grid with no light in it.
@@ -2510,6 +2708,7 @@ pub(crate) fn prebuild_from_lights(
             way: (to_bevy * light.way).normalize_or_zero().extend(light.half),
             aim: (to_bevy * light.aim).normalize_or_zero().extend(light.cone),
             room: fight.room_of(&loaded.rooms, light.at),
+            air: light.air,
         })
         .collect();
     let rooms = loaded.rooms.len().min(crate::material::VIS_ROOMS);
@@ -2706,7 +2905,9 @@ fn room_direct_scales(loaded: &LoadedScene, fitted: &[Light]) -> Vec<f32> {
     scales
 }
 
-const GRID_CACHE_FORMAT: &str = "fitted-lights-v4";
+const GRID_CACHE_FORMAT: &str = "fitted-lights-v5";
+/// The bytes of one placed light in the grid's cache.
+const PLACED_BYTES: usize = 68;
 
 fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
     let used = prebuilt
@@ -2714,7 +2915,7 @@ fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
         .iter()
         .rposition(|&b| b != 0)
         .map_or(0, |i| i + 1);
-    let mut out = Vec::with_capacity(4 + prebuilt.placed.len() * 64 + used);
+    let mut out = Vec::with_capacity(4 + prebuilt.placed.len() * PLACED_BYTES + used);
     out.extend_from_slice(&(prebuilt.placed.len() as u32).to_le_bytes());
     let push_vec4 = |buf: &mut Vec<u8>, v: bevy::math::Vec4| {
         for f in v.to_array() {
@@ -2729,6 +2930,7 @@ fn encode_prebuilt(prebuilt: &Prebuilt) -> Vec<u8> {
         push_vec4(&mut out, light.way);
         push_vec4(&mut out, light.aim);
         out.extend_from_slice(&light.room.map_or(u32::MAX, |r| r as u32).to_le_bytes());
+        out.extend_from_slice(&light.air.to_le_bytes());
     }
     out.extend_from_slice(&prebuilt.grid[..used]);
     out
@@ -2739,7 +2941,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
         return None;
     }
     let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
-    let placed_bytes = count.checked_mul(64)?;
+    let placed_bytes = count.checked_mul(PLACED_BYTES)?;
     let body_end = 4usize.checked_add(placed_bytes)?;
     if bytes.len() < body_end || bytes.len() - body_end > GRID_WORDS * 4 {
         return None;
@@ -2751,7 +2953,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
     };
     let mut placed = Vec::with_capacity(count);
     for i in 0..count {
-        let c = &bytes[4 + i * 64..4 + (i + 1) * 64];
+        let c = &bytes[4 + i * PLACED_BYTES..4 + (i + 1) * PLACED_BYTES];
         let position_radius = bevy::math::Vec4::new(
             read_f32(c, 0)?,
             read_f32(c, 4)?,
@@ -2779,6 +2981,7 @@ fn decode_prebuilt(bytes: &[u8]) -> Option<Prebuilt> {
             way,
             aim,
             room,
+            air: read_f32(c, 64)?,
         });
     }
     let mut grid = bytes[body_end..].to_vec();
@@ -2864,6 +3067,7 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
     if let Some(level) = &inputs.level {
         hasher.update(level);
     }
+    hash_str(&mut hasher, remaster_file(&area_of(loaded)).as_deref().unwrap_or(""));
 
     hasher.update(&(loaded.rooms.len() as u64).to_le_bytes());
     for room in &loaded.rooms {
@@ -3278,5 +3482,101 @@ pub fn grid(lights: &[GridLight], linked: &[bevy::math::UVec4], room_scales: &[f
             listed as f32 / lists.iter().filter(|list| !list.is_empty()).count().max(1) as f32
         );
         return bytes(&words);
+    }
+}
+
+#[cfg(test)]
+mod remaster_tests {
+    use super::*;
+
+    fn lamp(at: Vec3) -> Light {
+        Light {
+            at,
+            colour: Vec3::ONE,
+            radius: 5.0,
+            way: Vec3::ZERO,
+            half: 0.0,
+            aim: Vec3::ZERO,
+            cone: 0.0,
+            air: 1.0,
+        }
+    }
+
+    const FILE: &str = r#"
+[[change]]
+texture = "lamp"
+near = [0, 0, 0]
+within = 3
+reach = 8
+strength = 2
+reason = "test"
+
+[[placed]]
+instead_of = "lamp"
+at = [10, 0, 0]
+colour = [1, 1, 1]
+radius = 5
+reason = "a stand-in for a lamp the game gives no light"
+
+[[placed]]
+instead_of = "lamp"
+at = [1, 0, 0]
+colour = [1, 1, 1]
+radius = 5
+reason = "a stand-in for a lamp the game already lights"
+
+[[placed]]
+at = [0, 0, 20]
+colour = [1, 0, 0]
+radius = 4
+reason = "an added light"
+"#;
+
+    #[test]
+    fn changes_find_lights_by_place_and_stand_ins_give_way() {
+        let mut lights = vec![
+            lamp(Vec3::ZERO),
+            lamp(Vec3::new(1.0, 0.0, 0.0)),
+            lamp(Vec3::new(30.0, 0.0, 0.0)),
+        ];
+        let mut sources = vec!["lamp".to_string(), "lamp".to_string(), "lamp".to_string()];
+        remaster_lights("test", FILE, &mut lights, &mut sources);
+        // The lamp at x 1 lights itself, so its stand-in is left out.
+        assert_eq!(lights.len(), 5);
+        assert_eq!(sources[3], "lamp");
+        assert_eq!(sources[4], "remaster");
+        // The change reaches the two lamps within 3 m, and not the one 30 m off.
+        assert_eq!(
+            (lights[0].radius, lights[0].colour),
+            (8.0, Vec3::splat(2.0))
+        );
+        assert_eq!(lights[1].radius, 8.0);
+        assert_eq!(lights[2].radius, 5.0);
+        // The stand-in at x 10 is outside the change, and the added light keeps its own values.
+        assert_eq!(
+            (lights[3].at, lights[3].radius),
+            (Vec3::new(10.0, 0.0, 0.0), 5.0)
+        );
+        assert_eq!((lights[4].colour, lights[4].radius), (Vec3::X, 4.0));
+    }
+
+    #[test]
+    fn a_change_reaches_a_stand_in_by_its_lamp() {
+        let text = r#"
+[[placed]]
+instead_of = "lamp"
+at = [10, 0, 0]
+colour = [1, 1, 1]
+radius = 5
+
+[[change]]
+texture = "lamp"
+near = [10, 0, 0]
+reach = 8
+"#;
+        let (mut lights, mut sources) = (Vec::new(), Vec::new());
+        remaster_lights("test", text, &mut lights, &mut sources);
+        assert_eq!(lights.len(), 1);
+        assert_eq!(lights[0].radius, 8.0);
     }
 }

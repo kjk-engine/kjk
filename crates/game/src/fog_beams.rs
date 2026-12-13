@@ -350,7 +350,7 @@ fn make_maps(
 
     let mut chosen: Vec<(usize, AirLight, f32)> = Vec::new();
     for (i, light) in fitted.0.iter().enumerate() {
-        if chosen.len() >= MAX_BEAMS {
+        if light.air <= 0.0 || chosen.len() >= MAX_BEAMS {
             continue;
         }
         let pos = light.position_radius.truncate();
@@ -388,7 +388,7 @@ fn make_maps(
             AirLight {
                 pos,
                 reach,
-                colour: light.colour * mark.gain * spread,
+                colour: light.colour * light.air * mark.gain * spread,
                 aim,
                 way,
             },
