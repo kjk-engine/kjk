@@ -48,9 +48,10 @@ pub fn command_line() -> Result<String, String> {
         (&["--check"], Err(())),
         (&["--import", "a", "--frobnicate"], Err(())),
     ];
-    for (words, wanted) in cases {
+    for (words, wanted) in &cases {
         let got = import::parse(&args(words));
-        if got.as_ref().map_err(|_| ()) != wanted.as_ref() {
+        // A refusal is wanted as any refusal, whatever it says.
+        if got.as_ref().ok() != wanted.as_ref().ok() {
             return Err(format!("{words:?} read as {got:?}"));
         }
     }

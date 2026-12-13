@@ -770,7 +770,8 @@ impl Story {
     /// inside an entry, such as an inventory, says what one story has that
     /// the other lacks.
     pub fn entries_differing(&self, other: &Story) -> Vec<Difference> {
-        let json = |story: &Story| serde_json::to_value(story).unwrap_or_default();
+        // A story always turns into JSON: its maps have text keys.
+        let json = |story: &Story| serde_json::to_value(story).unwrap_or(serde_json::Value::Null);
         let (a, b) = (json(self), json(other));
         let mut out = Vec::new();
         for field in self.differing(other) {

@@ -769,7 +769,7 @@ pub fn recorded(fingerprint: &Fingerprint) -> Vec<saves::ImportedMod> {
         .iter()
         .map(|found| saves::ImportedMod {
             name: found.by.short().to_string(),
-            version: found.version.words().unwrap_or_default(),
+            version: found.version.words().unwrap_or(String::new()),
             evidence: found.evidence(),
         })
         .collect()
@@ -794,7 +794,7 @@ fn meta(
                 .and_then(|portraits| portraits.at(player.portrait))
                 .map(|portrait| portrait.texture.clone())
                 .or_else(|| header.portraits.first().cloned())
-                .unwrap_or_default();
+                .unwrap_or(String::new());
             let mut made = CharacterDesc {
                 class: player.classes.first().map_or(0, |(class, _)| *class),
                 female: player.gender == 1,
@@ -855,7 +855,8 @@ pub fn write(
     if let Some(logs) = logs
         && let Some(imported) = meta.imported.as_mut()
     {
-        imported.report = write_log(logs, report).unwrap_or_default();
+        // A report that cannot be written leaves the record without one.
+        imported.report = write_log(logs, report).unwrap_or(String::new());
     }
     saves::write_new(
         root,
