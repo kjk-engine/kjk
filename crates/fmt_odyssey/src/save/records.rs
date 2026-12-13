@@ -735,29 +735,28 @@ pub struct Location {
 /// changes it. So the reader pairs value number `i` with name number `i`
 /// of the same kind in this file's own catalog. A global must be found by
 /// its name, never by its position.
+///
+/// Each list of values must have at least one value for each name. A
+/// longer list is read, and its extra values are ignored, because a save
+/// from a modded game or a save editor can have one. A shorter list is a
+/// fault that names the field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Globals {
     /// `CatBoolean` and `ValBoolean`. The values are packed eight to a
-    /// byte, and the first name is the highest bit of the first byte.
-    /// `ValBoolean` has exactly `count / 8 + 1` bytes, rounded down before
-    /// the 1 is added. So a count that is a multiple of 8 has one unused
-    /// byte at the end. Any other size is a fault.
+    /// byte, and the first name is the highest bit of the first byte. The
+    /// game writes `count / 8 + 1` bytes, rounded down before the 1 is
+    /// added, so a count that is a multiple of 8 has one unused byte at the
+    /// end. The reader needs only the bytes that have a bit for each name.
     pub booleans: Vec<(String, bool)>,
-    /// `CatNumber` and `ValNumber`, exactly one byte for each name. A
-    /// script reads the byte as a signed number, so a stored 254 is -2.
+    /// `CatNumber` and `ValNumber`, one byte for each name. A script reads
+    /// the byte as a signed number, so a stored 254 is -2.
     pub numbers: Vec<(String, i8)>,
     /// `CatLocation` and `ValLocation`. Each location has 24 bytes, three
     /// floats of position and three of facing. `ValLocation` has room for
     /// 100 locations, which is 2,400 bytes.
     pub locations: Vec<(String, Location)>,
-    /// `CatString` and `ValString`, exactly one string for each name.
+    /// `CatString` and `ValString`, one string for each name.
     pub strings: Vec<(String, String)>,
-}
-
-/// How many bytes a VOID field of values must have.
-enum Size {
-    Exactly(usize),
-    AtLeast(usize),
 }
 
 /// The bytes of one global location.
@@ -778,36 +777,27 @@ impl Globals {
             root,
             "ValBoolean",
             booleans.len(),
-            Size::Exactly(booleans.len() / 8 + 1),
+            booleans.len().div_ceil(8),
         )?;
         let numbers = names("CatNumber");
-        let bytes = values(
-            file,
-            root,
-            "ValNumber",
-            numbers.len(),
-            Size::Exactly(numbers.len()),
-        )?;
+        let bytes = values(file, root, "ValNumber", numbers.len(), numbers.len())?;
         let locations = names("CatLocation");
         let places = values(
             file,
             root,
             "ValLocation",
             locations.len(),
-            Size::AtLeast(locations.len().saturating_mul(LOCATION_BYTES)),
+            locations.len().saturating_mul(LOCATION_BYTES),
         )?;
         let strings = names("CatString");
         let texts = root.list("ValString");
-        if texts.len() != strings.len() {
-            return Err(SaveError::field(
+        if texts.len() < strings.len() {
+            return Err(short(
                 file,
                 "ValString",
-                Problem::Length {
-                    unit: "strings",
-                    expected: strings.len() as u64,
-                    found: texts.len() as u64,
-                    exact: true,
-                },
+                "strings",
+                strings.len(),
+                texts.len(),
             ));
         }
         Ok(Globals {
@@ -845,14 +835,15 @@ impl Globals {
 }
 
 /// The bytes of VOID field `label`, which has the values of `names` names
-/// and must have the size `size`. A missing field is a fault, unless there
-/// are no names and so no values to read.
+/// and must have at least `needed` bytes. Extra bytes are left for the
+/// caller to ignore. A missing field is a fault, unless there are no names
+/// and so no values to read.
 fn values<'a>(
     file: &str,
     node: &'a GffStruct,
     label: &str,
     names: usize,
-    size: Size,
+    needed: usize,
 ) -> Part<&'a [u8]> {
     let Some(bytes) = void(file, node, label)? else {
         return match names {
@@ -860,23 +851,25 @@ fn values<'a>(
             _ => Err(SaveError::field(file, label, Problem::Missing)),
         };
     };
-    let (expected, exact, fits) = match size {
-        Size::Exactly(expected) => (expected, true, bytes.len() == expected),
-        Size::AtLeast(expected) => (expected, false, bytes.len() >= expected),
-    };
-    if !fits {
-        return Err(SaveError::field(
-            file,
-            label,
-            Problem::Length {
-                unit: "bytes",
-                expected: expected as u64,
-                found: bytes.len() as u64,
-                exact,
-            },
-        ));
+    if bytes.len() < needed {
+        return Err(short(file, label, "bytes", needed, bytes.len()));
     }
     Ok(bytes)
+}
+
+/// Field `label` has `found` of `unit`, fewer than the `needed` its names
+/// need.
+fn short(file: &str, label: &str, unit: &'static str, needed: usize, found: usize) -> SaveError {
+    SaveError::field(
+        file,
+        label,
+        Problem::Length {
+            unit,
+            expected: needed as u64,
+            found: found as u64,
+            exact: false,
+        },
+    )
 }
 
 /// The bytes of VOID field `label`, or `None` when it is missing.
