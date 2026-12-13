@@ -935,10 +935,12 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
 /// blades come first. `None` for a model without blades (anything but a
 /// lightsaber).
 /// How far past a main blade's raw `origin` (along `dir`, up to `limit`
-/// metres) the hilt's own metal geometry forms a closed sleeve around the
-/// blade axis. Requiring at least three of the four quadrants around the axis
-/// advances the blade flush to cylindrical emitters on standard, short, and
-/// double-bladed hilts while ignoring one-sided emitter shrouds or prongs.
+/// metres) the hilt's own metal geometry forms a closed 360-degree sleeve
+/// around the blade axis. Measuring perimeter triangle-edge coverage across
+/// 24 angular sectors advances the blade flush to cylindrical or polygonal
+/// emitters on standard, short, and double-bladed hilts while stopping at the
+/// true emitter mouth inside one-sided shrouds and two-sided U-cutout shrouds
+/// (such as KOTOR's short and double-bladed sabers).
 fn emitter_mouth(
     ir: &ModelIr,
     skip: impl Fn(&MeshIr) -> bool,
@@ -948,14 +950,18 @@ fn emitter_mouth(
 ) -> f32 {
     const HILT_MAX_RADIUS: f32 = 0.05;
     const EMITTER_INSET: f32 = 0.003;
-    // Rotate quadrant boundaries by 22.5 degrees so axis-aligned and
-    // 45-degree-aligned emitter polygons do not fall on a quadrant seam.
-    const COS: f32 = 0.923_879_5;
-    const SIN: f32 = 0.382_683_4;
+    const BINS: usize = 24;
+    const BIN_WIDTH: f32 = std::f32::consts::TAU / BINS as f32;
+    // Edges spanning more than ~149 degrees cut across the bore rather than
+    // following the emitter perimeter.
+    const MAX_EDGE_ARC: f32 = 2.6;
     if limit <= 0.0 {
         return 0.0;
     }
-    let mut quad_max = [0.0f32; 4];
+    let ref_axis = if dir.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let axis_u = dir.cross(ref_axis).normalize();
+    let axis_v = dir.cross(axis_u);
+    let mut bin_max = [0.0f32; BINS];
     for mesh in &ir.meshes {
         if skip(mesh) {
             continue;
@@ -964,7 +970,8 @@ fn emitter_mouth(
             continue;
         };
         let w = &node.world;
-        for &p in &mesh.positions {
+        let project = |index: u32| -> Option<(f32, f32)> {
+            let p = *mesh.positions.get(index as usize)?;
             let world = Vec3::new(
                 w[0][0] * p[0] + w[0][1] * p[1] + w[0][2] * p[2] + w[0][3],
                 w[1][0] * p[0] + w[1][1] * p[1] + w[1][2] * p[2] + w[1][3],
@@ -972,22 +979,64 @@ fn emitter_mouth(
             );
             let rel = world - origin;
             let along = rel.dot(dir);
-            if along <= 0.0 || along >= limit {
-                continue;
-            }
             let radial = rel - dir * along;
             let r2 = radial.length_squared();
             if r2 <= 1e-8 || r2 > HILT_MAX_RADIUS * HILT_MAX_RADIUS {
-                continue;
+                return None;
             }
-            let rx = radial.x * COS - radial.y * SIN;
-            let ry = radial.x * SIN + radial.y * COS;
-            let q = usize::from(rx < 0.0) | (usize::from(ry < 0.0) << 1);
-            quad_max[q] = quad_max[q].max(along);
+            let angle = radial
+                .dot(axis_v)
+                .atan2(radial.dot(axis_u))
+                .rem_euclid(std::f32::consts::TAU);
+            Some((along, angle))
+        };
+        for tri in mesh.indices.chunks_exact(3) {
+            let verts = [project(tri[0]), project(tri[1]), project(tri[2])];
+            for e in 0..3 {
+                let (Some((along0, a0)), Some((along1, a1))) = (verts[e], verts[(e + 1) % 3])
+                else {
+                    continue;
+                };
+                if along0.max(along1) <= 0.0 || along0.min(along1) >= limit {
+                    continue;
+                }
+                let mut delta = a1 - a0;
+                if delta > std::f32::consts::PI {
+                    delta -= std::f32::consts::TAU;
+                } else if delta < -std::f32::consts::PI {
+                    delta += std::f32::consts::TAU;
+                }
+                if delta.abs() <= 1e-5 || delta.abs() > MAX_EDGE_ARC {
+                    continue;
+                }
+                let (lo, hi) = if delta >= 0.0 {
+                    (a0, a0 + delta)
+                } else {
+                    (a0 + delta, a0)
+                };
+                let first = (lo / BIN_WIDTH).floor() as isize;
+                let last = (hi / BIN_WIDTH).floor() as isize;
+                for b in first..=last {
+                    let bin_lo = b as f32 * BIN_WIDTH;
+                    let bin_hi = bin_lo + BIN_WIDTH;
+                    let ov_lo = lo.max(bin_lo);
+                    let ov_hi = hi.min(bin_hi);
+                    if ov_hi <= ov_lo + 1e-6 {
+                        continue;
+                    }
+                    let mid = 0.5 * (ov_lo + ov_hi);
+                    let t = ((mid - a0) / delta).clamp(0.0, 1.0);
+                    let along = along0 + (along1 - along0) * t;
+                    if along > 0.0 && along < limit {
+                        let idx = b.rem_euclid(BINS as isize) as usize;
+                        bin_max[idx] = bin_max[idx].max(along);
+                    }
+                }
+            }
         }
     }
-    quad_max.sort_by(f32::total_cmp);
-    (quad_max[1] - EMITTER_INSET).max(0.0)
+    let enclosed = bin_max.into_iter().fold(f32::INFINITY, f32::min);
+    (enclosed - EMITTER_INSET).max(0.0)
 }
 
 pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
@@ -2762,31 +2811,52 @@ pub fn blade_probes() -> sim::probe::Checks {
 }
 
 /// A cylindrical hilt sleeve extending past a saber blade's raw start
-/// advances the blade origin to the emitter mouth (inset slightly), while a
-/// one-sided shroud prong sticking out further on one side does not detach
-/// the blade from the mouth.
+/// advances the blade origin to the emitter mouth (inset slightly), while
+/// one-sided or two-sided U-cutout shroud prongs sticking out further do not
+/// detach the blade from the emitter mouth.
 #[cfg(feature = "probes")]
 fn emitter_mouth_probe() -> Result<String, String> {
-    // Cylindrical sleeve around the axis at z = 0.08, plus a one-sided shroud
-    // prong in +X/+Y extending to z = 0.14.
+    // Closed 4-sided sleeve around the axis at z = 0.08 (vertices 0..4),
+    // plus two wide opposing 110-degree U-shroud walls (vertices 4..10)
+    // extending to z = 0.14 while leaving 70-degree open U-slots on +Y and -Y.
     let positions = vec![
         [0.018, 0.0, 0.08],
-        [-0.018, 0.0, 0.08],
         [0.0, 0.018, 0.08],
+        [-0.018, 0.0, 0.08],
         [0.0, -0.018, 0.08],
-        [0.018, 0.005, 0.14],
+        // +X shroud wall spanning -55 deg to +55 deg at z = 0.14
+        [0.010, -0.015, 0.14],
+        [0.018, 0.0, 0.14],
+        [0.010, 0.015, 0.14],
+        // -X shroud wall spanning 125 deg to 235 deg at z = 0.14
+        [-0.010, 0.015, 0.14],
+        [-0.018, 0.0, 0.14],
+        [-0.010, -0.015, 0.14],
     ];
-    let hilt = fmt_odyssey::mdl::Mesh {
-        normals: vec![[0.0, 0.0, 1.0]; positions.len()],
-        uv1: vec![[0.0; 2]; positions.len()],
-        faces: vec![fmt_odyssey::mdl::Face {
+    let tris: &[[u16; 3]] = &[
+        // Closed perimeter sleeve at z = 0.08 (edges 0-1, 1-2, 2-3, 3-0)
+        [0, 1, 2],
+        [2, 3, 0],
+        // Two wide U-shroud walls rising to z = 0.14 (open across +Y and -Y)
+        [4, 5, 6],
+        [7, 8, 9],
+    ];
+    let faces = tris
+        .iter()
+        .map(|&vertices| fmt_odyssey::mdl::Face {
             normal: [0.0, 0.0, 1.0],
             distance: 0.0,
             material: 0,
             adjacent: [u16::MAX; 3],
-            vertices: [0, 1, 2],
-        }],
-        indices: vec![0, 1, 2],
+            vertices,
+        })
+        .collect();
+    let indices = tris.iter().flatten().copied().collect();
+    let hilt = fmt_odyssey::mdl::Mesh {
+        normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+        uv1: vec![[0.0; 2]; positions.len()],
+        faces,
+        indices,
         positions,
         ..probe_mesh("w_hilt", false)
     };
