@@ -992,7 +992,8 @@ struct Reach<'w> {
     shaders: ResMut<'w, Assets<Shader>>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
     target: Option<Res<'w, console::CaptureTarget>>,
-    scene: Option<Res<'w, crate::scene::SceneContent>>,
+    scene: Option<ResMut<'w, crate::scene::SceneContent>>,
+    flora_redraw: ResMut<'w, crate::grass::FloraRedraw>,
     photo: Option<ResMut<'w, crate::photo_mode::PhotoMode>>,
 }
 
@@ -1390,10 +1391,54 @@ fn settle_settings(run: &mut Running, variant: Option<usize>, world: &mut Reach)
     crate::live_env::set(overrides(chosen, &run.baseline_options, &now));
     let after = world.settings.visual_settings();
     *world.visual = merge(run.baseline, run.baseline_from_options, after);
+    if reload_area_data(world)
+        && let Some(module) = world.module()
+    {
+        // The photo camera is put in place again once the area is back.
+        run.view = None;
+        world.module.failed = None;
+        world.module.pending = Some((module, None));
+        return Step::Area(Travel::new());
+    }
     Step::Switching {
         since: Instant::now(),
         frames: 0,
         ready: 0,
+    }
+}
+
+/// The area's remaster files read again (`area_data`), once a variant's
+/// settings are in place: a file changed since the last variant, or a
+/// setting names another file (`KJK_FLORA_VARIANT`). A change of the flora
+/// alone places the plants again in the loaded area
+/// (`viewer::rebuild_flora`). True when another change needs the area
+/// loaded again.
+fn reload_area_data(world: &mut Reach) -> bool {
+    let Some(scene) = world.scene.as_mut() else {
+        return false;
+    };
+    // Read through `bypass_change_detection`, so the scene is not spawned
+    // again.
+    let loaded = &mut scene.bypass_change_detection().0;
+    let mut data = (*loaded.area_data).clone();
+    let changed = data.reload();
+    if changed.is_empty() {
+        return false;
+    }
+    info!("perf server: the area's files changed: {}", changed.names());
+    if !changed.only_flora() {
+        return true;
+    }
+    loaded.area_data = Arc::new(data);
+    match crate::viewer::rebuild_flora(loaded) {
+        Ok(()) => {
+            world.flora_redraw.0 += 1;
+            false
+        }
+        Err(why) => {
+            warn!("perf server: the flora was not placed again ({why}), so the area loads again");
+            true
+        }
     }
 }
 
