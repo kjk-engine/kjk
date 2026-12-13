@@ -51,7 +51,8 @@
 //! Without a motion prepass there are no twins and nothing costs more.
 //!
 //! The Ultra path (`GrassContact`: Enhanced lighting, the Contact shadows
-//! option and a motion prepass, which TAA and DLSS bring) draws the grass
+//! option, a motion prepass, which TAA and DLSS bring, and an area whose
+//! flora file shapes its grass, `grass_blades`) draws the grass
 //! as the solid surfaces are instead, as Toni Macaroni's grass is drawn: it
 //! is alpha tested and opaque, so the patch itself writes its depth and its
 //! motion in the prepass and needs no twin. The halo above cannot form,
@@ -1743,13 +1744,15 @@ fn contact_mode(
     >,
     mut contact: ResMut<GrassContact>,
     patches: Query<&MeshMaterial3d<GrassMaterial>, (With<GrassOf>, Without<GrassShaped>)>,
+    shaped: Query<(), With<GrassShaped>>,
     mut materials: ResMut<Assets<GrassMaterial>>,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
     let wanted = lighting.is_some_and(|lighting| lighting.enhanced())
         && visual.contact_shadows
         && crate::material::contact_shadows_enabled()
-        && !cameras.is_empty();
+        && !cameras.is_empty()
+        && !shaped.is_empty();
     contact.set_if_neq(GrassContact(wanted));
     for material in &patches {
         if materials
