@@ -658,6 +658,7 @@ pub fn synthetic() -> Probes {
         roster: None,
         mod_components: Vec::new(),
         authority_components: Vec::new(),
+        awaited: Vec::new(),
     }]);
     let mut digest_delta = Vec::new();
     encode(Some(&base), &stashed, &mut digest_delta);
