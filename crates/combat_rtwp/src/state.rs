@@ -12,6 +12,7 @@
 //! module creates the rows when the mode turns on and removes them when it
 //! turns off, so a row tells every hook that the mode is on.
 
+use combat_api::ComponentRow;
 use mod_abi::NO_ID;
 
 use crate::Rules;
@@ -162,9 +163,7 @@ impl PartyMemory {
     pub fn read(host: &Host<'_>, others: &[(u32, u16)]) -> Self {
         let mut newest: Option<Self> = None;
         for &(id, _) in party(others) {
-            let mut buf = [0u8; PARTY_BYTES];
-            let n = host.read_component(id, COMP_PARTY, &mut buf);
-            if let Some(memory) = Self::decode(&buf[..n])
+            if let Some(memory) = host.read_row::<Self>(id)
                 && newest.is_none_or(|old| memory.written_ms >= old.written_ms)
             {
                 newest = Some(memory);
@@ -180,10 +179,105 @@ impl PartyMemory {
             return;
         }
         self.written_ms = now;
-        let bytes = self.encode();
         for &(id, _) in party(others) {
-            host.write_component(id, COMP_PARTY, &bytes);
+            host.write_row(id, &self);
         }
+    }
+}
+
+impl ComponentRow for PartyMemory {
+    const INDEX: u16 = COMP_PARTY;
+    type Bytes = [u8; PARTY_BYTES];
+
+    fn encode_row(&self) -> [u8; PARTY_BYTES] {
+        self.encode()
+    }
+
+    fn decode_row(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes)
+    }
+}
+
+/// Replicated HUD state for one character (`rtwp_hud_sync`, 32 bytes).
+///
+/// | Bytes | Field |
+/// | --- | --- |
+/// | 0 | version, 1 |
+/// | 1 | bits: 1 in a round, 2 keeps attacking, 4 KOTOR 2, 8 runs to its target to attack, 16 moving by hand emptied the queue |
+/// | 2 | queued actions |
+/// | 3 | blows not yet dealt |
+/// | 4..8 | the kind of each queue slot |
+/// | 8..16 | the row of each queue slot |
+/// | 16..20 | the target |
+/// | 20..24 | when the round began, the low 32 bits of the sim time |
+/// | 24..26 | the length of a round in milliseconds |
+/// | 26..28 | rounds fought |
+/// | 28..32 | the target of the front slot |
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HudSync {
+    pub flags: u8,
+    pub queue_len: u8,
+    pub blows_len: u8,
+    pub slot_kinds: [u8; QUEUE_SLOTS],
+    pub slot_rows: [u16; QUEUE_SLOTS],
+    pub target: u32,
+    pub round_start_lo: u32,
+    pub round_ms: u16,
+    pub rounds: u16,
+    pub front_target: u32,
+}
+
+impl HudSync {
+    const VERSION: u8 = 1;
+
+    pub fn encode(&self) -> [u8; HUD_BYTES] {
+        let mut b = [0u8; HUD_BYTES];
+        b[0] = Self::VERSION;
+        b[1] = self.flags;
+        b[2] = self.queue_len;
+        b[3] = self.blows_len;
+        b[4..8].copy_from_slice(&self.slot_kinds);
+        for (i, row) in self.slot_rows.iter().enumerate() {
+            put(&mut b, 8 + i * 2, &row.to_le_bytes());
+        }
+        put(&mut b, 16, &self.target.to_le_bytes());
+        put(&mut b, 20, &self.round_start_lo.to_le_bytes());
+        put(&mut b, 24, &self.round_ms.to_le_bytes());
+        put(&mut b, 26, &self.rounds.to_le_bytes());
+        put(&mut b, 28, &self.front_target.to_le_bytes());
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let b: &[u8; HUD_BYTES] = b.try_into().ok()?;
+        if b[0] != Self::VERSION {
+            return None;
+        }
+        Some(Self {
+            flags: b[1],
+            queue_len: b[2],
+            blows_len: b[3],
+            slot_kinds: [b[4], b[5], b[6], b[7]],
+            slot_rows: [u16_at(b, 8), u16_at(b, 10), u16_at(b, 12), u16_at(b, 14)],
+            target: u32_at(b, 16),
+            round_start_lo: u32_at(b, 20),
+            round_ms: u16_at(b, 24),
+            rounds: u16_at(b, 26),
+            front_target: u32_at(b, 28),
+        })
+    }
+}
+
+impl ComponentRow for HudSync {
+    const INDEX: u16 = COMP_HUD;
+    type Bytes = [u8; HUD_BYTES];
+
+    fn encode_row(&self) -> [u8; HUD_BYTES] {
+        self.encode()
+    }
+
+    fn decode_row(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes)
     }
 }
 
@@ -494,9 +588,7 @@ impl ActorState {
 
     /// The character's row, or `None` while classic combat is off for it.
     pub fn load(host: &Host<'_>, entity: u32) -> Option<Self> {
-        let mut buf = [0u8; ACTOR_BYTES];
-        let n = host.read_component(entity, COMP_ACTOR, &mut buf);
-        Self::decode(&buf[..n])
+        host.read_row(entity)
     }
 
     /// Writes the row and the HUD row that follows from it. Each is written
@@ -505,21 +597,19 @@ impl ActorState {
         if before == Some(self) {
             return;
         }
-        host.write_component(entity, COMP_ACTOR, &self.encode());
-        let hud = self.hud(host.rules());
-        let mut old = [0u8; HUD_BYTES];
-        let n = host.read_component(entity, COMP_HUD, &mut old);
-        if n != HUD_BYTES || old != hud {
-            host.write_component(entity, COMP_HUD, &hud);
+        host.write_row(entity, self);
+        let hud = self.hud_sync(host.rules());
+        if host.read_row::<HudSync>(entity).as_ref() != Some(&hud) {
+            host.write_row(entity, &hud);
         }
     }
 
     /// Removes the character's rows: its own two and its copy of the
     /// party's memory.
     pub fn remove(host: &mut Host<'_>, entity: u32) {
-        host.remove_component(entity, COMP_ACTOR);
-        host.remove_component(entity, COMP_HUD);
-        host.remove_component(entity, COMP_PARTY);
+        host.remove_row::<ActorState>(entity);
+        host.remove_row::<HudSync>(entity);
+        host.remove_row::<PartyMemory>(entity);
     }
 
     /// The front action of the queue.
@@ -527,31 +617,14 @@ impl ActorState {
         (self.queue_len > 0).then(|| self.queue[0])
     }
 
-    /// The `rtwp_hud_sync` row:
-    ///
-    /// | Bytes | Field |
-    /// | --- | --- |
-    /// | 0 | version, 1 |
-    /// | 1 | bits: 1 in a round, 2 keeps attacking, 4 KOTOR 2, 8 runs to its target to attack, 16 moving by hand emptied the queue |
-    /// | 2 | queued actions |
-    /// | 3 | blows not yet dealt |
-    /// | 4..8 | the kind of each queue slot |
-    /// | 8..16 | the row of each queue slot |
-    /// | 16..20 | the target |
-    /// | 20..24 | when the round began, the low 32 bits of the sim time |
-    /// | 24..26 | the length of a round in milliseconds |
-    /// | 26..28 | rounds fought |
-    /// | 28..32 | the target of the front slot |
-    pub fn hud(&self, rules: &Rules) -> [u8; HUD_BYTES] {
-        let mut b = [0u8; HUD_BYTES];
-        b[0] = 1;
+    /// Builds the typed [`HudSync`] row for this actor state.
+    pub fn hud_sync(&self, rules: &Rules) -> HudSync {
         let in_round = self.has(flags::IN_ROUND);
-        b[1] = u8::from(in_round)
+        let hud_flags = u8::from(in_round)
             | (u8::from(self.has(flags::AUTO_ATTACK)) << 1)
             | (u8::from(self.game == 1) << 2)
             | (u8::from(self.has(flags::NAV) && self.has(flags::AUTO_ATTACK)) << 3)
             | (u8::from(self.has(flags::MOVE_CANCELLED)) << 4);
-        b[3] = self.blows_len;
         // Match KOTOR's `CSWGuiMainInterface::UpdateQueue`: while a round is
         // actively executing (`in_round`), slot 0 (`LBL_QUEUE0`, the large
         // active icon) shows the executing round's action, and slots 1..4 show
@@ -571,11 +644,12 @@ impl ActorState {
         });
         let total =
             (usize::from(active_slot.is_some()) + usize::from(self.queue_len)).min(QUEUE_SLOTS);
-        b[2] = total as u8;
+        let mut slot_kinds = [0u8; QUEUE_SLOTS];
+        let mut slot_rows = [0u16; QUEUE_SLOTS];
         let mut out = 0usize;
         if let Some(slot) = active_slot {
-            b[4] = slot.kind;
-            put(&mut b, 8, &slot.row.to_le_bytes());
+            slot_kinds[0] = slot.kind;
+            slot_rows[0] = slot.row;
             out = 1;
         }
         for i in 0..usize::from(self.queue_len) {
@@ -583,17 +657,35 @@ impl ActorState {
                 break;
             }
             let slot = self.queue[i];
-            b[4 + out] = slot.kind;
-            put(&mut b, 8 + out * 2, &slot.row.to_le_bytes());
+            slot_kinds[out] = slot.kind;
+            slot_rows[out] = slot.row;
             out += 1;
         }
-        put(&mut b, 16, &self.target.to_le_bytes());
-        put(&mut b, 20, &(self.round_start_ms as u32).to_le_bytes());
-        put(&mut b, 24, &(rules.round_ms as u16).to_le_bytes());
-        put(&mut b, 26, &self.rounds.to_le_bytes());
-        let front = self.front().map_or(NO_ID, |slot| slot.target);
-        put(&mut b, 28, &front.to_le_bytes());
-        b
+        HudSync {
+            flags: hud_flags,
+            queue_len: total as u8,
+            blows_len: self.blows_len,
+            slot_kinds,
+            slot_rows,
+            target: self.target,
+            round_start_lo: self.round_start_ms as u32,
+            round_ms: rules.round_ms as u16,
+            rounds: self.rounds,
+            front_target: self.front().map_or(NO_ID, |slot| slot.target),
+        }
+    }
+}
+
+impl ComponentRow for ActorState {
+    const INDEX: u16 = COMP_ACTOR;
+    type Bytes = [u8; ACTOR_BYTES];
+
+    fn encode_row(&self) -> [u8; ACTOR_BYTES] {
+        self.encode()
+    }
+
+    fn decode_row(bytes: &[u8]) -> Option<Self> {
+        Self::decode(bytes)
     }
 }
 

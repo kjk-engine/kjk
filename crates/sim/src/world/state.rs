@@ -300,7 +300,9 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
+        let native_combat_modes = sim_v7::NativeCombatModes::from_registry(level.combat_modes());
         world.insert_resource(hooks);
+        world.insert_resource(native_combat_modes);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
         world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
@@ -425,6 +427,13 @@ impl SimWorld {
         self.world
             .resource_mut::<crate::kv::ModKvStore>()
             .set_specs(kv_specs);
+    }
+
+    /// Replaces the world's native combat mode instances from `registry`,
+    /// outside any step.
+    pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
+        self.world
+            .insert_resource(sim_v7::NativeCombatModes::from_registry(registry));
     }
 
     /// Applies the post-save-load module reset (`Part 1.9` and `Part 5.3`).
@@ -654,8 +663,11 @@ impl SimWorld {
         let instances = validate_snapshot(snapshot, level)?;
         let current = &self.world.resource::<Static>().0;
         let same_mods = current.same_mods(level);
-        let same_level =
-            current.id() == level.id() && Arc::ptr_eq(&current.placed, &level.placed) && same_mods;
+        let same_combat_modes = current.same_combat_modes(level);
+        let same_level = current.id() == level.id()
+            && Arc::ptr_eq(&current.placed, &level.placed)
+            && same_mods
+            && same_combat_modes;
         let preserve_faces = same_level
             && Arc::ptr_eq(
                 self.world.resource::<Module>().instances.made_shared(),
@@ -663,6 +675,12 @@ impl SimWorld {
             );
         if !same_level {
             *self.world.resource_mut::<Static>() = Static(level.clone());
+        }
+        if !same_combat_modes {
+            self.world
+                .insert_resource(sim_v7::NativeCombatModes::from_registry(
+                    level.combat_modes(),
+                ));
         }
         if !same_mods {
             let hooks = level

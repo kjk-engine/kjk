@@ -1,0 +1,191 @@
+//! Immutable registry of native combat modes carried on a level.
+
+use std::fmt;
+use std::sync::Arc;
+
+use sim_core::hooks::HookKey;
+
+use crate::{CombatMode, ModeDescription};
+
+type ModeFactory = Arc<dyn Fn() -> Box<dyn CombatMode> + Send + Sync>;
+
+/// One native combat mode registered under a deterministic [`HookKey`].
+#[derive(Clone)]
+pub struct RegisteredMode {
+    key: HookKey,
+    description: ModeDescription,
+    factory: ModeFactory,
+}
+
+impl RegisteredMode {
+    /// The ordering key that places this mode alongside other hooks and modes.
+    #[inline]
+    pub const fn key(&self) -> HookKey {
+        self.key
+    }
+
+    /// The mode's index in the level's mode table.
+    #[inline]
+    pub const fn mod_index(&self) -> u32 {
+        self.key.mod_index
+    }
+
+    /// Static identity and capability metadata for this mode.
+    #[inline]
+    pub fn description(&self) -> &ModeDescription {
+        &self.description
+    }
+
+    /// Creates a fresh per-world instance of this mode.
+    pub fn instantiate(&self) -> Box<dyn CombatMode> {
+        (self.factory)()
+    }
+}
+
+impl fmt::Debug for RegisteredMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RegisteredMode")
+            .field("key", &self.key)
+            .field("description", &self.description)
+            .finish()
+    }
+}
+
+/// Immutable, [`HookKey`]-ordered list of native combat modes available to a
+/// level.
+///
+/// Cloning a registry clones one reference-counted slice pointer. Each
+/// simulation world calls [`Self::instantiate`] to create its own per-world
+/// instances.
+#[derive(Clone, Default)]
+pub struct CombatModeRegistry {
+    entries: Arc<[RegisteredMode]>,
+}
+
+impl CombatModeRegistry {
+    /// An empty registry containing no native combat modes.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns a builder for constructing a frozen registry.
+    pub fn builder() -> CombatModeRegistryBuilder {
+        CombatModeRegistryBuilder::default()
+    }
+
+    /// Whether no native combat modes are registered.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// How many native combat modes are registered.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// All registered modes in ascending [`HookKey`] order.
+    #[inline]
+    pub fn entries(&self) -> &[RegisteredMode] {
+        &self.entries
+    }
+
+    /// Returns the registered mode with `mod_index`, if any.
+    pub fn by_mod_index(&self, mod_index: u32) -> Option<&RegisteredMode> {
+        self.entries
+            .iter()
+            .find(|entry| entry.key.mod_index == mod_index)
+    }
+
+    /// Returns the registered mode whose description matches `id`, if any.
+    pub fn by_id(&self, id: &str) -> Option<&RegisteredMode> {
+        self.entries.iter().find(|entry| entry.description.id == id)
+    }
+
+    /// Creates a fresh per-world set of combat mode instances in ascending
+    /// [`HookKey`] order.
+    pub fn instantiate(&self) -> Vec<(HookKey, Box<dyn CombatMode>)> {
+        self.entries
+            .iter()
+            .map(|entry| (entry.key, entry.instantiate()))
+            .collect()
+    }
+
+    /// Whether `self` and `other` share the same registered list, or are both
+    /// empty.
+    #[inline]
+    pub fn same_as(&self, other: &Self) -> bool {
+        (self.entries.is_empty() && other.entries.is_empty())
+            || Arc::ptr_eq(&self.entries, &other.entries)
+    }
+
+    /// Returns a registry holding every mode in `self` plus any mode in `other`
+    /// whose [`HookKey`] is not already present.
+    pub fn merged_with(&self, other: &Self) -> Self {
+        if other.is_empty() {
+            return self.clone();
+        }
+        if self.is_empty() {
+            return other.clone();
+        }
+        let mut builder = Self::builder();
+        for entry in self.entries.iter().chain(other.entries.iter()) {
+            let _ = builder.register_entry(entry.clone());
+        }
+        builder.build()
+    }
+}
+
+impl fmt::Debug for CombatModeRegistry {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.entries.iter()).finish()
+    }
+}
+
+/// Builder for an immutable [`CombatModeRegistry`].
+#[derive(Default)]
+pub struct CombatModeRegistryBuilder {
+    entries: Vec<RegisteredMode>,
+}
+
+impl CombatModeRegistryBuilder {
+    /// Registers a native combat mode factory at `key`.
+    ///
+    /// Calls `factory` once to capture its [`ModeDescription`]. Refuses a
+    /// duplicate `key` and returns it as `Err(key)`.
+    pub fn register<F>(&mut self, key: HookKey, factory: F) -> Result<&mut Self, HookKey>
+    where
+        F: Fn() -> Box<dyn CombatMode> + Send + Sync + 'static,
+    {
+        let description = factory().description();
+        let entry = RegisteredMode {
+            key,
+            description,
+            factory: Arc::new(factory),
+        };
+        self.register_entry(entry)
+    }
+
+    /// Registers an existing [`RegisteredMode`], refusing a duplicate
+    /// [`HookKey`].
+    pub fn register_entry(&mut self, entry: RegisteredMode) -> Result<&mut Self, HookKey> {
+        match self
+            .entries
+            .binary_search_by(|existing| existing.key.cmp(&entry.key))
+        {
+            Ok(_) => Err(entry.key),
+            Err(at) => {
+                self.entries.insert(at, entry);
+                Ok(self)
+            }
+        }
+    }
+
+    /// Freezes the registered modes into an immutable [`CombatModeRegistry`].
+    pub fn build(self) -> CombatModeRegistry {
+        CombatModeRegistry {
+            entries: self.entries.into(),
+        }
+    }
+}

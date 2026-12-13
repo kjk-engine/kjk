@@ -40,7 +40,9 @@ pub struct Firewall {
 /// game crate would tie the mod host to the game (`docs/SIM.md`, section
 /// "The core crate"). `sim_core` may depend only on `mod_abi`. A mod
 /// depends on `mod_abi`, so `mod_abi` may depend on nothing (`docs/WASM.md`).
-pub const FIREWALLS: [Firewall; 2] = [
+/// Both `sim` and every native combat mode depend on `combat_api`, so it may
+/// depend only on `sim_core`, `rules`, and `mod_abi`.
+pub const FIREWALLS: [Firewall; 3] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -48,6 +50,10 @@ pub const FIREWALLS: [Firewall; 2] = [
     Firewall {
         manifest: "crates/mod_abi/Cargo.toml",
         allowed: &[],
+    },
+    Firewall {
+        manifest: "crates/combat_api/Cargo.toml",
+        allowed: &["sim_core", "rules", "mod_abi"],
     },
 ];
 

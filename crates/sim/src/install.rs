@@ -238,7 +238,13 @@ impl SimWorld {
         let empty = crate::inventory::Catalog::new([]);
         let catalog = |level: &Level| level.scripts().map(|library| library.items().clone());
         let (last, next_catalog) = (catalog(self.level()), catalog(&level));
-        // The world in the next module plays by the same rule book and mod settings.
+        // The world in the next module plays by the same rule book, native
+        // combat modes, and mod settings.
+        let level = if level.combat_modes().is_empty() && !self.level().combat_modes().is_empty() {
+            level.with_combat_modes(self.level().combat_modes().clone())
+        } else {
+            level
+        };
         let mut next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
         *next.mod_settings_mut() = self.mod_settings().clone();
         // Every companion standing in the module left is kept by the party

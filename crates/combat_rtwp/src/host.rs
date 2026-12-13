@@ -1,28 +1,22 @@
-//! Per-call host wrapper over `&mut dyn SimV7Host`, the mod's index, and its
+//! Per-call host wrapper over `&mut dyn CombatWorld` and the Classic mode's
 //! rule numbers.
 
+use combat_api::{CombatWorld, CombatWorldExt, ComponentRow, SimSettingValue, ValidatedSimCmd};
 use mod_abi::sim_v7::{
-    CombatSheetView, CombatantEntry, ConsumableEntry, RoundAnimResult, ScriptQueueHead,
-    SimActorSummary,
+    CombatSheetView, ConsumableEntry, RoundAnimResult, ScriptQueueHead, SimActorSummary,
 };
 use mod_abi::wasm::{SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN};
-use sim_core::hooks::{SimSettingValue, SimV7Host, ValidatedSimCmd};
 
 use crate::Rules;
 
 pub struct Host<'a> {
-    inner: &'a mut dyn SimV7Host,
-    mod_index: u32,
+    inner: &'a mut dyn CombatWorld,
     rules: Rules,
 }
 
 impl<'a> Host<'a> {
-    pub fn new(inner: &'a mut dyn SimV7Host, mod_index: u32, rules: Rules) -> Self {
-        Self {
-            inner,
-            mod_index,
-            rules,
-        }
+    pub fn new(inner: &'a mut dyn CombatWorld, rules: Rules) -> Self {
+        Self { inner, rules }
     }
 
     #[inline]
@@ -30,7 +24,7 @@ impl<'a> Host<'a> {
         &self.rules
     }
 
-    /// Whether the seat calling the current action hook may command `actor`.
+    /// Whether the seat calling the current action may command `actor`.
     pub fn may_command(&self, actor: u32) -> bool {
         self.inner.may_command(actor)
     }
@@ -38,20 +32,19 @@ impl<'a> Host<'a> {
     /// Every character of the area with its side bits, in the host's
     /// deterministic order.
     pub fn combatants(&self) -> Vec<(u32, u16)> {
-        let mut entries: Vec<CombatantEntry> = Vec::new();
-        self.inner.list_active_combatants(&mut entries);
-        entries
-            .into_iter()
+        self.inner
+            .combatants()
+            .iter()
             .map(|entry| (entry.entity_id, entry.side_flags))
             .collect()
     }
 
     pub fn summary(&self, entity: u32) -> Option<SimActorSummary> {
-        self.inner.read_actor_summary(entity)
+        self.inner.actor_summary(entity)
     }
 
     pub fn sheet(&self, entity: u32) -> Option<CombatSheetView> {
-        self.inner.read_combat_sheet(entity)
+        self.inner.combat_sheet(entity)
     }
 
     pub fn has_feat(&self, entity: u32, row: u16) -> bool {
@@ -66,8 +59,7 @@ impl<'a> Host<'a> {
     /// Kept for legacy item id `0` (version 1 save rows and old payloads).
     pub fn first_consumable(&self, entity: u32, kind: u8) -> Option<ConsumableEntry> {
         let mut items = Vec::new();
-        self.inner
-            .query_inventory_consumables(entity, kind, &mut items);
+        self.inner.consumables(entity, kind, &mut items);
         items.first().copied()
     }
 
@@ -78,8 +70,7 @@ impl<'a> Host<'a> {
             return self.first_consumable(entity, kind);
         }
         let mut items = Vec::new();
-        self.inner
-            .query_inventory_consumables(entity, kind, &mut items);
+        self.inner.consumables(entity, kind, &mut items);
         items
             .into_iter()
             .find(|entry| entry.item_id == item_id && entry.stack_count > 0)
@@ -87,7 +78,7 @@ impl<'a> Host<'a> {
 
     /// How `b` stands to `a` (`relation`), or a negative error code.
     pub fn relation(&self, a: u32, b: u32) -> i32 {
-        self.inner.check_relation(a, b).unwrap_or(SIM_ERR_NOT_FOUND)
+        self.inner.relation(a, b).unwrap_or(SIM_ERR_NOT_FOUND)
     }
 
     pub fn los(&self, a: u32, b: u32) -> bool {
@@ -118,50 +109,38 @@ impl<'a> Host<'a> {
         answer: u8,
         seed: u8,
     ) -> Option<RoundAnimResult> {
-        self.inner
-            .query_round_anim(attacker, target, feat, answer, seed)
+        self.inner.round_anim(attacker, target, feat, answer, seed)
     }
 
     pub fn script_head(&self, entity: u32) -> Option<ScriptQueueHead> {
-        self.inner.read_script_queue_head(entity)
+        self.inner.script_queue_head(entity)
     }
 
-    /// Reads the component `comp` of `entity` into `out` and returns its length,
-    /// or 0 when the character has no row.
-    pub fn read_component(&self, entity: u32, comp: u16, out: &mut [u8]) -> usize {
-        match self.inner.read_component(self.mod_index, entity, comp) {
-            Ok(Some(bytes)) => {
-                let n = bytes.len().min(out.len());
-                out[..n].copy_from_slice(&bytes[..n]);
-                n
-            }
-            _ => 0,
-        }
+    /// Reads and decodes a typed component row of `entity`.
+    pub fn read_row<R: ComponentRow>(&self, entity: u32) -> Option<R> {
+        self.inner.read_row(entity)
     }
 
-    pub fn write_component(&mut self, entity: u32, comp: u16, bytes: &[u8]) -> i32 {
-        match self
-            .inner
-            .write_component(self.mod_index, entity, comp, Some(bytes))
-        {
+    /// Encodes and writes a typed component row on `entity`, returning 0 or a
+    /// negative `SIM_ERR_*` code.
+    pub fn write_row<R: ComponentRow>(&mut self, entity: u32, row: &R) -> i32 {
+        match self.inner.write_row(entity, row) {
             Ok(()) => 0,
             Err(code) => code,
         }
     }
 
-    /// Removes the component `comp` from `entity`.
-    pub fn remove_component(&mut self, entity: u32, comp: u16) -> i32 {
-        match self
-            .inner
-            .write_component(self.mod_index, entity, comp, None)
-        {
+    /// Removes a typed component row from `entity`, returning 0 or a negative
+    /// `SIM_ERR_*` code.
+    pub fn remove_row<R: ComponentRow>(&mut self, entity: u32) -> i32 {
+        match self.inner.remove_row::<R>(entity) {
             Ok(()) => 0,
             Err(code) => code,
         }
     }
 
     pub fn rng(&mut self) -> u32 {
-        self.inner.rng_next_u32(self.mod_index)
+        self.inner.rng_next_u32()
     }
 
     /// A die of `sides` sides, from 1 to `sides`. A die of 0 sides rolls 0.
@@ -184,8 +163,8 @@ impl<'a> Host<'a> {
 
     /// A `bool` setting of the mode, or `default` when none is set.
     pub fn setting_bool(&self, key: &str, default: bool) -> bool {
-        match self.inner.read_mod_setting(self.mod_index, key) {
-            Some(SimSettingValue::Bool(b)) => b,
+        match self.inner.setting(key) {
+            Some(SimSettingValue::Bool(b)) => *b,
             _ => default,
         }
     }
@@ -193,14 +172,14 @@ impl<'a> Host<'a> {
     /// Whether the `choice` or `string` setting `key` reads `value`.
     pub fn setting_is(&self, key: &str, value: &str) -> bool {
         self.inner
-            .read_mod_setting(self.mod_index, key)
+            .setting(key)
             .is_some_and(|v| v.abi_text() == Some(value))
     }
 
     /// An `int` or integer-valued `choice` setting of the mode, or `default`.
     pub fn setting_int(&self, key: &str, default: i32) -> i32 {
-        match self.inner.read_mod_setting(self.mod_index, key) {
-            Some(SimSettingValue::Int(v)) => v,
+        match self.inner.setting(key) {
+            Some(SimSettingValue::Int(v)) => *v,
             Some(SimSettingValue::Choice { value, .. } | SimSettingValue::String(value)) => {
                 value.trim().parse::<i32>().unwrap_or(default)
             }
@@ -215,7 +194,7 @@ impl<'a> Host<'a> {
         if self.inner.is_paused() && !cmd.pause_safe() {
             return SIM_ERR_PAUSED_FORBIDDEN;
         }
-        match self.inner.emit_sim_cmd(self.mod_index, cmd) {
+        match self.inner.emit(cmd) {
             Ok(()) => 0,
             Err(code) => code,
         }

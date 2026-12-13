@@ -7,7 +7,7 @@
 //! fight.
 //!
 //! All state that must last across steps lives in the mode's component rows
-//! (`state.rs`). Every random number comes from `SimV7Host::rng_next_u32`.
+//! (`state.rs`). Every random number comes from `CombatWorld::rng_next_u32`.
 
 mod actions;
 mod ai_bridge;
@@ -23,11 +23,9 @@ mod rounds;
 mod sighted;
 mod state;
 
+use combat_api::{CombatMode, CombatWorld, ModeCaps, ModeDescription};
 use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
-use mod_abi::{ActionCtx, EffectCmds, NO_ID};
-use sim_core::hooks::{
-    CombatTickHook, CompRowRef, CompWrite, ModAction, ModeChangeHook, SimV7Host,
-};
+use mod_abi::{ActionCtx, NO_ID};
 
 use crate::autopause::{Pending, Triggers};
 use crate::host::Host;
@@ -309,67 +307,72 @@ impl Rules {
     }
 }
 
-/// Native hook implementation of Classic KOTOR combat.
+/// Native [`CombatMode`] implementation of Classic KOTOR combat.
 ///
-/// Carries the mod's load index and rule numbers with no process-global or
-/// thread-local state so multiple worlds can run in the same process.
+/// Carries the mode's rule numbers with no process-global or thread-local
+/// state so multiple worlds can run in the same process.
 #[derive(Clone, Copy, Debug)]
 pub struct ClassicMode {
-    mod_index: u32,
     rules: Rules,
 }
 
 impl ClassicMode {
-    pub const fn new(mod_index: u32, rules: Rules) -> Self {
-        Self { mod_index, rules }
+    pub const fn new(rules: Rules) -> Self {
+        Self { rules }
     }
 
-    pub fn from_rule_book(mod_index: u32, book: &rules::RuleBook) -> Self {
+    pub fn from_rule_book(book: &rules::RuleBook) -> Self {
         Self {
-            mod_index,
             rules: Rules::from_rule_book(book),
         }
     }
 
-    pub fn from_numbers(mod_index: u32, numbers: &[f64]) -> Self {
+    pub fn from_numbers(numbers: &[f64]) -> Self {
         Self {
-            mod_index,
             rules: Rules::from_numbers(numbers),
         }
     }
 }
 
-impl CombatTickHook for ClassicMode {
-    fn combat_tick(&self, ctx: &CombatStepCtx, host: &mut dyn SimV7Host) {
-        let mut host = Host::new(host, self.mod_index, self.rules);
+impl CombatMode for ClassicMode {
+    fn description(&self) -> ModeDescription {
+        ModeDescription::new(MOD_ID, "0.2.0")
+            .with_caps(
+                ModeCaps::COMBAT_ACTION
+                    | ModeCaps::COMBAT_AI
+                    | ModeCaps::FORCE_CAST
+                    | ModeCaps::RULES_KOTOR
+                    | ModeCaps::ITEMS_COMBAT
+                    | ModeCaps::KOTOR_HUD
+                    | ModeCaps::KOTOR_CONTROLS
+                    | ModeCaps::KOTOR_RIG
+                    | ModeCaps::FREE_CURSOR,
+            )
+            .with_ground_nav(true)
+            .with_switchable(true)
+    }
+
+    fn tick(&mut self, ctx: &CombatStepCtx, world: &mut dyn CombatWorld) {
+        let mut host = Host::new(world, self.rules);
         combat_tick(&mut host, ctx);
     }
-}
 
-impl ModeChangeHook for ClassicMode {
-    fn on_mode_change(&self, ctx: &ModeChangeCtx, is_active: bool, host: &mut dyn SimV7Host) {
+    fn on_action(&mut self, ctx: &ActionCtx, payload: &[u8], world: &mut dyn CombatWorld) {
+        let mut host = Host::new(world, self.rules);
+        on_action(&mut host, ctx, payload);
+    }
+
+    fn on_mode_change(
+        &mut self,
+        ctx: &ModeChangeCtx,
+        is_active: bool,
+        world: &mut dyn CombatWorld,
+    ) {
         if !is_active {
             return;
         }
-        let mut host = Host::new(host, self.mod_index, self.rules);
+        let mut host = Host::new(world, self.rules);
         on_mode_change(&mut host, ctx);
-    }
-}
-
-impl ModAction for ClassicMode {
-    fn on_action(&self, _ctx: &ActionCtx, _payload: &[u8], _out: &mut EffectCmds) {}
-
-    fn on_action_v7(
-        &self,
-        ctx: &ActionCtx,
-        payload: &[u8],
-        _comp_rows: &[CompRowRef<'_>],
-        _out: &mut EffectCmds,
-        _comp_writes: &mut Vec<CompWrite>,
-        host: &mut dyn SimV7Host,
-    ) {
-        let mut host = Host::new(host, self.mod_index, self.rules);
-        on_action(&mut host, ctx, payload);
     }
 }
 

@@ -9,6 +9,7 @@ pub use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub use std::path::{Path, PathBuf};
 pub use std::sync::{Arc, OnceLock};
 
+pub use combat_api::{CombatMode, CombatWorld};
 pub use combat_rtwp::ClassicMode;
 pub use mod_abi::NO_ID;
 pub use mod_abi::sim_v7::{
@@ -73,12 +74,9 @@ pub fn k1_mod_root() -> PathBuf {
 pub struct SimGuest(pub ClassicMode);
 
 pub fn load_sim_guest() -> SimGuest {
-    SimGuest(ClassicMode::from_numbers(
-        0,
-        &[
-            3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
-        ],
-    ))
+    SimGuest(ClassicMode::from_numbers(&[
+        3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
+    ]))
 }
 
 #[cfg(feature = "wasm")]
@@ -190,6 +188,7 @@ pub struct MockSimHost {
     pub damage_pct: [u16; 2],
     /// Actor currently invoking `kjk_on_action` (used by `may_command`).
     pub caller_actor: Option<u32>,
+    combatants_cache: Vec<CombatantEntry>,
 }
 
 impl MockSimHost {
@@ -236,6 +235,19 @@ impl MockSimHost {
             difficulty: 1,
             damage_pct: [100, 100],
             caller_actor: None,
+            combatants_cache: Vec::new(),
+        }
+    }
+
+    fn refresh_combatants(&mut self) {
+        self.combatants_cache.clear();
+        for (&id, a) in &self.actors {
+            self.combatants_cache.push(CombatantEntry {
+                entity_id: id,
+                side_flags: a.side,
+                faction: a.summary.faction,
+                pad: 0,
+            });
         }
     }
 
@@ -245,6 +257,7 @@ impl MockSimHost {
     }
 
     pub fn activate_mode(&mut self, guest: &mut SimGuest, game: u8, now_ms: u64) {
+        self.refresh_combatants();
         let ctx = ModeChangeCtx {
             now_ms,
             tick: 1,
@@ -278,6 +291,7 @@ impl MockSimHost {
         tag: u16,
         payload: &[u8],
     ) {
+        self.refresh_combatants();
         let caller_seat = self.actors.get(&actor).map_or(0, |a| a.summary.driver_seat);
         let ctx = ActionCtx {
             now_ms,
@@ -288,12 +302,8 @@ impl MockSimHost {
             payload_len: payload.len() as u16,
             reserved: ActionCtx::encode_caller(caller_seat, self.paused),
         };
-        let mut out = EffectCmds::default();
-        let mut comp_writes = Vec::new();
         self.caller_actor = Some(actor);
-        guest
-            .0
-            .on_action_v7(&ctx, payload, &[], &mut out, &mut comp_writes, self);
+        guest.0.on_action(&ctx, payload, self);
         self.caller_actor = None;
     }
 
@@ -316,6 +326,7 @@ impl MockSimHost {
         flags: u32,
         dt_ms: u32,
     ) {
+        self.refresh_combatants();
         let ctx = CombatStepCtx {
             now_ms,
             tick: now_ms / 8,
@@ -331,7 +342,7 @@ impl MockSimHost {
             pad2: 0,
             conversations: self.conversations,
         };
-        guest.0.combat_tick(&ctx, self);
+        guest.0.tick(&ctx, self);
     }
 
     sent_cmds! {
@@ -493,6 +504,95 @@ impl SimV7Host for MockSimHost {
     fn emit_sim_cmd(&mut self, _: u32, cmd: ValidatedSimCmd) -> Result<(), i32> {
         self.cmds.push(cmd);
         Ok(())
+    }
+}
+
+impl CombatWorld for MockSimHost {
+    fn is_paused(&self) -> bool {
+        SimV7Host::is_paused(self)
+    }
+
+    fn combatants(&self) -> &[CombatantEntry] {
+        &self.combatants_cache
+    }
+
+    fn actor_summary(&self, id: u32) -> Option<SimActorSummary> {
+        self.read_actor_summary(id)
+    }
+
+    fn combat_sheet(&self, id: u32) -> Option<CombatSheetView> {
+        self.read_combat_sheet(id)
+    }
+
+    fn has_feat(&self, id: u32, row: u16) -> Option<bool> {
+        SimV7Host::has_feat(self, id, row)
+    }
+
+    fn has_power(&self, id: u32, row: u16) -> Option<bool> {
+        SimV7Host::has_power(self, id, row)
+    }
+
+    fn consumables(&self, actor: u32, kind_filter: u8, out: &mut Vec<ConsumableEntry>) {
+        self.query_inventory_consumables(actor, kind_filter, out);
+    }
+
+    fn relation(&self, a: u32, b: u32) -> Option<i32> {
+        self.check_relation(a, b)
+    }
+
+    fn has_los(&self, a: u32, b: u32) -> Option<bool> {
+        SimV7Host::has_los(self, a, b)
+    }
+
+    fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
+        SimV7Host::has_seen(self, observer, other)
+    }
+
+    fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
+        SimV7Host::distance_m(self, a, b)
+    }
+
+    fn round_anim(
+        &self,
+        attacker: u32,
+        target: u32,
+        feat_row: u16,
+        answer: u8,
+        variant_seed: u8,
+    ) -> Option<RoundAnimResult> {
+        self.query_round_anim(attacker, target, feat_row, answer, variant_seed)
+    }
+
+    fn script_queue_head(&self, entity: u32) -> Option<ScriptQueueHead> {
+        self.read_script_queue_head(entity)
+    }
+
+    fn read_component_bytes(&self, entity: u32, comp: u16) -> Result<Option<&[u8]>, i32> {
+        Ok(self.components.get(&(entity, comp)).map(Vec::as_slice))
+    }
+
+    fn write_component_bytes(&mut self, entity: u32, comp: u16, bytes: &[u8]) -> Result<(), i32> {
+        self.write_component(0, entity, comp, Some(bytes))
+    }
+
+    fn remove_component(&mut self, entity: u32, comp: u16) -> Result<(), i32> {
+        self.write_component(0, entity, comp, None)
+    }
+
+    fn rng_next_u32(&mut self) -> u32 {
+        SimV7Host::rng_next_u32(self, 0)
+    }
+
+    fn setting(&self, key: &str) -> Option<&SimSettingValue> {
+        self.settings.get(key)
+    }
+
+    fn may_command(&self, actor: u32) -> bool {
+        SimV7Host::may_command(self, actor)
+    }
+
+    fn emit(&mut self, cmd: ValidatedSimCmd) -> Result<(), i32> {
+        self.emit_sim_cmd(0, cmd)
     }
 }
 

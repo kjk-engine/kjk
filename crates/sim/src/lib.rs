@@ -86,6 +86,7 @@ pub mod walk;
 mod wire;
 mod world;
 
+pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
 pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
 #[cfg(feature = "probes")]

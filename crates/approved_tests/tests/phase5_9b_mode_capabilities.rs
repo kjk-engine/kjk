@@ -304,7 +304,8 @@ fn the_game_checks_capabilities_and_not_the_mod_id() {
 }
 
 /// Whether the engine may name the Classic mod's id in `path`: the
-/// approved tests, the probes, and the mods' own folders may.
+/// approved tests, the probes, and the Classic mode's own crate and mod
+/// folders may.
 fn may_name_the_mod(path: &Path) -> bool {
     let name = path
         .file_name()
@@ -314,7 +315,7 @@ fn may_name_the_mod(path: &Path) -> bool {
         || name.ends_with("_probes.rs")
         || path.components().any(|part| {
             let part = part.as_os_str();
-            part == "probes" || part == "approved_tests"
+            part == "probes" || part == "approved_tests" || part == "combat_rtwp"
         })
 }
 

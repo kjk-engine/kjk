@@ -20,6 +20,10 @@
 //! else, so a world with no hooks steps exactly as it did before hooks
 //! existed.
 
+pub use combat_api::{
+    CombatMode, CombatModeRegistry, CombatModeRegistryBuilder, CombatWorld, CombatWorldExt,
+    ComponentRow, ModeCaps, ModeDescription, RegisteredMode,
+};
 pub use sim_core::hooks::*;
 
 use std::cmp::Reverse;
@@ -126,113 +130,6 @@ impl ModNoticeSink {
         self.per_seat.clear();
         self.dropped = 0;
         std::mem::take(&mut self.out)
-    }
-}
-
-/// A set of the things a mode mod replaces. A mod lists the engine stages it
-/// replaces in `[sim].replaces`, and the client parts it provides in
-/// `[client].provides`. The engine checks these capabilities, and never the
-/// mod's id, to know what to turn off while a mode is on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct ModeCaps(u16);
-
-impl ModeCaps {
-    /// The empty set.
-    pub const NONE: ModeCaps = ModeCaps(0);
-    /// `"combat.action"`: the game's own firing, lightsaber, strike, grapple
-    /// and projectile stages.
-    pub const COMBAT_ACTION: ModeCaps = ModeCaps(1);
-    /// `"decide.combat_ai"`: the game's own choice of combat targets and
-    /// combat pacing for computer-controlled characters.
-    pub const COMBAT_AI: ModeCaps = ModeCaps(1 << 1);
-    /// `"force.cast"`: Force casting from the real-time Force buttons, the
-    /// power wheel and the action bar, and the upkeep of real-time channels
-    /// and toggled powers.
-    pub const FORCE_CAST: ModeCaps = ModeCaps(1 << 2);
-    /// `"rules.kotor"`: the rules that the real-time mode changes on
-    /// purpose. While a mod replaces them, the engine uses the original rule
-    /// of the game that is running.
-    pub const RULES_KOTOR: ModeCaps = ModeCaps(1 << 3);
-    /// `"items.combat"`: readying and throwing grenades, setting mines, and
-    /// the quick use of medpacs, stims, shields, grenades and mines.
-    pub const ITEMS_COMBAT: ModeCaps = ModeCaps(1 << 4);
-    /// `"ui.kotor_hud"`: KOTOR's HUD, with the action bar, the target menu,
-    /// KOTOR's banners and the solo button.
-    pub const KOTOR_HUD: ModeCaps = ModeCaps(1 << 8);
-    /// `"input.kotor_controls"`: KOTOR's controls, with strafe keys that turn
-    /// the camera, target cycling, camera pan, the pause key as a toggle and
-    /// KOTOR's gamepad layout.
-    pub const KOTOR_CONTROLS: ModeCaps = ModeCaps(1 << 9);
-    /// `"camera.kotor_rig"`: the engine's KOTOR camera rig.
-    pub const KOTOR_RIG: ModeCaps = ModeCaps(1 << 10);
-    /// `"cursor.free"`: a free mouse pointer in place of the real-time
-    /// crosshair.
-    pub const FREE_CURSOR: ModeCaps = ModeCaps(1 << 11);
-
-    /// Every capability with its name in `mod.toml`. The first five are
-    /// engine stages (`[sim].replaces`). The last four are client parts
-    /// (`[client].provides`).
-    pub const NAMED: [(ModeCaps, &'static str); 9] = [
-        (ModeCaps::COMBAT_ACTION, "combat.action"),
-        (ModeCaps::COMBAT_AI, "decide.combat_ai"),
-        (ModeCaps::FORCE_CAST, "force.cast"),
-        (ModeCaps::RULES_KOTOR, "rules.kotor"),
-        (ModeCaps::ITEMS_COMBAT, "items.combat"),
-        (ModeCaps::KOTOR_HUD, "ui.kotor_hud"),
-        (ModeCaps::KOTOR_CONTROLS, "input.kotor_controls"),
-        (ModeCaps::KOTOR_RIG, "camera.kotor_rig"),
-        (ModeCaps::FREE_CURSOR, "cursor.free"),
-    ];
-
-    /// The capability with the name `name` in `mod.toml`.
-    pub fn named(name: &str) -> Option<ModeCaps> {
-        Self::NAMED
-            .iter()
-            .find(|(_, named)| *named == name)
-            .map(|(caps, _)| *caps)
-    }
-
-    /// The names of the capabilities in this set, in the order of `NAMED`.
-    pub fn names(self) -> impl Iterator<Item = &'static str> {
-        Self::NAMED
-            .into_iter()
-            .filter(move |(caps, _)| self.contains(*caps))
-            .map(|(_, name)| name)
-    }
-
-    /// The capabilities in this set or in `other`.
-    pub const fn union(self, other: ModeCaps) -> ModeCaps {
-        ModeCaps(self.0 | other.0)
-    }
-
-    /// The capabilities in both this set and `other`.
-    pub const fn common(self, other: ModeCaps) -> ModeCaps {
-        ModeCaps(self.0 & other.0)
-    }
-
-    /// Whether this set holds every capability of `other`, which is not
-    /// empty.
-    pub const fn contains(self, other: ModeCaps) -> bool {
-        other.0 != 0 && self.0 & other.0 == other.0
-    }
-
-    /// Whether the set is empty.
-    pub const fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-}
-
-impl std::ops::BitOr for ModeCaps {
-    type Output = ModeCaps;
-
-    fn bitor(self, other: ModeCaps) -> ModeCaps {
-        self.union(other)
-    }
-}
-
-impl std::ops::BitOrAssign for ModeCaps {
-    fn bitor_assign(&mut self, other: ModeCaps) {
-        *self = self.union(other);
     }
 }
 
@@ -452,6 +349,11 @@ pub trait ModHooks: Send + Sync {
     /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
     fn mod_settings(&self) -> &[ModSettingDefault] {
         &[]
+    }
+
+    /// Native combat modes provided by this profile.
+    fn combat_modes(&self) -> CombatModeRegistry {
+        CombatModeRegistry::new()
     }
 }
 
@@ -1373,6 +1275,89 @@ pub fn run_mod_action(
     }
 }
 
+/// Runs one `ModAction` hook at `key` with a live ABI v7 [`SimV7Host`]
+/// attached, applying component writes and collecting effect commands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_one_mod_action_v7(
+    hooks: &Hooks,
+    key: HookKey,
+    hook: &dyn ModAction,
+    ctx: &ActionCtx,
+    slice: &[u8],
+    actor: ObjectId,
+    target_id: u32,
+    next_effect: &mut u32,
+    applied_out: &mut Vec<Applied>,
+    removed_out: &mut Vec<(u32, Option<u32>, u32)>,
+    host: &mut dyn SimV7Host,
+    now: u64,
+) {
+    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
+    let mut out = EffectCmds::default();
+    let mut comp_writes = Vec::new();
+    // Gather own-mod component rows for actor & target via `host.read_component`.
+    let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+    for desc in hooks
+        .components
+        .iter()
+        .filter(|d| d.mod_index == key.mod_index)
+    {
+        for &eid in &[actor.0, target_id] {
+            if eid == NO_ID || (eid == target_id && target_id == actor.0) {
+                continue;
+            }
+            if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
+                owned_rows.push((eid, desc.local_index, bytes));
+            }
+        }
+    }
+    let comp_rows: Vec<CompRowRef<'_>> = owned_rows
+        .iter()
+        .map(|(entity, comp_index, bytes)| CompRowRef {
+            entity: *entity,
+            comp_index: *comp_index,
+            bytes: bytes.as_slice(),
+        })
+        .collect();
+    hook.on_action_v7(ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
+    for write in &comp_writes {
+        match write {
+            CompWrite::Set { comp_index, bytes } => {
+                let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
+            }
+            CompWrite::Remove { comp_index } => {
+                let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
+            }
+        }
+    }
+    for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
+        if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+            if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                continue;
+            }
+            let after = applied_out.len() as u32;
+            removed_out.push((cmd.who, Some(cmd.id), after));
+            continue;
+        }
+        let Some((effect, until)) = cmd_effect(cmd, now) else {
+            continue;
+        };
+        let id = *next_effect;
+        *next_effect = next_effect.wrapping_add(1);
+        applied_out.push(Applied {
+            target: ObjectId(cmd.who),
+            by: actor,
+            effect,
+            until,
+            spell: u16::MAX,
+            id,
+            at: None,
+            save: None,
+            laid: false,
+        });
+    }
+}
+
 /// Runs `ModAction` hooks belonging to `mod_index` with a live ABI v7
 /// [`SimV7Host`] attached (PR 5.2), used by both live `Stage::ModCombat` and
 /// zero-dt `Stage::ModPausedActions`.
@@ -1406,75 +1391,24 @@ pub fn run_mod_action_v7(
         payload_len: slice.len() as u16,
         reserved: ActionCtx::encode_caller(caller_seat.0, host.is_paused()),
     };
-    let mut comp_writes = Vec::new();
-    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
     for (key, hook) in hooks.action.keyed() {
         if key.mod_index != u32::from(mod_index) {
             continue;
         }
-        let mut out = EffectCmds::default();
-        comp_writes.clear();
-        // Gather own-mod component rows for actor & target via `host.read_component`.
-        let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
-        for desc in hooks
-            .components
-            .iter()
-            .filter(|d| d.mod_index == key.mod_index)
-        {
-            for &eid in &[actor.0, target_id] {
-                if eid == NO_ID || (eid == target_id && target_id == actor.0) {
-                    continue;
-                }
-                if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
-                    owned_rows.push((eid, desc.local_index, bytes));
-                }
-            }
-        }
-        let comp_rows: Vec<CompRowRef<'_>> = owned_rows
-            .iter()
-            .map(|(entity, comp_index, bytes)| CompRowRef {
-                entity: *entity,
-                comp_index: *comp_index,
-                bytes: bytes.as_slice(),
-            })
-            .collect();
-        hook.on_action_v7(&ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
-        for write in &comp_writes {
-            match write {
-                CompWrite::Set { comp_index, bytes } => {
-                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
-                }
-                CompWrite::Remove { comp_index } => {
-                    let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
-                }
-            }
-        }
-        for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
-            if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
-                if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
-                    continue;
-                }
-                let after = applied_out.len() as u32;
-                removed_out.push((cmd.who, Some(cmd.id), after));
-                continue;
-            }
-            let Some((effect, until)) = cmd_effect(cmd, now) else {
-                continue;
-            };
-            let id = *next_effect;
-            *next_effect = next_effect.wrapping_add(1);
-            applied_out.push(Applied {
-                target: ObjectId(cmd.who),
-                by: actor,
-                effect,
-                until,
-                spell: u16::MAX,
-                id,
-                at: None,
-                save: None,
-                laid: false,
-            });
-        }
+        run_one_mod_action_v7(
+            hooks,
+            key,
+            hook,
+            &ctx,
+            slice,
+            actor,
+            target_id,
+            next_effect,
+            applied_out,
+            removed_out,
+            host,
+            now,
+        );
     }
 }
 
