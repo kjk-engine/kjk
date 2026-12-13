@@ -990,7 +990,7 @@ fn emitter_mouth(
                 .rem_euclid(std::f32::consts::TAU);
             Some((along, angle))
         };
-        for tri in mesh.indices.chunks_exact(3) {
+        for tri in mesh.indices.as_chunks::<3>().0 {
             let verts = [project(tri[0]), project(tri[1]), project(tri[2])];
             for e in 0..3 {
                 let (Some((along0, a0)), Some((along1, a1))) = (verts[e], verts[(e + 1) % 3])
