@@ -78,7 +78,7 @@ The values are taken in this order, and a later one wins:
 3. The keys in the TXI of the texture's companion maps, in the order `_n`, `_rm`, `_e`, `_h`.
 4. The keys in the area look file's table for the texture.
 
-A texture that no TXI and no table tunes is drawn with the area's values, and costs nothing more. A key that is not one of the keys above is left out, and the game reports it in its log.
+A texture that no TXI and no table tunes is drawn with the area's values, and costs nothing more. In a `[texture.<name>]` table, a key that is not one of the keys above is left out, and the game reports it in its log. A companion map's TXI can also hold the game's own TXI keys, such as `mipmap`, so the game passes over a key it does not know there without a report. In both places, one of the keys above with no number after it, or with a value that is not a finite number, is left out and reported in the log.
 
 ## Surroundings for reflections
 
@@ -91,8 +91,18 @@ The area's look file tunes it with these keys at its top level.
 | Key | Default | What it sets |
 |---|---|---|
 | `env_strength` | 1.0 | How much of the picture a missed reflection takes. 0 turns it off. |
-| `env_origin` | none | Where the picture was shot, in the game's coordinates. |
+| `env_origin` | none | Where the picture was shot: an array of three numbers `[x, y, z]`, in metres in the game's coordinates. |
 | `env_radius` | none | With `env_origin`, the radius in metres of the sphere a missed reflection is read on, so that nearby lights land where they stand. Without both, the picture counts as infinitely far. |
 | `env_blur` | 1.5 | How much the glossy copy of each view is blurred, in percent of a view's side. A second copy is blurred by 10% for semi-gloss surfaces. |
 
-An area without a picture draws its reflections as before.
+For example, this look file reads a picture shot at the point (10, 20, 3) on a sphere of 40 metres around it, and takes 80% of it:
+
+```toml
+env_strength = 0.8
+env_origin = [10.0, 20.0, 3.0]
+env_radius = 40.0
+```
+
+A key with a value of the wrong kind, such as `env_origin = "10 20 3"`, or a number that is not finite, is left out and reported in the game's log. A surface farther from `env_origin` than `env_radius` reads the picture as infinitely far, for the rays that do not cross the sphere ahead of them.
+
+An area without a picture, or whose look file sets `env_strength` to 0, draws its reflections as before, and the game does not read the picture. The views are made at most 512 texels wide, so the texture on the graphics card is at most 1024 by 3072 texels. Under Ultra's ray-traced reflections, a reflection that the ray tracing does not find either, because the surface is too rough to trace or the ray hits nothing within 36 metres, takes the picture too.

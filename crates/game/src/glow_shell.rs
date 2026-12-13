@@ -236,6 +236,7 @@ pub fn hologram_blend() -> BlendState {
 pub struct GlowKey {
     surface: Surface,
     hologram: bool,
+    distorts: bool,
     depth_only: bool,
     solid: bool,
     mask: bool,
@@ -246,6 +247,7 @@ impl From<&GlowMaterial> for GlowKey {
         GlowKey {
             surface: material.surface,
             hologram: material.hologram(),
+            distorts: material.distorts(),
             depth_only: material.depth_only,
             solid: material.solid,
             mask: material.mask,
@@ -297,8 +299,12 @@ impl Material for GlowMaterial {
         }
         descriptor.primitive.cull_mode = None;
         let depth_only = key.bind_group_data.depth_only;
-        // A distortion is opaque by its alpha mode, as a depth-only shell is.
-        if !depth_only && descriptor.label.as_deref() == Some("opaque_mesh_pipeline") {
+        // A distortion is opaque by its alpha mode but draws in the
+        // transmissive pass. A depth-only shell and a solid surface are
+        // opaque and draw in the opaque pass.
+        if key.bind_group_data.distorts
+            && descriptor.label.as_deref() == Some("opaque_mesh_pipeline")
+        {
             descriptor.label = Some(crate::detail_normals::TRANSMISSIVE_LABEL.into());
         }
         let solid = key.bind_group_data.solid;

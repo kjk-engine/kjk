@@ -49,28 +49,41 @@ pub fn load(module: &str) -> Option<toml_edit::DocumentMut> {
 }
 
 /// The number `key` holds in `table`, whether written as a float or as an
-/// integer. A key that holds something else is reported and left out.
+/// integer. A key that holds something else, or a number that is not
+/// finite, is reported and left out.
 pub fn number(table: &toml_edit::Table, key: &str) -> Option<f32> {
-    let item = table.get(key)?;
-    let value = item
-        .as_float()
-        .map(|value| value as f32)
-        .or_else(|| item.as_integer().map(|value| value as f32));
+    let value = table.get(key)?.as_value().and_then(finite);
     if value.is_none() {
         warn!("look file: {key} is not a number, its default is kept");
     }
     value
 }
 
-/// Three numbers `key` holds in `table`, such as a position or a colour.
+/// Three numbers `key` holds in `table` as an array `[x, y, z]`, such as a
+/// position. A key that holds anything else is reported and left out.
 pub fn vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
-    let array = table.get(key)?.as_array()?;
-    let at = |index: usize| {
-        let value = array.get(index)?;
-        value
-            .as_float()
-            .map(|v| v as f32)
-            .or_else(|| value.as_integer().map(|v| v as f32))
-    };
-    Some([at(0)?, at(1)?, at(2)?])
+    let item = table.get(key)?;
+    let value = item
+        .as_array()
+        .filter(|array| array.len() == 3)
+        .and_then(|array| {
+            Some([
+                finite(array.get(0)?)?,
+                finite(array.get(1)?)?,
+                finite(array.get(2)?)?,
+            ])
+        });
+    if value.is_none() {
+        warn!("look file: {key} is not an array of three numbers, it is left out");
+    }
+    value
+}
+
+/// `value` as a finite number, whether written as a float or an integer.
+fn finite(value: &toml_edit::Value) -> Option<f32> {
+    value
+        .as_float()
+        .map(|value| value as f32)
+        .or_else(|| value.as_integer().map(|value| value as f32))
+        .filter(|value| value.is_finite())
 }

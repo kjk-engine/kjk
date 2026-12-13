@@ -22,7 +22,8 @@
 //! blurred, in percent of a view's side (1.5 when unset).
 //!
 //! The picture is read and blurred on the loader thread (`read`). An area
-//! without one keeps upstream's reflections: the reflection pass is built
+//! without one, or whose look file sets `env_strength` to 0, draws plain
+//! screen-space reflections, as Core does: the reflection pass is built
 //! without the surroundings, and binds no picture.
 
 use bevy::asset::RenderAssetUsages;
@@ -50,6 +51,10 @@ const BROAD_BLUR: f32 = 10.0;
 /// The blur of the sharp copy when the look file sets none, in percent of a
 /// view's side.
 const SHARP_BLUR: f32 = 1.5;
+
+/// The largest side of a view on the GPU, in texels. The picture is then
+/// at most 1024 by 3072 texels, which every graphics card can hold.
+const MOST_SIDE: u32 = 512;
 
 /// An area's surroundings, read and blurred off the main thread.
 #[derive(Clone)]
@@ -79,17 +84,24 @@ impl Plugin for SurroundingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AreaSurroundings>()
             .add_plugins(ExtractResourcePlugin::<AreaSurroundings>::default())
-            .add_systems(Update, show_on_scene);
+            .add_systems(Update, show_on_scene.before(crate::warmup::start));
     }
 }
 
-/// Takes the loaded area's surroundings when the scene changes.
+/// Takes the loaded area's surroundings when the scene changes, and drops
+/// them when no scene is loaded.
 fn show_on_scene(
     scene: Option<Res<SceneContent>>,
     mut images: ResMut<Assets<Image>>,
     mut area: ResMut<AreaSurroundings>,
 ) {
-    let Some(scene) = scene else { return };
+    let Some(scene) = scene else {
+        if let Some(old) = area.image.take() {
+            images.remove(&old);
+            *area = AreaSurroundings::default();
+        }
+        return;
+    };
     if !scene.is_changed() {
         return;
     }
@@ -108,7 +120,8 @@ fn show_on_scene(
 
 /// The surroundings of `module`, when `KJK_REMASTER` names a folder with a
 /// picture for it, tuned by its look file. A picture that does not read, or
-/// whose height is not six times its width, is reported and left out.
+/// whose height is not six times its width, is reported and left out. With
+/// `env_strength` at 0 the picture is not read at all.
 pub fn read(module: &str) -> Option<Surroundings> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
@@ -120,6 +133,18 @@ pub fn read(module: &str) -> Option<Surroundings> {
     if !path.exists() {
         return None;
     }
+    let look = crate::look_file::load(&module);
+    let table = look.as_ref().map(|look| look.as_table());
+    let number = |key: &str| table.and_then(|table| crate::look_file::number(table, key));
+    let vec3 = |key: &str| table.and_then(|table| crate::look_file::vec3(table, key));
+    let strength = number("env_strength").unwrap_or(1.0).max(0.0);
+    if strength <= 0.0 {
+        info!(
+            "surroundings {}: env_strength is 0, left out",
+            path.display()
+        );
+        return None;
+    }
     let picture = match image::open(&path) {
         Ok(picture) => picture.to_rgba8(),
         Err(error) => {
@@ -128,17 +153,13 @@ pub fn read(module: &str) -> Option<Surroundings> {
         }
     };
     let (width, height) = picture.dimensions();
-    if height != width * 6 {
+    if width == 0 || width.checked_mul(6) != Some(height) {
         warn!(
             "surroundings {}: {width}x{height} is not six square views stacked",
             path.display()
         );
         return None;
     }
-    let look = crate::look_file::load(&module);
-    let table = look.as_ref().map(|look| look.as_table());
-    let number = |key: &str| table.and_then(|table| crate::look_file::number(table, key));
-    let vec3 = |key: &str| table.and_then(|table| crate::look_file::vec3(table, key));
     let blur = number("env_blur").unwrap_or(SHARP_BLUR).max(0.0);
     // Blurred views have nothing finer than a 128-texel view can hold, so
     // they are made smaller before the blur, which is then 16 times cheaper
@@ -148,7 +169,7 @@ pub fn read(module: &str) -> Option<Surroundings> {
     } else if blur >= 0.5 {
         width.min(256)
     } else {
-        width
+        width.min(MOST_SIDE)
     };
     let picture = blurred(
         &picture,
@@ -168,7 +189,6 @@ pub fn read(module: &str) -> Option<Surroundings> {
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::RENDER_WORLD,
     );
-    let strength = number("env_strength").unwrap_or(1.0).max(0.0);
     let sphere = match (vec3("env_origin"), number("env_radius")) {
         (Some(origin), Some(radius)) => {
             (crate::scene::game_to_bevy() * Vec3::from_array(origin)).extend(radius.max(0.0))
@@ -189,7 +209,8 @@ pub fn read(module: &str) -> Option<Surroundings> {
 /// Each view blurred on its own, so no view bleeds into the next, twice:
 /// with `sharp` on the left and `broad` on the right (both in texels).
 /// `src_side` is the side of a view of `picture`, and `dst_side` the side
-/// of a view of the result.
+/// of a view of the result. The views are shrunk and blurred in linear
+/// light, so a small bright light keeps its energy as it spreads.
 fn blurred(
     picture: &image::RgbaImage,
     src_side: u32,
@@ -197,10 +218,11 @@ fn blurred(
     sharp: f32,
     broad: f32,
 ) -> image::RgbaImage {
-    let mut out = image::RgbaImage::new(dst_side * 2, dst_side * 6);
+    let picture = linear(picture);
+    let mut out = image::Rgba32FImage::new(dst_side * 2, dst_side * 6);
     for face in 0..6 {
         let view =
-            image::imageops::crop_imm(picture, 0, face * src_side, src_side, src_side).to_image();
+            image::imageops::crop_imm(&picture, 0, face * src_side, src_side, src_side).to_image();
         let resized = if dst_side < src_side {
             image::imageops::resize(
                 &view,
@@ -225,5 +247,52 @@ fn blurred(
             );
         }
     }
-    out
+    srgb(&out)
+}
+
+/// `picture`'s sRGB colours in linear light. Its alpha stays as it is.
+fn linear(picture: &image::RgbaImage) -> image::Rgba32FImage {
+    let table: Vec<f32> = (0..=255u8)
+        .map(|value| {
+            let c = f32::from(value) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        })
+        .collect();
+    let (width, height) = picture.dimensions();
+    image::Rgba32FImage::from_fn(width, height, |x, y| {
+        let [r, g, b, a] = picture.get_pixel(x, y).0;
+        image::Rgba([
+            table[usize::from(r)],
+            table[usize::from(g)],
+            table[usize::from(b)],
+            f32::from(a) / 255.0,
+        ])
+    })
+}
+
+/// `picture`'s linear colours back in sRGB.
+fn srgb(picture: &image::Rgba32FImage) -> image::RgbaImage {
+    let encode = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0 + 0.5) as u8
+    };
+    let (width, height) = picture.dimensions();
+    image::RgbaImage::from_fn(width, height, |x, y| {
+        let [r, g, b, a] = picture.get_pixel(x, y).0;
+        image::Rgba([
+            encode(r),
+            encode(g),
+            encode(b),
+            (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+        ])
+    })
 }

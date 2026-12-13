@@ -6,7 +6,7 @@
 //! A material whose texture has none of them is drawn as it always was,
 //! and binds nothing more (`material::MapsBound`).
 //!
-//! How strong each one is comes from `MaterialLook`, in three layers: its
+//! How strong each one is comes from `MaterialLook`, in four layers: its
 //! defaults, under the area's look file (`look_file`), under what the
 //! texture's own companion maps' TXI set, under the area look file's table
 //! for that one texture (`AreaMaps::look_of`).
@@ -138,15 +138,16 @@ pub const KEYS: [&str; 13] = [
 /// `[texture.<name>]` table of the area's look file. A later key wins.
 pub type Tuning = [(String, f32)];
 
-/// The numbers `txi` sets for `MaterialLook`'s keys, in its order.
+/// The numbers `txi` sets for `MaterialLook`'s keys, in its order. A key
+/// of `KEYS` without a finite number after it is reported and left out.
+/// The TXI's other keys, such as `mipmap`, are the game's own and are
+/// left to it.
 pub fn tuning_of(txi: &fmt_odyssey::txi::Txi) -> Vec<(String, f32)> {
     (txi.settings.iter())
         .filter(|(key, _)| KEYS.contains(&key.as_str()))
         .filter_map(|(key, values)| {
-            let value = values
-                .first()?
-                .parse::<f32>()
-                .ok()
+            let value = (values.first())
+                .and_then(|value| value.parse::<f32>().ok())
                 .filter(|v| v.is_finite());
             if value.is_none() {
                 warn!("TXI: {key} is not a number, it is left out");
@@ -175,19 +176,23 @@ impl MaterialLook {
     }
 
     /// This look with the values `value` gives over it, each kept in its
-    /// range.
+    /// range. The fade's far end is kept past its near end only where it is
+    /// drawn (`MaterialLook::fade`), so a later layer that lowers the near
+    /// end does not keep an earlier layer's far end.
     fn with(&self, value: impl Fn(&str) -> Option<f32>) -> MaterialLook {
         let base = *self;
-        let get = |key: &str, default: f32| value(key).unwrap_or(default);
+        let get = |key: &str, default: f32| {
+            debug_assert!(KEYS.contains(&key), "{key} is missing from KEYS");
+            value(key).unwrap_or(default)
+        };
         let unit = |key: &str, default: f32| get(key, default).clamp(0.0, 1.0);
-        let near = get("parallax_fade_near", base.parallax_fade[0]).max(0.0);
         MaterialLook {
             emissive_strength: get("emissive_strength", base.emissive_strength).max(0.0),
             parallax_depth: get("parallax_depth", base.parallax_depth).max(0.0),
             parallax_shadow: unit("parallax_shadow", base.parallax_shadow),
             parallax_fade: [
-                near,
-                get("parallax_fade_far", base.parallax_fade[1]).max(near + 1.0),
+                get("parallax_fade_near", base.parallax_fade[0]).max(0.0),
+                get("parallax_fade_far", base.parallax_fade[1]).max(0.0),
             ],
             height_occlusion: unit("height_occlusion", base.height_occlusion),
             height_occlusion_reach: get("height_occlusion_reach", base.height_occlusion_reach)
@@ -202,6 +207,13 @@ impl MaterialLook {
             paint_roughen: unit("paint_roughen", base.paint_roughen),
             clear_coat_highlight: get("clear_coat_highlight", base.clear_coat_highlight).max(0.0),
         }
+    }
+
+    /// Where the relief starts and ends fading, in metres: the far end is
+    /// at least 1 m past the near end.
+    pub fn fade(&self) -> [f32; 2] {
+        let [near, far] = self.parallax_fade;
+        [near, far.max(near + 1.0)]
     }
 
     /// How far, in metres, the occlusion of a height map whose relief is
@@ -380,8 +392,8 @@ impl AreaMaps {
             params.parallax = Vec4::new(
                 look.parallax_depth,
                 look.parallax_shadow,
-                look.parallax_fade[0],
-                look.parallax_fade[1],
+                look.fade()[0],
+                look.fade()[1],
             );
             params.height_light = Vec4::new(
                 look.height_occlusion,
