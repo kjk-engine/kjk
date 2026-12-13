@@ -486,7 +486,8 @@ fn fog_colour_now() -> vec3<f32> {
 // when it grows only in shade.
 // tiles: one over the metres each layer's picture covers. blend: x how
 // much a surface's height counts where surfaces meet, y how close to the
-// highest another is still mixed in, z 1 when the surfaces have pictures.
+// highest another is still mixed in, z 1 when the surfaces have pictures,
+// w how deep the relief goes in metres.
 struct GroundParams {
     bounds: vec4<f32>,
     info: vec4<f32>,
@@ -532,14 +533,16 @@ fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
 // its height times `blend.x`; the highest one shows, mixed with those
 // within `blend.y` of it, so moss creeps into the soil's hollows before it
 // covers its bumps.
-fn ground_surface(world: vec3<f32>, lit: f32, bias: f32) -> GroundPixel {
+fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: vec3<f32>) -> GroundPixel {
     let w = ground_weights(world, lit);
-    let game = vec2<f32>(world.x, -world.z);
+    let flat_game = vec2<f32>(world.x, -world.z);
     // The footprint of the pixel, taken here where every pixel runs, and
     // widened by the view's mip bias.
     let sharp = exp2(bias);
-    let across = dpdx(game) * sharp;
-    let along = dpdy(game) * sharp;
+    let across = dpdx(flat_game) * sharp;
+    let along = dpdy(flat_game) * sharp;
+    let fade = 1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position));
+    let game = ground_parallax(flat_game, w, across, along, face, eye, fade);
     let count = u32(ground.info.w);
     var colour: array<vec3<f32>, 4>;
     var pbr: array<vec4<f32>, 4>;
@@ -572,12 +575,76 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32) -> GroundPixel {
     out.occlusion *= scale;
     return out;
 }
+// The directions of game X and game Y along a face with normal `face`.
+fn ground_along_x(face: vec3<f32>) -> vec3<f32> {
+    return safe_normalize(vec3<f32>(1.0, 0.0, 0.0) - face * face.x, vec3<f32>(1.0, 0.0, 0.0));
+}
+fn ground_along_y(face: vec3<f32>) -> vec3<f32> {
+    // Game Y is Bevy -Z.
+    return safe_normalize(vec3<f32>(0.0, 0.0, -1.0) + face * face.z, vec3<f32>(0.0, 0.0, -1.0));
+}
+// The ground's blended height at `game`, from 0 (its deepest) to 1 (its
+// top), with the layers' weights `w` of the pixel and its footprint.
+fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>) -> f32 {
+    let count = u32(ground.info.w);
+    var height = vec4<f32>(0.0);
+    var stand = vec4<f32>(-1.0e9);
+    var highest = -1.0e9;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+            let t = ground.tiles[i];
+            height[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, game * t, i, across * t, along * t).a;
+            stand[i] = min(w[i], 1.0) + height[i] * ground.blend.x;
+            highest = max(highest, stand[i]);
+        }
+    }
+    var sum = 0.0;
+    var total = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let share = max(stand[i] - highest + ground.blend.y, 0.0);
+        sum += height[i] * share;
+        total += share;
+    }
+    return sum / max(total, 1.0e-5);
+}
+// Where the view ray toward `eye` (from the pixel to the camera) meets the
+// ground's relief under the pixel at `game`: the top lies on the face, the
+// deepest `blend.w` metres under it, times `fade`. Twelve steps down the
+// ray, then a straight line between the last two.
+fn ground_parallax(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, fade: f32) -> vec2<f32> {
+    let relief = ground.blend.w * fade;
+    let up = dot(eye, face);
+    if relief < 0.001 || up < 0.05 {
+        return game;
+    }
+    let side = vec2<f32>(dot(eye, ground_along_x(face)), dot(eye, ground_along_y(face)));
+    // How far across the ground the ray goes from the top to the deepest.
+    let reach = -side / up * relief;
+    let steps = 12.0;
+    var depth = 0.0;
+    var under = 1.0 - ground_height(game, w, across, along);
+    var last_depth = 0.0;
+    var last_under = under;
+    for (var i = 0; i < 12; i++) {
+        if depth >= under {
+            break;
+        }
+        last_depth = depth;
+        last_under = under;
+        depth += 1.0 / steps;
+        under = 1.0 - ground_height(game + reach * depth, w, across, along);
+    }
+    // Where the ray crossed the relief between the last two steps.
+    let before = last_under - last_depth;
+    let after = under - depth;
+    let cross = clamp(before / max(before - after, 1.0e-5), 0.0, 1.0);
+    return game + reach * mix(last_depth, depth, cross);
+}
 // The shading normal of a face with normal `face` under the ground's
 // `normal` (X and Y along game X and Y, which are Bevy X and -Z).
 fn ground_shading_normal(face: vec3<f32>, normal: vec2<f32>) -> vec3<f32> {
-    let along_x = safe_normalize(vec3<f32>(1.0, 0.0, 0.0) - face * face.x, vec3<f32>(1.0, 0.0, 0.0));
-    // The picture's up is game Y, which is Bevy -Z.
-    let along_y = safe_normalize(vec3<f32>(0.0, 0.0, -1.0) + face * face.z, vec3<f32>(0.0, 0.0, -1.0));
+    let along_x = ground_along_x(face);
+    let along_y = ground_along_y(face);
     let up = sqrt(max(1.0 - dot(normal, normal), 0.0));
     return normalize(along_x * normal.x + along_y * normal.y + face * up);
 }
@@ -5935,7 +6002,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             lit = dot(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb, LUMA);
         }
 }
-        ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias);
+        let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
+        let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
+        ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
         texel = vec4<f32>(ground_px.colour, 1.0);
     }
 }

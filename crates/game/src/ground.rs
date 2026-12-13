@@ -45,6 +45,8 @@
 //! Where the surfaces meet, the one standing higher wins: each surface's
 //! weight plus its height times `blend_depth` (default 0.6), and the
 //! surfaces within `blend_soft` (default 0.15) of the highest are mixed.
+//! Their heights also sink the pixels by parallax, up to `relief_m`
+//! (default 0.04) under the face, within 16 m of the camera.
 //!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
 //! mask: shade comes from the lightmap in the shader instead. The ground
@@ -105,6 +107,12 @@ struct FileToml {
     blend_depth: f32,
     #[serde(default = "default_blend_soft")]
     blend_soft: f32,
+    #[serde(default = "default_relief")]
+    relief_m: f32,
+}
+
+fn default_relief() -> f32 {
+    0.04
 }
 
 fn default_blend_depth() -> f32 {
@@ -182,6 +190,9 @@ pub struct Ground {
     pub blend_depth: f32,
     /// How close to the highest surface another one is still mixed in.
     pub blend_soft: f32,
+    /// How deep the surfaces' relief goes under the face, in metres, seen
+    /// by parallax.
+    pub relief_m: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -254,6 +265,7 @@ impl Ground {
             layers,
             blend_depth: parsed.blend_depth,
             blend_soft: parsed.blend_soft.max(0.001),
+            relief_m: parsed.relief_m.clamp(0.0, 0.3),
         })
     }
 
@@ -655,7 +667,7 @@ impl AreaGround {
                 self.ground.blend_depth,
                 self.ground.blend_soft,
                 if self.surfaces.is_some() { 1.0 } else { 0.0 },
-                0.0,
+                self.ground.relief_m,
             ),
             ..GroundParams::default()
         };
@@ -693,7 +705,7 @@ pub struct GroundParams {
     pub tiles: Vec4,
     /// x: how much a surface's height counts where surfaces meet, y: how
     /// close to the highest surface another is still mixed in, z: 1 when
-    /// the surfaces have pictures.
+    /// the surfaces have pictures, w: how deep the relief goes in metres.
     pub blend: Vec4,
 }
 
