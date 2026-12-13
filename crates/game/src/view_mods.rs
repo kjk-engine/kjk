@@ -987,6 +987,8 @@ pub fn resolve_cursor_texture<'a>(
     resolver.read_texture(alt).map(|found| (alt, found))
 }
 
+type CursorCache = BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>;
+
 /// Reads both default arrow cursors (unpressed and pressed) for `game` in one
 /// executable read, falling back to textures (`gui_mp_defaultu` / `gui_mp_defaultd`)
 /// when the install has no executable or lacks a group.
@@ -994,7 +996,7 @@ fn preload_default_cursors(
     ui: Option<&crate::ui_view::Ui>,
     images: &mut Assets<Image>,
     game: vfs::Game,
-    loaded: &mut BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>,
+    loaded: &mut CursorCache,
 ) {
     use fmt_odyssey::exe_cursor::{ARROW, ARROW_PRESSED};
     let pair = [
