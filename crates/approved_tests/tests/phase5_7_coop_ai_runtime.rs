@@ -619,6 +619,22 @@ fn old_unpause_snapshot_loads() {
                 .position(|(a, b)| a != b)
                 .expect("spawn_player_level offset");
             strip_ranges.push((pos2, pos2 + 1));
+
+            // Strip the high byte of `last_command.holds` (widened from u8 to u16
+            // in `HELD_FLAGS_WIDE`).
+            let mut p3 = paused.clone();
+            p3.entities[idx]
+                .fighter
+                .as_mut()
+                .unwrap()
+                .last_command
+                .holds ^= 0x0100;
+            let pos3 = current
+                .iter()
+                .zip(&p3.encode())
+                .position(|(a, b)| a != b)
+                .expect("last_command.holds high byte offset");
+            strip_ranges.push((pos3, pos3 + 1));
         }
         if paused.entities[idx].sheet.is_some() {
             let mut p = paused.clone();
@@ -641,11 +657,8 @@ fn old_unpause_snapshot_loads() {
             cursor = end;
         }
         out.extend_from_slice(&current[cursor..ai_styles_at]);
-        // Decrement snapshot version (bytes 4..8) to PHASE5_9C_MODE_SWITCH
-        // (past PHASE5_9D_COOP_CLASSIC, PHASE5_9G_FORCE_RULES, PHASE5_9H_COMBAT_RULES,
-        // and PORT_KJK_STUDIO_NAV_LINKS).
-        let ver = u32::from_le_bytes(out[4..8].try_into().unwrap());
-        out[4..8].copy_from_slice(&(ver - 4).to_le_bytes());
+        // Set snapshot version (bytes 4..8) to PHASE5_9C_MODE_SWITCH.
+        out[4..8].copy_from_slice(&sim::since::snapshot::PHASE5_9C_MODE_SWITCH.1.to_le_bytes());
         // Insert retired 9-byte unpause field.
         out.push(rule_byte);
         out.extend_from_slice(&ready_mask.to_le_bytes());
