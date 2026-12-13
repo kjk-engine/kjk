@@ -1,0 +1,620 @@
+//! An area's air, drawn only for the view: rising steam, far speeder
+//! traffic, soft beams of lamp light and the falling rain, as its look file
+//! sets them (`look_file::AreaLook`). It also hands the fog grid the area's
+//! tuning. An area without a look file has none of it, and without
+//! `KJK_REMASTER` none of it runs. Never read by `sim`.
+
+use bevy::asset::RenderAssetUsages;
+use bevy::camera::primitives::Aabb;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+
+use crate::lifecycle_view::SceneCamera;
+use crate::look_file::LightCone;
+use crate::material::{AreaLight, Lighting, OdysseyMaterial, Surface};
+use crate::rain_fall::{RainMaterial, RainSetup};
+use crate::scene::{SceneContent, SceneEntity, game_to_bevy};
+
+#[derive(Component)]
+struct AtmosphereEntity;
+
+/// View-only steam billboard puff driven purely in the render/view world.
+#[derive(Component)]
+struct SteamPuff {
+    origin_bevy: Vec3,
+    radius: f32,
+    height: f32,
+    phase: f32,
+    speed: f32,
+    sway_seed: f32,
+    base_alpha: f32,
+    tint: [f32; 3],
+    material: Handle<OdysseyMaterial>,
+}
+
+/// View-only animated distant Coruscant/Nar Shaddaa speeder light-streak.
+#[derive(Component)]
+struct TrafficStreak {
+    center_bevy: Vec3,
+    rx: f32,
+    rz: f32,
+    angle0: f32,
+    omega: f32,
+    y_offset: f32,
+    length: f32,
+    width: f32,
+}
+
+/// View-only soft Gaussian volumetric light-shaft billboard (zero hard cone edges!).
+#[derive(Component)]
+struct LightBeam {
+    origin_bevy: Vec3,
+    dir_bevy: Vec3,
+    length: f32,
+    width: f32,
+}
+
+/// The card and the textures the air is drawn with, made once.
+#[derive(Resource, Default)]
+struct AtmosphereAssets {
+    mesh: Option<Handle<Mesh>>,
+    texture: Option<Handle<Image>>,
+    streak_tex: Option<Handle<Image>>,
+    cone_tex: Option<Handle<Image>>,
+}
+
+fn make_steam_texture() -> Image {
+    const SIZE: u32 = 128;
+    let mut data = vec![0u8; (SIZE * SIZE * 4) as usize];
+    for y in 0..SIZE {
+        let fy = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+        for x in 0..SIZE {
+            let fx = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let r = (fx * fx + fy * fy).sqrt();
+            // Soft volumetric radial gaussian + multi-lobe billowing smoke modulation.
+            let radial = (1.0 - r).clamp(0.0, 1.0);
+            let soft = radial * radial * (3.0 - 2.0 * radial);
+            let wisp1 = 0.5 + 0.5 * ((fx * 3.1 + fy * 1.7).sin() * (fy * 2.7 - fx * 1.9).cos());
+            let wisp2 =
+                0.5 + 0.5 * ((fx * 6.3 - fy * 4.1 + 1.2).sin() * (fy * 5.2 + fx * 3.8).cos());
+            let wisp3 =
+                0.5 + 0.5 * ((fx * 11.4 + fy * 8.9 - 0.7).cos() * (fy * 9.7 - fx * 7.3).sin());
+            let cloud = (soft * (0.48 + 0.30 * wisp1 + 0.14 * wisp2 + 0.08 * wisp3)).powf(0.88);
+            // Subtle top-lit shading gradient inside each puff for volumetric fullness.
+            let shade = (0.86 - fy * 0.14).clamp(0.70, 1.0);
+            let c = (242.0 * shade).round() as u8;
+            let a = (cloud.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let idx = ((y * SIZE + x) * 4) as usize;
+            data[idx] = c;
+            data[idx + 1] = c.saturating_add(4);
+            data[idx + 2] = c.saturating_add(6);
+            data[idx + 3] = a;
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// Tapered additive light-streak texture for distant speeder traffic:
+/// bright glowing headlight/engine core near u=0.88 with silky fading tail to u=0.0.
+fn make_streak_texture() -> Image {
+    const W: u32 = 128;
+    const H: u32 = 32;
+    let mut data = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        let v = (y as f32 + 0.5) / H as f32 * 2.0 - 1.0;
+        let radial_y = (-v * v * 5.5).exp();
+        let core_y = (-v * v * 16.0).exp();
+        for x in 0..W {
+            let u = (x as f32 + 0.5) / W as f32;
+            // Leading nose tapers sharply past u=0.88; trailing tail fades smoothly back to u=0.0.
+            let along = if u > 0.88 {
+                let d = (u - 0.88) / 0.12;
+                (1.0 - d * d).clamp(0.0, 1.0)
+            } else {
+                (u / 0.88).powf(2.1)
+            };
+            let head_hot = (-(u - 0.88) * (u - 0.88) * 95.0).exp() * core_y;
+            let glow = (along * radial_y * 0.78 + head_hot * 0.95).clamp(0.0, 1.0);
+            let white_core = (head_hot * 0.65).clamp(0.0, 1.0);
+            let idx = ((y * W + x) * 4) as usize;
+            let base = (glow * 255.0).round() as u8;
+            let boost = ((glow + white_core).clamp(0.0, 1.0) * 255.0).round() as u8;
+            data[idx] = boost;
+            data[idx + 1] = boost;
+            data[idx + 2] = base;
+            data[idx + 3] = (glow * 255.0).round() as u8;
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: W,
+            height: H,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+/// Soft 2D Gaussian volumetric beam billboard texture (zero hard edges from any angle!).
+/// U in [0..1] = across beam width (tapers from narrow top to wide soft Gaussian bottom),
+/// V in [0..1] = along beam length (0 = lamp fixture, 1 = smooth misty fade-out).
+fn make_cone_texture() -> Image {
+    const W: u32 = 128;
+    const H: u32 = 128;
+    let mut data = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        let v = (y as f32 + 0.5) / H as f32; // 0 = lamp origin, 1 = far end
+        let fade_top = (v / 0.12).clamp(0.0, 1.0).powf(0.8);
+        let fade_bot = (1.0 - v).clamp(0.0, 1.0).powf(2.0);
+        let vert = fade_top * fade_bot;
+        // Beam width expands smoothly from 0.24 at lamp origin to 1.0 at bottom.
+        let half_w = 0.24 + 0.76 * v;
+        for x in 0..W {
+            let u = (x as f32 + 0.5) / W as f32 * 2.0 - 1.0; // -1..+1 across quad
+            let nx = u / half_w;
+            // Pure smooth Gaussian + zero-clamped outer skirt so edges NEVER clip the quad border.
+            let horiz = (-nx * nx * 4.5).exp() * (1.0 - (u.abs() / 0.96).powf(4.0)).clamp(0.0, 1.0);
+            let a = (vert * horiz).clamp(0.0, 1.0);
+            let v_u8 = (a * 255.0).round() as u8;
+            let idx = ((y * W + x) * 4) as usize;
+            data[idx] = v_u8;
+            data[idx + 1] = v_u8;
+            data[idx + 2] = v_u8;
+            data[idx + 3] = v_u8;
+        }
+    }
+    Image::new(
+        Extent3d {
+            width: W,
+            height: H,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+}
+
+fn make_unit_quad() -> Mesh {
+    let mut mesh = Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_POSITION,
+        vec![
+            [-0.5, -0.5, 0.0],
+            [0.5, -0.5, 0.0],
+            [0.5, 0.5, 0.0],
+            [-0.5, 0.5, 0.0],
+        ],
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, vec![[0.0, 0.0, 1.0]; 4]);
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_UV_0,
+        vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
+    );
+    // Double-sided quad so billboards never back-face cull regardless of handedness.
+    mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]));
+    mesh
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_atmosphere(
+    mut commands: Commands,
+    scene: Option<Res<SceneContent>>,
+    mut steam_assets: ResMut<AtmosphereAssets>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut images: ResMut<Assets<Image>>,
+    mut materials: ResMut<Assets<OdysseyMaterial>>,
+    mut rain_materials: ResMut<Assets<RainMaterial>>,
+    mut fog_grid: ResMut<crate::fog_grid::FogGridArea>,
+    old_atmos: Query<Entity, With<AtmosphereEntity>>,
+) {
+    let Some(scene) = scene else { return };
+    if !scene.is_changed() {
+        return;
+    }
+    for e in &old_atmos {
+        commands.entity(e).despawn();
+    }
+    let module = crate::warmup::module_of(&scene.0.name);
+    let generation = fog_grid.generation.wrapping_add(1);
+    *fog_grid = crate::fog_grid::FogGridArea {
+        generation,
+        ..default()
+    };
+    let Some(look) = crate::look_file::area(&module) else {
+        return;
+    };
+    fog_grid.look = look.fog_grid.clone();
+    let grid_on = fog_grid.tuning().is_some();
+    let all_to_grid = fog_grid.hides_cones();
+    let cone_shown = |cone: &LightCone| !(grid_on && (all_to_grid || cone.to_grid));
+    fog_grid.cone_spots = look
+        .cones
+        .iter()
+        .filter(|cone| cone_shown(cone))
+        .map(|cone| game_to_bevy() * Vec3::from_array(cone.pos))
+        .collect();
+    let quad = steam_assets
+        .mesh
+        .get_or_insert_with(|| meshes.add(make_unit_quad()))
+        .clone();
+    let area = scene.0.area_light();
+    let to_bevy = game_to_bevy();
+    let lighting = Lighting {
+        self_illum: [0.0; 3],
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        alpha: 1.0,
+        is_static: false,
+        is_room: false,
+        room_flat: false,
+        fogged: false,
+    };
+    let unlit_area = AreaLight {
+        ambient: area.ambient,
+        fog: None,
+        shadowed: false,
+        probed: false,
+        fitted: false,
+        dark_unlit: false,
+        baked: false,
+    };
+
+    // 1. Rising lit steam / exhaust plumes
+    if !look.steam.is_empty() {
+        let tex = steam_assets
+            .texture
+            .get_or_insert_with(|| images.add(make_steam_texture()))
+            .clone();
+        for (p_idx, plume) in look.steam.iter().enumerate() {
+            let origin_bevy = to_bevy * Vec3::from_array(plume.pos);
+            for i in 0..plume.puffs {
+                let phase = (i as f32 + (p_idx as f32 * 0.37).fract()) / plume.puffs as f32;
+                let sway_seed = (p_idx as f32 * 7.13 + i as f32 * 2.41) * 1.7;
+                let mat = OdysseyMaterial::new(
+                    Vec4::new(plume.tint[0], plume.tint[1], plume.tint[2], plume.alpha),
+                    Some(tex.clone()),
+                    None,
+                    None,
+                    Surface::Blend,
+                    &lighting,
+                    &unlit_area,
+                )
+                .unlit_unshadowed();
+                let mat_handle = materials.add(mat);
+                commands.spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat_handle.clone()),
+                    Transform::from_translation(origin_bevy),
+                    Aabb::from_min_max(Vec3::splat(-12.0), Vec3::splat(12.0)),
+                    SceneEntity,
+                    AtmosphereEntity,
+                    SteamPuff {
+                        origin_bevy,
+                        radius: plume.radius,
+                        height: plume.height,
+                        phase,
+                        speed: plume.speed,
+                        sway_seed,
+                        base_alpha: plume.alpha,
+                        tint: plume.tint,
+                        material: mat_handle,
+                    },
+                ));
+            }
+        }
+    }
+
+    // 2. Animated distant Coruscant/Nar Shaddaa speeder traffic sky-lanes
+    if !look.traffic.is_empty() {
+        let streak_tex = steam_assets
+            .streak_tex
+            .get_or_insert_with(|| images.add(make_streak_texture()))
+            .clone();
+        for (l_idx, lane) in look.traffic.iter().enumerate() {
+            let center_bevy = to_bevy * Vec3::from_array(lane.center);
+            let mat = OdysseyMaterial::new(
+                Vec4::new(lane.tint[0], lane.tint[1], lane.tint[2], lane.alpha),
+                Some(streak_tex.clone()),
+                None,
+                None,
+                Surface::Additive,
+                &lighting,
+                &unlit_area,
+            )
+            .faded_additive();
+            let mat_handle = materials.add(mat);
+            let avg_r = 0.5 * (lane.radius_x + lane.radius_y);
+            let base_omega = lane.speed / avg_r.max(10.0);
+            for i in 0..lane.count {
+                let h = ((l_idx as f32 * 13.7 + i as f32 * 5.31).sin() * 43_758.547).fract();
+                let h2 = ((l_idx as f32 * 7.1 + i as f32 * 19.17).cos() * 21_317.13).fract();
+                let angle0 = (i as f32 / lane.count as f32) * std::f32::consts::TAU
+                    + (h - 0.5) * (std::f32::consts::TAU / lane.count as f32 * 0.55);
+                let r_jit = 1.0 + (h2 - 0.5) * 0.14;
+                let y_offset = (h - 0.5) * 14.0;
+                let omega = base_omega * (0.88 + 0.24 * h2);
+                let len = lane.length * (0.78 + 0.44 * h);
+                let wid = lane.width * (0.85 + 0.30 * h2);
+                commands.spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(mat_handle.clone()),
+                    Transform::from_translation(center_bevy),
+                    Aabb::from_min_max(Vec3::splat(-45.0), Vec3::splat(45.0)),
+                    SceneEntity,
+                    AtmosphereEntity,
+                    TrafficStreak {
+                        center_bevy,
+                        rx: lane.radius_x * r_jit,
+                        rz: lane.radius_y * r_jit,
+                        angle0,
+                        omega,
+                        y_offset,
+                        length: len,
+                        width: wid,
+                    },
+                ));
+            }
+        }
+    }
+
+    // 3. Soft camera-aligned Gaussian volumetric light shafts (zero hard cone edges!)
+    if !look.cones.is_empty() {
+        let cone_tex = steam_assets
+            .cone_tex
+            .get_or_insert_with(|| images.add(make_cone_texture()))
+            .clone();
+        for cone in look.cones.iter().filter(|cone| cone_shown(cone)) {
+            let origin_bevy = to_bevy * Vec3::from_array(cone.pos);
+            let dir_bevy = (to_bevy * Vec3::from_array(cone.dir)).normalize_or_zero();
+            let dir_bevy = if dir_bevy.length_squared() > 1e-4 {
+                dir_bevy
+            } else {
+                -Vec3::Y
+            };
+            let mat = OdysseyMaterial::new(
+                Vec4::new(cone.tint[0], cone.tint[1], cone.tint[2], cone.alpha),
+                Some(cone_tex.clone()),
+                None,
+                None,
+                Surface::Additive,
+                &lighting,
+                &unlit_area,
+            )
+            .faded_additive();
+            let mat_handle = materials.add(mat);
+            let width = cone.bottom_radius * 2.0;
+            let bound = cone.length.max(width) + 2.0;
+            commands.spawn((
+                Mesh3d(quad.clone()),
+                MeshMaterial3d(mat_handle),
+                Transform::from_translation(origin_bevy + dir_bevy * (cone.length * 0.5)),
+                Aabb::from_min_max(Vec3::splat(-bound), Vec3::splat(bound)),
+                SceneEntity,
+                AtmosphereEntity,
+                LightBeam {
+                    origin_bevy,
+                    dir_bevy,
+                    length: cone.length,
+                    width,
+                },
+            ));
+        }
+    }
+
+    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`)
+    if let Some(rain) = &look.rain {
+        let zones = rain
+            .zones
+            .iter()
+            .map(|(mn, mx)| {
+                let a = to_bevy * Vec3::from_array(*mn);
+                let b = to_bevy * Vec3::from_array(*mx);
+                (a.min(b), a.max(b))
+            })
+            .collect();
+        let cones = look
+            .cones
+            .iter()
+            .map(|cone| {
+                let at = to_bevy * Vec3::from_array(cone.pos);
+                let way = (to_bevy * Vec3::from_array(cone.dir)).normalize_or(Vec3::NEG_Y);
+                let half_angle = ((cone.bottom_radius - cone.top_radius) / cone.length).atan();
+                let colour = Vec3::from_array(cone.tint) * (cone.alpha / 0.1);
+                (at, way, cone.length, half_angle.cos(), colour)
+            })
+            .collect();
+        // Room for a downpour's drops beyond the look file's own.
+        let most = crate::weather_air::rain_amount(1.0);
+        let extra = |base: usize, now: usize| {
+            ((base as f32 * most).round() as usize).saturating_sub(now) as u32
+        };
+        let [mid, near, far] = rain.per_amount;
+        let setup = RainSetup {
+            near_count: rain.near_count as u32,
+            count: rain.count as u32,
+            far_count: rain.far_count as u32,
+            per_amount: Vec3::new(near as f32, mid as f32, far as f32),
+            extra: UVec3::new(
+                extra(near, rain.near_count),
+                extra(mid, rain.count),
+                extra(far, rain.far_count),
+            ),
+            radius: rain.radius,
+            height: rain.height,
+            speed: rain.speed,
+            wind: to_bevy * Vec3::new(rain.wind[0], rain.wind[1], 0.0),
+            streak_s: rain.streak,
+            width_m: rain.width,
+            alpha: rain.alpha,
+            tint: Vec3::from_array(rain.tint),
+            ambient: Vec3::from_array(rain.ambient),
+            light_gain: rain.light_gain,
+            cone_gain: rain.cone_gain,
+            haze: rain.haze,
+            lit: rain.lit,
+            zones,
+            cones,
+            fog: look
+                .fog_near
+                .zip(look.fog_far)
+                .map(|(near, far)| Vec2::new(near, far)),
+        };
+        commands.spawn((
+            crate::rain_fall::spawn(&setup, &mut meshes, &mut rain_materials, &mut images),
+            SceneEntity,
+            AtmosphereEntity,
+        ));
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn animate_atmosphere(
+    time: Res<Time>,
+    cameras: Query<&GlobalTransform, SceneCamera>,
+    mut puffs: Query<(&SteamPuff, &mut Transform), (Without<TrafficStreak>, Without<LightBeam>)>,
+    mut streaks: Query<(&TrafficStreak, &mut Transform), (Without<SteamPuff>, Without<LightBeam>)>,
+    mut beams: Query<(&LightBeam, &mut Transform), (Without<SteamPuff>, Without<TrafficStreak>)>,
+    (mut materials, mut animated): (
+        ResMut<Assets<OdysseyMaterial>>,
+        ResMut<crate::material::Animated>,
+    ),
+    air: Res<crate::fog_grid::FogGridFrame>,
+    beam_maps: Res<crate::fog_beams::BeamMaps>,
+) {
+    let Some(cam_tf) = cameras.iter().next() else {
+        return;
+    };
+    let cam_pos = cam_tf.translation();
+    let t = time.elapsed_secs();
+
+    // 1. Animate rising steam plumes
+    for (puff, mut tf) in &mut puffs {
+        let cycle = (puff.phase + t * (puff.speed / puff.height.max(1.0))).fract();
+        let rise = cycle * puff.height;
+        let drift_x = (t * 0.35 + puff.sway_seed).sin() * puff.radius * (0.28 + 0.55 * cycle);
+        let drift_z =
+            (t * 0.29 + puff.sway_seed * 1.37).cos() * puff.radius * (0.28 + 0.55 * cycle);
+        let pos = puff.origin_bevy + Vec3::new(drift_x, rise, drift_z);
+        let scale = puff.radius * (1.25 + 1.85 * cycle);
+        let fade_in = (cycle / 0.16).clamp(0.0, 1.0);
+        let fade_out = ((1.0 - cycle) / 0.38).clamp(0.0, 1.0);
+        let cam_dist = (cam_pos - pos).length();
+        let near_fade = ((cam_dist - 1.8) / 3.2).clamp(0.0, 1.0);
+        let alpha = puff.base_alpha * fade_in * fade_out * near_fade;
+        let to_cam = (cam_pos - pos).normalize_or_zero();
+        let rot = if to_cam.length_squared() > 1e-4 {
+            let right = Vec3::Y.cross(to_cam).normalize_or_zero();
+            let up = to_cam.cross(right).normalize_or_zero();
+            let roll = Quat::from_axis_angle(to_cam, puff.sway_seed + cycle * 0.8);
+            roll * Quat::from_mat3(&Mat3::from_cols(right, up, to_cam))
+        } else {
+            Quat::IDENTITY
+        };
+        tf.translation = pos;
+        tf.rotation = rot;
+        tf.scale = Vec3::splat(scale);
+        let lit = air
+            .drop_light(pos, &beam_maps)
+            .map_or(Vec3::ONE, |light| Vec3::ONE + light);
+        // The light and the alpha go through the material's animated slot,
+        // so the 98 puffs of Nar Shaddaa do not rebuild their materials'
+        // bind groups every frame. The material keeps the plume's tint.
+        if !animated.tint(puff.material.id(), (lit, alpha), &mut materials)
+            && let Some(mut mat) = materials.get_mut(&puff.material)
+        {
+            mat.params.tint = (Vec3::from_array(puff.tint) * lit).extend(alpha);
+        }
+    }
+
+    // 2. Animate distant Coruscant/Nar Shaddaa speeder traffic streaks
+    for (s, mut tf) in &mut streaks {
+        let ang = s.angle0 + s.omega * t;
+        let (sa, ca) = ang.sin_cos();
+        let pos = s.center_bevy + Vec3::new(s.rx * ca, s.y_offset, s.rz * sa);
+        // Velocity tangent along the ellipse (leading nose points in +X of unit quad).
+        let dir = Vec3::new(-s.rx * sa * s.omega, 0.0, s.rz * ca * s.omega).normalize_or_zero();
+        let to_cam = (cam_pos - pos).normalize_or_zero();
+        let up = to_cam.cross(dir).normalize_or_zero();
+        let rot = if dir.length_squared() > 1e-4 && up.length_squared() > 1e-4 {
+            let fwd = dir.cross(up).normalize_or_zero();
+            Quat::from_mat3(&Mat3::from_cols(dir, up, fwd))
+        } else {
+            Quat::IDENTITY
+        };
+        tf.translation = pos;
+        tf.rotation = rot;
+        tf.scale = Vec3::new(s.length, s.width, 1.0);
+    }
+
+    // 3. Orient soft Gaussian volumetric light beams around their beam axis toward camera
+    for (beam, mut tf) in &mut beams {
+        let mid = beam.origin_bevy + beam.dir_bevy * (beam.length * 0.5);
+        let to_cam = (cam_pos - mid).normalize_or_zero();
+        // Unit quad +Y has V=0 (lamp apex) and -Y has V=1 (beam fadeout), so quad +Y = -dir_bevy.
+        let up = -beam.dir_bevy;
+        let right = up.cross(to_cam).normalize_or_zero();
+        if right.length_squared() > 1e-4 {
+            let fwd = right.cross(up).normalize_or_zero();
+            tf.translation = mid;
+            tf.rotation = Quat::from_mat3(&Mat3::from_cols(right, up, fwd));
+            tf.scale = Vec3::new(beam.width, beam.length, 1.0);
+        } else {
+            tf.scale = Vec3::ZERO;
+        }
+    }
+}
+
+/// The passes that draw an area's air from its look file: the fog grid
+/// and its beams, the sky haze and the rain's splashes. Without
+/// `KJK_REMASTER` none of them is added, so no area pays for them.
+pub struct AirPlugins;
+
+impl Plugin for AirPlugins {
+    fn build(&self, app: &mut App) {
+        if crate::look_file::root().is_none() {
+            return;
+        }
+        app.add_plugins((
+            crate::fog_grid::FogGridPlugin,
+            crate::sky_haze::SkyHazePlugin,
+            crate::rain_splashes::RainSplashesPlugin,
+        ));
+    }
+}
+
+/// The air drawn for the view: steam, traffic, light beams and the falling
+/// rain, with the rain's runoff.
+pub struct AtmospherePlugin;
+
+impl Plugin for AtmospherePlugin {
+    fn build(&self, app: &mut App) {
+        if crate::look_file::root().is_none() {
+            return;
+        }
+        app.add_plugins((
+            crate::rain_fall::RainFallPlugin,
+            crate::rain_runoff::RainRunoffPlugin,
+        ))
+        .init_resource::<AtmosphereAssets>()
+        .add_systems(Update, (spawn_atmosphere, animate_atmosphere).chain());
+    }
+}
