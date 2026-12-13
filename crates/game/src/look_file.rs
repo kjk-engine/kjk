@@ -88,6 +88,8 @@ pub struct Look {
     /// The camera's far plane in the area, in metres (`view_far`), for a
     /// sky that stands farther than Bevy's 1,000 m. None keeps 1,000 m.
     pub view_far: Option<f32>,
+    /// The visual settings it tunes for the area (`VisualSettings::in_area`).
+    pub visual: crate::visual_settings::AreaVisual,
 }
 
 impl Look {
@@ -114,10 +116,12 @@ impl Look {
                     .any(|key| *key != "rain" && table.contains_key(key))
         });
         let view_far = number(&table, "view_far").map(|far| far.clamp(100.0, 20_000.0));
+        let visual = crate::visual_settings::AreaVisual::of_table(&table);
         Look {
             table,
             area,
             view_far,
+            visual,
         }
     }
 

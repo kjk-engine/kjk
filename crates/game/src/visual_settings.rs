@@ -299,6 +299,103 @@ impl VisualSettings {
     }
 }
 
+/// What an area's look file sets of the visual settings: the values the
+/// area is tuned for, at the player's default settings
+/// (`docs/WEATHER-AND-FOG.md`). They hold only while the area is drawn
+/// (`VisualSettings::in_area`).
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct AreaVisual {
+    pub exposure_bias: Option<f32>,
+    pub bloom_strength: Option<f32>,
+    pub volumetrics_strength: Option<f32>,
+    pub ssr_strength: Option<f32>,
+    pub ao_strength: Option<f32>,
+    pub pbr_specular: Option<f32>,
+    pub rt_gi_strength: Option<f32>,
+    pub tonemap: Option<TonemapMode>,
+}
+
+impl AreaVisual {
+    /// The values a look file's `table` sets at its top level.
+    pub fn of_table(table: &toml_edit::Table) -> AreaVisual {
+        let number = |key: &str| crate::look_file::number(table, key);
+        AreaVisual {
+            exposure_bias: number("exposure_bias"),
+            bloom_strength: number("bloom_strength"),
+            volumetrics_strength: number("volumetrics_strength"),
+            ssr_strength: number("ssr_strength"),
+            ao_strength: number("ao_strength"),
+            pbr_specular: number("pbr_specular"),
+            rt_gi_strength: number("rt_gi_strength"),
+            tonemap: (table.get("tonemap"))
+                .and_then(toml_edit::Item::as_str)
+                .map(TonemapMode::named),
+        }
+    }
+}
+
+impl VisualSettings {
+    /// These settings in an area whose look file sets `area`. The look file
+    /// gives the value the area wants where the player keeps the default. A
+    /// player who moved the exposure keeps their offset from the default,
+    /// and a player who moved a strength keeps their share of it. The tone
+    /// mapping changes only while the player keeps the default one. Each
+    /// value stays in its option's range.
+    pub fn in_area(mut self, area: &AreaVisual) -> Self {
+        let base = Self::defaults();
+        if let Some(v) = area.exposure_bias {
+            self.exposure_bias = (self.exposure_bias + v - base.exposure_bias).clamp(-1.0, 1.0);
+        }
+        let scaled = |own: f32, wanted: Option<f32>, default: f32, range: (f32, f32)| {
+            wanted.map_or(own, |wanted| {
+                (own * wanted / default.max(1e-6)).clamp(range.0, range.1)
+            })
+        };
+        self.bloom_strength = scaled(
+            self.bloom_strength,
+            area.bloom_strength,
+            base.bloom_strength,
+            (0.0, 0.30),
+        );
+        self.volumetrics_strength = scaled(
+            self.volumetrics_strength,
+            area.volumetrics_strength,
+            base.volumetrics_strength,
+            (0.0, 2.0),
+        );
+        self.ssr_strength = scaled(
+            self.ssr_strength,
+            area.ssr_strength,
+            base.ssr_strength,
+            (0.25, 1.50),
+        );
+        self.ao_strength = scaled(
+            self.ao_strength,
+            area.ao_strength,
+            base.ao_strength,
+            (0.25, 1.50),
+        );
+        self.pbr_specular = scaled(
+            self.pbr_specular,
+            area.pbr_specular,
+            base.pbr_specular,
+            (0.25, 1.50),
+        );
+        self.rt_gi_strength = scaled(
+            self.rt_gi_strength,
+            area.rt_gi_strength,
+            base.rt_gi_strength,
+            (0.0, 3.0),
+        );
+        if let Some(tonemap) = area.tonemap
+            && self.tonemap == base.tonemap
+        {
+            self.tonemap = tonemap;
+        }
+        self
+    }
+}
+
 impl Default for VisualSettings {
     fn default() -> Self {
         Self::defaults().with_env(EnvOverrides::global())
@@ -444,6 +541,7 @@ pub struct VisualSettingsPlugin;
 impl Plugin for VisualSettingsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<VisualSettings>()
+            .init_resource::<AreaVisual>()
             .add_plugins(ExtractResourcePlugin::<VisualSettings>::default());
     }
 }
