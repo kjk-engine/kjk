@@ -201,7 +201,7 @@ async function mintIceConfig(
 
   const url = `https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(
     env.CF_TURN_KEY_ID
-  )}/credentials/generate`;
+  )}/credentials/generate-ice-servers`;
   const resp = await fetcher(url, {
     method: "POST",
     headers: {

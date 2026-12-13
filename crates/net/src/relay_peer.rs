@@ -1063,10 +1063,15 @@ impl RelayEngine {
     }
 
     fn handle_channel_stun_response(&mut self, now: NetTime, msg: stun_turn::StunMessage) {
+        enum StaleKind {
+            Perm(u64, u16, SocketAddr),
+            Bind(u64, u16, SocketAddr),
+            BindRefresh(u64, u16, SocketAddr),
+        }
         let mut matched_perm = None;
         let mut matched_bind = None;
         let mut matched_bind_refresh = None;
-        let mut stale_nonce = None;
+        let mut stale_retry: Option<(String, StaleKind)> = None;
 
         for (&peer_id, peer) in &self.peers {
             match &peer.channel_state {
@@ -1079,8 +1084,9 @@ impl RelayEngine {
                         matched_perm = Some((peer_id, *channel, *target));
                     } else if msg.msg_type == CREATE_PERMISSION_ERROR
                         && matches!(msg.error_code, Some((438, _)))
+                        && let Some(nonce) = msg.nonce.clone()
                     {
-                        stale_nonce = msg.nonce.clone();
+                        stale_retry = Some((nonce, StaleKind::Perm(peer_id, *channel, *target)));
                     }
                     break;
                 }
@@ -1093,12 +1099,15 @@ impl RelayEngine {
                         matched_bind = Some((peer_id, *channel, *target));
                     } else if msg.msg_type == CHANNEL_BIND_ERROR
                         && matches!(msg.error_code, Some((438, _)))
+                        && let Some(nonce) = msg.nonce.clone()
                     {
-                        stale_nonce = msg.nonce.clone();
+                        stale_retry = Some((nonce, StaleKind::Bind(peer_id, *channel, *target)));
                     }
                     break;
                 }
                 ChannelState::Bound {
+                    channel,
+                    target,
                     refresh_tx: Some(tx),
                     ..
                 } if tx.tx_id == msg.tx_id => {
@@ -1106,8 +1115,10 @@ impl RelayEngine {
                         matched_bind_refresh = Some(peer_id);
                     } else if msg.msg_type == CHANNEL_BIND_ERROR
                         && matches!(msg.error_code, Some((438, _)))
+                        && let Some(nonce) = msg.nonce.clone()
                     {
-                        stale_nonce = msg.nonce.clone();
+                        stale_retry =
+                            Some((nonce, StaleKind::BindRefresh(peer_id, *channel, *target)));
                     }
                     break;
                 }
@@ -1115,10 +1126,70 @@ impl RelayEngine {
             }
         }
 
-        if let Some(nonce) = stale_nonce
-            && let TurnState::Active { auth, .. } = &mut self.turn_state
-        {
-            auth.nonce = nonce;
+        if let Some((nonce, kind)) = stale_retry {
+            let fresh_auth = if let TurnState::Active { auth, .. } = &mut self.turn_state {
+                auth.nonce = nonce;
+                Some(auth.clone())
+            } else {
+                None
+            };
+            if let (Some(turn_addr), Some(auth)) = (self.turn_server, fresh_auth) {
+                let tx_id = self.next_tx_id();
+                match kind {
+                    StaleKind::Perm(peer_id, channel, target) => {
+                        let packet =
+                            stun_turn::encode_create_permission_request(tx_id, target, &auth);
+                        self.outbox.push_back((turn_addr, packet.clone()));
+                        if let Some(peer) = self.peers.get_mut(&peer_id) {
+                            peer.channel_state = ChannelState::CreatingPermission {
+                                channel,
+                                target,
+                                pending: PendingTx {
+                                    tx_id,
+                                    packet,
+                                    to: turn_addr,
+                                    next_retry_at: now.plus(STUN_RETRY_US),
+                                    attempts: 1,
+                                },
+                            };
+                        }
+                    }
+                    StaleKind::Bind(peer_id, channel, target) => {
+                        let packet =
+                            stun_turn::encode_channel_bind_request(tx_id, channel, target, &auth);
+                        self.outbox.push_back((turn_addr, packet.clone()));
+                        if let Some(peer) = self.peers.get_mut(&peer_id) {
+                            peer.channel_state = ChannelState::Binding {
+                                channel,
+                                target,
+                                pending: PendingTx {
+                                    tx_id,
+                                    packet,
+                                    to: turn_addr,
+                                    next_retry_at: now.plus(STUN_RETRY_US),
+                                    attempts: 1,
+                                },
+                            };
+                        }
+                    }
+                    StaleKind::BindRefresh(peer_id, channel, target) => {
+                        let packet =
+                            stun_turn::encode_channel_bind_request(tx_id, channel, target, &auth);
+                        self.outbox.push_back((turn_addr, packet.clone()));
+                        if let Some(peer) = self.peers.get_mut(&peer_id)
+                            && let ChannelState::Bound { refresh_tx, .. } = &mut peer.channel_state
+                        {
+                            *refresh_tx = Some(PendingTx {
+                                tx_id,
+                                packet,
+                                to: turn_addr,
+                                next_retry_at: now.plus(STUN_RETRY_US),
+                                attempts: 1,
+                            });
+                        }
+                    }
+                }
+            }
             return;
         }
 

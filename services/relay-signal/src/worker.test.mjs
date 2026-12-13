@@ -63,19 +63,27 @@ function mockTurnFetch() {
   let count = 0;
   return async (url, init) => {
     count += 1;
-    assert.match(String(url), /rtc\.live\.cloudflare\.com\/v1\/turn\/keys\/test-key-id\/credentials\/generate$/);
+    assert.match(
+      String(url),
+      /rtc\.live\.cloudflare\.com\/v1\/turn\/keys\/test-key-id\/credentials\/generate-ice-servers$/
+    );
     assert.equal(init.headers.authorization, "Bearer test-api-token");
     return new Response(
       JSON.stringify({
-        iceServers: {
-          urls: [
-            "stun:stun.cloudflare.com:3478",
-            "turn:turn.cloudflare.com:3478?transport=udp",
-            "turn:turn.cloudflare.com:3478?transport=tcp",
-          ],
-          username: `user-${count}`,
-          credential: `cred-${count}`,
-        },
+        iceServers: [
+          {
+            urls: ["stun:stun.cloudflare.com:3478", "stun:stun.cloudflare.com:53"],
+          },
+          {
+            urls: [
+              "turn:turn.cloudflare.com:3478?transport=udp",
+              "turn:turn.cloudflare.com:53?transport=udp",
+              "turn:turn.cloudflare.com:3478?transport=tcp",
+            ],
+            username: `user-${count}`,
+            credential: `cred-${count}`,
+          },
+        ],
       }),
       { status: 201, headers: { "content-type": "application/json" } }
     );
