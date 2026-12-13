@@ -563,3 +563,47 @@ fn rain_config(table: &toml_edit::Table, rain: &toml_edit::Table) -> Option<Rain
         zones,
     })
 }
+
+/// Whether an enabled mod of `profile` holds a look file
+/// (`looks/<module>.toml`), whether it is a mod folder or a packed mod.
+/// `base_dir` is the folder the profile's relative paths start from. The
+/// game reads this once when it starts (`atmosphere::LookFilesInProfile`).
+pub fn profile_has_looks(profile: &vfs::profile::Profile, base_dir: &std::path::Path) -> bool {
+    use vfs::profile::LayerKind;
+    let is_look = |path: &str| {
+        let path = path.replace('\\', "/").to_ascii_lowercase();
+        path.strip_prefix("looks/")
+            .is_some_and(|name| !name.contains('/') && name.ends_with(".toml"))
+    };
+    profile
+        .layers
+        .iter()
+        .filter(|layer| layer.enabled)
+        .any(|layer| {
+            let Some(path) = layer.path.as_deref() else {
+                return false;
+            };
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                base_dir.join(path)
+            };
+            match layer.kind {
+                LayerKind::ModFolder | LayerKind::TslPatch => std::fs::read_dir(&path)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find(|entry| entry.file_name().eq_ignore_ascii_case("looks"))
+                    .and_then(|looks| std::fs::read_dir(looks.path()).ok())
+                    .is_some_and(|files| {
+                        files.flatten().any(|file| {
+                            is_look(&format!("looks/{}", file.file_name().to_string_lossy()))
+                        })
+                    }),
+                LayerKind::KjkMod => vfs::kjkm::KjkmArchive::open(&path).is_ok_and(|archive| {
+                    archive.entries().iter().any(|entry| is_look(&entry.path))
+                }),
+                _ => false,
+            }
+        })
+}

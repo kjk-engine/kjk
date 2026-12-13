@@ -586,6 +586,23 @@ fn animate_atmosphere(
     }
 }
 
+/// Whether the profile the game started with has a look file in one of its
+/// mods (`look_file::profile_has_looks`). Without one, the falling rain and
+/// the runoff add no material plugin, whose systems would run every frame
+/// in every area. A profile with look files chosen later in the menu draws
+/// its fog, puddles and wet surfaces at once, and its falling rain and
+/// runoff after the game starts again.
+#[derive(Resource, Clone, Copy, Default)]
+pub struct LookFilesInProfile(pub bool);
+
+/// Whether the profile the game started with has a look file
+/// (`LookFilesInProfile`). A run that does not say has none.
+pub(crate) fn look_files_in_profile(app: &App) -> bool {
+    app.world()
+        .get_resource::<LookFilesInProfile>()
+        .is_some_and(|looks| looks.0)
+}
+
 /// Whether the loaded area's look file sets air or weather
 /// (`look_file::Look::area`). Until one does, the fog grid, the sky haze
 /// and the splashes queue no pipeline (`queue_weather_pipelines`).

@@ -1363,11 +1363,18 @@ impl Plugin for RainRunoffPlugin {
                 &CLOCK,
                 crate::shader_data::buffer_of(&Vec4::new(0.0, 1.0, 0.0, 0.0)),
             );
-        app.init_resource::<RunoffShare>()
-            .add_plugins((
+        // The runoff's material plugins run systems every frame even with
+        // no runoff, so they are added only when the profile has a look file.
+        if crate::atmosphere::look_files_in_profile(app) {
+            app.add_plugins((
                 MaterialPlugin::<RunoffMaterial>::default(),
                 MaterialPlugin::<SheetMaterial>::default(),
-            ))
+            ));
+        } else {
+            app.init_asset::<RunoffMaterial>()
+                .init_asset::<SheetMaterial>();
+        }
+        app.init_resource::<RunoffShare>()
             .add_systems(
                 Update,
                 spawn_runoff

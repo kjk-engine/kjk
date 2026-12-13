@@ -337,13 +337,19 @@ pub struct RainFallPlugin;
 impl Plugin for RainFallPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, SHADER, "rain_fall.wesl", crate::shader_checks::wesl);
-        app.add_plugins(MaterialPlugin::<RainMaterial>::default())
-            .add_systems(
-                Update,
-                fill_cover
-                    .after(crate::rain::update_rain_map)
-                    .run_if(crate::atmosphere::weather_on),
-            );
+        // The drops' material plugin runs systems every frame even with no
+        // drop, so it is added only when the profile has a look file.
+        if crate::atmosphere::look_files_in_profile(app) {
+            app.add_plugins(MaterialPlugin::<RainMaterial>::default());
+        } else {
+            app.init_asset::<RainMaterial>();
+        }
+        app.add_systems(
+            Update,
+            fill_cover
+                .after(crate::rain::update_rain_map)
+                .run_if(crate::atmosphere::weather_on),
+        );
     }
 }
 
