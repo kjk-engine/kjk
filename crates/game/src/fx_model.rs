@@ -553,6 +553,19 @@ pub fn node_matrix(
     model_fx::node_matrix((&spawned.model.placed.ir, &spawned.nodes), index, local)
 }
 
+/// How far a call to `Drawing::sides` got.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SidesSet {
+    /// The model's meshes do not stand yet, or no material plugin runs, so
+    /// nothing changed.
+    Waiting,
+    /// The meshes have materials of their own, but at least one of them
+    /// found no slot and kept the sides it had.
+    Partly,
+    /// Every mesh has a material of its own and took the sides.
+    All,
+}
+
 /// What drawing a model's effects reads and writes.
 #[derive(bevy::ecs::system::SystemParam)]
 pub struct Drawing<'w, 's> {
@@ -599,17 +612,11 @@ impl Drawing<'_, '_> {
     /// must have begun (`begin_effects`) before the first call. A mesh is
     /// drawn from both sides only once its sides are set. Where no material
     /// plugin runs, or no slot is left, the mesh stays as it was, and a
-    /// later call sets it. It returns whether the model's meshes stood, so
-    /// that the copies were made, and whether every mesh took its sides.
-    /// The meshes do not stand on the frame the model is spawned.
-    pub fn sides(
-        &mut self,
-        spawned: &Spawned,
-        first: bool,
-        (front, back): (f32, f32),
-    ) -> (bool, bool) {
+    /// later call sets it. The meshes do not stand on the frame the model
+    /// is spawned.
+    pub fn sides(&mut self, spawned: &Spawned, first: bool, (front, back): (f32, f32)) -> SidesSet {
         let Some(animated) = self.animated.as_deref_mut() else {
-            return (false, false);
+            return SidesSet::Waiting;
         };
         let keyed: Vec<AssetId<OdysseyMaterial>> = if first {
             (spawned.lit.iter().flatten()).map(Lit::material).collect()
@@ -617,7 +624,10 @@ impl Drawing<'_, '_> {
             Vec::new()
         };
         let meshes = meshes_of(spawned, &self.children, &self.mesh_materials);
-        let mut all = !meshes.is_empty();
+        if meshes.is_empty() {
+            return SidesSet::Waiting;
+        }
+        let mut all = true;
         for entity in &meshes {
             let Ok(mut handle) = self.mesh_materials.get_mut(*entity) else {
                 continue;
@@ -641,7 +651,7 @@ impl Drawing<'_, '_> {
                 material.sided = true;
             }
         }
-        (!meshes.is_empty(), all)
+        if all { SidesSet::All } else { SidesSet::Partly }
     }
 
     /// What `spawned`'s clips key beyond places and turns at `now_ms`, `dt`

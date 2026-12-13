@@ -524,12 +524,19 @@ struct Live {
     aimed: bool,
     /// The bubble round its character that it makes, if it is one.
     shell: Option<Shell>,
-    /// The alphas its meshes' front and back faces were last drawn at,
-    /// from materials of their own (`Drawing::sides`). None while they are
-    /// drawn as the model has them.
-    sides: Option<(f32, f32)>,
-    /// Its meshes took materials of their own for their sides.
-    own_materials: bool,
+    /// How its meshes' front and back faces are drawn (`Drawing::sides`).
+    sides: Sides,
+}
+
+/// How a bubble's meshes are drawn from their front and back faces.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Sides {
+    /// From the model's own materials, as KOTOR draws them.
+    Shared,
+    /// From materials of their own. `set` holds the alphas of the front and
+    /// back faces when every mesh took them, and is None while some mesh
+    /// still holds older alphas.
+    Own { set: Option<(f32, f32)> },
 }
 
 /// What the executable does to the player's own screen, as of the frame
@@ -1844,8 +1851,7 @@ fn spawn(
                 shell: on_feet
                     .then(|| Shell::of(&spawned.model.placed.ir))
                     .flatten(),
-                sides: None,
-                own_materials: false,
+                sides: Sides::Shared,
                 spawned,
                 anchor: asked.anchor,
                 hung: hooked.is_some(),
@@ -2318,17 +2324,19 @@ fn draw(
             // Another character's bubble, or one the camera no longer
             // follows, is drawn as KOTOR draws it. A bubble the camera stays
             // far outside of keeps its own material, drawn from the front.
-            let sides = sides.or(live.sides.map(|_| (1.0, 0.0)));
-            let changes = |sides: &(f32, f32)| match live.sides {
-                None => *sides != (1.0, 0.0),
-                Some(was) => was != *sides,
+            let (sides, first) = match live.sides {
+                Sides::Shared => (sides.filter(|&sides| sides != (1.0, 0.0)), true),
+                Sides::Own { set } => (
+                    Some(sides.unwrap_or((1.0, 0.0))).filter(|&sides| set != Some(sides)),
+                    false,
+                ),
             };
-            if let Some(sides) = sides.filter(changes) {
-                let (stood, all) = drawing.sides(begun.spawned(), !live.own_materials, sides);
-                live.own_materials |= stood;
-                if all {
-                    live.sides = Some(sides);
-                }
+            if let Some(sides) = sides {
+                live.sides = match drawing.sides(begun.spawned(), first, sides) {
+                    fx_model::SidesSet::Waiting => live.sides,
+                    fx_model::SidesSet::Partly => Sides::Own { set: None },
+                    fx_model::SidesSet::All => Sides::Own { set: Some(sides) },
+                };
             }
             begun.light(&room_light, &globals, dt);
             begun
