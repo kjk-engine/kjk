@@ -8,7 +8,8 @@
 //!   the distance to the nearest solid surface in each direction. They are
 //!   the sun and the lamps a look file marks with `[[beam]]`. The maps are
 //!   drawn on the CPU from the area's rooms', doors' and placeables' meshes
-//!   when the area loads, as the rain map is (`rain.rs`). They hold what
+//!   on the loader thread, as the rain map is (`rain.rs`), and uploaded only
+//!   while Volumetrics is at High or Ultra (`make_maps`). They hold what
 //!   stands still, so a character does not cut a beam this way. An aimed
 //!   lamp gets one map along its aim. A lamp that shines every way gets six,
 //!   one for each side of a cube. The sun gets one map that looks down its
@@ -198,11 +199,7 @@ impl Face {
     }
 }
 
-/// What a set of beam maps was made for: the area load, the fitted
-/// lights' count, the marks, the sun and the beams' cone.
-type MadeFor = (u32, usize, Vec<BeamMark>, Option<Vec3>, f32, f32);
-
-/// The area's beam maps, made when it loads.
+/// The area's beam maps, while the grid uses them (`make_maps`).
 #[derive(Resource, Default)]
 pub struct BeamMaps {
     /// The places in `FittedVolumeLights` of the lights that have maps, in
@@ -212,18 +209,10 @@ pub struct BeamMaps {
     pub air: Vec<AirLight>,
     /// For each of `lights`, how bright its own glow stays (`BeamMark::glow`).
     pub glow: Vec<f32>,
-    /// For each of `lights`, its first face, how many it has, and 1 when they
-    /// stand along its line.
-    slots: Vec<UVec3>,
-    faces: Vec<Face>,
-    /// The sun's face, if it has one.
-    sun_face: Option<u32>,
-    /// Every face's map, kept for the steam, which is lit on the CPU
-    /// (`BeamMaps::lit`).
-    depths: Vec<f32>,
-    /// The area load, the fitted lights' count, the marks, the sun and the
-    /// beams' cone the maps were made for.
-    made_for: Option<MadeFor>,
+    /// The maps' faces and depths, as the loader or `make_maps` drew them.
+    built: Option<std::sync::Arc<Built>>,
+    /// The area load and what the maps were drawn from.
+    made_for: Option<(u32, BuiltKey)>,
     /// Incremented whenever the maps are rebuilt, so callers can cache
     /// `FogBeamFrame` and avoid re-packing and re-uploading every frame.
     pub generation: u64,
@@ -251,7 +240,7 @@ impl Plugin for FogBeamsPlugin {
             .init_resource::<FogBeamFrame>()
             .add_plugins(ExtractResourcePlugin::<FogBeamFrame>::default())
             .add_systems(Startup, |mut images: ResMut<Assets<Image>>| {
-                let _ = images.insert(&BEAM_MAPS, map_image(1, vec![OPEN]));
+                let _ = images.insert(&BEAM_MAPS, map_image(1, &[OPEN]));
             })
             .add_systems(
                 Update,
@@ -263,7 +252,7 @@ impl Plugin for FogBeamsPlugin {
     }
 }
 
-fn map_image(layers: usize, depths: Vec<f32>) -> Image {
+fn map_image(layers: usize, depths: &[f32]) -> Image {
     let size = if layers == 1 && depths.len() == 1 {
         1
     } else {
@@ -289,79 +278,76 @@ fn map_image(layers: usize, depths: Vec<f32>) -> Image {
     image
 }
 
-/// Makes the maps again when the area, its lights or its look change.
-#[allow(clippy::too_many_arguments)]
-fn make_maps(
-    scene: Option<Res<crate::scene::SceneContent>>,
-    fitted: Res<FittedVolumeLights>,
-    grid: Res<crate::fog_grid::FogGridArea>,
-    mut maps: ResMut<BeamMaps>,
-    mut images: ResMut<Assets<Image>>,
-    mut marks: Local<(u32, Vec<BeamMark>)>,
-    mut switches: Local<Option<(bool, bool)>>,
-) {
-    let Some(scene) = scene else { return };
-    // `KJK_FOG_BEAMS` and `KJK_FOG_GRID` can change while the game runs
-    // (`live_env`), as between a benchmark's variants.
-    let now = (
-        switched_off(),
-        grid.look.is_some() && !crate::fog_grid::switched_off(),
-    );
-    let switched = *switches != Some(now);
-    *switches = Some(now);
-    if !(switched || fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
-        return;
-    }
-    let Some(tuning) = grid.tuning() else {
-        if maps.made_for.is_some() {
-            let next_gen = maps.generation.wrapping_add(1);
-            *maps = BeamMaps {
-                generation: next_gen,
-                ..default()
-            };
-            let _ = images.insert(&BEAM_MAPS, map_image(1, vec![OPEN]));
-        }
-        return;
-    };
-    if marks.0 != grid.generation {
-        *marks = (
-            grid.generation,
-            scene
-                .0
-                .look
-                .as_deref()
-                .map_or_else(Vec::new, |look| parse_marks(&look.table)),
-        );
-    }
-    let sun = scene
-        .0
+/// The beam maps of an area, drawn on the loader thread
+/// (`prebuild`), or on the main thread when the area's lights, marks or
+/// grid change while it is loaded.
+pub struct Built {
+    lights: Vec<usize>,
+    air: Vec<AirLight>,
+    glow: Vec<f32>,
+    slots: Vec<UVec3>,
+    faces: Vec<Face>,
+    sun_face: Option<u32>,
+    depths: Vec<f32>,
+    /// What the maps were made for, without the area load.
+    key: BuiltKey,
+}
+
+/// What a set of beam maps was drawn from: the fitted lights' count, the
+/// marks, the sun and the beams' cone and reach.
+type BuiltKey = (usize, Vec<BeamMark>, Option<Vec3>, f32, f32);
+
+/// The sun of `scene` that the sun's map looks down from, if it has one.
+fn scene_sun(scene: &LoadedScene) -> Option<Vec3> {
+    scene
         .probes
         .sun
         .as_ref()
         .filter(|sun| sun.colour.max_element() > 0.0)
         .map(|sun| sun.way.normalize_or_zero())
-        .filter(|way| way.length_squared() > 0.5);
-    let made_for = (
-        grid.generation,
-        fitted.0.len(),
-        marks.1.clone(),
+        .filter(|way| way.length_squared() > 0.5)
+}
+
+/// Draws the beam maps of a loaded area on the loader thread, when its look
+/// file has a fog grid and its fitted lights were made there too
+/// (`viewer::LoadedScene::beams`). The main thread then only uploads them
+/// (`make_maps`).
+pub fn prebuild(scene: &LoadedScene) -> Option<std::sync::Arc<Built>> {
+    if switched_off() || crate::fog_grid::switched_off() {
+        return None;
+    }
+    let look = scene.look.as_deref()?;
+    let tuning = crate::look_file::Look::area(Some(look))?.fog_grid.clone()?;
+    let fitted = &scene.fitted_lights.as_ref()?.placed;
+    let marks = parse_marks(&look.table);
+    let built = build(scene, fitted, &marks, &tuning);
+    Some(std::sync::Arc::new(built))
+}
+
+/// Draws the maps of the lights in `fitted` that `marks` chooses.
+fn build(
+    scene: &LoadedScene,
+    fitted: &[crate::fitted_lights::GridLight],
+    marks: &[BeamMark],
+    tuning: &crate::fog_grid::FogGridLook,
+) -> Built {
+    let started = std::time::Instant::now();
+    let sun = scene_sun(scene);
+    let key = (
+        fitted.len(),
+        marks.to_vec(),
         sun,
         tuning.beam_cone,
         tuning.reach,
     );
-    if maps.made_for.as_ref() == Some(&made_for) || switched_off() {
-        return;
-    }
-    let started = std::time::Instant::now();
-
     let mut chosen: Vec<(usize, AirLight, f32)> = Vec::new();
-    for (i, light) in fitted.0.iter().enumerate() {
+    for (i, light) in fitted.iter().enumerate() {
         if chosen.len() >= MAX_BEAMS {
             continue;
         }
         let pos = light.position_radius.truncate();
         let aimed = light.aim.w > 0.0;
-        let Some(mark) = marks.1.iter().find(|mark| {
+        let Some(mark) = marks.iter().find(|mark| {
             (aimed || !mark.aimed) && mark.at.distance_squared(pos) <= mark.within * mark.within
         }) else {
             continue;
@@ -476,8 +462,12 @@ fn make_maps(
         );
     }
 
-    let tris = solid_triangles(&scene.0);
+    // Without a face to draw, the area's triangles are not collected.
     let mut sun_face = None;
+    let mut tris = Vec::new();
+    if !faces.is_empty() || (sun.is_some() && faces.len() < MAX_FACES) {
+        tris = solid_triangles(scene);
+    }
     if let Some(way) = sun
         && faces.len() < MAX_FACES
         && let Some(face) = sun_face_for(&tris, way)
@@ -487,16 +477,9 @@ fn make_maps(
     }
 
     let depths = draw_faces(&faces, &tris);
-    let layers = faces.len();
     if let Some(dir) = std::env::var_os("KJK_FOG_BEAMS_DUMP") {
         dump(std::path::Path::new(&dir), &faces, &depths);
     }
-    let image = if layers == 0 {
-        map_image(1, vec![OPEN])
-    } else {
-        map_image(layers, depths.clone())
-    };
-    let _ = images.insert(&BEAM_MAPS, image);
     info!(
         "fog beams: {} lights and {} with {} faces of {MAP_SIZE} texels from {} triangles, made in {:.1} ms",
         lights.len(),
@@ -505,12 +488,11 @@ fn make_maps(
         } else {
             "no sun"
         },
-        layers,
+        faces.len(),
         tris.len(),
         started.elapsed().as_secs_f64() * 1000.0
     );
-    let next_gen = maps.generation.wrapping_add(1);
-    *maps = BeamMaps {
+    Built {
         lights,
         air,
         glow,
@@ -518,6 +500,94 @@ fn make_maps(
         faces,
         sun_face,
         depths,
+        key,
+    }
+}
+
+/// Puts the area's beam maps in place when the area, its lights, its look
+/// or the Volumetrics setting change. The maps are drawn on the loader
+/// thread (`prebuild`). They are uploaded only while the grid uses them, at
+/// Volumetrics High or Ultra, and drawn here only when the lights, the
+/// marks or the grid's tuning no longer match what the loader drew.
+#[allow(clippy::too_many_arguments)]
+fn make_maps(
+    scene: Option<Res<crate::scene::SceneContent>>,
+    fitted: Res<FittedVolumeLights>,
+    grid: Res<crate::fog_grid::FogGridArea>,
+    visual: Option<Res<crate::visual_settings::VisualSettings>>,
+    mut maps: ResMut<BeamMaps>,
+    mut images: ResMut<Assets<Image>>,
+    mut marks: Local<(u32, Vec<BeamMark>)>,
+    mut switches: Local<Option<(bool, bool, bool)>>,
+) {
+    let Some(scene) = scene else { return };
+    // `KJK_FOG_BEAMS`, `KJK_FOG_GRID` and the Volumetrics setting can
+    // change while the game runs (`live_env`), as between a benchmark's
+    // variants.
+    let quality = crate::visual_settings::active(visual.as_deref()).volumetrics_quality;
+    let used = matches!(
+        quality,
+        VolumetricsQuality::High | VolumetricsQuality::Ultra
+    );
+    let now = (
+        switched_off(),
+        grid.look.is_some() && !crate::fog_grid::switched_off(),
+        used,
+    );
+    let switched = *switches != Some(now);
+    *switches = Some(now);
+    if !(switched || fitted.is_changed() || grid.is_changed() || scene.is_changed()) {
+        return;
+    }
+    let tuning = grid.tuning().filter(|_| used && !switched_off());
+    let Some(tuning) = tuning else {
+        if maps.made_for.is_some() {
+            let next_gen = maps.generation.wrapping_add(1);
+            *maps = BeamMaps {
+                generation: next_gen,
+                ..default()
+            };
+            let _ = images.insert(&BEAM_MAPS, map_image(1, &[OPEN]));
+        }
+        return;
+    };
+    if marks.0 != grid.generation {
+        *marks = (
+            grid.generation,
+            scene
+                .0
+                .look
+                .as_deref()
+                .map_or_else(Vec::new, |look| parse_marks(&look.table)),
+        );
+    }
+    let key: BuiltKey = (
+        fitted.0.len(),
+        marks.1.clone(),
+        scene_sun(&scene.0),
+        tuning.beam_cone,
+        tuning.reach,
+    );
+    let made_for = (grid.generation, key);
+    if maps.made_for.as_ref() == Some(&made_for) {
+        return;
+    }
+    let built = match scene.0.beams.as_ref().filter(|built| built.key == made_for.1) {
+        Some(built) => std::sync::Arc::clone(built),
+        None => std::sync::Arc::new(build(&scene.0, &fitted.0, &marks.1, &tuning)),
+    };
+    let image = if built.faces.is_empty() {
+        map_image(1, &[OPEN])
+    } else {
+        map_image(built.faces.len(), &built.depths)
+    };
+    let _ = images.insert(&BEAM_MAPS, image);
+    let next_gen = maps.generation.wrapping_add(1);
+    *maps = BeamMaps {
+        lights: built.lights.clone(),
+        air: built.air.clone(),
+        glow: built.glow.clone(),
+        built: Some(built),
         made_for: Some(made_for),
         generation: next_gen,
     };
@@ -528,6 +598,15 @@ impl BeamMaps {
     /// as `fog_grid.wesl`'s `beam_lit` gives it. `along` is where on the
     /// light's line its light comes from, and `half_length` half the line.
     pub(crate) fn lit(&self, k: usize, p: Vec3, along: f32, half_length: f32) -> f32 {
+        let Some(built) = self.built.as_deref() else {
+            return 1.0;
+        };
+        built.lit(k, p, along, half_length)
+    }
+}
+
+impl Built {
+    fn lit(&self, k: usize, p: Vec3, along: f32, half_length: f32) -> f32 {
         let Some(slot) = self.slots.get(k) else {
             return 1.0;
         };
@@ -854,22 +933,25 @@ pub(crate) fn frame(maps: &BeamMaps, quality: VolumetricsQuality, traced: bool) 
     let rays = beams && quality == VolumetricsQuality::Ultra && traced;
     let lights = if beams { maps.lights.len() } else { 0 };
     let mut bytes: Vec<u8> = Vec::with_capacity(UNIFORM_BYTES);
-    let sun = if beams {
-        maps.sun_face.map_or(0, |f| f + 1)
-    } else {
-        0
+    let built = maps.built.as_deref();
+    let sun = match built {
+        Some(built) if beams => built.sun_face.map_or(0, |f| f + 1),
+        _ => 0,
     };
     for word in [lights as u32, u32::from(rays), sun, MAP_SIZE as u32] {
         bytes.extend_from_slice(&word.to_le_bytes());
     }
     for k in 0..MAX_BEAMS {
-        let slot = maps.slots.get(k).copied().unwrap_or(UVec3::ZERO);
+        let slot = built
+            .and_then(|built| built.slots.get(k).copied())
+            .unwrap_or(UVec3::ZERO);
         for word in [slot.x, slot.y, slot.z, 0] {
             bytes.extend_from_slice(&word.to_le_bytes());
         }
     }
     for k in 0..MAX_FACES {
-        let (matrix, info) = maps.faces.get(k).map_or((Mat4::IDENTITY, Vec4::ZERO), |f| {
+        let face = built.and_then(|built| built.faces.get(k));
+        let (matrix, info) = face.map_or((Mat4::IDENTITY, Vec4::ZERO), |f| {
             (
                 f.from_world,
                 Vec4::new(f.scale, f32::from(u8::from(f.ortho)), f.near, f.far),
