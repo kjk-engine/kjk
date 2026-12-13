@@ -49,6 +49,11 @@ pub struct Placed {
     /// template, its tag or its place. The original game's own data for
     /// the module does not have it as it is.
     pub mod_added: bool,
+    /// Whether the mod put the placement where the original game's data
+    /// has no placement of its kind and tag. A saved object that stands
+    /// there shows that the save's game had the mod's version of the
+    /// module. A placement whose template alone the mod changed is not one.
+    pub mod_placed: bool,
     /// Whether kjk's own encounter overrides added the placement. The
     /// original games never had it.
     pub kjk_added: bool,
@@ -70,6 +75,11 @@ pub struct ModuleFacts {
     /// The module's entry point (`Mod_Entry_X` and the rest): a place in
     /// metres and a facing in degrees.
     pub entry: ([f32; 3], f32),
+    /// The layer the area's `.git` comes from when it is not the original
+    /// game's own archive of the module, such as
+    /// `workshop/485537937/modules/203tel.mod`. Its placements are then
+    /// compared with the original game's (`Placed::mod_added`).
+    pub layer: Option<String>,
 }
 
 /// A creature template, as an import finds a companion's, or the template
@@ -106,6 +116,17 @@ const OBJECT_TYPES: [(ObjectKind, ResType); 3] = [
     (ObjectKind::Store, ResType::UTM),
     (ObjectKind::Waypoint, ResType::UTW),
 ];
+
+/// What kjk's install shows of its mods besides its globals and its
+/// modules.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sources {
+    /// The Steam Workshop items kjk loads, by id, in their load order.
+    pub workshop: Vec<u64>,
+    /// The compiled scripts in the override folders whose names start as a
+    /// known mod names its own (`mods::Known::prefix`), lowercase.
+    pub scripts: Vec<String>,
+}
 
 /// The rows of tables a save names by number, as the install has them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -170,6 +191,9 @@ pub struct Install {
     /// The placeable appearance of each `bodybag.2da` row, a backpack where
     /// a row has none. A saved body bag has only its appearance.
     pub bags: Vec<u16>,
+    /// What the install shows of its mods besides its globals and its
+    /// modules (`mods::Fingerprint::of_install`).
+    pub sources: Sources,
     library: Box<dyn Library>,
     kept: Mutex<Kept>,
     creatures: OnceLock<Vec<CreatureTemplate>>,
@@ -203,6 +227,7 @@ impl Install {
             rows,
             tables,
             bags: Vec::new(),
+            sources: Sources::default(),
             library,
             kept: Mutex::new(Kept::default()),
             creatures: OnceLock::new(),
@@ -267,6 +292,14 @@ impl Install {
                 })
                 .collect()
         });
+        let sources = Sources {
+            workshop: index.workshop().iter().map(|item| item.id).collect(),
+            scripts: source
+                .override_names(ResType::NCS)
+                .into_iter()
+                .filter(|name| crate::mods::Known::by_prefix(game, name).is_some())
+                .collect(),
+        };
         let install = Install::new(
             game,
             session::global_catalog(&source),
@@ -278,7 +311,16 @@ impl Install {
             tables,
             Box::new(Disk { game, index, base }),
         );
-        Ok(Install { bags, ..install })
+        Ok(Install {
+            bags,
+            sources,
+            ..install
+        })
+    }
+
+    /// The known mods the install has, and the evidence for each.
+    pub fn fingerprint(&self) -> crate::mods::Fingerprint {
+        crate::mods::Fingerprint::of_install(self)
     }
 
     /// `k1` or `tsl`.
@@ -396,16 +438,17 @@ impl Disk {
             .map_err(|error| error.to_string())
     }
 
-    /// The placements of the stock module archive `modules/<module>.rim`'s
-    /// area `area`, when the area kjk reads comes from somewhere else (a
-    /// mod). `None` when it is the stock one, or when the install has no
-    /// stock archive of the module.
-    fn stock(&self, resolver: &Resolver, module: &str, area: &str) -> Option<Vec<Stock>> {
+    /// The layer area `area`'s `.git` comes from and the placements of the
+    /// stock module archive `modules/<module>.rim`'s area, when the area kjk
+    /// reads comes from somewhere else (a mod). `None` when it is the stock
+    /// one, or when the install has no stock archive of the module.
+    fn stock(&self, resolver: &Resolver, module: &str, area: &str) -> Option<(String, Vec<Stock>)> {
         let rim = format!("modules/{module}.rim");
         let winner = resolver.find(area, ResType::GIT)?;
         if winner.layer.name.eq_ignore_ascii_case(&rim) {
             return None;
         }
+        let layer = winner.layer.name.to_ascii_lowercase();
         let bytes = std::fs::read(self.index.get(&rim)?).ok()?;
         let archive = fmt_odyssey::rim::Rim::parse(&bytes).ok()?;
         let entry = archive.entries.iter().find(|entry| {
@@ -414,7 +457,7 @@ impl Disk {
         let start = usize::try_from(entry.offset).ok()?;
         let end = start.checked_add(usize::try_from(entry.size).ok()?)?;
         let git = Gff::parse(bytes.get(start..end)?).ok()?;
-        Some(stock_placements(&git.root))
+        Some((layer, stock_placements(&git.root, self.game)))
     }
 }
 
@@ -434,31 +477,43 @@ const GIT_LISTS: [(ObjectKind, &str); 8] = [
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Stock {
     pub kind: ObjectKind,
-    /// `TemplateResRef`, lowercase.
+    /// `TemplateResRef`, or a store's `ResRef`, lowercase.
     pub template: String,
-    /// `Tag`, lowercase, where the GIT entry has one. Creatures' entries
-    /// have none, because their tag comes from the template.
+    /// `Tag`, lowercase, when the game takes the placement's tag from the
+    /// GIT entry. It does so for waypoints, and for doors in KOTOR 2. Every
+    /// other placement takes its tag from its template, whatever its entry
+    /// writes (`asset_odyssey::module`).
     pub tag: Option<String>,
     pub position: [f32; 3],
 }
 
 impl Stock {
     /// Whether `placed` is this stock placement as the original game has
-    /// it: the same kind, template and tag, at the same place on the
-    /// ground. The height is left out, because kjk may set an object on
-    /// the floor below it.
+    /// it: the same kind and template, the same tag when the entry sets
+    /// it, at the same place on the ground. The height is left out,
+    /// because kjk may set an object on the floor below it.
     fn is(&self, placed: &sim::module::ObjectData) -> bool {
-        let [x, y, _] = sim::math::sub(self.position, placed.position);
-        self.kind == placed.kind
-            && self.template == fmt_odyssey::resref_of(&placed.template)
+        self.template == fmt_odyssey::resref_of(&placed.template)
             && self.tag.as_ref().is_none_or(|tag| *tag == placed.tag)
-            && x.hypot(y) <= SAME_PLACE_M
+            && self.at(placed)
+    }
+
+    /// Whether this stock placement stands where `placed` stands, of the
+    /// same kind, and with the same tag or the same template.
+    fn at(&self, placed: &sim::module::ObjectData) -> bool {
+        let [x, y, _] = sim::math::sub(self.position, placed.position);
+        let named = self.tag.as_deref() == Some(placed.tag.as_str())
+            || self.template == fmt_odyssey::resref_of(&placed.template);
+        self.kind == placed.kind && named && x.hypot(y) <= SAME_PLACE_M
     }
 }
 
-/// Every placement of a GIT.
-pub(crate) fn stock_placements(git: &GffStruct) -> Vec<Stock> {
+/// Every placement of a GIT of `game`.
+pub(crate) fn stock_placements(git: &GffStruct, game: Game) -> Vec<Stock> {
     let lower = |text: String| text.to_ascii_lowercase();
+    let tagged = move |kind: ObjectKind| {
+        kind == ObjectKind::Waypoint || (kind == ObjectKind::Door && game == Game::Kotor2)
+    };
     GIT_LISTS
         .iter()
         .flat_map(|&(kind, list)| {
@@ -466,9 +521,11 @@ pub(crate) fn stock_placements(git: &GffStruct) -> Vec<Stock> {
                 kind,
                 template: entry
                     .resref("TemplateResRef")
+                    .or_else(|| entry.resref("ResRef"))
                     .map_or_else(String::new, lower),
                 tag: entry
                     .bytes("Tag")
+                    .filter(|_| tagged(kind))
                     .map(|tag| lower(fmt_odyssey::code_page(tag))),
                 position: git_position(entry),
             })
@@ -525,9 +582,11 @@ impl Library for Disk {
                             .clone()
                     })
                     .flatten();
-                let mod_added = stock
-                    .as_ref()
-                    .is_some_and(|stock| !stock.iter().any(|stock| stock.is(&facts)));
+                let stock = stock.as_ref().map(|(_, stock)| stock);
+                let mod_added =
+                    stock.is_some_and(|stock| !stock.iter().any(|stock| stock.is(&facts)));
+                let mod_placed =
+                    stock.is_some_and(|stock| !stock.iter().any(|stock| stock.at(&facts)));
                 Placed {
                     kind: facts.kind,
                     template: facts.template.clone(),
@@ -546,6 +605,7 @@ impl Library for Disk {
                         .and_then(|utc| small(utc.int("Appearance_Type"))),
                     faction: utc.as_ref().and_then(|utc| small(utc.int("FactionID"))),
                     mod_added: mod_added && number < own,
+                    mod_placed: mod_placed && number < own,
                     kjk_added: number >= own,
                 }
             })
@@ -557,6 +617,7 @@ impl Library for Disk {
             unescapable: data.unescapable,
             disable_transit: data.disable_transit,
             entry: (data.entry.position, data.entry.yaw),
+            layer: stock.map(|(layer, _)| layer),
         })
     }
 

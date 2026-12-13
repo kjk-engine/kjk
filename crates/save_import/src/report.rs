@@ -5,6 +5,8 @@
 
 use std::fmt;
 
+use crate::mods::{Known, Version, listed};
+
 /// Why an import is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -23,11 +25,27 @@ pub enum Refusal {
     /// The save names no module the party is in, and none can be told.
     NoModule,
     /// The module the party is in is not in kjk's install. The mod that
-    /// probably adds it is named where it is known.
+    /// adds it is named where it is known, and with it the mod that mod
+    /// needs when kjk's install lacks that too.
     MissingModule {
         module: String,
-        by: Option<&'static str>,
+        by: Option<Known>,
+        needs: Option<Known>,
     },
+}
+
+/// What a player does to bring mod `by` into kjk, as the end of a
+/// sentence: where to install it.
+fn install_advice(by: Known) -> String {
+    let workshop = if by.on_workshop() {
+        ", or subscribe to it on the Steam Workshop"
+    } else {
+        ""
+    };
+    format!(
+        "install {} into the game folder kjk uses{workshop}, then import the save again.",
+        by.short()
+    )
 }
 
 impl fmt::Display for Refusal {
@@ -55,18 +73,35 @@ impl fmt::Display for Refusal {
                 f,
                 "The save does not say which area the party is in, and kjk could not work it out."
             ),
-            Refusal::MissingModule { module, by } => {
+            Refusal::MissingModule { module, by, needs } => {
                 write!(
                     f,
                     "The party is in the module {module}, and kjk's install of the game does not have it."
                 )?;
-                if let Some(by) = by {
-                    write!(
+                match by {
+                    Some(by) => {
+                        write!(
+                            f,
+                            " The module comes from {}. {}",
+                            by.name(),
+                            capital(&install_advice(*by))
+                        )?;
+                        if let Some(needs) = needs {
+                            write!(
+                                f,
+                                " {} needs {}, which kjk's install does not have either. Install {} first.",
+                                by.short(),
+                                needs.name(),
+                                needs.short()
+                            )?;
+                        }
+                        Ok(())
+                    }
+                    None => write!(
                         f,
-                        " It probably comes from {by}. Install {by} into the game folder kjk uses, then import the save again."
-                    )?;
+                        " The module probably comes from a mod that the save's game had. Install that mod into the game folder kjk uses, then import the save again."
+                    ),
                 }
-                Ok(())
             }
         }
     }
@@ -184,6 +219,12 @@ pub enum Fact {
     // What was lost.
     /// Globals the install does not declare and no known mod adds.
     UndeclaredGlobals { names: Vec<String> },
+    /// Visited modules that kjk's install does not have, and the known mod
+    /// that adds them.
+    MissingModules {
+        by: Option<Known>,
+        modules: Vec<String>,
+    },
     /// An item with no template in the install. A plot item gets a warning.
     /// One fact covers every copy with the tag.
     UnknownItem {
@@ -208,15 +249,21 @@ pub enum Fact {
     NoScreenshot,
     /// Effects other than those of equipped items and innate ones.
     Effects { count: usize },
-    /// Pending events of a module.
-    Events { module: String, count: usize },
-    /// Items lying on the floor of a module.
-    FloorItems { module: String, count: usize },
-    /// Objects that scripts made in a module whose template kjk's install
-    /// lacks: how many, and their tags.
-    Unmade {
+    /// Pending events: how many the module the party is in has, and how
+    /// many the modules the party has left have, with those modules.
+    Events {
         module: String,
+        current: usize,
+        left: usize,
+        modules: Vec<String>,
+    },
+    /// Items lying on the floor, and the modules they lie in.
+    FloorItems { count: usize, modules: Vec<String> },
+    /// Objects that scripts made whose template kjk's install lacks: how
+    /// many, the modules they are in, and their tags.
+    Unmade {
         count: usize,
+        modules: Vec<String>,
         tags: Vec<String>,
     },
     /// Creatures of modules the party has left that were hurt, had moved or
@@ -257,23 +304,48 @@ pub enum Fact {
     },
 
     // Mods.
-    /// Globals of a mod the save's game had and kjk's install lacks, by
-    /// name.
+    /// The save's game had a known mod that kjk's install does not have:
+    /// the mod's globals, which were left out, and the game's own globals
+    /// it renamed, which start unset.
     SaveMod {
-        by: &'static str,
-        names: Vec<String>,
+        by: Known,
+        version: Version,
+        globals: Vec<String>,
+        renamed: Vec<String>,
     },
-    /// Globals the install declares and the save lacks: a mod in kjk's
-    /// install that the save's game did not have, or had in an older
-    /// version (`older`), where the mod is known.
+    /// kjk's install has a known mod that the save does not show, and how
+    /// many of the mod's globals start unset.
     InstallMod {
-        by: Option<&'static str>,
+        by: Known,
+        version: Version,
         globals: usize,
-        older: bool,
     },
-    /// Placements a mod in kjk's install added to a module, or whose
-    /// template, tag or place it changed. They are never marked destroyed.
-    ModPlacements { module: String, count: usize },
+    /// The save's game and kjk's install have a known mod in different
+    /// versions: the install's globals of the mod that the save lacks,
+    /// which start unset, and the save's that the install lacks, which were
+    /// left out.
+    ModVersions {
+        by: Known,
+        save: Version,
+        install: Version,
+        unset: Vec<String>,
+        left_out: Vec<String>,
+    },
+    /// The save's game and kjk's install have a known mod in the same
+    /// version.
+    ModsMatch { by: Known, version: Version },
+    /// Globals the install declares that the save lacks and that no known
+    /// mod adds.
+    UnknownInstallGlobals { count: usize },
+    /// Placements that a mod in kjk's install added, or whose template, tag
+    /// or place it changed, in modules where the save's game did not have
+    /// the mod's version: the mod where it is known, the modules and how
+    /// many placements. They are never marked destroyed.
+    ModPlacements {
+        by: Option<Known>,
+        modules: Vec<String>,
+        count: usize,
+    },
 }
 
 impl Fact {
@@ -295,22 +367,78 @@ impl Fact {
             | Arrival { .. }
             | NoSaveInfo { .. }
             | UnsureCreature { .. } => Group::Approximate,
-            SaveMod { .. } | InstallMod { .. } | ModPlacements { .. } => Group::Mods,
+            SaveMod { .. }
+            | InstallMod { .. }
+            | ModVersions { .. }
+            | ModsMatch { .. }
+            | UnknownInstallGlobals { .. }
+            | ModPlacements { .. }
+            | MissingModules { by: Some(_), .. } => Group::Mods,
             _ => Group::NotBroughtOver,
         }
     }
 
     /// Whether the player should be warned of it before importing.
     pub fn warning(&self) -> bool {
-        matches!(
-            self,
-            Fact::UnknownItem { plot: true, .. }
-                | Fact::NoInventory { .. }
-                | Fact::CompanionLeftOut { .. }
-                | Fact::PartlyReset { .. }
-                | Fact::InstallMod { .. }
-                | Fact::Combat
-        )
+        match self {
+            Fact::ModVersions {
+                unset, left_out, ..
+            } => !unset.is_empty() || !left_out.is_empty(),
+            _ => matches!(
+                self,
+                Fact::UnknownItem { plot: true, .. }
+                    | Fact::NoInventory { .. }
+                    | Fact::CompanionLeftOut { .. }
+                    | Fact::PartlyReset { .. }
+                    | Fact::SaveMod { .. }
+                    | Fact::InstallMod { .. }
+                    | Fact::UnknownInstallGlobals { .. }
+                    | Fact::Combat
+            ),
+        }
+    }
+}
+
+/// TSLRCM's own advice on saves, from its readme.
+const TSLRCM_ADVICE: &str = "TSLRCM's readme gives this advice. \"You cannot use savegames made with vanilla Sith Lords or TSLRCM 1.8.2 or lower.\" The same readme says that saves made with TSLRCM 1.8.3 or later can be used, although some fixes may not take effect.";
+
+/// `name` and its version in words, where the version is told.
+fn with_version(name: &str, version: Version) -> String {
+    match version.words() {
+        Some(words) => format!("{name} {words}"),
+        None => name.to_string(),
+    }
+}
+
+/// The most globals of a known mod a line of the report names. A save made
+/// with a whole mod the install lacks has dozens of them, and their names
+/// tell the player nothing the mod's name does not.
+const NAMED_GLOBALS: usize = 10;
+
+/// The sentence that names the globals `names`, after a space, or nothing
+/// when there are more than `NAMED_GLOBALS` of them.
+fn named_globals(names: &[String]) -> String {
+    match names {
+        [only] => format!(" Its name is {only}."),
+        _ if names.len() > NAMED_GLOBALS => String::new(),
+        _ => format!(" Their names are {}.", listed(names)),
+    }
+}
+
+/// `text` with its first letter in capitals, to begin a sentence.
+fn capital(text: &str) -> String {
+    let mut letters = text.chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => String::new(),
+    }
+}
+
+/// "the module a" or "the modules a and b".
+fn the_modules(modules: &[String]) -> String {
+    match modules {
+        [only] => format!("the module {only}"),
+        _ => format!("the modules {}", listed(modules)),
     }
 }
 
@@ -538,31 +666,79 @@ impl fmt::Display for Fact {
                 n(*count, "effect that was", "effects that were"),
                 verb(*count, "ends", "end"),
             ),
-            Events { module, count } => write!(
+            Events {
+                module,
+                current,
+                left,
+                modules,
+            } => {
+                if *current > 0 {
+                    write!(
+                        f,
+                        "{} of the module {module}, where the party is, {} not brought over. ",
+                        n(*current, "pending event", "pending events"),
+                        verb(*current, "was", "were"),
+                    )?;
+                }
+                if *left > 0 {
+                    write!(
+                        f,
+                        "{} of {} the party has left {} not brought over. The original game runs those when the party returns. ",
+                        n(*left, "pending event", "pending events"),
+                        the_modules(modules),
+                        verb(*left, "was", "were"),
+                    )?;
+                }
+                write!(
+                    f,
+                    "A timed event that was about to happen, such as a reinforcement wave, may not happen. Saving in a quiet place avoids this."
+                )
+            }
+            FloorItems { count, modules } => write!(
                 f,
-                "{} of the module {module} {} not brought over. A timed event that was about to happen, such as a reinforcement wave, may not happen. Saving in a quiet place avoids this.",
-                n(*count, "pending event", "pending events"),
-                verb(*count, "was", "were"),
-            ),
-            FloorItems { module, count } => write!(
-                f,
-                "{} on the floor of the module {module} {} gone.",
+                "{} on the floor of {} {} gone.",
                 n(*count, "item lying", "items lying"),
+                the_modules(modules),
                 verb(*count, "is", "are"),
             ),
             Unmade {
-                module,
                 count,
+                modules,
                 tags,
             } => write!(
                 f,
-                "{} that scripts made in the module {module} {} left out, because kjk's install has no template with {} tag. The {} {}.",
+                "{} that scripts made in {} {} left out, because kjk's install has no template with {} tag. The {} {}.",
                 n(*count, "object", "objects"),
+                the_modules(modules),
                 verb(*count, "was", "were"),
                 verb(*count, "its", "their"),
                 verb(tags.len(), "tag is", "tags are"),
-                tags.join(", "),
+                listed(tags),
             ),
+            MissingModules { by, modules } => {
+                let one = modules.len() == 1;
+                write!(
+                    f,
+                    "{} {} left out, because kjk's install does not have {}.",
+                    capital(&the_modules(modules)),
+                    verb(modules.len(), "was", "were"),
+                    verb(modules.len(), "it", "them"),
+                )?;
+                match by {
+                    Some(by) => write!(
+                        f,
+                        " {} from {}. To keep what the party did there, {}",
+                        if one { "It comes" } else { "They come" },
+                        by.name(),
+                        install_advice(*by)
+                    ),
+                    None => write!(
+                        f,
+                        " A mod that the save's game had probably added {}. To keep what the party did there, install that mod into the game folder kjk uses, then import the save again.",
+                        verb(modules.len(), "it", "them"),
+                    ),
+                }
+            }
             LeftCreatures { count } => write!(
                 f,
                 "{} in modules the party has left {} hurt, had moved or had changed sides. kjk does not keep this for a module the party has left, so {} {} at {} place with full health and on {} first side.",
@@ -641,51 +817,145 @@ impl fmt::Display for Fact {
                 f,
                 "Row {row} of {table}.2da, used by {of}, is not in kjk's install. It was left out. The install may have a mod that the save's game did not have, or the reverse."
             ),
-            SaveMod { by, names } => write!(
-                f,
-                "The save's game had {by}, which kjk's install does not have. The save has {} of the mod, which {} left out. {} {}. What the mod added to the game is missing.",
-                n(names.len(), "global", "globals"),
-                verb(names.len(), "was", "were"),
-                verb(names.len(), "Its name is", "Their names are"),
-                names.join(", ")
-            ),
-            InstallMod {
-                by: Some(by),
+            SaveMod {
+                by,
+                version,
                 globals,
-                older: true,
-            } => write!(
-                f,
-                "kjk's install has a newer version of {by} than the save's game had. The save lacks {globals} of the newer version's globals, and {} unset.",
-                verb(*globals, "it starts", "they start"),
-            ),
-            InstallMod {
-                by: Some(by),
-                globals,
-                older: false,
-            } => write!(
-                f,
-                "kjk's install has {by}, which the save's game did not have. The save lacks {globals} of its globals. Content the mod restores before the save's point in the story will not happen.{}",
-                if *by == crate::mods::TSLRCM {
-                    " TSLRCM's own readme says: \"You cannot use savegames made with vanilla Sith Lords or TSLRCM 1.8.2 or lower.\""
-                } else {
-                    ""
+                renamed,
+            } => {
+                write!(
+                    f,
+                    "The save's game had {}, and kjk's install does not have it.",
+                    with_version(by.name(), *version)
+                )?;
+                if !globals.is_empty() {
+                    write!(
+                        f,
+                        " The save has {} of {}, which {} left out.{}",
+                        n(globals.len(), "global", "globals"),
+                        by.short(),
+                        verb(globals.len(), "was", "were"),
+                        named_globals(globals)
+                    )?;
                 }
-            ),
+                if !renamed.is_empty() {
+                    write!(
+                        f,
+                        " {} renames {} of the game's own globals, so the save lacks them, and they start unset.{}",
+                        by.short(),
+                        renamed.len(),
+                        named_globals(renamed)
+                    )?;
+                }
+                write!(
+                    f,
+                    " Quests and scenes that {} adds or changes may not go on in kjk. To keep them, {}",
+                    by.short(),
+                    install_advice(*by)
+                )
+            }
             InstallMod {
-                by: None, globals, ..
-            } => write!(
+                by,
+                version,
+                globals,
+            } => {
+                write!(
+                    f,
+                    "kjk's install has {}, and the save does not show it.",
+                    with_version(by.name(), *version)
+                )?;
+                match (by, version) {
+                    (Known::K1cp, Version::K1cpSince110) => write!(
+                        f,
+                        " The save lacks the global {}, which K1CP added in version 1.10.0, so the save's game had no K1CP or a version older than 1.10.0. The global starts unset.",
+                        crate::mods::K1CP_XOR_SPAWNED
+                    )?,
+                    (Known::K1cp, _) => write!(
+                        f,
+                        " K1CP before version 1.10.0 adds no global, and none of the modules the save keeps names one of K1CP's scripts, templates or objects, so the save's game may not have had it."
+                    )?,
+                    _ if *globals > 0 => write!(
+                        f,
+                        " The save lacks {} of {}, and {} unset.",
+                        n(*globals, "global", "globals"),
+                        by.short(),
+                        verb(*globals, "it starts", "they start"),
+                    )?,
+                    _ => {}
+                }
+                write!(
+                    f,
+                    " What {} adds or changes before the save's point in the story will not happen.",
+                    by.short()
+                )?;
+                if *by == Known::Tslrcm {
+                    write!(f, " {TSLRCM_ADVICE}")?;
+                }
+                Ok(())
+            }
+            ModVersions {
+                by,
+                save,
+                install,
+                unset,
+                left_out,
+            } => {
+                write!(
+                    f,
+                    "The save's game had {}, and kjk's install has {}.",
+                    with_version(by.name(), *save),
+                    with_version("it", *install)
+                )?;
+                if !unset.is_empty() {
+                    write!(
+                        f,
+                        " The save lacks {} of {} that kjk's install declares, and {} unset.{}",
+                        n(unset.len(), "global", "globals"),
+                        by.short(),
+                        verb(unset.len(), "it starts", "they start"),
+                        named_globals(unset)
+                    )?;
+                }
+                if !left_out.is_empty() {
+                    write!(
+                        f,
+                        " kjk's install lacks {} of {} that the save has, and {} left out.{}",
+                        n(left_out.len(), "global", "globals"),
+                        by.short(),
+                        verb(left_out.len(), "it was", "they were"),
+                        named_globals(left_out)
+                    )?;
+                }
+                if *by == Known::Tslrcm && !unset.is_empty() {
+                    write!(f, " {TSLRCM_ADVICE}")?;
+                }
+                Ok(())
+            }
+            ModsMatch { by, version } => write!(
                 f,
-                "kjk's install declares {} that the save lacks. The install probably has a mod that the save's game did not have.",
-                n(*globals, "global", "globals"),
+                "The save's game and kjk's install both have {}.",
+                with_version(by.name(), *version)
             ),
-            ModPlacements { module, count } => write!(
+            UnknownInstallGlobals { count } => write!(
                 f,
-                "A mod in kjk's install added or changed {} of the module {module}. The save's game did not have {} as {} now, so {} as destroyed.",
-                n(*count, "placement", "placements"),
-                verb(*count, "it", "them"),
-                verb(*count, "it is", "they are"),
-                verb(*count, "it does not count", "none of them counts"),
+                "kjk's install declares {} that the save lacks and that no mod the import knows adds. The install probably has a mod that the save's game did not have. {} unset.",
+                n(*count, "global", "globals"),
+                verb(*count, "The global starts", "These globals start"),
             ),
+            ModPlacements { by, modules, count } => {
+                let mod_name = match by {
+                    Some(by) => by.name().to_string(),
+                    None => "a mod that the import does not know".to_string(),
+                };
+                write!(
+                    f,
+                    "{} in kjk's install added or changed {} in {}. The save's game did not have the mod's version of {}, so none of these placements counts as destroyed.",
+                    capital(&mod_name),
+                    n(*count, "placement", "placements"),
+                    the_modules(modules),
+                    verb(modules.len(), "this module", "these modules"),
+                )
+            }
         }
     }
 }

@@ -1,21 +1,32 @@
 //! `GLOBALVARS.res` into the story's globals. Values are taken by name,
 //! never by position, because the positions differ between installs and
-//! mods. A global the install does not declare is left out and reported
-//! with the mod that probably added it. A global the save lacks counts as
-//! unset.
+//! mods. A global the install does not declare is left out. A global the
+//! save lacks counts as unset. Both kinds of difference go to the
+//! comparison of mods (`mods::compare`), which names the mod that
+//! probably caused each.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use fmt_odyssey::save::Globals;
 use saves::story::StoryGlobals;
 use sim::module::Global;
 
 use crate::install::Install;
-use crate::mods;
 use crate::report::{Fact, Report};
 
+/// The story's globals, and where the save's globals and the install's
+/// differ.
+pub(crate) struct Taken {
+    pub globals: StoryGlobals,
+    /// The save's globals the install does not declare as globals of their
+    /// kind, as the save names them.
+    pub undeclared: Vec<String>,
+    /// The install's globals the save lacks, lowercase.
+    pub lacking: Vec<String>,
+}
+
 /// The story's globals of `saved`, as `install` declares them.
-pub(crate) fn globals(saved: &Globals, install: &Install, report: &mut Report) -> StoryGlobals {
+pub(crate) fn globals(saved: &Globals, install: &Install, report: &mut Report) -> Taken {
     let mut out = StoryGlobals::default();
     let mut undeclared: Vec<String> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -61,41 +72,15 @@ pub(crate) fn globals(saved: &Globals, install: &Install, report: &mut Report) -
         strings: out.strings.len(),
         places: out.places.len(),
     });
-    // The save's globals the install lacks, by the mod that adds them.
-    let mut by_mod: BTreeMap<&'static str, Vec<String>> = BTreeMap::new();
-    let mut unknown = Vec::new();
-    for name in undeclared {
-        match mods::of_global(&name) {
-            Some(by) => by_mod.entry(by).or_default().push(name),
-            None => unknown.push(name),
-        }
+    let lacking = install
+        .globals
+        .keys()
+        .filter(|name| !seen.contains(*name))
+        .cloned()
+        .collect();
+    Taken {
+        globals: out,
+        undeclared,
+        lacking,
     }
-    if !unknown.is_empty() {
-        report.push(Fact::UndeclaredGlobals { names: unknown });
-    }
-    for (by, names) in &by_mod {
-        report.push(Fact::SaveMod {
-            by,
-            names: names.clone(),
-        });
-    }
-    // The install's globals the save lacks, by the mod that adds them. A
-    // save that has some of a mod's globals was made with an older version
-    // of it.
-    let mut lacking: BTreeMap<Option<&'static str>, Vec<String>> = BTreeMap::new();
-    for name in install.globals.keys().filter(|name| !seen.contains(*name)) {
-        lacking
-            .entry(mods::of_global(name))
-            .or_default()
-            .push(name.clone());
-    }
-    for (by, names) in lacking {
-        let older = by.is_some_and(|by| seen.iter().any(|name| mods::of_global(name) == Some(by)));
-        report.push(Fact::InstallMod {
-            by,
-            globals: names.len(),
-            older,
-        });
-    }
-    out
 }
