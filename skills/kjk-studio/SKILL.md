@@ -75,6 +75,10 @@ save
 
 When switching levels (`ui file level <module>`) or adding a new map (`ui file new <name>`), Studio switches in-process without restarting. Wait until `live.json`'s `module` matches the target level before sending edits for it.
 
+### Look at the Level as the Game Draws It
+
+`viewer on` (or F11) shows only the view, filling the window, with no menu, toolbar, panel, marker, gizmo, box or trigger outline. `viewer off` brings the panels back, and `viewer toggle` switches between the two. Edits and agent link commands keep working while it is on.
+
 ### 3. Test Headlessly with `--profile`
 
 Write a clean-install profile (`override` and `workshop` disabled) pointing at your mod folder or packed `.kjkmod` archive:
