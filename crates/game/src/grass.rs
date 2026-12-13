@@ -1351,8 +1351,8 @@ fn spawn(
         },
         None => (
             crate::grass_blades::shape()
-                .filter(|_| crate::grass_blades::density(&grass.texture).is_some())
-                .and_then(|shape| crate::grass_blades::Shapes::new(shape, &grass.texture, art)),
+                .filter(|_| crate::grass_blades::density().is_some())
+                .and_then(|shape| crate::grass_blades::Shapes::new(shape, art)),
             Vec::new(),
         ),
     };

@@ -69,9 +69,8 @@ pub fn setting() -> f32 {
 }
 
 /// How many times the area's density a prototype shape's tufts are placed
-/// at, for an area whose grass texture is `texture`. `None` when no
-/// prototype is asked for, or its art is missing.
-pub fn density(texture: &str) -> Option<f32> {
+/// at. `None` when no prototype is asked for, or its art is missing.
+pub fn density() -> Option<f32> {
     let shape = shape()?;
     let needs = match shape {
         Shape::Cross | Shape::Blades => None,
@@ -79,22 +78,17 @@ pub fn density(texture: &str) -> Option<f32> {
         Shape::Clumps => Some("clumps.obj"),
     };
     if let Some(file) = needs {
-        art(texture, file)?;
+        art(file)?;
     }
     Some(setting())
 }
 
-/// The new grass art `file` for the area grass texture `texture`:
-/// `<KJK_REMASTER>/grass/<texture>/<file>`, or `KJK_GRASS_ART/<file>` for a
-/// test. An area whose texture has no art draws KOTOR's quads.
-fn art(texture: &str, file: &str) -> Option<PathBuf> {
-    let path = match std::env::var_os("KJK_GRASS_ART").filter(|v| !v.is_empty()) {
-        Some(folder) => PathBuf::from(folder).join(file),
-        None => crate::look_file::root()?
-            .join("grass")
-            .join(texture.to_ascii_lowercase())
-            .join(file),
-    };
+/// A prototype shape's art `file`: `KJK_GRASS_ART/<file>`, for a test.
+/// The prototype shapes (`KJK_GRASS_BLADES`) are tests only, so their art
+/// is not read from the mods. Without it the area draws KOTOR's quads.
+fn art(file: &str) -> Option<PathBuf> {
+    let folder = std::env::var_os("KJK_GRASS_ART").filter(|v| !v.is_empty())?;
+    let path = PathBuf::from(folder).join(file);
     path.is_file().then_some(path)
 }
 
@@ -640,14 +634,14 @@ impl Shapes {
     }
 
     /// The shapes of the prototype `shape` for an area without a flora
-    /// file whose grass texture is `texture`.
-    pub fn new(shape: Shape, texture: &str, area: &TextureIr) -> Option<Shapes> {
+    /// file, from the area's grass texture `area`.
+    pub fn new(shape: Shape, area: &TextureIr) -> Option<Shapes> {
         let rgba = rgba_of(area)?;
         let own = quarters(&rgba, area.width as usize, area.height as usize);
         let mut dice = Dice(0x9e37_79b9);
         let (templates, quartered, textured, art) = match shape {
             Shape::Cards => {
-                let art = picture(&art(texture, "cards.png")?)?;
+                let art = picture(&art("cards.png")?)?;
                 (curved_cards(&mut dice, false, false), true, true, Some(art))
             }
             Shape::Cross => {
@@ -665,9 +659,9 @@ impl Shapes {
                 (vec![out], true, true, None)
             }
             Shape::Clumps => {
-                let picture = picture(&art(texture, "clumps.png")?)?;
+                let picture = picture(&art("clumps.png")?)?;
                 (
-                    clumps(&art(texture, "clumps.obj")?)?,
+                    clumps(&art("clumps.obj")?)?,
                     false,
                     true,
                     Some(picture),
