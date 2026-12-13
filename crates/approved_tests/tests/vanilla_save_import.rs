@@ -23,7 +23,10 @@ use save_import::{
     CreatureTemplate, Fact, Install, Library, ModuleFacts, ObjectTemplate, PAZAAK_CARDS, Placed,
     Refusal, Report, TableRows, Translation, build,
 };
-use saves::story::{OriginKey, StoryCreature, StoryEncounter, StoryItem, StorySpawned};
+use saves::story::{
+    CreatureFlags, Flag, OriginKey, StoryCreature, StoryEncounter, StoryFlags, StoryItem,
+    StorySpawned,
+};
 use sim::combat::Sheet;
 use sim::inventory::{Catalog, ItemFacts};
 use sim::module::{Global, ObjectData, ObjectKind, Placement, Repute};
@@ -39,6 +42,14 @@ fn here(game: Game) -> &'static str {
     match game {
         Game::Kotor1 => "tst_m01aa",
         _ => "101tst",
+    }
+}
+
+/// The name of an imported save of `game` whose own name is "Test save".
+fn imported_name(game: Game) -> &'static str {
+    match game {
+        Game::Kotor2 => "Test save (from KOTOR 2)",
+        _ => "Test save (from KOTOR)",
     }
 }
 
@@ -74,6 +85,7 @@ fn placed(kind: ObjectKind, tag: &str, position: [f32; 3]) -> Placed {
         conversation: String::new(),
         appearance: None,
         faction: None,
+        flags: CreatureFlags::default(),
         mod_added: false,
         mod_placed: false,
         kjk_added: false,
@@ -201,6 +213,7 @@ impl Setup {
             conversation: tag.into(),
             appearance: Some(appearance),
             faction: Some(faction),
+            flags: CreatureFlags::default(),
         };
         shelf.creatures = vec![
             creature("p_comp0", "comp0", 7, 0),
@@ -869,10 +882,7 @@ fn vanilla_save_translates_whole() {
         assert_eq!(story.party.len(), 2, "the player and companion 0");
         assert_eq!(story.leader, "player0");
         assert!(story.visited.contains_key(here(game)));
-        assert_eq!(
-            translation.header.name,
-            format!("Test save{}", save_import::IMPORTED)
-        );
+        assert_eq!(translation.header.name, imported_name(game));
         // A module as the install places it has nothing to bring over. Its
         // closed chest is listed only as a kjk story lists every door and
         // placeable whose state is not 0.
@@ -1784,6 +1794,178 @@ fn companions_and_creatures_of_modules_left() {
     }
 }
 
+/// `fields` with each flag of `flags` set to its value, as a saved creature
+/// keeps it.
+fn flagged(fields: Fields, flags: &[(&'static str, u8)]) -> Fields {
+    let bytes = flags.iter().map(|&(label, on)| (label, GffValue::Byte(on)));
+    with(fields, bytes.collect())
+}
+
+/// The flags of a template that sets only `flag`.
+fn template_setting(flag: Flag) -> CreatureFlags {
+    let mut flags = CreatureFlags::default();
+    flags.set(flag, true);
+    flags
+}
+
+/// The story's flags with each of `flags` set to its value.
+fn story_flags(flags: &[(Flag, bool)]) -> StoryFlags {
+    let mut out = StoryFlags::default();
+    for &(flag, on) in flags {
+        out.set(flag, Some(on));
+    }
+    out
+}
+
+/// The flags scripts set on creatures, compared with each creature's
+/// template. The guards' template sets Min1HP and the companion's sets
+/// Plot. Only a flag that differs from the template's comes over.
+/// - In the module the party is in, the first guard keeps Min1HP and has
+///   Plot, Commandable 0 and Listening, and on KOTOR 2 WillNotRender. The
+///   second guard lost Min1HP. The thug that a script made has Plot and
+///   IsDestroyable 0.
+/// - In the module the party has left, the first guard has Commandable 0,
+///   the second guard has only Listening, and a thug a script made has Plot
+///   and IsDestroyable 0. kjk keeps only the thug's IsDestroyable there. The
+///   report counts the first guard and the thug, and names what Plot and
+///   Commandable say. The second guard is not counted, because neither
+///   game saves what a creature listens for.
+/// - The player's character has Min1HP and Listening.
+/// - The companion has Min1HP, Commandable 0 and Plot 0. Away from the
+///   party it keeps only Min1HP and Plot.
+#[test]
+fn creature_flags_against_their_templates() {
+    for game in GAMES {
+        for in_party in [true, false] {
+            let guard_at = |at| Placed {
+                flags: template_setting(Flag::MinOneHp),
+                ..guard(at)
+            };
+            let (first, second) = ([20.0, 0.0, 0.0], [30.0, 0.0, 0.0]);
+            let mut setup = Setup::new(game);
+            let mut current = module_facts();
+            current.placements[2] = guard_at(first);
+            current.placements.push(guard_at(second));
+            setup.shelf.modules.insert(here(game).into(), current);
+            let left = ModuleFacts {
+                placements: vec![guard_at(first), guard_at(second)],
+                ..ModuleFacts::default()
+            };
+            setup.shelf.modules.insert(there(game).into(), left);
+            setup.shelf.creatures[0].flags = template_setting(Flag::Plot);
+            let guard = |at, flags: &[(&'static str, u8)]| {
+                node(
+                    0,
+                    flagged(saved_creature("guard", 5, 2, at, [10; 3]), flags),
+                )
+            };
+            let thug = || {
+                let thug = saved_creature("thug", 9, 1, [33.0, 1.0, 0.0], [12; 3]);
+                node(0, flagged(thug, &[("Plot", 1), ("IsDestroyable", 0)]))
+            };
+            let mut first_flags = vec![("Min1HP", 1), ("Plot", 1), ("Commandable", 0)];
+            first_flags.push(("Listening", 1));
+            if game == Game::Kotor2 {
+                first_flags.push(("WillNotRender", 1));
+            }
+            let translation = translated_with(setup, |save| {
+                let creatures = vec![
+                    guard(first, &first_flags),
+                    guard(second, &[("Min1HP", 0)]),
+                    thug(),
+                ];
+                save.area = with(area(), vec![("Creature List", list(creatures))]);
+                let creatures = vec![
+                    guard(first, &[("Commandable", 0)]),
+                    guard(second, &[("Listening", 1)]),
+                    thug(),
+                ];
+                save.visited
+                    .push((there(game), vec![("Creature List", list(creatures))]));
+                save.player = flagged(save.player.clone(), &[("Min1HP", 1), ("Listening", 1)]);
+                let companion = &mut save.companions[0].1;
+                let flags = [("Min1HP", 1), ("Commandable", 0), ("Plot", 0)];
+                *companion = flagged(companion.clone(), &flags);
+                if !in_party {
+                    save.party = with(
+                        save.party.clone(),
+                        vec![
+                            ("PT_NUM_MEMBERS", GffValue::Byte(0)),
+                            ("PT_MEMBERS", list(vec![])),
+                        ],
+                    );
+                }
+            });
+            let story = &translation.story;
+            let current = &story.visited[here(game)];
+            let mut first_kept = vec![
+                (Flag::Plot, true),
+                (Flag::Commandable, false),
+                (Flag::Listening, true),
+            ];
+            if game == Game::Kotor2 {
+                first_kept.push((Flag::WillNotRender, true));
+            }
+            let flags_of = |key| StoryCreature {
+                key,
+                ..StoryCreature::default()
+            };
+            assert_eq!(
+                current.creatures,
+                vec![
+                    StoryCreature {
+                        flags: story_flags(&first_kept),
+                        ..flags_of(key(2, "creature", "guard"))
+                    },
+                    StoryCreature {
+                        flags: story_flags(&[(Flag::MinOneHp, false)]),
+                        ..flags_of(key(5, "creature", "guard"))
+                    },
+                ],
+                "{game:?}"
+            );
+            let made_flags = |module: &str| -> Vec<StoryFlags> {
+                let spawned = &story.visited[module].spawned;
+                spawned.iter().map(|made| made.flags).collect()
+            };
+            let destroyable = (Flag::Destroyable, false);
+            assert_eq!(
+                made_flags(here(game)),
+                vec![story_flags(&[(Flag::Plot, true), destroyable])]
+            );
+            assert_eq!(made_flags(there(game)), vec![story_flags(&[destroyable])]);
+            assert_eq!(story.visited[there(game)].creatures, Vec::new());
+            assert!(translation.report.facts.contains(&Fact::LeftFlags {
+                count: 2,
+                flags: vec![
+                    "whether the creature takes damage".into(),
+                    "whether the creature takes new actions".into(),
+                ],
+            }));
+            let character = |npc| {
+                let found = story.party.iter().find(|character| character.npc == npc);
+                found.map(|character| character.flags)
+            };
+            assert_eq!(
+                character(None),
+                Some(story_flags(&[
+                    (Flag::MinOneHp, true),
+                    (Flag::Listening, true)
+                ]))
+            );
+            let mut companion = vec![(Flag::MinOneHp, true), (Flag::Plot, false)];
+            if in_party {
+                companion.push((Flag::Commandable, false));
+            }
+            assert_eq!(
+                character(Some(0)),
+                Some(story_flags(&companion)),
+                "{game:?}, in the party {in_party}"
+            );
+        }
+    }
+}
+
 // --- Mods ----------------------------------------------------------------------
 
 /// The globals of mod `by`, each declared as a boolean.
@@ -2619,15 +2801,16 @@ fn names_in(dir: &std::path::Path) -> Vec<String> {
     names
 }
 
-/// A normal save, an autosave made on the way into the module, and a save
-/// made while a companion is in control are each built, checked and written
+/// A normal save, an autosave made on the way into the module, a save made
+/// while a companion is in control, and a save whose player's character and
+/// companion have flags that scripts set are each built, checked and written
 /// as a new kjk save. The save holds the world, `meta.json` with the import's
 /// record, the story and the original save's picture. The report goes to the
 /// logs folder.
 #[test]
 fn build_writes_an_imported_save() {
     type Change = fn(&mut Save, &sim::Level);
-    let cases: [(&str, Change); 3] = [
+    let cases: [(&str, Change); 4] = [
         ("a normal save", |_, _| {}),
         ("an autosave", |save, _| {
             save.info = with(
@@ -2650,6 +2833,18 @@ fn build_writes_an_imported_save() {
             );
             save.pc = Some(save.player.clone());
             save.player = with(companion(), position(entry));
+        }),
+        ("flags scripts set", |save, _| {
+            let flags = [
+                ("Min1HP", 1),
+                ("Plot", 1),
+                ("Commandable", 0),
+                ("Listening", 1),
+            ];
+            save.player = flagged(save.player.clone(), &flags);
+            let companion = &mut save.companions[0].1;
+            let flags = [("Min1HP", 1), ("IsDestroyable", 0), ("Listening", 1)];
+            *companion = flagged(companion.clone(), &flags);
         }),
     ];
     for game in GAMES {
@@ -2682,7 +2877,7 @@ fn build_writes_an_imported_save() {
                 assert!(files.iter().any(|name| name == file), "{case}: {files:?}");
             }
             let (_, meta) = saves::read(&root, &id).expect("the save reads back");
-            assert_eq!(meta.name, format!("Test save{}", save_import::IMPORTED));
+            assert_eq!(meta.name, imported_name(game));
             assert_eq!(meta.game.as_deref(), Some(game.key()));
             let character = meta.character.as_ref().expect("the made character");
             assert_eq!(character.name, "Tester", "{case}");
@@ -2721,6 +2916,25 @@ fn build_writes_an_imported_save() {
                     assert!(off <= build::LEADER_SLACK_M, "{game:?}: {off} m away");
                 }
                 "a companion in control" => assert_eq!(story.switched, Some(0)),
+                "flags scripts set" => {
+                    let flags: Vec<StoryFlags> = story
+                        .party
+                        .iter()
+                        .map(|character| character.flags)
+                        .collect();
+                    let player = story_flags(&[
+                        (Flag::MinOneHp, true),
+                        (Flag::Plot, true),
+                        (Flag::Commandable, false),
+                        (Flag::Listening, true),
+                    ]);
+                    let companion = story_flags(&[
+                        (Flag::MinOneHp, true),
+                        (Flag::Destroyable, false),
+                        (Flag::Listening, true),
+                    ]);
+                    assert_eq!(flags, vec![player, companion], "{game:?}");
+                }
                 _ => assert_eq!(story.switched, None),
             }
             let _ = std::fs::remove_dir_all(&dir);

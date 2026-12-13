@@ -15,6 +15,7 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::gff::{Gff, GffStruct};
 use fmt_odyssey::twoda::TwoDa;
 use rules::rows::RowMaps;
+use saves::story::CreatureFlags;
 use sim::inventory::{Catalog, ItemFacts};
 use sim::module::{Global, ObjectKind, Repute};
 use sim::pazaak::Decks;
@@ -45,6 +46,10 @@ pub struct Placed {
     pub conversation: String,
     pub appearance: Option<u16>,
     pub faction: Option<u8>,
+    /// The flags a creature's template places it with, as kjk reads them
+    /// (`saves::story::CreatureFlags::placed`). Any other placement has
+    /// the flags of a creature no template sets.
+    pub flags: CreatureFlags,
     /// Whether a mod in kjk's install added the placement, or changed its
     /// template, its tag or its place. The original game's own data for
     /// the module does not have it as it is.
@@ -95,6 +100,8 @@ pub struct CreatureTemplate {
     pub appearance: Option<u16>,
     /// Its `FactionID`.
     pub faction: Option<u8>,
+    /// The flags it places a creature with, as kjk reads them.
+    pub flags: CreatureFlags,
 }
 
 /// The template of a placeable, a store or a waypoint, as an import finds
@@ -604,6 +611,9 @@ impl Library for Disk {
                         .as_ref()
                         .and_then(|utc| small(utc.int("Appearance_Type"))),
                     faction: utc.as_ref().and_then(|utc| small(utc.int("FactionID"))),
+                    flags: utc
+                        .as_ref()
+                        .map_or_else(CreatureFlags::default, crate::flags::placed),
                     mod_added: mod_added && number < own,
                     mod_placed: mod_placed && number < own,
                     kjk_added: number >= own,
@@ -683,6 +693,7 @@ fn creature_template(
         conversation: lower_text(&root, "Conversation"),
         appearance: small(root.int("Appearance_Type")),
         faction: small(root.int("FactionID")),
+        flags: crate::flags::placed(&root),
     })
 }
 

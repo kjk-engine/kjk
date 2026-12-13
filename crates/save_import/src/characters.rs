@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use fmt_odyssey::gff::GffStruct;
 use fmt_odyssey::save::{Creature, Locals, Numbered, PartyTable, SaveGame};
 use rules::rows::Table;
-use saves::story::{StoryCharacter, StoryItem, StoryPuppet};
+use saves::story::{CreatureFlags, Flag, StoryCharacter, StoryItem, StoryPuppet};
 
 use crate::install::Install;
 use crate::items::{Items, clamp, text};
@@ -410,6 +410,9 @@ pub(crate) fn party(
         member: true,
         name: player_name(player, party),
         xp: experience(player),
+        // No template places the player's character, so every flag it
+        // starts with is the same as on a creature no template sets.
+        flags: crate::flags::changed(&player.raw, CreatureFlags::default()),
         ..character(player, install, "the player character", report)
     };
     out.hold("player0".to_string(), player, items, report);
@@ -460,6 +463,10 @@ pub(crate) fn party(
             });
         }
         let who = format!("companion {number} ({})", creature.tag);
+        // A companion in play keeps every flag. kjk keeps only the flags of
+        // the sheet for a companion away from the party.
+        let in_play = members.contains(&number) || switched == Some(number);
+        let flags = crate::flags::changed(&creature.raw, template.flags);
         let influence = party
             .influence
             .as_ref()
@@ -489,6 +496,11 @@ pub(crate) fn party(
                 .raw
                 .int("AIState")
                 .and_then(|style| i32::try_from(style).ok()),
+            flags: if in_play {
+                flags
+            } else {
+                flags.only(Flag::on_sheet)
+            },
             // A story keeps the name, looks and portrait of a player only. A
             // companion is made with those of its template.
             name: String::new(),

@@ -11,6 +11,7 @@
 
 pub mod build;
 mod characters;
+mod flags;
 mod globals;
 pub mod install;
 mod items;
@@ -35,14 +36,26 @@ pub use install::{
 pub use party::PAZAAK_CARDS;
 pub use report::{Fact, Group, Refusal, Report};
 
-/// What is added to a save's name to show it was imported.
+/// What is added to the name of a save imported from KOTOR, to show it was
+/// imported.
 pub const IMPORTED: &str = " (from KOTOR)";
+
+/// What is added to the name of a save imported from KOTOR 2.
+pub const IMPORTED_TSL: &str = " (from KOTOR 2)";
+
+/// What is added to the name of a save imported from `game`.
+pub fn imported(game: Game) -> &'static str {
+    match game {
+        Game::Kotor2 => IMPORTED_TSL,
+        Game::Kotor1 | Game::JediAcademy => IMPORTED,
+    }
+}
 
 /// What a kjk save's `meta.json` takes from the vanilla save.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Header {
-    /// The save's name with `IMPORTED` added, the area's name and the
-    /// module the party is in.
+    /// The save's name with `imported`'s words for its game added, the
+    /// area's name and the module the party is in.
     pub name: String,
     pub area: String,
     pub module: String,
@@ -426,6 +439,7 @@ fn translate_into(
         report,
     );
     out.header = header(save, party, &current, out.story.place.module.as_str());
+    out.header.name.push_str(imported(game));
     Ok(())
 }
 
@@ -592,7 +606,8 @@ pub fn box_of(feet: [f32; 3]) -> [f32; 3] {
     [feet[0], feet[1], feet[2] + above]
 }
 
-/// The header of `meta.json`.
+/// The header of `meta.json`, with the save's own name, which the caller
+/// marks as imported.
 fn header(
     save: &VanillaSave,
     party: &fmt_odyssey::save::PartyTable,
@@ -606,7 +621,7 @@ fn header(
         .unwrap_or_else(|| save.folder.clone());
     let cheat_used = info.map_or(0, |info| info.cheat_used);
     Header {
-        name: format!("{name}{IMPORTED}"),
+        name,
         area: info.map_or_else(|| current.to_string(), |info| info.area_name.clone()),
         module: module.to_string(),
         played: info

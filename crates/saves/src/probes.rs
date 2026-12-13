@@ -3,6 +3,7 @@
 use super::*;
 use sim::probe::check;
 
+mod flags;
 mod objects;
 mod schema_2;
 
@@ -240,7 +241,10 @@ pub fn refusal_probes() -> Vec<(&'static str, Result<String, String>)> {
 /// - the hint rows go down their columns and start over at a blank cell,
 ///   and KOTOR 2's planets keep their own rows;
 /// - what story schema 2 added is kept, restored and read from a story of
-///   schema 1 (`schema_2`).
+///   schema 1 (`schema_2`);
+/// - the flags scripts set on creatures and characters are kept, restored
+///   where kjk keeps each one, and read as none from a story without them
+///   (`flags`).
 pub fn story_probes() -> sim::probe::Checks {
     let (level, save) = sim::fixtures::kitchen_sink();
     let story = Story::of(&save, &level);
@@ -297,6 +301,7 @@ pub fn story_probes() -> sim::probe::Checks {
     ];
     checks.extend(schema_2::checks());
     checks.extend(objects::checks());
+    checks.extend(flags::checks());
     let _ = std::fs::remove_dir_all(&root);
     checks
 }

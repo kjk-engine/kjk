@@ -53,7 +53,8 @@ use sim::{
 };
 
 use super::{
-    Locals, OriginKey, Story, StoryCharacter, StoryCreature, StoryItem, StoryModule, StorySpawned,
+    Flag, Locals, OriginKey, Story, StoryCharacter, StoryCreature, StoryFlags, StoryItem,
+    StoryModule, StorySpawned,
 };
 
 /// How far from the leader (metres) the companions made for the party
@@ -485,6 +486,7 @@ impl Restore<'_> {
             let entity = &mut self.snapshot.entities[at];
             entity.sheet = Some(sheet);
             entity.fighter = Some(Self::fighter(&sheet, character));
+            put_flags(entity, None, &character.flags, &mut self.state);
             let id = entity.id.0;
             self.holders.insert(label, id);
             self.career(id, character);
@@ -544,7 +546,8 @@ impl Restore<'_> {
                 .and_then(|facts| facts.sheet)
                 .unwrap_or_else(Sheet::commoner);
             let from = facts.map_or_else(Career::new, |facts| facts.classes.clone());
-            let sheet = self.sheet(base, &from, &before, character, &label);
+            let mut sheet = self.sheet(base, &from, &before, character, &label);
+            character.flags.on_sheet(&mut sheet);
             // The feats kjk grants a companion by its level
             // (`catch_up_companion`), which the story did not list.
             let granted: Vec<String> = sheet
@@ -589,6 +592,9 @@ impl Restore<'_> {
                     Some(at) => self.member_of(at, &character.template, sheet, fighter),
                     None => self.follower(&character.template, sheet, fighter),
                 };
+                if let Some(entity) = self.snapshot.entities.iter_mut().find(|e| e.id.0 == id) {
+                    put_flags(entity, None, &character.flags, &mut self.state);
+                }
                 if joins {
                     // The table's own rule (`Party::join`): its object, in
                     // the party, room checked above.
@@ -598,6 +604,14 @@ impl Restore<'_> {
                 }
                 Some(id)
             } else {
+                let unkept = character.flags.only(|flag| !flag.on_sheet());
+                if !unkept.is_empty() {
+                    self.lost.push(format!(
+                        "{label} ({}): away from the party, so its flags {} are its template's when it joins again. kjk keeps only Min1HP and Plot for a companion away from the party",
+                        character.template,
+                        unkept.fields()
+                    ));
+                }
                 (character.level > 0).then(|| {
                     let from = self.next_id();
                     if let Some(npc) = self.state.party.available.get_mut(&number) {
@@ -926,11 +940,11 @@ impl Restore<'_> {
     /// The module arrived in, as the story left it: its destroyed gone (the
     /// object, and the items and scripts made for it with it), its doors
     /// and placeables open or locked as they were, its objects' locals, its
-    /// creatures where they stood, as hurt as they were and in the faction
-    /// a script gave them. Its containers and stores hold what the story
-    /// lists in place of their stock, its encounters stand as play left
-    /// them, and the objects scripts made are made again
-    /// (`made_here`). A module the party had been in before is resumed
+    /// creatures where they stood, as hurt as they were, in the faction a
+    /// script gave them and with the flags scripts set on them. Its
+    /// containers and stores hold what the story lists in place of their
+    /// stock, its encounters stand as play left them, and the objects
+    /// scripts made are made again (`made_here`). A module the party had been in before is resumed
     /// (`resume`).
     fn here(&mut self, module: &str) {
         let Some(kept) = self.story.visited.get(&module.to_ascii_lowercase()) else {
@@ -959,13 +973,23 @@ impl Restore<'_> {
             self.empty(id);
             self.state.pending.retain(|pending| pending.caller.0 != id);
         }
+        let level = self.level;
         for creature in &kept.creatures {
             let Some(at) = self.placement(&creature.key, moved) else {
                 self.unmatched(module, "creature", &creature.key);
                 continue;
             };
             if !member(self, at) {
-                Self::creature(&mut self.snapshot.entities[at], creature);
+                let entity = &mut self.snapshot.entities[at];
+                Self::creature(entity, creature);
+                let template = match entity.kind {
+                    Kind::Object(_, number) => level
+                        .placed()
+                        .get(number as usize)
+                        .and_then(|facts| facts.sheet),
+                    _ => None,
+                };
+                put_flags(entity, template, &creature.flags, &mut self.state);
             }
         }
         if kept.spawns_ran {
@@ -1043,6 +1067,7 @@ impl Restore<'_> {
             if let (Some(hp), Some(fighter)) = (made.hp, entity.fighter.as_mut()) {
                 fighter.hp = hp;
             }
+            put_flags(&mut entity, facts.sheet, &made.flags, &mut self.state);
             entity
         } else {
             let state = ObjectState {
@@ -1336,6 +1361,15 @@ impl Restore<'_> {
             left.spawned.push(made_from(kind, made));
             if kind == ObjectKind::Creature {
                 left.awaited.push(awaited(id, number, made));
+                made.flags.on_state(id, &mut self.state);
+                let unkept = made.flags.only(Flag::on_body);
+                if !unkept.is_empty() {
+                    self.lost.push(format!(
+                        "{module}: made creature {} has its template's flags {} on the next arrival, because a creature still to be made in a module left has no sheet of its own",
+                        made.template,
+                        unkept.fields()
+                    ));
+                }
             } else {
                 let object = thing(id, kind, number, made.position, made_state(made));
                 left.entities.push(object);
@@ -1467,6 +1501,33 @@ fn awaited(id: u32, number: u32, made: &StorySpawned) -> Awaited {
         hp: made.hp,
         faction: made.faction,
     }
+}
+
+/// The kept `flags` put on creature `entity` and on its id in `state`. The
+/// Min1HP and Plot flags go on its own sheet, which starts as `template`'s
+/// (a commoner's without one) when it has none, as a script's
+/// `SetMinOneHP` makes one.
+fn put_flags(
+    entity: &mut EntityState,
+    template: Option<Sheet>,
+    flags: &StoryFlags,
+    state: &mut State,
+) {
+    if flags.is_empty() {
+        return;
+    }
+    let before = entity
+        .sheet
+        .unwrap_or_else(|| template.unwrap_or_else(Sheet::commoner));
+    let mut sheet = before;
+    flags.on_sheet(&mut sheet);
+    if sheet != before {
+        entity.sheet = Some(sheet);
+    }
+    if let Some(fighter) = entity.fighter.as_mut() {
+        flags.on_fighter(fighter);
+    }
+    flags.on_state(entity.id.0, state);
 }
 
 /// The state and lock of `made`, an object that is not a creature.

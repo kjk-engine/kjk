@@ -212,6 +212,7 @@ fn every_fact(base: &Story, level: &sim::Level) -> Result<Story, String> {
         at: Some(([x + 1.0, y + 1.0, z].map(crate::story::to_mm), 45.0)),
         hp: Some(1_234),
         faction: Some(2),
+        ..StoryCreature::default()
     }];
     story.visited.insert(
         LEFT.into(),

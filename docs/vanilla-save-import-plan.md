@@ -111,7 +111,7 @@ The game writes the names in the order of its hash table, not in the order of `g
 
 | Vanilla | kjk |
 |---|---|
-| `SAVEGAMENAME`, `AREANAME`, `LASTMODULE` | `meta.json`'s `name` (with " (from KOTOR)" added), `area` and `module` |
+| `SAVEGAMENAME`, `AREANAME`, `LASTMODULE` | `meta.json`'s `name` (with " (from KOTOR)" added for a KOTOR save, and " (from KOTOR 2)" for a KOTOR 2 save), `area` and `module` |
 | `TIMEPLAYED` or `PT_PLAYEDSECONDS` | `meta.json`'s `played` |
 | `CHEATUSED` and `PT_CHEAT_USED` | `meta.json`'s `cheats`, true when `CHEATUSED` is 1 or `PT_CHEAT_USED` is not 0. TSL after Aspyr's update writes `CHEATUSED` 2 in saves made without cheats, so 2 does not count (see question 5). The `imported` record keeps both raw values. |
 | `PORTRAIT0` to `PORTRAIT2` | `meta.json`'s `party` |
@@ -379,7 +379,7 @@ The save list gets a button "Import a KOTOR save…" beside "Choose folder…". 
 
 1. A list of the vanilla saves found, newest first. Each row shows the screenshot, the save's name, the game, the area, the character's name and the time played.
 2. "Check" reads and translates the chosen save in a background thread. It then shows the report in its three groups, and a fourth group for mods.
-3. "Import" builds, checks and writes the kjk save. It is enabled only after a check without a refusal. The new save is named after the vanilla save, for example "Endar Spire (from KOTOR)".
+3. "Import" builds, checks and writes the kjk save. It is enabled only after a check without a refusal. The new save is named after the vanilla save, for example "Endar Spire (from KOTOR)" for a KOTOR save and "Peragus (from KOTOR 2)" for a KOTOR 2 save.
 4. When the import is written, the editor opens the new save, so the player sees the party, the items and the quests.
 
 The report text follows `docs/PLAYER-TEXT-GUIDELINES.md`.
