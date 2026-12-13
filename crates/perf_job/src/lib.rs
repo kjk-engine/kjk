@@ -179,7 +179,9 @@ impl Clock {
 
 /// The settings a variant may switch while the server runs, frame to frame:
 /// those the game's visual settings take from the environment, and the
-/// anti-aliasing.
+/// anti-aliasing. `KJK_FLORA_VARIANT` names another flora file: the server
+/// reads the area's remaster files again when it puts a variant in place,
+/// and places the plants again (`game::area_data`).
 pub const LIVE_SETTINGS: &[&str] = &[
     "KJK_TONEMAP",
     "KJK_BLOOM",
@@ -205,6 +207,7 @@ pub const LIVE_SETTINGS: &[&str] = &[
     "KJK_RT_REFLECTIONS",
     "KJK_OVERLAY_KEY",
     "KJK_AA",
+    "KJK_FLORA_VARIANT",
 ];
 
 impl Job {
