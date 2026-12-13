@@ -558,7 +558,9 @@ fn pass(
     mut ctx: RenderContext,
 ) {
     let (extracted, target, view_offset, prepass, draw_id) = view.into_inner();
-    if !look.on {
+    // A minimised window has no pixels, and `surface_at` divides by the
+    // viewport's size.
+    if !look.on || extracted.viewport.z == 0 || extracted.viewport.w == 0 {
         return;
     }
     let (Some(pipeline), Some(view_binding), Some(view_buffer), Some(depth), Some(normal)) = (

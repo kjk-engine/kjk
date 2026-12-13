@@ -37,6 +37,7 @@ use bevy::prelude::*;
 use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_resource::{ExtractResource, ExtractResourcePlugin};
+use bevy::render::render_asset::RenderAssets;
 use bevy::render::render_resource::binding_types::{
     sampler, texture_2d, texture_depth_2d, texture_storage_2d, uniform_buffer_sized,
 };
@@ -51,6 +52,7 @@ use bevy::render::render_resource::{
     TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewId,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
+use bevy::render::texture::GpuImage;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 
@@ -245,11 +247,16 @@ fn gather(
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     area: Res<SkyHazeArea>,
     air: Option<Res<crate::weather_air::AirNow>>,
+    cameras: Query<Has<VolumetricsEnabled>, crate::lifecycle_view::SceneCamera>,
     mut frame: ResMut<SkyHazeFrame>,
 ) {
     let visual = crate::visual_settings::active(visual.as_deref());
+    // As `fog_grid::gather` asks: a camera that draws volumetrics, which MSAA
+    // turns off, and a volumetrics strength above 0.
     let on = lighting.is_some_and(|mode| mode.enhanced())
         && visual.volumetrics_quality != crate::visual_settings::VolumetricsQuality::Off
+        && visual.volumetrics_strength > 0.0
+        && cameras.iter().any(|has| has)
         && enabled_by_env();
     let Some(mut look) = area.look.clone().filter(|_| on) else {
         if frame.look.is_some() {
@@ -408,8 +415,9 @@ fn prepare(
     views: Query<(Entity, &ExtractedView), With<VolumetricsEnabled>>,
     mut hazes: ResMut<ViewHazes>,
 ) {
-    if frame.look.is_none() {
-        // An area without a haze lets the views' textures go.
+    if frame.look.is_none() || views.is_empty() {
+        // An area without a haze, or a view without volumetrics, lets the
+        // views' textures go.
         if !hazes.0.is_empty() {
             hazes.0.clear();
         }
@@ -599,6 +607,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    images: Res<RenderAssets<GpuImage>>,
     mut hazes: ResMut<ViewHazes>,
     mut ctx: RenderContext,
 ) {
@@ -626,6 +635,7 @@ fn pass(
             fog_pipeline.as_deref(),
             &compiled,
             &cache,
+            &images,
             extracted.target_format,
         )
     });
