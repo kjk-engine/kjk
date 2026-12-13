@@ -1243,14 +1243,12 @@ fn part_entries<'a>(parts: &'a [Part], inputs: &'a [Input], per: usize) -> Vec<B
 fn merged_one_part(
     device: &RenderDevice,
     inputs: &[Input],
-    base: u32,
+    (base, metal): (u32, bool),
     label: &'static str,
 ) -> Part {
     let mut bytes = Vec::with_capacity(inputs.len() * MATRIX_BYTES as usize);
     for input in inputs {
-        for value in input.placed {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
     }
     let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
         label: Some(label),
@@ -1334,7 +1332,7 @@ fn region_and_chunk(kind: usize, device_per: usize) -> (usize, usize, usize) {
 fn settle_props(
     (merged, kind): (&mut MergedProps, usize),
     props: &[PropDraw],
-    (frame, device_per): (u32, usize),
+    (frame, device_per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue, numbers): (&RenderDevice, &RenderQueue, &Buffer),
 ) -> Vec<(usize, Vec<Input>)> {
@@ -1433,7 +1431,7 @@ fn settle_props(
         }
         if !inputs.is_empty() {
             let base = (from + chunk_idx * chunk_cap) as u32;
-            let part = merged_one_part(device, &inputs, base, label);
+            let part = merged_one_part(device, &inputs, (base, metal), label);
             queue.write_buffer(numbers, u64::from(base) * 4, &written);
             merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
             rebuilt.push((chunk_idx, inputs));
@@ -1473,7 +1471,7 @@ fn settle_props(
             }
             if !inputs.is_empty() {
                 let base = (from + chunk_idx * chunk_cap) as u32;
-                let part = merged_one_part(device, &inputs, base, label);
+                let part = merged_one_part(device, &inputs, (base, metal), label);
                 queue.write_buffer(numbers, u64::from(base) * 4, &written);
                 merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
                 rebuilt.push((chunk_idx, inputs));
@@ -1795,7 +1793,7 @@ pub(crate) fn build(
         settle_props(
             (&mut structures.merged_props[kind], kind),
             &props,
-            (frame, per),
+            (frame, per, queries.metal),
             buffers,
             (&device, &queue, &structures.numbers),
         )

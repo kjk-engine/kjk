@@ -198,9 +198,11 @@ Its Metal backend hands a merged acceleration structure's transform buffer
 to Metal as it is. Metal reads four columns of three numbers, while wgpu
 writes three rows of four. So `matrix_bytes` in
 `crates/game/src/ray_structures.rs` writes the matrices as columns under
-Metal. When wgpu is upgraded, check whether `wgpu-hal` now reorders the
-buffer itself. If it does, `matrix_bytes` must stop doing it, or every room
-stands at a scrambled place for Metal's rays again.
+Metal. This covers every merged structure: the rooms and the chunks of
+settled placeables and doors. When wgpu is upgraded, check whether
+`wgpu-hal` now reorders the buffer itself. If it does, `matrix_bytes` must
+stop doing it, or every room, settled placeable and door stands at a
+scrambled place for Metal's rays again.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
