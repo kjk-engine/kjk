@@ -115,89 +115,6 @@ impl EffectsQuality {
 #[extract_app(bevy::render::RenderApp)]
 pub struct HalfSizeParticles;
 
-/// On a scene camera at High whose large emitters' particles may be drawn
-/// at half size (`Selective`): under Enhanced lighting without MSAA, where
-/// the legacy blend (`legacy_blend`) draws them.
-#[derive(Component, ExtractComponent, Clone, Copy)]
-#[extract_app(bevy::render::RenderApp)]
-pub struct SelectiveHalfSize;
-
-/// How Effects Quality High draws a large emitter's particles
-/// (`KJK_SELECTIVE_HALF_RES`).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Selective {
-    /// At half size while the emitter covers much of the view with large
-    /// quads (`wants_half`). The default.
-    Auto,
-    /// Always at full size, as before.
-    Off,
-    /// Every emitter at half size from the first frame, as at Low, for
-    /// comparing.
-    Force,
-}
-
-pub(crate) fn selective() -> Selective {
-    static MODE: std::sync::OnceLock<Selective> = std::sync::OnceLock::new();
-    *MODE.get_or_init(
-        || match std::env::var("KJK_SELECTIVE_HALF_RES").as_deref() {
-            Ok("off") => Selective::Off,
-            Ok("force") => Selective::Force,
-            _ => Selective::Auto,
-        },
-    )
-}
-
-/// On each level emitter: whether its particles are drawn at half size at
-/// High (`route`). `hold` counts the frames in a row in which the emitter
-/// wanted the other size. The size changes only after `HOLD_FRAMES` such
-/// frames, so an emitter near the threshold does not flicker between sizes.
-#[derive(Component, ExtractComponent, Clone, Copy, Default, Debug, PartialEq, Eq)]
-#[extract_app(bevy::render::RenderApp)]
-pub struct HalfResParticle {
-    pub(crate) active: bool,
-    hold: u8,
-}
-
-/// The frames in a row an emitter must want the other size before it
-/// changes (`HalfResParticle`).
-const HOLD_FRAMES: u8 = 15;
-
-/// An emitter is drawn at half size at High when its quads cover more than
-/// this part of the view's pixels (and stays half size while above
-/// `KEEP_SHARE` to avoid oscillating near the boundary)...
-const LARGE_SHARE: f64 = 0.35;
-const KEEP_SHARE: f64 = 0.28;
-
-/// ...and its quads cover at least this many pixels each on average: at
-/// least a 48-pixel square (for 720p) and at least `LARGE_QUAD_SHARE` of the
-/// view's pixels (so small sharp sparks/debris at 4K stay full size).
-const LARGE_QUAD_PX: f64 = 48.0 * 48.0;
-const LARGE_QUAD_SHARE: f64 = 0.002;
-
-/// Whether an emitter whose quads cover `pixels` of a view of `view_pixels`,
-/// over `quads` quads, is drawn at half size at High. `active` applies a
-/// lower exit threshold (`KEEP_SHARE`) for hysteresis.
-fn wants_half(pixels: f64, quads: usize, view_pixels: f64, active: bool) -> bool {
-    let share = if active { KEEP_SHARE } else { LARGE_SHARE };
-    let min_quad = LARGE_QUAD_PX.max(view_pixels * LARGE_QUAD_SHARE);
-    quads > 0 && pixels > share * view_pixels && pixels / quads as f64 >= min_quad
-}
-
-impl HalfResParticle {
-    /// One frame's wish, kept only after `HOLD_FRAMES` frames in a row.
-    fn step(&mut self, wanted: bool) {
-        if wanted == self.active {
-            self.hold = 0;
-            return;
-        }
-        self.hold += 1;
-        if self.hold >= HOLD_FRAMES {
-            self.active = wanted;
-            self.hold = 0;
-        }
-    }
-}
-
 pub struct EffectsQualityPlugin;
 
 impl Plugin for EffectsQualityPlugin {
@@ -209,15 +126,10 @@ impl Plugin for EffectsQualityPlugin {
             crate::shader_checks::wesl
         );
         app.init_resource::<EffectsQuality>()
-            .add_plugins((
-                ExtractComponentPlugin::<HalfSizeParticles>::default(),
-                ExtractComponentPlugin::<SelectiveHalfSize>::default(),
-                ExtractComponentPlugin::<HalfResParticle>::default(),
-            ))
-            // The facts and the routing read the particle lists after every
-            // spray wrote its list for the frame, and before the render
-            // world takes them.
-            .add_systems(Last, (mark, route, level_particle_facts).chain());
+            .add_plugins(ExtractComponentPlugin::<HalfSizeParticles>::default())
+            // The facts read the particle lists after every spray wrote its
+            // list for the frame, and before the render world takes them.
+            .add_systems(Last, (mark, level_particle_facts));
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
@@ -245,50 +157,30 @@ impl Plugin for EffectsQualityPlugin {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct ParticlesDrawn;
 
-/// Every 3D camera takes the marker at Low and loses it at High. At High a
-/// scene camera under Enhanced lighting without MSAA takes
-/// `SelectiveHalfSize` instead, unless `KJK_SELECTIVE_HALF_RES=off`. A
-/// marked camera's depth can also be read by a shader, which the half-size
-/// passes need. That flag stays on when the marker goes. A camera is changed only in the frame the setting, the
-/// lighting or its MSAA changes, or the camera is added. Under Enhanced
+/// Every 3D camera takes the marker at Low and loses it at High. A marked
+/// camera's depth can also be read by a shader, which the half-size passes
+/// need. That flag stays on when the marker goes. A camera is changed only
+/// in the frame the setting changes or the camera is added. Under Enhanced
 /// lighting without MSAA the legacy blend (`legacy_blend`) draws the
 /// half-size particles, and this module's own passes leave such a camera
 /// alone.
-#[allow(clippy::type_complexity)]
 fn mark(
     quality: Res<EffectsQuality>,
-    lighting: Option<Res<crate::rolloff::LightingMode>>,
-    mut cameras: Query<(
-        Entity,
-        &mut Camera3d,
-        Ref<Msaa>,
-        Has<HalfSizeParticles>,
-        Has<SelectiveHalfSize>,
-        Has<crate::scene::FlyCamera>,
-    )>,
+    mut cameras: Query<(Entity, &mut Camera3d, Has<HalfSizeParticles>)>,
     mut commands: Commands,
 ) {
-    let enhanced = lighting.as_deref().is_some_and(|l| l.enhanced());
-    let changed = quality.is_changed() || lighting.as_ref().is_some_and(|l| l.is_changed());
+    let changed = quality.is_changed();
     let low = *quality == EffectsQuality::Low;
-    for (entity, mut camera, msaa, half, selective_marked, scene) in &mut cameras {
-        if !changed && !camera.is_added() && !msaa.is_changed() {
+    for (entity, mut camera, half) in &mut cameras {
+        if !changed && !camera.is_added() {
             continue;
         }
-        let want_selective =
-            !low && scene && enhanced && *msaa == Msaa::Off && selective() != Selective::Off;
         let mut entity = commands.entity(entity);
         toggle(&mut entity, HalfSizeParticles, low, half);
-        toggle(
-            &mut entity,
-            SelectiveHalfSize,
-            want_selective,
-            selective_marked,
-        );
         // The flag is only ever added. Other passes (ReShade's depth view,
         // DLSS) read the depth too, and the flag costs nothing when unused.
         let usages = TextureUsages::from(camera.depth_texture_usages);
-        if (low || want_selective) && !usages.contains(TextureUsages::TEXTURE_BINDING) {
+        if low && !usages.contains(TextureUsages::TEXTURE_BINDING) {
             camera.depth_texture_usages = (usages | TextureUsages::TEXTURE_BINDING).into();
         }
     }
@@ -369,67 +261,6 @@ fn particle_list<'a>(
         .and_then(crate::shader_data::bytes)
 }
 
-/// Decides for each level emitter in the scene camera's view whether its
-/// particles are drawn at half size at High (`HalfResParticle`). Without a
-/// camera marked `SelectiveHalfSize` every emitter is drawn full size, and
-/// the emitters are only visited in the first frame without one.
-#[allow(clippy::type_complexity)]
-fn route(
-    cameras: Query<
-        (&Camera, &GlobalTransform, Option<&crate::upscale::Upscale>),
-        With<SelectiveHalfSize>,
-    >,
-    mut sprays: Query<(
-        &mut HalfResParticle,
-        &GlobalTransform,
-        &ViewVisibility,
-        Option<&MeshMaterial3d<crate::material::OdysseyMaterial>>,
-    )>,
-    materials: Res<Assets<crate::material::OdysseyMaterial>>,
-    buffers: Res<Assets<bevy::render::storage::ShaderBuffer>>,
-    mut all_full: Local<bool>,
-) {
-    let view = cameras
-        .single()
-        .ok()
-        .and_then(|(camera, eye, upscale)| view_of(camera, eye, upscale));
-    if view.is_none() && *all_full {
-        return;
-    }
-    *all_full = view.is_none();
-    for (mut half, place, shown, material) in &mut sprays {
-        let wanted = match (view, selective()) {
-            (None, _) => {
-                // Full size at once, with no waiting.
-                half.set_if_neq(HalfResParticle::default());
-                continue;
-            }
-            (Some(_), Selective::Force) => {
-                // Half size at once, with no waiting, so a comparison run
-                // measures half size from its first frame.
-                half.set_if_neq(HalfResParticle {
-                    active: true,
-                    hold: 0,
-                });
-                continue;
-            }
-            (Some((clip_from_world, size)), _) => {
-                shown.get()
-                    && material
-                        .and_then(|material| particle_list(material, &materials, &buffers))
-                        .is_some_and(|list| {
-                            let (pixels, quads) =
-                                list_pixels(list, place.to_matrix(), clip_from_world, size);
-                            wants_half(pixels, quads, f64::from(size.x * size.y), half.active)
-                        })
-            }
-        };
-        let mut next = *half;
-        next.step(wanted);
-        half.set_if_neq(next);
-    }
-}
-
 /// For a dump, how much drawing the level's particles take, measured the
 /// same way on any GPU, as `gui_scene` measures the screens' views:
 /// `level_particles`, the quads of the level's emitters drawn through the
@@ -454,7 +285,6 @@ fn level_particle_facts(
     sprays: Query<(
         &GlobalTransform,
         &MeshMaterial3d<crate::material::OdysseyMaterial>,
-        Option<&HalfResParticle>,
     )>,
     materials: Res<Assets<crate::material::OdysseyMaterial>>,
     buffers: Res<Assets<bevy::render::storage::ShaderBuffer>>,
@@ -473,17 +303,16 @@ fn level_particle_facts(
         };
         let (mut quads, mut pixels, mut shaded) = (0usize, 0.0f64, 0.0f64);
         let mut half_res = 0usize;
-        for (place, material, routed) in &sprays {
+        for (place, material) in &sprays {
             let Some(list) = particle_list(material, &materials, &buffers) else {
                 continue;
             };
             let (covered, count) = list_pixels(list, place.to_matrix(), clip_from_world, size);
-            let half = half_marked || routed.is_some_and(|routed| routed.active);
-            half_res += usize::from(half && count > 0);
+            half_res += usize::from(half_marked && count > 0);
             quads += count;
             pixels += covered;
             // A quarter of the pixels at half size.
-            shaded += if half { covered * 0.25 } else { covered };
+            shaded += if half_marked { covered * 0.25 } else { covered };
         }
         views.push(serde_json::json!({
             "quads": quads,
@@ -1299,55 +1128,11 @@ fn give_back(
     held.used = 0;
 }
 
-/// At High, an emitter is drawn at half size only when its quads cover more
-/// than 35% of the view (28% to stay half size) and are large enough relative
-/// to the view (at least 48x48 and 0.2% of view pixels on average). It
-/// changes size only after wanting the other size for 15 frames in a row.
+/// Verifies the zero-allocation quad coverage clipper (`emitter_view::covered`)
+/// on fully visible, partially clipped, and off-screen quads.
 #[cfg(feature = "probes")]
-pub(crate) fn selective_probe() -> Result<String, String> {
-    let view = 1920.0 * 1080.0;
-    let uhd = 3840.0 * 2160.0;
-    let rule = [
-        // Half the view in 100 quads of about 100 pixels square.
-        (view * 0.5, 100, view, false, true),
-        // Half the view in 10 000 small quads, 14 pixels square.
-        (view * 0.5, 10_000, view, false, false),
-        // A tenth of the view in large quads.
-        (view * 0.1, 10, view, false, false),
-        // Hysteresis: 30% of the view keeps an active emitter half-size but
-        // does not newly switch an inactive one.
-        (view * 0.30, 50, view, false, false),
-        (view * 0.30, 50, view, true, true),
-        // 4K small sparks (~48x48 px at 4K = 16x16 at 720p) stay full size.
-        (uhd * 0.5, 1800, uhd, false, false),
-        // 4K large smoke quads (~200x200 px) route to half size.
-        (uhd * 0.5, 100, uhd, false, true),
-        (0.0, 0, view, false, false),
-    ]
-    .iter()
-    .all(|&(pixels, quads, v, active, want)| wants_half(pixels, quads, v, active) == want);
-    let mut emitter = HalfResParticle::default();
-    let mut after = Vec::new();
-    for frame in 1..=HOLD_FRAMES + 3 {
-        // A frame that wants full size again starts the count over.
-        emitter.step(frame != 3);
-        after.push(emitter.active);
-    }
-    // Frames 4 to 18 want half size: the 15th of them is frame 18.
-    let turned = after.iter().position(|&active| active);
-    let waited = turned == Some(usize::from(HOLD_FRAMES) + 2);
-    let mut emitter = HalfResParticle::default();
-    for _ in 0..HOLD_FRAMES {
-        emitter.step(true);
-    }
-    let on = emitter.active;
-    for _ in 0..HOLD_FRAMES - 1 {
-        emitter.step(false);
-    }
-    let still = emitter.active;
-    emitter.step(false);
-    // Verify zero-allocation `emitter_view::covered`: identity clip-from-world
-    // maps [-1, 1] x [-1, 1] directly to the viewport of `size`.
+pub(crate) fn covered_quad_probe() -> Result<String, String> {
+    // Identity clip-from-world maps [-1, 1] x [-1, 1] directly to `size`.
     let size = Vec2::new(1000.0, 500.0);
     let id = Mat4::IDENTITY;
     let full_quad = [
@@ -1377,10 +1162,7 @@ pub(crate) fn selective_probe() -> Result<String, String> {
         (full_px - 125_000.0).abs() < 1.0 && (clip_px - 125_000.0).abs() < 1.0 && out_px == 0.0;
 
     sim::probe::check(
-        rule && waited && on && still && !emitter.active && covered_ok,
-        format!(
-            "rule={rule} first_active_frame={turned:?} on_after_15={on} on_after_14_off={still} off_after_15={} covered_ok={covered_ok} ({full_px:.1}/{clip_px:.1}/{out_px:.1})",
-            !emitter.active
-        ),
+        covered_ok,
+        format!("covered_ok={covered_ok} ({full_px:.1}/{clip_px:.1}/{out_px:.1})"),
     )
 }

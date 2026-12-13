@@ -726,7 +726,6 @@ type HeldView = (
     Option<&'static MainPassResolutionOverride>,
     Has<crate::exposure::MeteredExposureEnabled>,
     Has<crate::effects_quality::HalfSizeParticles>,
-    Has<crate::effects_quality::SelectiveHalfSize>,
 );
 
 fn drawn_extent(
@@ -759,10 +758,8 @@ fn hold_back(
     fullscreen: Res<FullscreenShader>,
     mut textures: ResMut<TextureCache>,
     device: Res<RenderDevice>,
-    routed: Query<&crate::effects_quality::HalfResParticle>,
 ) {
-    let (extracted, camera, target, resolution, metered_enabled, half_view, selective) =
-        view.into_inner();
+    let (extracted, camera, target, resolution, metered_enabled, half_view) = view.into_inner();
     held.frame = None;
     masks.clear_view(extracted.retained_view_entity);
     if crate::material::overdraw_debug() != 0 {
@@ -794,13 +791,9 @@ fn hold_back(
                     .render(&cache, composite.inplace_reactive)
                     .is_some()));
 
-    let half_passes = (half_view || selective)
+    let half_passes = half_view
         .then(|| variants.half_passes(&compiled, &cache, &fullscreen, format, wants_mask))
         .flatten();
-    // On a view marked for selective half size, only the particles of
-    // emitters routed to half size (`effects_quality::route`) are drawn so.
-    let routed_half =
-        |entity: Entity| half_view || routed.get(entity).is_ok_and(|routed| routed.active);
 
     let held = &mut *held;
     held.kinds.clear();
@@ -811,16 +804,15 @@ fn hold_back(
     // draw is skipped by `SetItemPipeline` until the pipeline is ready, which
     // looks better than drawing it unblended into the linear target. A
     // particle whose half-size pipeline is still compiling is drawn full size.
-    for (key, item) in phase.items.iter() {
+    for item in phase.items.values() {
         let kind = if item.batch_range.is_empty() {
             last
         } else {
             let mapped = match variants.mrt(&cache, item.pipeline) {
                 None => (Kind::Other, false),
                 Some((_, is_particle)) => {
-                    let half = half_passes.is_some()
-                        && routed_half(key.0)
-                        && variants.half(&cache, item.pipeline).is_some();
+                    let half =
+                        half_passes.is_some() && variants.half(&cache, item.pipeline).is_some();
                     (if half { Kind::Half } else { Kind::Legacy }, is_particle)
                 }
             };
@@ -1925,8 +1917,8 @@ pub fn probes() -> sim::probe::Checks {
             half_copy_probe(BlendState::ALPHA_BLENDING, additive, mod_state),
         ),
         (
-            "selective_half_size_waits_15_frames",
-            crate::effects_quality::selective_probe(),
+            "emitter_covered_clips_quads",
+            crate::effects_quality::covered_quad_probe(),
         ),
     ]
 }
