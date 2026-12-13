@@ -1516,7 +1516,10 @@ fn advance(
         }
         Step::Shot(done, since) => {
             *world.tag = settle_tag;
-            if done.load(Ordering::Acquire) || since.elapsed() > Duration::from_secs(10) {
+            if !done.load(Ordering::Acquire) && since.elapsed() > Duration::from_secs(10) {
+                return Err("a picture was not written within 10 s".into());
+            }
+            if done.load(Ordering::Acquire) {
                 if run.job.pictures {
                     // A pictures job records no frames: the next block.
                     run.next += 1;
@@ -1706,13 +1709,14 @@ fn next_job(folder: &Path) -> Option<PathBuf> {
 fn write_atomically(path: &Path, value: &impl serde::Serialize) {
     let temporary = path.with_extension("tmp");
     let text = serde_json::to_string(value).unwrap_or_else(|_| String::new());
-    let mut last = std::fs::write(&temporary, text);
+    if let Err(error) = std::fs::write(&temporary, text) {
+        warn!("perf server: {} not written: {error}", temporary.display());
+        return;
+    }
     // On Windows a rename can fail for a moment while the client reads the
     // file it replaces.
+    let mut last = Ok(());
     for _ in 0..20 {
-        if last.is_err() {
-            break;
-        }
         last = std::fs::rename(&temporary, path);
         if last.is_ok() {
             return;

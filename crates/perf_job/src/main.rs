@@ -1189,7 +1189,12 @@ fn run_with_restarts(
             want.exe,
             want.startup
         );
-        ensure(paths, folder, want, &[])?;
+        if let Err(error) = ensure(paths, folder, want, &[]) {
+            for folder in &folders {
+                let _ = stop(folder);
+            }
+            return Err(error);
+        }
     }
     let mut all = JobResult {
         ok: true,

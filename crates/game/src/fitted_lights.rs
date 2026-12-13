@@ -2159,8 +2159,11 @@ fn join_tubes(found: &mut Vec<Found>) {
         let Some((a, b, way, apart)) = pair else {
             return;
         };
+        // Every pair before this one was found apart, so only the two lamps
+        // this join changes need comparing again.
         let second = found.swap_remove(b);
-        changed.swap_remove(b);
+        changed.truncate(found.len());
+        changed.fill(false);
         changed[a] = true;
         if b < changed.len() {
             changed[b] = true;
@@ -2192,10 +2195,17 @@ fn keep_largest<T>(items: &mut Vec<T>, most: usize, area: impl Fn(&T) -> f32) {
     let mut areas: Vec<f32> = items.iter().map(&area).collect();
     areas.sort_by(|a, b| b.total_cmp(a));
     let least = areas[most - 1];
-    let mut kept = 0;
+    // Every item larger than the cut is kept. Of those equal to it, the
+    // first ones are kept until there are `most`.
+    let above = areas.iter().filter(|&&a| a > least).count();
+    let mut ties = most - above;
     items.retain(|item| {
-        let keep = kept < most && area(item) >= least;
-        kept += usize::from(keep);
+        let a = area(item);
+        if a > least {
+            return true;
+        }
+        let keep = a == least && ties > 0;
+        ties -= usize::from(keep);
         keep
     });
 }
