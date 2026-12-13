@@ -191,16 +191,17 @@ impl Default for Movers {
 
 /// A room, placeable or creature's body spawned: which of the scene's
 /// `own_fx`, its root and node entities, its clips bound to its nodes (by
-/// lowercase name, those that move any), the clips playing this frame with
-/// their moments, how long ago each began (past its moment once a loop
-/// has come round) and how far the clock it plays on went since the frame
-/// before, a body's clips' moments the frame before, its animated
-/// meshes once found, its emitters, and a placeable's look.
+/// lowercase name, those that move any), the clips playing this frame, a
+/// body's clips' moments the frame before, its animated meshes once found,
+/// its emitters, and a placeable's look.
 struct Mover {
     fx: usize,
     root: Entity,
     nodes: Vec<Entity>,
     animators: BTreeMap<String, Animator>,
+    /// Each clip playing this frame, with its moment, how long ago it began,
+    /// and how far the clock it plays on went since the frame before. A
+    /// loop that has come round began longer ago than its moment.
     moments: Vec<(Arc<AnimationIr>, f32, f32, f32)>,
     names: Vec<String>,
     was: Vec<(Arc<AnimationIr>, f32)>,
@@ -313,11 +314,11 @@ impl Look {
         changed
     }
 
-    /// The clip it plays at `now` (sim ms; `seconds` the animations' clock),
-    /// how far in, and the step of the clock it plays on (`sim_dt` or `dt`):
-    /// its way to its look once, a blow's `damage` once
-    /// while it is closed (as the executable plays it), then its look's
-    /// loop. The loop starts at its first key once the way there has
+    /// The clip it plays, as `Mover::moments` holds it. `now` is the sim's
+    /// time in ms and `sim_dt` its step. `seconds` is the animations' clock
+    /// and `dt` its step. It plays its way to its look once. While it is
+    /// closed, it plays a blow's `damage` once, as the executable does. Then
+    /// it plays its look's loop. The loop starts at its first key once the way there has
     /// played, as the executable starts every new animation; Korriban's last
     /// Star Map times its closing to the end of its reveal (issue 1167). A
     /// look placed where no sim runs keeps the animations' clock.
