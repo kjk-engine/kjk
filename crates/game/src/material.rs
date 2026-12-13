@@ -1884,6 +1884,10 @@ pub struct GroundBound {
     surfaces: Handle<Image>,
     #[texture(44, dimension = "2d_array")]
     surfaces_pbr: Handle<Image>,
+    #[texture(45, dimension = "2d_array")]
+    cover: Handle<Image>,
+    #[texture(46, dimension = "2d_array")]
+    cover_data: Handle<Image>,
 }
 
 /// How an area's weather draws on a material (`odyssey.wesl`'s
@@ -1953,7 +1957,17 @@ fn extended(
 }
 
 /// `GroundBound`'s bindings, read by the fragment stage alone.
-fn ground_entries() -> [BindGroupLayoutEntry; 6] {
+fn ground_entries() -> [BindGroupLayoutEntry; 8] {
+    let array = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
     [
         BindGroupLayoutEntry {
             binding: 39,
@@ -1997,16 +2011,9 @@ fn ground_entries() -> [BindGroupLayoutEntry; 6] {
             ty: BindingType::Sampler(SamplerBindingType::Filtering),
             count: None,
         },
-        BindGroupLayoutEntry {
-            binding: 44,
-            visibility: ShaderStages::FRAGMENT,
-            ty: BindingType::Texture {
-                sample_type: TextureSampleType::Float { filterable: true },
-                view_dimension: TextureViewDimension::D2Array,
-                multisampled: false,
-            },
-            count: None,
-        },
+        array(44),
+        array(45),
+        array(46),
     ]
 }
 
@@ -2154,6 +2161,8 @@ impl OdysseyMaterial {
             params: crate::ground::GROUND_PARAMS,
             surfaces: crate::ground::GROUND_SURFACES,
             surfaces_pbr: crate::ground::GROUND_SURFACES_PBR,
+            cover: crate::ground::GROUND_COVER,
+            cover_data: crate::ground::GROUND_COVER_DATA,
         })
     }
 

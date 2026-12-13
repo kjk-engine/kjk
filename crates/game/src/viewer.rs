@@ -3653,10 +3653,16 @@ fn area_ground(
         .map_err(|why| bevy::log::warn!("ground: {why}"))
         .ok()
         .flatten();
+    let cover = ground
+        .cover()
+        .map_err(|why| bevy::log::warn!("ground: {why}"))
+        .ok()
+        .flatten();
     Some(Arc::new(crate::ground::AreaGround {
         ground,
         mask,
         surfaces,
+        cover,
     }))
 }
 

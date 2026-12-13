@@ -488,6 +488,11 @@ fn fog_colour_now() -> vec3<f32> {
 // much a surface's height counts where surfaces meet, y how close to the
 // highest another is still mixed in, z 1 when the surfaces have pictures,
 // w how deep the relief goes in metres.
+// cover: x which layer the cover's pictures are (-1 for none), y how many
+// levels, z how many tiles, w one over the metres a tile covers.
+// cover_levels: each level's share of the pieces. cover_look: x the
+// cover's roughness, y the share each tile shows, z how dark the ground
+// is next to the pieces.
 // look: x how dark the relief's own shadows are, y how much darker its
 // hollows are, z how much the colour wanders over tens of metres, w how
 // wet and glossy its hollows are.
@@ -499,6 +504,9 @@ struct GroundParams {
     tiles: vec4<f32>,
     blend: vec4<f32>,
     look: vec4<f32>,
+    cover: vec4<f32>,
+    cover_levels: vec4<f32>,
+    cover_look: vec4<f32>,
 }
 // Where the view ray met the ground's relief (`ground_parallax`): game X
 // and Y, its depth from 0 (the top) to 1, and how much of the relief is
@@ -518,6 +526,19 @@ var<private> ground_hit_face: vec3<f32>;
 // Each surface layer's normal X and Y (OpenGL) in RG, roughness in B and
 // occlusion in A.
 @group(constants::MATERIAL_BIND_GROUP) @binding(44) var ground_surfaces_pbr: texture_2d_array<f32>;
+// A cover's tiles, each level after the other: the colour with alpha, and
+// the normal's X and Y (OpenGL) in RG, the height in B and each piece's
+// rank, the order it fell in, in A.
+@group(constants::MATERIAL_BIND_GROUP) @binding(45) var ground_cover: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(46) var ground_cover_data: texture_2d_array<f32>;
+// The cover's piece at a pixel: its colour, its data (alpha 0 when there
+// is none) and how much of the cover lies around it.
+struct CoverPiece {
+    colour: vec3<f32>,
+    data: vec4<f32>,
+    there: bool,
+    around: f32,
+}
 // The ground's surfaces at a pixel: the colour, the normal's X and Y along
 // game X and Y, the roughness and the occlusion.
 struct GroundPixel {
@@ -590,13 +611,37 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     out.normal *= scale;
     out.roughness *= scale;
     out.occlusion *= scale;
-    // The height where the ray met the relief, 1 at its top.
-    let top = 1.0 - ground_hit.z;
-    // The hollows are darker, and wet: glossier and a little darker still.
-    out.occlusion *= 1.0 - ground.look.y * (1.0 - top);
-    let wet = ground.look.w * (1.0 - smoothstep(0.08, 0.4, top));
-    out.roughness = mix(out.roughness, 0.3, wet);
-    out.colour *= 1.0 - 0.25 * wet;
+    // The cover's pieces lie on top. The ground next to them is darker,
+    // under their edges.
+    var covered = false;
+    let cover_layer = i32(ground.cover.x);
+    if cover_layer >= 0 {
+        let share = clamp(w[u32(cover_layer)], 0.0, 1.0);
+        if share > 0.004 {
+            let piece = ground_cover_piece(flat_game, share, across, along);
+            if piece.there {
+                covered = true;
+                out.colour = piece.colour;
+                out.normal = piece.data.rg * 2.0 - 1.0;
+                out.roughness = ground.cover_look.x;
+                // A piece lying low, under others, sees less of the light.
+                out.occlusion = mix(0.5, 1.0, sqrt(piece.data.b));
+                ground_hit.z = 0.0;
+            } else {
+                out.occlusion *= 1.0 - ground.cover_look.z * piece.around;
+            }
+        }
+    }
+    if !covered {
+        // The height where the ray met the relief, 1 at its top.
+        let top = 1.0 - ground_hit.z;
+        // The hollows are darker, and wet: glossier and a little darker
+        // still.
+        out.occlusion *= 1.0 - ground.look.y * (1.0 - top);
+        let wet = ground.look.w * (1.0 - smoothstep(0.08, 0.4, top));
+        out.roughness = mix(out.roughness, 0.3, wet);
+        out.colour *= 1.0 - 0.25 * wet;
+    }
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
     let wander = ground_wander(flat_game) * 2.0 - 1.0;
@@ -605,6 +650,67 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
     out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
+}
+// The piece of the cover's tile `tile` at `game` where `share` of its
+// pieces lie. Its level is the first that holds that share. A piece of it
+// shows if it fell early enough (its rank is under the share); otherwise
+// the level under it shows. The second tile is turned 30 degrees and
+// shifted.
+fn ground_cover_tile(game: vec2<f32>, share: f32, tile: u32, across: vec2<f32>, along: vec2<f32>) -> CoverPiece {
+    let angle = f32(tile) * 0.5236;
+    let turn = mat2x2<f32>(cos(angle), sin(angle), -sin(angle), cos(angle));
+    let k = ground.cover.w;
+    let at = (turn * game) * k + f32(tile) * vec2<f32>(0.37, 0.71);
+    let dx = (turn * across) * k;
+    let dy = (turn * along) * k;
+    let levels = u32(ground.cover.y);
+    var upper = levels - 1u;
+    for (var i = 0u; i < levels; i++) {
+        if ground.cover_levels[i] >= share {
+            upper = i;
+            break;
+        }
+    }
+    let first = tile * levels;
+    var piece = CoverPiece(vec3<f32>(0.0), vec4<f32>(0.5, 0.5, 0.0, 1.0), false, 0.0);
+    // How much of the cover lies within a few centimetres, from the level's
+    // blurred alpha.
+    let fill = clamp(share / ground.cover_levels[upper], 0.0, 1.0);
+    piece.around = textureSampleLevel(ground_cover, ground_surface_sampler, at, first + upper, 5.0).a * fill;
+    var colour = textureSampleGrad(ground_cover, ground_surface_sampler, at, first + upper, dx, dy);
+    var data = textureSampleGrad(ground_cover_data, ground_surface_sampler, at, first + upper, dx, dy);
+    if !(colour.a > 0.5 && data.a < share) && upper > 0u {
+        colour = textureSampleGrad(ground_cover, ground_surface_sampler, at, first + upper - 1u, dx, dy);
+        data = textureSampleGrad(ground_cover_data, ground_surface_sampler, at, first + upper - 1u, dx, dy);
+    } else if !(colour.a > 0.5 && data.a < share) {
+        return piece;
+    }
+    if colour.a > 0.5 {
+        piece.colour = colour.rgb;
+        // The normal back from the tile's turn to the ground's.
+        let n = transpose(turn) * (data.rg * 2.0 - 1.0);
+        piece.data = vec4<f32>(n * 0.5 + 0.5, data.b, data.a);
+        piece.there = true;
+    }
+    return piece;
+}
+// The cover's piece at `game` where `share` of it lies, from its tiles: the
+// highest piece of the two, each tile showing a little over half.
+fn ground_cover_piece(game: vec2<f32>, share: f32, across: vec2<f32>, along: vec2<f32>) -> CoverPiece {
+    let tiles = u32(ground.cover.z);
+    let each = select(share, share * ground.cover_look.y, tiles > 1u);
+    var best = ground_cover_tile(game, each, 0u, across, along);
+    if tiles > 1u {
+        let other = ground_cover_tile(game, each, 1u, across, along);
+        if other.there && (!best.there || other.data.b > best.data.b) {
+            let around = max(best.around, other.around);
+            best = other;
+            best.around = around;
+        } else {
+            best.around = max(best.around, other.around);
+        }
+    }
+    return best;
 }
 // A smooth noise from 0 to 1 over the ground at `game`: two value noises,
 // one with cells of 9 m and one of 23 m.

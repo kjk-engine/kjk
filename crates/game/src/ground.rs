@@ -52,6 +52,20 @@
 //! `wet_hollows` (0.5). The colour and the roughness wander by `variation`
 //! (0.12) over tens of metres.
 //!
+//! A cover layer's pieces, such as dead leaves, are drawn from pictures
+//! rendered at a few levels, each showing the pieces that fell first:
+//!
+//! ```toml
+//! picture = "402dxn/leaves_{tile}_{level}.png"
+//! # The normal's X and Y in RG, the height in B, each piece's rank in A.
+//! pbr = "402dxn/leaves_{tile}_{level}_data.png"
+//! levels = [6, 15, 35, 100]
+//! # A second tile is turned 30 degrees and shifted, to hide the repeats.
+//! tiles = ["a", "b"]
+//! tile_m = 1.5
+//! roughness = 0.6
+//! ```
+//!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
 //! mask: shade comes from the lightmap in the shader instead. The ground
 //! has one measure of its own, `plants`: the distance in metres to the
@@ -77,6 +91,10 @@ use crate::grass_blades::{FieldMap, Gate};
 pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1f9d8a7b54");
 /// The surfaces' pictures of the loaded area (`Surfaces`).
 pub const GROUND_SURFACES: Handle<Image> = uuid_handle!("ad4e6083-9f5b-4cb7-92e8-4a3b1fac9d76");
+/// The cover's colours and data (`Cover`).
+pub const GROUND_COVER: Handle<Image> = uuid_handle!("cf6a82a5-b17d-4ed9-b40a-6c5d31cebf98");
+pub const GROUND_COVER_DATA: Handle<Image> =
+    uuid_handle!("d07b93b6-c28e-4fea-a51b-7d6e42dfc0a9");
 /// The surfaces' normals, roughness and occlusion (`Surfaces::pbr`).
 pub const GROUND_SURFACES_PBR: Handle<Image> =
     uuid_handle!("be5f7194-a06c-4dc8-a3f9-5b4c20bdae87");
@@ -84,6 +102,11 @@ pub const GROUND_SURFACES_PBR: Handle<Image> =
 pub const GROUND_PARAMS: Handle<ShaderBuffer> =
     uuid_handle!("9c3d5f72-8e4a-4ba6-81d7-3f2a0e9b8c65");
 
+/// The share of a cover each of its two tiles shows: a little over half,
+/// so together they cover it all.
+const COVER_TILE_SHARE: f32 = 0.55;
+/// How dark the ground is next to a cover's pieces, under their edges.
+const COVER_CONTACT: f32 = 0.5;
 /// The most layers a ground file may have: one per channel of the mask.
 pub const MAX_LAYERS: usize = 4;
 /// The most cells a side of the mask may have; a bigger area gets bigger
@@ -169,6 +192,9 @@ struct LayerToml {
     shade: Option<[f32; 2]>,
     picture: Option<String>,
     pbr: Option<String>,
+    levels: Option<Vec<u32>>,
+    tiles: Option<Vec<String>>,
+    roughness: Option<f32>,
     #[serde(default = "default_tile")]
     tile_m: f32,
 }
@@ -196,8 +222,16 @@ pub struct Layer {
     /// A surface's picture: its colour, and its height in alpha.
     pub picture: Option<PathBuf>,
     /// Its normal's X and Y (OpenGL) in RG, its roughness in B and its
-    /// occlusion in A.
+    /// occlusion in A. For a cover, its data instead (`Cover::data`).
     pub pbr: Option<PathBuf>,
+    /// A cover's levels: the percent of its pieces each level's pictures
+    /// show, from the fewest to all of them.
+    pub levels: Vec<u32>,
+    /// A cover's tiles: each a set of pictures laid over the others, turned
+    /// and shifted.
+    pub tiles: Vec<String>,
+    /// A cover's roughness.
+    pub roughness: f32,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
 }
@@ -278,6 +312,9 @@ impl Ground {
                 Ok(Layer {
                     picture: l.picture.as_deref().map(|p| folder.join(p)),
                     pbr: l.pbr.as_deref().map(|p| folder.join(p)),
+                    levels: l.levels.unwrap_or_else(|| vec![100]),
+                    tiles: l.tiles.unwrap_or_else(|| vec![String::new()]),
+                    roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
                     tile_m: l.tile_m,
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
@@ -338,6 +375,67 @@ impl Ground {
             colour: with_mips(colour, size, mips, [128, 128, 128, 128]),
             // A flat normal, rough, and nothing occluded.
             pbr: with_mips(pbr, size, mips, [128, 128, 224, 255]),
+        }))
+    }
+
+    /// The pictures of the first cover layer that has them: each tile's
+    /// levels, `{tile}` and `{level}` in its picture's and its data's names
+    /// standing for the tile's name and the level's percent.
+    pub fn cover(&self) -> Result<Option<Cover>, String> {
+        let Some((index, layer)) = self
+            .layers
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.kind == Kind::Cover && l.picture.is_some() && l.pbr.is_some())
+        else {
+            return Ok(None);
+        };
+        if layer.levels.is_empty() || layer.levels.len() > 4 || layer.tiles.is_empty() || layer.tiles.len() > 2 {
+            return Err(format!("layer `{}`: a cover has 1 to 4 levels and 1 or 2 tiles", layer.name));
+        }
+        let name = |path: &PathBuf, tile: &str, level: u32| {
+            PathBuf::from(
+                path.to_string_lossy()
+                    .replace("{tile}", tile)
+                    .replace("{level}", &level.to_string()),
+            )
+        };
+        let read = |path: PathBuf| {
+            image::open(&path)
+                .map(|p| p.to_rgba8())
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let (mut colour, mut data) = (Vec::new(), Vec::new());
+        for tile in &layer.tiles {
+            for &level in &layer.levels {
+                colour.push(Some(read(name(layer.picture.as_ref().unwrap(), tile, level))?));
+                data.push(Some(read(name(layer.pbr.as_ref().unwrap(), tile, level))?));
+            }
+        }
+        let size = colour[0].as_ref().map_or(1, |p| p.width());
+        if colour.iter().chain(&data).flatten().any(|p| p.width() != size || p.height() != size) {
+            return Err(format!("layer `{}`: its pictures are not all {size} x {size}", layer.name));
+        }
+        let mips = size.max(1).ilog2() + 1;
+        let slices = colour.len() as u32;
+        Ok(Some(Cover {
+            layer: index,
+            levels: layer.levels.iter().map(|l| *l as f32 / 100.0).collect(),
+            tiles: layer.tiles.len() as u32,
+            tile_m: layer.tile_m,
+            roughness: layer.roughness,
+            colour: TextureArray {
+                size,
+                mips,
+                layers: slices,
+                data: with_mips(colour, size, mips, [0; 4]),
+            },
+            data: TextureArray {
+                size,
+                mips,
+                layers: slices,
+                data: with_mips(data, size, mips, [128, 128, 0, 255]),
+            },
         }))
     }
 
@@ -651,6 +749,44 @@ pub struct Surfaces {
 
 impl Surfaces {
     fn image(&self, data: &[u8]) -> Image {
+        TextureArray {
+            size: self.size,
+            mips: self.mips,
+            layers: self.layers,
+            data: data.to_vec(),
+        }
+        .image()
+    }
+}
+
+/// Square pictures of one size as a texture array, each with its mipmaps,
+/// one after the other.
+pub struct TextureArray {
+    pub size: u32,
+    pub mips: u32,
+    pub layers: u32,
+    pub data: Vec<u8>,
+}
+
+/// A cover layer's pictures: for each tile, its levels from the fewest
+/// pieces to all of them, in a texture array of colours (with alpha) and
+/// one of data: the normal's X and Y (OpenGL) in RG, the height in B and
+/// each piece's rank in A, the order it fell in from 0 to 1. A level shows
+/// the pieces whose rank is under its share.
+pub struct Cover {
+    /// Which of the ground's layers it is.
+    pub layer: usize,
+    /// Each level's share of the pieces, from 0 to 1.
+    pub levels: Vec<f32>,
+    pub tiles: u32,
+    pub tile_m: f32,
+    pub roughness: f32,
+    pub colour: TextureArray,
+    pub data: TextureArray,
+}
+
+impl TextureArray {
+    fn image(&self) -> Image {
         let mut image = Image::new_uninit(
             Extent3d {
                 width: self.size,
@@ -662,7 +798,7 @@ impl Surfaces {
             RenderAssetUsages::default(),
         );
         image.texture_descriptor.mip_level_count = self.mips;
-        image.data = Some(data.to_vec());
+        image.data = Some(self.data.clone());
         image.texture_view_descriptor = Some(TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
             ..default()
@@ -686,6 +822,7 @@ pub struct AreaGround {
     pub ground: Ground,
     pub mask: GroundMask,
     pub surfaces: Option<Surfaces>,
+    pub cover: Option<Cover>,
 }
 
 impl AreaGround {
@@ -708,6 +845,22 @@ impl AreaGround {
                 self.ground.blend_soft,
                 if self.surfaces.is_some() { 1.0 } else { 0.0 },
                 self.ground.relief_m,
+            ),
+            cover: self.cover.as_ref().map_or(Vec4::new(-1.0, 0.0, 0.0, 1.0), |c| {
+                Vec4::new(c.layer as f32, c.levels.len() as f32, c.tiles as f32, 1.0 / c.tile_m)
+            }),
+            cover_levels: self.cover.as_ref().map_or(Vec4::ONE, |c| {
+                let mut levels = Vec4::ONE;
+                for (i, l) in c.levels.iter().enumerate() {
+                    levels[i] = *l;
+                }
+                levels
+            }),
+            cover_look: Vec4::new(
+                self.cover.as_ref().map_or(0.6, |c| c.roughness),
+                COVER_TILE_SHARE,
+                COVER_CONTACT,
+                0.0,
             ),
             look: Vec4::new(
                 self.ground.shadow,
@@ -757,6 +910,14 @@ pub struct GroundParams {
     /// hollows are, z: how much the colour wanders, w: how wet its hollows
     /// are.
     pub look: Vec4,
+    /// The cover's pictures: x which layer they are (-1 for none), y how
+    /// many levels, z how many tiles, w one over the metres a tile covers.
+    pub cover: Vec4,
+    /// Each level's share of the cover's pieces.
+    pub cover_levels: Vec4,
+    /// x the cover's roughness, y the share of the cover each tile shows,
+    /// z how dark the cover's shadow on the ground under it is.
+    pub cover_look: Vec4,
 }
 
 /// How the floors the ground takes over are drawn.
@@ -830,6 +991,15 @@ fn update_ground(
     if scene.is_changed() {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
         let _ = images.insert(&GROUND_MASK, image);
+        let cover = ground.and_then(|g| g.cover.as_ref());
+        let _ = images.insert(
+            &GROUND_COVER,
+            cover.map_or_else(empty_surfaces, |c| c.colour.image()),
+        );
+        let _ = images.insert(
+            &GROUND_COVER_DATA,
+            cover.map_or_else(empty_surfaces, |c| c.data.image()),
+        );
         let surfaces = ground.and_then(|g| g.surfaces.as_ref());
         let colour = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.colour));
         let pbr = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.pbr));
@@ -859,6 +1029,12 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_SURFACES_PBR, empty_surfaces());
+        for handle in [&GROUND_COVER, &GROUND_COVER_DATA] {
+            let _ = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .insert(handle, empty_surfaces());
+        }
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
