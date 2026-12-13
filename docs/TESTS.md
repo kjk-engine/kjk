@@ -104,7 +104,11 @@ five fixed profiles: no mods, a mod folder that changes the simulation, a
 client-only mod folder, a client-only packed mod, and a packed mod that
 changes the simulation. `golden_install_digests` records the same five as
 opened installs, with `--features rig`. A packed mod and its folder have the
-same simulation digest.
+same simulation digest. The full digest of an opened install hashes the rule
+book's edition, and every rule edit changes the edition. So the test compares
+the full digests at the edition they were recorded at
+(`Install::full_profile_digest_at_edition`). It also checks that the full
+digest at today's edition is the install's own full digest.
 `full_digest_follows_folder_and_archive_order` stages a profile with a mod
 folder and a packed mod, once in each order. It checks that the two orders
 give different full digests of the mount.
@@ -1012,7 +1016,7 @@ runs.
 | `area_additions_clip_and_nav_faces` (proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. `session::area_additions::apply_clip` keeps built-in `.clip` files intact when additions are absent, empty, or non-solid, and appends solid boxes, solid props/panels, and Jedi Academy prop triangles when present; `edit_nav_faces` adds `Walkable` and `Floor` top faces and cuts out `Block` footprints. No installs |
 | `publish_lights_outputs_and_additive_mode` (proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. `xtask::publish_lights::publish_lights_to` writes all five outputs (`<game>.toml`, `fittings.toml` fittings/placed/lamps, `levels/<module>.txt`, and `bake.toml`), skips new maps, preserves existing built-in lights and lamps idempotently in D23 additive mode (`own_lights` unset), and replaces or clears entries only when `own_lights = true`. No installs |
 | `box_changes_sim_digest_and_light_changes_full_digest` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Table of area and lighting edits on a scratch TSL install: moving a collision box changes both `sim_profile_digest` (`areas_sim`) and `full_profile_digest`, while changing a light, adding a lamp or sun, or editing `lighting/kinds.toml` leaves `sim_profile_digest` unchanged and changes only `full_profile_digest`. No installs |
-| `profile_without_studio_data_keeps_m2a_golden_digests` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Re-checks the five M2a golden profiles without Studio data and confirms `sim_profile_digest` and `full_profile_digest` match the M2a golden hex values bit for bit. No installs |
+| `profile_without_studio_data_keeps_m2a_golden_digests` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Re-checks the five M2a golden profiles without Studio data and confirms `sim_profile_digest` and `full_profile_digest` match the M2a golden hex values bit for bit. The full digests are compared at the rule book's edition of the M2a recording, so a rule edit does not move them. No installs |
 | `coop_handshake_accepts_lighting_diff_and_refuses_box_diff` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Two co-op peers with different lighting mods pass `net::wire::Credentials::check`, and two peers with different collision boxes are refused. No installs |
 | `solid_ja_prop_mesh_mismatch_refuses_handshake` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Two peers with synthetic Jedi Academy installs whose `crate.md3` geometry differs fail `Credentials::check` when a mod places that prop with `solid = true`, and pass when `solid = false`. No installs |
 | `packed_bake_loads_through_bake_source_without_disk_writes` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. A `.kjkmod` archive containing `bakes/danm13/m13aa_01a.klm` and `props.txt` loads through `BakeSource` and `kjk_game::viewer::detail_baked_from_source` with zero files written to disk and the archive opened once. No installs |
