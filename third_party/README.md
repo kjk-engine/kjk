@@ -100,6 +100,15 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+   - Adds `PipelineCache::set_render_pipeline_hook`. The function it sets
+     sees every render pipeline's descriptor as that cache's
+     `queue_render_pipeline` queues it, and may change it. The hook belongs
+     to one cache, so another app in the same process is not affected. While a view has the normal prepass, kjk's main opaque pass
+     has a second colour target for the shading normals
+     (`crates/game/src/detail_normals.rs`). wgpu draws a pipeline only in a
+     pass with the same colour targets, so the hook gives that target to
+     every pipeline of the pass, Bevy's `StandardMaterial` ones included,
+     whose `specialize` kjk cannot change.
 3. `bevy_render/src/view/window/frame_gen.rs` (plus call-site hooks in
    `view/window/mod.rs` and `renderer/mod.rs`):
    - Adds the `WindowPresenter` trait and `PrimaryWindowPresenter` resource so
@@ -118,10 +127,14 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    render pass. On Metal that pre-pass also gives each render pass a Metal
    command buffer of its own (see the wgpu-core entry below).
 
-The `pipeline_cache` and `shader_cache` patches can be removed once upstream
-Bevy supports persistent `wgpu::PipelineCache` and parallel `ShaderCache`
-compilation; the `view/window/frame_gen.rs` seam is maintained as a small
-isolated submodule across Bevy upgrades.
+The `shader_cache` patch and the `pipeline_cache` patch's
+`set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
+persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+Upstream Bevy has nothing like `set_render_pipeline_hook` or the trace
+spans, so those two parts of the `pipeline_cache` patch must be carried to
+every Bevy upgrade for as long as `detail_normals` and the traces use them.
+The `view/window/frame_gen.rs` seam is maintained as a small isolated
+submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
 only where DX12 can run.
 

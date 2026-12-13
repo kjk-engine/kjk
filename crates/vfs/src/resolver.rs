@@ -1865,6 +1865,100 @@ impl Resolver {
         })
     }
 
+    /// The file at `relative`, a path inside a mod such as
+    /// `looks/301nar.toml` compared without case, from the profile's mods.
+    /// The latest mod in the load order that has the file wins, whether it
+    /// is a mod folder or a packed mod. Gives that mod's name and the
+    /// file's bytes, or the reason the file does not read. The game's own
+    /// folders and the override folder are never read.
+    pub fn mod_file(&self, relative: &str) -> Option<(&str, Result<Vec<u8>, String>)> {
+        self.mod_layers.iter().rev().find_map(|layer| {
+            let (file, size) = layer.get(relative)?;
+            let bytes = file
+                .location(size)
+                .read()
+                .map_err(|error| error.to_string());
+            Some((layer.name(), bytes))
+        })
+    }
+
+    /// Whether a mod's override folder holds a texture named exactly `name`
+    /// (`Resolved::is_mod`), and no source of the game's own holds one of
+    /// that name. This is how a texture pack's companion maps, such as a
+    /// height map `<texture>_h`, are found. The name is not cut to a
+    /// resref's 16 characters, so `n_admrlsaulkar01_e` is never found as
+    /// `n_admrlsaulkar01` itself. A texture the games ship is never a
+    /// companion map, even when a mod replaces it: Darth Bandon's head
+    /// texture `n_darthband01_h` is not a height map for his body texture
+    /// `n_darthband01`.
+    pub fn mod_only_texture(&self, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        let mut found = false;
+        for restype in [ResType::TPC, ResType::TGA] {
+            let Some(resolved) = self.find_exact(&name, restype) else {
+                continue;
+            };
+            let shipped = resolved
+                .shadowed
+                .iter()
+                .any(|(layer, _)| layer.rank < Rank::Directory);
+            if !resolved.is_mod() || shipped {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+
+    /// A companion map that `mod_only_texture` finds, parsed, with the TXI
+    /// it is decoded by. Every file is looked up by the whole name `name`,
+    /// never cut to 16 characters, and only in a mod's override folder. The
+    /// TXI is a loose `<name>.txi` there, else a TPC's own. A TGA without a
+    /// TXI of its own has none: it never takes the TXI of the texture it
+    /// belongs to, such as `tel_force_wall_1`'s `proceduretype cycle` for
+    /// `tel_force_wall_1_e`. `None` when `mod_only_texture` refuses the
+    /// name, the reason when the file does not read.
+    pub fn read_mod_only_texture(
+        &self,
+        name: &str,
+    ) -> Option<Result<(Texture, Option<Txi>), String>> {
+        if !self.mod_only_texture(name) {
+            return None;
+        }
+        let name = name.to_ascii_lowercase();
+        let (restype, found) = [ResType::TPC, ResType::TGA]
+            .into_iter()
+            .find_map(|restype| Some((restype, self.find_exact(&name, restype)?)))?;
+        let loose = self
+            .find_exact(&name, ResType::TXI)
+            .filter(Resolved::is_mod)
+            .and_then(|txi| txi.location.read().ok());
+        let read = || -> Result<(Texture, Option<Txi>), String> {
+            let bytes = found.location.read().map_err(|error| error.to_string())?;
+            if restype == ResType::TPC {
+                let texture = Texture::parse_tpc_with_txi(&bytes, loose.as_deref())
+                    .map_err(|error| error.to_string())?;
+                let txi = match &loose {
+                    Some(loose) => Some(Txi::parse(loose)),
+                    None => fmt_odyssey::texture::parse_tpc_txi(&bytes).ok(),
+                };
+                return Ok((texture, txi));
+            }
+            let txi = loose.as_deref().map(Txi::parse);
+            let cube =
+                (txi.as_ref()).is_some_and(|txi| txi.number("cube").is_some_and(|on| on != 0.0));
+            let texture = match txi.as_ref().and_then(Txi::cycle_frames).filter(|_| !cube) {
+                Some((columns, rows)) => {
+                    Texture::parse_tga_frames(&bytes, columns as usize, rows as usize)
+                        .or_else(|_| Texture::parse_tga(&bytes))
+                }
+                None => Texture::parse_tga_layers(&bytes, if cube { 6 } else { 1 }),
+            };
+            Ok((texture.map_err(|error| error.to_string())?, txi))
+        };
+        Some(read())
+    }
+
     /// The texture the games would pick for a name, parsed: its TPC or its
     /// TGA, as `find_any` chooses between them. `None` when there is neither, the
     /// reason when the one there does not read. A TPC's frames are laid out
