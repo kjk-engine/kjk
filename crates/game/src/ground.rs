@@ -32,7 +32,16 @@
 //! # Optional: it grows only where the lightmap is darker than this, fully
 //! # under the first value and not at all over the second (0 to 1).
 //! shade = [0.15, 0.3]
+//! # A surface's picture, next to the file: its colour, and its height in
+//! # alpha. Every surface's picture has the same square size.
+//! picture = "402dxn/track.png"
+//! # The metres one repeat of the picture covers.
+//! tile_m = 2.5
 //! ```
+//!
+//! Where the surfaces meet, the one standing higher wins: each surface's
+//! weight plus its height times `blend_depth` (default 0.6), and the
+//! surfaces within `blend_soft` (default 0.15) of the highest are mixed.
 //!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
 //! mask: shade comes from the lightmap in the shader instead. The ground
@@ -45,7 +54,10 @@ use std::sync::Arc;
 use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
-use bevy::render::render_resource::{Extent3d, ShaderType, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{
+    Extent3d, ShaderType, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
+};
 use bevy::render::storage::ShaderBuffer;
 use serde::Deserialize;
 
@@ -54,6 +66,8 @@ use crate::grass_blades::{FieldMap, Gate};
 
 /// The mask of the loaded area, bound to the floors the ground takes over.
 pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1f9d8a7b54");
+/// The surfaces' pictures of the loaded area (`Surfaces`).
+pub const GROUND_SURFACES: Handle<Image> = uuid_handle!("ad4e6083-9f5b-4cb7-92e8-4a3b1fac9d76");
 /// Where the mask lies and how its layers are drawn (`GroundParams`).
 pub const GROUND_PARAMS: Handle<ShaderBuffer> =
     uuid_handle!("9c3d5f72-8e4a-4ba6-81d7-3f2a0e9b8c65");
@@ -81,6 +95,22 @@ struct FileToml {
     vars: Vec<String>,
     #[serde(default)]
     layers: Vec<LayerToml>,
+    #[serde(default = "default_blend_depth")]
+    blend_depth: f32,
+    #[serde(default = "default_blend_soft")]
+    blend_soft: f32,
+}
+
+fn default_blend_depth() -> f32 {
+    0.6
+}
+
+fn default_blend_soft() -> f32 {
+    0.15
+}
+
+fn default_tile() -> f32 {
+    2.0
 }
 
 fn default_cell() -> f32 {
@@ -95,6 +125,9 @@ struct LayerToml {
     map: [f32; 3],
     when: String,
     shade: Option<[f32; 2]>,
+    picture: Option<String>,
+    #[serde(default = "default_tile")]
+    tile_m: f32,
 }
 
 /// How a layer draws: blended with the others by height, or on top of them.
@@ -117,6 +150,10 @@ pub struct Layer {
     /// Grows only where the lightmap is darker: fully under the first
     /// value, not at all over the second.
     pub shade: Option<[f32; 2]>,
+    /// A surface's picture: its colour, and its height in alpha.
+    pub picture: Option<PathBuf>,
+    /// The metres one repeat of the picture covers.
+    pub tile_m: f32,
 }
 
 /// An area's ground file.
@@ -130,6 +167,11 @@ pub struct Ground {
     vars: Vec<(usize, Expr)>,
     slots: usize,
     pub layers: Vec<Layer>,
+    /// How much a surface's height counts against its weight where
+    /// surfaces meet.
+    pub blend_depth: f32,
+    /// How close to the highest surface another one is still mixed in.
+    pub blend_soft: f32,
 }
 
 /// The ground file of area `area` under the mod folder `root`.
@@ -168,11 +210,17 @@ impl Ground {
             let expr = Expr::parse(expr.trim(), &names)?;
             vars.push((names.define(name.trim()), expr));
         }
+        let folder = file.parent().unwrap_or(Path::new("."));
         let layers = parsed
             .layers
             .into_iter()
             .map(|l| {
+                if !(0.1..=50.0).contains(&l.tile_m) {
+                    return Err(format!("layer `{}`: `tile_m` is from 0.1 to 50", l.name));
+                }
                 Ok(Layer {
+                    picture: l.picture.as_deref().map(|p| folder.join(p)),
+                    tile_m: l.tile_m,
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
                     name: l.name,
@@ -193,7 +241,60 @@ impl Ground {
             vars,
             slots: names.len(),
             layers,
+            blend_depth: parsed.blend_depth,
+            blend_soft: parsed.blend_soft.max(0.001),
         })
+    }
+
+    /// The pictures of the surface layers, one slice per layer in the
+    /// layers' order (a flat grey for a layer without one), or none when no
+    /// surface has a picture.
+    pub fn surfaces(&self) -> Result<Option<Surfaces>, String> {
+        let mut read = Vec::new();
+        for layer in &self.layers {
+            let picture = match (&layer.picture, layer.kind) {
+                (Some(path), Kind::Surface) => Some(
+                    image::open(path)
+                        .map_err(|e| format!("{}: {e}", path.display()))?
+                        .to_rgba8(),
+                ),
+                _ => None,
+            };
+            read.push(picture);
+        }
+        let Some(size) = read.iter().flatten().map(|p| p.width()).next() else {
+            return Ok(None);
+        };
+        for (layer, picture) in self.layers.iter().zip(&read) {
+            if let Some(p) = picture
+                && (p.width() != size || p.height() != size)
+            {
+                return Err(format!(
+                    "layer `{}`: its picture is {} x {}, the others {size} x {size}",
+                    layer.name,
+                    p.width(),
+                    p.height()
+                ));
+            }
+        }
+        let mips = size.max(1).ilog2() + 1;
+        let mut data = Vec::new();
+        for picture in read {
+            let mut level = picture.unwrap_or_else(|| {
+                image::RgbaImage::from_pixel(size, size, image::Rgba([128, 128, 128, 128]))
+            });
+            for _ in 0..mips {
+                data.extend_from_slice(level.as_raw());
+                let half = (level.width() / 2).max(1);
+                level = image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
+            }
+        }
+        Ok(Some(Surfaces {
+            size,
+            mips,
+            layers: self.layers.len() as u32,
+            data,
+        }))
     }
 
     /// Each layer's weight at `at` (game space) from its measures, in the
@@ -458,10 +559,53 @@ impl GroundMask {
     }
 }
 
-/// An area's ground as the loader made it: the file and its mask.
+/// The surfaces' pictures as one texture array: each layer's slice with
+/// its mipmaps, layer after layer. Their colours are read as they are
+/// stored, as KOTOR's textures are.
+pub struct Surfaces {
+    pub size: u32,
+    pub mips: u32,
+    pub layers: u32,
+    pub data: Vec<u8>,
+}
+
+impl Surfaces {
+    fn image(&self) -> Image {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: self.size,
+                height: self.size,
+                depth_or_array_layers: self.layers,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.texture_descriptor.mip_level_count = self.mips;
+        image.data = Some(self.data.clone());
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        });
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..default()
+        });
+        image
+    }
+}
+
+/// An area's ground as the loader made it: the file, its mask and its
+/// surfaces' pictures.
 pub struct AreaGround {
     pub ground: Ground,
     pub mask: GroundMask,
+    pub surfaces: Option<Surfaces>,
 }
 
 impl AreaGround {
@@ -479,6 +623,12 @@ impl AreaGround {
                 view as u32 as f32,
                 self.ground.layers.len() as f32,
             ),
+            blend: Vec4::new(
+                self.ground.blend_depth,
+                self.ground.blend_soft,
+                if self.surfaces.is_some() { 1.0 } else { 0.0 },
+                0.0,
+            ),
             ..GroundParams::default()
         };
         for (i, layer) in self.ground.layers.iter().enumerate() {
@@ -491,6 +641,7 @@ impl AreaGround {
             if let Some([a, b]) = layer.shade {
                 params.shade[i] = Vec4::new(a, b, 1.0, 0.0);
             }
+            params.tiles[i] = 1.0 / layer.tile_m;
         }
         params
     }
@@ -510,13 +661,19 @@ pub struct GroundParams {
     /// Each layer's shade: x, y the lightmap's brightness where it grows
     /// fully and where it stops, z 1 when it grows only in shade.
     pub shade: [Vec4; MAX_LAYERS],
+    /// One over the metres each layer's picture covers.
+    pub tiles: Vec4,
+    /// x: how much a surface's height counts where surfaces meet, y: how
+    /// close to the highest surface another is still mixed in, z: 1 when
+    /// the surfaces have pictures.
+    pub blend: Vec4,
 }
 
 /// How the floors the ground takes over are drawn.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum GroundView {
-    /// KOTOR's own texture, until the ground draws its layers.
+    /// The ground's layers drawn as they are meant to be.
     #[default]
     Off = 0,
     /// Each cell in the colour of its strongest layer, unlit.
@@ -524,6 +681,8 @@ pub enum GroundView {
     /// The lightmap's brightness under the ground, as a ramp of colours
     /// from blue (dark) to red (0.5 and over), to set the layers' shade by.
     Shade = 2,
+    /// KOTOR's own texture, to compare with.
+    Kotor = 3,
 }
 
 impl GroundView {
@@ -532,9 +691,21 @@ impl GroundView {
             "off" => Some(GroundView::Off),
             "masks" | "map" => Some(GroundView::Masks),
             "shade" => Some(GroundView::Shade),
+            "kotor" => Some(GroundView::Kotor),
             _ => None,
         }
     }
+}
+
+/// A placeholder for the surfaces' pictures: one grey texel.
+fn empty_surfaces() -> Image {
+    Surfaces {
+        size: 1,
+        mips: 1,
+        layers: 1,
+        data: vec![128; 4],
+    }
+    .image()
 }
 
 /// A placeholder mask: one empty cell.
@@ -568,6 +739,10 @@ fn update_ground(
     if scene.is_changed() {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
         let _ = images.insert(&GROUND_MASK, image);
+        let surfaces = ground
+            .and_then(|g| g.surfaces.as_ref())
+            .map_or_else(empty_surfaces, Surfaces::image);
+        let _ = images.insert(&GROUND_SURFACES, surfaces);
     }
     let params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
     if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
@@ -584,6 +759,10 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_MASK, empty_image());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_SURFACES, empty_surfaces());
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()

@@ -3648,7 +3648,16 @@ fn area_ground(
         &gates,
         plants,
     )?;
-    Some(Arc::new(crate::ground::AreaGround { ground, mask }))
+    let surfaces = ground
+        .surfaces()
+        .map_err(|why| bevy::log::warn!("ground: {why}"))
+        .ok()
+        .flatten();
+    Some(Arc::new(crate::ground::AreaGround {
+        ground,
+        mask,
+        surfaces,
+    }))
 }
 
 /// The fast path of a flora file's reload (`area_data::AreaData::reload`):

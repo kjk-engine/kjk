@@ -484,15 +484,23 @@ fn fog_colour_now() -> vec3<f32> {
 // layer's colour in the map (w 1 for a cover layer), and its shade: x, y
 // the lightmap's brightness where it grows fully and where it stops, z 1
 // when it grows only in shade.
+// tiles: one over the metres each layer's picture covers. blend: x how
+// much a surface's height counts where surfaces meet, y how close to the
+// highest another is still mixed in, z 1 when the surfaces have pictures.
 struct GroundParams {
     bounds: vec4<f32>,
     info: vec4<f32>,
     colours: array<vec4<f32>, 4>,
     shade: array<vec4<f32>, 4>,
+    tiles: vec4<f32>,
+    blend: vec4<f32>,
 }
 @group(constants::MATERIAL_BIND_GROUP) @binding(39) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(40) var ground_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(41) var<storage, read> ground: GroundParams;
+// Each surface layer's picture: its colour, and its height in alpha.
+@group(constants::MATERIAL_BIND_GROUP) @binding(42) var ground_surfaces: texture_2d_array<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(43) var ground_surface_sampler: sampler;
 // The weights of the ground's layers at `world` (Bevy space), from 0 to 2,
 // each taken down where it grows only in shade and the lightmap there reads
 // `lit` (Rec. 601 luma).
@@ -508,6 +516,40 @@ fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
         }
     }
     return w;
+}
+// The colour of the ground's surfaces at `world`. Each surface stands at its
+// weight plus its height times `blend.x`; the highest one shows, mixed with
+// those within `blend.y` of it, so moss creeps into the soil's hollows
+// before it covers its bumps.
+fn ground_surface_colour(world: vec3<f32>, lit: f32, bias: f32) -> vec3<f32> {
+    let w = ground_weights(world, lit);
+    let game = vec2<f32>(world.x, -world.z);
+    // The footprint of the pixel, taken here where every pixel runs, and
+    // widened by the view's mip bias.
+    let sharp = exp2(bias);
+    let across = dpdx(game) * sharp;
+    let along = dpdy(game) * sharp;
+    let count = u32(ground.info.w);
+    var colour: array<vec3<f32>, 4>;
+    var stand = vec4<f32>(-1.0e9);
+    var highest = -1.0e9;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w < 0.5 && w[i] > 0.004 {
+            let t = ground.tiles[i];
+            let texel = textureSampleGrad(ground_surfaces, ground_surface_sampler, game * t, i, across * t, along * t);
+            colour[i] = texel.rgb;
+            stand[i] = min(w[i], 1.0) + texel.a * ground.blend.x;
+            highest = max(highest, stand[i]);
+        }
+    }
+    var sum = vec3<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < count; i++) {
+        let share = max(stand[i] - highest + ground.blend.y, 0.0);
+        sum += colour[i] * share;
+        total += share;
+    }
+    return sum / max(total, 1.0e-5);
 }
 // The map view's colour at `world`: the strongest surface layer's colour,
 // with each cover layer's colour laid over it by its share (its weight, up
@@ -5851,6 +5893,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // frame shown. The lightmap and the env map take none: they are soft
     // light, not the surface's detail.
     var texel = textureSampleBias(base_texture, base_sampler, uv, view.mip_bias);
+@if(GROUND_LAYERS) {
+    // The ground's surfaces in place of KOTOR's texture, unless a view
+    // asks for KOTOR's (`ground::GroundView::Kotor`).
+    if ground.blend.z > 0.5 && u32(ground.info.z) != 3u {
+        var lit = 1.0;
+@if(HAS_LIGHTMAP_TEX && VERTEX_UVS_B) {
+        if (params.flags & HAS_LIGHTMAP) != 0u {
+            lit = dot(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb, LUMA);
+        }
+}
+        texel = vec4<f32>(ground_surface_colour(in.world_position.xyz, lit, view.mip_bias), 1.0);
+    }
+}
 @if(HAS_HEIGHT_MAP) {
     if parallax_wall > 0.001 {
         texel = vec4<f32>(parallax_wall_colour(texel.rgb, uv), texel.a);
