@@ -990,6 +990,24 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
     result
 }
 
+/// A companion map of a texture pack, read and decoded by its whole name
+/// (`Resolver::read_mod_only_texture`). It is not kept in the texture cache,
+/// whose keys are found by the cut name.
+fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    let decoded = match resolver.read_mod_only_texture(name)? {
+        Ok((texture, txi)) => TextureIr::from_texture(&texture, txi.as_ref()),
+        Err(why) => {
+            warn!("companion map {name} does not read: {why}");
+            return None;
+        }
+    };
+    let Some(decoded) = decoded else {
+        warn!("companion map {name} does not decode");
+        return None;
+    };
+    crate::scene::fit_to_gpu(&decoded, Some(name)).or(Some(decoded))
+}
+
 impl LoadedScene {
     /// The lightmap the game's data stores under `name`: the one a baked
     /// lightmap is drawn in the place of (`stored_lightmaps`), or the one
@@ -2840,7 +2858,7 @@ pub(crate) fn textures<'m>(
     // (`BladeSpec::own`). A blade a mod ships is meshes its hilt grows from
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
-    let mut companions: Vec<(String, String)> = Vec::new();
+    let mut diffuse: BTreeSet<String> = BTreeSet::new();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
@@ -2868,11 +2886,7 @@ pub(crate) fn textures<'m>(
             .filter_map(|m| m.texture.as_deref())
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
-            companions.extend(
-                crate::material_maps::companions(name)
-                    .into_iter()
-                    .filter(|(file, _)| resolver.mod_only_texture(file)),
-            );
+            diffuse.insert(name.to_ascii_lowercase());
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
@@ -2901,9 +2915,12 @@ pub(crate) fn textures<'m>(
     load_many(all_bumps, &mut textures, None);
     // The companion maps a mod's override folder holds, each under its own
     // key (`material_maps::companions`).
-    companions.sort();
-    companions.dedup();
-    let decoded = par_map(&companions, |(file, _)| texture(resolver, file));
+    let companions: Vec<(String, String)> = diffuse
+        .iter()
+        .flat_map(|name| crate::material_maps::companions(name))
+        .filter(|(file, _)| resolver.mod_only_texture(file))
+        .collect();
+    let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
     for ((_, key), tex) in companions.into_iter().zip(decoded) {
         if let Some(tex) = tex {
             textures.insert(key, tex);

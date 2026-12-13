@@ -3178,12 +3178,20 @@ impl<'t> Spawner<'t> {
                     // maps. A surface whose texels' alpha cuts holes in it
                     // takes no height map: the depth prepass cuts the holes
                     // where the texture lies, not where the height map
-                    // shifts it.
+                    // shifts it. A mesh that fades and whose animation
+                    // brings its alpha back to 1 is drawn whole with the
+                    // same maps, so its whole surface counts too.
                     let any_water = water_opt.is_some()
                         || material::is_opaque_water(texture, diffuse)
                         || material::is_shore_water(texture, diffuse);
-                    let holes =
-                        !opaque && matches!(surface, Surface::Cutout | Surface::OpaqueAlpha);
+                    let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
+                    let holes = !opaque
+                        && [Some(surface), whole, keyed_whole]
+                            .into_iter()
+                            .flatten()
+                            .any(|surface| {
+                                matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
+                            });
                     let maps = texture.filter(|_| !any_water).and_then(|name| {
                         self.maps.of(
                             name,

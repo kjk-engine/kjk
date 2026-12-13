@@ -4,6 +4,8 @@ A texture pack can give any texture up to four companion maps. Each one is a fil
 
 A companion map is found by its whole name. Unlike a texture that a model names, its name is never cut to 16 characters. A file that the game itself ships under the same name is never a companion map, even when the override folder replaces it. For example, both games ship Darth Bandon's head texture `n_darthband01_h` next to his body texture `n_darthband01`, and that head texture is not a height map for his body.
 
+A companion map is decoded by its own TXI alone: a loose TXI of its whole name in the override folder, or the TXI inside its own TPC. A TGA without a TXI of its own has none. It never takes the TXI of the texture it belongs to, so a glow map for an animated texture is one image, not a set of frames.
+
 The maps are drawn under Enhanced lighting only. Under Classic lighting the game looks as it always did. A texture with no companion map is drawn exactly as before.
 
 ## Normal map (`_n`)
