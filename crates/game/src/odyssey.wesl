@@ -492,7 +492,8 @@ fn fog_colour_now() -> vec3<f32> {
 // levels, z how many tiles, w one over the metres a tile covers.
 // cover_levels: each level's share of the pieces. cover_look: x the
 // cover's roughness, y the share each tile shows, z how dark the ground
-// is next to the pieces.
+// is next to the pieces, w how high the pieces stand over the face in
+// metres.
 // look: x how dark the relief's own shadows are, y how much darker its
 // hollows are, z how much the colour wanders over tens of metres, w how
 // wet and glossy its hollows are.
@@ -509,7 +510,8 @@ struct GroundParams {
     cover_look: vec4<f32>,
 }
 // Where the view ray met the ground's relief (`ground_parallax`): game X
-// and Y, its depth from 0 (the top) to 1, and how much of the relief is
+// and Y, its height in metres over the face (under it for the surfaces'
+// hollows, over it on the cover's pieces), and how much of the relief is
 // drawn there. With the pixel's layer weights, footprint and face, for
 // the relief's shadows (`ground_shadow`).
 var<private> ground_hit: vec4<f32>;
@@ -517,6 +519,8 @@ var<private> ground_hit_w: vec4<f32>;
 var<private> ground_hit_across: vec2<f32>;
 var<private> ground_hit_along: vec2<f32>;
 var<private> ground_hit_face: vec3<f32>;
+// The cover's share at the pixel.
+var<private> ground_hit_share: f32;
 @group(constants::MATERIAL_BIND_GROUP) @binding(39) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(40) var ground_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(41) var<storage, read> ground: GroundParams;
@@ -576,12 +580,17 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     let across = dpdx(flat_game) * sharp;
     let along = dpdy(flat_game) * sharp;
     let fade = 1.0 - smoothstep(8.0, 16.0, distance(world, view.world_position));
-    let game = ground_parallax(flat_game, w, across, along, face, eye, fade);
-    let count = u32(ground.info.w);
     ground_hit_w = w;
     ground_hit_across = across;
     ground_hit_along = along;
     ground_hit_face = face;
+    let cover_layer = i32(ground.cover.x);
+    ground_hit_share = 0.0;
+    if cover_layer >= 0 {
+        ground_hit_share = clamp(w[u32(cover_layer)], 0.0, 1.0);
+    }
+    let game = ground_parallax(flat_game, face, eye, fade);
+    let count = u32(ground.info.w);
     var colour: array<vec3<f32>, 4>;
     var pbr: array<vec4<f32>, 4>;
     var stand = vec4<f32>(-1.0e9);
@@ -614,11 +623,10 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     // The cover's pieces lie on top. The ground next to them is darker,
     // under their edges.
     var covered = false;
-    let cover_layer = i32(ground.cover.x);
     if cover_layer >= 0 {
-        let share = clamp(w[u32(cover_layer)], 0.0, 1.0);
+        let share = ground_hit_share;
         if share > 0.004 {
-            let piece = ground_cover_piece(flat_game, share, across, along);
+            let piece = ground_cover_piece(game, share, across, along);
             if piece.there {
                 covered = true;
                 out.colour = piece.colour;
@@ -626,7 +634,6 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
                 out.roughness = ground.cover_look.x;
                 // A piece lying low, under others, sees less of the light.
                 out.occlusion = mix(0.5, 1.0, sqrt(piece.data.b));
-                ground_hit.z = 0.0;
             } else {
                 out.occlusion *= 1.0 - ground.cover_look.z * piece.around;
             }
@@ -634,7 +641,8 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     }
     if !covered {
         // The height where the ray met the relief, 1 at its top.
-        let top = 1.0 - ground_hit.z;
+        let top = clamp(1.0 + ground_hit.z / max(ground.blend.w * ground_hit.w, 1.0e-4), 0.0, 1.0);
+        // (Off the cover's pieces the field is the surfaces' relief alone.)
         // The hollows are darker, and wet: glossier and a little darker
         // still.
         out.occlusion *= 1.0 - ground.look.y * (1.0 - top);
@@ -730,29 +738,6 @@ fn ground_value_noise(p: vec2<f32>) -> f32 {
 fn ground_hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
-// How much of the light from `light` reaches the ground's relief where the
-// view ray met it, past the bumps between it and the light: eight steps up
-// toward the light, darker the more a bump stands over the ray.
-fn ground_shadow(light: vec3<f32>) -> f32 {
-    let face = ground_hit_face;
-    let rise = dot(light, face);
-    let relief = ground.blend.w * ground_hit.w;
-    let strength = ground.look.x * smoothstep(0.03, 0.25, rise);
-    if relief < 0.001 || strength < 0.001 || ground_hit.z < 0.02 {
-        return 1.0;
-    }
-    let side = vec2<f32>(dot(light, ground_along_x(face)), dot(light, ground_along_y(face)));
-    // How far across the ground the ray to the light goes for each unit of
-    // depth it climbs, at most as far as a light 10 degrees up would.
-    let reach = side / max(rise, 0.18) * relief;
-    var blocked = 0.0;
-    for (var i = 1; i <= 8; i++) {
-        let up = ground_hit.z * f32(i) / 8.0;
-        let depth = 1.0 - ground_height(ground_hit.xy + reach * up, ground_hit_w, ground_hit_across, ground_hit_along);
-        blocked = max(blocked, (ground_hit.z - up - depth) / up);
-    }
-    return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0);
-}
 // The directions of game X and game Y along a face with normal `face`.
 fn ground_along_x(face: vec3<f32>) -> vec3<f32> {
     return safe_normalize(vec3<f32>(1.0, 0.0, 0.0) - face * face.x, vec3<f32>(1.0, 0.0, 0.0));
@@ -760,6 +745,99 @@ fn ground_along_x(face: vec3<f32>) -> vec3<f32> {
 fn ground_along_y(face: vec3<f32>) -> vec3<f32> {
     // Game Y is Bevy -Z.
     return safe_normalize(vec3<f32>(0.0, 0.0, -1.0) + face * face.z, vec3<f32>(0.0, 0.0, -1.0));
+}
+// The height in metres of the surfaces' relief at `game` for the pixel
+// being drawn, under the face.
+fn ground_relief(game: vec2<f32>) -> f32 {
+    let height = ground_height(game, ground_hit_w, ground_hit_across, ground_hit_along);
+    return -(1.0 - height) * ground.blend.w * ground_hit.w;
+}
+// The height in metres of the cover's piece at `game` over the relief
+// under it, 0 where there is none.
+fn ground_cover_height(game: vec2<f32>) -> f32 {
+    if ground_hit_share > 0.004 {
+        let piece = ground_cover_piece(game, ground_hit_share, ground_hit_across, ground_hit_along);
+        if piece.there {
+            return piece.data.b * ground.cover_look.w * ground_hit.w;
+        }
+    }
+    return 0.0;
+}
+// The height in metres of the ground over the face at `game`: the
+// surfaces' relief, under the face, and the cover's pieces lying on it.
+fn ground_field(game: vec2<f32>) -> f32 {
+    return ground_relief(game) + ground_cover_height(game);
+}
+// The highest the ground can stand over the face at the pixel.
+fn ground_field_top() -> f32 {
+    return select(0.0, ground.cover_look.w * ground_hit.w, ground_hit_share > 0.004);
+}
+// Where the view ray toward `eye` (from the pixel to the camera) meets the
+// ground under the pixel at `game`. The ray steps down through the
+// surfaces' relief, times `fade`. The cover's pieces lie on the relief and
+// follow it. They are thin and lie in steps on each other, which parallax
+// would smear, so their own height only casts their shadows
+// (`ground_shadow`). From 12 steps along the ray seen from above to 32 seen low,
+// then a straight line between the last two. Seen very low the relief
+// eases off, where its steps would streak.
+fn ground_parallax(game: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, far_fade: f32) -> vec2<f32> {
+    let up = dot(eye, face);
+    let fade = far_fade * smoothstep(0.08, 0.35, up);
+    ground_hit = vec4<f32>(game, 0.0, fade);
+    let top = 0.0;
+    let bottom = ground.blend.w * fade;
+    if ground_field_top() + bottom < 0.001 || up < 0.05 {
+        ground_hit.z = ground_field(game);
+        return game;
+    }
+    let side = vec2<f32>(dot(eye, ground_along_x(face)), dot(eye, ground_along_y(face)));
+    // How far across the ground the ray goes for each metre it sinks.
+    let slant = -side / up;
+    let steps = mix(32.0, 12.0, up);
+    let span = max(top + bottom, 1.0e-4);
+    var sunk = -top;
+    var above = sunk + ground_relief(game + slant * sunk);
+    var last_sunk = sunk;
+    var last_above = above;
+    for (var i = 0; i < 32; i++) {
+        if above >= 0.0 || f32(i) >= steps {
+            break;
+        }
+        last_sunk = sunk;
+        last_above = above;
+        sunk += span / steps;
+        // The ray's height is -sunk; the ground stands over it by `above`.
+        above = sunk + ground_relief(game + slant * sunk);
+    }
+    // Where the ray crossed the relief between the last two steps.
+    let cross = select(clamp(-last_above / max(above - last_above, 1.0e-6), 0.0, 1.0), 0.0, bottom < 0.001);
+    let on_relief = game + slant * mix(last_sunk, sunk, cross);
+    ground_hit = vec4<f32>(on_relief, ground_field(on_relief), fade);
+    return on_relief;
+}
+// How much of the light from `light` reaches the ground where the view ray
+// met it, past the cover's pieces and the bumps between it and the light:
+// eight steps up toward the light, darker the more the ground stands over
+// the ray.
+fn ground_shadow(light: vec3<f32>) -> f32 {
+    let face = ground_hit_face;
+    let rise = dot(light, face);
+    let strength = ground.look.x * smoothstep(0.03, 0.25, rise);
+    let climb = ground_field_top() - ground_hit.z;
+    if strength < 0.001 || climb < 0.002 {
+        return 1.0;
+    }
+    let side = vec2<f32>(dot(light, ground_along_x(face)), dot(light, ground_along_y(face)));
+    // How far across the ground the ray to the light goes for each metre it
+    // climbs, at most as far as a light 10 degrees up would.
+    let reach = side / max(rise, 0.18);
+    var blocked = 0.0;
+    for (var i = 1; i <= 8; i++) {
+        let up = climb * f32(i) / 8.0;
+        let over = ground_field(ground_hit.xy + reach * up) - (ground_hit.z + up);
+        blocked = max(blocked, over / up);
+    }
+    return 1.0 - strength * clamp(blocked * 4.0, 0.0, 1.0);
 }
 // The ground's blended height at `game`, from 0 (its deepest) to 1 (its
 // top), with the layers' weights `w` of the pixel and its footprint.
@@ -784,42 +862,6 @@ fn ground_height(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f
         total += share;
     }
     return sum / max(total, 1.0e-5);
-}
-// Where the view ray toward `eye` (from the pixel to the camera) meets the
-// ground's relief under the pixel at `game`: the top lies on the face, the
-// deepest `blend.w` metres under it, times `fade`. Twelve steps down the
-// ray, then a straight line between the last two.
-fn ground_parallax(game: vec2<f32>, w: vec4<f32>, across: vec2<f32>, along: vec2<f32>, face: vec3<f32>, eye: vec3<f32>, fade: f32) -> vec2<f32> {
-    let relief = ground.blend.w * fade;
-    let up = dot(eye, face);
-    ground_hit = vec4<f32>(game, 1.0 - ground_height(game, w, across, along), fade);
-    if relief < 0.001 || up < 0.05 {
-        return game;
-    }
-    let side = vec2<f32>(dot(eye, ground_along_x(face)), dot(eye, ground_along_y(face)));
-    // How far across the ground the ray goes from the top to the deepest.
-    let reach = -side / up * relief;
-    let steps = 12.0;
-    var depth = 0.0;
-    var under = 1.0 - ground_height(game, w, across, along);
-    var last_depth = 0.0;
-    var last_under = under;
-    for (var i = 0; i < 12; i++) {
-        if depth >= under {
-            break;
-        }
-        last_depth = depth;
-        last_under = under;
-        depth += 1.0 / steps;
-        under = 1.0 - ground_height(game + reach * depth, w, across, along);
-    }
-    // Where the ray crossed the relief between the last two steps.
-    let before = last_under - last_depth;
-    let after = under - depth;
-    let cross = clamp(before / max(before - after, 1.0e-5), 0.0, 1.0);
-    let sunk = mix(last_depth, depth, cross);
-    ground_hit = vec4<f32>(game + reach * sunk, sunk, fade);
-    return ground_hit.xy;
 }
 // The shading normal of a face with normal `face` under the ground's
 // `normal` (X and Y along game X and Y, which are Bevy X and -Z).

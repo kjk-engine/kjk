@@ -64,6 +64,8 @@
 //! tiles = ["a", "b"]
 //! tile_m = 1.5
 //! roughness = 0.6
+//! # The height in metres the data's blue stands for at 1.
+//! height_m = 0.08
 //! ```
 //!
 //! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
@@ -195,6 +197,7 @@ struct LayerToml {
     levels: Option<Vec<u32>>,
     tiles: Option<Vec<String>>,
     roughness: Option<f32>,
+    height_m: Option<f32>,
     #[serde(default = "default_tile")]
     tile_m: f32,
 }
@@ -232,6 +235,9 @@ pub struct Layer {
     pub tiles: Vec<String>,
     /// A cover's roughness.
     pub roughness: f32,
+    /// How high a cover's pieces stand over the face at their top, in
+    /// metres: the height its data's blue stands for at 1.
+    pub height_m: f32,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
 }
@@ -315,6 +321,7 @@ impl Ground {
                     levels: l.levels.unwrap_or_else(|| vec![100]),
                     tiles: l.tiles.unwrap_or_else(|| vec![String::new()]),
                     roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
+                    height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
                     tile_m: l.tile_m,
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
@@ -424,6 +431,7 @@ impl Ground {
             tiles: layer.tiles.len() as u32,
             tile_m: layer.tile_m,
             roughness: layer.roughness,
+            height_m: layer.height_m,
             colour: TextureArray {
                 size,
                 mips,
@@ -781,6 +789,7 @@ pub struct Cover {
     pub tiles: u32,
     pub tile_m: f32,
     pub roughness: f32,
+    pub height_m: f32,
     pub colour: TextureArray,
     pub data: TextureArray,
 }
@@ -860,7 +869,7 @@ impl AreaGround {
                 self.cover.as_ref().map_or(0.6, |c| c.roughness),
                 COVER_TILE_SHARE,
                 COVER_CONTACT,
-                0.0,
+                self.cover.as_ref().map_or(0.0, |c| c.height_m),
             ),
             look: Vec4::new(
                 self.ground.shadow,
@@ -916,7 +925,8 @@ pub struct GroundParams {
     /// Each level's share of the cover's pieces.
     pub cover_levels: Vec4,
     /// x the cover's roughness, y the share of the cover each tile shows,
-    /// z how dark the cover's shadow on the ground under it is.
+    /// z how dark the cover's shadow on the ground under it is, w how high
+    /// its pieces stand over the face in metres.
     pub cover_look: Vec4,
 }
 
