@@ -554,7 +554,16 @@ Built on the branch `remaster/flora-shading`. A plant used to take almost the sa
 
 The engine measures what these settings need on the plant's own shape when the kind is built. For each variant of a mesh, each set of blades and each set of cards, it finds the plant's tallest point and its widest reach from its root. Each vertex then keeps its height and its reach as shares of those, how far along the plant it is, and its way out from the plant's middle. A card that lies on the ground or across the plant takes no shading. Pieces that lie on the ground (`lie = true`) keep their own look. Before, a mesh darkened toward its root by a fixed amount, and a card by `ROOT_KEPT`. The kind's `occlusion` now replaces both.
 
-The cost. Each vertex of a plant's shape grows from 32 to 48 bytes, and each kind from 80 to 112 bytes. Every plant of a kind shares these shapes, so there is one copy per kind and not one per plant. The vertex shader reads one more vector per vertex and passes one more vector to the fragment shader. The fragment shader reads its kind's settings and does about twenty more arithmetic operations. Nothing is computed per frame on the CPU.
+The cost. Each vertex of a plant's shape grows from 32 to 48 bytes, and each kind from 80 to 112 bytes. Every plant of a kind shares these shapes, so there is one copy per kind and not one per plant. The vertex shader reads one more vector per vertex and passes one more vector to the fragment shader. The fragment shader reads its kind's settings and does about twenty more arithmetic operations. Nothing is computed per frame on the CPU. A perf server measurement on the MacBook Pro (2026-12-13, 402dxn, the flora file `401dxn.shortb-litter.toml`, 6 rounds of 120 frames per view) found no cost above the noise. remaster/main without the shading is "before".
+
+| View | Before, mean (1% low) | With shading, mean (1% low) | GPU busy, before and with |
+|---|---|---|---|
+| fern-bank-third | 259 fps (108) | 259 fps (111) | 3.78 and 3.66 ms |
+| fern-bank-eye | 215 fps (86) | 219 fps (89) | 4.06 and 4.01 ms |
+| jungle-trail | 192 fps (84) | 192 fps (90) | 4.38 and 4.41 ms |
+| wide | 281 fps (109) | 268 fps (96) | 3.12 and 3.27 ms |
+
+The wide view's difference of 0.18 ms a frame is inside its rounds' spread, from −0.28 to +0.77 ms.
 
 ## Sources
 
