@@ -9438,11 +9438,13 @@ fn place<T: Transforms>(
             if !suppress_shows {
                 shown.extend(shows_shown);
             }
+            let punched = unarmed.shown(acted, ms);
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
             // clip (or while `gait` is still catching up to `legs_yaw`),
             // the body turns at `body.root` instead.
-            let turn_root = !shown.is_empty() || facing.is_some();
+            let turn_root =
+                !shown.is_empty() || punched.iter().any(Option::is_some) || facing.is_some();
             let faces = facing.or(figure.yaw()).unwrap_or(0.0);
             let facing_deg = faces + figure.rising_turn(ms);
             body.facing = Some(facing_deg);
@@ -9819,7 +9821,6 @@ fn place<T: Transforms>(
                 }
             };
             let swung = baton.shown(acted, ms);
-            let punched = unarmed.shown(acted, ms).into_iter().flatten();
             // A body a blast throws keeps its JA pose, which its ragdoll
             // starts from (`as_drawn_dead`).
             let whole = under <= 1.0 - WHOLE && gripping.is_none() && aims.is_empty();
@@ -9838,7 +9839,7 @@ fn place<T: Transforms>(
                     &mut (shown.into_iter())
                         .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
                         .chain(swung)
-                        .chain(punched),
+                        .chain(punched.into_iter().flatten()),
                     transforms,
                 );
                 plant(
@@ -9985,7 +9986,7 @@ fn place<T: Transforms>(
                     // by itself (`grenade_aim`).
                     .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
                     .chain(swung)
-                    .chain(punched),
+                    .chain(punched.into_iter().flatten()),
                 transforms,
             );
             // The hands that hold guns before the eyes close round them

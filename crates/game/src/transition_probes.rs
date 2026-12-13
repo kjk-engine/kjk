@@ -37,7 +37,7 @@ const JOLT_LIMIT_CM: f32 = 12.0;
 
 type AssetProbe = fn(&Assets) -> Result<String, String>;
 
-const ASSET_PROBES: [(&str, AssetProbe); 8] = [
+const ASSET_PROBES: [(&str, AssetProbe); 9] = [
     ("1a shown.is_empty gait strafe exit", probe_1a),
     ("1b shown.is_empty fast turn entry", probe_1b),
     ("2 whole fast path entry and exit", probe_2),
@@ -46,6 +46,7 @@ const ASSET_PROBES: [(&str, AssetProbe); 8] = [
     ("4 acting::or_talk gesture to tlknorm", probe_4),
     ("5 conversation start turn and end", probe_5),
     ("6 stale fading clip never resurrects", probe_6),
+    ("7 unarmed finisher keeps facing direction", probe_7),
 ];
 
 pub fn probes() -> Checks {
@@ -755,6 +756,68 @@ fn probe_6(assets: &Assets) -> Result<String, String> {
         }
     });
     check(peak.ok(), peak.report())
+}
+
+/// 7: A standing unarmed finisher turns `body.root` to the character's facing
+/// direction so the pose rotates with the attacker instead of snapping to one
+/// fixed cardinal axis.
+fn probe_7(assets: &Assets) -> Result<String, String> {
+    let run = |target_yaw_deg: f32| -> Result<(Quat, Quat, Quat), String> {
+        let mut rig = RigState::new(assets)?;
+        let me = Some(rig.id);
+        let mut captured = None;
+        for frame in 0..40 {
+            let ms = f64::from(frame) * FRAME_MS;
+            let worlds = rig.step(assets, ms, me, |e, assets| {
+                e.velocity = [0.0; 3];
+                if let Some(p) = &mut e.player {
+                    p.view = [0.0, target_yaw_deg, 0.0];
+                    p.velocity = [0.0; 3];
+                }
+                if let Some(s) = &mut e.sheet {
+                    s.weapons = [None, None];
+                }
+                set_pose(
+                    e,
+                    assets,
+                    Anim::BOTH_STAND1,
+                    Anim::BOTH_STAND1,
+                    ms as u64,
+                    true,
+                );
+                if let Some(f) = &mut e.fighter
+                    && ms >= 160.0
+                {
+                    f.punched_at = 160;
+                    f.fists.style = 0;
+                    f.fists.finisher = 1;
+                }
+            });
+            if (ms - 320.0).abs() < 1.0 {
+                let root = rig
+                    .world
+                    .get::<Transform>(rig.root)
+                    .copied()
+                    .ok_or("missing root transform")?
+                    .rotation;
+                let pelvis = worlds[0].ok_or("missing pelvis_g transform")?.rotation;
+                let chest = worlds[1].ok_or("missing torsoupr_g transform")?.rotation;
+                captured = Some((root, pelvis, chest));
+            }
+        }
+        captured.ok_or_else(|| "never reached finisher peak".to_string())
+    };
+    let delta_deg: f32 = 135.0;
+    let delta = Quat::from_rotation_z(delta_deg.to_radians());
+    let (root_0, pelvis_0, chest_0) = run(0.0)?;
+    let (root_135, pelvis_135, chest_135) = run(delta_deg)?;
+    let root_err = (delta * root_0).angle_between(root_135).to_degrees();
+    let pelvis_err = (delta * pelvis_0).angle_between(pelvis_135).to_degrees();
+    let chest_err = (delta * chest_0).angle_between(chest_135).to_degrees();
+    check(
+        root_err < 1.0 && pelvis_err < 1.0 && chest_err < 1.0,
+        format!("root_err={root_err:.2}°, pelvis_err={pelvis_err:.2}°, chest_err={chest_err:.2}°"),
+    )
 }
 
 /// A synthetic clip: its id, its name, its length and its transition time
