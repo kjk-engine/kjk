@@ -335,14 +335,7 @@ fn points(count: i32, max: u16) -> i32 {
 
 /// How long a toggled power runs at `level`.
 fn toggle_length(power: Power, level: u8, book: &rules::RuleBook) -> u64 {
-    let index = usize::from(level.clamp(1, 3) - 1);
-    match power {
-        Power::Speed => book.force.speed.length_ms[index],
-        Power::MindTrick => book.force.mind_trick.length_ms[index],
-        Power::Rage => book.force.rage.length_ms[index],
-        Power::Sight => book.force.sight.length_ms[index],
-        _ => book.force.protect.length_ms,
-    }
+    crate::combat::force::toggle_length(power, level, book)
 }
 
 /// The Force system (see the module documentation).
