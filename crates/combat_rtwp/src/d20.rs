@@ -206,8 +206,8 @@ pub fn attack_bonus(
     } else {
         (one_handed && w.delivery != BATON) || unarmed
     };
-    if hand == 0 && !dual(sheet) && duels {
-        ab += i32::from(sheet.dueling_rank.min(3));
+    if hand == 0 && !dual(sheet) {
+        ab += combat_rules::combat_feats::dueling_bonus(sheet.dueling_rank, duels);
     }
     if dual(sheet) {
         ab += feats::two_weapon_mod(sheet, hand, game);
@@ -502,21 +502,19 @@ impl Mitigation {
         }
         // 3. Feats in TSL order: Ignore Pain / Inner Strength, Improved
         //    Toughness, Wookiee Toughness.
-        if self.ignore_pain > 0 {
-            let pct = rules.ignore_pain_share[usize::from(self.ignore_pain.min(3) - 1)];
-            d -= d * pct / 100;
-        }
-        if self.improved_toughness && d > 0 {
-            d -= (d / 10).max(2);
-            d = d.max(0);
-        }
-        d -= match self.wookiee {
-            0 => 0,
-            1 => 2,
-            2 => 5 + (d - 5).max(0) / 20,
-            _ => 8 + (d - 8).max(0) / 10,
+        let dr_pct = if self.ignore_pain > 0 {
+            i64::from(rules.ignore_pain_share[usize::from(self.ignore_pain.min(3) - 1)])
+        } else {
+            0
         };
-        d = d.max(0);
+        let feat_cut = combat_rules::combat_feats::toughness_tsl_reduction_with_rules(
+            self.improved_toughness,
+            self.wookiee,
+            dr_pct,
+            i64::from(d),
+            &rules::DEFAULTS,
+        ) as i32;
+        d = (d - feat_cut).max(0);
         // 4. Subtract the single strongest resistance set aside in step 2.
         (d.saturating_sub(best).max(0), drain)
     }
@@ -577,7 +575,11 @@ impl Mitigation {
                 }
             }
         }
-        let toughness = 2 * (i32::from(self.improved_toughness) + i32::from(self.wookiee > 0));
+        let toughness = combat_rules::combat_feats::toughness_k1_flat_with_rules(
+            self.improved_toughness,
+            self.wookiee > 0,
+            &rules::DEFAULTS,
+        ) as i32;
         // A shield with no limit blocks up to `i32::MAX`.
         (
             d.saturating_sub(toughness).saturating_sub(best).max(0),
@@ -926,15 +928,12 @@ fn roll_attack(
     // includes Keen's doubling; Keen and Critical Strike / Sniper Shot stack
     // additively on base width W_0, then TSL Form (Ataru +1 / Soresu -1) shifts.
     // Inanimate doors and placeables are immune to critical hits.
-    let width_with_keen = i32::from(w.crit_threat.max(1));
-    let base = if w.weapon_flags & weapon_flags::KEEN != 0 {
-        (width_with_keen / 2).max(1)
-    } else {
-        width_with_keen
-    };
-    let width =
-        (width_with_keen + mods.threat_rank * base + forms_tsl::threat_delta(att.sheet, game))
-            .clamp(1, 19);
+    let width = combat_rules::combat_feats::threat_width_classic(
+        w.crit_threat,
+        w.weapon_flags & weapon_flags::KEEN != 0,
+        mods.threat_rank,
+        forms_tsl::threat_delta(att.sheet, game),
+    );
     let threat = !is_object && d20 >= 21 - width && target.sheet.immunity_mask & IMMUNE_CRIT == 0;
     // C1: Confirmation roll has no automatic result in either K1 or TSL: a 20
     // can fail and a 1 can confirm. TSL Juyo adds +4 (`crit_confirm_juyo_bonus_tsl`).

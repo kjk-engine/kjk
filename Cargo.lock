@@ -2362,6 +2362,7 @@ dependencies = [
  "collision",
  "combat_api",
  "combat_rtwp_types",
+ "combat_rules",
  "mod_abi",
  "rules",
  "sim_core",
@@ -2371,6 +2372,14 @@ dependencies = [
 name = "combat_rtwp_types"
 version = "0.0.0"
 dependencies = [
+ "sim_core",
+]
+
+[[package]]
+name = "combat_rules"
+version = "0.0.0"
+dependencies = [
+ "rules",
  "sim_core",
 ]
 
@@ -6838,6 +6847,7 @@ dependencies = [
  "bumps",
  "collision",
  "combat_api",
+ "combat_rules",
  "fmt_odyssey",
  "rules",
  "script_ncs",

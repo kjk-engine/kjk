@@ -1359,32 +1359,7 @@ crates/combat_rtwp/src/d20.rs TSL  # game selector code for KOTOR 2 in CombatSte
 crates/combat_rtwp/src/d20.rs WF_NON_DEFLECTABLE  # bit flag packed in WeaponView::reserved marking non-deflectable shots
 crates/combat_rtwp/src/d20.rs WF_RAPID_SHOT_PROP  # bit flag packed in WeaponView::reserved marking the Rapid Shot weapon property
 crates/combat_rtwp/src/d20.rs WF_SNIPER_PROP  # bit flag packed in WeaponView::reserved marking the Sniper weapon property
-crates/combat_rtwp/src/feats.rs CHA  # index of Charisma in CombatSheetView::ability_mods
-crates/combat_rtwp/src/feats.rs CRITICAL_STRIKE  # feat.2da row numbers for Critical Strike ranks 1 to 3
-crates/combat_rtwp/src/feats.rs DEX  # index of Dexterity in CombatSheetView::ability_mods
-crates/combat_rtwp/src/feats.rs ECHANI_STRIKE  # feat.2da row numbers for Echani Strike ranks 1 to 3
-crates/combat_rtwp/src/feats.rs FEAT_ROWS  # lookup table mapping active combat feat families to their feat.2da rows
-crates/combat_rtwp/src/feats.rs FLURRY  # feat.2da row numbers for Flurry ranks 1 to 3
-crates/combat_rtwp/src/feats.rs FORCE_FOCUS  # feat.2da row numbers for Force Focus ranks 1 to 3
-crates/combat_rtwp/src/feats.rs FORCE_IMMUNITY_STUN  # feat.2da row number for Force Immunity Stun
-crates/combat_rtwp/src/feats.rs FORCE_JUMP  # feat.2da row numbers for Force Jump ranks 1 to 3
-crates/combat_rtwp/src/feats.rs IGNORE_PAIN  # feat.2da row numbers for Ignore Pain ranks 1 to 3
-crates/combat_rtwp/src/feats.rs IMPROVED_TOUGHNESS  # feat.2da row number for Improved Toughness
-crates/combat_rtwp/src/feats.rs INCREASE_COMBAT_DAMAGE  # feat.2da row numbers for Increase Combat Damage ranks 1 to 3
-crates/combat_rtwp/src/feats.rs INCREASE_MELEE_DAMAGE  # feat.2da row numbers for Increase Melee Damage ranks 1 to 3
-crates/combat_rtwp/src/feats.rs INNER_STRENGTH  # feat.2da row numbers for Inner Strength ranks 1 to 3
-crates/combat_rtwp/src/feats.rs INT  # index of Intelligence in CombatSheetView::ability_mods
-crates/combat_rtwp/src/feats.rs JEDI_DEFENSE  # feat.2da row numbers for Jedi Defense ranks 1 to 3
-crates/combat_rtwp/src/feats.rs POWER_ATTACK  # feat.2da row numbers for Power Attack ranks 1 to 3
-crates/combat_rtwp/src/feats.rs POWER_BLAST  # feat.2da row numbers for Power Blast ranks 1 to 3
-crates/combat_rtwp/src/feats.rs PRECISE_SHOT  # feat.2da row numbers for Precise Shot ranks 1 to 5
-crates/combat_rtwp/src/feats.rs RAPID_SHOT  # feat.2da row numbers for Rapid Shot ranks 1 to 3
-crates/combat_rtwp/src/feats.rs SNIPER_SHOT  # feat.2da row numbers for Sniper Shot ranks 1 to 3
-crates/combat_rtwp/src/feats.rs STR  # index of Strength in CombatSheetView::ability_mods
-crates/combat_rtwp/src/feats.rs UNARMED_SPECIALIST  # feat.2da row numbers for Unarmed Specialist ranks 1 to 8
-crates/combat_rtwp/src/feats.rs WIS  # index of Wisdom in CombatSheetView::ability_mods
-crates/combat_rtwp/src/feats.rs WM_DEFLECT  # feat.2da row number for Weapon Master Deflect
-crates/combat_rtwp/src/feats.rs WOOKIEE_TOUGHNESS  # feat.2da row numbers for Wookiee Toughness ranks 1 to 3
+crates/combat_rules/src/combat_feats.rs FEAT_ROWS  # lookup table mapping active combat feat families to their feat.2da rows
 crates/combat_rtwp/src/lib.rs RULE_KEYS  # ordered list of legacy mod rule key names for RuleBook::mod_number lookup
 crates/combat_rtwp/src/player_pauses.rs MENU_USED  # wire autopause reason tag for Menu Used
 crates/combat_rtwp/src/player_pauses.rs TARGET_CHANGED  # wire autopause reason tag for Target Changed

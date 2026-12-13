@@ -4,132 +4,46 @@
 //! Sniper Shot, Force Jump, Precise Shot, Close Combat, Dueling, Two-Weapon
 //! Fighting / Superior TWF, Weapon Focus / Superior Focus / Specialization /
 //! Finesse, and TSL prestige melee/unarmed damage feats.
+//!
+//! Shared feat logic lives in [`combat_rules::combat_feats`]; this module
+//! adapts `CombatSheetView`, `WeaponView`, `Host`, and `Rules`.
 
+use combat_rules::combat_feats::{self, ClassicFeatRules};
+use combat_rules::rows::{Ability, Game};
 use mod_abi::sim_v7::{CombatSheetView, WeaponView, sheet_flags, weapon_flags, weapon_flags_ext};
 
 use crate::Rules;
-use crate::d20::{K1, TSL};
+use crate::d20::TSL;
 use crate::host::Host;
 
-pub const STR: usize = 0;
-pub const DEX: usize = 1;
-pub const INT: usize = 3;
+pub const STR: usize = Ability::Strength as usize;
+pub const DEX: usize = Ability::Dexterity as usize;
+pub const INT: usize = Ability::Intelligence as usize;
 #[allow(dead_code)]
-pub const WIS: usize = 4;
+pub const WIS: usize = Ability::Wisdom as usize;
 #[allow(dead_code)]
-pub const CHA: usize = 5;
+pub const CHA: usize = Ability::Charisma as usize;
 
-/// `feat.2da` rows for passive and active combat feats.
+/// `feat.2da` rows for passive and active combat feats, re-exported from
+/// [`combat_rules::rows::feats`].
 pub mod rows {
-    pub const POWER_ATTACK: [u16; 3] = [28, 17, 83];
-    pub const POWER_BLAST: [u16; 3] = [29, 18, 82];
-    pub const FLURRY: [u16; 3] = [11, 91, 53];
-    pub const RAPID_SHOT: [u16; 3] = [30, 92, 26];
-    pub const CRITICAL_STRIKE: [u16; 3] = [8, 19, 81];
-    pub const SNIPER_SHOT: [u16; 3] = [31, 20, 77];
-    pub const FORCE_JUMP: [u16; 3] = [101, 102, 103];
     #[allow(dead_code)]
-    pub const FORCE_FOCUS: [u16; 3] = [88, 89, 90];
-    pub const JEDI_DEFENSE: [u16; 3] = [55, 1, 24];
-    pub const FORCE_IMMUNITY_STUN: u16 = 99;
-    pub const IMPROVED_TOUGHNESS: u16 = 123;
-    pub const WOOKIEE_TOUGHNESS: [u16; 3] = [95, 224, 225];
-    pub const IGNORE_PAIN: [u16; 3] = [150, 151, 152];
-    pub const INNER_STRENGTH: [u16; 3] = [169, 170, 171];
-    pub const INCREASE_COMBAT_DAMAGE: [u16; 3] = [153, 154, 155];
-    pub const INCREASE_MELEE_DAMAGE: [u16; 3] = [172, 173, 174];
-    pub const WM_DEFLECT: u16 = 168;
-    pub const ECHANI_STRIKE: [u16; 3] = [209, 210, 211];
-    pub const UNARMED_SPECIALIST: [u16; 8] = [212, 213, 214, 215, 216, 217, 218, 219];
-    pub const PRECISE_SHOT: [u16; 5] = [240, 241, 242, 243, 244];
-}
-
-/// The kinds of active combat feat.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Family {
-    /// Power Attack, or Power Blast with a ranged weapon.
-    Power,
-    /// Flurry, or Rapid Shot with a ranged weapon.
-    Flurry,
-    /// Critical Strike, or Sniper Shot with a ranged weapon.
-    Critical,
-}
-
-/// An active combat feat: its kind, its rank from 1 to 3, and whether it is
-/// the ranged form.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Feat {
-    pub family: Family,
-    pub rank: u8,
-    pub ranged: bool,
-}
-
-/// Compact 1-byte encoding of an active feat (or 0 for none) for round state.
-pub fn encode_feat(feat: Option<Feat>) -> u8 {
-    let Some(f) = feat else {
-        return 0;
+    pub use combat_rules::rows::feats::FORCE_FOCUS;
+    pub use combat_rules::rows::feats::{
+        CRITICAL_STRIKE, DEFLECT as WM_DEFLECT, ECHANI_STRIKE, FLURRY_RANKS as FLURRY,
+        FORCE_IMMUNITY_STUN, FORCE_JUMP, IGNORE_PAIN, IMPROVED_TOUGHNESS, INCREASE_COMBAT_DAMAGE,
+        INCREASE_MELEE_DAMAGE, INNER_STRENGTH, JEDI_DEFENSE, POWER_ATTACK, POWER_BLAST,
+        PRECISE_SHOT, RAPID_SHOT, SNIPER_SHOT, UNARMED_SPECIALIST, WOOKIEE_TOUGHNESS,
     };
-    let fam = match f.family {
-        Family::Power => 1,
-        Family::Flurry => 2,
-        Family::Critical => 3,
-    };
-    let ranged = u8::from(f.ranged) << 4;
-    fam | ((f.rank.clamp(1, 3) & 0x3) << 2) | ranged
 }
 
-/// Decodes a 1-byte active feat tag written by [`encode_feat`].
-pub fn decode_feat(code: u8) -> Option<Feat> {
-    let family = match code & 0x3 {
-        1 => Family::Power,
-        2 => Family::Flurry,
-        3 => Family::Critical,
-        _ => return None,
-    };
-    let rank = ((code >> 2) & 0x3).clamp(1, 3);
-    let ranged = (code >> 4) & 1 != 0;
-    Some(Feat {
-        family,
-        rank,
-        ranged,
-    })
-}
+pub use combat_rules::combat_feats::{
+    Family, Feat, FeatMods, decode_feat, encode_feat, feat_of, feat_row,
+};
 
-/// The `feat.2da` rows of the active combat feats, ranks 1 to 3.
-const FEAT_ROWS: [(Family, bool, [u16; 3]); 6] = [
-    (Family::Power, false, rows::POWER_ATTACK),
-    (Family::Power, true, rows::POWER_BLAST),
-    (Family::Flurry, false, rows::FLURRY),
-    (Family::Flurry, true, rows::RAPID_SHOT),
-    (Family::Critical, false, rows::CRITICAL_STRIKE),
-    (Family::Critical, true, rows::SNIPER_SHOT),
-];
-
-/// Converts a compact 1-byte active feat tag (`encode_feat`) back to its
-/// `feat.2da` row ID for HUD queue icon display (0 when none).
-pub fn feat_row(code: u8) -> u16 {
-    let Some(feat) = decode_feat(code) else {
-        return 0;
-    };
-    let idx = usize::from(feat.rank.saturating_sub(1)).min(2);
-    FEAT_ROWS
-        .iter()
-        .find_map(|&(family, ranged, rows)| {
-            (family == feat.family && ranged == feat.ranged).then_some(rows[idx])
-        })
-        .unwrap_or(0)
-}
-
-/// The active combat feat of `feat.2da` row `row`.
-pub fn feat_of(row: u16) -> Option<Feat> {
-    FEAT_ROWS.iter().find_map(|&(family, ranged, rows)| {
-        let rank = rows.iter().position(|&r| r == row)?;
-        Some(Feat {
-            family,
-            rank: rank as u8 + 1,
-            ranged,
-        })
-    })
+#[inline]
+fn game_of(game: u8) -> Game {
+    if game == TSL { Game::Tsl } else { Game::K1 }
 }
 
 /// The highest rank of `list` that `entity` has (`0..=list.len()`).
@@ -154,11 +68,11 @@ pub fn force_jump_rank(host: &Host<'_>, entity: u32) -> u8 {
 /// Opening Force Jump strike attack bonus (`0 / +2 / +4`) and damage bonus
 /// (`0 / +2 / +4`) for Force Jump I, II and III in both games.
 pub fn force_jump_bonuses(rank: u8, rules: &Rules) -> (i32, i32) {
-    if rank == 0 {
-        return (0, 0);
-    }
-    let idx = usize::from(rank.min(3) - 1);
-    (rules.force_jump_attack[idx], rules.force_jump_damage[idx])
+    combat_feats::force_jump_bonuses_classic(
+        rank,
+        &rules.force_jump_attack,
+        &rules.force_jump_damage,
+    )
 }
 
 /// Precise Shot rank (`0..=5`) of `entity`.
@@ -168,7 +82,7 @@ pub fn precise_shot_rank(host: &Host<'_>, entity: u32) -> u8 {
 
 /// Precise Shot I–V ranged damage bonus (`+1/+2/+4/+6/+8`, `data/rules/feats.toml`).
 pub fn precise_shot_damage(rank: u8) -> i32 {
-    [0, 1, 2, 4, 6, 8][usize::from(rank.min(5))]
+    combat_feats::precise_shot_damage_by_rank_with_rules(rank, &rules::DEFAULTS) as i32
 }
 
 /// Precise Shot I–V penalty to enemy blaster bolt deflection (`-2/-4/-6/-8/-10`).
@@ -182,62 +96,33 @@ pub fn precise_shot_deflect_penalty(rank: u8) -> i32 {
 /// I–III (`153..=155`, all weapons) or Increase Melee Damage I–III (`172..=174`,
 /// melee only). The two feat lines do not stack.
 pub fn prestige_damage_bonus(host: &Host<'_>, entity: u32, is_ranged: bool, game: u8) -> i32 {
-    if game != TSL {
-        return 0;
-    }
-    let combat = i32::from(rank_of(host, entity, &rows::INCREASE_COMBAT_DAMAGE)) * 2;
-    let melee = if is_ranged {
+    let combat_rank = rank_of(host, entity, &rows::INCREASE_COMBAT_DAMAGE);
+    let melee_rank = if is_ranged {
         0
     } else {
-        i32::from(rank_of(host, entity, &rows::INCREASE_MELEE_DAMAGE)) * 2
+        rank_of(host, entity, &rows::INCREASE_MELEE_DAMAGE)
     };
-    combat.max(melee)
+    combat_feats::prestige_damage_classic_with_rules(
+        combat_rank,
+        melee_rank,
+        is_ranged,
+        game_of(game),
+        &rules::DEFAULTS,
+    )
 }
 
 /// TSL Unarmed Specialist I–VIII (`1d4..8d4`) + Echani Strike I–III (`1d4..3d4`)
 /// total `d4` dice count for unarmed attacks.
 pub fn unarmed_extra_d4(host: &Host<'_>, entity: u32, game: u8) -> u32 {
-    if game != TSL {
-        return 0;
-    }
-    u32::from(rank_of(host, entity, &rows::UNARMED_SPECIALIST))
-        + u32::from(rank_of(host, entity, &rows::ECHANI_STRIKE))
-}
-
-/// What an active feat changes in one round.
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub struct FeatMods {
-    pub attack: i32,
-    pub defense: i32,
-    pub damage: i32,
-    pub crit_mult: i32,
-    pub extra_attacks: i32,
-    /// Critical Strike and Sniper Shot widen the threat range by this many
-    /// times the weapon's base range.
-    pub threat_rank: i32,
-    /// TSL Power Attack / Power Blast triggers Knockback on first main-hand crit.
-    pub knockback_on_crit: bool,
+    combat_feats::unarmed_extra_d4_classic_with_rules(
+        rank_of(host, entity, &rows::UNARMED_SPECIALIST),
+        rank_of(host, entity, &rows::ECHANI_STRIKE),
+        game_of(game),
+        &rules::DEFAULTS,
+    )
 }
 
 /// Computes exact K1 vs TSL active feat modifiers.
-///
-/// - Power Attack / Power Blast:
-///   - K1: `-3` attack, `0` defense, `+5 / +8 / +10` damage, `0` crit mult.
-///   - TSL: `-3` attack, `0` defense, `+3 / +7 / +12` damage, `+1x` crit mult,
-///     Knockback on attack 0 crit.
-/// - Flurry (melee):
-///   - K1: `(-4/-4, -2/-2, -1/-1)` attack/defense, `+1` extra main-hand attack.
-///   - TSL: `(-4/-2, -2/-1, 0/0)` attack/defense, `+1` extra main-hand attack.
-/// - Rapid Shot (ranged, both games):
-///   - Defense `-4/-2/-1` regardless of weapon properties.
-///   - Attack `-4/-2/-1`, eased toward `0` by `+1` when the weapon has the
-///     Rapid Shot property.
-///   - `+1` extra main-hand attack.
-/// - Critical Strike / Sniper Shot (both games):
-///   - `-5` defense at all 3 ranks (for `special_attack_defense_ms`).
-///   - Threat range multiplier `2x / 3x / 4x` (`threat_rank = 1 / 2 / 3`).
-///   - In TSL, Sniper Shot adds `+4` attack when the weapon has the Sniper
-///     property.
 pub fn feat_mods(
     feat: Option<Feat>,
     game: u8,
@@ -245,127 +130,57 @@ pub fn feat_mods(
     sniper_prop: bool,
     rules: &Rules,
 ) -> FeatMods {
-    let Some(feat) = feat else {
-        return FeatMods::default();
+    let classic = ClassicFeatRules {
+        rapid_shot_attack: rules.rapid_shot_attack,
+        rapid_shot_defense: rules.rapid_shot_defense,
+        rapid_shot_property_ease: rules.rapid_shot_property_ease,
+        special_attack_defense: rules.special_attack_defense,
+        sniper_property_attack_tsl: rules.sniper_property_attack_tsl,
     };
-    let idx = usize::from(feat.rank.clamp(1, 3) - 1);
-    let tsl = game == TSL;
-    match feat.family {
-        Family::Power => FeatMods {
-            attack: -3,
-            defense: 0,
-            damage: if tsl {
-                [3, 7, 12][idx]
-            } else {
-                [5, 8, 10][idx]
-            },
-            crit_mult: i32::from(tsl),
-            knockback_on_crit: tsl,
-            ..FeatMods::default()
-        },
-        Family::Flurry => {
-            let (attack, defense) = if feat.ranged {
-                let ease = if rapid_shot_prop {
-                    rules.rapid_shot_property_ease
-                } else {
-                    0
-                };
-                let atk = (-rules.rapid_shot_attack[idx] + ease).min(0);
-                let def = -rules.rapid_shot_defense[idx];
-                (atk, def)
-            } else if tsl {
-                ([-4, -2, 0][idx], [-2, -1, 0][idx])
-            } else {
-                ([-4, -2, -1][idx], [-4, -2, -1][idx])
-            };
-            FeatMods {
-                attack,
-                defense,
-                extra_attacks: 1,
-                ..FeatMods::default()
-            }
-        }
-        Family::Critical => FeatMods {
-            attack: if tsl && feat.ranged && sniper_prop {
-                rules.sniper_property_attack_tsl
-            } else {
-                0
-            },
-            defense: -rules.special_attack_defense[idx],
-            threat_rank: i32::from(feat.rank),
-            ..FeatMods::default()
-        },
-    }
+    combat_feats::feat_mods_classic(feat, game_of(game), rapid_shot_prop, sniper_prop, &classic)
 }
 
-/// Ability modifier used for an attack roll with `w` (spec section 2.2):
-/// - Unarmed: always `STR`.
-/// - Ranged: always `DEX`.
-/// - Lightsaber: `max(STR, DEX)` automatically in K1; requires `Finesse: Lightsabers`
-///   (`193`) in TSL.
-/// - Other melee / baton: `STR`, or `max(STR, DEX)` with `Finesse: Melee Weapons`
-///   (`194`) in TSL.
+/// Ability modifier used for an attack roll with `w` (spec section 2.2).
 pub fn attack_ability_mod(sheet: &CombatSheetView, w: &WeaponView, game: u8) -> i32 {
-    let s = i32::from(sheet.ability_mods[STR]);
-    let d = i32::from(sheet.ability_mods[DEX]);
-    let present = w.weapon_flags & weapon_flags::PRESENT != 0;
     let ext = w.weapon_flags_ext;
-    if !present || ext & weapon_flags_ext::UNARMED != 0 {
-        return s;
-    }
-    if ext & weapon_flags_ext::RANGED != 0 {
-        return d;
-    }
-    let finesse = if ext & weapon_flags_ext::LIGHTSABER != 0 {
-        game == K1 || sheet.sheet_flags & sheet_flags::FINESSE_LIGHTSABER != 0
-    } else {
-        game == TSL && sheet.sheet_flags & sheet_flags::FINESSE_MELEE != 0
-    };
-    if finesse { s.max(d) } else { s }
+    combat_feats::attack_ability_mod_classic(
+        i32::from(sheet.ability_mods[STR]),
+        i32::from(sheet.ability_mods[DEX]),
+        w.weapon_flags & weapon_flags::PRESENT != 0,
+        ext & weapon_flags_ext::UNARMED != 0,
+        ext & weapon_flags_ext::RANGED != 0,
+        ext & weapon_flags_ext::LIGHTSABER != 0,
+        sheet.sheet_flags & sheet_flags::FINESSE_LIGHTSABER != 0,
+        sheet.sheet_flags & sheet_flags::FINESSE_MELEE != 0,
+        game_of(game),
+    )
 }
 
 /// Two-Weapon Fighting and Superior TWF attack modifier for `hand` (`0` main,
 /// `1` off-hand) (spec section 2.3).
 pub fn two_weapon_mod(sheet: &CombatSheetView, hand: usize, game: u8) -> i32 {
-    let rank = usize::from(sheet.twf_rank.min(3));
     let balanced = sheet.weapons[1].weapon_flags & weapon_flags::BALANCED != 0
         || sheet.weapons[0].weapon_flags & weapon_flags::DOUBLE != 0;
-    let superior = if game == TSL {
-        let s = usize::from(sheet.superior_twf_rank.min(3));
-        if hand == 0 {
-            [0, 1, 2, 2][s]
-        } else {
-            [0, 0, 0, 1][s]
-        }
-    } else {
-        0
-    };
-    let base = match (hand, balanced) {
-        (0, false) => [-6, -6, -4, -2][rank],
-        (0, true) => [-4, -4, -2, 0][rank],
-        _ => [-10, -6, -4, -2][rank],
-    };
-    base + superior
+    combat_feats::two_weapon_mod_classic_with_rules(
+        sheet.twf_rank,
+        sheet.superior_twf_rank,
+        balanced,
+        hand,
+        game_of(game),
+        &rules::DEFAULTS,
+    )
 }
 
 /// Melee-vs-ranged attacker bonus: `+10` in K1; `+6 -> +4 -> +2` in TSL based
 /// on the defender's Close Combat / Improved Close Combat rank.
 pub fn melee_vs_ranged_bonus(defender_close_combat_rank: u8, game: u8) -> i32 {
-    if game == K1 {
-        10
-    } else {
-        (6 - 2 * i32::from(defender_close_combat_rank.min(2))).max(2)
-    }
+    combat_feats::melee_vs_ranged_bonus_classic(defender_close_combat_rank, game_of(game))
 }
 
-/// Close proximity ranged bonus (`<= 10.0 m`): `+10` in K1; `0 -> +1 -> +2` in
+/// Close proximity ranged bonus (`<= 5.0 m`): `+10` in K1; `0 -> +1 -> +2` in
 /// TSL based on the attacker's Close Combat / Improved Close Combat rank.
 pub fn close_proximity_ranged_bonus(attacker_close_combat_rank: u8, game: u8) -> i32 {
-    if game == K1 {
-        10
-    } else {
-        i32::from(attacker_close_combat_rank.min(2))
-    }
+    combat_feats::close_proximity_ranged_bonus_classic(attacker_close_combat_rank, game_of(game))
 }
 
 /// Critical Strike / Sniper Shot Fortitude save DC against 6.0 s Stun:
@@ -373,7 +188,7 @@ pub fn close_proximity_ranged_bonus(attacker_close_combat_rank: u8, game: u8) ->
 /// `dc_base + level_total + INT_mod` (Sniper Shot).
 pub fn crit_stun_dc(sheet: &CombatSheetView, ranged: bool, dc_base: i32) -> i32 {
     let key = if ranged { INT } else { STR };
-    dc_base + i32::from(sheet.level_total) + i32::from(sheet.ability_mods[key])
+    combat_feats::crit_stun_dc_classic(sheet.level_total, sheet.ability_mods[key], dc_base)
 }
 
 /// TSL Power Attack / Power Blast Knockback Fortitude save DC on first
@@ -381,5 +196,5 @@ pub fn crit_stun_dc(sheet: &CombatSheetView, ranged: bool, dc_base: i32) -> i32 
 /// `level_total + 2 * DEX_mod` (Power Blast).
 pub fn power_knockback_dc(sheet: &CombatSheetView, ranged: bool) -> i32 {
     let key = if ranged { DEX } else { STR };
-    i32::from(sheet.level_total) + 2 * i32::from(sheet.ability_mods[key])
+    combat_feats::power_knockback_dc_classic(sheet.level_total, sheet.ability_mods[key])
 }

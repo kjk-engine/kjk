@@ -3,11 +3,10 @@
 //! replace each other and each needs the one before (`prereqfeat`), so how
 //! many of a line's rows a sheet holds is its tier.
 //!
-//! The rules are the feats' own descriptions (the talk table) and
-//! `baseitems.2da`'s; the class defence feats (Scoundrel's Luck, Jedi
-//! Sense, the droids' Logic Upgrades) are `acbonus.2da`'s class columns,
-//! which the sheet already adds.
+//! Shared feat calculations live in [`combat_rules::combat_feats`] and
+//! [`combat_rules::deflect`]; this module adapts `Sheet` and `Weapon`.
 
+use combat_rules::combat_feats;
 pub use combat_rules::rows::{Game, best_tier};
 
 use crate::combat::sheet::{Delivery, Feats, Sheet, Weapon, build, feats};
@@ -15,16 +14,6 @@ use crate::combat::sheet::{Delivery, Feats, Sheet, Weapon, build, feats};
 /// The talk tables' (K1's and TSL's) "You do not have the proficiencies
 /// required to equip that item.": an equip `may_equip` refuses.
 pub const NOT_PROFICIENT: u32 = 1475;
-
-fn tier(feats: &Feats, line: &[u16]) -> i32 {
-    combat_rules::rows::count_tier(feats, line)
-}
-
-/// `values`' entry for the highest tier of `line` the sheet holds
-/// (`best_tier`), or `none` without one.
-fn by_tier<T: Copy>(feats: &Feats, line: &[u16], values: &[T], none: T) -> T {
-    combat_rules::rows::by_tier(feats, line, values, none)
-}
 
 /// Targeting I to VIII: their bonus to hit with a ranged weapon
 /// (`rules::feats::targeting::ATTACK`).
@@ -34,20 +23,14 @@ pub fn targeting(feats: &Feats, weapon: &Weapon) -> i32 {
 
 /// [`targeting`] reading a live [`rules::RuleBook`].
 pub fn targeting_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> i32 {
-    if !weapon.delivery.ranged() {
-        return 0;
-    }
-    by_tier(feats, &feats::TARGETING, &book.feats.targeting.attack, 0)
+    combat_feats::targeting_with_rules(feats, weapon.delivery.ranged(), book)
 }
 
 /// Whether `feats` allows Stealth Mode without a stealth field generator in
 /// `game`: KOTOR 1's Force Camouflage (`97`) or KOTOR 2's Personal Cloaking
 /// Shield (`201`, since `97` is a cut row in KOTOR 2).
 pub fn stealth_without_unit(feats: &Feats, game: Game) -> bool {
-    match game {
-        Game::K1 => feats.has(feats::FORCE_CAMOUFLAGE),
-        Game::Tsl => feats.has(feats::PERSONAL_CLOAKING_SHIELD),
-    }
+    combat_feats::stealth_without_unit(feats, game)
 }
 
 /// Whether Dexterity applies instead of Strength when hitting with `weapon`
@@ -55,11 +38,7 @@ pub fn stealth_without_unit(feats: &Feats, game: Game) -> bool {
 /// KOTOR 2 they require Finesse: Lightsabers. Finesse: Melee Weapons applies
 /// to other melee weapons (not unarmed) in both games.
 pub fn finesse(feats: &Feats, weapon: &Weapon, game: Game) -> bool {
-    match weapon.delivery {
-        Delivery::Saber(_) => game == Game::K1 || feats.has(feats::FINESSE_LIGHTSABERS),
-        Delivery::Melee | Delivery::Baton => feats.has(feats::FINESSE_MELEE_WEAPONS),
-        Delivery::Unarmed | Delivery::Blaster(_) => false,
-    }
+    combat_feats::finesse_realtime(feats, weapon.delivery, game)
 }
 
 /// Precise Shot I to V: their bonus to a ranged weapon's damage
@@ -70,15 +49,7 @@ pub fn precise_shot(feats: &Feats, weapon: &Weapon) -> i64 {
 
 /// [`precise_shot`] reading a live [`rules::RuleBook`].
 pub fn precise_shot_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> i64 {
-    if !weapon.delivery.ranged() {
-        return 0;
-    }
-    by_tier(
-        feats,
-        &feats::PRECISE_SHOT,
-        &book.feats.precise_shot.damage,
-        0,
-    )
+    combat_feats::precise_shot_damage_with_rules(feats, weapon.delivery.ranged(), book)
 }
 
 /// Precise Shot I to V: the points their holder's bolts from `weapon` (a
@@ -113,11 +84,12 @@ pub fn close_combat_with_rules(
     distance_m: f32,
     book: &rules::RuleBook,
 ) -> i32 {
-    let cc = &book.feats.close_combat;
-    if !weapon.delivery.ranged() || distance_m > cc.short_range_m {
-        return 0;
-    }
-    by_tier(feats, &feats::CLOSE_COMBAT, &cc.attack, 0)
+    combat_feats::close_combat_realtime_with_rules(
+        feats,
+        weapon.delivery.ranged(),
+        distance_m,
+        book,
+    )
 }
 
 /// Dual Strike, Improved and Master: their bonus to hit a target that
@@ -128,12 +100,7 @@ pub fn dual_strike(feats: &Feats) -> i32 {
 
 /// [`dual_strike`] reading a live [`rules::RuleBook`].
 pub fn dual_strike_with_rules(feats: &Feats, book: &rules::RuleBook) -> i32 {
-    by_tier(
-        feats,
-        &feats::DUAL_STRIKE,
-        &book.feats.dual_strike.attack,
-        0,
-    )
+    combat_feats::dual_strike_with_rules(feats, book)
 }
 
 /// Unarmed Specialist I to VIII: the dice of
@@ -144,26 +111,18 @@ pub fn unarmed_dice(feats: &Feats, weapon: &Weapon) -> u8 {
 
 /// [`unarmed_dice`] reading a live [`rules::RuleBook`].
 pub fn unarmed_dice_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> u8 {
-    if weapon.delivery != Delivery::Unarmed {
-        return 0;
-    }
-    by_tier(
-        feats,
-        &feats::UNARMED_SPECIALIST,
-        &book.feats.unarmed_specialist.dice,
-        0,
-    )
+    combat_feats::unarmed_dice_with_rules(feats, weapon.delivery == Delivery::Unarmed, book)
 }
 
 /// Whether Evasion spares `feats`' holder the half a successful Reflex
 /// save leaves of a blast.
 pub fn evades(feats: &Feats) -> bool {
-    feats.has(feats::EVASION)
+    combat_feats::evades(feats)
 }
 
 /// Conditioning, Improved, Master: +1, +2, +3 to every save.
 pub fn save_bonus(feats: &Feats) -> i32 {
-    tier(feats, &feats::CONDITIONING)
+    combat_feats::save_bonus(feats)
 }
 
 /// Uncanny Dodge 1 and 2: `rules::feats::saves::UNCANNY_DODGE` a tier to
@@ -174,33 +133,19 @@ pub fn grenade_save_bonus(feats: &Feats) -> i32 {
 
 /// [`grenade_save_bonus`] reading a live [`rules::RuleBook`].
 pub fn grenade_save_bonus_with_rules(feats: &Feats, book: &rules::RuleBook) -> i32 {
-    book.feats.saves.uncanny_dodge * tier(feats, &feats::UNCANNY_DODGE)
+    combat_feats::grenade_save_bonus_with_rules(feats, book)
 }
 
 /// What feats add to `skill` (`skills` row): each line's tier by its own
 /// step (`feats::SKILL_LINES`) and Skill Focus's
-/// `rules::feats::skills::SKILL_FOCUS`. Both games' executables add them
-/// whether or not the character has ranks in the skill. A skill only the
-/// trained may use is 0 without ranks of its own, whatever the feats add,
-/// and `stealth::total` applies that rule.
+/// `rules::feats::skills::SKILL_FOCUS`.
 pub fn skill_bonus(feats: &Feats, skill: usize) -> i32 {
     skill_bonus_with_rules(feats, skill, &rules::DEFAULTS)
 }
 
 /// [`skill_bonus`] reading a live [`rules::RuleBook`].
 pub fn skill_bonus_with_rules(feats: &Feats, skill: usize, book: &rules::RuleBook) -> i32 {
-    let per_tier = &book.feats.skills.line_per_tier;
-    let lines: i32 = feats::SKILL_LINES
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, _, raised))| raised.contains(&skill))
-        .map(|(index, (line, _, _))| per_tier[index] * tier(feats, line))
-        .sum();
-    let focus = feats::SKILL_FOCUS
-        .iter()
-        .filter(|(row, of)| *of == skill && feats.has(*row))
-        .count() as i32;
-    lines + book.feats.skills.skill_focus * focus
+    combat_feats::skill_bonus_with_rules(feats, skill, book)
 }
 
 /// Dueling, Improved, Master: +1, +2, +3 to hit and to defence with one
@@ -216,66 +161,37 @@ pub fn dueling(sheet: &Sheet) -> i32 {
         [None, None] => tsl,
         _ => false,
     };
-    if eligible {
-        best_tier(&sheet.feats, &feats::DUELING) as i32
-    } else {
-        0
-    }
+    combat_feats::dueling_bonus(best_tier(&sheet.feats, &feats::DUELING) as u8, eligible)
 }
 
 /// To hit with the weapon in `hand` (0 right, 1 left; an empty hand
 /// fights with the right's) for how the hands are filled.
-///
-/// A character with a weapon in each hand, or with a double weapon
-/// (`build::DOUBLE`), takes two-weapon fighting's penalty at their Two-Weapon
-/// Fighting tier: `MAIN_HAND` for hand 0 and `OFF_HAND` for hand 1. A
-/// balanced off-hand weapon eases the main hand's penalty by `BALANCED`. A
-/// small weapon in the left hand is balanced, and so is a double weapon,
-/// which is its own off-hand weapon. Both games' attack rolls count a
-/// double weapon's ends this way. TSL's Superior Two-Weapon Fighting eases
-/// them further by its highest rank (`SUPERIOR_MAIN`, `SUPERIOR_OFF`), with
-/// blasters as with blades. A pistol in each hand eases both penalties by
-/// `PAIR_AIM`. A character with one one-handed weapon alone gains Dueling's
-/// bonus instead.
 pub fn hand_attack(sheet: &Sheet, hand: u8) -> i32 {
     hand_attack_with_rules(sheet, hand, &rules::DEFAULTS)
 }
 
 /// [`hand_attack`] reading a live [`rules::RuleBook`].
 pub fn hand_attack_with_rules(sheet: &Sheet, hand: u8, book: &rules::RuleBook) -> i32 {
-    let tier = tier(&sheet.feats, &feats::TWO_WEAPON_FIGHTING).min(3) as usize;
     let off = match sheet.weapons {
         [Some(_), Some(off)] => off,
         [Some(main), None] if main.build & build::DOUBLE != 0 => main,
         _ => return dueling(sheet),
     };
-    let pair = if sheet.pistol_pair() {
-        book.weapons.pistol.pair_aim
-    } else {
-        0
-    };
-    let tw = &book.feats.two_weapon;
-    let superior =
-        |by_rank: &[i32; 3]| by_tier(&sheet.feats, &feats::SUPERIOR_TWO_WEAPON, by_rank, 0);
-    if hand == 1 {
-        return tw.off_hand[tier] + superior(&tw.superior_off) + pair;
-    }
-    let balanced = if off.build & (build::SMALL | build::DOUBLE) != 0 {
-        tw.balanced
-    } else {
-        0
-    };
-    tw.main_hand[tier] + balanced + superior(&tw.superior_main) + pair
+    let balanced = off.build & (build::SMALL | build::DOUBLE) != 0;
+    combat_feats::two_weapon_mod_realtime_with_rules(
+        &sheet.feats,
+        balanced,
+        sheet.pistol_pair(),
+        hand,
+        book,
+    )
 }
 
 /// Whether one with `feats` may equip an item needing `needs`
 /// (`baseitems.2da` `reqfeat0` to `reqfeat4`): every one held, a
 /// proficiency also by Proficiency All.
 pub fn may_equip(feats: &Feats, needs: &[u16]) -> bool {
-    let all = feats.has(feats::PROFICIENCY_ALL);
-    needs
-        .iter()
-        .all(|need| feats.has(*need) || (all && feats::PROFICIENCIES.contains(need)))
+    combat_feats::may_equip(feats, needs)
 }
 
 /// HP every level gives beside its hit die and CON: Toughness's and
@@ -286,8 +202,7 @@ pub fn hp_per_level(feats: &Feats) -> i32 {
 
 /// [`hp_per_level`] reading a live [`rules::RuleBook`].
 pub fn hp_per_level_with_rules(feats: &Feats, book: &rules::RuleBook) -> i32 {
-    let wookiee = tier(feats, &feats::WOOKIEE_TOUGHNESS).min(3) as usize;
-    tier(feats, &feats::TOUGHNESS) + book.feats.toughness.wookiee_hp[wookiee]
+    combat_feats::hp_per_level_with_rules(feats, book)
 }
 
 /// What learning `feat` gives a sheet once, for `levels` levels gained
@@ -310,8 +225,7 @@ pub fn learn_with_rules(sheet: &mut Sheet, feat: u16, levels: u8, book: &rules::
 
 /// What `learn` gave a sheet of `levels` levels, taken back, for a tool
 /// that takes a feat away outside play (the save editor; KOTOR never
-/// does). Toughness's HP are one a level whenever it was learned (learning
-/// gives those before, each level after its own), so they all go.
+/// does).
 pub fn unlearn(sheet: &mut Sheet, feat: u16, levels: u8) {
     unlearn_with_rules(sheet, feat, levels, &rules::DEFAULTS)
 }
@@ -336,10 +250,7 @@ pub fn damage_reduction_percent(feats: &Feats) -> i64 {
 
 /// [`damage_reduction_percent`] reading a live [`rules::RuleBook`].
 pub fn damage_reduction_percent_with_rules(feats: &Feats, book: &rules::RuleBook) -> i64 {
-    let percents = &book.feats.damage_reduction.percent;
-    let pain = by_tier(feats, &feats::IGNORE_PAIN, percents, 0);
-    let inner = by_tier(feats, &feats::INNER_STRENGTH, percents, 0);
-    pain.max(inner)
+    combat_feats::damage_reduction_percent_with_rules(feats, book)
 }
 
 /// Increase Combat Damage I to III (all weapon attacks) and Increase Melee
@@ -349,18 +260,9 @@ pub fn increase_damage(feats: &Feats, weapon: &Weapon) -> i64 {
     increase_damage_with_rules(feats, weapon, &rules::DEFAULTS)
 }
 
-/// [`increase_damage`] reading a live [`rules::RuleBook`]. Only the highest
-/// rank across Increase Combat Damage and Increase Melee Damage applies; the
-/// two lines do not stack.
+/// [`increase_damage`] reading a live [`rules::RuleBook`].
 pub fn increase_damage_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> i64 {
-    let inc = &book.feats.increase_damage;
-    let combat = by_tier(feats, &feats::INCREASE_COMBAT_DAMAGE, &inc.combat, 0);
-    let melee = if weapon.delivery.ranged() {
-        0
-    } else {
-        by_tier(feats, &feats::INCREASE_MELEE_DAMAGE, &inc.melee, 0)
-    };
-    combat.max(melee)
+    combat_feats::increase_damage_with_rules(feats, weapon.delivery.ranged(), book)
 }
 
 /// Superior Weapon Focus: Lightsaber I to III: +1, +2, +3 to hit with a
@@ -375,14 +277,10 @@ pub fn superior_weapon_focus_with_rules(
     weapon: &Weapon,
     book: &rules::RuleBook,
 ) -> i32 {
-    if !matches!(weapon.delivery, Delivery::Saber(_)) {
-        return 0;
-    }
-    by_tier(
+    combat_feats::superior_weapon_focus_with_rules(
         feats,
-        &feats::SUPERIOR_WEAPON_FOCUS_LIGHTSABER,
-        &book.feats.superior_focus.attack,
-        0,
+        matches!(weapon.delivery, Delivery::Saber(_)),
+        book,
     )
 }
 
@@ -402,24 +300,12 @@ pub fn deflect_bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
 }
 
 /// Whole points of a KOTOR attack's `points` of damage type `row` its
-/// target's feats take off: Improved Toughness (K1: points off physical
-/// damage; TSL: a share of what is over a threshold), Wookiee Toughness
-/// (points; TSL's II and III points and a share of the rest), and then
-/// Ignore Pain / Inner Strength's percentage (`damage_reduction_percent`) on
-/// the damage remaining, as `rules::feats::toughness` and
-/// `rules::feats::damage_reduction` give them.
+/// target's feats take off.
 pub fn toughness(feats: &Feats, game: Game, row: Option<usize>, points: i64) -> i64 {
     toughness_with_rules(feats, game, row, points, &rules::DEFAULTS)
 }
 
 /// [`toughness`] reading a live [`rules::RuleBook`].
-///
-/// - KOTOR 1: Improved Toughness removes `improved_k1` (2) from **every**
-///   damage type, and Wookiee Toughness removes `wookiee_flat[0]` (2).
-/// - KOTOR 2: applies in verified order: (1) Ignore Pain / Inner Strength
-///   percentage (truncated), (2) Improved Toughness (`max(improved_tsl_least,
-///   left / improved_tsl_share)`), (3) Wookiee Toughness (`2`,
-///   `5 + (left - 5) / 20`, `8 + (left - 8) / 10`).
 pub fn toughness_with_rules(
     feats: &Feats,
     game: Game,
@@ -427,51 +313,7 @@ pub fn toughness_with_rules(
     points: i64,
     book: &rules::RuleBook,
 ) -> i64 {
-    if points <= 0 {
-        return 0;
-    }
-    let t = &book.feats.toughness;
-    let [one, two, three] = t.wookiee_flat;
-    let [two_share, three_share] = t.wookiee_share;
-    match game {
-        Game::K1 => {
-            let improved = if feats.has(feats::IMPROVED_TOUGHNESS) {
-                t.improved_k1
-            } else {
-                0
-            };
-            let wookiee = if feats.count(&feats::WOOKIEE_TOUGHNESS) > 0 {
-                one
-            } else {
-                0
-            };
-            (improved + wookiee).min(points)
-        }
-        Game::Tsl => {
-            let mut left = points;
-            // 1. Ignore Pain / Inner Strength (5%/10%/15%, truncated).
-            let pct = damage_reduction_percent_with_rules(feats, book);
-            if pct > 0 {
-                left = (left - left * pct / 100).max(0);
-            }
-            // 2. Improved Toughness: 10% of remaining damage, at least 2.
-            if feats.has(feats::IMPROVED_TOUGHNESS) && left > 0 {
-                let cut = (left / t.improved_tsl_share).max(t.improved_tsl_least);
-                left = (left - cut).max(0);
-            }
-            // 3. Wookiee Toughness I / II / III.
-            if left > 0 {
-                let wookiee = match feats.count(&feats::WOOKIEE_TOUGHNESS) {
-                    0 => 0,
-                    1 => one,
-                    2 => two + (left - two).max(0) / two_share,
-                    _ => three + (left - three).max(0) / three_share,
-                };
-                left = (left - wookiee).max(0);
-            }
-            (points - left).clamp(0, points)
-        }
-    }
+    combat_feats::toughness_realtime_with_rules(feats, game, points, book)
 }
 
 /// Echani Strike I to III: extra dice of `rules::feats::echani_strike::DIE`
@@ -482,15 +324,7 @@ pub fn echani_strike_dice(feats: &Feats, weapon: &Weapon) -> u8 {
 
 /// [`echani_strike_dice`] reading a live [`rules::RuleBook`].
 pub fn echani_strike_dice_with_rules(feats: &Feats, weapon: &Weapon, book: &rules::RuleBook) -> u8 {
-    if weapon.delivery != Delivery::Unarmed {
-        return 0;
-    }
-    by_tier(
-        feats,
-        &feats::ECHANI_STRIKE,
-        &book.feats.echani_strike.dice,
-        0,
-    )
+    combat_feats::echani_strike_dice_with_rules(feats, weapon.delivery == Delivery::Unarmed, book)
 }
 
 /// Echani Strike I to III: percentage chance to attempt knockdown on an unarmed
@@ -505,14 +339,10 @@ pub fn echani_strike_knockdown_with_rules(
     weapon: &Weapon,
     book: &rules::RuleBook,
 ) -> u8 {
-    if weapon.delivery != Delivery::Unarmed {
-        return 0;
-    }
-    by_tier(
+    combat_feats::echani_strike_knockdown_with_rules(
         feats,
-        &feats::ECHANI_STRIKE,
-        &book.feats.echani_strike.chance,
-        0,
+        weapon.delivery == Delivery::Unarmed,
+        book,
     )
 }
 
@@ -529,15 +359,7 @@ pub fn repulsor_strike_dice_with_rules(
     weapon: &Weapon,
     book: &rules::RuleBook,
 ) -> u8 {
-    if weapon.delivery != Delivery::Unarmed {
-        return 0;
-    }
-    by_tier(
-        feats,
-        &feats::REPULSOR_STRIKE,
-        &book.feats.repulsor_strike.dice,
-        0,
-    )
+    combat_feats::repulsor_strike_dice_with_rules(feats, weapon.delivery == Delivery::Unarmed, book)
 }
 
 /// Repulsor, Electrical and Gravitonic Strike: percentage chance to attempt
@@ -552,15 +374,7 @@ pub fn repulsor_strike_slow_with_rules(
     weapon: &Weapon,
     book: &rules::RuleBook,
 ) -> u8 {
-    if weapon.delivery != Delivery::Unarmed {
-        return 0;
-    }
-    by_tier(
-        feats,
-        &feats::REPULSOR_STRIKE,
-        &book.feats.repulsor_strike.chance,
-        0,
-    )
+    combat_feats::repulsor_strike_slow_with_rules(feats, weapon.delivery == Delivery::Unarmed, book)
 }
 
 /// Assassin Protocols I to III: divisor of the target's remaining vitality on
@@ -571,11 +385,5 @@ pub fn assassin_protocol_divisor(feats: &Feats) -> Option<i32> {
 
 /// [`assassin_protocol_divisor`] reading a live [`rules::RuleBook`].
 pub fn assassin_protocol_divisor_with_rules(feats: &Feats, book: &rules::RuleBook) -> Option<i32> {
-    let divisor = by_tier(
-        feats,
-        &feats::ASSASSIN_PROTOCOLS,
-        &book.feats.assassin_protocols.divisor,
-        0,
-    );
-    (divisor > 0).then_some(divisor)
+    combat_feats::assassin_protocol_divisor_with_rules(feats, book)
 }

@@ -947,26 +947,23 @@ impl Kit {
         game: Game,
         book: &rules::RuleBook,
     ) -> Weapon {
-        let styles = &book.saber_moves.styles;
         match style {
             Style::Desann => {
-                if let Some(tier) = usize::from(self.desann.min(3)).checked_sub(1) {
-                    let bonus = styles.power_attack[tier];
+                if let Some((bonus, penalty)) =
+                    combat_rules::combat_feats::power_attack_realtime_with_rules(self.desann, book)
+                {
                     weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
-                    weapon.attack_bonus = weapon
-                        .attack_bonus
-                        .saturating_sub(styles.power_attack_penalty);
+                    weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
                 }
                 weapon
             }
             Style::Tavion => {
-                if let Some(rank) = usize::from(self.tavion.min(3)).checked_sub(1) {
-                    let penalties = match game {
-                        Game::K1 => styles.flurry_penalty,
-                        Game::Tsl => styles.flurry_penalty_tsl,
-                    };
-                    weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalties[rank]);
-                }
+                let penalty = combat_rules::combat_feats::flurry_attack_penalty_with_rules(
+                    self.tavion,
+                    game,
+                    book,
+                );
+                weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
                 weapon
             }
             Style::Fast | Style::Medium | Style::Strong | Style::Dual | Style::Staff => {
@@ -990,35 +987,30 @@ impl Kit {
         game: Game,
         book: &rules::RuleBook,
     ) -> Weapon {
-        let styles = &book.saber_moves.styles;
-        let tier = |held: u8| usize::from(held.min(3)).checked_sub(1);
         match line {
             Melee::Power => {
-                if let Some(tier) = tier(self.power) {
-                    let bonus = styles.power_attack[tier];
+                if let Some((bonus, penalty)) =
+                    combat_rules::combat_feats::power_attack_realtime_with_rules(self.power, book)
+                {
                     weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
-                    weapon.attack_bonus = weapon
-                        .attack_bonus
-                        .saturating_sub(styles.power_attack_penalty);
+                    weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
                 }
             }
             Melee::Critical => {
-                if let Some(tier) = tier(self.critical) {
-                    weapon.crit_threat = weapon
-                        .crit_threat
-                        .max(1)
-                        .saturating_mul(tier as u8 + styles.critical_threat);
-                }
+                weapon.crit_threat =
+                    combat_rules::combat_feats::critical_strike_threat_realtime_with_rules(
+                        weapon.crit_threat,
+                        self.critical,
+                        book,
+                    );
             }
             Melee::Flurry => {
-                if let Some(rank) = self.flurry_rank() {
-                    let penalties = match game {
-                        Game::K1 => styles.flurry_penalty,
-                        Game::Tsl => styles.flurry_penalty_tsl,
-                    };
-                    let penalty = penalties[rank];
-                    weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
-                }
+                let penalty = combat_rules::combat_feats::flurry_attack_penalty_with_rules(
+                    self.flurry,
+                    game,
+                    book,
+                );
+                weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
             }
             Melee::None => {}
         }
@@ -1046,14 +1038,11 @@ impl Kit {
         book: &rules::RuleBook,
     ) -> i8 {
         if style == Style::Tavion {
-            let styles = &book.saber_moves.styles;
-            return match usize::from(self.tavion.min(3)).checked_sub(1) {
-                Some(rank) => match game {
-                    Game::K1 => styles.flurry_defence[rank],
-                    Game::Tsl => styles.flurry_defence_tsl[rank],
-                },
-                None => 0,
-            };
+            return combat_rules::combat_feats::flurry_defence_penalty_with_rules(
+                self.tavion,
+                game,
+                book,
+            );
         }
         self.line_defence_with_rules(self.line(style), game, book)
     }
@@ -1065,13 +1054,10 @@ impl Kit {
 
     /// [`Kit::line_defence`] reading a live [`rules::RuleBook`].
     pub fn line_defence_with_rules(&self, line: Melee, game: Game, book: &rules::RuleBook) -> i8 {
-        let styles = &book.saber_moves.styles;
-        match self.flurry_rank() {
-            Some(rank) if line == Melee::Flurry => match game {
-                Game::K1 => styles.flurry_defence[rank],
-                Game::Tsl => styles.flurry_defence_tsl[rank],
-            },
-            _ => 0,
+        if line == Melee::Flurry {
+            combat_rules::combat_feats::flurry_defence_penalty_with_rules(self.flurry, game, book)
+        } else {
+            0
         }
     }
 

@@ -182,25 +182,18 @@ impl Special {
 
     /// [`Special::shot`] reading a live [`rules::RuleBook`].
     pub fn shot_with_rules(self, mut weapon: Weapon, book: &rules::RuleBook) -> Weapon {
-        let power_blast = &book.feats.specials.power_blast;
-        let sniper_shot = &book.feats.specials.sniper_shot;
         match self {
             Special::PowerBlast(tier) => {
-                let bonus = power_blast.damage[usize::from(tier.clamp(1, 3) - 1)];
+                let (bonus, penalty) =
+                    combat_rules::combat_feats::power_blast_realtime_with_rules(tier, book);
                 weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
-                weapon.attack_bonus = weapon
-                    .attack_bonus
-                    .saturating_sub(power_blast.attack_penalty);
+                weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
             }
             Special::SniperShot(tier) => {
-                let tier = usize::from(tier.clamp(1, 3) - 1);
-                weapon.crit_threat = weapon
-                    .crit_threat
-                    .max(1)
-                    .saturating_mul(sniper_shot.threat_times[tier]);
-                weapon.attack_bonus = weapon
-                    .attack_bonus
-                    .saturating_add(sniper_shot.attack_bonus[tier]);
+                let (threat_times, attack_bonus, _) =
+                    combat_rules::combat_feats::sniper_shot_realtime_with_rules(tier, book);
+                weapon.crit_threat = weapon.crit_threat.max(1).saturating_mul(threat_times);
+                weapon.attack_bonus = weapon.attack_bonus.saturating_add(attack_bonus);
             }
             Special::RapidShot(_) => {}
         }
@@ -212,11 +205,13 @@ impl Special {
         match self {
             Special::PowerBlast(_) => (0, 0),
             Special::RapidShot(tier) => {
-                let penalty =
-                    book.feats.specials.rapid_shot.penalty[usize::from(tier.clamp(1, 3) - 1)];
-                (penalty, penalty)
+                combat_rules::combat_feats::rapid_shot_exposure_realtime_with_rules(tier, book)
             }
-            Special::SniperShot(_) => (0, book.feats.specials.sniper_shot.defence_penalty),
+            Special::SniperShot(tier) => {
+                let (_, _, defence_penalty) =
+                    combat_rules::combat_feats::sniper_shot_realtime_with_rules(tier, book);
+                (0, defence_penalty)
+            }
         }
     }
 
