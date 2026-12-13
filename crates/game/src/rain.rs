@@ -249,6 +249,25 @@ pub struct RainIntensity(pub f32);
 #[extract_app(bevy::render::RenderApp)]
 pub struct RainArea(pub bool);
 
+/// The animation clock in seconds (`scene::animation_seconds`), in an area
+/// with a rain map only. The reflections' rain rings (`ssr.rs`) move with
+/// it, so `anim` holds them still with the rest of the rain.
+#[derive(Resource, ExtractResource, Clone, Copy, Default, PartialEq)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct RainClock(pub Option<f32>);
+
+fn tick_clock(
+    area: Res<RainArea>,
+    time: Res<Time>,
+    held: Res<console::AnimationTime>,
+    mut clock: ResMut<RainClock>,
+) {
+    let now = area
+        .0
+        .then(|| crate::scene::animation_seconds(&time, &held));
+    clock.set_if_neq(RainClock(now));
+}
+
 /// A placeholder `RAIN_MAP`: one open cell.
 pub fn empty_image() -> Image {
     let mut image = Image::new_uninit(
@@ -488,7 +507,12 @@ impl Plugin for RainPlugin {
         app.init_resource::<RainExposure>()
             .init_resource::<RainIntensity>()
             .init_resource::<RainArea>()
-            .add_plugins(ExtractResourcePlugin::<RainArea>::default())
+            .init_resource::<RainClock>()
+            .add_plugins((
+                ExtractResourcePlugin::<RainArea>::default(),
+                ExtractResourcePlugin::<RainClock>::default(),
+            ))
+            .add_systems(PostUpdate, tick_clock)
             .init_resource::<MapParams>()
             .add_plugins(ExtractResourcePlugin::<RainIntensity>::default())
             .add_systems(

@@ -497,6 +497,13 @@ type SsrRtRes<'w> = (
     Option<Res<'w, RtGiResources>>,
 );
 
+/// The shader buffers, and how much rain falls now with its clock.
+type SsrRainRes<'w> = (
+    Res<'w, RenderAssets<GpuShaderBuffer>>,
+    Option<Res<'w, crate::rain::RainIntensity>>,
+    Option<Res<'w, crate::rain::RainClock>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
@@ -506,10 +513,7 @@ fn pass(
     frame: Res<FrameCount>,
     time: Res<Time>,
     gpu_images: Res<RenderAssets<GpuImage>>,
-    (shader_buffers, rain): (
-        Res<RenderAssets<GpuShaderBuffer>>,
-        Option<Res<crate::rain::RainIntensity>>,
-    ),
+    (shader_buffers, rain, rain_clock): SsrRainRes<'_>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
     surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
     compiled: Res<crate::warmup::Compiled>,
@@ -596,7 +600,9 @@ fn pass(
             rt_debug_mode(),
         ),
         wave_time: Vec4::new(
-            time.elapsed_secs(),
+            // In an area with rain, the animation clock, so `anim` holds
+            // the rain's rings still.
+            (rain_clock.and_then(|clock| clock.0)).unwrap_or_else(|| time.elapsed_secs()),
             visual.ssr_strength,
             if jittered { 1.0 } else { 0.0 },
             rain.map_or(0.0, |rain| rain.0),
