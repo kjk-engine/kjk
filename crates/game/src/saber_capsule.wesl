@@ -41,8 +41,15 @@ const CORE_DEPTH: f32 = 0.7;
 // apart JA's glow sprites stood. Seen from the side, the tube then adds up
 // to the sum of the sprites.
 const GLOW_SPACING: f32 = 0.65;
-// Within how many core widths behind the emitter the core fades out.
-const CORE_BEHIND: f32 = 0.25;
+// Within how many core radii behind the emitter the inner core fades out so
+// oblique rays right at the emitter mouth still integrate the full cylinder.
+const CORE_BEHIND: f32 = 0.50;
+// Within how many core radii behind the emitter the core's outer fringe fades
+// out, matching the glow so it never outlines a narrow hilt.
+const CORE_FRINGE_BEHIND: f32 = 0.15;
+// Bottom of the full-width white shaft in JA's *_line textures (v > 0.85 fades
+// into the texture's bottom black border, which pinches the blade base).
+const CORE_BASE_V: f32 = 0.85;
 // Within how many glow radii behind the emitter the glow fades out. The
 // short fade keeps the glow's edge soft, inside the emitter's metal.
 const GLOW_BEHIND: f32 = 0.15;
@@ -93,9 +100,17 @@ fn tube(eye: vec3<f32>, ray: vec3<f32>, a: vec3<f32>, along: vec3<f32>, top: f32
 fn scene_distance(frag: vec4<f32>, eye: vec3<f32>) -> f32 {
     var far = 1.0e9;
 @if(DEPTH_PREPASS) {
-    // Under multi-sample anti-aliasing, this reads the first sample.
     let at = clamp(vec2<i32>(frag.xy), vec2<i32>(0), vec2<i32>(textureDimensions(depth_prepass_texture)) - 1);
-    let depth = textureLoad(depth_prepass_texture, at, 0i);
+    var depth = textureLoad(depth_prepass_texture, at, 0i);
+@if(MULTISAMPLED) {
+    // Bevy uses reverse-Z: taking the largest (nearest) depth across all MSAA
+    // subsamples prevents a background sample 0 from bleeding blade glow onto
+    // the hilt's anti-aliased silhouette edges.
+    let samples = i32(textureNumSamples(depth_prepass_texture));
+    for (var s = 1i; s < samples; s = s + 1i) {
+        depth = max(depth, textureLoad(depth_prepass_texture, at, s));
+    }
+}
     if depth > 1.0e-7 {
         let ndc = frag_coord_to_ndc(frag);
         far = length(position_ndc_to_world(vec3<f32>(ndc.xy, depth)) - eye);
@@ -150,16 +165,30 @@ fn shade(in: Varyings) -> Shaded {
     for (var i = 0u; i < steps; i = i + 1u) {
         let x = eye + ray * (span.x + (f32(i) + 0.5) * step);
         let along_x = dot(x - a, along);
-        let off = length(x - (a + along * clamp(along_x, 0.0, top))) / radius;
+        // Keep the core cylindrical into the emitter (only rounding at the tip)
+        // so the white shaft leaves the hilt at full width; keep the glow
+        // rounded at the base so its haze stays soft at the emitter mouth.
+        let clamped = select(clamp(along_x, 0.0, top), min(along_x, top), core);
+        let off = length(x - (a + along * clamped)) / radius;
         if off < 1.0 {
             var texel: vec4<f32>;
             if core {
-                let v = (len - clamp(along_x, 0.0, len)) / (len + capsule.behind);
+                let v = CORE_BASE_V * (len - clamp(along_x, 0.0, len)) / len;
                 texel = textureSampleLevel(core_texture, core_sampler, vec2<f32>(0.5 + 0.5 * off, v), 0.0);
             } else {
                 texel = textureSampleLevel(glow_texture, glow_sampler, vec2<f32>(0.5 + 0.5 * off, 0.5), 0.0);
             }
-            sum += coloured(texel) * smoothstep(back, 0.0, along_x);
+            var fade = smoothstep(back, 0.0, along_x);
+            if core {
+                // Keep the narrow white inner core (off <= 0.30) at full
+                // brightness slightly into the emitter bore for oblique views,
+                // while fading the wider colored fringe right at the mouth.
+                let inner = 1.0 - smoothstep(0.30, 0.55, off);
+                let fade_end = -0.25 * radius * inner;
+                let fade_start = mix(-CORE_FRINGE_BEHIND * radius, back, inner);
+                fade = smoothstep(fade_start, fade_end, along_x);
+            }
+            sum += coloured(texel) * fade;
         }
     }
     let spread = select(GLOW_SPACING, CORE_DEPTH, core) * radius;

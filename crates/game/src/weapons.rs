@@ -1133,6 +1133,111 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
 /// meshes. It is lit with the main blade on its side of the grip. The main
 /// blades come first. `None` for a model without blades (anything but a
 /// lightsaber).
+/// How far past a main blade's raw `origin` (along `dir`, up to `limit`
+/// metres) the hilt's own metal geometry forms a closed 360-degree sleeve
+/// around the blade axis. Measuring perimeter triangle-edge coverage across
+/// 24 angular sectors advances the blade flush to cylindrical or polygonal
+/// emitters on standard, short, and double-bladed hilts while stopping at the
+/// true emitter mouth inside one-sided shrouds and two-sided U-cutout shrouds
+/// (such as KOTOR's short and double-bladed sabers).
+fn emitter_mouth(
+    ir: &ModelIr,
+    skip: impl Fn(&MeshIr) -> bool,
+    origin: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> f32 {
+    const HILT_MAX_RADIUS: f32 = 0.05;
+    const EMITTER_INSET: f32 = 0.003;
+    const BINS: usize = 24;
+    const BIN_WIDTH: f32 = std::f32::consts::TAU / BINS as f32;
+    // Edges spanning more than ~149 degrees cut across the bore rather than
+    // following the emitter perimeter.
+    const MAX_EDGE_ARC: f32 = 2.6;
+    if limit <= 0.0 {
+        return 0.0;
+    }
+    let ref_axis = if dir.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let axis_u = dir.cross(ref_axis).normalize();
+    let axis_v = dir.cross(axis_u);
+    let mut bin_max = [0.0f32; BINS];
+    for mesh in &ir.meshes {
+        if skip(mesh) {
+            continue;
+        }
+        let Some(node) = ir.nodes.get(mesh.node) else {
+            continue;
+        };
+        let w = &node.world;
+        let project = |index: u32| -> Option<(f32, f32)> {
+            let p = *mesh.positions.get(index as usize)?;
+            let world = Vec3::new(
+                w[0][0] * p[0] + w[0][1] * p[1] + w[0][2] * p[2] + w[0][3],
+                w[1][0] * p[0] + w[1][1] * p[1] + w[1][2] * p[2] + w[1][3],
+                w[2][0] * p[0] + w[2][1] * p[1] + w[2][2] * p[2] + w[2][3],
+            );
+            let rel = world - origin;
+            let along = rel.dot(dir);
+            let radial = rel - dir * along;
+            let r2 = radial.length_squared();
+            if r2 <= 1e-8 || r2 > HILT_MAX_RADIUS * HILT_MAX_RADIUS {
+                return None;
+            }
+            let angle = radial
+                .dot(axis_v)
+                .atan2(radial.dot(axis_u))
+                .rem_euclid(std::f32::consts::TAU);
+            Some((along, angle))
+        };
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let verts = [project(tri[0]), project(tri[1]), project(tri[2])];
+            for e in 0..3 {
+                let (Some((along0, a0)), Some((along1, a1))) = (verts[e], verts[(e + 1) % 3])
+                else {
+                    continue;
+                };
+                if along0.max(along1) <= 0.0 || along0.min(along1) >= limit {
+                    continue;
+                }
+                let mut delta = a1 - a0;
+                if delta > std::f32::consts::PI {
+                    delta -= std::f32::consts::TAU;
+                } else if delta < -std::f32::consts::PI {
+                    delta += std::f32::consts::TAU;
+                }
+                if delta.abs() <= 1e-5 || delta.abs() > MAX_EDGE_ARC {
+                    continue;
+                }
+                let (lo, hi) = if delta >= 0.0 {
+                    (a0, a0 + delta)
+                } else {
+                    (a0 + delta, a0)
+                };
+                let first = (lo / BIN_WIDTH).floor() as isize;
+                let last = (hi / BIN_WIDTH).floor() as isize;
+                for b in first..=last {
+                    let bin_lo = b as f32 * BIN_WIDTH;
+                    let bin_hi = bin_lo + BIN_WIDTH;
+                    let ov_lo = lo.max(bin_lo);
+                    let ov_hi = hi.min(bin_hi);
+                    if ov_hi <= ov_lo + 1e-6 {
+                        continue;
+                    }
+                    let mid = 0.5 * (ov_lo + ov_hi);
+                    let t = ((mid - a0) / delta).clamp(0.0, 1.0);
+                    let along = along0 + (along1 - along0) * t;
+                    if along > 0.0 && along < limit {
+                        let idx = b.rem_euclid(BINS as isize) as usize;
+                        bin_max[idx] = bin_max[idx].max(along);
+                    }
+                }
+            }
+        }
+    }
+    let enclosed = bin_max.into_iter().fold(f32::INFINITY, f32::min);
+    (enclosed - EMITTER_INSET).max(0.0)
+}
+
 pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
     let textures: Vec<String> = ir.saber_textures().map(str::to_string).collect();
     let is_blade = |mesh: &MeshIr| {
@@ -1293,24 +1398,31 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         } else {
             (high.z, Vec3::NEG_Z)
         };
-        let origin = Vec3::new(centre.x, centre.y, start);
+        let raw_origin = Vec3::new(centre.x, centre.y, start);
         let meshes: Vec<MeshIr> = (parts.iter())
             .filter(|mesh| !across(mesh.node) && group_of(&points(mesh)) == below)
             .cloned()
             .collect();
         let main = |node: usize, points: &[Vec3]| !across(node) && group_of(points) == below;
-        let size = size_of(&main, origin, dir);
+        let size = size_of(&main, raw_origin, dir);
         mains.push((below, size));
         // A hilt resting with its planes shrunk to nothing is as long as
         // its grown planes.
-        let length = Some(high.z - low.z).filter(|&length| length > 0.0);
-        blades.push(spec(
-            origin,
-            dir,
-            length.unwrap_or(size.1),
-            meshes,
-            light(below),
-        ));
+        let raw_length = Some(high.z - low.z)
+            .filter(|&length| length > 0.0)
+            .unwrap_or(size.1);
+        // KOTOR's saber blade planes (especially short and double-bladed hilts)
+        // often start several centimetres inside the metal emitter sleeve.
+        // Advance the blade origin to the closed emitter mouth so the 3D
+        // capsule does not outline the narrower hilt cylinder, while keeping
+        // `raw_length` for short-saber detection.
+        let advance = if meshes.is_empty() {
+            emitter_mouth(&ir, is_blade, raw_origin, dir, raw_length * 0.5)
+        } else {
+            0.0
+        };
+        let origin = raw_origin + dir * advance;
+        blades.push(spec(origin, dir, raw_length, meshes, light(below)));
     }
     if blades.is_empty() {
         return None;
@@ -2930,6 +3042,7 @@ pub fn view_probes() -> sim::probe::Checks {
 #[cfg(feature = "probes")]
 pub fn blade_probes() -> sim::probe::Checks {
     vec![
+        ("blade starts at emitter mouth", emitter_mouth_probe()),
         ("double blades sharing a name", made_double_blades()),
         ("vanilla double blades renamed", renamed_double_blades()),
         ("a shipped blade's decal core glows", shipped_decal_core()),
@@ -2943,6 +3056,78 @@ pub fn blade_probes() -> sim::probe::Checks {
             shipped_blade_unlit_unshadowed(),
         ),
     ]
+}
+
+/// A cylindrical hilt sleeve extending past a saber blade's raw start
+/// advances the blade origin to the emitter mouth (inset slightly), while
+/// one-sided or two-sided U-cutout shroud prongs sticking out further do not
+/// detach the blade from the emitter mouth.
+#[cfg(feature = "probes")]
+fn emitter_mouth_probe() -> Result<String, String> {
+    // Closed 4-sided sleeve around the axis at z = 0.08 (vertices 0..4),
+    // plus two wide opposing 110-degree U-shroud walls (vertices 4..10)
+    // extending to z = 0.14 while leaving 70-degree open U-slots on +Y and -Y.
+    let positions = vec![
+        [0.018, 0.0, 0.08],
+        [0.0, 0.018, 0.08],
+        [-0.018, 0.0, 0.08],
+        [0.0, -0.018, 0.08],
+        // +X shroud wall spanning -55 deg to +55 deg at z = 0.14
+        [0.010, -0.015, 0.14],
+        [0.018, 0.0, 0.14],
+        [0.010, 0.015, 0.14],
+        // -X shroud wall spanning 125 deg to 235 deg at z = 0.14
+        [-0.010, 0.015, 0.14],
+        [-0.018, 0.0, 0.14],
+        [-0.010, -0.015, 0.14],
+    ];
+    let tris: &[[u16; 3]] = &[
+        // Closed perimeter sleeve at z = 0.08 (edges 0-1, 1-2, 2-3, 3-0)
+        [0, 1, 2],
+        [2, 3, 0],
+        // Two wide U-shroud walls rising to z = 0.14 (open across +Y and -Y)
+        [4, 5, 6],
+        [7, 8, 9],
+    ];
+    let faces = tris
+        .iter()
+        .map(|&vertices| fmt_odyssey::mdl::Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices,
+        })
+        .collect();
+    let indices = tris.iter().flatten().copied().collect();
+    let hilt = fmt_odyssey::mdl::Mesh {
+        normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+        uv1: vec![[0.0; 2]; positions.len()],
+        faces,
+        indices,
+        positions,
+        ..probe_mesh("w_hilt", false)
+    };
+    let mut blade = probe_mesh("w_lsabrebld01", true);
+    blade.bounds = [-0.01, -0.01, 0.0, 0.01, 0.01, 0.8];
+    let mut root = probe_node("w_shortsbr_test", [0.0; 3], None);
+    root.children.push(probe_node("hilt", [0.0; 3], Some(hilt)));
+    root.children
+        .push(probe_node("blade", [0.0; 3], Some(blade)));
+    let ir = ModelIr::from_model(&probe_model(root));
+    let (_, blades) = kotor_blades(ir).ok_or("no blades")?;
+    let origin_z = blades.first().map(|b| b.origin[2]).unwrap_or(0.0);
+    let len = blades.first().map(|b| b.length).unwrap_or(0.0);
+    let ok = blades.len() == 1
+        && (origin_z - 0.077).abs() < 0.002
+        && (len - 0.8 / asset_ja::UNIT).abs() < 0.01;
+    sim::probe::check(
+        ok,
+        format!(
+            "blades {}, origin_z {origin_z:.4} (want ~0.077), length {len:.2}",
+            blades.len()
+        ),
+    )
 }
 
 /// A made-up node of a probe's model, without children.
