@@ -3469,10 +3469,18 @@ pub fn module_scene_with(
             let ir = ModelIr::from_model(&parsed);
             let grass_tufts = grass_tufts.map(|(mut tufts, blades, lightmap)| {
                 let ground = crate::grass::ground_light(&ir, room.position, &tufts);
-                // The room's meshes drawn under the grass, where the
-                // walkmesh has no lightmap.
-                let drawn: Option<&[asset_odyssey::model::MeshIr]> =
-                    lightmap.is_none().then_some(ir.meshes.as_slice());
+                // The meshes drawn under the grass, where the walkmesh has
+                // no lightmap: the room's replacement (`replacement`), or the
+                // room's own when it has none.
+                let replaced = lightmap
+                    .is_none()
+                    .then(|| crate::replacement::draw_meshes(&level_data, &ir, true))
+                    .flatten();
+                let drawn: Option<&[asset_odyssey::model::MeshIr]> = lightmap.is_none().then(|| {
+                    replaced
+                        .as_deref()
+                        .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice())
+                });
                 let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft]| {
                     drawn
                         .and_then(|drawn| {

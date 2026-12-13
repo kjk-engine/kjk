@@ -733,8 +733,9 @@ pub fn is_ground_unlit(place: [f32; 2]) -> bool {
 
 /// The lightmap of the meshes drawn under the room's grass, and each tuft's
 /// place on it, where the walkmesh the grass grows on has no lightmap but
-/// a mesh drawn under it has one, as KOTOR's rooms carry them. Of those,
-/// the patch takes the lightmap that
+/// a mesh drawn under it has one. A new lightmap of the room's replacement
+/// (`replacement::new_lightmaps`) comes first, else the meshes' own, as
+/// KOTOR's rooms carry them. Of those, the patch takes the lightmap that
 /// the most tufts stand over. A tuft over a mesh with no lightmap takes
 /// `GROUND_UNLIT`. A tuft over no mesh, or over a mesh with another
 /// lightmap, takes the place of the nearest tuft that has one. `None` when
@@ -749,7 +750,15 @@ pub fn ground_lightmap(
     let is_any = |mesh: &asset_odyssey::model::MeshIr| {
         mesh.lightmap.is_some() && mesh.uv2.len() == mesh.positions.len()
     };
-    let found = lightmap_under(drawn, tufts, &under, is_any);
+    let new = crate::replacement::new_lightmaps(ir, drawn);
+    let is_new = |mesh: &asset_odyssey::model::MeshIr| {
+        mesh.lightmap.as_deref().is_some_and(|name| {
+            new.iter()
+                .any(|known| known.name.eq_ignore_ascii_case(name))
+        }) && mesh.uv2.len() == mesh.positions.len()
+    };
+    let found = lightmap_under(drawn, tufts, &under, is_new)
+        .or_else(|| lightmap_under(drawn, tufts, &under, is_any));
     // A test (`KJK_GRASS_LIGHT_LOG`): how many of the patch's tufts stand
     // over each kind of mesh, and which lightmap the patch takes.
     if std::env::var_os("KJK_GRASS_LIGHT_LOG").is_some() {
