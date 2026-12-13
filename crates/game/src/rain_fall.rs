@@ -359,8 +359,9 @@ impl Plugin for RainFallPlugin {
             let _ = images.insert(&STAND_IN_COVER, open_sky());
         }
         // The drops' material plugin runs systems every frame even with no
-        // drop, so it is added only when the profile has a look file.
-        if crate::atmosphere::look_files_in_profile(app) {
+        // drop, so it is added only when the profile has a look file with
+        // rain.
+        if crate::atmosphere::rain_in_profile(app) {
             app.add_plugins(MaterialPlugin::<RainMaterial>::default());
         } else {
             app.init_asset::<RainMaterial>();

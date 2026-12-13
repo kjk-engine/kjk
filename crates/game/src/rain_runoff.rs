@@ -953,7 +953,14 @@ pub struct RunoffParams {
     grid: Vec4,
 }
 
+/// The runoff's drops and streams (`vertex` and `fragment`), or, with
+/// `sheet`, the sheets of water the wettest drip points hang
+/// (`sheet_vertex` and `sheet_fragment`). The sheets show the frame behind
+/// them, so they are drawn in the transmissive phase, after everything
+/// else, like the heat haze. Both kinds share one material type, so the
+/// game runs one material plugin for them.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+#[bind_group_data(RunoffKey)]
 pub struct RunoffMaterial {
     #[uniform(0)]
     params: RunoffParams,
@@ -968,48 +975,50 @@ pub struct RunoffMaterial {
     air_params: Handle<ShaderBuffer>,
     #[storage(6, read_only, visibility(vertex, fragment))]
     clock: Handle<ShaderBuffer>,
+    /// It draws the sheets rather than the drops and streams.
+    sheet: bool,
 }
 
-/// The drip points of the warm-up's stand-ins (`RunoffMaterial::stand_in`
-/// and `SheetMaterial::stand_in`): one point of zeros.
+/// What the runoff's pipeline differs by: the sheets' or the drops'.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RunoffKey {
+    sheet: bool,
+}
+
+impl From<&RunoffMaterial> for RunoffKey {
+    fn from(material: &RunoffMaterial) -> RunoffKey {
+        RunoffKey {
+            sheet: material.sheet,
+        }
+    }
+}
+
+/// The drip points of the warm-up's stand-ins (`RunoffMaterial::stand_in`):
+/// one point of zeros.
 const STAND_IN_POINTS: Handle<ShaderBuffer> =
     uuid_handle!("e41a9c73-2b6d-4f08-9d5e-7c3a1b8f0e26");
 
-/// What the warm-up's stand-ins bind: no drip point to draw.
-fn stand_in_params() -> RunoffParams {
-    RunoffParams {
-        counts: UVec4::new(0, SLOTS, 0, 0),
-        ..Default::default()
-    }
-}
-
 impl RunoffMaterial {
-    /// Runoff with no drip point, whose pipeline is the runoff's own, for
-    /// the pipeline warm-up (`warmup`).
-    pub(crate) fn stand_in() -> RunoffMaterial {
+    /// Runoff with no drip point, whose pipeline is the runoff's own (or
+    /// the sheets' with `sheet`), for the pipeline warm-up (`warmup`).
+    pub(crate) fn stand_in(sheet: bool) -> RunoffMaterial {
         RunoffMaterial {
-            params: stand_in_params(),
+            params: RunoffParams {
+                counts: UVec4::new(0, SLOTS, 0, 0),
+                ..Default::default()
+            },
             lights: AREA_LIGHTS,
             points: STAND_IN_POINTS,
             air: crate::air_light::AIR_LIGHT,
             air_params: crate::air_light::AIR_LIGHT_PARAMS,
             clock: CLOCK,
+            sheet,
         }
     }
-}
 
-impl SheetMaterial {
-    /// Sheets with no drip point, whose pipeline is the sheets' own, for
-    /// the pipeline warm-up (`warmup`).
-    pub(crate) fn stand_in() -> SheetMaterial {
-        SheetMaterial {
-            params: stand_in_params(),
-            lights: AREA_LIGHTS,
-            points: STAND_IN_POINTS,
-            air: crate::air_light::AIR_LIGHT,
-            air_params: crate::air_light::AIR_LIGHT_PARAMS,
-            clock: CLOCK,
-        }
+    /// Whether it draws the sheets (`RunoffMaterial::sheet`).
+    pub(crate) fn is_sheet(&self) -> bool {
+        self.sheet
     }
 }
 
@@ -1022,83 +1031,19 @@ impl Material for RunoffMaterial {
         ShaderRef::Handle(SHADER)
     }
 
+    /// The sheets keep the opaque alpha mode, which with
+    /// `reads_view_transmission_texture` puts them in the transmissive
+    /// phase. `specialize` sets their blend.
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Add
-    }
-
-    fn enable_prepass() -> bool {
-        false
-    }
-
-    fn enable_shadows() -> bool {
-        false
-    }
-
-    fn specialize(
-        _pipeline: &MaterialPipeline,
-        descriptor: &mut RenderPipelineDescriptor,
-        _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
-    ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.primitive.cull_mode = None;
-        descriptor.vertex.entry_point = Some("vertex".into());
-        if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.entry_point = Some("fragment".into());
-            for target in fragment.targets.iter_mut().flatten() {
-                target.blend = Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::One,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    },
-                });
-            }
+        if self.sheet {
+            AlphaMode::Opaque
+        } else {
+            AlphaMode::Add
         }
-        if let Some(depth) = descriptor.depth_stencil.as_mut() {
-            depth.depth_write_enabled = Some(false);
-        }
-        Ok(())
-    }
-}
-
-/// The sheets of water the wettest drip points hang (`sheet_vertex` and
-/// `sheet_fragment`). They show the frame behind them, so they are drawn
-/// in the transmissive phase, after everything else, like the heat haze.
-#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
-pub struct SheetMaterial {
-    #[uniform(0)]
-    params: RunoffParams,
-    #[storage(1, read_only, visibility(vertex))]
-    lights: Handle<ShaderBuffer>,
-    #[storage(2, read_only, visibility(vertex))]
-    points: Handle<ShaderBuffer>,
-    #[texture(3, dimension = "3d", visibility(vertex))]
-    #[sampler(4, visibility(vertex))]
-    air: Handle<Image>,
-    #[storage(5, read_only, visibility(vertex))]
-    air_params: Handle<ShaderBuffer>,
-    #[storage(6, read_only, visibility(vertex, fragment))]
-    clock: Handle<ShaderBuffer>,
-}
-
-impl Material for SheetMaterial {
-    fn vertex_shader() -> ShaderRef {
-        ShaderRef::Handle(SHADER)
     }
 
-    fn fragment_shader() -> ShaderRef {
-        ShaderRef::Handle(SHADER)
-    }
-
-    /// With the alpha mode left opaque, this puts it in the transmissive
-    /// phase; `specialize` sets its blend.
     fn reads_view_transmission_texture(&self) -> bool {
-        true
+        self.sheet
     }
 
     fn enable_prepass() -> bool {
@@ -1113,20 +1058,37 @@ impl Material for SheetMaterial {
         _pipeline: &MaterialPipeline,
         descriptor: &mut RenderPipelineDescriptor,
         _layout: &MeshVertexBufferLayoutRef,
-        _key: MaterialPipelineKey<Self>,
+        key: MaterialPipelineKey<Self>,
     ) -> Result<(), SpecializedMeshPipelineError> {
-        descriptor.label = Some(crate::detail_normals::TRANSMISSIVE_LABEL.into());
+        let sheet = key.bind_group_data.sheet;
+        if sheet {
+            descriptor.label = Some(crate::detail_normals::TRANSMISSIVE_LABEL.into());
+        }
         descriptor.primitive.cull_mode = None;
-        descriptor.vertex.entry_point = Some("sheet_vertex".into());
+        let (vertex, fragment_entry) = if sheet {
+            ("sheet_vertex", "sheet_fragment")
+        } else {
+            ("vertex", "fragment")
+        };
+        descriptor.vertex.entry_point = Some(vertex.into());
         if let Some(fragment) = descriptor.fragment.as_mut() {
-            fragment.entry_point = Some("sheet_fragment".into());
+            fragment.entry_point = Some(fragment_entry.into());
+            let color = if sheet {
+                BlendComponent {
+                    src_factor: BlendFactor::SrcAlpha,
+                    dst_factor: BlendFactor::OneMinusSrcAlpha,
+                    operation: BlendOperation::Add,
+                }
+            } else {
+                BlendComponent {
+                    src_factor: BlendFactor::One,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                }
+            };
             for target in fragment.targets.iter_mut().flatten() {
                 target.blend = Some(BlendState {
-                    color: BlendComponent {
-                        src_factor: BlendFactor::SrcAlpha,
-                        dst_factor: BlendFactor::OneMinusSrcAlpha,
-                        operation: BlendOperation::Add,
-                    },
+                    color,
                     alpha: BlendComponent {
                         src_factor: BlendFactor::Zero,
                         dst_factor: BlendFactor::One,
@@ -1253,10 +1215,9 @@ fn spawn_runoff(
     mut splashes: ResMut<crate::rain_splashes::ExtraSplashes>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<RunoffMaterial>>,
-    mut sheet_materials: ResMut<Assets<SheetMaterial>>,
     (mut buffers, drawn): (
         ResMut<Assets<ShaderBuffer>>,
-        Option<Res<crate::atmosphere::LookFilesInProfile>>,
+        Option<Res<crate::atmosphere::RainInProfile>>,
     ),
 ) {
     for e in &old {
@@ -1265,7 +1226,7 @@ fn spawn_runoff(
     if !splashes.0.is_empty() {
         splashes.0 = Default::default();
     }
-    // Without its material plugins (`LookFilesInProfile`) the runoff would
+    // Without its material plugins (`RainInProfile`) the runoff would
     // not be drawn, so it is not spawned, and lands no splashes.
     if !drawn.is_some_and(|drawn| drawn.0) {
         return;
@@ -1336,13 +1297,14 @@ fn spawn_runoff(
     if !sheets.is_empty() {
         commands.spawn((
             Mesh3d(meshes.add(sheet_mesh(&sheets))),
-            MeshMaterial3d(sheet_materials.add(SheetMaterial {
+            MeshMaterial3d(materials.add(RunoffMaterial {
                 params: params.clone(),
                 lights: AREA_LIGHTS,
                 points: points_buffer.clone(),
                 air: crate::air_light::AIR_LIGHT,
                 air_params: crate::air_light::AIR_LIGHT_PARAMS,
                 clock: CLOCK,
+                sheet: true,
             })),
             Transform::IDENTITY,
             Aabb::from_min_max(Vec3::splat(-1.0e4), Vec3::splat(1.0e4)),
@@ -1358,6 +1320,7 @@ fn spawn_runoff(
         air: crate::air_light::AIR_LIGHT,
         air_params: crate::air_light::AIR_LIGHT_PARAMS,
         clock: CLOCK,
+        sheet: false,
     });
     commands.spawn((
         Mesh3d(meshes.add(quads_mesh(points.len() as u32))),
@@ -1421,16 +1384,13 @@ impl Plugin for RainRunoffPlugin {
                 &STAND_IN_POINTS,
                 ShaderBuffer::new(&[0; 48], RenderAssetUsages::default()),
             );
-        // The runoff's material plugins run systems every frame even with
-        // no runoff, so they are added only when the profile has a look file.
-        if crate::atmosphere::look_files_in_profile(app) {
-            app.add_plugins((
-                MaterialPlugin::<RunoffMaterial>::default(),
-                MaterialPlugin::<SheetMaterial>::default(),
-            ));
+        // The runoff's material plugin runs systems every frame even with
+        // no runoff, so it is added only when the profile has a look file
+        // with rain.
+        if crate::atmosphere::rain_in_profile(app) {
+            app.add_plugins(MaterialPlugin::<RunoffMaterial>::default());
         } else {
-            app.init_asset::<RunoffMaterial>()
-                .init_asset::<SheetMaterial>();
+            app.init_asset::<RunoffMaterial>();
         }
         app.init_resource::<RunoffShare>()
             .add_systems(

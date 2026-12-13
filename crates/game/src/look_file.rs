@@ -120,6 +120,13 @@ impl Look {
     pub fn area(look: Option<&Look>) -> Option<&AreaLook> {
         look?.area.as_ref()
     }
+
+    /// Whether it has rain (`[rain]` with drops), which the falling rain
+    /// and the runoff need. Their material plugins are added only for a
+    /// profile with such a file (`profile_has_rain`).
+    pub fn has_rain(&self) -> bool {
+        self.area.as_ref().is_some_and(|area| area.rain.is_some())
+    }
 }
 
 /// The number `key` holds in `table`, whether written as a float or as an
@@ -559,11 +566,13 @@ fn rain_config(table: &toml_edit::Table, rain: &toml_edit::Table) -> Option<Rain
 }
 
 /// Whether an enabled mod of `loaded` holds a look file
-/// (`looks/<module>.toml`), whether it is a mod folder or a packed mod. A
-/// packed mod is read from the profile's opened sources, never from disk
-/// again. The game asks this once when it starts
-/// (`atmosphere::rain_materials_wanted`).
-pub fn profile_has_looks(loaded: &crate::profile::LoadedProfile) -> bool {
+/// (`looks/<module>.toml`) with rain (`Look::has_rain`), whether it is a mod
+/// folder or a packed mod. A look file that only tunes texture maps does
+/// not count. A packed mod is read from the profile's opened sources, never
+/// from disk again. The game asks this once when it starts
+/// (`atmosphere::rain_materials_wanted`), and a profile has only a few look
+/// files to parse.
+pub fn profile_has_rain(loaded: &crate::profile::LoadedProfile) -> bool {
     let (profile, base_dir) = (&loaded.profile, &loaded.base_dir);
     use vfs::profile::LayerKind;
     let is_look = |path: &str| {
@@ -594,15 +603,34 @@ pub fn profile_has_looks(loaded: &crate::profile::LoadedProfile) -> bool {
                     .is_some_and(|files| {
                         files.flatten().any(|file| {
                             is_look(&format!("looks/{}", file.file_name().to_string_lossy()))
+                                && file_has_rain(&file.path())
                         })
                     }),
                 LayerKind::KjkMod => match loaded.sources.get(&path) {
                     Ok(record::ModSource::Archive(archive)) => {
-                        archive.entries().iter().any(|entry| is_look(&entry.path))
+                        archive.entries().iter().any(|entry| {
+                            is_look(&entry.path)
+                                && archive
+                                    .read_entry(&entry.path)
+                                    .is_ok_and(|bytes| text_has_rain(&bytes))
+                        })
                     }
                     _ => false,
                 },
                 _ => false,
             }
         })
+}
+
+/// Whether the look file at `path` has rain (`Look::has_rain`).
+fn file_has_rain(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| text_has_rain(&bytes))
+}
+
+/// Whether the look file whose bytes are `bytes` has rain (`Look::has_rain`).
+fn text_has_rain(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| Look::parse(text).ok())
+        .is_some_and(|look| look.has_rain())
 }
