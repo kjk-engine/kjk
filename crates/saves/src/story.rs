@@ -8,7 +8,9 @@
 //! Its `schema` only grows: fields are added, never removed or renamed, and
 //! a reader takes what it knows and leaves the rest.
 
+mod flags;
 mod restore;
+pub use flags::{CreatureFlags, Flag, StoryFlags};
 pub use restore::ItemLookup;
 
 use std::collections::BTreeMap;
@@ -27,7 +29,8 @@ use sim::{Awaited, EntityState, Kind, ObjectState, Save, Snapshot, Spawned};
 /// module's creatures, and the arrival at a waypoint. It also added, for
 /// each module, the objects scripts made there, what its containers and
 /// stores hold, and its encounters' state, and whether an item never runs
-/// out.
+/// out. Last, it added the flags that scripts set on a creature or a
+/// character (`StoryFlags`).
 pub const STORY_SCHEMA: u32 = 2;
 
 /// How far the leader may stand from where the story put it after a
@@ -224,6 +227,11 @@ pub struct StoryCharacter {
     pub locals: Locals,
     /// The skill points the character left unspent at its last level up.
     pub unspent: u8,
+    /// The flags scripts set on the character, where they differ from its
+    /// template's (a player's character has none). A companion away from
+    /// the party keeps only Min1HP and Plot, which its sheet keeps.
+    #[serde(flatten)]
+    pub flags: StoryFlags,
 }
 
 /// An item held: its template, and where and how.
@@ -425,7 +433,8 @@ pub struct StoryModule {
     pub area_locals: Locals,
     /// Only for the module the party is in: each living creature placement
     /// that moved from its placement, has other hit points than the module
-    /// places it with, or was put in another faction by a script.
+    /// places it with, was put in another faction by a script, or has a
+    /// flag that a script set to other than its template's.
     pub creatures: Vec<StoryCreature>,
     /// The objects scripts made in the module, which no placement stands
     /// for, in the order they were made. The story keeps each living
@@ -467,6 +476,11 @@ pub struct StorySpawned {
     pub hp: Option<i32>,
     /// The faction a script put a creature in.
     pub faction: Option<u8>,
+    /// The flags scripts set on a creature, where they differ from its
+    /// template's. In a module the party has left, only the flags the
+    /// scripts' state keeps under the creature's id (`Flag::on_body`).
+    #[serde(flatten)]
+    pub flags: StoryFlags,
     /// A placeable's state (0 closed, 1 and 2 open) and its lock
     /// (`ObjectState::lock`).
     pub state: u8,
@@ -556,6 +570,10 @@ pub struct StoryCreature {
     pub hp: Option<i32>,
     /// The faction a script put it in (`ChangeToStandardFaction`).
     pub faction: Option<u8>,
+    /// The flags scripts set on it, where they differ from its
+    /// template's.
+    #[serde(flatten)]
+    pub flags: StoryFlags,
 }
 
 impl Story {
@@ -580,7 +598,7 @@ impl Story {
                 strings: script.strings.clone(),
                 places: script.places.clone(),
             },
-            party: characters(snapshot, script),
+            party: characters(snapshot, script, level),
             party_ai: script.party.party_ai,
             leader: leader_label(snapshot, script),
             items: held_items(snapshot, script, level),
@@ -857,6 +875,7 @@ impl Story {
         self.place.at_waypoint = false;
         for character in &mut self.party {
             (character.locals, character.unspent) = Default::default();
+            character.flags = StoryFlags::default();
         }
         for item in self.items.values_mut().flatten() {
             item.infinite = None;
@@ -1111,8 +1130,9 @@ fn locals_of(state: &State, owner: u32) -> Locals {
         .collect()
 }
 
-/// The players' characters (by seat) and the party table's companions.
-fn characters(snapshot: &Snapshot, script: &State) -> Vec<StoryCharacter> {
+/// The players' characters (by seat) and the party table's companions, of
+/// `level`'s templates.
+fn characters(snapshot: &Snapshot, script: &State, level: &sim::Level) -> Vec<StoryCharacter> {
     let party = &script.party;
     let mut out = Vec::new();
     for entity in &snapshot.entities {
@@ -1132,6 +1152,8 @@ fn characters(snapshot: &Snapshot, script: &State) -> Vec<StoryCharacter> {
             gender: persona.map_or(0, |persona| persona.gender),
             portrait: persona.map_or(0, |persona| persona.portrait),
             xp: script.xp.get(&sim::inventory::PARTY).copied().unwrap_or(0),
+            // No template places a player's character.
+            flags: made_flags(entity, None, script),
             ..StoryCharacter::default()
         };
         out.push(character(
@@ -1149,6 +1171,9 @@ fn characters(snapshot: &Snapshot, script: &State) -> Vec<StoryCharacter> {
         let entity = npc.object.and_then(|id| snapshot.get(sim::SimId(id)));
         let kept = npc.kept.as_ref();
         let id = holder(npc);
+        let template = level
+            .scripts()
+            .and_then(|library| library.creature(&npc.template));
         let base = StoryCharacter {
             npc: Some(number),
             template: npc.template.clone(),
@@ -1158,6 +1183,7 @@ fn characters(snapshot: &Snapshot, script: &State) -> Vec<StoryCharacter> {
             base: party.bases.get(&number).copied(),
             ai_style: id.and_then(|id| party.ai_styles.get(&id).copied()),
             xp: id.and_then(|id| script.xp.get(&id).copied()).unwrap_or(0),
+            flags: companion_flags(entity, kept, template.map(|facts| &**facts), script),
             ..StoryCharacter::default()
         };
         let sheet = entity
@@ -1170,6 +1196,29 @@ fn characters(snapshot: &Snapshot, script: &State) -> Vec<StoryCharacter> {
         out.push(character(base, sheet, hp_fp, script, id));
     }
     out
+}
+
+/// The flags of a companion of `template` (none when the level has no such
+/// template), as the story keeps them. A companion with a creature in play
+/// (`entity`) keeps every flag. One away from the party keeps only the
+/// flags of the sheet the party table keeps for it (`kept`), because the
+/// creature made for it when it joins again starts with no other flag a
+/// script set.
+fn companion_flags(
+    entity: Option<&EntityState>,
+    kept: Option<&sim::script::party::Kept>,
+    template: Option<&ObjectData>,
+    script: &State,
+) -> StoryFlags {
+    if let Some(entity) = entity {
+        return made_flags(entity, template, script);
+    }
+    let Some(kept) = kept else {
+        return StoryFlags::default();
+    };
+    let placed = template.map_or_else(CreatureFlags::default, CreatureFlags::of_template);
+    let now = CreatureFlags::of(kept.from, Some(&kept.sheet), None, script, placed);
+    StoryFlags::between(placed, now).only(Flag::on_sheet)
 }
 
 /// The creature id a companion's items, career and XP are under: its
@@ -1289,7 +1338,7 @@ fn visited(
             kept.roster = roster.iter().map(StoryPlacement::of).collect();
             fill_module(&mut kept, &held, roster, &key, &mut named);
             if held.here.is_some() {
-                kept.creatures = creatures(held.entities, roster, level.placed(), &party);
+                kept.creatures = creatures(held.entities, roster, level.placed(), &party, script);
             }
             kept.contents = holdings(&held, roster, ObjectKind::Placeable, script);
             kept.stores = holdings(&held, roster, ObjectKind::Store, script);
@@ -1435,11 +1484,18 @@ fn made_objects(
                 if !fighter.alive() || party.contains(&entity.id.0) {
                     continue;
                 }
+                let template = instances
+                    .as_ref()
+                    .and_then(|instances| instances.of_entity(entity));
                 StorySpawned {
                     position: feet_of(motion.origin).map(to_mm),
                     facing: short_facing(motion.view[1]),
                     hp: Some(fighter.hp),
                     faction: fighter.faction,
+                    flags: match template {
+                        Some(facts) => made_flags(entity, Some(facts), script),
+                        None => left_flags(entity.id.0, script),
+                    },
                     ..StorySpawned::default()
                 }
             }
@@ -1493,6 +1549,7 @@ fn made_objects(
                 facing,
                 hp: creature.hp,
                 faction: creature.faction,
+                flags: left_flags(creature.id.0, script),
                 locals: locals_of(script, creature.id.0),
                 ..StorySpawned::default()
             },
@@ -1580,13 +1637,15 @@ fn party_bodies(party: &sim::script::party::Party) -> Vec<u32> {
 
 /// The living creature placements among `entities` (of a module whose
 /// placements were `roster` and are now `placed`) that differ from how the
-/// module places them, but for the party's `party`. A placement whose data
-/// no longer matches the roster is not compared.
+/// module places them, but for the party's `party`, with the flags `script`
+/// keeps of them. A placement whose data no longer matches the roster is
+/// not compared.
 fn creatures(
     entities: &[EntityState],
     roster: &[Origin],
     placed: &[std::sync::Arc<ObjectData>],
     party: &[u32],
+    script: &State,
 ) -> Vec<StoryCreature> {
     let mut out = Vec::new();
     for entity in entities {
@@ -1616,24 +1675,61 @@ fn creatures(
             at: (moved || turned).then(|| (feet.map(to_mm), facing)),
             hp: (fighter.hp != placed_hp(entity, facts)).then_some(fighter.hp),
             faction: fighter.faction,
+            flags: made_flags(entity, Some(facts), script),
         };
-        if creature.at.is_some() || creature.hp.is_some() || creature.faction.is_some() {
+        if creature.at.is_some()
+            || creature.hp.is_some()
+            || creature.faction.is_some()
+            || !creature.flags.is_empty()
+        {
             out.push(creature);
         }
     }
     out
 }
 
+/// The flags of creature `entity`, made from `template` (none for a
+/// player's character), as a story keeps them (`StoryFlags::between`).
+fn made_flags(entity: &EntityState, template: Option<&ObjectData>, script: &State) -> StoryFlags {
+    let placed = template.map_or_else(CreatureFlags::default, CreatureFlags::of_template);
+    let template_sheet = template.and_then(|facts| facts.sheet.as_ref());
+    let sheet = entity.sheet.as_ref().or(template_sheet);
+    let now = CreatureFlags::of(entity.id.0, sheet, entity.fighter.as_ref(), script, placed);
+    StoryFlags::between(placed, now)
+}
+
+/// The flags of creature `id` of a module the party has left, as a story
+/// keeps them: only those the scripts' state keeps under its id
+/// (`Flag::on_body`). Its template is not known there, so a script's
+/// `SetOrientOnClick` is kept whatever the template says.
+fn left_flags(id: u32, script: &State) -> StoryFlags {
+    let placed = CreatureFlags::default();
+    let now = CreatureFlags::of(id, None, None, script, placed);
+    StoryFlags {
+        not_reorienting: script.orient_on_click.get(&id).map(|turns| !turns),
+        ..StoryFlags::between(placed, now)
+    }
+}
+
 /// The hit points a creature placement has when the module places it
 /// (`sim::install`). A creature with a sheet of its own in the snapshot
 /// (TSL scales an enemy's sheet to the player's level) starts with that
 /// sheet's full hit points. Any other starts with its placement's sheet
-/// (a commoner's without one), hurt as much as its placement says.
+/// (a commoner's without one), hurt as much as its placement says. So does
+/// one whose own sheet is its placement's with other flags, as a script's
+/// `SetMinOneHP` or `SetPlotFlag` leaves it.
 pub(crate) fn placed_hp(entity: &EntityState, facts: &ObjectData) -> i32 {
-    if let Some(sheet) = entity.sheet {
-        return Fighter::of(&sheet).hp;
-    }
     let sheet = facts.sheet.unwrap_or_else(Sheet::commoner);
+    if let Some(own) = entity.sheet {
+        let flagged = own != sheet
+            && Sheet {
+                flags: sheet.flags,
+                ..own
+            } == sheet;
+        if !flagged {
+            return Fighter::of(&own).hp;
+        }
+    }
     Fighter::of(&sheet)
         .hurt_as(facts.hit_points, sheet.flags)
         .hp

@@ -50,13 +50,14 @@ use std::collections::BTreeSet;
 use fmt_odyssey::gff::GffStruct;
 use fmt_odyssey::save::{AreaObject, AreaState, Creature, ModuleArchive};
 use saves::story::{
-    MOVED_M, OriginKey, StoryCreature, StoryEncounter, StoryModule, StoryPlacement, StorySpawned,
-    TURNED_DEG,
+    Flag, MOVED_M, OriginKey, StoryCreature, StoryEncounter, StoryModule, StoryPlacement,
+    StorySpawned, TURNED_DEG,
 };
 use sim::module::ObjectKind;
 use sim::{lock, look};
 
 use crate::characters::{in_combat, story_locals};
+use crate::flags;
 use crate::install::{ModuleFacts, Placed};
 use crate::items::Items;
 use crate::report::{Fact, Report};
@@ -124,6 +125,9 @@ pub(crate) struct Matched {
     /// The creatures of a module the party has left that were hurt, had
     /// moved or were put in another faction.
     pub left_changed: usize,
+    /// The flags that scripts set on creatures of a module the party has
+    /// left, which kjk cannot keep.
+    pub left_flags: crate::flags::Unkept,
     /// The living creatures that carried items of their own.
     pub creature_items: usize,
     /// The encounters kept that waited to reset.
@@ -606,7 +610,10 @@ pub(crate) fn module(visit: &Visit, items: &mut Items, report: &mut Report) -> M
             if visit.here.is_some() {
                 maker.out.module.creatures.push(changed);
             } else {
-                maker.out.left_changed += 1;
+                let placed_apart =
+                    changed.at.is_some() || changed.hp.is_some() || changed.faction.is_some();
+                maker.out.left_changed += usize::from(placed_apart);
+                maker.out.left_flags.add(&changed.flags);
             }
         }
     }
@@ -762,6 +769,14 @@ impl Maker<'_, '_, '_, '_> {
             .int("FactionID")
             .and_then(|faction| u8::try_from(faction).ok())
             .filter(|&faction| template.faction != Some(faction));
+        // A creature still to be made in a module left has no sheet or
+        // fighter of its own, so kjk keeps only the flags the scripts'
+        // state keeps under its id.
+        let mut flags = flags::changed(&creature.raw, template.flags);
+        if self.visit.here.is_none() {
+            self.out.left_flags.add(&flags.only(Flag::on_body));
+            flags = flags.only(|flag| !flag.on_body());
+        }
         self.out.module.spawned.push(StorySpawned {
             kind: ObjectKind::Creature.name().to_string(),
             template: template.template,
@@ -771,6 +786,7 @@ impl Maker<'_, '_, '_, '_> {
             hp: hurt(creature),
             faction,
             locals: story_locals(&creature.locals, install),
+            flags,
             ..StorySpawned::default()
         });
     }
@@ -851,7 +867,8 @@ fn encounter(object: &AreaObject, key: OriginKey, placed: &Placed) -> Option<Sto
 }
 
 /// How a living creature differs from its placement, if it does: moved,
-/// turned, hurt or put in another faction.
+/// turned, hurt, put in another faction, or with flags that differ from its
+/// template's.
 fn changed(creature: &Creature, placed: &Placed, key: OriginKey) -> Option<StoryCreature> {
     let feet = creature.position;
     let moved = flat(feet, placed.position) > MOVED_M;
@@ -867,8 +884,10 @@ fn changed(creature: &Creature, placed: &Placed, key: OriginKey) -> Option<Story
         at: (moved || turned).then(|| (mm(feet), facing)),
         hp: hurt(creature),
         faction,
+        flags: flags::changed(&creature.raw, placed.flags),
     };
-    (out.at.is_some() || out.hp.is_some() || out.faction.is_some()).then_some(out)
+    let differs = out.at.is_some() || out.hp.is_some() || out.faction.is_some();
+    (differs || !out.flags.is_empty()).then_some(out)
 }
 
 /// What the matching of every module found, for the report, which gives
@@ -881,6 +900,7 @@ pub(crate) struct Totals {
     encounters: usize,
     resetting: usize,
     left_changed: usize,
+    left_flags: crate::flags::Unkept,
     creature_items: usize,
     /// Objects that scripts made whose template the install lacks: how
     /// many, in which modules, and their tags.
@@ -907,6 +927,7 @@ impl Totals {
         self.encounters += module.encounters.len();
         self.resetting += matched.resetting;
         self.left_changed += matched.left_changed;
+        self.left_flags.merge(&matched.left_flags);
         self.creature_items += matched.creature_items;
         if !matched.unmade.is_empty() {
             self.unmade.0 += matched.unmade.len();
@@ -985,6 +1006,12 @@ impl Totals {
         if self.left_changed > 0 {
             report.push(Fact::LeftCreatures {
                 count: self.left_changed,
+            });
+        }
+        if self.left_flags.creatures > 0 {
+            report.push(Fact::LeftFlags {
+                count: self.left_flags.creatures,
+                flags: self.left_flags.said(),
             });
         }
         if self.creature_items > 0 {

@@ -269,6 +269,10 @@ pub enum Fact {
     /// Creatures of modules the party has left that were hurt, had moved or
     /// were put in another faction.
     LeftCreatures { count: usize },
+    /// Creatures of modules the party has left with flags that scripts
+    /// had changed and that kjk does not keep there, and what those flags
+    /// say of a creature.
+    LeftFlags { count: usize, flags: Vec<String> },
     /// Creatures that carried items of their own.
     CreatureItems { count: usize },
     /// The encounters brought over, which forget who last entered and left
@@ -747,6 +751,15 @@ impl fmt::Display for Fact {
                 verb(*count, "the creature", "these creatures"),
                 verb(*count, "stands", "stand"),
                 verb(*count, "its", "their"),
+                verb(*count, "its", "their"),
+            ),
+            LeftFlags { count, flags } => write!(
+                f,
+                "{} in modules the party has left had flags that scripts had changed. The flags say {}. kjk does not keep these flags for a creature in a module the party has left, so {} {} the flags of {} template when the party returns.",
+                n(*count, "creature", "creatures"),
+                listed(flags),
+                verb(*count, "the creature", "these creatures"),
+                verb(*count, "has", "have"),
                 verb(*count, "its", "their"),
             ),
             CreatureItems { count } => write!(
