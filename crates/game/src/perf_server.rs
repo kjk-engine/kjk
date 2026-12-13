@@ -988,6 +988,7 @@ struct Reach<'w> {
     module: ResMut<'w, console::ModuleRequest>,
     visual: ResMut<'w, VisualSettings>,
     settings: Res<'w, crate::settings::Settings>,
+    area_visual: Option<Res<'w, crate::visual_settings::AreaVisual>>,
     intents: ResMut<'w, crate::ui_view::UiIntents>,
     shaders: ResMut<'w, Assets<Shader>>,
     step_time: ResMut<'w, bevy::time::TimeUpdateStrategy>,
@@ -998,6 +999,14 @@ struct Reach<'w> {
 }
 
 impl Reach<'_> {
+    /// What the options, the area's look file and the `KJK_*` overrides
+    /// make of the visual settings now.
+    fn options_visual(&self) -> VisualSettings {
+        let area = (self.area_visual.as_deref().copied())
+            .unwrap_or_else(crate::visual_settings::AreaVisual::default);
+        self.settings.visual_settings_in(&area)
+    }
+
     fn waiting(&self) -> usize {
         self.shared.0.waiting.load(Ordering::Acquire)
     }
@@ -1147,7 +1156,7 @@ fn serve(
                 }
                 _ => Step::Next,
             };
-            let baseline_from_options = world.settings.visual_settings();
+            let baseline_from_options = world.options_visual();
             server.idle_since = None;
             server.phase = Phase::Running(Box::new(Running {
                 file: running,
@@ -1389,7 +1398,7 @@ fn settle_settings(run: &mut Running, variant: Option<usize>, world: &mut Reach)
     let chosen = variant.map(|index| &run.job.variants[index]);
     let now = world.graphics_options();
     crate::live_env::set(overrides(chosen, &run.baseline_options, &now));
-    let after = world.settings.visual_settings();
+    let after = world.options_visual();
     *world.visual = merge(run.baseline, run.baseline_from_options, after);
     if reload_area_data(world)
         && let Some(module) = world.module()
@@ -1467,6 +1476,10 @@ fn advance(
         Step::Area(travel) => {
             *world.tag = settle_tag;
             if travel.arrived(up, waiting) {
+                // The new area's look file tunes the visual settings, so
+                // what the run shows starts from them.
+                run.baseline = *world.visual;
+                run.baseline_from_options = world.options_visual();
                 run.step = Step::Next;
             } else if travel.since.elapsed() > PIPELINE_LIMIT {
                 return Err("the area took over 300 s to load".into());

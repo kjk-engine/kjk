@@ -365,6 +365,9 @@ pub struct LoadedScene {
     pub look: Option<Arc<crate::look_file::Look>>,
     /// The drip points of the rain's runoff, made off the main thread.
     pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
+    /// The fog grid's beam maps (`fog_beams::prebuild`), drawn off the main
+    /// thread.
+    pub beams: Option<Arc<crate::fog_beams::Built>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -4496,6 +4499,7 @@ pub fn module_scene_with(
         ground,
         look: area_data.look(),
         runoff: None,
+        beams: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -4586,6 +4590,9 @@ pub fn module_scene_with(
         scene.fitted_lights = Some(crate::fitted_lights::build_for_scene(&scene, game.key()));
         laps.lap("fitted lights");
     }
+    // The fog grid's beam maps need the fitted lights.
+    scene.beams = crate::fog_beams::prebuild(&scene);
+    laps.lap("fog beams");
     Ok(scene)
 }
 

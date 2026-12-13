@@ -196,6 +196,9 @@ struct TraceKey {
     rt: bool,
     /// Whether the area has surroundings (`surroundings`).
     surroundings: bool,
+    /// Whether the area has rain (`rain::RainArea`), whose rings bend the
+    /// puddles' reflections (`RAIN_RINGS`).
+    rain: bool,
 }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
@@ -338,6 +341,9 @@ fn trace_pipeline(
         (true, Some(rt_layout)) => (rt_layout.clone(), vec![ShaderDefVal::from("RAY_QUERIES")]),
         _ => (pipeline.layout.clone(), Vec::new()),
     };
+    if key.rain {
+        shader_defs.push(ShaderDefVal::from("RAIN_RINGS"));
+    }
     let surface_layout = if key.surroundings {
         shader_defs.push(ShaderDefVal::from("SSR_SURROUNDINGS"));
         pipeline.surroundings_layout.clone()
@@ -400,7 +406,10 @@ fn prepare(
     cache: Res<PipelineCache>,
     visual: Option<Res<crate::visual_settings::VisualSettings>>,
     queries: Option<Res<RayQueries>>,
-    surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
+    (surroundings, rain): (
+        Option<Res<crate::surroundings::AreaSurroundings>>,
+        Option<Res<crate::rain::RainArea>>,
+    ),
     gpu_images: Res<RenderAssets<GpuImage>>,
     mut pipeline: ResMut<Pipeline>,
     views: Query<(Entity, &ExtractedView, Option<&PipelineId>), With<SsrEnabled>>,
@@ -413,12 +422,16 @@ fn prepare(
     let use_rt = pipeline.rt_layout.is_some()
         && visual.rt_reflections
         && queries.as_deref().is_some_and(|q| q.traced && !q.held);
+    // In an area with rain, the puddles' reflections bend with it
+    // (`RAIN_RINGS`). Every other area keeps the shader without it.
+    let rings = rain.is_some_and(|rain| rain.0);
     for (entity, view, existing) in &views {
         let format = view.target_format;
         let trace = TraceKey {
             format: (!half_mode).then_some(format),
             rt: use_rt,
             surroundings: env,
+            rain: rings,
         };
         let trace = trace_pipeline(pipeline, &cache, trace, ss_opt);
         let next = if half_mode {
@@ -484,6 +497,13 @@ type SsrRtRes<'w> = (
     Option<Res<'w, RtGiResources>>,
 );
 
+/// The shader buffers, and how much rain falls now with its clock.
+type SsrRainRes<'w> = (
+    Res<'w, RenderAssets<GpuShaderBuffer>>,
+    Option<Res<'w, crate::rain::RainIntensity>>,
+    Option<Res<'w, crate::rain::RainClock>>,
+);
+
 #[allow(clippy::too_many_arguments)]
 fn pass(
     view: ViewQuery<SsrView, With<SsrEnabled>>,
@@ -493,7 +513,7 @@ fn pass(
     frame: Res<FrameCount>,
     time: Res<Time>,
     gpu_images: Res<RenderAssets<GpuImage>>,
-    shader_buffers: Res<RenderAssets<GpuShaderBuffer>>,
+    (shader_buffers, rain, rain_clock): SsrRainRes<'_>,
     (queries, structures, rt_gi): SsrRtRes<'_>,
     surroundings: Option<Res<crate::surroundings::AreaSurroundings>>,
     compiled: Res<crate::warmup::Compiled>,
@@ -580,10 +600,12 @@ fn pass(
             rt_debug_mode(),
         ),
         wave_time: Vec4::new(
-            time.elapsed_secs(),
+            // In an area with rain, the animation clock, so `anim` holds
+            // the rain's rings still.
+            (rain_clock.and_then(|clock| clock.0)).unwrap_or_else(|| time.elapsed_secs()),
             visual.ssr_strength,
             if jittered { 1.0 } else { 0.0 },
-            0.0,
+            rain.map_or(0.0, |rain| rain.0),
         ),
         surroundings: Vec4::new(surroundings_strength, 0.0, 0.0, 0.0),
         surroundings_sphere,

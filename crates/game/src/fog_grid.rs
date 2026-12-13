@@ -58,7 +58,7 @@ use bevy::render::render_resource::{
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderSystems};
 
 use crate::lifecycle_view::SceneCamera;
 use crate::rolloff::LightingMode;
@@ -453,17 +453,33 @@ impl Plugin for FogGridPlugin {
                 Update,
                 size_air_light.run_if(resource_changed::<FogGridArea>),
             )
-            .add_systems(Last, gather.after(crate::prepasses::DeclarePrepassNeeds));
+            .add_systems(
+                Last,
+                gather
+                    .after(crate::prepasses::DeclarePrepassNeeds)
+                    .run_if(crate::atmosphere::weather_on),
+            );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
             .init_resource::<ViewGrids>()
-            .add_systems(RenderStartup, init)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Render,
+                (
+                    // The pipelines are queued only once an area's look
+                    // file asks for air or weather, so a game without one
+                    // never compiles them.
+                    init.run_if(crate::atmosphere::queue_weather_pipelines::<Pipeline>),
+                    prepare.run_if(resource_exists::<Pipeline>),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
+            )
             .add_systems(
                 Core3d,
-                pass.in_set(FogGridPass)
+                pass.run_if(crate::atmosphere::weather_drawn)
+                    .in_set(FogGridPass)
                     .after(Core3dSystems::MainPass)
                     .before(VolumetricsPass)
                     .before(Core3dSystems::EarlyPostProcess),
@@ -641,7 +657,7 @@ fn gather(
                 .iter()
                 .position(|&b| b == i)
                 .map_or(1.0, |k| beam_maps.glow[k]);
-            if light.air * glow <= 0.0 {
+            if glow <= 0.0 {
                 continue;
             }
             let pos = light.position_radius.truncate();
@@ -657,7 +673,7 @@ fn gather(
                 &tuning,
                 pos,
                 light.position_radius.w,
-                light.colour * light.air * glow,
+                light.colour * glow,
                 light.aim,
                 light.way,
             ) {
@@ -1283,6 +1299,9 @@ struct ViewGrid {
     inject_bg: [Option<(TextureViewId, BufferId, TextureViewId, BindGroup)>; 2],
     integrate_bg: [Option<BindGroup>; 2],
     beams_bg: Option<(TextureViewId, BindGroup)>,
+    /// The beams' bind group with the ray-traced structures (Ultra), made
+    /// again only when the maps change. The structures are made once.
+    rays_bg: Option<(TextureViewId, BindGroup)>,
     composite_bg: Option<(TextureViewId, BindGroup)>,
     sky_haze_bg: [Option<(BufferId, TextureViewId, BindGroup)>; 2],
     sky_haze_next: usize,
@@ -1591,6 +1610,7 @@ fn pass(
             inject_bg: [None, None],
             integrate_bg: [None, None],
             beams_bg: None,
+            rays_bg: None,
             composite_bg: None,
             sky_haze_bg: [None, None],
             sky_haze_next: 0,
@@ -1792,22 +1812,26 @@ fn pass(
         )
     });
 
-    let rays_beams_bg;
+    let bm_id = beam_maps.id();
     let beams_bg: &BindGroup = match &rays {
         Some((structures, layout, _)) => {
-            rays_beams_bg = device.create_bind_group(
-                "fog_grid_beams_rays",
-                &cache.get_bind_group_layout(layout),
-                &BindGroupEntries::sequential((
-                    grid.beams.as_entire_binding(),
-                    beam_maps,
-                    structures.tlas().as_binding(),
-                )),
-            );
-            &rays_beams_bg
+            if grid.rays_bg.as_ref().is_none_or(|(id, _)| *id != bm_id) {
+                grid.rays_bg = Some((
+                    bm_id,
+                    device.create_bind_group(
+                        "fog_grid_beams_rays",
+                        &cache.get_bind_group_layout(layout),
+                        &BindGroupEntries::sequential((
+                            grid.beams.as_entire_binding(),
+                            beam_maps,
+                            structures.tlas().as_binding(),
+                        )),
+                    ),
+                ));
+            }
+            &grid.rays_bg.as_ref().unwrap().1
         }
         None => {
-            let bm_id = beam_maps.id();
             if grid.beams_bg.as_ref().is_none_or(|(id, _)| *id != bm_id) {
                 grid.beams_bg = Some((
                     bm_id,

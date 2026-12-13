@@ -200,10 +200,7 @@ pub struct WeatherProfile {
 }
 
 fn num(value: &toml_edit::Value) -> Option<f32> {
-    value
-        .as_float()
-        .map(|v| v as f32)
-        .or_else(|| value.as_integer().map(|v| v as f32))
+    crate::look_file::finite(value)
 }
 
 fn colour_of(value: &toml_edit::Value) -> Option<Vec3> {
@@ -527,7 +524,8 @@ impl Plugin for WeatherAirPlugin {
             .add_systems(
                 PostUpdate,
                 step.after(crate::weather::WeatherNowSet)
-                    .before(bevy::transform::TransformSystems::Propagate),
+                    .before(bevy::transform::TransformSystems::Propagate)
+                    .run_if(crate::atmosphere::weather_on),
             );
     }
 }

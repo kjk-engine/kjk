@@ -1,8 +1,8 @@
 # Weather and fog from look files
 
-An area's look file can give the area its own air and weather. The look file is `looks/<module>.toml` in a mod of the profile. The latest mod in the load order that has one wins. `docs/TEXTURE-MAPS.md` describes the same file's keys for texture maps.
+An area's look file can give the area its own air and weather. The look file is `looks/<module>.toml` in a mod of the profile, a mod folder or a packed mod. When several mods have one, the latest in the load order wins. `docs/TEXTURE-MAPS.md` describes the same file's keys for texture maps.
 
-The game reads the look file once, when its area loads. A look file sets the area's air and weather only when it has at least one of the keys or tables below. A look file that tunes only texture maps leaves the area's fog, weather and materials as the area file makes them. An area without a look file is drawn exactly as before, and none of the passes below runs for it.
+The game reads the look file once, when its area loads. A look file sets the area's air and weather only when it has at least one of the keys or tables below. A look file that tunes only texture maps leaves the area's fog, weather and materials as the area file makes them. An area without a look file is drawn exactly as before. Until an area whose look file sets air or weather loads, the game compiles none of the passes below. The falling rain and the runoff are drawn only when the game starts with their material plugins. kjk Studio always does. `kjk play` and the other runs do when a mod of their profile has a look file with rain (a `[rain]` table with drops), or when the area they start in has such a look file, as `kjk module --profile` does. A look file that only tunes texture maps adds no material plugin. A player who picks such a profile later in the menu sees the fog, the puddles and the wet surfaces at once, and the falling rain and the runoff after starting the game again.
 
 Everything here is drawn only for the view. The game's rules never read it.
 
@@ -248,20 +248,23 @@ A place where the air is denser, such as a pit full of smog. Up to 24 pockets an
 
 ## The visual settings
 
-A look file can tune some of the graphics options for its area, with these keys at its top level. Each one gives the value the area is tuned for, where the player keeps the option's default. The values hold only while the area is drawn, and the player's own settings come back in the next area.
+A look file can tune some of the graphics options for its area, with these keys at its top level. Each one gives the value the area is tuned for, where the player keeps the option's default. The values hold only while the area is drawn, and the player's own settings come back in the next area. The `KJK_*` environment variables of `docs/RUN.md` always win over both the player's settings and the look file.
 
-| Key | The option it tunes | How the player's own setting is kept |
-|---|---|---|
-| `exposure_bias` | Exposure | The player's offset from the default exposure is added. |
-| `bloom_strength` | Bloom | The player's share of the default bloom is kept. |
-| `volumetrics_strength` | Volumetrics strength | The player's share of the default is kept. |
-| `ssr_strength` | Reflection strength | The player's share of the default is kept. |
-| `ao_strength` | Ambient occlusion strength | The player's share of the default is kept. |
-| `pbr_specular` | Specular strength | The player's share of the default is kept. |
-| `rt_gi_strength` | Ray-traced global illumination strength | The player's share of the default is kept. |
-| `tonemap` | Tone mapping | It applies only while the player keeps the default tone mapping. |
+| Key | The option it tunes | Default | Range | How the player's own setting is kept |
+|---|---|---|---|---|
+| `exposure_bias` | Exposure | 0.0 | -1.0 to 1.0, in stops | The player's offset from the default exposure is added. |
+| `bloom_strength` | Bloom | 0.16 | above 0 to 0.30 | The player's share of the default bloom is kept. |
+| `volumetrics_strength` | Volumetrics strength | 1.0 | above 0 to 2.0 | The player's share of the default is kept. |
+| `ssr_strength` | Reflection strength | 1.0 | 0.25 to 1.50 | The player's share of the default is kept. |
+| `ao_strength` | Ambient occlusion strength | 1.0 | 0.25 to 1.50 | The player's share of the default is kept. |
+| `pbr_specular` | Specular strength | 1.0 | 0.25 to 1.50 | The player's share of the default is kept. |
+| `rt_gi_strength` | Ray-traced global illumination strength | 1.0 | above 0 to 3.0 | The player's share of the default is kept. |
 
-For example, a look file with `ssr_strength = 1.5` gives a player at the default strength of 1 a strength of 1.5, and a player who chose 0.8 a strength of 1.2. Each value stays within its option's range.
+`bloom_strength` is the bloom's own intensity, not the Bloom option's percentage. The option's 100% is an intensity of 0.16, so `bloom_strength = 0.24` asks for 1.5 times the default bloom.
+
+For example, a look file with `ssr_strength = 1.5` gives a player at the default strength of 1 a strength of 1.5, and a player who chose 0.8 a strength of 1.2. The result always stays within the option's range. A strength in the look file must be above 0, so an area can lower an effect that the player turned on but cannot switch it off. A value outside the range in the table is brought into it, and a value that is not a number is left out. The game writes a warning to its log in each case.
+
+The tone mapping is always the player's choice. A look file's `tonemap` key is left out, with a warning.
 
 ## The Volumetrics option
 

@@ -120,6 +120,13 @@ impl Look {
     pub fn area(look: Option<&Look>) -> Option<&AreaLook> {
         look?.area.as_ref()
     }
+
+    /// Whether it has rain (`[rain]` with drops), which the falling rain
+    /// and the runoff need. Their material plugins are added only for a
+    /// profile with such a file (`profile_has_rain`).
+    pub fn has_rain(&self) -> bool {
+        self.area.as_ref().is_some_and(|area| area.rain.is_some())
+    }
 }
 
 /// The number `key` holds in `table`, whether written as a float or as an
@@ -154,7 +161,7 @@ pub fn vec3(table: &toml_edit::Table, key: &str) -> Option<[f32; 3]> {
 }
 
 /// `value` as a finite number, whether written as a float or an integer.
-fn finite(value: &toml_edit::Value) -> Option<f32> {
+pub(crate) fn finite(value: &toml_edit::Value) -> Option<f32> {
     value
         .as_float()
         .map(|value| value as f32)
@@ -165,13 +172,7 @@ fn finite(value: &toml_edit::Value) -> Option<f32> {
 /// Two numbers `key` holds in `table`, such as a wind.
 pub fn vec2(table: &toml_edit::Table, key: &str) -> Option<[f32; 2]> {
     let array = table.get(key)?.as_array()?;
-    let at = |index: usize| {
-        let value = array.get(index)?;
-        value
-            .as_float()
-            .map(|v| v as f32)
-            .or_else(|| value.as_integer().map(|v| v as f32))
-    };
+    let at = |index: usize| finite(array.get(index)?);
     Some([at(0)?, at(1)?])
 }
 
@@ -562,4 +563,74 @@ fn rain_config(table: &toml_edit::Table, rain: &toml_edit::Table) -> Option<Rain
         },
         zones,
     })
+}
+
+/// Whether an enabled mod of `loaded` holds a look file
+/// (`looks/<module>.toml`) with rain (`Look::has_rain`), whether it is a mod
+/// folder or a packed mod. A look file that only tunes texture maps does
+/// not count. A packed mod is read from the profile's opened sources, never
+/// from disk again. The game asks this once when it starts
+/// (`atmosphere::rain_materials_wanted`), and a profile has only a few look
+/// files to parse.
+pub fn profile_has_rain(loaded: &crate::profile::LoadedProfile) -> bool {
+    let (profile, base_dir) = (&loaded.profile, &loaded.base_dir);
+    use vfs::profile::LayerKind;
+    let is_look = |path: &str| {
+        let path = path.replace('\\', "/").to_ascii_lowercase();
+        path.strip_prefix("looks/")
+            .is_some_and(|name| !name.contains('/') && name.ends_with(".toml"))
+    };
+    profile
+        .layers
+        .iter()
+        .filter(|layer| layer.enabled)
+        .any(|layer| {
+            let Some(path) = layer.path.as_deref() else {
+                return false;
+            };
+            let path = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                base_dir.join(path)
+            };
+            match layer.kind {
+                LayerKind::ModFolder | LayerKind::TslPatch => std::fs::read_dir(&path)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .find(|entry| entry.file_name().eq_ignore_ascii_case("looks"))
+                    .and_then(|looks| std::fs::read_dir(looks.path()).ok())
+                    .is_some_and(|files| {
+                        files.flatten().any(|file| {
+                            is_look(&format!("looks/{}", file.file_name().to_string_lossy()))
+                                && file_has_rain(&file.path())
+                        })
+                    }),
+                LayerKind::KjkMod => match loaded.sources.get(&path) {
+                    Ok(record::ModSource::Archive(archive)) => {
+                        archive.entries().iter().any(|entry| {
+                            is_look(&entry.path)
+                                && archive
+                                    .read_entry(&entry.path)
+                                    .is_ok_and(|bytes| text_has_rain(&bytes))
+                        })
+                    }
+                    _ => false,
+                },
+                _ => false,
+            }
+        })
+}
+
+/// Whether the look file at `path` has rain (`Look::has_rain`).
+fn file_has_rain(path: &std::path::Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| text_has_rain(&bytes))
+}
+
+/// Whether the look file whose bytes are `bytes` has rain (`Look::has_rain`).
+fn text_has_rain(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|text| Look::parse(text).ok())
+        .is_some_and(|look| look.has_rain())
 }

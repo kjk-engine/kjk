@@ -1346,7 +1346,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 93] = [
+const DEFAULTS: [(&str, &str); 92] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1363,7 +1363,6 @@ const DEFAULTS: [(&str, &str); 93] = [
     ("sound.movie", "1.00"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
-    (GRASS_DENSITY, "1"),
     ("display.mode", "window"),
     ("display.size", ""),
     ("display.vsync", "true"),
@@ -1832,7 +1831,6 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "display.ao_strength",
             EFFECTS,
             "display.grass",
-            GRASS_DENSITY,
             ANISOTROPY,
             CLOTH,
         ],
@@ -1950,13 +1948,9 @@ pub const RESTORE: &str = "restore";
 /// A setting changed since, by an older build that kept the note, stays.
 pub const UNDO_ON_START: &str = "display.undo_on_start";
 
-/// How many times KOTOR's density the Ultra path's grass shapes grow at
-/// (`grass_blades`): 1, 2 or 4.
-pub const GRASS_DENSITY: &str = "display.grass_density";
-
 /// Graphics keys managed by `display.preset`; changing any of them manually
 /// flips `display.preset` to `"custom"`.
-const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
+const BUNDLED_GRAPHICS_KEYS: [&str; 17] = [
     "display.msaa",
     "display.lighting",
     "display.bloom",
@@ -1973,7 +1967,6 @@ const BUNDLED_GRAPHICS_KEYS: [&str; 18] = [
     "display.soft_particles",
     EFFECTS,
     "display.grass",
-    GRASS_DENSITY,
     ANISOTROPY,
 ];
 
@@ -2191,7 +2184,7 @@ impl Settings {
         } else {
             "enhanced"
         };
-        let bundle: [(&str, &str); 17] = match preset {
+        let bundle: [(&str, &str); 16] = match preset {
             "classic" => [
                 ("display.lighting", "classic"),
                 ("display.bloom", "1.00"),
@@ -2208,7 +2201,6 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
-                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "16"),
             ],
             "low" => [
@@ -2227,7 +2219,6 @@ impl Settings {
                 ("display.soft_particles", "false"),
                 (EFFECTS, "low"),
                 ("display.grass", "true"),
-                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "8"),
             ],
             "medium" => [
@@ -2246,7 +2237,6 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
-                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "16"),
             ],
             "high" => [
@@ -2265,7 +2255,6 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
-                (GRASS_DENSITY, "1"),
                 (ANISOTROPY, "16"),
             ],
             "ultra" => [
@@ -2284,7 +2273,6 @@ impl Settings {
                 ("display.soft_particles", "true"),
                 (EFFECTS, "high"),
                 ("display.grass", "true"),
-                (GRASS_DENSITY, "2"),
                 (ANISOTROPY, "16"),
             ],
             _ => return false,
@@ -2761,12 +2749,6 @@ impl Settings {
             sharpening: self.fraction(ui::screens::options::SHARPENING, crate::sharpen::MEDIUM),
             gamma: crate::display::gamma(self.fraction("display.gamma", 0.5)),
             grass: get("display.grass") != "false",
-            grass_density: {
-                // The next area's placement reads it off the main thread.
-                let density = get(GRASS_DENSITY).parse().unwrap_or(1.0);
-                crate::grass_blades::set_density(density);
-                density
-            },
             frame_gen: crate::frame_gen::env_override()
                 .unwrap_or_else(|| crate::frame_gen::FrameGenMode::named(get("display.frame_gen"))),
         }
@@ -2841,7 +2823,8 @@ impl Settings {
     /// Live reactive visual settings built from the saved values without env overrides.
     pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
         use crate::visual_settings::{
-            BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
+            BLOOM_BASE, BLOOM_RANGE, EXPOSURE_RANGE, OverlayKey, RT_GI_RANGE, STRENGTH_RANGE,
+            SsrQuality, TonemapMode, VOLUMETRICS_RANGE, VisualSettings, VolumetricsQuality,
         };
         let get = |key: &str| self.values.get(key).map(String::as_str);
         let bool_or = |key: &str, default: bool| {
@@ -2863,13 +2846,28 @@ impl Settings {
         let bloom_scale = f32_or("display.bloom", 1.0, 0.0, 2.5);
         VisualSettings {
             tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
-            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
-            exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(BLOOM_RANGE.0, BLOOM_RANGE.1),
+            exposure_bias: f32_or(
+                "display.exposure_bias",
+                0.0,
+                EXPOSURE_RANGE.0,
+                EXPOSURE_RANGE.1,
+            ),
             dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
             pbr: bool_or("display.pbr", true),
-            pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
+            pbr_specular: f32_or(
+                "display.pbr_specular",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             ao_quality: self.ambient_occlusion(),
-            ao_strength: f32_or("display.ao_strength", 1.0, 0.25, 1.50),
+            ao_strength: f32_or(
+                "display.ao_strength",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             contact_shadows: bool_or("display.contact_shadows", true),
             modern_water: get("display.water").is_none_or(|v| {
                 let v = v.trim();
@@ -2879,14 +2877,24 @@ impl Settings {
                     && v != "0"
             }),
             ssr_quality: get("display.ssr").map_or(SsrQuality::Full, SsrQuality::named),
-            ssr_strength: f32_or("display.ssr_strength", 1.0, 0.25, 1.50),
+            ssr_strength: f32_or(
+                "display.ssr_strength",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             volumetrics_quality: get("display.volumetrics")
                 .map_or(VolumetricsQuality::High, VolumetricsQuality::named),
-            volumetrics_strength: f32_or("display.volumetrics_strength", 1.0, 0.0, 2.0),
+            volumetrics_strength: f32_or(
+                "display.volumetrics_strength",
+                1.0,
+                VOLUMETRICS_RANGE.0,
+                VOLUMETRICS_RANGE.1,
+            ),
             soft_particles: bool_or("display.soft_particles", true),
             rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
-            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, 0.0, 3.0),
+            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_or("display.rt_reflections", true),
             overlay_key: get("display.overlay_key").map_or(OverlayKey::Off, OverlayKey::named),
         }
@@ -2894,8 +2902,16 @@ impl Settings {
 
     /// Live reactive visual settings with startup `KJK_*` overrides applied.
     pub fn visual_settings(&self) -> crate::visual_settings::VisualSettings {
-        self.visual_settings_without_env()
-            .with_env(crate::visual_settings::EnvOverrides::global())
+        self.visual_settings_in(&crate::visual_settings::AreaVisual::default())
+    }
+
+    /// The visual settings in an area whose look file tunes `area`, with the
+    /// `KJK_*` overrides over both (`visual_settings::resolve`).
+    pub fn visual_settings_in(
+        &self,
+        area: &crate::visual_settings::AreaVisual,
+    ) -> crate::visual_settings::VisualSettings {
+        crate::visual_settings::resolve(self.visual_settings_without_env(), area)
     }
 
     /// Whether the room's light is darkened where something stands close to
@@ -3765,7 +3781,7 @@ pub(crate) fn apply(
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
-        visual.set_if_neq(settings.visual_settings().in_area(&area_visual));
+        visual.set_if_neq(settings.visual_settings_in(&area_visual));
         crate::scene::set_anisotropy(settings.anisotropy());
         crate::fp_hands::set_sights(settings.aim_sights());
         crate::fp_hands::set_pistol_grip(settings.pistol_grip());
@@ -3813,7 +3829,7 @@ fn follow_area(
         .as_ref()
         .map_or_else(Default::default, |look| look.visual);
     area_visual.set_if_neq(area);
-    visual.set_if_neq(settings.visual_settings().in_area(&area));
+    visual.set_if_neq(settings.visual_settings_in(&area));
 }
 
 #[cfg(feature = "probes")]
