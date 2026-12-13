@@ -2098,7 +2098,7 @@ impl CommandEncoder {
                     Ok(()) => {
                         if arc_desc.timestamp_writes.is_none() {
                             arc_desc.timestamp_writes =
-                                crate::auto_times::take(label.as_deref());
+                                crate::auto_times::take(label.as_deref(), &self.device);
                         }
                         (RenderPass::new(self, arc_desc), None)
                     }

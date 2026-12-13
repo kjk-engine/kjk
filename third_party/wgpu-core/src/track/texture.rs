@@ -183,11 +183,6 @@ impl TextureStateSet {
         }
     }
 
-    fn clear(&mut self) {
-        self.simple.clear();
-        self.complex.clear();
-    }
-
     fn set_size(&mut self, size: usize) {
         self.simple.resize(size, TextureUses::UNINITIALIZED);
     }
@@ -450,6 +445,10 @@ impl TextureTracker {
         }
     }
 
+    pub(crate) fn set_ordered_uses_mask(&mut self, ordered_uses_mask: TextureUses) {
+        self.ordered_uses_mask = ordered_uses_mask;
+    }
+
     /// kjk: empties the tracker for `track::Tracker`'s pool. Only the members'
     /// states are reset, to what `set_size` fills new entries with.
     pub(crate) fn clear(&mut self, ordered_uses_mask: TextureUses) {
@@ -686,6 +685,10 @@ impl TextureTracker {
                 )
             };
 
+            // kjk: the scope's `clear` resets only its members, so a removed
+            // member's state is reset here.
+            scope.set.simple[index] = TextureUses::UNINITIALIZED;
+            scope.set.complex.remove(&index);
             unsafe { scope.metadata.remove(index) };
         }
     }

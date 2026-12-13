@@ -9,12 +9,17 @@
 //! While no range is open, passes are left as they are and this costs one
 //! atomic load per pass.
 
-use alloc::{string::String, sync::Arc, vec::Vec};
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
 
 use crate::command::ArcPassTimestampWrites;
+use crate::device::Device;
 use crate::resource::QuerySet;
 
 /// The label of the query set that passes take their pairs from.
@@ -27,7 +32,8 @@ static STATE: Mutex<State> = parking_lot::const_mutex(State {
 });
 
 struct State {
-    set: Option<Arc<QuerySet>>,
+    /// Weak, so that the set does not keep its device alive.
+    set: Option<Weak<QuerySet>>,
     frame: Option<Frame>,
 }
 
@@ -41,14 +47,14 @@ struct Frame {
 
 /// Keeps the query set made under `LABEL`.
 pub(crate) fn register(set: &Arc<QuerySet>) {
-    STATE.lock().set = Some(set.clone());
+    STATE.lock().set = Some(Arc::downgrade(set));
 }
 
 /// Opens a frame's range: passes take pairs from query `first` on, up to
 /// `first + count`. Any range still open is dropped.
 pub fn open(first: u32, count: u32) {
     let mut state = STATE.lock();
-    if state.set.is_none() {
+    if state.set.as_ref().and_then(Weak::upgrade).is_none() {
         return;
     }
     state.frame = Some(Frame {
@@ -72,14 +78,18 @@ pub fn close() -> (Vec<(String, u32)>, u32) {
         .map_or((Vec::new(), 0), |frame| (frame.passes, frame.missed))
 }
 
-/// The pair of a pass labelled `label` that asked for no timestamps, while
-/// a range is open.
-pub(crate) fn take(label: Option<&str>) -> Option<ArcPassTimestampWrites> {
+/// The pair of a pass labelled `label` on `device` that asked for no
+/// timestamps, while a range is open. A pass on another device than the
+/// set's gets none.
+pub(crate) fn take(label: Option<&str>, device: &Arc<Device>) -> Option<ArcPassTimestampWrites> {
     if !OPEN.load(Ordering::Acquire) {
         return None;
     }
     let mut state = STATE.lock();
-    let set = state.set.clone()?;
+    let set = state.set.as_ref()?.upgrade()?;
+    if !Arc::ptr_eq(&set.device, device) {
+        return None;
+    }
     let frame = state.frame.as_mut()?;
     if frame.next + 2 > frame.end {
         frame.missed += 1;

@@ -666,18 +666,21 @@ const TRACKER_POOL_CAP: usize = 96;
 
 impl Drop for Tracker {
     fn drop(&mut self) {
+        // The trackers are emptied before the pool is locked, because
+        // emptying them drops resources, which can drop a device or another
+        // tracker.
+        let mut buffers = mem::replace(
+            &mut self.buffers,
+            BufferTracker::new(wgt::BufferUses::empty()),
+        );
+        let mut textures = mem::replace(
+            &mut self.textures,
+            TextureTracker::new(wgt::TextureUses::empty()),
+        );
+        buffers.clear(wgt::BufferUses::empty());
+        textures.clear(wgt::TextureUses::empty());
         let mut pool = TRACKER_POOL.lock();
         if pool.len() < TRACKER_POOL_CAP {
-            let empty = (
-                BufferTracker::new(wgt::BufferUses::empty()),
-                TextureTracker::new(wgt::TextureUses::empty()),
-            );
-            let (mut buffers, mut textures) = (
-                mem::replace(&mut self.buffers, empty.0),
-                mem::replace(&mut self.textures, empty.1),
-            );
-            buffers.clear(wgt::BufferUses::empty());
-            textures.clear(wgt::TextureUses::empty());
             pool.push((buffers, textures));
         }
     }
@@ -690,8 +693,8 @@ impl Tracker {
     ) -> Self {
         let (buffers, textures) = match TRACKER_POOL.lock().pop() {
             Some((mut buffers, mut textures)) => {
-                buffers.clear(ordered_buffer_usages);
-                textures.clear(ordered_texture_usages);
+                buffers.set_ordered_uses_mask(ordered_buffer_usages);
+                textures.set_ordered_uses_mask(ordered_texture_usages);
                 (buffers, textures)
             }
             None => (

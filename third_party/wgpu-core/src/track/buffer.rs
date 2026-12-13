@@ -307,6 +307,10 @@ impl BufferTracker {
         }
     }
 
+    pub(crate) fn set_ordered_uses_mask(&mut self, ordered_uses_mask: BufferUses) {
+        self.ordered_uses_mask = ordered_uses_mask;
+    }
+
     /// kjk: empties the tracker for `track::Tracker`'s pool. Only the members'
     /// states are reset, to what `set_size` fills new entries with.
     pub(crate) fn clear(&mut self, ordered_uses_mask: BufferUses) {
@@ -515,6 +519,9 @@ impl BufferTracker {
                 )
             };
 
+            // kjk: the scope's `clear` resets only its members, so a removed
+            // member's state is reset here.
+            scope.state[index] = BufferUses::empty();
             unsafe { scope.metadata.remove(index) };
         }
     }

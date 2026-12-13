@@ -162,7 +162,9 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    asks for no timestamps of its own is given a pair from it, one at the
    pass's start and one at its end, and is listed with its label. So the
    server times every pass with no timing code in the passes. While no range
-   is open, a pass is left as it is, at the cost of one atomic load.
+   is open, a pass is left as it is, at the cost of one atomic load. The
+   registered set is held weakly, so it does not keep its device alive, and
+   a pass on another device than the set's is given no pair.
 4. `src/track/mod.rs`, `src/track/metadata.rs`, `src/track/buffer.rs` and
    `src/track/texture.rs`: command buffers reuse their resource trackers.
    A command buffer's tracker holds one entry for every buffer and every
@@ -173,10 +175,14 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    command buffers a frame, this was a large part of the render thread's
    fixed cost on Vulkan. Now a dropped `Tracker` empties only the entries of
    the resources it used and goes back to a pool of up to 96, and
-   `Tracker::new` takes one from that pool. A usage scope's `clear` also
-   resets only its members. `ResourceMetadata` drops only its members. The
-   entries of resources that are not members keep the value that `set_size`
-   gives new entries, as before, so trackers behave as new ones.
+   `Tracker::new` takes one from that pool. The tracker is emptied before
+   the pool is locked, because emptying it can drop the last reference to a
+   buffer, a texture or a device. A usage scope's `clear` also resets only
+   its members, and a compute pass that removes a resource from its usage
+   scope resets that resource's entry. `ResourceMetadata` drops only its
+   members. The entries of resources that are not members keep the value
+   that `set_size` gives new entries, as before, so trackers behave as new
+   ones.
 
 The first change can be removed once upstream `wgpu-core` deduplicates
 repeated `AsAction::UseTlas` tracking within a command encoder. The second
@@ -186,6 +192,15 @@ must be carried again with every wgpu upgrade for as long as kjk keeps its
 perf server.
 The fourth can be removed once upstream `wgpu-core` stops allocating and
 walking a full tracker for every command buffer.
+
+kjk also works around a fault of `wgpu-hal` 30, which is not vendored.
+Its Metal backend hands a merged acceleration structure's transform buffer
+to Metal as it is. Metal reads four columns of three numbers, while wgpu
+writes three rows of four. So `matrix_bytes` in
+`crates/game/src/ray_structures.rs` writes the matrices as columns under
+Metal. When wgpu is upgraded, check whether `wgpu-hal` now reorders the
+buffer itself. If it does, `matrix_bytes` must stop doing it, or every room
+stands at a scrambled place for Metal's rays again.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
