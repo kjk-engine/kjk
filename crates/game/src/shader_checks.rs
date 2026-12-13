@@ -233,6 +233,7 @@ fn wgsl_array(source: &str, field: &str) -> Option<usize> {
             .or_else(|| line.split_once(&declared).map(|(_, rest)| rest))?;
         let (_, length) = rest.rsplit_once(", ")?;
         length
+            .trim_end_matches(';')
             .trim_end_matches(">,")
             .trim_end_matches('>')
             .parse()
