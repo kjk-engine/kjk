@@ -509,19 +509,30 @@ fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
     }
     return w;
 }
-// The colour of the strongest layer at `world`, for the map view.
+// The map view's colour at `world`: the strongest surface layer's colour,
+// with each cover layer's colour laid over it by its share (its weight, up
+// to 1), in stripes so the surface under it still shows.
 fn ground_map_colour(world: vec3<f32>, lit: f32) -> vec3<f32> {
     let w = ground_weights(world, lit);
-    var best = 0u;
-    for (var i = 1u; i < u32(ground.info.w); i++) {
-        if w[i] > w[best] {
+    let count = u32(ground.info.w);
+    var best = 4u;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w < 0.5 && (best == 4u || w[i] > w[best]) {
             best = i;
         }
     }
-    if w[best] <= 0.0 {
-        return vec3<f32>(0.05);
+    var colour = vec3<f32>(0.05);
+    if best < 4u && w[best] > 0.0 {
+        colour = ground.colours[best].rgb;
     }
-    return ground.colours[best].rgb;
+    // Stripes 60 cm apart, across the diagonal.
+    let stripe = fract((world.x - world.z) / 0.6) < 0.5;
+    for (var i = 0u; i < count; i++) {
+        if ground.colours[i].w > 0.5 && stripe {
+            colour = mix(colour, ground.colours[i].rgb, clamp(w[i], 0.0, 1.0));
+        }
+    }
+    return colour;
 }
 }
 // The map of the ground's layers (`ground::GroundView::Masks`): a floor the
