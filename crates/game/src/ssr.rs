@@ -22,7 +22,7 @@ use bevy::core_pipeline::prepass::ViewPrepassTextures;
 use bevy::core_pipeline::{Core3d, Core3dSystems, FullscreenShader};
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
-use bevy::render::camera::ExtractedCamera;
+use bevy::render::camera::{ExtractedCamera, TemporalJitter};
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 use bevy::render::render_asset::RenderAssets;
@@ -436,6 +436,7 @@ type SsrView = (
     Option<&'static MainPassResolutionOverride>,
     &'static PipelineId,
     &'static ViewDetailNormals,
+    Has<TemporalJitter>,
 );
 
 type SsrRtRes<'w> = (
@@ -462,7 +463,7 @@ fn pass(
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewSsrCache>>,
     mut ctx: RenderContext,
 ) {
-    let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals) =
+    let (extracted, camera, target, view_offset, prepass, resolution, id, detail_normals, jittered) =
         view.into_inner();
     if crate::material::overdraw_debug() != 0 {
         return;
@@ -529,7 +530,12 @@ fn pass(
             u32::from(rt_refl_on),
             rt_debug_mode(),
         ),
-        wave_time: Vec4::new(time.elapsed_secs(), visual.ssr_strength, 0.0, 0.0),
+        wave_time: Vec4::new(
+            time.elapsed_secs(),
+            visual.ssr_strength,
+            if jittered { 1.0 } else { 0.0 },
+            0.0,
+        ),
     };
     let mut param_bytes = [0u8; 48];
     for (idx, word) in bounds

@@ -15,7 +15,9 @@ struct SsrParams {
     bounds: vec4<u32>,
     // x: frame_count, y: debug_mode (1 = isolated SSR contribution), zw: unused.
     frame_debug: vec4<u32>,
-    // x: elapsed_secs for ocean SSR wave ripples, yzw: unused.
+    // x: elapsed_secs for ocean SSR wave ripples, y: the reflections'
+    // strength, z: 1 when the view blends its frames (TAA or DLSS), so a
+    // glossy reflection may change from frame to frame. w: unused.
     wave_time: vec4<f32>,
 }
 
@@ -659,6 +661,21 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         let dw = sample_ssr_water_slope(world_pos.xz, ssr.wave_time.x, cam_dist);
         let rip_n = vec3<f32>(surf_n.x - dw.x, surf_n.y, surf_n.z - dw.y);
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
+    }
+    // A glossy but not mirror-smooth surface reflects a cone, not a line.
+    // In a view that blends its frames, a new random tilt of its normal
+    // every frame, as wide as its roughness makes the microfacets, averages
+    // into a blur as wide as that cone. A view that does not blend its
+    // frames would show the tilts as noise, so it keeps a sharp reflection.
+    if !is_water_ssr && ssr.wave_time.z > 0.5 {
+        let alpha = roughness * roughness;
+        var h = pixel_u.x * 1973u + pixel_u.y * 9277u + ssr.frame_debug.x * 26699u;
+        h = (h ^ (h >> 15u)) * 2246822519u;
+        h = (h ^ (h >> 13u)) * 3266489917u;
+        h = h ^ (h >> 16u);
+        let h2 = h * 747796405u + 2891336453u;
+        let r = vec3<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u), f32(h2 & 1023u)) / 511.5 - 1.0;
+        surf_n = normalize(surf_n + (r - surf_n * dot(r, surf_n)) * alpha * 1.6);
     }
     var refl_dir = reflect(-view_dir, surf_n);
     if is_water_ssr {
