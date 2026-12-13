@@ -572,7 +572,12 @@ fn make_maps(
     if maps.made_for.as_ref() == Some(&made_for) {
         return;
     }
-    let built = match scene.0.beams.as_ref().filter(|built| built.key == made_for.1) {
+    let built = match scene
+        .0
+        .beams
+        .as_ref()
+        .filter(|built| built.key == made_for.1)
+    {
         Some(built) => std::sync::Arc::clone(built),
         None => std::sync::Arc::new(build(&scene.0, &fitted.0, &marks.1, &tuning)),
     };

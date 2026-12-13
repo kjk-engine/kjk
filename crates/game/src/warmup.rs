@@ -686,10 +686,7 @@ type GlowEntity<'w, 's, F> = Query<
 type RainEntity<'w, 's> = Query<
     'w,
     's,
-    (
-        MeshData,
-        Option<&'static MeshMaterial3d<RunoffMaterial>>,
-    ),
+    (MeshData, Option<&'static MeshMaterial3d<RunoffMaterial>>),
     (
         Or<(
             With<MeshMaterial3d<RainMaterial>>,

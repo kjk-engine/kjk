@@ -95,7 +95,10 @@ fn wet_u32_hash(v: u32) -> u32 {
 /// A lattice corner's gradient (`odyssey.wesl`'s `wet_hash22`).
 fn wet_hash22(i: IVec2) -> Vec2 {
     let iu = (i + IVec2::splat(65_536)).as_uvec2();
-    let h = wet_u32_hash(iu.x.wrapping_mul(1973).wrapping_add(iu.y.wrapping_mul(9277)));
+    let h = wet_u32_hash(
+        iu.x.wrapping_mul(1973)
+            .wrapping_add(iu.y.wrapping_mul(9277)),
+    );
     Vec2::new((h & 65_535) as f32, (h >> 16) as f32) * (2.0 / 65_535.0) - Vec2::ONE
 }
 
@@ -134,7 +137,10 @@ fn puddle_fbm(p_in: Vec2) -> f32 {
 /// The pools' field and the noise on their edges at `xz`, Bevy's x and z
 /// (`odyssey.wesl`'s `puddle_field`).
 fn puddle_field(xz: Vec2) -> (f32, f32) {
-    let q = Vec2::new(0.7986 * xz.x + 0.6018 * xz.y, -0.6018 * xz.x + 0.7986 * xz.y) * 0.30;
+    let q = Vec2::new(
+        0.7986 * xz.x + 0.6018 * xz.y,
+        -0.6018 * xz.x + 0.7986 * xz.y,
+    ) * 0.30;
     let warp = Vec2::new(
         puddle_fbm(q * 0.95 + Vec2::new(5.2, 1.3)) - 0.5,
         puddle_fbm(q * 0.95 + Vec2::new(1.7, 9.2)) - 0.5,
@@ -629,7 +635,11 @@ pub(crate) fn update_rain_map(
     let map = look.and_then(|_| scene.0.rain_map.clone());
     let (image, puddles, params) = match &map {
         Some(map) => (map.image(), map.puddle_image(), map.params()),
-        None => (empty_image(), empty_puddle_image(), RainMapParams::unweathered()),
+        None => (
+            empty_image(),
+            empty_puddle_image(),
+            RainMapParams::unweathered(),
+        ),
     };
     let _ = images.insert(&RAIN_MAP, image);
     let _ = images.insert(&PUDDLE_MAP, puddles);

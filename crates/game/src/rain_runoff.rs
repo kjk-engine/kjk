@@ -1028,8 +1028,7 @@ impl From<&RunoffMaterial> for RunoffKey {
 
 /// The drip points of the warm-up's stand-ins (`RunoffMaterial::stand_in`):
 /// one point of zeros.
-const STAND_IN_POINTS: Handle<ShaderBuffer> =
-    uuid_handle!("e41a9c73-2b6d-4f08-9d5e-7c3a1b8f0e26");
+const STAND_IN_POINTS: Handle<ShaderBuffer> = uuid_handle!("e41a9c73-2b6d-4f08-9d5e-7c3a1b8f0e26");
 
 impl RunoffMaterial {
     /// Runoff with no drip point, whose pipeline is the runoff's own (or
@@ -1415,7 +1414,7 @@ impl Plugin for RainRunoffPlugin {
             .resource_mut::<Assets<ShaderBuffer>>()
             .insert(
                 &STAND_IN_POINTS,
-                ShaderBuffer::new(&[0; 48], RenderAssetUsages::default()),
+                ShaderBuffer::new(vec![0u8; 48], RenderAssetUsages::default()),
             );
         // The runoff's material plugin runs systems every frame even with
         // no runoff, so it is added only when the profile has a look file

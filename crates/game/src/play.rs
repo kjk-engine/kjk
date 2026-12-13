@@ -395,6 +395,7 @@ pub fn compose(
     let mut stored_lightmaps = BTreeMap::new();
     let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map, mut look, mut runoff) =
         (None, None, None, None, None, None);
+    let mut beams = None;
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
@@ -444,6 +445,7 @@ pub fn compose(
         rain_map = module.rain_map;
         look = module.look;
         runoff = module.runoff;
+        beams = module.beams;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -503,6 +505,7 @@ pub fn compose(
         rain_map,
         look,
         runoff,
+        beams,
         entry: None,
         missing_models,
         rooms,
