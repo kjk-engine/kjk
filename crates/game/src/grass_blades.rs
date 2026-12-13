@@ -874,7 +874,9 @@ fn relief(art: &TextureIr) -> Option<TextureIr> {
     let (mut w, mut h) = (art.width as usize, art.height as usize);
     // The level no wider than `RELIEF_MOST`, by halving the full picture.
     let mut alpha: Vec<bool> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| f32::from(p[3]) / 255.0 > RELIEF_CUT)
         .collect();
     while w > RELIEF_MOST as usize || h > RELIEF_MOST as usize {
