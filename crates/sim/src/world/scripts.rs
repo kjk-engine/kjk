@@ -1955,6 +1955,9 @@ pub(super) fn scripts(
         move_meter.swap_into(&mut scripts.report);
         move_meter.finish(&mut scripts.report, &scripts.state);
     }
+    // A story restore's load is over once its first step's scripts have
+    // run: from now on `GetLoadFromSaveGame` returns 0 again.
+    scripts.state.load_from_save = false;
     // The power hooks on the casts of mod rows that have a shape and no
     // impact script. Each such row is a Force power, since its shape is one.
     if !hooks.power.is_empty() && !shaped.0.is_empty() {

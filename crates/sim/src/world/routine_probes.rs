@@ -46,7 +46,10 @@
 //!   (`INVENTORY_DISTURB_TYPE_REMOVED`) and put back (`ADDED`), and an
 //!   in-game page shown and turned running `k_pend_screenchg` (closed, not).
 //! - every `SWMG_` routine `script::minigame` matches on is the one its
-//!   list counts bound (`script::bound`, `kjk script check`), no more.
+//!   list counts bound (`script::bound`, `kjk script check`), no more;
+//! - `GetLoadFromSaveGame` returns 1 to a script that runs in the first
+//!   step after a story restore resumed a module (`State::load_from_save`),
+//!   the step clears the flag, and a script in the next step reads 0.
 
 use std::collections::BTreeMap;
 
@@ -305,6 +308,7 @@ pub fn probes() -> Checks {
     checks.extend(left_checks());
     checks.extend(k1_checks());
     checks.push(("door_found_by_both_tags", door_found_by_both_tags()));
+    checks.push(("load_from_save_game", load_from_save_game()));
     checks.push((
         "strings_and_maths_scripted",
         ran("probe_strings_maths").and_then(|snapshot| {
@@ -324,6 +328,49 @@ pub fn probes() -> Checks {
         }),
     ));
     checks
+}
+
+/// The script that sets token 1 to what `GetLoadFromSaveGame` returns.
+const LOAD_FROM_SAVE: &str = "probe_load_from_save";
+
+/// A script run in the step after the flag of a story restore
+/// (`State::load_from_save`) is set reads 1 from `GetLoadFromSaveGame`.
+/// The step clears the flag, so the same script in the next step reads 0.
+fn load_from_save_game() -> Result<String, String> {
+    const CATALOG: &str = r#"
+// 0
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+// 1
+string IntToString(int nInteger);
+// 2
+int GetLoadFromSaveGame();
+"#;
+    let mut asm = Asm::default();
+    token(&mut asm, 1, &[call(2, 0), call(1, 1)]);
+    asm.op(Op::Retn);
+    let library = crate::probe::library(CATALOG, [(LOAD_FROM_SAVE, asm.build())]);
+    let level = crate::determinism::proving_ground().with_scripts(library);
+    let mut world =
+        SimWorld::new(crate::WorldConfig::one_seat(), level).map_err(|error| error.to_string())?;
+    step(&mut world);
+    let mut seen = Vec::new();
+    // The flag is set before the first run only: the second run finds it
+    // as the first step left it.
+    for set in [true, false] {
+        let mut state = world.script_state().clone();
+        state.load_from_save |= set;
+        state
+            .pending
+            .push(Pending::new(LOAD_FROM_SAVE, crate::script::MODULE));
+        world.set_script_state(state);
+        let after = step(&mut world);
+        seen.push((read(&after, 1), world.script_state().load_from_save));
+    }
+    let want = [("1".to_string(), false), ("0".to_string(), false)];
+    check(
+        seen == want,
+        format!("(token, flag after the step) with the flag set, then not: {seen:?}"),
+    )
 }
 
 /// A KOTOR 1 door keeps its template's tag, and its GIT entry can write

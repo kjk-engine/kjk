@@ -7,6 +7,13 @@
 //! (`SimWorld::set_script_state`) and the snapshot the world is made in
 //! (`SimWorld::from_snapshot`), as a save loads.
 //!
+//! When the party had been in the module before (its spawns ran), the
+//! restore resumes it as a save loads it. The placements the story's
+//! module had do not run their spawn scripts again, the module's load
+//! script does not run, and `GetLoadFromSaveGame` returns 1 to the entry
+//! scripts of the first step. A placement the module gained since the
+//! story was written comes alive as on a first visit.
+//!
 //! Each module left is a stash entry the next arrival there reconciles
 //! with its placements (`sim::reconcile`): its roster names, at their
 //! places in the module's list, what was destroyed (it stays gone), the
@@ -19,6 +26,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use script_ncs::vm::ObjectId;
 use sim::combat::fighter::Fighter;
 use sim::combat::sheet::{Rows, Sheet, factions};
 use sim::inventory::{Catalog, ItemFacts, PARTY};
@@ -26,14 +34,15 @@ use sim::levels::Career;
 use sim::module::{ObjectData, ObjectKind};
 use sim::motion::{MotionState, UNIT};
 use sim::reconcile::{Origin, Renumber, renumber};
-use sim::script::State;
-use sim::script::party::{Kept, Npc};
+use sim::script::party::{Kept, Npc, PUPPETS_JOINED, Puppet, Tutorials};
+use sim::script::xp::SWITCHED_OUT;
+use sim::script::{AREA, Holder, Hook, MODULE, Pending, State};
 use sim::{
     EntityState, Guests, Kind, ObjectState, Place, Seat, SimId, SimWorld, Snapshot, Spawned,
     Stashed, WorldConfig,
 };
 
-use super::{OriginKey, Story, StoryCharacter, StoryModule};
+use super::{Locals, OriginKey, Story, StoryCharacter, StoryCreature, StoryModule};
 
 /// How far from the leader (metres) the companions made for the party
 /// stand, and how far apart (degrees) around behind it.
@@ -127,9 +136,14 @@ impl Story {
         restore.balance();
         restore.players();
         restore.companions();
+        restore.switched();
+        restore.puppets();
+        restore.arrange();
         restore.items();
         restore.here(&place.module);
         restore.left(&place);
+        restore.module_locals();
+        restore.entries();
         restore.on_ground();
         let Restore {
             snapshot,
@@ -295,7 +309,8 @@ impl Restore<'_> {
         fighter
     }
 
-    /// `character`'s career, XP and AI style under `holder`.
+    /// `character`'s career, XP, AI style, locals and unspent skill points
+    /// under `holder`.
     fn career(&mut self, holder: u32, character: &StoryCharacter) {
         if !character.classes.is_empty() {
             self.state.careers.insert(holder, character.classes.clone());
@@ -305,6 +320,10 @@ impl Restore<'_> {
         }
         if let Some(style) = character.ai_style {
             self.state.party.ai_styles.insert(holder, style);
+        }
+        self.locals(holder, &character.locals);
+        if character.unspent != 0 {
+            self.state.unspent.insert(holder, character.unspent);
         }
     }
 
@@ -326,8 +345,41 @@ impl Restore<'_> {
         state.reputation = story.adjustments().into();
         state.unescapable = story.unescapable.iter().cloned().collect();
         state.transit = story.transit.clone();
-        state.party.party_ai = story.party_ai;
         state.hints = story.hints.state();
+        if let Some(xp) = story.switched_xp {
+            state.xp.insert(SWITCHED_OUT, xp);
+        }
+        let party = &mut state.party;
+        party.party_ai = story.party_ai;
+        party.unselectable = story.unselectable.iter().copied().collect();
+        (party.solo, party.no_map, party.no_regen) = (story.solo, story.no_map, story.no_regen);
+        party.tutorials = Tutorials::default();
+        for (bits, &shown) in party.tutorials.0.iter_mut().zip(&story.tutorials) {
+            *bits = shown;
+        }
+    }
+
+    /// The locals of each module visited and of its area, under the keys
+    /// the scripts read them by (`sim::script::local_owner`).
+    fn module_locals(&mut self) {
+        for (module, kept) in &self.story.visited {
+            let owners = super::module_owners(module);
+            for (owner, locals) in owners
+                .into_iter()
+                .zip([&kept.module_locals, &kept.area_locals])
+            {
+                self.locals(owner, locals);
+            }
+        }
+    }
+
+    /// `locals` under `owner` in the scripts' state.
+    fn locals(&mut self, owner: u32, locals: &Locals) {
+        for &(kind, index, value) in locals {
+            if let Ok(index) = i32::try_from(index) {
+                self.state.locals.insert((owner, kind, index), value);
+            }
+        }
     }
 
     /// KOTOR 2's enemy scaling (`sim::combat::balance`) on the module's
@@ -432,16 +484,11 @@ impl Restore<'_> {
     /// leader, of its template, as the story has its sheet and points; one
     /// away kept by the table (`Kept`) as it stood, to be made when a
     /// script spawns it; one the story has no sheet of left to its
-    /// template.
+    /// template. The companion the first seat plays (`Story::switched`) is
+    /// made beside the leader too, in the party or not.
     fn companions(&mut self) {
         let story = self.story;
         let library = self.level.scripts();
-        let made = story
-            .party
-            .iter()
-            .filter(|character| character.member && character.npc.is_some())
-            .count();
-        let mut beside = 0;
         for character in &story.party {
             let Some(number) = character.npc else {
                 continue;
@@ -464,41 +511,44 @@ impl Restore<'_> {
                 },
             );
             let room = self.state.party.members.len() < sim::script::party::FOLLOWERS;
-            let holder = match (character.member, facts, room) {
-                (true, Some(_), true) => {
-                    let id = self.member(character, sheet, (beside, made));
-                    beside += 1;
+            let joins = character.member && room && facts.is_some();
+            let played = story.switched == Some(number);
+            if character.member && !joins {
+                let why = match facts {
+                    None => "this module has no template to make it of",
+                    Some(_) => "the party is full",
+                };
+                self.lost.push(format!(
+                    "{label} ({}): in the party, but {why}; kept away from the party",
+                    character.template
+                ));
+            }
+            let holder = if facts.is_some() && (joins || played) {
+                let fighter = Self::fighter(&sheet, character);
+                let id = self.follower(&character.template, sheet, fighter);
+                if joins {
                     // The table's own rule (`Party::join`): its object, in
                     // the party, room checked above.
                     self.state.party.join(number, id);
-                    Some(id)
+                } else if let Some(npc) = self.state.party.available.get_mut(&number) {
+                    npc.object = Some(id);
                 }
-                (member, facts, _) => {
-                    if member {
-                        let why = match facts {
-                            None => "this module has no template to make it of",
-                            Some(_) => "the party is full",
-                        };
-                        self.lost.push(format!(
-                            "{label} ({}): in the party, but {why}; kept away from the party",
-                            character.template
-                        ));
+                Some(id)
+            } else {
+                (character.level > 0).then(|| {
+                    let from = self.next_id();
+                    if let Some(npc) = self.state.party.available.get_mut(&number) {
+                        npc.kept = Some(Kept {
+                            from,
+                            sheet,
+                            hp: character.hp,
+                            fp: character.fp,
+                            worn: None,
+                            look: sim::combat::Look::default(),
+                        });
                     }
-                    (character.level > 0).then(|| {
-                        let from = self.next_id();
-                        if let Some(npc) = self.state.party.available.get_mut(&number) {
-                            npc.kept = Some(Kept {
-                                from,
-                                sheet,
-                                hp: character.hp,
-                                fp: character.fp,
-                                worn: None,
-                                look: sim::combat::Look::default(),
-                            });
-                        }
-                        from
-                    })
-                }
+                    from
+                })
             };
             if let Some(holder) = holder {
                 self.holders.insert(label, holder);
@@ -529,34 +579,28 @@ impl Restore<'_> {
             .collect()
     }
 
-    /// Companion `character` made in the module as play makes one
-    /// (`Spawned`), following the first seat in the player's faction, the
-    /// `k`-th of `n` around behind the leader; its id.
-    fn member(&mut self, character: &StoryCharacter, sheet: Sheet, (k, n): (usize, usize)) -> u32 {
+    /// A creature of `template` with `sheet` and `fighter`, made in the
+    /// module as play makes one (`Spawned`), following the first seat in
+    /// the player's faction; its id. It stands on the leader until
+    /// `arrange` puts it in its place.
+    fn follower(&mut self, template: &str, sheet: Sheet, mut fighter: Fighter) -> u32 {
         let (leader, yaw) = self.leader_at().unwrap_or(([0.0; 3], 0.0));
         let id = self.next_id();
         let index = (self.level.placed().len() + self.snapshot.spawned.len()) as u32;
         Arc::make_mut(&mut self.snapshot.spawned).push(Spawned {
             kind: ObjectKind::Creature,
-            template: character.template.clone(),
+            template: template.to_string(),
             yaw,
             holds: Vec::new(),
         });
-        let turn = 180.0 + (k as f32 - (n as f32 - 1.0) / 2.0) * COMPANION_APART_DEG;
-        let (sin, cos) = sim::math::sin_cos_deg(yaw + turn);
-        let reach = COMPANION_M / UNIT;
-        let origin = [leader[0] + cos * reach, leader[1] + sin * reach, leader[2]];
-        let mut fighter = Self::fighter(&sheet, character);
         fighter.mind.leader = Some(Seat(0));
         fighter.faction = Some(factions::PLAYER);
-        let mut player = MotionState::standing(origin, yaw);
-        player.set_view([0.0, yaw, 0.0]);
         self.snapshot.entities.push(EntityState {
             id: SimId(id),
             kind: Kind::Object(ObjectKind::Creature, index),
-            position: sim::math::scale(origin, UNIT),
+            position: sim::math::scale(leader, UNIT),
             velocity: [0.0; 3],
-            player: Some(player),
+            player: Some(MotionState::standing(leader, yaw)),
             retarget_ms: 0,
             life_ms: None,
             going: None,
@@ -565,8 +609,111 @@ impl Restore<'_> {
             sheet: Some(sheet),
             missile: None,
         });
-        self.members.push((id, character.template.clone()));
+        self.members.push((id, template.to_string()));
         id
+    }
+
+    /// The creatures made for the party around behind the leader, facing
+    /// its way, the `k`-th of `n` `COMPANION_APART_DEG` from the next.
+    fn arrange(&mut self) {
+        let (leader, yaw) = self.leader_at().unwrap_or(([0.0; 3], 0.0));
+        let n = self.members.len();
+        for (k, (id, _)) in self.members.iter().enumerate() {
+            let turn = 180.0 + (k as f32 - (n as f32 - 1.0) / 2.0) * COMPANION_APART_DEG;
+            let (sin, cos) = sim::math::sin_cos_deg(yaw + turn);
+            let reach = COMPANION_M / UNIT;
+            let origin = [leader[0] + cos * reach, leader[1] + sin * reach, leader[2]];
+            let Some(entity) = self.snapshot.entities.iter_mut().find(|e| e.id.0 == *id) else {
+                continue;
+            };
+            let mut player = MotionState::standing(origin, yaw);
+            player.set_view([0.0, yaw, 0.0]);
+            entity.player = Some(player);
+            entity.position = sim::math::scale(origin, UNIT);
+        }
+    }
+
+    /// The companion the first seat plays (`Story::switched`), moved by the
+    /// first seat as in a save made during a switch (`sim::world::switch`).
+    /// Without a creature of it, the first seat plays its own character,
+    /// and the party's XP is the XP put aside at the switch, as the world
+    /// does when the companion played is gone.
+    fn switched(&mut self) {
+        let Some(number) = self.story.switched else {
+            return;
+        };
+        let body = self
+            .state
+            .party
+            .available
+            .get(&number)
+            .and_then(|npc| npc.object);
+        let fighter = self
+            .snapshot
+            .entities
+            .iter_mut()
+            .find(|entity| Some(entity.id.0) == body)
+            .and_then(|entity| entity.fighter.as_mut());
+        if let Some(fighter) = fighter {
+            fighter.mind.driver = Some(Seat(0));
+            self.state.party.switched = Some(number);
+            return;
+        }
+        self.lost.push(format!(
+            "npc{number}: played by the first seat, but not made here; the first seat plays its own character"
+        ));
+        if let Some(xp) = self.state.xp.remove(&SWITCHED_OUT) {
+            self.state.xp.insert(PARTY, xp);
+        }
+    }
+
+    /// TSL's puppets, as the party table keeps them. A puppet in the party
+    /// is made beside the leader, of its template, when its companion was
+    /// made in the party here, as `AddPartyMember` brings one along
+    /// (`sim::script::puppet_joins`). Any other puppet waits on the table,
+    /// out of the party.
+    fn puppets(&mut self) {
+        let story = self.story;
+        let library = self.level.scripts();
+        for puppet in &story.puppets {
+            let party = &self.state.party;
+            let owner_here = puppet.owner.is_some_and(|owner| {
+                party.has(owner)
+                    && party
+                        .available
+                        .get(&owner)
+                        .is_some_and(|npc| npc.object.is_some())
+            });
+            let room = party.puppet_creatures().count() < PUPPETS_JOINED;
+            let facts = library.and_then(|library| library.creature(&puppet.template));
+            let why = match (owner_here, room, facts) {
+                (false, ..) => Some("its companion is not in the party here"),
+                (_, false, _) => Some("the party has no room for another puppet"),
+                (.., None) => Some("this module has no template to make it of"),
+                _ => None,
+            };
+            let object = match (puppet.joined, why, facts) {
+                (true, None, Some(facts)) => {
+                    let sheet = facts.sheet.unwrap_or_else(Sheet::commoner);
+                    Some(self.follower(&puppet.template, sheet, Fighter::of(&sheet)))
+                }
+                (true, Some(why), _) => {
+                    self.lost.push(format!(
+                        "pup{} ({}): in the party, but {why}; kept away from the party",
+                        puppet.number, puppet.template
+                    ));
+                    None
+                }
+                _ => None,
+            };
+            let kept = Puppet {
+                template: puppet.template.clone(),
+                object,
+                owner: puppet.owner,
+                joined: object.is_some(),
+            };
+            self.state.party.puppets.insert(puppet.number, kept);
+        }
     }
 
     /// Each holder's items, as the story lists them.
@@ -637,10 +784,12 @@ impl Restore<'_> {
         ));
     }
 
-    /// The module arrived in, as the story left it: its destroyed gone (a
-    /// creature's body and the items and scripts made for it with it), its
-    /// doors and placeables open or locked as they were, its objects'
-    /// locals.
+    /// The module arrived in, as the story left it: its destroyed gone (the
+    /// object, and the items and scripts made for it with it), its doors
+    /// and placeables open or locked as they were, its objects' locals, its
+    /// creatures where they stood, as hurt as they were and in the faction
+    /// a script gave them. A module the party had been in before is
+    /// resumed (`resume`).
     fn here(&mut self, module: &str) {
         let Some(kept) = self.story.visited.get(&module.to_ascii_lowercase()) else {
             return;
@@ -657,17 +806,21 @@ impl Restore<'_> {
                 self.unmatched(module, "destroyed", key);
                 continue;
             };
-            let entity = &mut self.snapshot.entities[at];
-            if matches!(entity.kind, Kind::Object(ObjectKind::Creature, _)) {
-                let id = entity.id.0;
-                self.snapshot.entities.remove(at);
-                for item in self.state.items.ids_held_by(id) {
-                    self.state.items.remove(&item);
-                }
-                self.state.pending.retain(|pending| pending.caller.0 != id);
-            } else {
-                entity.object = Some(ObjectState::GONE);
+            let id = self.snapshot.entities.remove(at).id.0;
+            for item in self.state.items.ids_held_by(id) {
+                self.state.items.remove(&item);
             }
+            self.state.pending.retain(|pending| pending.caller.0 != id);
+        }
+        for creature in &kept.creatures {
+            let Some(at) = self.placement(&creature.key, moved) else {
+                self.unmatched(module, "creature", &creature.key);
+                continue;
+            };
+            Self::creature(&mut self.snapshot.entities[at], creature);
+        }
+        if kept.spawns_ran {
+            self.resume(moved);
         }
         for (key, state, lock) in &kept.doors {
             let Some(at) = self.placement(key, moved) else {
@@ -687,15 +840,109 @@ impl Restore<'_> {
         }
     }
 
+    /// Creature placement `entity` as `creature` says it differs from how
+    /// the module places it.
+    fn creature(entity: &mut EntityState, creature: &StoryCreature) {
+        if let (Some((feet, facing)), Some(player)) = (creature.at, entity.player.as_mut()) {
+            player.origin = super::box_of(feet);
+            player.set_view([0.0, facing, 0.0]);
+            entity.position = sim::math::scale(player.origin, UNIT);
+        }
+        if let Some(fighter) = entity.fighter.as_mut() {
+            if let Some(hp) = creature.hp {
+                fighter.hp = hp;
+            }
+            fighter.faction = creature.faction.or(fighter.faction);
+        }
+    }
+
+    /// The module resumed, as a save of it loads. The placements the
+    /// story's module had do not run their spawn scripts again: every
+    /// placement but those the module gained since (`Renumber::added`),
+    /// which come alive as on a first visit. The module's load script does
+    /// not run, and `GetLoadFromSaveGame` returns 1 to the entry scripts of
+    /// the first step (`State::load_from_save`).
+    fn resume(&mut self, moved: Option<&Renumber>) {
+        let placed = self.level.placed();
+        let added = moved.map_or(&[][..], |moved| moved.added.as_slice());
+        let spawns: BTreeMap<u32, &str> = self
+            .snapshot
+            .entities
+            .iter()
+            .filter_map(|entity| {
+                let Kind::Object(_, number) = entity.kind else {
+                    return None;
+                };
+                let facts = placed
+                    .get(number as usize)
+                    .filter(|_| !added.contains(&number))?;
+                Some((entity.id.0, Hook::Spawn.of(facts)?))
+            })
+            .collect();
+        let load = self
+            .level
+            .module()
+            .and_then(|module| Hook::ModuleLoad.in_scripts(Holder::Module, &module.module_scripts));
+        self.state.pending.retain(|pending| {
+            let script = Some(pending.script.as_str());
+            let spawn = spawns.get(&pending.caller.0).copied() == script;
+            let loads = pending.caller == MODULE && pending.entering.is_none() && load == script;
+            !spawn && !loads
+        });
+        self.state.load_from_save = true;
+    }
+
+    /// The entry scripts of the arrival, as the party the story made
+    /// enters. A first seat switched to a companion enters as that
+    /// companion. The area's entry script hears each companion in the
+    /// party after the players, in the party's order, as on every arrival
+    /// (`SimWorld::new`).
+    fn entries(&mut self) {
+        let party = &self.state.party;
+        let played = party.switched_body();
+        let own = self
+            .snapshot
+            .entities
+            .iter()
+            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .map(|entity| entity.id.0);
+        if let (Some(played), Some(own)) = (played, own) {
+            for pending in &mut self.state.pending {
+                if pending.entering == Some(ObjectId(own)) {
+                    pending.entering = Some(ObjectId(played));
+                }
+            }
+        }
+        let Some(script) = self
+            .level
+            .module()
+            .and_then(|module| Hook::Enter.in_scripts(Holder::Area, &module.area_scripts))
+        else {
+            return;
+        };
+        let party = &self.state.party;
+        let companions: Vec<u32> = party
+            .members
+            .iter()
+            .filter_map(|npc| party.available.get(npc)?.object)
+            .filter(|&companion| Some(companion) != played)
+            .collect();
+        for companion in companions {
+            let mut pending = Pending::new(script, AREA);
+            pending.entering = Some(ObjectId(companion));
+            self.state.pending.push(pending);
+        }
+    }
+
     /// Each module left, as a stash entry its next arrival reconciles
     /// (`sim::reconcile::apply`): its spawns ran, and its roster is the
     /// story's, each placement the story knows nothing of marked to be
     /// placed anew (`marked`), so placements alike are told apart by their
     /// order as a save's are; a story without the roster names, at their
-    /// numbers, only the placements it knows something of. A
-    /// creature destroyed is absent; any other object destroyed is gone; a
-    /// door or placeable moved stands open or locked as it was; an object
-    /// with locals has them under its id. Each of those objects stands
+    /// numbers, only the placements it knows something of. An object
+    /// destroyed, of any kind, is absent from the stash. A door or
+    /// placeable moved stands open or locked as it was; an object with
+    /// locals has them under its id. Each of those objects stands
     /// where its placement does once there (the stash knows it only by its
     /// state); every other placement is placed anew.
     fn left(&mut self, here: &Place) {
@@ -746,11 +993,7 @@ impl Restore<'_> {
         };
         for key in &kept.destroyed {
             match key.origin() {
-                Some(origin) if origin.kind == ObjectKind::Creature => left.name(key, origin),
-                Some(origin) => {
-                    let id = self.next_id();
-                    left.object(id, key, origin, ObjectState::GONE);
-                }
+                Some(origin) => left.name(key, origin),
                 None => self.unmatched(module, "destroyed", key),
             }
         }
@@ -804,6 +1047,30 @@ impl Restore<'_> {
         }
     }
 
+    /// Where the story puts the leader's collision box (units) and which
+    /// way the leader faces. When the story asks the party to arrive at its
+    /// waypoint (`StoryPlace::at_waypoint`), the leader stands on that
+    /// waypoint and faces its way. Otherwise, or when the module has no
+    /// waypoint of that tag, the leader stands at the story's position and
+    /// facing.
+    fn arrival(&mut self) -> ([f32; 3], f32) {
+        let place = &self.story.place;
+        if place.at_waypoint {
+            let waypoint = self.level.placed().iter().find(|facts| {
+                facts.kind == ObjectKind::Waypoint
+                    && facts.tag.eq_ignore_ascii_case(&place.waypoint)
+            });
+            if let Some(facts) = waypoint {
+                return (super::box_of(facts.position), facts.yaw);
+            }
+            self.lost.push(format!(
+                "{}: no waypoint {} to arrive at; the party stands at the story's position",
+                place.module, place.waypoint
+            ));
+        }
+        (sim::math::scale(place.position, 1.0 / UNIT), place.facing)
+    }
+
     /// The party where the story stood: the first seat at its place and
     /// facing, the other seats and the companions as they stand around it,
     /// all moved by as much, then put on the walkable mesh as a reconciled
@@ -813,9 +1080,8 @@ impl Restore<'_> {
         let Some((from, _)) = self.leader_at() else {
             return;
         };
-        let to = sim::math::scale(self.story.place.position, 1.0 / UNIT);
+        let (to, facing) = self.arrival();
         let shift = sim::math::sub(to, from);
-        let facing = self.story.place.facing;
         let party: Vec<u32> = self
             .snapshot
             .entities

@@ -14,19 +14,32 @@ pub use restore::ItemLookup;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use sim::combat::fighter::Life;
+use sim::combat::fighter::{Fighter, Life};
 use sim::combat::sheet::{Rows, Sheet};
-use sim::module::{ObjectKind, Placement};
+use sim::module::{ObjectData, ObjectKind, Placement};
 use sim::reconcile::Origin;
 use sim::script::State;
 use sim::{EntityState, Kind, ObjectState, Save, Snapshot};
 
-/// The version of `story.json` (`meta.json`'s `formats.story`).
-pub const STORY_SCHEMA: u32 = 1;
+/// The version of `story.json` (`meta.json`'s `formats.story`). Schema 2
+/// added the party table's settings, the characters' locals and unspent
+/// skill points, each module's own locals and its area's, the current
+/// module's creatures, and the arrival at a waypoint.
+pub const STORY_SCHEMA: u32 = 2;
 
 /// How far the leader may stand from where the story put it after a
 /// restore (`Story::restore` snaps to the nearest ground), metres.
 pub const PLACE_SLACK_M: f32 = 2.0;
+
+/// How far a creature must stand from its placement, seen from above, for
+/// the story to keep where it stands (metres), and how far it must turn
+/// from its placement's facing (degrees).
+pub const MOVED_M: f32 = 0.05;
+pub const TURNED_DEG: f32 = 1.0;
+
+/// An object's local variables as a story keeps them: 0 for a boolean or
+/// 1 for a number, the index and the value.
+pub type Locals = Vec<(u8, u32, i32)>;
 
 /// What a save's story holds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +82,42 @@ pub struct Story {
     /// What is kept of each module visited, by lowercase name.
     pub visited: BTreeMap<String, StoryModule>,
     pub hints: StoryHints,
+    /// The companions the player may not pick (`SetNPCSelectability`), by
+    /// `NPC_*` number.
+    pub unselectable: Vec<u8>,
+    /// The companion the first seat plays in place of its own character
+    /// (`SwitchPlayerCharacter`), by `NPC_*` number. None while the first
+    /// seat plays its own character.
+    pub switched: Option<u8>,
+    /// The XP of the first seat's own character, put aside while it plays a
+    /// companion (`sim::script::xp::SWITCHED_OUT`). The party's XP comes
+    /// back to it when the first seat plays its own character again.
+    pub switched_xp: Option<i32>,
+    /// Whether the party is in solo mode (`SetSoloMode`).
+    pub solo: bool,
+    /// Whether TSL's map is disabled (`DisableMap`), and whether the party
+    /// heals itself over time no more (`DisableHealthRegen`).
+    pub no_map: bool,
+    pub no_regen: bool,
+    /// The tutorial windows shown, one bit for each `tutorial.2da` row, as
+    /// both games keep them (`PT_TUT_WND_SHOWN`). The zero bytes at the end
+    /// are left out, so KOTOR 1's 6 bytes and kjk's 33 read alike.
+    pub tutorials: Vec<u8>,
+    /// TSL's puppets, by `PUP_*` number.
+    pub puppets: Vec<StoryPuppet>,
+}
+
+/// A puppet of TSL's party table (`AddAvailablePUPByTemplate`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoryPuppet {
+    /// Its `PUP_*` number and the template it is made from.
+    pub number: u8,
+    pub template: String,
+    /// The companion it is given to (`AssignPUP`), by `NPC_*` number.
+    pub owner: Option<u8>,
+    /// Whether it is in the party (`AddPartyPuppet`).
+    pub joined: bool,
 }
 
 /// The next row to show of the gameplay hints, and of the story hints. KOTOR
@@ -113,6 +162,11 @@ pub struct StoryPlace {
     /// The tag of the module's waypoint nearest to the leader, a place to
     /// arrive at when the position no longer fits.
     pub waypoint: String,
+    /// Whether the party arrives at `waypoint`, standing on it and facing
+    /// its way, instead of at `position`. A vanilla autosave is made
+    /// between two modules, so its party arrives at the new module's entry
+    /// waypoint. A story kjk writes never asks for it.
+    pub at_waypoint: bool,
 }
 
 /// The scripts' globals, by name.
@@ -162,6 +216,11 @@ pub struct StoryCharacter {
     /// Good and evil, 0 (dark) to 100 (light).
     pub alignment: u8,
     pub xp: i32,
+    /// The character's local variables (`SetLocalBoolean`,
+    /// `SetLocalNumber`). TSL's T3-M4 keeps his upgrades in them.
+    pub locals: Locals,
+    /// The skill points the character left unspent at its last level up.
+    pub unspent: u8,
 }
 
 /// An item held: its template, and where and how.
@@ -337,6 +396,35 @@ pub struct StoryModule {
     /// The locals of an object not destroyed: its object, 0 for booleans or
     /// 1 for numbers, the index and the value.
     pub locals: Vec<(OriginKey, u8, u32, i32)>,
+    /// The module's own locals (`GetModule`) and its area's (`GetArea`).
+    /// The original games keep the first in `Module.ifo` and the second in
+    /// the area's `.git`.
+    pub module_locals: Locals,
+    pub area_locals: Locals,
+    /// Only for the module the party is in: each living creature placement
+    /// that moved from its placement, has other hit points than the module
+    /// places it with, or was put in another faction by a script.
+    pub creatures: Vec<StoryCreature>,
+}
+
+/// A creature placement of the module the party is in, as it differs from
+/// how the module places it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StoryCreature {
+    pub key: OriginKey,
+    /// Where it stands and which way it faces, when it stands more than
+    /// `MOVED_M` from its placement or faces more than `TURNED_DEG` away
+    /// from it. The place is in game space, in metres to the millimetre, at
+    /// the creature's feet, the point a placement's position names. The
+    /// facing is in degrees from +X.
+    pub at: Option<([f32; 3], f32)>,
+    /// Its hit points (hundredths) when they differ from those the module
+    /// places it with (`placed_hp`). Every other creature placement the
+    /// restore keeps has the hit points the module places it with.
+    pub hp: Option<i32>,
+    /// The faction a script put it in (`ChangeToStandardFaction`).
+    pub faction: Option<u8>,
 }
 
 impl Story {
@@ -344,8 +432,13 @@ impl Story {
     /// the write's to stamp.
     pub fn of(save: &Save, level: &sim::Level) -> Story {
         let (snapshot, script) = (&save.snapshot, &save.script);
+        let party = &script.party;
         let place = snapshot.place.as_ref();
         let module = place.map_or_else(|| level.id().name, |place| place.module.clone());
+        let mut tutorials = party.tutorials.0.to_vec();
+        while tutorials.last() == Some(&0) {
+            tutorials.pop();
+        }
         Story {
             schema: STORY_SCHEMA,
             game: place.map_or_else(String::new, |place| place.game.clone()),
@@ -376,8 +469,25 @@ impl Story {
                 .collect(),
             unescapable: script.unescapable.iter().cloned().collect(),
             transit: script.transit.clone(),
-            visited: visited(snapshot, script),
+            visited: visited(snapshot, script, level),
             hints: StoryHints::of(script.hints),
+            unselectable: party.unselectable.iter().copied().collect(),
+            switched: party.switched,
+            switched_xp: script.xp.get(&sim::script::xp::SWITCHED_OUT).copied(),
+            solo: party.solo,
+            no_map: party.no_map,
+            no_regen: party.no_regen,
+            tutorials,
+            puppets: party
+                .puppets
+                .iter()
+                .map(|(&number, puppet)| StoryPuppet {
+                    number,
+                    template: puppet.template.clone(),
+                    owner: puppet.owner,
+                    joined: puppet.joined,
+                })
+                .collect(),
             ..Story::default()
         }
     }
@@ -406,14 +516,28 @@ impl Story {
 
     /// How `other`, a story written again after a restore of `self`, differs
     /// from it: the top-level fields that differ, and how far apart the
-    /// leaders stand (metres). The build, the time and the leader's exact
-    /// position are the write's, not the story's.
+    /// leaders stand (metres). The schema, the build, the time and the
+    /// leader's exact position are the write's, not the story's, and the
+    /// arrival at a waypoint is a request to the restore, not a fact.
     pub fn compare(&self, other: &Story) -> (Vec<&'static str>, f32) {
         let [a, b] = [self.place.position, other.place.position];
         let off = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         let [mut before, mut after] = [self.clone(), other.clone()];
         for story in [&mut before, &mut after] {
-            (story.build, story.saved, story.place.position) = (String::new(), 0, [0.0; 3]);
+            (story.schema, story.build, story.saved) = (0, String::new(), 0);
+            (story.place.position, story.place.at_waypoint) = ([0.0; 3], false);
+        }
+        // A story of schema 1 kept none of schema 2's facts: what the world
+        // restored from it has of them is the module's own, not a loss.
+        if self.schema < 2 {
+            after.without_schema_2();
+        }
+        // The destroyed are a set: a story of schema 1 listed the objects a
+        // restore made gone before the creatures.
+        for story in [&mut before, &mut after] {
+            for kept in story.visited.values_mut() {
+                kept.destroyed.sort();
+            }
         }
         // A module kept without its roster (a story from before it was) is
         // compared without it.
@@ -469,12 +593,38 @@ impl Story {
             ("transit", a.transit == b.transit),
             ("visited", a.visited == b.visited),
             ("hints", a.hints.state() == b.hints.state()),
+            ("unselectable", a.unselectable == b.unselectable),
+            (
+                "switched",
+                (a.switched, a.switched_xp) == (b.switched, b.switched_xp),
+            ),
+            (
+                "party settings",
+                (a.solo, a.no_map, a.no_regen) == (b.solo, b.no_map, b.no_regen),
+            ),
+            ("tutorials", a.tutorials == b.tutorials),
+            ("puppets", a.puppets == b.puppets),
         ];
         fields
             .into_iter()
             .filter(|(_, same)| !same)
             .map(|(name, _)| name)
             .collect()
+    }
+
+    /// The story without what schema 2 added: each field as a story of
+    /// schema 1 reads it.
+    pub(crate) fn without_schema_2(&mut self) {
+        (self.unselectable, self.switched, self.switched_xp) = Default::default();
+        (self.solo, self.no_map, self.no_regen) = Default::default();
+        (self.tutorials, self.puppets) = Default::default();
+        self.place.at_waypoint = false;
+        for character in &mut self.party {
+            (character.locals, character.unspent) = Default::default();
+        }
+        for kept in self.visited.values_mut() {
+            (kept.module_locals, kept.area_locals, kept.creatures) = Default::default();
+        }
     }
 }
 
@@ -504,6 +654,7 @@ fn leader_place(snapshot: &Snapshot, level: &sim::Level, module: String) -> Stor
         position,
         facing,
         waypoint,
+        at_waypoint: false,
     }
 }
 
@@ -514,7 +665,8 @@ fn rows<const WORDS: usize>(set: &Rows<WORDS>) -> Vec<u16> {
         .collect()
 }
 
-/// A character's sheet, fight and career as the story keeps them.
+/// A character's sheet, fight, career, locals and unspent skill points as
+/// the story keeps them. The last three are under its creature's id `id`.
 fn character(
     mut out: StoryCharacter,
     sheet: Option<&Sheet>,
@@ -535,10 +687,24 @@ fn character(
     if let Some((hp, fp)) = hp_fp {
         (out.hp, out.fp) = (hp, fp);
     }
-    if let Some(career) = id.and_then(|id| script.careers.get(&id)) {
-        out.classes = career.clone();
+    if let Some(id) = id {
+        if let Some(career) = script.careers.get(&id) {
+            out.classes = career.clone();
+        }
+        out.locals = locals_of(script, id);
+        out.unspent = script.unspent.get(&id).copied().unwrap_or(0);
     }
     out
+}
+
+/// The locals `state` keeps under `owner` (an object's id, or a module's or
+/// an area's key from `sim::script::local_owner`).
+fn locals_of(state: &State, owner: u32) -> Locals {
+    state
+        .locals
+        .range((owner, 0, i32::MIN)..=(owner, u8::MAX, i32::MAX))
+        .filter_map(|(&(_, kind, index), &value)| Some((kind, u32::try_from(index).ok()?, value)))
+        .collect()
 }
 
 /// The players' characters (by seat) and the party table's companions.
@@ -682,8 +848,13 @@ fn held_items(
         .collect()
 }
 
-/// The modules visited: the one the party is in and each left behind.
-fn visited(snapshot: &Snapshot, script: &State) -> BTreeMap<String, StoryModule> {
+/// The modules visited: the one the party is in (whose placements are
+/// `level`'s) and each left behind.
+fn visited(
+    snapshot: &Snapshot,
+    script: &State,
+    level: &sim::Level,
+) -> BTreeMap<String, StoryModule> {
     // Each object of any module by its id, where the module's roster names it.
     let mut named: BTreeMap<u32, (String, OriginKey)> = BTreeMap::new();
     let mut out = BTreeMap::new();
@@ -692,6 +863,7 @@ fn visited(snapshot: &Snapshot, script: &State) -> BTreeMap<String, StoryModule>
             place.module.as_str(),
             snapshot.entities.as_slice(),
             snapshot.roster.as_deref().map(Vec::as_slice),
+            true,
         )
     });
     let left = snapshot.stash.iter().map(|stashed| {
@@ -699,9 +871,10 @@ fn visited(snapshot: &Snapshot, script: &State) -> BTreeMap<String, StoryModule>
             stashed.place.module.as_str(),
             stashed.entities.as_slice(),
             stashed.roster.as_deref(),
+            false,
         )
     });
-    for (module, entities, roster) in here.into_iter().chain(left) {
+    for (module, entities, roster, is_here) in here.into_iter().chain(left) {
         let key = module.to_ascii_lowercase();
         let mut kept = StoryModule {
             spawns_ran: script.spawned.contains(&key),
@@ -710,6 +883,10 @@ fn visited(snapshot: &Snapshot, script: &State) -> BTreeMap<String, StoryModule>
         if let Some(roster) = roster {
             kept.roster = roster.iter().map(StoryPlacement::of).collect();
             fill_module(&mut kept, entities, roster, &key, &mut named);
+            if is_here {
+                let party = party_bodies(&script.party);
+                kept.creatures = creatures(entities, roster, level.placed(), &party);
+            }
         }
         out.insert(key, kept);
     }
@@ -719,6 +896,11 @@ fn visited(snapshot: &Snapshot, script: &State) -> BTreeMap<String, StoryModule>
             spawns_ran: true,
             ..StoryModule::default()
         });
+    }
+    for (module, kept) in &mut out {
+        let [of_module, of_area] = module_owners(module);
+        kept.module_locals = locals_of(script, of_module);
+        kept.area_locals = locals_of(script, of_area);
     }
     for (&(object, kind, index), &value) in &script.locals {
         let (Some((module, origin)), Ok(index)) = (named.get(&object), u32::try_from(index)) else {
@@ -736,9 +918,20 @@ fn visited(snapshot: &Snapshot, script: &State) -> BTreeMap<String, StoryModule>
     out
 }
 
+/// The keys of `module`'s own locals and of its area's
+/// (`sim::script::local_owner`).
+pub(crate) fn module_owners(module: &str) -> [u32; 2] {
+    [sim::script::MODULE, sim::script::AREA].map(|id| sim::script::local_owner(module, id))
+}
+
 /// `kept` given the destroyed objects and the doors and placeables moved
 /// from as placed among `entities`, of a module whose placements were
-/// `roster`; `named` gets each object's key.
+/// `roster`; `named` gets each object's key. Every placement is an entity
+/// from the module's first install on (`sim::install`), so one without an
+/// entity was destroyed, of whatever kind: a creature killed and taken
+/// away, a door bashed, a trigger a script destroyed. So is a creature
+/// lying dead (`Life::Dead`), and an object a story restore made gone
+/// (`ObjectState::GONE`, as restores before schema 2 left one).
 fn fill_module(
     kept: &mut StoryModule,
     entities: &[EntityState],
@@ -748,8 +941,7 @@ fn fill_module(
 ) {
     let key = |index: u32| OriginKey::of(index, &roster[index as usize]);
     let mut present = vec![false; roster.len()];
-    // Creatures lying dead (`Life::Dead`): their bodies are in play still.
-    let mut dead = vec![false; roster.len()];
+    let mut gone = vec![false; roster.len()];
     for entity in entities {
         let Kind::Object(object_kind, number) = entity.kind else {
             continue;
@@ -758,17 +950,15 @@ fn fill_module(
             continue;
         };
         present[number as usize] = true;
-        dead[number as usize] = entity
+        let dead = entity
             .fighter
             .as_ref()
             .is_some_and(|fighter| fighter.life == Life::Dead);
+        let state = entity.object.unwrap_or(ObjectState::default());
+        gone[number as usize] = dead || state.state == ObjectState::GONE.state;
         named.insert(entity.id.0, (module.to_string(), key(number)));
-        let Some(state) = entity.object else {
-            continue;
-        };
-        if state.state == ObjectState::GONE.state {
-            kept.destroyed.push(key(number));
-        } else if matches!(origin.kind, ObjectKind::Door | ObjectKind::Placeable)
+        if !gone[number as usize]
+            && matches!(origin.kind, ObjectKind::Door | ObjectKind::Placeable)
             && object_kind == origin.kind
             && (state.state != 0 || state.lock != 0)
         {
@@ -777,11 +967,102 @@ fn fill_module(
     }
     // A placement marked to be placed anew (a story restore's) is not gone.
     for (number, origin) in roster.iter().enumerate() {
-        if origin.kind == ObjectKind::Creature
-            && !origin.unmarked().1
-            && (!present[number] || dead[number])
-        {
+        if !origin.unmarked().1 && (!present[number] || gone[number]) {
             kept.destroyed.push(key(number as u32));
         }
     }
+}
+
+/// The creatures of the party table (its companions' and its puppets'),
+/// which the story keeps as characters rather than as placements.
+fn party_bodies(party: &sim::script::party::Party) -> Vec<u32> {
+    let companions = party.available.values().filter_map(|npc| npc.object);
+    let puppets = party.puppets.values().filter_map(|puppet| puppet.object);
+    companions.chain(puppets).collect()
+}
+
+/// The living creature placements among `entities` (of a module whose
+/// placements were `roster` and are now `placed`) that differ from how the
+/// module places them, but for the party's `party`. A placement whose data
+/// no longer matches the roster is not compared.
+fn creatures(
+    entities: &[EntityState],
+    roster: &[Origin],
+    placed: &[std::sync::Arc<ObjectData>],
+    party: &[u32],
+) -> Vec<StoryCreature> {
+    let mut out = Vec::new();
+    for entity in entities {
+        let Kind::Object(ObjectKind::Creature, number) = entity.kind else {
+            continue;
+        };
+        let (Some(origin), Some(facts), Some(fighter), Some(motion)) = (
+            roster.get(number as usize),
+            placed.get(number as usize),
+            entity.fighter.as_ref(),
+            entity.player.as_ref(),
+        ) else {
+            continue;
+        };
+        let same = facts.kind == origin.kind
+            && facts.template.eq_ignore_ascii_case(&origin.template)
+            && facts.tag.eq_ignore_ascii_case(&origin.tag);
+        if !same || !fighter.alive() || party.contains(&entity.id.0) {
+            continue;
+        }
+        let feet = feet_of(motion.origin);
+        let moved = (feet[0] - facts.position[0]).hypot(feet[1] - facts.position[1]) > MOVED_M;
+        // As a short angle keeps it, so it reads the same written again.
+        let facing = sim::math::short_to_degrees(sim::math::degrees_to_short(motion.view[1]));
+        let turned = ((facing - facts.yaw + 180.0).rem_euclid(360.0) - 180.0).abs() > TURNED_DEG;
+        let creature = StoryCreature {
+            key: OriginKey::of(number, origin),
+            at: (moved || turned).then(|| (feet.map(to_mm), facing)),
+            hp: (fighter.hp != placed_hp(entity, facts)).then_some(fighter.hp),
+            faction: fighter.faction,
+        };
+        if creature.at.is_some() || creature.hp.is_some() || creature.faction.is_some() {
+            out.push(creature);
+        }
+    }
+    out
+}
+
+/// The hit points a creature placement has when the module places it
+/// (`sim::install`). A creature with a sheet of its own in the snapshot
+/// (TSL scales an enemy's sheet to the player's level) starts with that
+/// sheet's full hit points. Any other starts with its placement's sheet
+/// (a commoner's without one), hurt as much as its placement says.
+pub(crate) fn placed_hp(entity: &EntityState, facts: &ObjectData) -> i32 {
+    if let Some(sheet) = entity.sheet {
+        return Fighter::of(&sheet).hp;
+    }
+    let sheet = facts.sheet.unwrap_or_else(Sheet::commoner);
+    Fighter::of(&sheet)
+        .hurt_as(facts.hit_points, sheet.flags)
+        .hp
+}
+
+/// How far above where a creature stands (its placement's height) the
+/// origin of its collision box is, in units (`sim::install`).
+const BOX_ABOVE: f32 = 0.125 - sim::motion::SOLE_Z;
+
+/// Where a creature whose collision box's origin is `origin` (units)
+/// stands, in metres, at its feet as a placement's position names it.
+pub(crate) fn feet_of(origin: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = origin;
+    sim::math::scale([x, y, z - BOX_ABOVE], sim::motion::UNIT)
+}
+
+/// The origin of the collision box (units) of a creature that stands at
+/// `feet` (metres), as `sim::install` places one.
+pub(crate) fn box_of(feet: [f32; 3]) -> [f32; 3] {
+    let [x, y, z] = sim::math::scale(feet, 1.0 / sim::motion::UNIT);
+    [x, y, z + BOX_ABOVE]
+}
+
+/// `metres` to the millimetre, so a place written again after a restore
+/// reads the same.
+pub(crate) fn to_mm(metres: f32) -> f32 {
+    (metres * 1000.0).round() / 1000.0
 }

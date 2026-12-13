@@ -5089,7 +5089,7 @@ impl Engine<'_> {
             }
             GetRunScriptVar => Value::Int(self.event.script_var),
             GetUserDefinedEventNumber => Value::Int(self.event.number),
-            GetLoadFromSaveGame => Value::Int(0),
+            GetLoadFromSaveGame => Value::Int(i32::from(state.load_from_save)),
             DelayCommand => {
                 if let Some(code) = action(args, 1) {
                     let ms = u64::from(seconds_ms(float(args, 0)));
@@ -7747,7 +7747,9 @@ fn local_for_owner_with_rules(
 /// area's, each module's own (they share the ids `MODULE` and `AREA`
 /// across modules): a key in the range above objects' ids, from the
 /// module's name [a hash: two modules' could meet; verify none do].
-fn local_owner(module: &str, id: ObjectId) -> u32 {
+/// A save's story keeps the module's and the area's locals of each
+/// module under the same keys (`saves::Story`).
+pub fn local_owner(module: &str, id: ObjectId) -> u32 {
     if id != MODULE && id != AREA {
         return id.0;
     }
