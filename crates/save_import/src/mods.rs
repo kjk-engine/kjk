@@ -430,10 +430,10 @@ impl Version {
     pub fn words(self) -> Option<String> {
         match self {
             Version::Globals { found, of } if found == of => Some(format!(
-                "with all {of} of the globals its newest version adds"
+                "with all {of} of the global variables its newest version adds"
             )),
             Version::Globals { found, of } => Some(format!(
-                "in an older version, with {found} of the {of} globals its newest version adds"
+                "in an older version, with {found} of the {of} global variables its newest version adds"
             )),
             Version::K1cpSince110 => Some("in version 1.10.0 or later".to_string()),
             Version::K1cpBefore110 => Some("in a version older than 1.10.0".to_string()),

@@ -2,10 +2,18 @@
 //! or came over changed, with the reason and the object it concerns. It is
 //! typed data, so the save editor can show it as it likes, and it renders
 //! as plain text for a log or a terminal.
+//!
+//! The facts name what they concern by the names of its files: a module, a
+//! companion's number, an item's tag. The report's `Names` holds what a
+//! player knows each of them by, and a line of the report (`Report::line`)
+//! speaks of them by those names. A line keeps a file's name, in brackets
+//! after the plain name, only where a player may need it to report a
+//! problem.
 
 use std::fmt;
 
 use crate::mods::{Known, Version, listed};
+use crate::names::Names;
 
 /// Why an import is refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,18 +25,29 @@ pub enum Refusal {
         save: &'static str,
         install: &'static str,
     },
-    /// A part the game cannot go on without does not read: the file and
+    /// A part of the save the game cannot go on without does not read:
+    /// the part, as a phrase that begins a sentence and names its file, and
     /// why.
     Broken { part: String, why: String },
+    /// kjk's install has the module the party is in, but the module does
+    /// not read: the module, its area's name where the install gives one,
+    /// and why.
+    UnreadModule {
+        module: String,
+        area: Option<String>,
+        why: String,
+    },
     /// No player character could be found.
     NoPlayer,
     /// The save names no module the party is in, and none can be told.
     NoModule,
-    /// The module the party is in is not in kjk's install. The mod that
-    /// adds it is named where it is known, and with it the mod that mod
-    /// needs when kjk's install lacks that too.
+    /// The module the party is in is not in kjk's install, with its area's
+    /// name where the save gives one. The mod that adds it is named where it
+    /// is known, and with it the mod that mod needs when kjk's install lacks
+    /// that too.
     MissingModule {
         module: String,
+        area: Option<String>,
         by: Option<Known>,
         needs: Option<Known>,
     },
@@ -57,13 +76,18 @@ impl fmt::Display for Refusal {
             ),
             Refusal::WrongGame { save, install } => write!(
                 f,
-                "The save is a {} save, but it was opened with kjk's {} install.",
+                "This is a {} save, but the import opened kjk's {} install for it, so it cannot be imported.",
                 game_name(save),
                 game_name(install)
             ),
             Refusal::Broken { part, why } => write!(
                 f,
-                "The save's {part} does not read ({why}). The game cannot go on without it, so the save cannot be imported."
+                "{part} does not read ({why}). The import cannot go on without it, so the save cannot be imported."
+            ),
+            Refusal::UnreadModule { module, area, why } => write!(
+                f,
+                "Your party is in {}, and kjk's install has this area, but its files do not read ({why}). Check that the game's files are complete, for example with \"Verify integrity of game files\" in Steam, then import the save again.",
+                area_or_module(area.as_deref(), module)
             ),
             Refusal::NoPlayer => write!(
                 f,
@@ -71,18 +95,24 @@ impl fmt::Display for Refusal {
             ),
             Refusal::NoModule => write!(
                 f,
-                "The save does not say which area the party is in, and kjk could not work it out."
+                "The save does not say which area your party is in, and kjk could not work it out, so the save cannot be imported."
             ),
-            Refusal::MissingModule { module, by, needs } => {
+            Refusal::MissingModule {
+                module,
+                area,
+                by,
+                needs,
+            } => {
                 write!(
                     f,
-                    "The party is in the module {module}, and kjk's install of the game does not have it."
+                    "Your party is in {}, and kjk's install of the game does not have this area.",
+                    area_or_module(area.as_deref(), module)
                 )?;
                 match by {
                     Some(by) => {
                         write!(
                             f,
-                            " The module comes from {}. {}",
+                            " The area comes from {}. {}",
                             by.name(),
                             capital(&install_advice(*by))
                         )?;
@@ -99,11 +129,20 @@ impl fmt::Display for Refusal {
                     }
                     None => write!(
                         f,
-                        " The module probably comes from a mod that the save's game had. Install that mod into the game folder kjk uses, then import the save again."
+                        " The area probably comes from a mod that the game of your save had. Install that mod into the game folder kjk uses, then import the save again."
                     ),
                 }
             }
         }
+    }
+}
+
+/// An area by its name with its module's name in brackets, or by the
+/// module's name alone where the area has no name.
+fn area_or_module(area: Option<&str>, module: &str) -> String {
+    match area {
+        Some(area) => format!("{area} ({module})"),
+        None => format!("the area {module}"),
     }
 }
 
@@ -154,8 +193,12 @@ pub enum Fact {
         strings: usize,
         places: usize,
     },
-    /// The companions the party table lists, and how many are in the party.
-    Companions { available: usize, members: usize },
+    /// The companions the party table lists, by number, and those of them
+    /// in the party.
+    Companions {
+        available: Vec<u8>,
+        members: Vec<u8>,
+    },
     /// The items brought over.
     Items { count: usize },
     /// The journal's quests.
@@ -195,7 +238,8 @@ pub enum Fact {
         /// The templates that fit but no copy was given.
         others: Vec<String>,
     },
-    /// A value outside kjk's range was cut to fit.
+    /// A value outside kjk's range was cut to fit. `what` names the value
+    /// and whose it is, to begin a sentence.
     Clamped { what: String, value: i64, to: i64 },
     /// A module's saved objects matched too few of its placements, so only
     /// the exact matches were brought over.
@@ -212,9 +256,6 @@ pub enum Fact {
     /// The save's information file did not read, so the name and the area
     /// came from elsewhere.
     NoSaveInfo { why: String },
-    /// A creature that was hurt, moved or put in another faction is matched
-    /// with its placement only by its tag.
-    UnsureCreature { module: String, tag: String },
 
     // What was lost.
     /// Globals the install does not declare and no known mod adds.
@@ -233,11 +274,12 @@ pub enum Fact {
         plot: bool,
         copies: usize,
     },
-    /// A companion left out of the party, and why.
+    /// A companion left out, and why, as the end of a sentence.
     CompanionLeftOut { npc: u8, tag: String, why: String },
-    /// A puppet left out, and why.
+    /// A puppet left out, and why, as the end of a sentence.
     PuppetLeftOut { number: u8, why: String },
-    /// A visited module the import could not use, and why.
+    /// A visited module the import could not use, and why, as the end of a
+    /// sentence.
     ModuleLeftOut { module: String, why: String },
     /// The factions' standings did not read.
     NoReputation { why: String },
@@ -300,7 +342,8 @@ pub enum Fact {
     },
     /// The save was made in combat.
     Combat,
-    /// A row of a table the install lacks, named by what used it.
+    /// A row of a table the install lacks, named by what used it: "your
+    /// character" or a companion's name.
     MissingRow {
         table: &'static str,
         row: i64,
@@ -369,8 +412,7 @@ impl Fact {
             | Clamped { .. }
             | PartlyReset { .. }
             | Arrival { .. }
-            | NoSaveInfo { .. }
-            | UnsureCreature { .. } => Group::Approximate,
+            | NoSaveInfo { .. } => Group::Approximate,
             SaveMod { .. }
             | InstallMod { .. }
             | ModVersions { .. }
@@ -414,18 +456,35 @@ fn with_version(name: &str, version: Version) -> String {
     }
 }
 
-/// The most globals of a known mod a line of the report names. A save made
-/// with a whole mod the install lacks has dozens of them, and their names
-/// tell the player nothing the mod's name does not.
-const NAMED_GLOBALS: usize = 10;
+/// The most names a line of the report lists: of a known mod's global
+/// variables, of tags, or of areas inside a sentence.
+const NAMED: usize = 10;
 
-/// The sentence that names the globals `names`, after a space, or nothing
-/// when there are more than `NAMED_GLOBALS` of them.
+/// The sentence that names the global variables `names` of a known mod,
+/// after a space, or nothing when there are more than `NAMED` of them. A
+/// save made with a whole mod the install lacks has dozens of them, and
+/// their names tell the player nothing the mod's name does not.
 fn named_globals(names: &[String]) -> String {
     match names {
         [only] => format!(" Its name is {only}."),
-        _ if names.len() > NAMED_GLOBALS => String::new(),
+        _ if names.len() > NAMED => String::new(),
         _ => format!(" Their names are {}.", listed(names)),
+    }
+}
+
+/// The sentence that names `names` of something no known mod explains,
+/// after a space: all of them, or the first `NAMED` of them. `what` is
+/// what they are names of, such as "tags".
+fn first_names(names: &[String], what: &str) -> String {
+    match names {
+        [] => String::new(),
+        [only] => format!(" Its {} is {only}.", what.trim_end_matches('s')),
+        _ if names.len() > NAMED => format!(
+            " The first {NAMED} of their {} {what} are {}.",
+            names.len(),
+            listed(&names[..NAMED])
+        ),
+        _ => format!(" Their {what} are {}.", listed(names)),
     }
 }
 
@@ -435,14 +494,6 @@ fn capital(text: &str) -> String {
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
         None => String::new(),
-    }
-}
-
-/// "the module a" or "the modules a and b".
-fn the_modules(modules: &[String]) -> String {
-    match modules {
-        [only] => format!("the module {only}"),
-        _ => format!("the modules {}", listed(modules)),
     }
 }
 
@@ -461,19 +512,60 @@ fn verb<'a>(count: usize, one: &'a str, more: &'a str) -> &'a str {
     if count == 1 { one } else { more }
 }
 
-/// A template as a player reads its name: a module's own template is
-/// named with its module.
+/// A template as its file names it, for a line a player may report: a
+/// module's own template is named with its module.
 fn template(name: &str) -> String {
     match fmt_odyssey::module_of(name) {
-        Some(module) => format!("{} of the module {module}", fmt_odyssey::resref_of(name)),
+        Some(module) => format!("{} of {module}", fmt_odyssey::resref_of(name)),
         None => name.to_string(),
     }
 }
 
-impl fmt::Display for Fact {
+/// The templates `names` in words.
+fn templates(names: &[String]) -> String {
+    let names: Vec<String> = names.iter().map(|name| template(name)).collect();
+    listed(&names)
+}
+
+/// The areas of `modules`, as a sentence names them: their names when
+/// there are at most 3, else how many, with a sentence after it that names
+/// them all.
+struct Areas {
+    /// "Taris - Upper City South" or "5 areas".
+    inline: String,
+    /// " These areas are A, B, C, D and E." or nothing.
+    after: String,
+}
+
+impl Areas {
+    fn of(names: &Names, modules: &[String]) -> Areas {
+        let count = names.area_count(modules);
+        if count <= 3 {
+            Areas {
+                inline: names.areas(modules),
+                after: String::new(),
+            }
+        } else {
+            Areas {
+                inline: format!("{count} areas"),
+                after: format!(" These areas are {}.", names.areas(modules)),
+            }
+        }
+    }
+}
+
+/// One line of the report: a fact, with the names a player knows the
+/// things it concerns by.
+pub struct Line<'a> {
+    pub fact: &'a Fact,
+    pub names: &'a Names,
+}
+
+impl fmt::Display for Line<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         use Fact::*;
-        match self {
+        let names = self.names;
+        match self.fact {
             Globals {
                 booleans,
                 numbers,
@@ -481,25 +573,72 @@ impl fmt::Display for Fact {
                 places,
             } => write!(
                 f,
-                "{}, {}, {} and {} were brought over.",
-                n(*booleans, "boolean global", "boolean globals"),
-                n(*numbers, "number global", "number globals"),
-                n(*strings, "string global", "string globals"),
-                n(*places, "location global", "location globals"),
+                "The import brought over the story's progress, which the game's scripts keep in {}.",
+                n(
+                    booleans + numbers + strings + places,
+                    "global variable",
+                    "global variables"
+                ),
             ),
-            Companions { available, members } => write!(
+            Companions { available, members } => {
+                let named = |npcs: &[u8]| {
+                    let list: Vec<String> = npcs.iter().map(|&npc| names.companion(npc)).collect();
+                    listed(&list)
+                };
+                match (available.as_slice(), members.is_empty()) {
+                    ([], _) => write!(f, "You have no companions yet."),
+                    ([only], true) => write!(
+                        f,
+                        "Your only companion is {}, who is not in your party now.",
+                        names.companion(*only)
+                    ),
+                    ([only], false) => write!(
+                        f,
+                        "Your only companion is {}, who is in your party.",
+                        names.companion(*only)
+                    ),
+                    (all, true) => write!(
+                        f,
+                        "You have {} companions. They are {}. None of them is in your party now.",
+                        all.len(),
+                        named(all)
+                    ),
+                    (all, false) => write!(
+                        f,
+                        "You have {} companions. They are {}. {} {} in your party.",
+                        all.len(),
+                        named(all),
+                        named(members),
+                        verb(members.len(), "is", "are"),
+                    ),
+                }
+            }
+            Items { count } => write!(f, "The import brought over {}.", n(*count, "item", "items")),
+            Journal { quests: 0 } => write!(f, "Your journal has no quests yet."),
+            Journal { quests } => write!(
                 f,
-                "{} available, and {members} of them {} in the party.",
-                n(*available, "companion is", "companions are"),
-                verb(*members, "is", "are"),
+                "The import brought over your journal, which has {}.",
+                n(*quests, "quest", "quests")
             ),
-            Items { count } => write!(f, "{} brought over.", n(*count, "item was", "items were")),
-            Journal { quests } => write!(f, "The journal has {}.", n(*quests, "quest", "quests")),
-            Modules { visited, maps } => write!(
-                f,
-                "The party has visited {}. The explored part of the map was brought over for {maps} of them.",
-                n(*visited, "module", "modules"),
-            ),
+            Modules { visited, maps } => {
+                write!(
+                    f,
+                    "Your party has visited {}.",
+                    n(*visited, "area", "areas")
+                )?;
+                match (*visited, *maps) {
+                    (_, 0) => write!(f, " The import brought over no explored map."),
+                    (1, _) => write!(f, " The import brought over the explored part of its map."),
+                    (visited, maps) if visited == maps => write!(
+                        f,
+                        " The import brought over the explored part of the map of each of them."
+                    ),
+                    (_, maps) => write!(
+                        f,
+                        " The import brought over the explored part of the map of {maps} of them."
+                    ),
+                }
+            }
             Objects {
                 containers,
                 stores,
@@ -507,25 +646,33 @@ impl fmt::Display for Fact {
                 encounters,
             } => {
                 let mut sentences = Vec::new();
-                if containers + stores > 0 {
+                let holders: Vec<String> = [
+                    (*containers, "container", "containers"),
+                    (*stores, "store", "stores"),
+                ]
+                .into_iter()
+                .filter(|(count, _, _)| *count > 0)
+                .map(|(count, one, more)| n(count, one, more))
+                .collect();
+                if !holders.is_empty() {
                     sentences.push(format!(
-                        "{} and {} hold the items they held in the save.",
-                        n(*containers, "container", "containers"),
-                        n(*stores, "store", "stores"),
+                        "{} still {} the items {} held in your save.",
+                        listed(&holders),
+                        verb(containers + stores, "holds", "hold"),
+                        verb(containers + stores, "it", "they"),
                     ));
                 }
                 if *made > 0 {
                     sentences.push(format!(
-                        "{} that scripts made {} brought over.",
+                        "The import brought over {} that the game's scripts made during play.",
                         n(*made, "object", "objects"),
-                        verb(*made, "was", "were"),
                     ));
                 }
                 if *encounters > 0 {
                     sentences.push(format!(
-                        "{} that the party had set off {} the state {} had in the save.",
+                        "{} that your party had set off {} the state {} had in your save. An encounter is a spot where enemies appear when your party comes near.",
                         n(*encounters, "encounter", "encounters"),
-                        verb(*encounters, "has", "have"),
+                        verb(*encounters, "keeps", "keep"),
                         verb(*encounters, "it", "they"),
                     ));
                 }
@@ -533,11 +680,12 @@ impl fmt::Display for Fact {
             }
             CompanionXp => write!(
                 f,
-                "Every companion has the party's XP in kjk. In the original game a companion has about 80% of it, so each companion's XP is about 25% higher. A companion may be offered a level-up soon after the import."
+                "In kjk, every companion has the same XP as your character. In the original game a companion has about 80% of it, so each companion now has about 25% more XP. A companion may be able to level up soon after the import."
             ),
-            CompanionTemplate { npc, tag, template } => write!(
+            CompanionTemplate { npc, template, .. } => write!(
                 f,
-                "Companion {npc} ({tag}) has another conversation than every template of the install, so the template {template} was chosen by the tag alone. The companion may talk as the template does."
+                "In your save, {} has a conversation that kjk's install does not have. kjk makes this companion from the install's character with the same tag ({template}), so conversations with this companion may differ from your original game.",
+                names.companion(*npc)
             ),
             CompanionModuleTemplate {
                 npc,
@@ -545,79 +693,80 @@ impl fmt::Display for Fact {
                 module,
             } => write!(
                 f,
-                "Companion {npc} is made from the template {template}, which only the module {module} has."
+                "The game's shared files do not have {}, so kjk makes this companion from the files of {} ({}).",
+                names.companion(*npc),
+                names.area(module),
+                fmt_odyssey::resref_of(template)
             ),
             ItemTie {
                 tag,
                 chosen,
                 others,
             } => {
-                let names = |list: &[String]| {
-                    let names: Vec<String> = list.iter().map(|name| template(name)).collect();
-                    match names.split_last() {
-                        Some((last, rest)) if !rest.is_empty() => {
-                            format!("{} and {last}", rest.join(", "))
-                        }
-                        _ => names.concat(),
-                    }
-                };
-                write!(f, "Several templates fit the item {tag}.")?;
+                let item = names.item(tag);
+                let count = chosen.len() + others.len();
                 if chosen.len() > 1 {
                     write!(
                         f,
-                        " The copies differ, and each copy was given the template that fits it best. The templates {} were chosen",
-                        names(chosen)
+                        "The copies of the item \"{item}\" in your save are not all the same, and kjk's install has {count} different items that match them. The import gave each copy the item most like it, so their properties or their value may differ from the copies in your save"
                     )?;
                 } else {
-                    write!(f, " The template {} was chosen", names(chosen))?;
+                    write!(
+                        f,
+                        "kjk's install has {count} different items that match the item \"{item}\" in your save, and the import chose the one most like it. Its properties or its value may differ from the item in your save"
+                    )?;
                 }
-                if !others.is_empty() {
-                    write!(f, " over {}", names(others))?;
+                match others.as_slice() {
+                    [] => write!(f, " (the import chose {}).", templates(chosen)),
+                    _ => write!(
+                        f,
+                        " (the import chose {} over {}).",
+                        templates(chosen),
+                        templates(others)
+                    ),
                 }
-                write!(f, ".")
             }
-            Clamped { what, value, to } => {
-                write!(
-                    f,
-                    "{what} was {value}, which kjk cannot hold. It is now {to}."
-                )
-            }
+            Clamped { what, value, to } => write!(
+                f,
+                "{what} was {value}, which is outside what kjk allows. It is now {to}."
+            ),
             PartlyReset {
                 module,
                 matched,
                 saved,
             } => write!(
                 f,
-                "Only {matched} of the {saved} doors and placeables saved in the module {module} match the install's. The install's module probably differs from the one the save was made with. Only the exact matches were brought over, and no object of the module counts as destroyed. Enemies the player defeated there may be back."
+                "Only {matched} of the {saved} doors and objects saved in {} match the ones in kjk's install. kjk's install probably has another version of this area than the game that made your save, for example because of a mod. The import brought over only the ones that match, so everything the area places is there again, and enemies you defeated there may be back.",
+                names.area(module)
             ),
-            Arrival { module, waypoint } => match waypoint {
-                Some(waypoint) => write!(
+            Arrival { module, waypoint } => {
+                write!(
                     f,
-                    "The save was made on the way into the module {module}. The party arrives at the waypoint {waypoint}."
-                ),
-                None => write!(
-                    f,
-                    "The save was made on the way into the module {module}. The party arrives at the module's entry point."
-                ),
-            },
+                    "This autosave was made as your party entered {}.",
+                    names.area(module)
+                )?;
+                match waypoint {
+                    Some(_) => write!(f, " Your party starts where it enters the area."),
+                    None => write!(
+                        f,
+                        " kjk could not find where your party enters, so your party starts at the area's default starting point."
+                    ),
+                }
+            }
             NoSaveInfo { why } => write!(
                 f,
-                "The save's information file does not read ({why}). The save's name and area come from its folder and its party table."
+                "The save's information file (savenfo.res) does not read ({why}). The new save takes its name from the save's folder."
             ),
-            UnsureCreature { module, tag } => write!(
-                f,
-                "The creature {tag} in the module {module} was matched with its placement by its tag alone."
-            ),
-            UndeclaredGlobals { names } => match names.as_slice() {
+            UndeclaredGlobals { names: globals } => match globals.as_slice() {
                 [name] => write!(
                     f,
-                    "The global {name} is not declared by kjk's install, so kjk's scripts would ignore it. It was left out."
+                    "Your save has the global variable {name}, which kjk's install does not have, so the import left it out. A mod that the game of your save had probably added it."
                 ),
                 _ => write!(
                     f,
-                    "{} globals are not declared by kjk's install, so kjk's scripts would ignore them. They were left out. Their names are {}.",
-                    names.len(),
-                    names.join(", ")
+                    "Your save has {} global variables that kjk's install does not have, so the import left them out. A mod that the game of your save had probably added them.{}",
+                    globals.len(),
+                    first_names(globals, "names")
                 ),
             },
             UnknownItem {
@@ -626,49 +775,66 @@ impl fmt::Display for Fact {
                 plot,
                 copies,
             } => {
-                write!(
-                    f,
-                    "The item \"{name}\" ({tag}) has no template in kjk's install."
-                )?;
+                let name = names.items.get(&tag.to_ascii_lowercase()).unwrap_or(name);
+                if name.eq_ignore_ascii_case(tag) {
+                    write!(
+                        f,
+                        "kjk's install has no item with the tag {tag}, so the import left "
+                    )?;
+                } else {
+                    write!(
+                        f,
+                        "kjk's install has no item \"{name}\" ({tag}), so the import left "
+                    )?;
+                }
                 match *copies {
-                    1 => write!(f, " It was left out.")?,
-                    2 => write!(f, " Both copies of it were left out.")?,
-                    _ => write!(f, " All {copies} copies of it were left out.")?,
+                    1 => write!(f, "it out.")?,
+                    2 => write!(f, "out both copies of it.")?,
+                    _ => write!(f, "out all {copies} copies of it.")?,
                 }
                 if *plot {
                     write!(f, " It is a plot item, so a quest may need it.")?;
                 }
                 Ok(())
             }
-            CompanionLeftOut { npc, tag, why } => write!(
+            CompanionLeftOut { npc, why, .. } => write!(
                 f,
-                "Companion {npc} ({tag}) was left out of the party, because {why}."
+                "The import left out your companion {}, because {why}.",
+                names.companion(*npc)
             ),
-            PuppetLeftOut { number, why } => {
-                write!(f, "Puppet {number} was left out, because {why}.")
-            }
+            PuppetLeftOut { number, why } => write!(
+                f,
+                "The import left out your puppet {}, because {why}.",
+                names.puppet(*number)
+            ),
             ModuleLeftOut { module, why } => write!(
                 f,
-                "The module {module} was left out, because {why}. It will be as new when the party next visits it."
+                "The import left out what happened in {}, because {why}. The area will be as new when your party next goes there.",
+                names.area_and_module(module)
             ),
             NoReputation { why } => write!(
                 f,
-                "The factions' standings do not read ({why}). Every faction stands as the game starts it."
+                "The save's record of how the factions regard each other does not read ({why}). Every faction regards the others as at the start of the game."
             ),
             UnknownFaction { faction } => write!(
                 f,
-                "The save has a standing for faction {faction}, which kjk's install does not have. It was left out."
+                "Your save has faction number {faction}, which kjk's install does not have. The import left out how the other factions regard it."
             ),
             NoInventory { why } => write!(
                 f,
-                "The party's inventory does not read ({why}). The party starts with an empty inventory."
+                "Your party's inventory does not read ({why}). Your party starts with an empty inventory."
             ),
-            NoScreenshot => write!(f, "The save's picture does not read, so the save has none."),
+            NoScreenshot => write!(
+                f,
+                "The save's picture does not read, so the new save has no picture."
+            ),
+            Effects { count: 1 } => write!(
+                f,
+                "1 effect of a Force power, a stim or the like was still running in your save, and it ends at the import."
+            ),
             Effects { count } => write!(
                 f,
-                "{} still running, such as Force powers, {} at the import.",
-                n(*count, "effect that was", "effects that were"),
-                verb(*count, "ends", "end"),
+                "{count} effects of Force powers, stims and the like were still running in your save, and they end at the import."
             ),
             Events {
                 module,
@@ -679,102 +845,143 @@ impl fmt::Display for Fact {
                 if *current > 0 {
                     write!(
                         f,
-                        "{} of the module {module}, where the party is, {} not brought over. ",
-                        n(*current, "pending event", "pending events"),
-                        verb(*current, "was", "were"),
+                        "{} waiting to happen in {}, where your party is, and the import did not bring {} over. ",
+                        n(*current, "scripted event was", "scripted events were"),
+                        names.area(module),
+                        verb(*current, "it", "them"),
                     )?;
                 }
                 if *left > 0 {
+                    let areas = Areas::of(names, modules);
+                    let left_areas = if areas.after.is_empty() {
+                        format!("{}, which your party has left", areas.inline)
+                    } else {
+                        format!("{} that your party has left", areas.inline)
+                    };
                     write!(
                         f,
-                        "{} of {} the party has left {} not brought over. The original game runs those when the party returns. ",
-                        n(*left, "pending event", "pending events"),
-                        the_modules(modules),
-                        verb(*left, "was", "were"),
+                        "{} waiting in {left_areas}.{} The import did not bring {} over, and the original game would run {} when your party returns. ",
+                        n(*left, "scripted event was", "scripted events were"),
+                        areas.after,
+                        verb(*left, "it", "them"),
+                        verb(*left, "it", "them"),
                     )?;
                 }
                 write!(
                     f,
-                    "A timed event that was about to happen, such as a reinforcement wave, may not happen. Saving in a quiet place avoids this."
+                    "A timed event that was about to happen, such as a wave of reinforcements, may not happen. Saving in a quiet place avoids this."
                 )
             }
-            FloorItems { count, modules } => write!(
-                f,
-                "{} on the floor of {} {} gone.",
-                n(*count, "item lying", "items lying"),
-                the_modules(modules),
-                verb(*count, "is", "are"),
-            ),
+            FloorItems { count, modules } => {
+                let areas = Areas::of(names, modules);
+                write!(
+                    f,
+                    "{} on the floor in {} {} gone.{}",
+                    n(*count, "item that lay", "items that lay"),
+                    areas.inline,
+                    verb(*count, "is", "are"),
+                    areas.after,
+                )
+            }
             Unmade {
                 count,
                 modules,
                 tags,
-            } => write!(
-                f,
-                "{} that scripts made in {} {} left out, because kjk's install has no template with {} tag. The {} {}.",
-                n(*count, "object", "objects"),
-                the_modules(modules),
-                verb(*count, "was", "were"),
-                verb(*count, "its", "their"),
-                verb(tags.len(), "tag is", "tags are"),
-                listed(tags),
-            ),
-            MissingModules { by, modules } => {
-                let one = modules.len() == 1;
+            } => {
+                let areas = Areas::of(names, modules);
                 write!(
                     f,
-                    "{} {} left out, because kjk's install does not have {}.",
-                    capital(&the_modules(modules)),
-                    verb(modules.len(), "was", "were"),
-                    verb(modules.len(), "it", "them"),
-                )?;
+                    "The game's scripts had made {} in {} that kjk's install has no file for, so the import left {} out.{}{}",
+                    n(*count, "object", "objects"),
+                    areas.inline,
+                    verb(*count, "it", "them"),
+                    areas.after,
+                    first_names(tags, "tags"),
+                )
+            }
+            MissingModules { by, modules } => {
+                let one = modules.len() == 1;
+                let list: Vec<String> = modules
+                    .iter()
+                    .map(|module| names.area_and_module(module))
+                    .collect();
+                let named = modules.iter().any(|module| names.knows_area(module));
+                match (one, named) {
+                    (true, true) => write!(
+                        f,
+                        "Your party has been to {}, an area that kjk's install does not have.",
+                        listed(&list)
+                    )?,
+                    (true, false) => write!(
+                        f,
+                        "Your party has been to an area that kjk's install does not have. The save knows it only by its code, {}.",
+                        listed(&list)
+                    )?,
+                    (false, true) => write!(
+                        f,
+                        "Your party has been to {} areas that kjk's install does not have. They are {}.",
+                        modules.len(),
+                        listed(&list)
+                    )?,
+                    (false, false) => write!(
+                        f,
+                        "Your party has been to {} areas that kjk's install does not have. The save knows them only by their codes, which are {}.",
+                        modules.len(),
+                        listed(&list)
+                    )?,
+                }
+                write!(f, " The import left out what happened there.")?;
                 match by {
                     Some(by) => write!(
                         f,
-                        " {} from {}. To keep what the party did there, {}",
-                        if one { "It comes" } else { "They come" },
+                        " {} from {}. To keep what your party did there, {}",
+                        if one {
+                            "The area comes"
+                        } else {
+                            "These areas come"
+                        },
                         by.name(),
                         install_advice(*by)
                     ),
                     None => write!(
                         f,
-                        " A mod that the save's game had probably added {}. To keep what the party did there, install that mod into the game folder kjk uses, then import the save again.",
+                        " A mod that the game of your save had probably added {}. To keep what your party did there, install that mod into the game folder kjk uses, then import the save again.",
                         verb(modules.len(), "it", "them"),
                     ),
                 }
             }
             LeftCreatures { count } => write!(
                 f,
-                "{} in modules the party has left {} hurt, had moved or had changed sides. kjk does not keep this for a module the party has left, so {} {} at {} place with full health and on {} first side.",
+                "{} in areas your party has left {} hurt, had moved or had changed sides. kjk does not keep this for an area your party has left, so {} with full health and on {} original side when your party returns.",
                 n(*count, "creature", "creatures"),
                 verb(*count, "was", "were"),
-                verb(*count, "the creature", "these creatures"),
-                verb(*count, "stands", "stand"),
-                verb(*count, "its", "their"),
+                verb(
+                    *count,
+                    "the creature stands at its place",
+                    "these creatures stand at their places"
+                ),
                 verb(*count, "its", "their"),
             ),
             LeftFlags { count, flags } => write!(
                 f,
-                "{} in modules the party has left had flags that scripts had changed. The flags say {}. kjk does not keep these flags for a creature in a module the party has left, so {} {} the flags of {} template when the party returns.",
+                "For {} in areas your party has left, scripts had changed {}. kjk does not keep these changes for an area your party has left, so {} as the area first placed {} when your party returns.",
                 n(*count, "creature", "creatures"),
                 listed(flags),
-                verb(*count, "the creature", "these creatures"),
-                verb(*count, "has", "have"),
-                verb(*count, "its", "their"),
+                verb(*count, "the creature will be", "these creatures will be"),
+                verb(*count, "it", "them"),
             ),
             CreatureItems { count } => write!(
                 f,
-                "{} carried items of {} own in the save. kjk gives every creature the items of its template, so what {} {} and {} may differ.",
+                "{} carried items of {} own in your save. In kjk, every creature starts with the items of its template, so what {} and {} may differ.",
                 n(*count, "creature", "creatures"),
                 verb(*count, "its", "their"),
-                verb(*count, "the creature", "these creatures"),
-                verb(*count, "carries", "carry"),
+                verb(*count, "the creature carries", "these creatures carry"),
                 verb(*count, "drops", "drop"),
             ),
             EncounterMemory { count, resetting } => {
                 write!(
                     f,
-                    "{} {} who last entered and left {}.",
+                    "{} {} which creatures last walked in and out of {}. An encounter is a spot where enemies appear when your party comes near.",
                     n(*count, "encounter", "encounters"),
                     verb(*count, "forgets", "forget"),
                     verb(*count, "it", "them"),
@@ -793,25 +1000,30 @@ impl fmt::Display for Fact {
                 }
                 Ok(())
             }
-            Swoop => write!(f, "The swoop race records start empty."),
-            Calendar => write!(f, "The game's date and time of day start again."),
-            Logs => write!(f, "The message logs and the conversation log start empty."),
+            Swoop => write!(f, "Your swoop race records start empty."),
+            Calendar => write!(
+                f,
+                "The game's date and time of day start again from the beginning."
+            ),
+            Logs => write!(f, "The message log and the conversation log start empty."),
             Movies { count } => write!(
                 f,
-                "{} before arriving in the module will not play.",
-                n(*count, "movie that plays", "movies that play"),
+                "This autosave would play {} before your party arrives, and kjk will not play {}.",
+                n(*count, "movie", "movies"),
+                verb(*count, "it", "them"),
             ),
             SideDeck => write!(
                 f,
-                "The pazaak side deck was not brought over. The player picks a side deck again before the next match."
+                "Your pazaak side deck was not brought over. You pick a side deck again before your next match."
             ),
             PendingMessages => write!(
                 f,
-                "Messages and sounds that waited to be shown, such as an XP gain or a new journal entry, will not be shown."
+                "Messages and sounds that were waiting to be shown, such as an XP gain or a new journal entry, will not be shown."
             ),
             LostUpgrades { tag, count } => write!(
                 f,
-                "The item {tag} had {} fitted, but kjk's template of it takes no upgrades. The upgrades were left out.",
+                "The item \"{}\" had {} fitted, but kjk's version of this item takes no upgrades, so the import left the upgrades out.",
+                names.item(tag),
                 n(*count, "upgrade", "upgrades"),
             ),
             MapWidth {
@@ -820,16 +1032,37 @@ impl fmt::Display for Fact {
                 install,
             } => write!(
                 f,
-                "The map of the module {module} is {saved} cells wide in the save and {install} in kjk's install. The map starts unexplored."
+                "The map of {} is {saved} squares wide in your save and {install} squares wide in kjk's install, so the map of this area starts unexplored.",
+                names.area(module)
             ),
             Combat => write!(
                 f,
-                "The save was made in combat. The enemies will be back at their places and on full alert."
+                "Your save was made in combat. The enemies will be back at their places and on full alert."
             ),
-            MissingRow { table, row, of } => write!(
-                f,
-                "Row {row} of {table}.2da, used by {of}, is not in kjk's install. It was left out. The install may have a mod that the save's game did not have, or the reverse."
-            ),
+            MissingRow { table, row, of } => {
+                let (thing, kept) = match *table {
+                    "classes" => ("class", false),
+                    "feat" => ("feat", false),
+                    "spells" => ("Force power", false),
+                    "appearance" => ("look", true),
+                    "portraits" => ("portrait", true),
+                    _ => ("row", false),
+                };
+                write!(
+                    f,
+                    "{} has a {thing} that kjk's install does not have (row {row} of {table}.2da), so the import ",
+                    capital(of)
+                )?;
+                if kept {
+                    write!(f, "used the {thing} in row 0 instead.")?;
+                } else {
+                    write!(f, "left it out.")?;
+                }
+                write!(
+                    f,
+                    " kjk's install may have a mod that the game of your save did not have, or the other way around."
+                )
+            }
             SaveMod {
                 by,
                 version,
@@ -838,23 +1071,23 @@ impl fmt::Display for Fact {
             } => {
                 write!(
                     f,
-                    "The save's game had {}, and kjk's install does not have it.",
+                    "The game that made your save had {}, and kjk's install does not have it.",
                     with_version(by.name(), *version)
                 )?;
                 if !globals.is_empty() {
                     write!(
                         f,
-                        " The save has {} of {}, which {} left out.{}",
-                        n(globals.len(), "global", "globals"),
+                        " Your save has {} of {}, and the import left {} out.{}",
+                        n(globals.len(), "global variable", "global variables"),
                         by.short(),
-                        verb(globals.len(), "was", "were"),
+                        verb(globals.len(), "it", "them"),
                         named_globals(globals)
                     )?;
                 }
                 if !renamed.is_empty() {
                     write!(
                         f,
-                        " {} renames {} of the game's own globals, so the save lacks them, and they start unset.{}",
+                        " {} renames {} of the game's own global variables, so your save lacks them, and they start unset.{}",
                         by.short(),
                         renamed.len(),
                         named_globals(renamed)
@@ -874,23 +1107,23 @@ impl fmt::Display for Fact {
             } => {
                 write!(
                     f,
-                    "kjk's install has {}, and the save does not show it.",
+                    "kjk's install has {}, and your save does not show it.",
                     with_version(by.name(), *version)
                 )?;
                 match (by, version) {
                     (Known::K1cp, Version::K1cpSince110) => write!(
                         f,
-                        " The save lacks the global {}, which K1CP added in version 1.10.0, so the save's game had no K1CP or a version older than 1.10.0. The global starts unset.",
+                        " Your save lacks the global variable {}, which K1CP added in version 1.10.0, so the game that made your save had no K1CP or a version older than 1.10.0. The global variable starts unset.",
                         crate::mods::K1CP_XOR_SPAWNED
                     )?,
                     (Known::K1cp, _) => write!(
                         f,
-                        " K1CP before version 1.10.0 adds no global, and none of the modules the save keeps names one of K1CP's scripts, templates or objects, so the save's game may not have had it."
+                        " K1CP before version 1.10.0 adds no global variable, and none of the areas in your save names one of K1CP's scripts, templates or objects, so the game that made your save may not have had it."
                     )?,
                     _ if *globals > 0 => write!(
                         f,
-                        " The save lacks {} of {}, and {} unset.",
-                        n(*globals, "global", "globals"),
+                        " Your save lacks {} of {}, and {} unset.",
+                        n(*globals, "global variable", "global variables"),
                         by.short(),
                         verb(*globals, "it starts", "they start"),
                     )?,
@@ -898,7 +1131,7 @@ impl fmt::Display for Fact {
                 }
                 write!(
                     f,
-                    " What {} adds or changes before the save's point in the story will not happen.",
+                    " What {} adds or changes before your save's point in the story will not happen.",
                     by.short()
                 )?;
                 if *by == Known::Tslrcm {
@@ -915,15 +1148,15 @@ impl fmt::Display for Fact {
             } => {
                 write!(
                     f,
-                    "The save's game had {}, and kjk's install has {}.",
+                    "The game that made your save had {}, and kjk's install has {}.",
                     with_version(by.name(), *save),
                     with_version("it", *install)
                 )?;
                 if !unset.is_empty() {
                     write!(
                         f,
-                        " The save lacks {} of {} that kjk's install declares, and {} unset.{}",
-                        n(unset.len(), "global", "globals"),
+                        " Your save lacks {} of {} that kjk's install has, and {} unset.{}",
+                        n(unset.len(), "global variable", "global variables"),
                         by.short(),
                         verb(unset.len(), "it starts", "they start"),
                         named_globals(unset)
@@ -932,10 +1165,10 @@ impl fmt::Display for Fact {
                 if !left_out.is_empty() {
                     write!(
                         f,
-                        " kjk's install lacks {} of {} that the save has, and {} left out.{}",
-                        n(left_out.len(), "global", "globals"),
+                        " kjk's install lacks {} of {} that your save has, and the import left {} out.{}",
+                        n(left_out.len(), "global variable", "global variables"),
                         by.short(),
-                        verb(left_out.len(), "it was", "they were"),
+                        verb(left_out.len(), "it", "them"),
                         named_globals(left_out)
                     )?;
                 }
@@ -946,27 +1179,36 @@ impl fmt::Display for Fact {
             }
             ModsMatch { by, version } => write!(
                 f,
-                "The save's game and kjk's install both have {}.",
+                "The game that made your save and kjk's install both have {}.",
                 with_version(by.name(), *version)
             ),
             UnknownInstallGlobals { count } => write!(
                 f,
-                "kjk's install declares {} that the save lacks and that no mod the import knows adds. The install probably has a mod that the save's game did not have. {} unset.",
-                n(*count, "global", "globals"),
-                verb(*count, "The global starts", "These globals start"),
+                "kjk's install has {} that your save lacks and that no mod the import knows adds. kjk's install probably has a mod that the game of your save did not have. {} unset.",
+                n(*count, "global variable", "global variables"),
+                verb(
+                    *count,
+                    "The global variable starts",
+                    "These global variables start"
+                ),
             ),
             ModPlacements { by, modules, count } => {
-                let mod_name = match by {
-                    Some(by) => by.name().to_string(),
-                    None => "a mod that the import does not know".to_string(),
+                let (name, short) = match by {
+                    Some(by) => (by.name(), by.short()),
+                    None => ("a mod that the import does not know", "the mod"),
                 };
+                let areas = Areas::of(names, modules);
+                let one = names.area_count(modules) == 1;
                 write!(
                     f,
-                    "{} in kjk's install added or changed {} in {}. The save's game did not have the mod's version of {}, so none of these placements counts as destroyed.",
-                    capital(&mod_name),
-                    n(*count, "placement", "placements"),
-                    the_modules(modules),
-                    verb(modules.len(), "this module", "these modules"),
+                    "{} in kjk's install adds or changes {} in {}.{} The game that made your save did not have {short}'s version of {}, so you will find {} there as {short} places {}.",
+                    capital(name),
+                    n(*count, "object", "objects"),
+                    areas.inline,
+                    areas.after,
+                    if one { "this area" } else { "these areas" },
+                    verb(*count, "this object", "these objects"),
+                    verb(*count, "it", "them"),
                 )
             }
         }
@@ -983,11 +1225,21 @@ pub struct Report {
     /// Why the import is refused; none when it may go on.
     pub refusal: Option<Refusal>,
     pub facts: Vec<Fact>,
+    /// What a player knows the things of the facts by.
+    pub names: Names,
 }
 
 impl Report {
     pub fn push(&mut self, fact: Fact) {
         self.facts.push(fact);
+    }
+
+    /// `fact`, a fact of this report, as a line for the player.
+    pub fn line<'a>(&'a self, fact: &'a Fact) -> Line<'a> {
+        Line {
+            fact,
+            names: &self.names,
+        }
     }
 
     /// Records that a copy of the item `tag` has no template. Copies with
@@ -1074,7 +1326,7 @@ impl fmt::Display for Report {
             writeln!(f, "{}", group.title())?;
             for fact in facts {
                 let mark = if fact.warning() { "Warning. " } else { "" };
-                writeln!(f, "- {mark}{fact}")?;
+                writeln!(f, "- {mark}{}", self.line(fact))?;
             }
         }
         Ok(())

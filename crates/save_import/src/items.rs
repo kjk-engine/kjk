@@ -52,14 +52,17 @@ impl Items<'_, '_> {
         slot: Option<u8>,
         report: &mut Report,
     ) -> Option<StoryItem> {
+        let saved_name = self.install.text(item.name.as_ref());
         let Some(resolved) = self.index.resolve(item) else {
             report.unknown_item(
-                text(item.name.as_ref()).unwrap_or_else(|| item.tag.clone()),
+                saved_name.unwrap_or_else(|| item.tag.clone()),
                 &item.tag,
                 item.plot,
             );
             return None;
         };
+        let name = saved_name.or_else(|| self.install.item_name(&resolved.template));
+        report.names.name_item(&item.tag, name);
         if let Found::Tie(others) = &resolved.found {
             report.tie(&item.tag, &resolved.template, others);
         }
@@ -117,16 +120,17 @@ impl Items<'_, '_> {
                 template = recolour;
             }
         }
+        let item_name = report.names.item(&item.tag);
         let stack = clamp(
             report,
-            || format!("The stack of the item {}", item.tag),
+            || format!("The stack size of the item \"{item_name}\""),
             item.stack_size,
             1,
             i64::from(u16::MAX),
         );
         let charges = clamp(
             report,
-            || format!("The charges of the item {}", item.tag),
+            || format!("The charges of the item \"{item_name}\""),
             item.charges,
             0,
             i64::from(u8::MAX),

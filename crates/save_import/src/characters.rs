@@ -8,7 +8,7 @@ use fmt_odyssey::save::{Creature, Locals, Numbered, PartyTable, SaveGame};
 use rules::rows::Table;
 use saves::story::{CreatureFlags, Flag, StoryCharacter, StoryItem, StoryPuppet};
 
-use crate::install::Install;
+use crate::install::{CreatureTemplate, Install};
 use crate::items::{Items, clamp, text};
 use crate::report::{Fact, Report};
 use crate::templates::{self, Kin};
@@ -175,10 +175,11 @@ pub(crate) fn character(
     report: &mut Report,
 ) -> StoryCharacter {
     let raw = &creature.raw;
-    let byte = |label: &str, report: &mut Report| {
+    // `label` is the field, and `words` name it for the report.
+    let byte = |label: &str, words: &str, report: &mut Report| {
         clamp(
             report,
-            || format!("{label} of {who}"),
+            || format!("{words} of {who}"),
             raw.int(label).unwrap_or(0),
             0,
             255,
@@ -189,12 +190,20 @@ pub(crate) fn character(
         .iter()
         .map(|&(_, levels)| u32::from(levels))
         .sum::<u32>();
-    let abilities = ["Str", "Dex", "Con", "Int", "Wis", "Cha"].map(|label| byte(label, report));
+    let abilities = [
+        ("Str", "The strength"),
+        ("Dex", "The dexterity"),
+        ("Con", "The constitution"),
+        ("Int", "The intelligence"),
+        ("Wis", "The wisdom"),
+        ("Cha", "The charisma"),
+    ]
+    .map(|(label, words)| byte(label, words, report));
     let mut skills = [0u8; 8];
     for (rank, skill) in skills.iter_mut().zip(raw.list("SkillList")) {
         *rank = clamp(
             report,
-            || format!("A skill of {who}"),
+            || format!("A skill rank of {who}"),
             skill.int("Rank").unwrap_or(0),
             0,
             255,
@@ -233,7 +242,7 @@ pub(crate) fn character(
             who,
             report,
         ),
-        gender: byte("Gender", report),
+        gender: byte("Gender", "The gender", report),
         portrait: row_of(
             raw.int("PortraitId"),
             install.tables.portraits,
@@ -249,7 +258,7 @@ pub(crate) fn character(
         powers,
         max_hp: clamp(
             report,
-            || format!("The most hit points of {who}"),
+            || format!("The maximum hit points of {who}"),
             creature.hit_points.max,
             0,
             i64::from(u16::MAX),
@@ -264,7 +273,7 @@ pub(crate) fn character(
             * 100,
         max_fp: clamp(
             report,
-            || format!("The most Force points of {who}"),
+            || format!("The maximum Force points of {who}"),
             max_fp,
             0,
             i64::from(u16::MAX),
@@ -363,9 +372,28 @@ fn companion_file(numbered: &[Numbered], number: u8) -> Result<&Creature, String
         Some(Numbered {
             creature: Err(error),
             ..
-        }) => Err(format!("its file does not read ({error})")),
-        None => Err("the save has no file for it".to_string()),
+        }) => Err(format!(
+            "the save's file of this character does not read ({error})"
+        )),
+        None => Err("the save has no file of this character".to_string()),
     }
+}
+
+/// Why a companion or puppet is left out when no template of the install
+/// has its tag, as the end of a sentence.
+fn no_template(creature: &Creature) -> String {
+    format!(
+        "kjk's install has no character with the tag of this one ({})",
+        creature.tag
+    )
+}
+
+/// What the report calls the companion or puppet `creature`, whose
+/// template is `template`: its name in the save, else its template's.
+fn named(install: &Install, creature: &Creature, template: &CreatureTemplate) -> Option<String> {
+    install
+        .creature_name(creature)
+        .or_else(|| (!template.name.is_empty()).then(|| template.name.clone()))
 }
 
 /// The party of `party`, `game`'s companions and puppets, with `player`
@@ -413,7 +441,7 @@ pub(crate) fn party(
         // No template places the player's character, so every flag it
         // starts with is the same as on a creature no template sets.
         flags: crate::flags::changed(&player.raw, CreatureFlags::default()),
-        ..character(player, install, "the player character", report)
+        ..character(player, install, "your character", report)
     };
     out.hold("player0".to_string(), player, items, report);
     let mut companions = 0;
@@ -425,7 +453,10 @@ pub(crate) fn party(
             continue;
         }
         let file = if switched == Some(number) {
-            controlled.ok_or("the save has no body for it".to_string())
+            controlled.ok_or(
+                "you were playing as this companion, and the save has no record of this companion in the area"
+                    .to_string(),
+            )
         } else {
             companion_file(&game.companions, number)
         };
@@ -440,14 +471,20 @@ pub(crate) fn party(
                 continue;
             }
         };
+        if let Some(name) = install.creature_name(creature) {
+            report.names.companions.insert(number, name);
+        }
         let Some((template, kin)) = templates::companion(install, creature, visited) else {
             report.push(Fact::CompanionLeftOut {
                 npc: number,
                 tag: creature.tag.clone(),
-                why: "no creature template of kjk's install has its tag".to_string(),
+                why: no_template(creature),
             });
             continue;
         };
+        if let Some(name) = named(install, creature, &template) {
+            report.names.companions.insert(number, name);
+        }
         if kin == Kin::TagOnly {
             report.push(Fact::CompanionTemplate {
                 npc: number,
@@ -462,7 +499,7 @@ pub(crate) fn party(
                 module: module.clone(),
             });
         }
-        let who = format!("companion {number} ({})", creature.tag);
+        let who = report.names.companion(number);
         // A companion in play keeps every flag. kjk keeps only the flags of
         // the sheet for a companion away from the party.
         let in_play = members.contains(&number) || switched == Some(number);
@@ -532,13 +569,16 @@ pub(crate) fn party(
     }
     player_character.leader = out.leader == "player0";
     out.characters.insert(0, player_character);
-    report.push(Fact::Companions {
-        available: companions,
-        members: out
-            .characters
+    let npcs = |member: bool| -> Vec<u8> {
+        out.characters
             .iter()
-            .filter(|character| character.npc.is_some() && character.member)
-            .count(),
+            .filter(|character| !member || character.member)
+            .filter_map(|character| character.npc)
+            .collect()
+    };
+    report.push(Fact::Companions {
+        available: npcs(false),
+        members: npcs(true),
     });
     if companions > 0 {
         report.push(Fact::CompanionXp);
@@ -593,13 +633,19 @@ fn puppets(
                 continue;
             }
         };
+        if let Some(name) = install.creature_name(creature) {
+            report.names.puppets.insert(number, name);
+        }
         let Some((template, _)) = templates::companion(install, creature, visited) else {
             report.push(Fact::PuppetLeftOut {
                 number,
-                why: "no creature template of kjk's install has its tag".to_string(),
+                why: no_template(creature),
             });
             continue;
         };
+        if let Some(name) = named(install, creature, &template) {
+            report.names.puppets.insert(number, name);
+        }
         out.push(StoryPuppet {
             number,
             template: template.template,

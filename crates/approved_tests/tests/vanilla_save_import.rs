@@ -214,6 +214,7 @@ impl Setup {
             appearance: Some(appearance),
             faction: Some(faction),
             flags: CreatureFlags::default(),
+            name: String::new(),
         };
         shelf.creatures = vec![
             creature("p_comp0", "comp0", 7, 0),
@@ -1074,8 +1075,8 @@ fn items_and_equipment() {
             }]
         );
         assert_eq!(
-            unknown[0].to_string(),
-            "The item \"plot_thing\" (plot_thing) has no template in kjk's install. Both copies of it were left out. It is a plot item, so a quest may need it."
+            translation.report.line(unknown[0]).to_string(),
+            "kjk's install has no item with the tag plot_thing, so the import left out both copies of it. It is a plot item, so a quest may need it."
         );
         assert!(facts.iter().any(|fact| matches!(
             fact,
@@ -1222,8 +1223,8 @@ fn item_templates_and_ties() {
         }]
     );
     assert_eq!(
-        ties[0].to_string(),
-        "Several templates fit the item datapad_x. The copies differ, and each copy was given the template that fits it best. The templates pad_b of the module 202bbb and pad_a of the module 201aaa were chosen."
+        report.line(&ties[0]).to_string(),
+        "The copies of the item \"datapad_x\" in your save are not all the same, and kjk's install has 2 different items that match them. The import gave each copy the item most like it, so their properties or their value may differ from the copies in your save (the import chose pad_b of 202bbb and pad_a of 201aaa)."
     );
 }
 
@@ -2304,7 +2305,7 @@ fn mods_compared() {
         assert_eq!(report.warnings().any(about_mods), case.warned, "{what}");
         for fact in &facts {
             if let Some(by) = named_mod(fact) {
-                assert!(fact.to_string().contains(by.name()), "{what}");
+                assert!(report.line(fact).to_string().contains(by.name()), "{what}");
             }
         }
         let text = report.to_string();
@@ -2359,12 +2360,15 @@ fn refused_in_a_module_of_a_mod() {
             refusal,
             Some(Refusal::MissingModule {
                 module: module.into(),
+                area: Some("Test area".into()),
                 by,
                 needs,
             }),
             "{what}"
         );
+        // The refusal names the area as the save's information file does.
         let text = refusal.map_or(String::new(), |refusal| refusal.to_string());
+        assert!(text.contains("Test area"), "{what}: {text}");
         for known in by.into_iter().chain(needs) {
             assert!(text.contains(known.name()), "{what}: {text}");
         }

@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use asset_odyssey::module::Source;
 use fmt_odyssey::ResType;
-use fmt_odyssey::gff::{Gff, GffStruct};
+use fmt_odyssey::gff::{Gff, GffStruct, LocString};
+use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
 use rules::rows::RowMaps;
 use saves::story::CreatureFlags;
@@ -95,6 +96,9 @@ pub struct CreatureTemplate {
     /// its module in `module`.
     pub template: String,
     pub module: Option<String>,
+    /// The creature's first and last names, as the talk table gives them;
+    /// empty where it has none.
+    pub name: String,
     pub tag: String,
     pub conversation: String,
     pub appearance: Option<u16>,
@@ -167,12 +171,19 @@ pub trait Library: Send + Sync {
     /// For each resref of `restype` that only modules' own archives hold,
     /// the first module by name that holds it.
     fn owners(&self, restype: ResType) -> BTreeMap<String, String>;
+    /// The name of module `name`'s area, as the game shows it, such as
+    /// "Endar Spire - Command Module". `None` where the install has no
+    /// such module or its area has no name.
+    fn area_name(&self, _name: &str) -> Option<String> {
+        None
+    }
 }
 
 /// What the import reads once and keeps.
 #[derive(Default)]
 struct Kept {
     modules: BTreeMap<String, Arc<Result<ModuleFacts, String>>>,
+    area_names: BTreeMap<String, Option<String>>,
     own_items: BTreeMap<String, Arc<Catalog>>,
     own_creatures: BTreeMap<String, Arc<Vec<CreatureTemplate>>>,
     own_objects: BTreeMap<String, Arc<Vec<ObjectTemplate>>>,
@@ -201,6 +212,8 @@ pub struct Install {
     /// What the install shows of its mods besides its globals and its
     /// modules (`mods::Fingerprint::of_install`).
     pub sources: Sources,
+    /// The install's talk table, which names items, creatures and areas.
+    pub talk: Option<Arc<Tlk>>,
     library: Box<dyn Library>,
     kept: Mutex<Kept>,
     creatures: OnceLock<Vec<CreatureTemplate>>,
@@ -235,6 +248,7 @@ impl Install {
             tables,
             bags: Vec::new(),
             sources: Sources::default(),
+            talk: None,
             library,
             kept: Mutex::new(Kept::default()),
             creatures: OnceLock::new(),
@@ -307,6 +321,7 @@ impl Install {
                 .filter(|name| crate::mods::Known::by_prefix(game, name).is_some())
                 .collect(),
         };
+        let talk = base.talk.get();
         let install = Install::new(
             game,
             session::global_catalog(&source),
@@ -321,8 +336,46 @@ impl Install {
         Ok(Install {
             bags,
             sources,
+            talk,
             ..install
         })
+    }
+
+    /// The text of `name` as the game shows it: its own text, else its
+    /// entry in the install's talk table. `None` where it has neither.
+    pub fn text(&self, name: Option<&LocString>) -> Option<String> {
+        text(name, self.talk.as_deref())
+    }
+
+    /// A creature's first and last names, as the game shows them. `None`
+    /// where it has neither.
+    pub fn creature_name(&self, creature: &fmt_odyssey::save::Creature) -> Option<String> {
+        let name = full_name(
+            self.text(creature.first_name.as_ref()),
+            self.text(creature.last_name.as_ref()),
+        );
+        (!name.is_empty()).then_some(name)
+    }
+
+    /// The name of the item that template `template` makes, as the talk
+    /// table gives it.
+    pub fn item_name(&self, template: &str) -> Option<String> {
+        let facts = crate::build::item_facts(self, template)?;
+        let talk = self.talk.as_deref()?;
+        talk_text(talk, facts.name)
+    }
+
+    /// The name of module `name`'s area, such as "Endar Spire - Command
+    /// Module", read once. `None` where the install does not name it.
+    pub fn area_name(&self, name: &str) -> Option<String> {
+        if let Some(kept) = self.kept().area_names.get(name) {
+            return kept.clone();
+        }
+        let read = self.library.area_name(name);
+        self.kept()
+            .area_names
+            .insert(name.to_string(), read.clone());
+        read
     }
 
     /// The known mods the install has, and the evidence for each.
@@ -676,6 +729,47 @@ impl Library for Disk {
     fn owners(&self, restype: ResType) -> BTreeMap<String, String> {
         self.base.module_owners(&self.index, restype)
     }
+
+    /// The `Name` of the module's entry area, else the module's own
+    /// `Mod_Name`.
+    fn area_name(&self, name: &str) -> Option<String> {
+        let resolver = self.opened(name).ok()?;
+        let source = Files(&resolver);
+        let talk = resolver.talk.get();
+        let ifo = read_gff(&source, "module", ResType::IFO)?;
+        let named = |text| crate::names::area_name(text, name);
+        ifo.resref("Mod_Entry_Area")
+            .and_then(|area| read_gff(&source, &area, ResType::ARE))
+            .and_then(|are| named(text(are.locstring("Name"), talk.as_deref())))
+            .or_else(|| named(text(ifo.locstring("Mod_Name"), talk.as_deref())))
+    }
+}
+
+/// The text of `name` as the game shows it: its first string of its own,
+/// else its entry in `talk`. `None` where it has neither, or only blanks.
+pub(crate) fn text(name: Option<&LocString>, talk: Option<&Tlk>) -> Option<String> {
+    let name = name?;
+    name.strings
+        .first()
+        .map(|(_, bytes)| fmt_odyssey::code_page(bytes))
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| talk_text(talk?, name.strref))
+}
+
+/// Entry `strref` of `talk`, where it has text.
+fn talk_text(talk: &Tlk, strref: u32) -> Option<String> {
+    let text = fmt_odyssey::code_page(talk.text(strref)?);
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// A first and a last name as one, as the game shows a creature's name.
+pub(crate) fn full_name(first: Option<String>, last: Option<String>) -> String {
+    match (first, last) {
+        (Some(first), Some(last)) => format!("{first} {last}"),
+        (Some(name), None) | (None, Some(name)) => name,
+        (None, None) => String::new(),
+    }
 }
 
 /// Creature template `name` as `source` has it, of `module`'s own archives
@@ -686,9 +780,12 @@ fn creature_template(
     module: Option<&str>,
 ) -> Option<CreatureTemplate> {
     let root = read_gff(source, name, ResType::UTC)?;
+    let talk = source.talk();
+    let named = |label: &str| text(root.locstring(label), talk.as_deref());
     Some(CreatureTemplate {
         template: name.to_ascii_lowercase(),
         module: module.map(str::to_string),
+        name: full_name(named("FirstName"), named("LastName")),
         tag: lower_text(&root, "Tag"),
         conversation: lower_text(&root, "Conversation"),
         appearance: small(root.int("Appearance_Type")),

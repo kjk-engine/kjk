@@ -641,6 +641,12 @@ These facts come from K1CP 1.10.0's `changes.ini`.
 
 The 221 saves of file 2180 have the unmodded global list. They were therefore made with a K1CP older than 1.10.0.
 
+Phase 6 found another sign of K1CP that every version leaves. K1CP names its own scripts and templates, and the tags of the objects it adds, with the prefix `cp_`, such as the tag `cp_ebo41_wallcmp`. A module that a save keeps names these in its `Module.ifo`, `.git` and `.are` when the save's game had K1CP's version of that module. So a save older than 1.10.0 shows K1CP when one of its kept modules names a resource or a tag that starts with `cp_`.
+
+- 199 of the 221 saves of file 2180 show K1CP this way. The other 22 keep no module that names one.
+- No save of the other K1 collections names a `cp_` resource or tag.
+- kjk's install shows K1CP by the `cp_` scripts in its override folder.
+
 ### K1R
 
 These facts come from K1R 1.2's archive.
@@ -654,6 +660,22 @@ These facts come from K1R 1.2's archive.
 - K1R installs 41 whole module archives. Three of them are new modules: `tar_m03ac`, `stunt_56b` and `k1r_paztourney`. It patches 24 module archives, among them the game's own `tar_m10ab`.
 
 The owner's damaged K1 quicksave matches K1R 1.2 exactly: it has the 53 added globals, the 6 renamed ones, and lacks the 6 the renaming removes. The single saves of files 1667 and 771 have an older K1R. They have `K1R_CRA_CRYST`, and their `K1R_JOLEE_FIGHT` is a boolean.
+
+### Which version of a module the save's game had
+
+A save's game can have a mod and still keep the original version of a module. This happens when the player visited the module before installing the mod. The game then loads the module's saved state and never reads the mod's version. The global names show only that the game had the mod, so phase 6 looks at each kept module's `.git` as well.
+
+A mod that replaces a module often puts new doors, placeables, waypoints, stores and encounters where the original game has none. These objects do not move. When the save's game had the mod's version of the module, they stand in the save's `.git` at the mod's places. When it had the original version, they are not there.
+
+- Over the public saves, a module of the mod's version has at least 85% of these objects at their places.
+- A module of the original game, or of an older version of the mod, has at most 40% of them.
+- The import counts a module as the mod's version when at least half of them stand at their places.
+- Triggers are left out of this count, because many scripts destroy their trigger once it fires.
+- A module where the mod put no such object counts as the mod's version when the save's globals show the mod.
+
+### Where an object's tag comes from
+
+A `.git` entry has a `Tag` field, but the game does not always use it. Only a waypoint takes its tag from the module's `.git` entry, and in KOTOR 2 a door does too. Every other object takes its tag from its template, whatever its entry writes. To compare a save's objects with the original game's placements, the import therefore reads the tag from the `.git` entry only for waypoints, and for doors in KOTOR 2. For every other object it compares the template and the place.
 
 ## Special cases among the downloads
 

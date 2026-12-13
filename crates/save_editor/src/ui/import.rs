@@ -563,6 +563,9 @@ fn footer(
                 .color(GREEN)
                 .strong(),
             );
+            if !written.notes.is_empty() {
+                ui.label(RichText::new(save_import::build::NOTES_HEADING).small());
+            }
             egui::ScrollArea::vertical()
                 .id_salt("import notes")
                 .max_height(120.0)
@@ -606,7 +609,7 @@ fn report(ui: &mut egui::Ui, report: &save_import::Report) {
         .default_open(true)
         .show(ui, |ui| {
             for fact in facts {
-                let text = fact.to_string();
+                let text = report.line(fact).to_string();
                 if fact.warning() {
                     ui.label(RichText::new(format!("! {text}")).color(AMBER));
                 } else {

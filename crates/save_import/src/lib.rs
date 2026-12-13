@@ -18,11 +18,12 @@ mod items;
 pub mod maps;
 pub mod mods;
 pub mod modules;
+pub mod names;
 mod party;
 pub mod report;
 pub mod templates;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use fmt_odyssey::save::{Creature, ModuleArchive, VanillaSave};
 use saves::story::{STORY_SCHEMA, Story, StoryHints, StoryPlace};
@@ -33,8 +34,9 @@ use vfs::Game;
 pub use install::{
     CreatureTemplate, Install, Library, ModuleFacts, ObjectTemplate, Placed, TableRows,
 };
+pub use names::Names;
 pub use party::PAZAAK_CARDS;
-pub use report::{Fact, Group, Refusal, Report};
+pub use report::{Fact, Group, Line, Refusal, Report};
 
 /// What is added to the name of a save imported from KOTOR, to show it was
 /// imported.
@@ -168,15 +170,77 @@ pub fn translate(save: &VanillaSave, install: &Install) -> Translation {
         out.story = Story::default();
         out.explored.clear();
     }
+    name_areas(save, install, &mut out.report);
     out
 }
 
-/// Why a part the game cannot go on without did not read.
+/// The modules whose areas the facts of `report` speak of.
+fn mentioned(report: &Report) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for fact in &report.facts {
+        let (one, more): (Option<&String>, &[String]) = match fact {
+            Fact::CompanionModuleTemplate { module, .. }
+            | Fact::PartlyReset { module, .. }
+            | Fact::Arrival { module, .. }
+            | Fact::ModuleLeftOut { module, .. }
+            | Fact::MapWidth { module, .. } => (Some(module), &[]),
+            Fact::Events {
+                module, modules, ..
+            } => (Some(module), modules),
+            Fact::FloorItems { modules, .. }
+            | Fact::Unmade { modules, .. }
+            | Fact::MissingModules { modules, .. }
+            | Fact::ModPlacements { modules, .. } => (None, modules),
+            _ => (None, &[]),
+        };
+        out.extend(
+            one.into_iter()
+                .chain(more)
+                .map(|module| module.to_ascii_lowercase()),
+        );
+    }
+    out
+}
+
+/// The name of each area the facts of `report` speak of: as kjk's install
+/// names it, else as the save names it. The save names the area the party
+/// is in, and each module it keeps may name its own.
+fn name_areas(save: &VanillaSave, install: &Install, report: &mut Report) {
+    let info = save.info.as_ref().ok();
+    let saved = |module: &str| {
+        let here = info
+            .filter(|info| info.last_module.eq_ignore_ascii_case(module))
+            .and_then(|info| names::area_name(Some(info.area_name.clone()), module));
+        here.or_else(|| {
+            let game = save.game.as_ref().ok()?;
+            let kept = game
+                .modules
+                .iter()
+                .find(|kept| kept.name.eq_ignore_ascii_case(module))?;
+            let ifo = kept.archive.as_ref().ok()?.info.as_ref().ok()?;
+            names::area_name(install.text(ifo.raw.root.locstring("Mod_Name")), module)
+        })
+    };
+    for module in mentioned(report) {
+        if let Some(name) = install.area_name(&module).or_else(|| saved(&module)) {
+            report.names.areas.insert(module, name);
+        }
+    }
+}
+
+/// Why a part of the save the game cannot go on without did not read.
+/// `part` begins a sentence and names its file.
 fn broken(part: &str, why: impl ToString) -> Refusal {
     Refusal::Broken {
         part: part.to_string(),
         why: why.to_string(),
     }
+}
+
+/// The saved record of module `module` in `SAVEGAME.sav`, as a refusal
+/// names it.
+fn saved_area(module: &str) -> String {
+    format!("The save's record of the area your party is in ({module}.sav in SAVEGAME.sav)")
 }
 
 fn translate_into(
@@ -200,18 +264,22 @@ fn translate_into(
     };
     let compared = &out.mods;
     let report = &mut out.report;
-    let saved_globals = save
-        .globals
-        .as_ref()
-        .map_err(|error| broken("GLOBALVARS.res", error))?;
+    let saved_globals = save.globals.as_ref().map_err(|error| {
+        broken(
+            "The save's record of the story's progress (GLOBALVARS.res)",
+            error,
+        )
+    })?;
     let party = save
         .party
         .as_ref()
-        .map_err(|error| broken("PARTYTABLE.res", error))?;
-    let archive = save
-        .game
-        .as_ref()
-        .map_err(|error| broken("SAVEGAME.sav", error))?;
+        .map_err(|error| broken("The save's record of your party (PARTYTABLE.res)", error))?;
+    let archive = save.game.as_ref().map_err(|error| {
+        broken(
+            "The save's record of the game's world (SAVEGAME.sav)",
+            error,
+        )
+    })?;
     let info = save.info.as_ref().ok();
     if let Err(error) = &save.info {
         report.push(Fact::NoSaveInfo {
@@ -229,7 +297,11 @@ fn translate_into(
     let current_facts = match current_facts.as_ref() {
         Ok(facts) => facts,
         Err(why) if install.modules().contains(&current) => {
-            return Err(broken(&format!("module {current} in kjk's install"), why));
+            return Err(Refusal::UnreadModule {
+                area: install.area_name(&current),
+                module: current,
+                why: why.clone(),
+            });
         }
         Err(_) => {
             let by = mods::of_module(game, &current);
@@ -238,6 +310,8 @@ fn translate_into(
                     .and_then(mods::Known::needs)
                     .filter(|needed| !compared.install.has(*needed)),
                 by,
+                area: info
+                    .and_then(|info| names::area_name(Some(info.area_name.clone()), &current)),
                 module: current,
             });
         }
@@ -247,18 +321,15 @@ fn translate_into(
     {
         Some(Ok(archive)) => Some(archive),
         Some(Err(error)) if !autosave => {
-            return Err(broken(&format!("SAVEGAME.sav/{current}.sav"), error));
+            return Err(broken(&saved_area(&current), error));
         }
         _ if !autosave => {
-            return Err(broken(
-                &format!("SAVEGAME.sav/{current}.sav"),
-                "it is missing",
-            ));
+            return Err(broken(&saved_area(&current), "it is missing"));
         }
         _ => None,
     };
     if !autosave && let Some(Err(error)) = current_archive.map(|archive| &archive.git) {
-        return Err(broken(&format!("SAVEGAME.sav/{current}.sav"), error));
+        return Err(broken(&saved_area(&current), error));
     }
     // The player character, and the companion in control's live body.
     let player = match info {
@@ -342,7 +413,7 @@ fn translate_into(
             (Err(error), _) => {
                 report.push(Fact::ModuleLeftOut {
                     module: name.to_string(),
-                    why: format!("its saved state does not read ({error})"),
+                    why: format!("the save's record of the area does not read ({error})"),
                 });
                 continue;
             }
@@ -353,7 +424,7 @@ fn translate_into(
             (_, Err(why)) => {
                 report.push(Fact::ModuleLeftOut {
                     module: name.to_string(),
-                    why: format!("kjk's install has it, but it does not read ({why})"),
+                    why: format!("kjk's install has the area, but its files do not read ({why})"),
                 });
                 continue;
             }
@@ -363,7 +434,9 @@ fn translate_into(
             Err(error) => {
                 report.push(Fact::ModuleLeftOut {
                     module: name.to_string(),
-                    why: format!("its saved area does not read ({error})"),
+                    why: format!(
+                        "the save's record of the objects in the area does not read ({error})"
+                    ),
                 });
                 continue;
             }

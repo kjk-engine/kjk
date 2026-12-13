@@ -482,16 +482,16 @@ The owner's saves lack five special cases. Phase 0 found each of them among the 
 
 Each phase is one pull request, made from `origin/main`.
 
-| Phase | Work | Done when |
-|---|---|---|
-| 0 | Unpack the downloads into a scratch folder. Decode the real saves and write `docs/VANILLA-SAVES.md` as the format reference. Settle the open questions below with real saves, the K1 decompilation and the mods' files. | The format reference exists, and each open question has an answer backed by a save or by code. |
-| 1 | The reader in `fmt_odyssey::save`: its limits, ERF entry bounds, `.zip` and Switch decompression, the unit and fault tests, and the fuzz targets. | All real saves read, and the fuzz targets run for 10 minutes with no panic. |
-| 2a | Story schema 2, part one: the `Party` facts, character locals and unspent skill points, module and area locals, the current module's creatures, triggers in the matching, spawn scripts not run again while the module's load script still runs, the `GetLoadFromSaveGame` flag, and arrival at a named waypoint. | kjk's own save corpus still passes, and a kjk save round-trips through its story with the new facts. |
-| 2b | Story schema 2, part two, in `sim::reconcile` and `sim::install`: creature locals in modules the party has left, spawned objects, container contents, encounters and store stock. | A kjk save whose story has all five comes back with them on the next arrival in each module. |
-| 3 | `crates/save_import` with the template index, the translation and the report, and the function in `edit` that lists a module's placements. | Every real save translates, and a sample of the reports reads correctly. |
-| 4 | The build step: `edit::plan_module`, the restore, the four checks, the write, the `imported` record, and `kjk-save-editor --import`. | The one-time run on real saves passes. |
-| 5 | The window in the save editor and the discovery of vanilla saves on each platform. | The owner imports a save from the window on macOS and on Windows. |
-| 6 | The mod fingerprints, checked with the TSLRCM, M4-78EP and K1CP saves among the downloads, the player help text, and the release notes. | A TSLRCM save imported into an install without TSLRCM is refused or reported with the mod named. |
+| Phase | Work | Done when | Status |
+|---|---|---|---|
+| 0 | Unpack the downloads into a scratch folder. Decode the real saves and write `docs/VANILLA-SAVES.md` as the format reference. Settle the open questions below with real saves, the K1 decompilation and the mods' files. | The format reference exists, and each open question has an answer backed by a save or by code. | Done, on the branch `vanilla-import/phase-0-format-doc`. |
+| 1 | The reader in `fmt_odyssey::save`: its limits, ERF entry bounds, `.zip` and Switch decompression, the unit and fault tests, and the fuzz targets. | All real saves read, and the fuzz targets run for 10 minutes with no panic. | Done, on the branch `vanilla-import/phase-1-reader`. |
+| 2a | Story schema 2, part one: the `Party` facts, character locals and unspent skill points, module and area locals, the current module's creatures, triggers in the matching, spawn scripts not run again while the module's load script still runs, the `GetLoadFromSaveGame` flag, and arrival at a named waypoint. | kjk's own save corpus still passes, and a kjk save round-trips through its story with the new facts. | Done, on the branch `vanilla-import/phase-2a-story`. |
+| 2b | Story schema 2, part two, in `sim::reconcile` and `sim::install`: creature locals in modules the party has left, spawned objects, container contents, encounters and store stock. | A kjk save whose story has all five comes back with them on the next arrival in each module. | Done, on the branch `vanilla-import/phase-2b-story`. |
+| 3 | `crates/save_import` with the template index, the translation and the report, and the function in `edit` that lists a module's placements. | Every real save translates, and a sample of the reports reads correctly. | Done, on the branch `vanilla-import/phase-3-translator`. |
+| 4 | The build step: `edit::plan_module`, the restore, the four checks, the write, the `imported` record, and `kjk-save-editor --import`. | The one-time run on real saves passes. | Done, on the branches `vanilla-import/phase-4-build` and `vanilla-import/phase-4b-creature-flags`. |
+| 5 | The window in the save editor and the discovery of vanilla saves on each platform. | The owner imports a save from the window on macOS and on Windows. | Built, on the branch `vanilla-import/phase-5-window`. The owner's import from the window on macOS and on Windows is still to do. |
+| 6 | The mod fingerprints, checked with the TSLRCM, M4-78EP and K1CP saves among the downloads, the player help text, and the release notes. | A TSLRCM save imported into an install without TSLRCM is refused or reported with the mod named. | Done, on the branches `vanilla-import/phase-6-mods` and `vanilla-import/phase-6-text`. The second one merges every phase, writes the report in the names a player knows, and adds the help text to the package's `README.txt` and the release notes to `docs/release-notes-v0.26.0.md`. On 2026-12-13, 519 of the 528 public saves passed the full check, and the 9 that stand in M4-78EP's areas were refused. |
 
 ## Open questions
 

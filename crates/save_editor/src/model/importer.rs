@@ -157,7 +157,7 @@ pub const NO_SAVES_FOLDER: &str = "Close this window. Choose kjk's saves folder 
 /// not say it.
 pub fn advice(refusal: &Refusal) -> Option<&'static str> {
     match refusal {
-        Refusal::MissingModule { .. } => None,
+        Refusal::MissingModule { .. } | Refusal::UnreadModule { .. } => None,
         Refusal::WrongGame { .. } => {
             Some("Import the save again from this window, which opens the right game for it.")
         }

@@ -76,7 +76,7 @@ impl Check {
             Check::Steps => "The rebuilt game loads and plays without new script errors",
             Check::Story => "The rebuilt game keeps everything that was brought over",
             Check::Original => {
-                "The party, the credits, the items, the journal and the globals match the original save"
+                "The party, the credits, the items, the journal and the global variables match the original save"
             }
             Check::Place => "The party stands where the original save left it",
         }
@@ -134,11 +134,19 @@ pub struct Built {
     pub notes: Vec<String>,
 }
 
+/// The sentence before the build's notes. The restore and the checks write
+/// these notes in kjk's own terms, for a bug report.
+pub const NOTES_HEADING: &str = "kjk wrote down these details while it rebuilt your save. They use kjk's own terms and are meant for a bug report. You do not need to do anything about them.";
+
 impl Built {
     /// The build's part of the report, as plain text.
     pub fn text(&self) -> String {
         let mut out = String::from("The import's checks all passed.\n");
-        for line in self.lost.iter().chain(&self.notes) {
+        let mut notes = self.lost.iter().chain(&self.notes).peekable();
+        if notes.peek().is_some() {
+            out.push_str(&format!("\n{NOTES_HEADING}\n"));
+        }
+        for line in notes {
             out.push_str(&format!("- {line}\n"));
         }
         out
@@ -674,7 +682,7 @@ fn in_place(
         && apart(box_of(waypoint.position), again.place.position) <= LEADER_SLACK_M
     {
         notes.push(format!(
-            "The place where the party stood has no ground in kjk, so the party stands at the waypoint {} instead, {off:.1} metres away.",
+            "kjk has no floor where your party stood, so your party stands {off:.1} metres away instead, at the nearest spot that the area marks ({}).",
             waypoint.tag
         ));
         return Ok(());
