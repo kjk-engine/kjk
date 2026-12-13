@@ -334,6 +334,9 @@ pub struct LoadedScene {
     /// The area's remaster data, read from the profile's mods when the
     /// area loaded (`area_data`).
     pub area_data: Arc<crate::area_data::AreaData>,
+    /// What the area's grass was placed from, kept for the flora's fast
+    /// path (`rebuild_flora`). None for an area without grass.
+    pub grass_source: Option<GrassSource>,
     /// Whether a used bake of the area asks for its rooms' surfaces with no
     /// lightmap to be dark (`dark_unlit`).
     pub dark_unlit: bool,
@@ -459,6 +462,14 @@ pub struct GrassPatch {
     /// rules at the blades' density, and each one's ground light. `None`
     /// when the area draws no blades.
     pub blades: Option<BladeTufts>,
+}
+
+/// What an area's grass was placed from: the module's resolver and the
+/// area (`LoadedScene::grass_source`).
+#[derive(Clone)]
+pub struct GrassSource {
+    resolver: Resolver,
+    area: Arc<asset_odyssey::module::AreaIr>,
 }
 
 /// A patch's tufts for the Ultra path's blades (`GrassPatch::blades`).
@@ -3350,6 +3361,269 @@ pub fn module_scene(
     )
 }
 
+/// What an area's grass patches are placed by (`grass_setup`).
+struct GrassSetup<'a> {
+    /// KOTOR's rules for the area's grass, when it has grass.
+    placing: Option<&'a AreaGrass>,
+    /// The surfaces grass grows on; none when there is no grass to draw.
+    grassy: Vec<bool>,
+    /// Whether the area draws grass: its texture is in the install and some
+    /// surface grows it.
+    has_grass: bool,
+    /// The area's flora (`flora`), when it has a file.
+    flora: Option<crate::flora::Flora>,
+    /// A prototype shape asked for in an area without a flora file, for a
+    /// test (`grass_blades::density`).
+    prototype: bool,
+}
+
+impl GrassSetup<'_> {
+    /// Whether the area draws shaped grass (`grass_blades`), which chooses
+    /// its plants by the walkmesh of every room.
+    fn shaped(&self) -> bool {
+        self.flora.is_some() || self.prototype
+    }
+}
+
+/// The grass of `area` without its patches, and what its patches are
+/// placed by: KOTOR's grass, the surfaces it grows on, and the area's flora
+/// file (`area_data`) or a prototype shape for a test.
+fn grass_setup<'a>(
+    resolver: &Resolver,
+    area: &'a asset_odyssey::module::AreaIr,
+    area_data: &crate::area_data::AreaData,
+) -> (Option<SceneGrass>, GrassSetup<'a>) {
+    let grass = area
+        .grass
+        .as_ref()
+        .map(|grass| SceneGrass::of(resolver, grass, area.weather.wind));
+    let grassy = match &grass {
+        Some(drawn) if !drawn.missing_texture => Surfaces::read(&ResolverSource(resolver))
+            .map_or_else(Vec::new, |surfaces| surfaces.grass()),
+        _ => Vec::new(),
+    };
+    let placing = area.grass.as_ref();
+    let has_grass =
+        grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
+    let flora = has_grass
+        .then(|| area_data.flora(crate::grass_blades::setting()))
+        .flatten();
+    let prototype = has_grass
+        && flora.is_none()
+        && placing.is_some()
+        && crate::grass_blades::density().is_some();
+    let setup = GrassSetup {
+        placing,
+        grassy,
+        has_grass,
+        flora,
+        prototype,
+    };
+    (grass, setup)
+}
+
+/// A room's grass: KOTOR's tufts, the walkmesh's lightmap under them, their
+/// ground light, the lightmap of the room's replacement under them, and the
+/// shaped grass's tufts (`GrassPatch`).
+type RoomGrass = (
+    Vec<asset_odyssey::grass::Tuft>,
+    Option<String>,
+    Vec<[f32; 3]>,
+    Option<String>,
+    Option<BladeTufts>,
+);
+
+/// The grass of `room`, whose model is `parsed` (as `ir`), placed by
+/// `setup`; none where nothing grows.
+fn room_grass(
+    parsed: &Model,
+    ir: &ModelIr,
+    room: &asset_odyssey::module::RoomIr,
+    setup: &GrassSetup,
+    area_data: &crate::area_data::AreaData,
+) -> Option<RoomGrass> {
+    let placing = setup.placing.filter(|_| setup.has_grass)?;
+    let faces = asset_odyssey::grass::faces(parsed, &setup.grassy);
+    let mut tufts = asset_odyssey::grass::tufts(&faces, placing, room.position);
+    let blades = if let Some(flora) = &setup.flora {
+        // Each layer's tufts, by KOTOR's rules from the layer's own seed, on
+        // the walkmesh's grass faces or on the drawn ground beside it.
+        let (mut blades, mut layer) = (Vec::new(), Vec::new());
+        for (index, l) in flora.layers.iter().enumerate() {
+            let beside = match &l.ground {
+                crate::flora::Ground::Walkmesh => None,
+                crate::flora::Ground::Beside { textures, min_up } => Some(
+                    asset_odyssey::grass::ground_faces(parsed, textures, *min_up),
+                ),
+            };
+            let placed = asset_odyssey::grass::denser_tufts(
+                beside.as_ref().unwrap_or(&faces),
+                placing,
+                room.position,
+                l.count,
+                l.seed,
+            );
+            layer.extend(std::iter::repeat_n(index as u8, placed.len()));
+            blades.extend(placed.into_iter().map(|mut tuft| {
+                tuft.size *= l.size;
+                tuft
+            }));
+        }
+        Some((blades, layer))
+    } else if setup.prototype {
+        crate::grass_blades::density().map(|factor| {
+            let blades =
+                asset_odyssey::grass::denser_tufts(&faces, placing, room.position, factor, 0);
+            let layer = vec![0; blades.len()];
+            (blades, layer)
+        })
+    } else {
+        None
+    };
+    let blades = blades.filter(|(b, _)| !b.is_empty());
+    if tufts.is_empty() && blades.is_none() {
+        return None;
+    }
+    let lightmap = faces.lightmap;
+    let ground = crate::grass::ground_light(ir, room.position, &tufts);
+    // The meshes drawn under the grass, where the walkmesh has no lightmap:
+    // the room's replacement (`replacement`), or the room's own when it has
+    // none.
+    let replaced = lightmap
+        .is_none()
+        .then(|| crate::replacement::draw_meshes(area_data, ir, true))
+        .flatten();
+    let drawn: Option<&[asset_odyssey::model::MeshIr]> = lightmap.is_none().then(|| {
+        replaced
+            .as_deref()
+            .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice())
+    });
+    let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft]| {
+        drawn
+            .and_then(|drawn| crate::grass::ground_lightmap(ir, drawn, room.position, tufts))
+            .map(|(name, places)| {
+                for (tuft, place) in tufts.iter_mut().zip(places) {
+                    tuft.lightmap_uv = place;
+                }
+                name
+            })
+    };
+    let ground_lightmap = on_ground(&mut tufts);
+    let blades = blades.map(|(mut blades, layer)| {
+        on_ground(&mut blades);
+        BladeTufts {
+            ground: crate::grass::ground_light(ir, room.position, &blades),
+            tufts: blades,
+            fields: Vec::new(),
+            layer,
+        }
+    });
+    Some((tufts, lightmap, ground, ground_lightmap, blades))
+}
+
+/// The walkable and the drawn water faces of `room`, whose model is
+/// `parsed`, in the area's place, which the shaped grass chooses its plants
+/// by.
+fn room_walk(parsed: &Model, room: &asset_odyssey::module::RoomIr) -> Vec<(u32, [[f32; 3]; 3])> {
+    asset_odyssey::grass::walk_faces(parsed)
+        .into_iter()
+        .chain(
+            asset_odyssey::grass::water_faces(parsed)
+                .into_iter()
+                .map(|corners| (crate::grass_blades::DRAWN_WATER, corners)),
+        )
+        .map(|(material, corners)| {
+            (
+                material,
+                corners.map(|c| std::array::from_fn(|i| c[i] + room.position[i])),
+            )
+        })
+        .collect()
+}
+
+/// Each shaped tuft's place among the area's water, obstacles, paths and
+/// gates (`grass_blades::place_fields`), from the walk faces of every room,
+/// and the area's flora with it.
+fn place_flora(
+    resolver: &Resolver,
+    area: &asset_odyssey::module::AreaIr,
+    drawn: &mut SceneGrass,
+    area_walk: &[(u32, [[f32; 3]; 3])],
+    flora: Option<crate::flora::Flora>,
+) {
+    let surfaces = Surfaces::read(&ResolverSource(resolver));
+    // Plants above the hip keep clear of the doors and trigger zones.
+    let gates: Vec<crate::grass_blades::Gate> = area
+        .instances
+        .iter()
+        .filter_map(|i| match i.kind {
+            asset_odyssey::module::Kind::Door => Some(crate::grass_blades::Gate::Door(i.position)),
+            asset_odyssey::module::Kind::Trigger if i.geometry.len() >= 3 => {
+                Some(crate::grass_blades::Gate::Zone(
+                    i.geometry
+                        .iter()
+                        .map(|g| std::array::from_fn(|k| g[k] + i.position[k]))
+                        .collect(),
+                ))
+            }
+            _ => None,
+        })
+        .collect();
+    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
+    drawn.flora = flora.map(crate::flora::Shared::new);
+}
+
+/// The fast path of a flora file's reload (`area_data::AreaData::reload`):
+/// the grass of the loaded area `scene` placed again from its remaster
+/// data's flora, with the rest of the scene kept. The grass is drawn again
+/// once `grass::FloraRedraw` changes. An area without grass has nothing to
+/// place.
+pub fn rebuild_flora(scene: &mut LoadedScene) -> Result<(), String> {
+    let source = scene
+        .grass_source
+        .clone()
+        .ok_or_else(|| format!("{} has no grass", scene.name))?;
+    let (resolver, area) = (&source.resolver, source.area.as_ref());
+    let area_data = Arc::clone(&scene.area_data);
+    let (mut grass, mut setup) = grass_setup(resolver, area, &area_data);
+    if let Some(drawn) = grass.as_mut() {
+        let rooms = par_map(&area.rooms, |room| {
+            let parsed = parsed_or_left_out_arc(resolver, &room.model)?;
+            let ir = ModelIr::from_model(&parsed);
+            let grass = room_grass(&parsed, &ir, room, &setup, &area_data);
+            let walk = if setup.shaped() {
+                room_walk(&parsed, room)
+            } else {
+                Vec::new()
+            };
+            Some((grass, walk))
+        });
+        let mut area_walk = Vec::new();
+        for (index, (room, built)) in area.rooms.iter().zip(rooms).enumerate() {
+            let Some((grass, walk)) = built else {
+                continue;
+            };
+            area_walk.extend(walk);
+            if let Some((tufts, lightmap, ground, ground_lightmap, blades)) = grass {
+                drawn.patches.push(GrassPatch {
+                    room: index,
+                    tufts,
+                    lightmap,
+                    origin: room.position,
+                    ground,
+                    ground_lightmap,
+                    blades,
+                });
+            }
+        }
+        if setup.shaped() {
+            place_flora(resolver, area, drawn, &area_walk, setup.flora.take());
+        }
+    }
+    scene.grass = grass;
+    Ok(())
+}
+
 /// The scene of `ir`'s area `area` using `level_data` and an optional `--bake`
 /// folder override (`bake_override`).
 pub fn module_scene_with(
@@ -3393,140 +3667,17 @@ pub fn module_scene_with(
     let mut missing_models = Vec::new();
     let mut rooms = Vec::new();
     let mut own_fx = Vec::new();
-    let mut grass = area
-        .grass
-        .as_ref()
-        .map(|grass| SceneGrass::of(resolver, grass, area.weather.wind));
-    // The surfaces grass grows on; none when there is no grass to draw.
-    let grassy = match &grass {
-        Some(drawn) if !drawn.missing_texture => Surfaces::read(&ResolverSource(resolver))
-            .map_or_else(Vec::new, |surfaces| surfaces.grass()),
-        _ => Vec::new(),
-    };
     let without_vis = area.missing.contains(&Missing::Visibility);
-    let grass_placing = area.grass.as_ref();
-    let has_grass =
-        grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
-    // The area's flora file (`flora`), or a prototype shape for a test.
-    let flora = has_grass
-        .then(|| area_data.flora(crate::grass_blades::setting()))
-        .flatten();
-    let prototype = has_grass
-        && flora.is_none()
-        && grass_placing.is_some()
-        && crate::grass_blades::density().is_some();
-    // The shaped grass chooses its plants by the walkmesh of every room.
-    let shaped_grass = flora.is_some() || prototype;
+    let (mut grass, mut grass_setup) = grass_setup(resolver, area, &area_data);
     let room_results = par_map(&area.rooms, |room| {
         let built = parsed_or_left_out_arc(resolver, &room.model).map(|parsed| {
-            let grass_tufts = if let Some(placing) = grass_placing
-                && has_grass
-            {
-                let faces = asset_odyssey::grass::faces(&parsed, &grassy);
-                let tufts = asset_odyssey::grass::tufts(&faces, placing, room.position);
-                let blades = if let Some(flora) = &flora {
-                    // Each layer's tufts, by KOTOR's rules from the layer's
-                    // own seed, on the walkmesh's grass faces or on the
-                    // drawn ground beside it.
-                    let (mut blades, mut layer) = (Vec::new(), Vec::new());
-                    for (index, l) in flora.layers.iter().enumerate() {
-                        let beside = match &l.ground {
-                            crate::flora::Ground::Walkmesh => None,
-                            crate::flora::Ground::Beside { textures, min_up } => Some(
-                                asset_odyssey::grass::ground_faces(&parsed, textures, *min_up),
-                            ),
-                        };
-                        let placed = asset_odyssey::grass::denser_tufts(
-                            beside.as_ref().unwrap_or(&faces),
-                            placing,
-                            room.position,
-                            l.count,
-                            l.seed,
-                        );
-                        layer.extend(std::iter::repeat_n(index as u8, placed.len()));
-                        blades.extend(placed.into_iter().map(|mut tuft| {
-                            tuft.size *= l.size;
-                            tuft
-                        }));
-                    }
-                    Some((blades, layer))
-                } else if prototype {
-                    crate::grass_blades::density().map(|factor| {
-                        let blades = asset_odyssey::grass::denser_tufts(
-                            &faces,
-                            placing,
-                            room.position,
-                            factor,
-                            0,
-                        );
-                        let layer = vec![0; blades.len()];
-                        (blades, layer)
-                    })
-                } else {
-                    None
-                };
-                let blades = blades.filter(|(b, _)| !b.is_empty());
-                (!tufts.is_empty() || blades.is_some()).then_some((tufts, blades, faces.lightmap))
-            } else {
-                None
-            };
             let ir = ModelIr::from_model(&parsed);
-            let grass_tufts = grass_tufts.map(|(mut tufts, blades, lightmap)| {
-                let ground = crate::grass::ground_light(&ir, room.position, &tufts);
-                // The meshes drawn under the grass, where the walkmesh has
-                // no lightmap: the room's replacement (`replacement`), or the
-                // room's own when it has none.
-                let replaced = lightmap
-                    .is_none()
-                    .then(|| crate::replacement::draw_meshes(&area_data, &ir, true))
-                    .flatten();
-                let drawn: Option<&[asset_odyssey::model::MeshIr]> = lightmap.is_none().then(|| {
-                    replaced
-                        .as_deref()
-                        .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice())
-                });
-                let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft]| {
-                    drawn
-                        .and_then(|drawn| {
-                            crate::grass::ground_lightmap(&ir, drawn, room.position, tufts)
-                        })
-                        .map(|(name, places)| {
-                            for (tuft, place) in tufts.iter_mut().zip(places) {
-                                tuft.lightmap_uv = place;
-                            }
-                            name
-                        })
-                };
-                let ground_lightmap = on_ground(&mut tufts);
-                let blades = blades.map(|(mut blades, layer)| {
-                    on_ground(&mut blades);
-                    BladeTufts {
-                        ground: crate::grass::ground_light(&ir, room.position, &blades),
-                        tufts: blades,
-                        fields: Vec::new(),
-                        layer,
-                    }
-                });
-                (tufts, lightmap, ground, ground_lightmap, blades)
-            });
+            let grass_tufts = room_grass(&parsed, &ir, room, &grass_setup, &area_data);
             // Builds the room's replacement off the main thread, so the
             // scene's spawn finds it built.
             let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
-            let walk: Vec<(u32, [[f32; 3]; 3])> = if shaped_grass {
-                asset_odyssey::grass::walk_faces(&parsed)
-                    .into_iter()
-                    .chain(
-                        asset_odyssey::grass::water_faces(&parsed)
-                            .into_iter()
-                            .map(|corners| (crate::grass_blades::DRAWN_WATER, corners)),
-                    )
-                    .map(|(material, corners)| {
-                        (
-                            material,
-                            corners.map(|c| std::array::from_fn(|i| c[i] + room.position[i])),
-                        )
-                    })
-                    .collect()
+            let walk = if grass_setup.shaped() {
+                room_walk(&parsed, room)
             } else {
                 Vec::new()
             };
@@ -3627,34 +3778,10 @@ pub fn module_scene_with(
             room_glow: false,
         });
     }
-    if shaped_grass && let Some(drawn) = grass.as_mut() {
-        let surfaces = Surfaces::read(&ResolverSource(resolver));
-        // Plants above the hip keep clear of the doors and trigger zones.
-        let gates: Vec<crate::grass_blades::Gate> = area
-            .instances
-            .iter()
-            .filter_map(|i| match i.kind {
-                asset_odyssey::module::Kind::Door => {
-                    Some(crate::grass_blades::Gate::Door(i.position))
-                }
-                asset_odyssey::module::Kind::Trigger if i.geometry.len() >= 3 => {
-                    Some(crate::grass_blades::Gate::Zone(
-                        i.geometry
-                            .iter()
-                            .map(|g| std::array::from_fn(|k| g[k] + i.position[k]))
-                            .collect(),
-                    ))
-                }
-                _ => None,
-            })
-            .collect();
-        crate::grass_blades::place_fields(
-            &mut drawn.patches,
-            &area_walk,
-            surfaces.as_ref(),
-            &gates,
-        );
-        drawn.flora = flora.map(crate::flora::Shared::new);
+    if grass_setup.shaped()
+        && let Some(drawn) = grass.as_mut()
+    {
+        place_flora(resolver, area, drawn, &area_walk, grass_setup.flora.take());
     }
     laps.lap("rooms");
     // Doors and placeables at their GIT position and bearing (as xoreos places them): doors in their rest pose, placeables posed by
@@ -4152,6 +4279,10 @@ pub fn module_scene_with(
         lighting_mode,
         level_data: Arc::clone(&level_data),
         area_data: Arc::clone(&area_data),
+        grass_source: area.grass.is_some().then(|| GrassSource {
+            resolver: resolver.clone(),
+            area: Arc::new(area.clone()),
+        }),
         dark_unlit: dark,
         stored_lightmaps,
         fitted_lights: None,

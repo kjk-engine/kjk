@@ -385,6 +385,7 @@ pub fn compose(
     let mut lighting_mode = crate::fitted_lights::Mode::Off;
     let mut level_data = Arc::new(crate::level_data::LevelData::default());
     let mut area_data = Arc::default();
+    let mut grass_source = None;
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -421,6 +422,7 @@ pub fn compose(
         lighting_mode = module.lighting_mode;
         level_data = module.level_data;
         area_data = module.area_data;
+        grass_source = module.grass_source;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -498,6 +500,7 @@ pub fn compose(
         lighting_mode,
         level_data,
         area_data,
+        grass_source,
         dark_unlit,
         stored_lightmaps,
         fitted_lights,

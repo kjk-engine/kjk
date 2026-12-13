@@ -183,6 +183,7 @@ impl Plugin for GrassPlugin {
             crate::flora_shadow::FloraShadowPlugin,
         ))
         .init_resource::<GrassContact>()
+        .init_resource::<FloraRedraw>()
         .add_systems(
             Update,
             // Before the warm-up, which reads the patches' meshes.
@@ -202,6 +203,11 @@ impl Plugin for GrassPlugin {
         );
     }
 }
+
+/// Changed when the loaded scene's grass was placed again without the
+/// scene changing (`viewer::rebuild_flora`): the grass is spawned again.
+#[derive(Resource, Default)]
+pub struct FloraRedraw(pub u64);
 
 /// A room's grass mesh: the room's index in `LoadedScene::rooms`.
 #[derive(Component)]
@@ -1326,11 +1332,12 @@ fn spawn(
     mut images: ResMut<Assets<Image>>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
     contact: Res<GrassContact>,
+    redraw: Res<FloraRedraw>,
     mut spawned_enhanced: Local<Option<bool>>,
 ) {
     let Some(scene) = scene else { return };
     let enhanced = lighting.is_some_and(|lighting| lighting.enhanced());
-    if !scene.is_changed() && *spawned_enhanced == Some(enhanced) {
+    if !scene.is_changed() && !redraw.is_changed() && *spawned_enhanced == Some(enhanced) {
         return;
     }
     *spawned_enhanced = Some(enhanced);

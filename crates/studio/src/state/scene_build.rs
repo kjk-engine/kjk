@@ -250,6 +250,7 @@ pub(super) fn proving_ground_scene(
         lighting_mode,
         level_data,
         area_data: Default::default(),
+        grass_source: None,
         dark_unlit: false,
         stored_lightmaps: BTreeMap::new(),
         fitted_lights: None,
