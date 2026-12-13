@@ -501,6 +501,17 @@ struct GroundParams {
 // Each surface layer's picture: its colour, and its height in alpha.
 @group(constants::MATERIAL_BIND_GROUP) @binding(42) var ground_surfaces: texture_2d_array<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(43) var ground_surface_sampler: sampler;
+// Each surface layer's normal X and Y (OpenGL) in RG, roughness in B and
+// occlusion in A.
+@group(constants::MATERIAL_BIND_GROUP) @binding(44) var ground_surfaces_pbr: texture_2d_array<f32>;
+// The ground's surfaces at a pixel: the colour, the normal's X and Y along
+// game X and Y, the roughness and the occlusion.
+struct GroundPixel {
+    colour: vec3<f32>,
+    normal: vec2<f32>,
+    roughness: f32,
+    occlusion: f32,
+}
 // The weights of the ground's layers at `world` (Bevy space), from 0 to 2,
 // each taken down where it grows only in shade and the lightmap there reads
 // `lit` (Rec. 601 luma).
@@ -517,11 +528,11 @@ fn ground_weights(world: vec3<f32>, lit: f32) -> vec4<f32> {
     }
     return w;
 }
-// The colour of the ground's surfaces at `world`. Each surface stands at its
-// weight plus its height times `blend.x`; the highest one shows, mixed with
-// those within `blend.y` of it, so moss creeps into the soil's hollows
-// before it covers its bumps.
-fn ground_surface_colour(world: vec3<f32>, lit: f32, bias: f32) -> vec3<f32> {
+// The ground's surfaces at `world`. Each surface stands at its weight plus
+// its height times `blend.x`; the highest one shows, mixed with those
+// within `blend.y` of it, so moss creeps into the soil's hollows before it
+// covers its bumps.
+fn ground_surface(world: vec3<f32>, lit: f32, bias: f32) -> GroundPixel {
     let w = ground_weights(world, lit);
     let game = vec2<f32>(world.x, -world.z);
     // The footprint of the pixel, taken here where every pixel runs, and
@@ -531,25 +542,44 @@ fn ground_surface_colour(world: vec3<f32>, lit: f32, bias: f32) -> vec3<f32> {
     let along = dpdy(game) * sharp;
     let count = u32(ground.info.w);
     var colour: array<vec3<f32>, 4>;
+    var pbr: array<vec4<f32>, 4>;
     var stand = vec4<f32>(-1.0e9);
     var highest = -1.0e9;
     for (var i = 0u; i < count; i++) {
         if ground.colours[i].w < 0.5 && w[i] > 0.004 {
             let t = ground.tiles[i];
             let texel = textureSampleGrad(ground_surfaces, ground_surface_sampler, game * t, i, across * t, along * t);
+            pbr[i] = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, game * t, i, across * t, along * t);
             colour[i] = texel.rgb;
             stand[i] = min(w[i], 1.0) + texel.a * ground.blend.x;
             highest = max(highest, stand[i]);
         }
     }
-    var sum = vec3<f32>(0.0);
+    var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
     var total = 0.0;
     for (var i = 0u; i < count; i++) {
         let share = max(stand[i] - highest + ground.blend.y, 0.0);
-        sum += colour[i] * share;
+        out.colour += colour[i] * share;
+        out.normal += (pbr[i].rg * 2.0 - 1.0) * share;
+        out.roughness += pbr[i].b * share;
+        out.occlusion += pbr[i].a * share;
         total += share;
     }
-    return sum / max(total, 1.0e-5);
+    let scale = 1.0 / max(total, 1.0e-5);
+    out.colour *= scale;
+    out.normal *= scale;
+    out.roughness *= scale;
+    out.occlusion *= scale;
+    return out;
+}
+// The shading normal of a face with normal `face` under the ground's
+// `normal` (X and Y along game X and Y, which are Bevy X and -Z).
+fn ground_shading_normal(face: vec3<f32>, normal: vec2<f32>) -> vec3<f32> {
+    let along_x = safe_normalize(vec3<f32>(1.0, 0.0, 0.0) - face * face.x, vec3<f32>(1.0, 0.0, 0.0));
+    // The picture's up is game Y, which is Bevy -Z.
+    let along_y = safe_normalize(vec3<f32>(0.0, 0.0, -1.0) + face * face.z, vec3<f32>(0.0, 0.0, -1.0));
+    let up = sqrt(max(1.0 - dot(normal, normal), 0.0));
+    return normalize(along_x * normal.x + along_y * normal.y + face * up);
 }
 // The map view's colour at `world`: the strongest surface layer's colour,
 // with each cover layer's colour laid over it by its share (its weight, up
@@ -5896,14 +5926,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(GROUND_LAYERS) {
     // The ground's surfaces in place of KOTOR's texture, unless a view
     // asks for KOTOR's (`ground::GroundView::Kotor`).
-    if ground.blend.z > 0.5 && u32(ground.info.z) != 3u {
+    let ground_on = ground.blend.z > 0.5 && u32(ground.info.z) != 3u;
+    var ground_px = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.88, 1.0);
+    if ground_on {
         var lit = 1.0;
 @if(HAS_LIGHTMAP_TEX && VERTEX_UVS_B) {
         if (params.flags & HAS_LIGHTMAP) != 0u {
             lit = dot(textureSampleLevel(lightmap_texture, lightmap_sampler, in.uv_b, 0.0).rgb, LUMA);
         }
 }
-        texel = vec4<f32>(ground_surface_colour(in.world_position.xyz, lit, view.mip_bias), 1.0);
+        ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias);
+        texel = vec4<f32>(ground_px.colour, 1.0);
     }
 }
 @if(HAS_HEIGHT_MAP) {
@@ -6173,6 +6206,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
     }
+@if(GROUND_LAYERS) {
+    if ground_on && pbr_on && raw_has_normal {
+        shade_normal = ground_shading_normal(geom_normal, ground_px.normal);
+    }
+}
     let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
 } @else {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
@@ -6187,6 +6225,14 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(ENHANCED_LIGHTING) {
     if pbr_on {
         pbr = derive_pbr(base.rgb, texel.a, rm_texel);
+@if(GROUND_LAYERS) {
+        if ground_on {
+            pbr.roughness = clamp(ground_px.roughness, 0.05, 1.0);
+            pbr.metalness = 0.0;
+            pbr.f0 = vec3<f32>(0.04);
+            pbr.cavity = clamp(ground_px.occlusion, 0.1, 1.0);
+        }
+}
 @if(HAS_PAINT_COAT) {
         // Where the `_rm` map's alpha is under 1 the surface is painted: the
         // paint under the coat turns rougher, and a clear coat lies over it.

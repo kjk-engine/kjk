@@ -35,6 +35,9 @@
 //! # A surface's picture, next to the file: its colour, and its height in
 //! # alpha. Every surface's picture has the same square size.
 //! picture = "402dxn/track.png"
+//! # Its normal's X and Y (OpenGL) in RG, its roughness in B and its
+//! # occlusion in A, the same size as the picture.
+//! pbr = "402dxn/track_pbr.png"
 //! # The metres one repeat of the picture covers.
 //! tile_m = 2.5
 //! ```
@@ -68,6 +71,9 @@ use crate::grass_blades::{FieldMap, Gate};
 pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1f9d8a7b54");
 /// The surfaces' pictures of the loaded area (`Surfaces`).
 pub const GROUND_SURFACES: Handle<Image> = uuid_handle!("ad4e6083-9f5b-4cb7-92e8-4a3b1fac9d76");
+/// The surfaces' normals, roughness and occlusion (`Surfaces::pbr`).
+pub const GROUND_SURFACES_PBR: Handle<Image> =
+    uuid_handle!("be5f7194-a06c-4dc8-a3f9-5b4c20bdae87");
 /// Where the mask lies and how its layers are drawn (`GroundParams`).
 pub const GROUND_PARAMS: Handle<ShaderBuffer> =
     uuid_handle!("9c3d5f72-8e4a-4ba6-81d7-3f2a0e9b8c65");
@@ -126,6 +132,7 @@ struct LayerToml {
     when: String,
     shade: Option<[f32; 2]>,
     picture: Option<String>,
+    pbr: Option<String>,
     #[serde(default = "default_tile")]
     tile_m: f32,
 }
@@ -152,6 +159,9 @@ pub struct Layer {
     pub shade: Option<[f32; 2]>,
     /// A surface's picture: its colour, and its height in alpha.
     pub picture: Option<PathBuf>,
+    /// Its normal's X and Y (OpenGL) in RG, its roughness in B and its
+    /// occlusion in A.
+    pub pbr: Option<PathBuf>,
     /// The metres one repeat of the picture covers.
     pub tile_m: f32,
 }
@@ -220,6 +230,7 @@ impl Ground {
                 }
                 Ok(Layer {
                     picture: l.picture.as_deref().map(|p| folder.join(p)),
+                    pbr: l.pbr.as_deref().map(|p| folder.join(p)),
                     tile_m: l.tile_m,
                     when: Expr::parse(&l.when, &names)
                         .map_err(|why| format!("layer `{}`: {why}", l.name))?,
@@ -250,51 +261,48 @@ impl Ground {
     /// layers' order (a flat grey for a layer without one), or none when no
     /// surface has a picture.
     pub fn surfaces(&self) -> Result<Option<Surfaces>, String> {
-        let mut read = Vec::new();
-        for layer in &self.layers {
-            let picture = match (&layer.picture, layer.kind) {
-                (Some(path), Kind::Surface) => Some(
-                    image::open(path)
-                        .map_err(|e| format!("{}: {e}", path.display()))?
-                        .to_rgba8(),
-                ),
-                _ => None,
-            };
-            read.push(picture);
-        }
-        let Some(size) = read.iter().flatten().map(|p| p.width()).next() else {
+        let colour = self.read_pictures(|l| l.picture.as_ref())?;
+        let pbr = self.read_pictures(|l| l.pbr.as_ref())?;
+        let Some(size) = colour.iter().chain(&pbr).flatten().map(|p| p.width()).next() else {
             return Ok(None);
         };
-        for (layer, picture) in self.layers.iter().zip(&read) {
-            if let Some(p) = picture
-                && (p.width() != size || p.height() != size)
-            {
-                return Err(format!(
-                    "layer `{}`: its picture is {} x {}, the others {size} x {size}",
-                    layer.name,
-                    p.width(),
-                    p.height()
-                ));
+        for (layer, picture) in self.layers.iter().zip(colour.iter().zip(&pbr)) {
+            for p in [picture.0, picture.1].into_iter().flatten() {
+                if p.width() != size || p.height() != size {
+                    return Err(format!(
+                        "layer `{}`: its picture is {} x {}, the others {size} x {size}",
+                        layer.name,
+                        p.width(),
+                        p.height()
+                    ));
+                }
             }
         }
         let mips = size.max(1).ilog2() + 1;
-        let mut data = Vec::new();
-        for picture in read {
-            let mut level = picture.unwrap_or_else(|| {
-                image::RgbaImage::from_pixel(size, size, image::Rgba([128, 128, 128, 128]))
-            });
-            for _ in 0..mips {
-                data.extend_from_slice(level.as_raw());
-                let half = (level.width() / 2).max(1);
-                level = image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
-            }
-        }
         Ok(Some(Surfaces {
             size,
             mips,
             layers: self.layers.len() as u32,
-            data,
+            colour: with_mips(colour, size, mips, [128, 128, 128, 128]),
+            // A flat normal, rough, and nothing occluded.
+            pbr: with_mips(pbr, size, mips, [128, 128, 224, 255]),
         }))
+    }
+
+    /// The picture `which` names for each surface layer, if any.
+    fn read_pictures(
+        &self,
+        which: impl Fn(&Layer) -> Option<&PathBuf>,
+    ) -> Result<Vec<Option<image::RgbaImage>>, String> {
+        self.layers
+            .iter()
+            .map(|layer| match (which(layer), layer.kind) {
+                (Some(path), Kind::Surface) => image::open(path)
+                    .map(|p| Some(p.to_rgba8()))
+                    .map_err(|e| format!("{}: {e}", path.display())),
+                _ => Ok(None),
+            })
+            .collect()
     }
 
     /// Each layer's weight at `at` (game space) from its measures, in the
@@ -559,6 +567,22 @@ impl GroundMask {
     }
 }
 
+/// Each picture of `pictures` with its mipmaps, one after the other, and
+/// `blank` in place of a missing one.
+fn with_mips(pictures: Vec<Option<image::RgbaImage>>, size: u32, mips: u32, blank: [u8; 4]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for picture in pictures {
+        let mut level =
+            picture.unwrap_or_else(|| image::RgbaImage::from_pixel(size, size, image::Rgba(blank)));
+        for _ in 0..mips {
+            data.extend_from_slice(level.as_raw());
+            let half = (level.width() / 2).max(1);
+            level = image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
+        }
+    }
+    data
+}
+
 /// The surfaces' pictures as one texture array: each layer's slice with
 /// its mipmaps, layer after layer. Their colours are read as they are
 /// stored, as KOTOR's textures are.
@@ -566,11 +590,15 @@ pub struct Surfaces {
     pub size: u32,
     pub mips: u32,
     pub layers: u32,
-    pub data: Vec<u8>,
+    /// The colour, and the height in alpha.
+    pub colour: Vec<u8>,
+    /// The normal's X and Y (OpenGL) in RG, the roughness in B and the
+    /// occlusion in A.
+    pub pbr: Vec<u8>,
 }
 
 impl Surfaces {
-    fn image(&self) -> Image {
+    fn image(&self, data: &[u8]) -> Image {
         let mut image = Image::new_uninit(
             Extent3d {
                 width: self.size,
@@ -582,7 +610,7 @@ impl Surfaces {
             RenderAssetUsages::default(),
         );
         image.texture_descriptor.mip_level_count = self.mips;
-        image.data = Some(self.data.clone());
+        image.data = Some(data.to_vec());
         image.texture_view_descriptor = Some(TextureViewDescriptor {
             dimension: Some(TextureViewDimension::D2Array),
             ..default()
@@ -703,9 +731,10 @@ fn empty_surfaces() -> Image {
         size: 1,
         mips: 1,
         layers: 1,
-        data: vec![128; 4],
+        colour: Vec::new(),
+        pbr: Vec::new(),
     }
-    .image()
+    .image(&[128; 4])
 }
 
 /// A placeholder mask: one empty cell.
@@ -739,10 +768,11 @@ fn update_ground(
     if scene.is_changed() {
         let image = ground.map_or_else(empty_image, |g| g.mask.image());
         let _ = images.insert(&GROUND_MASK, image);
-        let surfaces = ground
-            .and_then(|g| g.surfaces.as_ref())
-            .map_or_else(empty_surfaces, Surfaces::image);
-        let _ = images.insert(&GROUND_SURFACES, surfaces);
+        let surfaces = ground.and_then(|g| g.surfaces.as_ref());
+        let colour = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.colour));
+        let pbr = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.pbr));
+        let _ = images.insert(&GROUND_SURFACES, colour);
+        let _ = images.insert(&GROUND_SURFACES_PBR, pbr);
     }
     let params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
     if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
@@ -763,6 +793,10 @@ impl Plugin for GroundPlugin {
             .world_mut()
             .resource_mut::<Assets<Image>>()
             .insert(&GROUND_SURFACES, empty_surfaces());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_SURFACES_PBR, empty_surfaces());
         let _ = app
             .world_mut()
             .resource_mut::<Assets<ShaderBuffer>>()
