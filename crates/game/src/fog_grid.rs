@@ -1299,6 +1299,9 @@ struct ViewGrid {
     inject_bg: [Option<(TextureViewId, BufferId, TextureViewId, BindGroup)>; 2],
     integrate_bg: [Option<BindGroup>; 2],
     beams_bg: Option<(TextureViewId, BindGroup)>,
+    /// The beams' bind group with the ray-traced structures (Ultra), made
+    /// again only when the maps change. The structures are made once.
+    rays_bg: Option<(TextureViewId, BindGroup)>,
     composite_bg: Option<(TextureViewId, BindGroup)>,
     sky_haze_bg: [Option<(BufferId, TextureViewId, BindGroup)>; 2],
     sky_haze_next: usize,
@@ -1607,6 +1610,7 @@ fn pass(
             inject_bg: [None, None],
             integrate_bg: [None, None],
             beams_bg: None,
+            rays_bg: None,
             composite_bg: None,
             sky_haze_bg: [None, None],
             sky_haze_next: 0,
@@ -1808,22 +1812,26 @@ fn pass(
         )
     });
 
-    let rays_beams_bg;
+    let bm_id = beam_maps.id();
     let beams_bg: &BindGroup = match &rays {
         Some((structures, layout, _)) => {
-            rays_beams_bg = device.create_bind_group(
-                "fog_grid_beams_rays",
-                &cache.get_bind_group_layout(layout),
-                &BindGroupEntries::sequential((
-                    grid.beams.as_entire_binding(),
-                    beam_maps,
-                    structures.tlas().as_binding(),
-                )),
-            );
-            &rays_beams_bg
+            if grid.rays_bg.as_ref().is_none_or(|(id, _)| *id != bm_id) {
+                grid.rays_bg = Some((
+                    bm_id,
+                    device.create_bind_group(
+                        "fog_grid_beams_rays",
+                        &cache.get_bind_group_layout(layout),
+                        &BindGroupEntries::sequential((
+                            grid.beams.as_entire_binding(),
+                            beam_maps,
+                            structures.tlas().as_binding(),
+                        )),
+                    ),
+                ));
+            }
+            &grid.rays_bg.as_ref().unwrap().1
         }
         None => {
-            let bm_id = beam_maps.id();
             if grid.beams_bg.as_ref().is_none_or(|(id, _)| *id != bm_id) {
                 grid.beams_bg = Some((
                     bm_id,
