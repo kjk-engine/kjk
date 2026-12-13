@@ -14,7 +14,7 @@ pub const HOST: &str = "Host";
 pub const JOIN: &str = "Join";
 pub const OPTIONS: &str = "Options";
 pub const EXIT: &str = "Exit";
-pub const JOIN_ADDRESS: &str = "Enter the host's IP address or a Steam friend's name.";
+pub const JOIN_ADDRESS: &str = "Enter a join code, IP address, or Steam friend's name.";
 pub const JOIN_NAME: &str = "Your name";
 pub const DEFAULT_NAME: &str = "Player";
 pub const OK: &str = "OK";
@@ -757,9 +757,13 @@ pub const LOBBY_LEVEL: &str = "level";
 pub const GAME_KOTOR: &str = "Knights of the Old Republic";
 pub const GAME_KOTOR2: &str = "Knights of the Old Republic II";
 
-/// The lobby's address line: "Friends join at 192.168.1.20 : 7777".
-pub fn lobby_address(address: &str) -> String {
-    format!("Friends join at {address}")
+/// The lobby's address line: "Join code: K4P-9TX (192.168.1.20:7777)" or
+/// "Friends join at 192.168.1.20:7777".
+pub fn lobby_address(address: &str, join_code: Option<&str>) -> String {
+    match join_code {
+        Some(code) => format!("Join code: {code} ({address})"),
+        None => format!("Friends join at {address}"),
+    }
 }
 
 /// The lobby's description of a companion the story has taken away.

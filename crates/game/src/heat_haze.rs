@@ -341,6 +341,7 @@ fn draw_after_transparent(
     world: &World,
     view: ViewQuery<DrawnView>,
     phases: Res<ViewSortedRenderPhases<Transmissive3d>>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut ctx: RenderContext,
 ) {
     let view_entity = view.entity();
@@ -352,11 +353,17 @@ fn draw_after_transparent(
         return;
     }
     copy_frame(&mut ctx, camera, target, transmission);
+    let pairs = pass_times
+        .as_deref()
+        .and_then(|times| times.pairs("transmissive", 1));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), target.main_texture_view(), pairs);
+    }
     let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
         label: Some("distortions_after_transparent"),
         color_attachments: &[Some(target.get_color_attachment())],
         depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
-        timestamp_writes: None,
+        timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(0)),
         occlusion_query_set: None,
         multiview_mask: None,
     });

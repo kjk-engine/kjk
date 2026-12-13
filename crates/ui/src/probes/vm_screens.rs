@@ -123,7 +123,11 @@ fn layouts(assets: &mut Fake) {
         (
             "component",
             with(
-                vec![list("LB_SHOPITEMS", 0), list("LB_INVITEMS", 120)],
+                vec![
+                    list("LB_SHOPITEMS", 0),
+                    list("LB_INVITEMS", 120),
+                    label("LBL_RELATEDSKILL", 240),
+                ],
                 buttons(&[
                     "BTN_CREATE_ARMOR",
                     "BTN_CREATE_RANGED",
@@ -146,6 +150,7 @@ fn layouts(assets: &mut Fake) {
                     list("LB_INVITEMS", 120),
                     label("LBL_TITLE", 240),
                     label("LBL_COST", 252),
+                    label("LBL_RELATEDSKILL", 264),
                 ],
                 buttons(&[
                     "BTN_CREATE_HEALTH",
@@ -258,8 +263,10 @@ pub(super) fn disabled(stack: &Stack, vm: &ViewModel, tag: &str) -> bool {
 /// else Close; the lab station on its medical tab, its third button mines
 /// and fourth grenades, all it breaks down listed (no filters).
 fn benches(assets: &mut Fake) -> Check {
-    let recipe = |group: u8, name: &str| RecipeView {
+    let recipe = |group: u8, name: &str, open: bool, skill: &str| RecipeView {
         group,
+        open,
+        skill: skill.as_bytes().to_vec(),
         entry: named(name, "", None),
         ..RecipeView::default()
     };
@@ -277,7 +284,14 @@ fn benches(assets: &mut Fake) -> Check {
             recipes: groups
                 .iter()
                 .enumerate()
-                .map(|(group, name)| recipe(group as u8, name))
+                .map(|(group, name)| {
+                    recipe(
+                        group as u8,
+                        name,
+                        group % 2 == 0,
+                        &format!("Repair: 5 / {}", 4 + group * 4),
+                    )
+                })
                 .collect(),
             breakdowns: vec![
                 broken(1, "Blaster", ItemKind::Weapon),
@@ -302,6 +316,10 @@ fn benches(assets: &mut Fake) -> Check {
             .state_of("BTN_CREATE_MISC", &vm)
             .is_some_and(|state| state.selected),
     );
+    let skill_text = workbench
+        .state_of("LBL_RELATEDSKILL", &vm)
+        .and_then(|state| state.text)
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     let closes = (close(true, assets), close(false, assets));
     let vm = bench(false, &["Medical", "Stims", "Mines", "Grenades"]);
     let mut lab = opened("chemical", assets, &vm);
@@ -336,11 +354,12 @@ fn benches(assets: &mut Fake) -> Check {
         "bench_screens",
         expect(
             &format!(
-                "the workbench opens on {opens:?}, closes with {closes:?}; the lab station opens \
+                "the workbench opens on {opens:?} (skill {skill_text:?}), closes with {closes:?}; the lab station opens \
                  on {first:?}, its tabs {tabs:?}, breaks down {broken_down:?}, its labels \
                  {making:?} then {breaking:?}"
             ),
             opens == (vec!["Other".into()], true)
+                && skill_text.as_deref() == Some("Repair: 5 / 20")
                 && closes == (Some(219), Some(1582))
                 && first == ["Medical"]
                 && tabs == [["Stims"], ["Mines"], ["Grenades"]]

@@ -29,6 +29,7 @@ level_data.workspace = true
 record.workspace = true
 store.workspace = true
 ui.workspace = true
+perf_job.workspace = true
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
@@ -55,6 +56,9 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The rooms' occlusion queries (`room_queries`) need wgpu's query set,
 # which Bevy does not re-export. This is the version Bevy itself uses.
 wgpu = { version = "30", default-features = false }
+# The perf server's timer of every pass (`perf_server`) opens and closes
+# a frame's queries in the vendored wgpu-core (`third_party/wgpu-core`).
+wgpu-core = { version = "30.0.1", default-features = false }
 saves.workspace = true
 image.workspace = true
 # The shadow maps' view matrix (`glam::camera::rh::view::look_at_mat4`),
@@ -72,8 +76,9 @@ rfd.workspace = true
 sp-fidelity = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 
-# The step thread's priority on macOS (`src/sim_worker.rs`), and the local
-# time zone that the save screens show a save's time in (`src/save_view.rs`).
+# The step thread's priority on macOS (`src/sim_worker.rs`), the local
+# time zone that the save screens show a save's time in (`src/save_view.rs`),
+# and the perf server's per-thread CPU time on macOS and Linux (`src/perf_server.rs`).
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
@@ -112,6 +117,8 @@ windows = { version = "0.62", default-features = false, features = [
 wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
+# Hosting and joining by short room code (`net/relay`).
+relay = ["net/relay"]
 # NVIDIA DLSS as an anti-aliasing choice (`temporal`): Vulkan on Windows and
 # Linux, an RTX card. Building it needs NVIDIA's SDK (`DLSS_SDK`, docs/BUILD.md).
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac

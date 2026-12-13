@@ -215,47 +215,82 @@ impl Emitters {
 }
 
 /// The pixels of a `size` image a quad covers, cut to the image and to what
-/// lies in front of the eye.
+/// lies in front of the eye. Uses fixed stack buffers (no heap allocations).
 pub(crate) fn covered(corners: &[[f32; 3]; 4], clip_from_world: Mat4, size: Vec2) -> f64 {
-    let clip: Vec<Vec4> = corners
-        .iter()
-        .map(|corner| clip_from_world * Vec3::from_array(*corner).extend(1.0))
-        .collect();
+    const NEAR_W: f32 = 1e-4;
+    let clip = corners.map(|corner| clip_from_world * Vec3::from_array(corner).extend(1.0));
+    let mut all_out = u8::MAX;
+    let mut any_out = 0u8;
+    for p in clip {
+        let mask = u8::from(p.w < NEAR_W)
+            | (u8::from(p.w + p.x < 0.0) << 1)
+            | (u8::from(p.w - p.x < 0.0) << 2)
+            | (u8::from(p.w + p.y < 0.0) << 3)
+            | (u8::from(p.w - p.y < 0.0) << 4);
+        all_out &= mask;
+        any_out |= mask;
+    }
+    // Trivially outside at least one plane.
+    if all_out != 0 {
+        return 0.0;
+    }
+    let half_size = 0.5 * size;
+    // Trivially inside all five planes: skip Sutherland-Hodgman clipping.
+    if any_out == 0 {
+        let screen = clip.map(|p| Vec2::new(p.x, p.y) / p.w * half_size);
+        let twice = screen[0].perp_dot(screen[1])
+            + screen[1].perp_dot(screen[2])
+            + screen[2].perp_dot(screen[3])
+            + screen[3].perp_dot(screen[0]);
+        return f64::from(twice.abs() * 0.5);
+    }
     // Cut at the near side (w small), then by each edge of the image in
-    // clip space (-w ≤ x, y ≤ w).
+    // clip space (-w <= x, y <= w). A 4-gon clipped by 5 planes has <= 9 verts.
+    let mut poly = [Vec4::ZERO; 9];
+    poly[..4].copy_from_slice(&clip);
+    let mut len = 4usize;
+    let mut kept = [Vec4::ZERO; 9];
     let planes: [fn(Vec4) -> f32; 5] = [
-        |p| p.w - 1e-4,
+        |p| p.w - NEAR_W,
         |p| p.w + p.x,
         |p| p.w - p.x,
         |p| p.w + p.y,
         |p| p.w - p.y,
     ];
-    let mut polygon = clip;
-    for plane in planes {
-        let mut kept = Vec::with_capacity(polygon.len() + 1);
-        for (at, &point) in polygon.iter().enumerate() {
-            let next = polygon[(at + 1) % polygon.len()];
+    for (bit, plane) in planes.into_iter().enumerate() {
+        if (any_out & (1u8 << bit)) == 0 {
+            continue;
+        }
+        let mut next_len = 0usize;
+        for at in 0..len {
+            let point = poly[at];
+            let next = poly[(at + 1) % len];
             let (here, there) = (plane(point), plane(next));
             if here >= 0.0 {
-                kept.push(point);
+                kept[next_len] = point;
+                next_len += 1;
             }
             if (here >= 0.0) != (there >= 0.0) {
-                kept.push(point + (next - point) * (here / (here - there)));
+                kept[next_len] = point + (next - point) * (here / (here - there));
+                next_len += 1;
             }
         }
-        polygon = kept;
-        if polygon.len() < 3 {
+        if next_len < 3 {
             return 0.0;
         }
+        poly[..next_len].copy_from_slice(&kept[..next_len]);
+        len = next_len;
     }
-    let screen: Vec<Vec2> = polygon
-        .iter()
-        .map(|p| (p.truncate().truncate() / p.w) * 0.5 * size)
-        .collect();
-    let twice: f32 = (0..screen.len())
-        .map(|at| screen[at].perp_dot(screen[(at + 1) % screen.len()]))
-        .sum();
-    f64::from(twice.abs() / 2.0)
+    let mut twice = 0.0f32;
+    let first = Vec2::new(poly[0].x, poly[0].y) / poly[0].w * half_size;
+    let mut prev = first;
+    for &p in &poly[1..len] {
+        let cur = Vec2::new(p.x, p.y) / p.w * half_size;
+        twice += prev.perp_dot(cur);
+        prev = cur;
+    }
+    twice += prev.perp_dot(first);
+    f64::from(twice.abs() * 0.5)
 }
 
 /// The column of `m` (row-major) as a direction.

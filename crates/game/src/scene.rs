@@ -84,7 +84,7 @@ pub struct FlyCamera {
 
 /// A module room's root entity: index into `LoadedScene::rooms`.
 #[derive(Component)]
-struct RoomOf(usize);
+pub(crate) struct RoomOf(pub(crate) usize);
 
 /// A placed model's root: its index in `LoadedScene::models` and its node
 /// entities (in the model's node order), for systems that pose it live.
@@ -123,6 +123,17 @@ pub(crate) struct Culling {
     pub(crate) fight: crate::fight_rooms::FightRooms,
 }
 
+/// Whether two boxes, each its lowest and highest corner, come within
+/// `margin` of each other on every axis.
+pub(crate) fn boxes_meet(
+    (low, high): (Vec3, Vec3),
+    (other_low, other_high): (Vec3, Vec3),
+    margin: f32,
+) -> bool {
+    let margin = Vec3::splat(margin);
+    (low - margin).cmple(other_high).all() && (high + margin).cmpge(other_low).all()
+}
+
 impl Culling {
     /// The box (game space) that holds every room of `rooms` but those
     /// that are only seen (a sky, whose bounds can hold the whole area);
@@ -141,6 +152,24 @@ impl Culling {
 
     pub(crate) fn shown(&self) -> &[bool] {
         &self.shown
+    }
+
+    /// Puts in `out` the rooms whose model's bounds, grown by `margin`
+    /// metres, meet the box from `low` to `high` (game space). A room that
+    /// is only seen (a sky) is left out, because its bounds can hold the
+    /// whole area. `out` stays empty for a box that meets no room.
+    pub(crate) fn rooms_meeting(
+        &self,
+        rooms: &[RoomView],
+        (low, high): (Vec3, Vec3),
+        margin: f32,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        out.extend((0..rooms.len().min(self.bounds.len())).filter(|&index| {
+            !crate::fight_rooms::seen_only(&rooms[index])
+                && self.bounds[index].is_some_and(|room| boxes_meet((low, high), room, margin))
+        }));
     }
 
     /// The rooms the camera's eye at `eye` (game space) is in. Over a
@@ -430,6 +459,7 @@ impl Plugin for ScenePlugin {
             );
         }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,
@@ -462,6 +492,7 @@ impl Plugin for ScenePlugin {
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
+                crate::entity_cull::EntityCullPlugin,
             ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
@@ -2082,6 +2113,9 @@ pub(crate) struct Spawner<'t> {
     pub textures: BTreeMap<&'t str, Handle<Image>>,
     irs: &'t BTreeMap<String, TextureIr>,
     shared: Option<&'t SharedImages>,
+    /// The area's default environment map (`are.DefaultEnvMap`), used when a
+    /// texture's TXI specifies `envmaptexture DEFAULT`.
+    pub default_envmap: Option<&'t str>,
     /// True when `irs` belongs to `SceneContent` (area meshes can look up stock
     /// textures in `SceneContent` lazily instead of storing a fallback `Arc`).
     in_scene_textures: bool,
@@ -2309,7 +2343,7 @@ fn fill_variant(
         return;
     }
     let texture = match rescale {
-        true => Cow::Owned(rescaled_cutout_ir(texture)),
+        true => Cow::Owned(rescaled_cutout_ir(texture, material::PUNCH_THROUGH_CUT)),
         false => Cow::Borrowed(texture),
     };
     if !images.contains(base.id()) {
@@ -2401,9 +2435,12 @@ impl<'t> Cutouts<'t> {
     }
 }
 
-fn rescaled_cutout_ir(texture: &TextureIr) -> TextureIr {
+/// A copy of `texture` whose mip levels' alpha is scaled up (by at most 2.5
+/// times) so each level keeps the first level's coverage at the alpha test
+/// `cut`.
+pub(crate) fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
     let mut rescaled = texture.clone();
-    rescaled.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    rescaled.rescale_alpha_mips_for_coverage(cut, 2.5);
     rescaled
 }
 
@@ -2452,6 +2489,7 @@ impl<'t> Spawner<'t> {
             textures: handles,
             irs: textures,
             shared,
+            default_envmap: None,
             in_scene_textures: false,
             cutouts: Cutouts::default(),
             small_tex: BTreeMap::new(),
@@ -2667,6 +2705,11 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
+        let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
+            crate::room_flat_light::light(&placed.ir, &placed.ir.meshes, self.irs)
+        } else {
+            Vec::new()
+        };
         for (part_index, part) in placed.ir.meshes.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -2686,6 +2729,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
+            let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
                 dynamic: &dyn_nodes,
@@ -3012,11 +3056,30 @@ impl<'t> Spawner<'t> {
         } else {
             0.0
         };
+        let own_glow = material::decal_glow(part.self_illum, diffuse);
+        // In a room, `light` is the bake's light that `room_flat_light`
+        // found for a mesh without a lightmap. A mesh that has a look of its
+        // own keeps it instead (`room_flat_light::takes_light`). A mesh that
+        // takes the light shows it in place of its dim grey glow, which
+        // would only add to it.
+        let light = light.filter(|_| {
+            !is_room
+                || crate::room_flat_light::takes_light(
+                    own_glow,
+                    switched > 0.0,
+                    [classic_surface, enhanced_surface]
+                        .iter()
+                        .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten)),
+                )
+        });
+        let flat_lit = is_room && light.is_some();
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
+            } else if flat_lit {
+                [0.0; 3]
             } else {
-                material::decal_glow(part.self_illum, diffuse)
+                own_glow
             },
             ambient: part.ambient,
             diffuse: part.diffuse,
@@ -3034,7 +3097,17 @@ impl<'t> Spawner<'t> {
         // The env map named by any of the mesh's textures (xoreos takes
         // the last one that names one): a cube map, else a flat texture
         // sphere-mapped (`sphere_envmap`).
-        let envmap_name = facts.iter().rev().find_map(|facts| facts.envmap.as_deref());
+        let envmap_name = facts
+            .iter()
+            .rev()
+            .find_map(|facts| facts.envmap.as_deref())
+            .and_then(|name| {
+                if name.eq_ignore_ascii_case("default") {
+                    self.default_envmap
+                } else {
+                    Some(name)
+                }
+            });
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
         let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
         let envmap = envmap.map(|(name, _)| name.as_str());
@@ -3413,7 +3486,21 @@ impl<'t> Spawner<'t> {
                 let (parent_entity, local_xform) =
                     node_parent(model_root, nodes, rest_xforms, part.node);
                 for piece in &pieces {
-                    let mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    if let Some(light) = &light {
+                        // The piece's vertices, in the order `odyssey_mesh`
+                        // numbers them.
+                        let mut seen = std::collections::BTreeSet::new();
+                        let colours: Vec<[f32; 4]> = (piece.iter())
+                            .filter(|&&corner| seen.insert(corner))
+                            .map(|&corner| {
+                                light
+                                    .get(corner as usize)
+                                    .map_or([1.0; 4], |[r, g, b]| [*r, *g, *b, 1.0])
+                            })
+                            .collect();
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+                    }
                     let child = commands
                         .spawn((
                             Mesh3d(stores.meshes.add(mesh)),
@@ -3427,6 +3514,7 @@ impl<'t> Spawner<'t> {
                     commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
+                tally.vertex_lit += usize::from(light.is_some());
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
                 return Vec::new();
@@ -3962,6 +4050,7 @@ pub(crate) fn spawn_scene(
         &loaded.images,
     );
     spawner.in_scene_textures = true;
+    spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the
@@ -7682,7 +7771,7 @@ fn shared_images_variant_isolation_probe() -> Result<String, String> {
     let h1 = shared.image_variant(
         "fence",
         1,
-        || Cow::Owned(rescaled_cutout_ir(&ir)),
+        || Cow::Owned(rescaled_cutout_ir(&ir, material::PUNCH_THROUGH_CUT)),
         &mut images,
     );
     let h0_cached = shared.image("fence", &ir, &mut images);

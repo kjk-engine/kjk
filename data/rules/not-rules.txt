@@ -367,6 +367,7 @@ crates/sim/src/combat/sheet.rs TWO_HANDED_MELEE  # baseitems.2da row(s)
 crates/sim/src/combat/sheet.rs TWO_WEAPON_FIGHTING  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs UNARMED_SPECIALIST  # feat.2da row(s): KOTOR 2's, lent to KOTOR 1
 crates/sim/src/combat/sheet.rs UNCANNY_DODGE  # feat.2da row(s)
+crates/sim/src/combat/sheet.rs WAR_VETERAN  # feat.2da row
 crates/sim/src/combat/sheet.rs WEAPON_FOCUS_BLASTER  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_FOCUS_BLASTER_RIFLE  # feat.2da row(s)
 crates/sim/src/combat/sheet.rs WEAPON_FOCUS_HEAVY_WEAPONS  # feat.2da row(s)
@@ -731,7 +732,6 @@ crates/sim/src/spawner.rs FRACTIONAL  # fractionalcr.2da's shipped rows, for a l
 crates/sim/src/spawner.rs FURTHEST  # a guard on the party challenge's search, past any challenge
 crates/sim/src/spawner.rs LEAST_STEP_M  # a guard on a body of no width
 crates/sim/src/spawner.rs TOP_UP_DRAWS  # a guard on a list the games never have
-crates/sim/src/stealth.rs FORCE_CAMOUFLAGE  # spells.2da row (TSL's FORCE_POWER_FORCE_CAMOUFLAGE)
 crates/sim/src/stealth.rs KEY  # skills.2da keyability, where no library says
 crates/sim/src/stealth.rs DROID_CAN_USE  # skills.2da droidcanuse, where no library says
 crates/sim/src/stealth.rs NEEDS_RANKS  # skills.2da untrained, where no library says

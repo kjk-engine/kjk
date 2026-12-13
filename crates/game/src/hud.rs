@@ -1058,7 +1058,7 @@ fn show(
         }
         return;
     };
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return;
     };
     // The power used last, among those its sheet knows.
@@ -1104,7 +1104,7 @@ fn show(
     };
     // The bars count the most as effects and worn items leave it, as the
     // sim holds the points to it (Master Valor's Constitution raises both).
-    let most = sim::combat::effects::sheet_now(sheet, &fighter, snapshot.time_ms);
+    let most = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms);
     let health = fighter.hp as f32 / (f32::from(most.max_hp) * 100.0);
     set(
         hud.hp,
@@ -1142,7 +1142,7 @@ fn show(
     );
     let duel = gauges
         .stamina
-        .then(|| crate::duel_view::bars(&fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
+        .then(|| crate::duel_view::bars(fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
     let row = duel.as_ref().map(|duel| duel.points);
     let (shade, part) = hud.duel;
     set(shade, None, None, row.is_some());
@@ -1175,13 +1175,13 @@ fn show(
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     let (chosen, counts) = chosen_items(
         snapshot,
-        (entity.id, &sheet, &fighter),
+        (entity.id, &sheet, fighter),
         library,
         picking.as_deref(),
     );
     let mine = swap.as_ref().and_then(|swap| {
         let rules = active_rules.as_deref();
-        laid_kit(snapshot, &swap.level, (&sheet, &fighter), rules)
+        laid_kit(snapshot, &swap.level, (&sheet, fighter), rules)
     });
     // How each bar slot stands, from what the character can use now, and
     // the devices the party carries.
@@ -1269,7 +1269,7 @@ fn show(
         let feat = feat_slot(
             ui,
             &sheet,
-            &fighter,
+            fighter,
             (
                 prompts.label(Action::NextFeat),
                 prompts.label(Action::DuelAltAttack),
@@ -1287,7 +1287,7 @@ fn show(
             let slots = hud_model.rebuild_bar(
                 ui.assets.as_mut(),
                 snapshot,
-                (entity.id, &sheet, &fighter),
+                (entity.id, &sheet, fighter),
                 library,
                 &layout,
             );
@@ -1308,10 +1308,8 @@ fn show(
         } else {
             sim::combat::passive::Game::K1
         };
-        let has_stealth_unit = sheet.flags & sim::combat::sheet::flags::STEALTH_UNIT != 0
-            || sim::combat::passive::stealth_without_unit(&sheet.feats, game);
-        let can_stealth = fighter.covert.stealth
-            || (has_stealth_unit && sheet.skills[sim::combat::sheet::skills::STEALTH] > 0);
+        let can_stealth =
+            fighter.covert.stealth || sim::combat::passive::can_enter_stealth(&sheet, game);
         ui.vm.hud = Some(ui::vm::HudView {
             minimap,
             form,
@@ -1324,7 +1322,7 @@ fn show(
             ..kotor_view(
                 ui,
                 &most,
-                &fighter,
+                fighter,
                 bar,
                 (
                     sim::persona::of(&snapshot.personas, own.0),
@@ -1359,7 +1357,7 @@ fn show(
                 "feats_lit": sheet.bar.slots().iter().flatten()
                     .filter_map(|content| match content {
                         sim::combat::bar::Content::Feat(line)
-                            if crate::bar_view::lit(*content, &sheet, &fighter) =>
+                            if crate::bar_view::lit(*content, &sheet, fighter) =>
                         {
                             Some(format!("{line:?}"))
                         }

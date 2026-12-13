@@ -1175,17 +1175,34 @@ fn toggle_slot(force: &mut ForceState, spell: u16) -> Option<(&mut u64, &mut u8,
 /// Puts a script's lasting effect on `fighter`. A toggled power's own
 /// effects last as long as the toggle does (JA's length, turned off early);
 /// when the script puts one on a fighter whose toggle is not running
-/// (Kreia's Force Chain, or a script's cast), it starts the toggle for the
-/// effect's time.
-pub fn add(fighter: &mut Fighter, mut lasting: Lasting, now: u64) {
-    if let Some((until, running_level, level)) = toggle_slot(&mut fighter.force, lasting.spell) {
+/// (Kreia's Force Chain, or a script's cast), it starts the toggle clamped
+/// to the rulebook's length for that power and tier. Returns the effect's
+/// end time after any clamp.
+pub fn add(fighter: &mut Fighter, lasting: Lasting, now: u64) -> u64 {
+    add_with_rules(fighter, lasting, now, &rules::DEFAULTS)
+}
+
+/// [`add`] reading a live [`rules::RuleBook`].
+pub fn add_with_rules(
+    fighter: &mut Fighter,
+    mut lasting: Lasting,
+    now: u64,
+    book: &rules::RuleBook,
+) -> u64 {
+    if let Some((power, level)) = toggled(lasting.spell)
+        && let Some((until, running_level, _)) = toggle_slot(&mut fighter.force, lasting.spell)
+    {
         if *until > now && level <= *running_level {
             lasting.until = lasting.until.min(*until);
         } else if lasting.until > now {
+            let cap = now.saturating_add(crate::combat::force::toggle_length(power, level, book));
+            lasting.until = lasting.until.min(cap);
             (*until, *running_level) = (lasting.until, level);
         }
     }
+    let end = lasting.until;
     fighter.effects.add(lasting, now);
+    end
 }
 
 /// Takes the lasting effect `id` (all with `None`) off `fighter`. Taking

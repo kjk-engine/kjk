@@ -2739,8 +2739,12 @@ fn draw(
     };
     // The screens' image the window's pixels, laid out in its points.
     if let Some((screens, image, previous)) = &drawn.screens {
-        if let Some(mut image) = images.get_mut(image)
-            && let Some(pixels) = screens_image(image.size(), pixels)
+        // `get_mut` marks an image changed, and a changed image is sent to
+        // the GPU again, so it is taken only when its size is wrong.
+        if let Some(pixels) = images
+            .get(image)
+            .and_then(|image| screens_image(image.size(), pixels))
+            && let Some(mut image) = images.get_mut(image)
         {
             image.resize(Extent3d {
                 width: pixels.x,
@@ -2749,8 +2753,10 @@ fn draw(
             });
             drawn.fresh = REDRAWN;
         }
-        if let Some(mut prev) = images.get_mut(previous)
-            && let Some(pixels) = screens_image(prev.size(), pixels)
+        if let Some(pixels) = images
+            .get(previous)
+            .and_then(|prev| screens_image(prev.size(), pixels))
+            && let Some(mut prev) = images.get_mut(previous)
         {
             prev.resize(Extent3d {
                 width: pixels.x,

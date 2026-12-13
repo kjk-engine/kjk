@@ -82,11 +82,6 @@ pub fn total(library: Option<&Library>, worn: &Sheet, now: &Sheet, skill: usize)
     Some((now.skill(skill) + now.modifier(ability)).clamp(-128, 127) as i16)
 }
 
-/// Force Camouflage (`spells.2da` 156 in TSL). A TSL character who knows it
-/// and has no Stealth ranks of its own counts `CAMOUFLAGE_RANK` ranks, as
-/// TSL's executable reads a skill's rank. K1's executable has no such rule.
-const FORCE_CAMOUFLAGE: u16 = 156;
-
 /// A skill's rank as both games' `GetSkillRank` reads it
 /// (`CSWSCreatureStats::GetSkillRank` without its base-only flag), which is
 /// also the total both games' skill screens show. It is the `total` of the
@@ -94,7 +89,8 @@ const FORCE_CAMOUFLAGE: u16 = 156;
 /// ability's modifier. It is 0 for a skill only the trained may use that
 /// `worn` has no ranks in, and 0 for a skill with no row. `worn` is the
 /// character's own sheet, without effects or items, and `now` is the sheet
-/// as they leave it. `tsl` adds TSL's Force Camouflage rule.
+/// as they leave it. `tsl` adds TSL's Force Camouflage rule and its
+/// Improved/Master Stealth bonuses.
 pub fn rank(library: Option<&Library>, worn: &Sheet, now: &Sheet, skill: usize, tsl: bool) -> i32 {
     rank_with_rules(library, worn, now, skill, tsl, &rules::DEFAULTS)
 }
@@ -108,18 +104,28 @@ pub fn rank_with_rules(
     tsl: bool,
     book: &rules::RuleBook,
 ) -> i32 {
-    let camouflaged = tsl
+    let has_camo = tsl
         && skill == crate::combat::sheet::skills::STEALTH
-        && worn.skills.get(skill) == Some(&0)
-        && worn.powers.has(FORCE_CAMOUFLAGE);
-    if camouflaged {
+        && crate::combat::passive::has_tsl_force_camouflage(&worn.powers);
+    let camouflaged = has_camo && worn.skills.get(skill) == Some(&0);
+    let base = if camouflaged {
         let camouflage_rank = book.force.routines.camouflage_stealth;
         let (mut worn, mut now) = (*worn, *now);
         worn.skills[skill] = camouflage_rank;
         now.skills[skill] = now.skills[skill].saturating_add(camouflage_rank);
-        return i32::from(total(library, &worn, &now, skill).unwrap_or(0));
-    }
-    i32::from(total(library, worn, now, skill).unwrap_or(0))
+        total(library, &worn, &now, skill)
+    } else {
+        total(library, worn, now, skill)
+    };
+    let Some(base) = base else {
+        return 0;
+    };
+    let bonus = if has_camo {
+        crate::combat::passive::force_camouflage_bonus(&worn.powers, book)
+    } else {
+        0
+    };
+    (i32::from(base) + bonus).clamp(-128, 127)
 }
 
 /// The rolls a creature holds for perception, drawn every

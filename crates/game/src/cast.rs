@@ -773,12 +773,17 @@ fn origin_for(
 pub fn blended(history: &[Arc<Snapshot>], id: SimId, ms: f64) -> Option<Blended> {
     let (a, b, t) = snapshots_at(history, ms)?;
     let (ea, eb) = (a.drawn(id)?, b.drawn(id)?);
-    let (pa, pb) = (ea.player?, eb.player?);
-    let thrown = |e: &EntityState| e.fighter.and_then(|f| f.saber.thrown).map(|t| t.at);
+    let (pa, pb) = (ea.player.as_ref()?, eb.player.as_ref()?);
+    let thrown = |e: &EntityState| {
+        e.fighter
+            .as_ref()
+            .and_then(|f| f.saber.thrown)
+            .map(|t| t.at)
+    };
     Some(Blended {
-        state: pb,
+        state: *pb,
         origin: lerp(pa.origin, pb.origin, t),
-        view: view_between(&pa, &pb, t),
+        view: view_between(pa, pb, t),
         alive: alive(eb),
         dead: eb.fighter.as_ref().is_some_and(|f| f.dead()),
         fighter: eb.fighter,
@@ -1022,9 +1027,28 @@ pub fn entity(snapshot: &Snapshot, id: SimId) -> Option<&EntityState> {
 /// The weapon a character has out: its sheet's in the hand its fighter
 /// uses, as the sim reads it.
 pub fn weapon(entity: &EntityState, objects: &Instances) -> Weapon {
-    let sheet = sheet(entity, objects);
-    let hand = entity.fighter.map_or(0, |f| usize::from(f.hand.min(1)));
+    match sheet_opt(entity, objects) {
+        Some(sheet) => weapon_in_hand(entity, sheet),
+        None => weapon_in_hand(entity, &Sheet::commoner()),
+    }
+}
+
+/// The weapon of `sheet` in the hand the character's fighter uses.
+fn weapon_in_hand(entity: &EntityState, sheet: &Sheet) -> Weapon {
+    let hand = entity
+        .fighter
+        .as_ref()
+        .map_or(0, |f| usize::from(f.hand.min(1)));
     sheet.weapons[hand].unwrap_or(sheet.main_weapon())
+}
+
+/// Borrowed reference to a character's sheet when present on the entity or its
+/// instance (`objects`), avoiding by-value copies of `Sheet` in hot loops.
+pub fn sheet_opt<'a>(entity: &'a EntityState, objects: &'a Instances) -> Option<&'a Sheet> {
+    entity
+        .sheet
+        .as_ref()
+        .or_else(|| objects.of_entity(entity)?.sheet.as_ref())
 }
 
 /// A character's sheet as the sim reads it: the one in its entity (a
@@ -1032,9 +1056,8 @@ pub fn weapon(entity: &EntityState, objects: &Instances) -> Weapon {
 /// play), else its instance's (`objects`, the snapshot's), a commoner's
 /// without either.
 pub fn sheet(entity: &EntityState, objects: &Instances) -> Sheet {
-    entity
-        .sheet
-        .or_else(|| objects.of_entity(entity)?.sheet)
+    sheet_opt(entity, objects)
+        .copied()
         .unwrap_or_else(Sheet::commoner)
 }
 
@@ -2210,7 +2233,10 @@ impl Figure {
         entity: &EntityState,
         (armed, seat): (bool, bool),
     ) {
-        let Some(p) = entity.player else { return };
+        let Some(p) = entity.player.as_ref() else {
+            return;
+        };
+        let fighter = entity.fighter.as_ref();
         // Looked through with a blade, a turn to move another way is a
         // change of gait: the legs swing round to the way the body travels
         // within 0.1 seconds, and the arms with them.
@@ -2221,7 +2247,7 @@ impl Figure {
         // The sim plays a get-up (`sim::world::falls::get_up`); an arena's
         // respawn stands its body up at once, no get-up played.
         let getting_up = p.legs.anim.name().starts_with("BOTH_GETUP");
-        let alive = entity.fighter.map(|f| f.alive());
+        let alive = fighter.map(Fighter::alive);
         if alive == Some(false) && self.died.is_none() {
             // The snapshots do not say when a body died. A body already dead
             // when the view first sees it is taken to have died
@@ -2249,9 +2275,9 @@ impl Figure {
         {
             self.rising = None;
         }
-        let shots_now = entity.fighter.map_or([0; 2], |f| f.shooting.shots);
+        let shots_now = fighter.map_or([0; 2], |f| f.shooting.shots);
         let torso = (p.torso.anim, p.torso.flip);
-        let shooting = entity.fighter.map(|f| f.shooting);
+        let shooting = fighter.map(|f| f.shooting);
         // What kind of shot a shot seen now was: a feat attack's or a plain
         // one.
         let kind = || match (self.shooting_seen, shooting) {
@@ -2314,10 +2340,9 @@ impl Figure {
                 Anim::TORSO_WEAPONREADY2 | Anim::TORSO_WEAPONREADY3
             );
         self.holding = stance::holding(&rig.sequences, (p.legs.anim, p.torso.anim));
-        self.cuts = entity.fighter.is_some_and(|f| cutting(&f.saber));
-        self.locked = entity.fighter.is_some_and(|f| f.saber.lock.is_some());
-        let posed = entity
-            .fighter
+        self.cuts = fighter.is_some_and(|f| cutting(&f.saber));
+        self.locked = fighter.is_some_and(|f| f.saber.lock.is_some());
+        let posed = fighter
             .filter(|f| f.alive() && !rig.quirks)
             .and_then(|f| Some([f.pose.legs?, f.pose.torso?]));
         if posed.is_none() {
@@ -2331,12 +2356,9 @@ impl Figure {
         if let Some(mut parts) = posed {
             let last_shot = self.shots.last.into_iter().flatten().reduce(f64::max);
             let now = time_ms as f64;
-            let lift = entity
-                .fighter
-                .filter(Fighter::alive)
-                .map_or(Lift::Down, |f| {
-                    aim_pose::lift(seat, &f.shooting, last_shot, now)
-                });
+            let lift = fighter.filter(|f| f.alive()).map_or(Lift::Down, |f| {
+                aim_pose::lift(seat, &f.shooting, last_shot, now)
+            });
             let (was, was_torso) = (self.raised, self.raised_torso);
             parts[1] = self.raise(&rig.sequences, parts[1], lift, time_ms);
             self.raised_torso = self.raised.map(|_| parts[1]);
@@ -4250,7 +4272,7 @@ impl Cast {
         }
         let objects = Instances::in_snapshot(level, snapshot);
         for entity in snapshot.all_drawn() {
-            let Some(player) = entity.player else {
+            let Some(player) = entity.player.as_ref() else {
                 continue;
             };
             if self.members.contains_key(&entity.id) {
@@ -4314,7 +4336,7 @@ impl Cast {
             let has = snapshot.own(seat).filter(|entity| !snapshot.away(entity));
             // A disguised seat is drawn in the disguise's body.
             let own = has.is_some_and(|entity| {
-                !self.disguised(entity.id) && !entity.fighter.is_some_and(|f| f.hidden)
+                !self.disguised(entity.id) && !entity.fighter.as_ref().is_some_and(|f| f.hidden)
             });
             shown += u8::from(own);
             show(visibility, *root, own);
@@ -4354,7 +4376,7 @@ impl Cast {
             let carries = carries(entity, snapshot);
             let same_body = wears == wanted.map(|view| view.body);
             if (same_body && self.holdings.carries(id).is_none_or(|was| was == carries))
-                || entity.fighter.is_some_and(|f| f.dead())
+                || entity.fighter.as_ref().is_some_and(|f| f.dead())
             {
                 continue;
             }
@@ -4388,7 +4410,7 @@ impl Cast {
                 show(
                     visibility,
                     body.root,
-                    !entity.fighter.is_some_and(|f| f.hidden),
+                    !entity.fighter.as_ref().is_some_and(|f| f.hidden),
                 );
                 let left = std::mem::replace(&mut member.body, body);
                 if wanted.is_some() && member.own.is_none() {
@@ -5025,7 +5047,15 @@ impl Cast {
                 continue;
             }
             if let Some(Some(member)) = self.members.get_mut(&entity.id) {
-                let (out, held) = (weapon(entity, &objects), sheet(entity, &objects));
+                let fallback_sheet;
+                let held = match sheet_opt(entity, &objects) {
+                    Some(s) => s,
+                    None => {
+                        fallback_sheet = Sheet::commoner();
+                        &fallback_sheet
+                    }
+                };
+                let out = weapon_in_hand(entity, held);
                 let gun_sig = held.weapons.map(|w| w.map(|w| w.base_item));
                 if member.figure.gun_sig.is_some_and(|was| was != gun_sig) {
                     member.figure.shots = crate::recoil::Shots::NONE;
@@ -5034,14 +5064,14 @@ impl Cast {
                 member.figure.looked = own_looked == Some(entity.id);
                 let equipped = held.weapons.iter().any(Option::is_some);
                 member.figure.equipped = equipped;
-                let armed = entity.fighter.is_none_or(|f| {
+                let armed = entity.fighter.as_ref().is_none_or(|f| {
                     let targeted = fought.contains(&entity.id);
-                    weapons::armed(&f, snapshot.time_ms as f64, targeted, equipped)
+                    weapons::armed(f, snapshot.time_ms as f64, targeted, equipped)
                 });
                 member.figure.ready = ready_anim(out);
                 member.figure.wield = held.wield_number();
                 member.figure.launcher = held.gear.has(sim::combat::gear::traits::WRIST_LAUNCHER);
-                member.figure.breath.wield = stance::wield(out, &held, &self.wields);
+                member.figure.breath.wield = stance::wield(out, held, &self.wields);
                 // The body looked through blends its gaits slower with a
                 // blade in hand (`Figure::adopt`).
                 member.figure.smooth_gaits = member.figure.looked
@@ -5053,9 +5083,10 @@ impl Cast {
                 // pose (`fp_block`).
                 member.figure.block_pose = entity
                     .fighter
+                    .as_ref()
                     .filter(|_| member.figure.looked)
                     .and_then(|f| {
-                        crate::fp_block::pose(level.anims(), &f, crate::fp_tune::get().block)
+                        crate::fp_block::pose(level.anims(), f, crate::fp_tune::get().block)
                     });
                 member.figure.follow(
                     &self.rig,
@@ -5629,8 +5660,8 @@ impl Cast {
                 Some(own) if own.id == id => own.ms,
                 _ => ms,
             };
-            let armed = at.fighter.is_none_or(|f| {
-                weapons::armed(&f, ms, fought.contains(&id), member.figure.equipped)
+            let armed = at.fighter.as_ref().is_none_or(|f| {
+                weapons::armed(f, ms, fought.contains(&id), member.figure.equipped)
             });
             let reach = reach
                 .get(&id)
@@ -5713,7 +5744,7 @@ impl Cast {
                     c.holds(who) || c.speaker == who || c.owner == who
                 });
                 let now = newest.time_ms;
-                let able = entity.fighter.is_none_or(|f| {
+                let able = entity.fighter.as_ref().is_none_or(|f| {
                     f.can_defend(now)
                         && f.grapple.is_none()
                         && !f.in_combat(now)
@@ -5721,7 +5752,7 @@ impl Cast {
                         && !f.covert.stealth
                         && !f.hidden
                         && f.acting.is_none_or(|a| !a.playing(now))
-                        && held_clip(&f, ms, matches!(member.body.look, Look::Retargeted { .. }))
+                        && held_clip(f, ms, matches!(member.body.look, Look::Retargeted { .. }))
                             .is_none()
                 });
                 let friendly = in_party
@@ -6008,7 +6039,7 @@ impl Cast {
             {
                 dying.push(one);
             }
-            let body_hidden = at.fighter.is_some_and(|f| f.hidden);
+            let body_hidden = at.fighter.as_ref().is_some_and(|f| f.hidden);
             show(props.visibility, member.body.root, !body_hidden);
             member.last_head_offset = if !still && at.alive && !body_hidden {
                 member.body.head.as_ref().and_then(|bone| {
@@ -6963,7 +6994,7 @@ fn fought(snapshot: Option<&Snapshot>) -> std::collections::BTreeSet<SimId> {
     snapshot
         .into_iter()
         .flat_map(|snapshot| &snapshot.entities)
-        .filter_map(|e| e.fighter.filter(Fighter::alive)?.target)
+        .filter_map(|e| e.fighter.as_ref().filter(|f| f.alive())?.target)
         .collect()
 }
 
@@ -9200,7 +9231,7 @@ fn stands_on_feet(at: &Blended, acting: Option<Acting>, ms: f64) -> bool {
     at.alive
         && at.state.ground.is_some()
         && blasted(at, ms).is_none()
-        && at.fighter.is_none_or(|f| f.grapple.is_none())
+        && at.fighter.as_ref().is_none_or(|f| f.grapple.is_none())
         && foot_plant::on_feet(at.state.legs.anim.name())
         && acting.is_none_or(clip_stands)
 }
@@ -9312,7 +9343,7 @@ fn place<T: Transforms>(
     let readying = drawn.is_some_and(|drawn| drawn.in_hand || drawn.stow > 0.0);
     // An item's use (`sim::combat::items::clips`) plays over a drawn
     // weapon too: a shield's band is switched on in the middle of a fight.
-    let using = at.fighter.is_some_and(|f| f.pack.using.is_some());
+    let using = at.fighter.as_ref().is_some_and(|f| f.pack.using.is_some());
     let moving = (x * x + y * y).sqrt() >= STILL_SPEED;
     let acting = at
         .fighter
@@ -9345,7 +9376,7 @@ fn place<T: Transforms>(
         } => {
             // Holding the blade out, the hand grips it (suppressed in
             // OdysseyNative mode so native Odyssey clips own the full pose).
-            let hand_out = at.fighter.map_or(0, |f| f.hand.min(1));
+            let hand_out = at.fighter.as_ref().map_or(0, |f| f.hand.min(1));
             let gripping = (!odyssey_native)
                 .then(|| gripped[usize::from(hand_out)].as_ref().filter(|_| armed))
                 .flatten();
@@ -9472,11 +9503,13 @@ fn place<T: Transforms>(
             if !suppress_shows {
                 shown.extend(shows_shown);
             }
+            let punched = unarmed.shown(acted, ms);
             // A JA model faces its legs' yaw (in the pose); a KOTOR body,
             // which faces +Y, turns a quarter back to match. Under a KOTOR
             // clip (or while `gait` is still catching up to `legs_yaw`),
             // the body turns at `body.root` instead.
-            let turn_root = !shown.is_empty() || facing.is_some();
+            let turn_root =
+                !shown.is_empty() || punched.iter().any(Option::is_some) || facing.is_some();
             let faces = facing.or(figure.yaw()).unwrap_or(0.0);
             let facing_deg = faces + figure.rising_turn(ms);
             body.facing = Some(facing_deg);
@@ -9536,8 +9569,16 @@ fn place<T: Transforms>(
             // Two blades in a stance keep the pose they have from outside:
             // brought into view, both were held straight out before the
             // eyes. Their blocks and parries are brought into view.
-            // The JA pose's share left under the clips laid over it in turn.
-            let under: f32 = shown.iter().map(|&(_, _, weight)| 1.0 - weight).product();
+            // The JA pose's share left under the whole-body clips laid over it
+            // in turn (including a standing unarmed finisher or kick charge),
+            // and the share left on the upper body / head under upper-body
+            // unarmed clips as well.
+            let under: f32 = shown
+                .iter()
+                .map(|&(_, _, weight)| 1.0 - weight)
+                .chain(punched[0].map(|(_, _, weight)| 1.0 - weight))
+                .product();
+            let head_under: f32 = under * punched[1].map_or(1.0, |(_, _, weight)| 1.0 - weight);
             let dual_stance = in_stance && style == Some(Style::Dual);
             let steady = eye.is_some()
                 && at.alive
@@ -9801,7 +9842,7 @@ fn place<T: Transforms>(
             // turns to whom it looks at in a conversation.
             let level = Hold {
                 heading: None,
-                share: under,
+                share: head_under,
                 alive: at.alive,
                 crouched: crouches(&at.state),
                 armed,
@@ -9853,7 +9894,6 @@ fn place<T: Transforms>(
                 }
             };
             let swung = baton.shown(acted, ms);
-            let punched = unarmed.shown(acted, ms).into_iter().flatten();
             // A body a blast throws keeps its JA pose, which its ragdoll
             // starts from (`as_drawn_dead`).
             let whole = under <= 1.0 - WHOLE && gripping.is_none() && aims.is_empty();
@@ -9872,7 +9912,7 @@ fn place<T: Transforms>(
                     &mut (shown.into_iter())
                         .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
                         .chain(swung)
-                        .chain(punched),
+                        .chain(punched.into_iter().flatten()),
                     transforms,
                 );
                 plant(
@@ -10019,7 +10059,7 @@ fn place<T: Transforms>(
                     // by itself (`grenade_aim`).
                     .chain(throw.shown(acted, ms).filter(|_| eye.is_none()))
                     .chain(swung)
-                    .chain(punched),
+                    .chain(punched.into_iter().flatten()),
                 transforms,
             );
             // The hands that hold guns before the eyes close round them

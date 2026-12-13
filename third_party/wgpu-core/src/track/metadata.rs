@@ -34,8 +34,17 @@ impl<T: Clone> ResourceMetadata<T> {
         resize_bitvec(&mut self.owned, size);
     }
 
+    /// Empties the set. kjk: only the members' entries are touched, and the
+    /// tables keep their length, so a tracker that is cleared and used again
+    /// (`track::Tracker`'s pool, the usage scopes' pool) is not filled again
+    /// for every resource of the device.
     pub(super) fn clear(&mut self) {
-        self.resources.clear();
+        let resources = &mut self.resources;
+        for index in iterate_bitvec_indices(&self.owned) {
+            if let Some(resource) = resources.get_mut(index) {
+                *resource = None;
+            }
+        }
         self.owned.fill(false);
     }
 
@@ -136,6 +145,18 @@ impl<T: Clone> ResourceMetadata<T> {
             *self.resources.get_unchecked_mut(index) = None;
         }
         self.owned.set(index, false);
+    }
+}
+
+/// kjk: a set holds an entry for every resource of the device, and only its
+/// members' entries are `Some`. Dropping the members alone spares a pass over
+/// the whole table for each command buffer.
+impl<T: Clone> Drop for ResourceMetadata<T> {
+    fn drop(&mut self) {
+        self.clear();
+        // SAFETY: after `clear`, every entry is `None`, which has nothing to
+        // drop, so forgetting them leaks nothing.
+        unsafe { self.resources.set_len(0) };
     }
 }
 

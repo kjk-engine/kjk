@@ -16,6 +16,16 @@ session.workspace = true
 vfs.workspace = true
 # Steam's relayed peer-to-peer messages (`io::steam`), beside UDP.
 steamworks = { workspace = true, optional = true }
+# Join-code signaling, STUN UDP hole-punching, and E2E encryption (`io::relay`).
+chacha20poly1305 = { workspace = true, optional = true }
+getrandom = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
+rustls-native-certs = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+ureq = { workspace = true, optional = true }
+x25519-dalek = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
 
 # The socket's receive buffer (`io::udp`), which std has no word for.
 [target.'cfg(unix)'.dependencies]
@@ -32,6 +42,19 @@ windows-sys = { version = "0.61.2", features = [
 probes = []
 # Players join through Steam (`io::steam`) as well as by address.
 steam = ["dep:steamworks"]
+# Players join by short room code (`io::relay`) using STUN UDP hole-punching,
+# end-to-end encrypted.
+relay = [
+    "dep:chacha20poly1305",
+    "dep:getrandom",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:serde",
+    "dep:serde_json",
+    "dep:ureq",
+    "dep:x25519-dalek",
+    "dep:zeroize",
+]
 
 [lints]
 workspace = true

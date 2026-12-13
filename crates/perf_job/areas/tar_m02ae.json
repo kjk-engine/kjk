@@ -1,0 +1,23 @@
+{
+  "module": "tar_m02ae",
+  "env": {
+    "KJK_AA": "taa",
+    "KJK_SSR": "full",
+    "KJK_RT_DIRECT": "auto",
+    "KJK_RT_REFLECTIONS": "on",
+    "KJK_RAYS": "off",
+    "KJK_EXPOSURE_BIAS": "-0.10",
+    "KJK_TONEMAP": "agx_punchy",
+    "KJK_BLOOM": "0.28",
+    "KJK_VOLUMETRICS": "high",
+    "KJK_VOLUMETRICS_STRENGTH": "2.0",
+    "KJK_SSR_STRENGTH": "1.5",
+    "KJK_AO_STRENGTH": "1.4",
+    "KJK_PBR_SPECULAR": "1.5",
+    "KJK_RTGI_STRENGTH": "1.8"
+  },
+  "views": [
+    { "name": "cantina-top", "camera": [108, 95, 18, 90, -50, 60] },
+    { "name": "cantina-low", "camera": [108, 95, 9, 90, -30, 70] }
+  ]
+}
