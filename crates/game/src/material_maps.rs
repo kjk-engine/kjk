@@ -272,17 +272,17 @@ pub struct AreaMaps {
 }
 
 impl AreaMaps {
-    /// The maps of an area whose module is `module`, with its height maps
+    /// The maps of an area whose look file is `look`, with its height maps
     /// prepared (`prepare_height_aux`). `add` makes an image of a prepared
     /// map.
     pub fn of_area(
-        module: &str,
+        look: Option<&toml_edit::DocumentMut>,
         models: &[crate::viewer::Placed],
         textures: &BTreeMap<String, TextureIr>,
         mut add: impl FnMut(&TextureIr) -> Handle<Image>,
     ) -> AreaMaps {
         let mut maps = AreaMaps::default();
-        if let Some(document) = crate::look_file::load(module) {
+        if let Some(document) = look {
             maps.look = MaterialLook::from_table(document.as_table());
             maps.textures = texture_tables(document.as_table());
         }

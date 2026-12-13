@@ -349,6 +349,9 @@ pub struct LoadedScene {
     /// The area's surroundings for missed reflections, read and blurred off
     /// the main thread, when a texture pack has a picture of them.
     pub surroundings: Option<crate::surroundings::Surroundings>,
+    /// The area's look file from the profile's mods (`look_file`), read
+    /// once on the loader thread.
+    pub look: Option<Arc<toml_edit::DocumentMut>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -3921,6 +3924,7 @@ pub fn module_scene_with(
         fitted_lights: None,
         water_sdf: None,
         surroundings: None,
+        look: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -3996,7 +4000,8 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = crate::surroundings::read(module);
+    scene.look = crate::look_file::load(resolver, module).map(Arc::new);
+    scene.surroundings = crate::surroundings::read(resolver, module, scene.look.as_deref());
     laps.lap("surroundings");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()

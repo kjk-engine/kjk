@@ -19,7 +19,7 @@ Modern engines try a chain of reflection sources, in order:
 
 kjk now has step 4.
 
-- **The picture.** `<KJK_REMASTER>/env/<module>.png` holds six square views, 90 degrees wide, taken from one point of the area. They are stacked top to bottom: Bevy's +X, -X, +Z, -Z, +Y and -Y. The game can shoot them itself with its `camera` and `screenshot` commands, with the interface hidden. `surroundings::FACES` lists each view's yaw and pitch.
+- **The picture.** `env/<module>.png`, in a mod of the profile, holds six square views, 90 degrees wide, taken from one point of the area. They are stacked top to bottom: Bevy's +X, -X, +Z, -Z, +Y and -Y. The game can shoot them itself with its `camera` and `screenshot` commands, with the interface hidden. `surroundings::FACES` lists each view's yaw and pitch.
 - **Loading.** `surroundings.rs` reads the picture on the loader thread when an area loads. It shrinks and blurs each view twice: lightly for glossy surfaces and broadly for semi-gloss ones.
 - **The shader.** `ssr.wesl` reads it in `surroundings_reflection` whenever a reflection misses and the ray did not pass behind something on screen. A glossy surface takes it with the same weight a screen hit would get. A rough surface takes less, by Karis's fit of the split-sum lookup. Reflections that point below the horizon take none, because the ground is on screen or seen from the wrong place in the picture.
 - **Tuning.** `env_strength`, `env_origin`, `env_radius` and `env_blur` in the area's look file tune it. With `env_origin` and `env_radius`, a ray is read where it leaves a sphere around the point the picture was shot from, so nearby lights land where they stand.

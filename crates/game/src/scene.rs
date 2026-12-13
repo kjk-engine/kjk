@@ -4050,7 +4050,7 @@ pub(crate) fn spawn_scene(
     );
     if !loaded.name.is_empty() {
         spawner.maps = crate::material_maps::AreaMaps::of_area(
-            &crate::warmup::module_of(&loaded.name),
+            loaded.look.as_deref(),
             &loaded.models,
             &loaded.textures,
             |aux| images.add(material_image(aux)),

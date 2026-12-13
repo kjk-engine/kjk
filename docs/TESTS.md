@@ -297,6 +297,13 @@ companion map, with the game's own override folder mounted.
 `companion_map_of_an_animated_tsl_texture` runs on the TSL install. It
 checks that a glow map for the animated force wall `tel_force_wall_1` is
 read as one image, without the force wall's flip-book TXI.
+The test `look_files_in_mods` was added to `companion_maps` on 2026-12-13
+for pull request 1200 and awaits approval. It runs without an install. It
+checks that an area's look file (`looks/<module>.toml`) and its
+surroundings picture (`env/<module>.png`) are found in the profile's mods,
+in a mod folder or in a packed mod. The latest mod in the load order wins,
+and the path is compared without case. A file of the same path in the
+install itself, or in its override folder, is never read.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the

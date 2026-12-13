@@ -1,48 +1,38 @@
-//! An area's look file: `<KJK_REMASTER>/looks/<module>.toml`, which a
-//! texture pack or a remaster ships to tune how its area is drawn. Without
-//! `KJK_REMASTER`, or without a file for the area, every area is drawn with
-//! the defaults. Never read by `sim`.
-
-use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+//! An area's look file: `looks/<module>.toml` in a mod of the profile,
+//! which a texture pack, a remaster or a kjk Studio project ships to tune
+//! how its area is drawn. The latest mod in the load order that has the
+//! file wins, whether it is a mod folder or a packed mod
+//! (`Resolver::mod_file`). An area without one is drawn with the defaults.
+//! The file is read once per area load, on the loader thread, and kept in
+//! `LoadedScene::look`. Never read by `sim`.
 
 use bevy::prelude::*;
+use vfs::resolver::Resolver;
 
-/// The folder `KJK_REMASTER` names, when it is set and not empty.
-pub fn root() -> Option<&'static Path> {
-    static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    ROOT.get_or_init(|| {
-        std::env::var_os("KJK_REMASTER")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-    })
-    .as_deref()
-}
-
-/// The look file of `module`, read anew, when `KJK_REMASTER` is set and the
-/// file exists. A file that does not read or does not parse is reported and
-/// left out.
-pub fn load(module: &str) -> Option<toml_edit::DocumentMut> {
+/// The look file of `module` from the profile's mods, when one has it. A
+/// file that does not read or does not parse is reported and left out.
+pub fn load(resolver: &Resolver, module: &str) -> Option<toml_edit::DocumentMut> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
         return None;
     }
-    let path = root()?.join("looks").join(format!("{module}.toml"));
-    let text = match std::fs::read_to_string(&path) {
+    let relative = format!("looks/{module}.toml");
+    let (name, bytes) = resolver.mod_file(&relative)?;
+    let place = format!("mod/{name}/{relative}");
+    let text = match bytes.and_then(|bytes| String::from_utf8(bytes).map_err(|e| e.to_string())) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
         Err(error) => {
-            warn!("look file {}: {error}", path.display());
+            warn!("look file {place}: {error}");
             return None;
         }
     };
     match text.parse() {
         Ok(document) => {
-            info!("look file: {}", path.display());
+            info!("look file: {place}");
             Some(document)
         }
         Err(error) => {
-            warn!("look file {}: {error}", path.display());
+            warn!("look file {place}: {error}");
             None
         }
     }

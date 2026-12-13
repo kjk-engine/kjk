@@ -4,9 +4,9 @@
 //! sky, finds nothing on screen. With a picture of the area's surroundings it
 //! takes its colour from the picture instead of from nothing.
 //!
-//! The picture is `<KJK_REMASTER>/env/<module>.png`: six square views, 90
-//! degrees wide, taken from one point of the area and stacked top to bottom
-//! in the order of `FACES`. They can be shot with the game's own `camera`
+//! The picture is `env/<module>.png` in a mod of the profile: six square
+//! views, 90 degrees wide, taken from one point of the area and stacked top
+//! to bottom in the order of `FACES`. They can be shot with the game's own `camera`
 //! and `screenshot` commands, with the interface hidden. Each view is the
 //! one `scene::camera_transform` makes for its yaw and pitch, so the shader
 //! finds a direction's texel with the same forward, right and up vectors.
@@ -118,46 +118,45 @@ fn show_on_scene(
     };
 }
 
-/// The surroundings of `module`, when `KJK_REMASTER` names a folder with a
-/// picture for it, tuned by its look file. A picture that does not read, or
+/// The surroundings of `module`, when a mod of the profile has a picture
+/// of them (`env/<module>.png`, the latest mod in the load order winning),
+/// tuned by the area's look file `look`. A picture that does not read, or
 /// whose height is not six times its width, is reported and left out. With
 /// `env_strength` at 0 the picture is not read at all.
-pub fn read(module: &str) -> Option<Surroundings> {
+pub fn read(
+    resolver: &vfs::resolver::Resolver,
+    module: &str,
+    look: Option<&toml_edit::DocumentMut>,
+) -> Option<Surroundings> {
     let module = module.trim().to_ascii_lowercase();
     if module.is_empty() {
         return None;
     }
-    let path = crate::look_file::root()?
-        .join("env")
-        .join(format!("{module}.png"));
-    if !path.exists() {
-        return None;
-    }
-    let look = crate::look_file::load(&module);
-    let table = look.as_ref().map(|look| look.as_table());
+    let relative = format!("env/{module}.png");
+    let table = look.map(|look| look.as_table());
     let number = |key: &str| table.and_then(|table| crate::look_file::number(table, key));
     let vec3 = |key: &str| table.and_then(|table| crate::look_file::vec3(table, key));
     let strength = number("env_strength").unwrap_or(1.0).max(0.0);
     if strength <= 0.0 {
-        info!(
-            "surroundings {}: env_strength is 0, left out",
-            path.display()
-        );
+        if resolver.mod_file(&relative).is_some() {
+            info!("surroundings {relative}: env_strength is 0, left out");
+        }
         return None;
     }
-    let picture = match image::open(&path) {
+    let (name, bytes) = resolver.mod_file(&relative)?;
+    let place = format!("mod/{name}/{relative}");
+    let picture = match bytes
+        .and_then(|bytes| image::load_from_memory(&bytes).map_err(|error| error.to_string()))
+    {
         Ok(picture) => picture.to_rgba8(),
         Err(error) => {
-            warn!("surroundings {}: {error}", path.display());
+            warn!("surroundings {place}: {error}");
             return None;
         }
     };
     let (width, height) = picture.dimensions();
     if width == 0 || width.checked_mul(6) != Some(height) {
-        warn!(
-            "surroundings {}: {width}x{height} is not six square views stacked",
-            path.display()
-        );
+        warn!("surroundings {place}: {width}x{height} is not six square views stacked");
         return None;
     }
     let blur = number("env_blur").unwrap_or(SHARP_BLUR).max(0.0);
@@ -195,10 +194,7 @@ pub fn read(module: &str) -> Option<Surroundings> {
         }
         _ => Vec4::ZERO,
     };
-    info!(
-        "surroundings {}: missed reflections take them at strength {strength}",
-        path.display()
-    );
+    info!("surroundings {place}: missed reflections take them at strength {strength}");
     Some(Surroundings {
         image,
         strength,
