@@ -1,5 +1,5 @@
 //! The icons of KOTOR 1 and KOTOR 2 that the HUD shows for feats, Force
-//! powers, TSL Forms and consumables (`bus_set_icon`).
+//! powers, TSL Forms and consumables.
 //!
 //! Each name is a texture of the games' `swpc_tex_gui.erf`. A feat's icon is
 //! the `icon` column of `feat.2da`, and KOTOR 1 and KOTOR 2 name it
@@ -9,9 +9,12 @@
 //! own HUD shows for that kind of item. A row without an icon of its own
 //! shows a picture that both games have.
 
-use mod_abi::view::cursor_icon;
+/// Fallback cursor textures shared by KOTOR 1 and KOTOR 2.
+const CURSOR_DEFAULT: &str = "gui_mp_defaultu";
+const CURSOR_SELECT: &str = "gui_mp_selectu";
+const CURSOR_USE: &str = "gui_mp_useu";
 
-/// Queue slot kind codes (matching `wasm/src/state.rs::kind`).
+/// Queue slot kind codes.
 pub mod slot_kind {
     pub const ATTACK: u8 = 1;
     pub const FEAT: u8 = 2;
@@ -32,8 +35,8 @@ pub fn slot_icon(kind: u8, row: u16, tsl: bool) -> &'static str {
         slot_kind::FEAT => feat_icon(row, tsl),
         slot_kind::POWER => power_icon(row),
         slot_kind::ITEM => consumable_icon(row as u8),
-        slot_kind::MOVE => cursor_icon::DEFAULT,
-        slot_kind::SWAP => cursor_icon::SELECT,
+        slot_kind::MOVE => CURSOR_DEFAULT,
+        slot_kind::SWAP => CURSOR_SELECT,
         _ => "",
     }
 }
@@ -157,7 +160,7 @@ pub fn power_icon(row: u16) -> &'static str {
         266 => "ifrm_force02",
         267 => "ifrm_force03",
         268 => "ifrm_force04",
-        _ => cursor_icon::USE,
+        _ => CURSOR_USE,
     }
 }
 
@@ -172,6 +175,6 @@ pub fn consumable_icon(kind: u8) -> &'static str {
         3 => "ii_frarmbnds_001",
         4 => "iw_fraggren_001",
         5 => "ii_drdrepeqp_001",
-        _ => cursor_icon::USE,
+        _ => CURSOR_USE,
     }
 }

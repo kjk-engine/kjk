@@ -1584,7 +1584,7 @@ fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
 }
 
 // ============================================================================
-// 9. Client policy (Section 3.6): Classic [sim] view module stays mounted when
+// 9. Client policy (Section 3.6): A [sim] mod's [view_wasm] stays mounted when
 //    client mods are off, while a view-only mod is unmounted
 // ============================================================================
 
@@ -1594,21 +1594,44 @@ fn client_mods_off_keeps_sim_view_mod_and_unmounts_view_only_mod() {
     use vfs::Game;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
-    let classic_dir = approved_tests::workspace().join("mods/kotor-classic-rtwp");
-    if !classic_dir.join("kotor_classic_rtwp_view.wasm").is_file() {
+    let Some(view_wasm_bytes) = approved_tests::sith_bleed_hud_module(env!("CARGO_TARGET_TMPDIR"))
+    else {
         return;
-    }
+    };
 
-    // Create a temp view-only mod (has [view_wasm], NO [sim]).
     let tmp =
         std::env::temp_dir().join(format!("kjk-phase5-9d-view-policy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
+    let sim_view_dir = tmp.join("sim-with-view");
     let view_only_dir = tmp.join("view-only-hud");
+    std::fs::create_dir_all(&sim_view_dir).unwrap();
     std::fs::create_dir_all(&view_only_dir).unwrap();
-    // Copy the valid view wasm bytes so it mounts cleanly when client mods are ON.
-    std::fs::copy(
-        classic_dir.join("kotor_classic_rtwp_view.wasm"),
-        view_only_dir.join("hud_only.wasm"),
+    std::fs::write(sim_view_dir.join("sim_view.wasm"), &view_wasm_bytes).unwrap();
+    std::fs::write(view_only_dir.join("hud_only.wasm"), &view_wasm_bytes).unwrap();
+
+    std::fs::write(
+        sim_view_dir.join("mod.toml"),
+        r#"
+[mod]
+id = "test.sim_with_view_hud"
+name = "Sim Mode With View HUD"
+version = "0.1.0"
+game = "tsl"
+tier = 3
+engine_api = "0.3"
+
+[capabilities]
+sim_replace = true
+view_wasm = true
+
+[sim]
+replaces = ["combat.action"]
+switchable = true
+
+[view_wasm]
+module = "sim_view.wasm"
+priority = 0
+"#,
     )
     .unwrap();
     std::fs::write(
@@ -1638,10 +1661,10 @@ priority = 50
         game: Game::Kotor2,
         layers: vec![
             ProfileLayer {
-                name: "classic".into(),
+                name: "sim-view".into(),
                 kind: LayerKind::ModFolder,
                 enabled: true,
-                path: Some(classic_dir),
+                path: Some(sim_view_dir),
                 namespace: None,
             },
             ProfileLayer {
@@ -1658,7 +1681,6 @@ priority = 50
         kjk_game::profile::LoadedProfile::from_profile(profile, Some(&tmp)).expect("load profile");
 
     let mut runtime = kjk_game::view_mods::ViewModRuntime::default();
-    // With allow_client_mods = true: BOTH mods mount (2 guests).
     runtime
         .apply_policy(Some(&loaded), true)
         .expect("mount both");
@@ -1669,15 +1691,13 @@ priority = 50
         runtime.mounted_mod_ids()
     );
 
-    // With allow_client_mods = false: ONLY the [sim] Classic view module stays
-    // mounted; the view-only mod is unmounted!
     runtime
         .apply_policy(Some(&loaded), false)
         .expect("apply disallowed client mods");
     assert_eq!(
         runtime.mounted_mod_ids(),
-        vec!["kjk.kotor.classic_rtwp".to_string()],
-        "Classic [sim] view module must stay mounted when client mods are off, while view-only unmounts"
+        vec!["test.sim_with_view_hud".to_string()],
+        "sim mode view module must stay mounted when client mods are off, while view-only unmounts"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);

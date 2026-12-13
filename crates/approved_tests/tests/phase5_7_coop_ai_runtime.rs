@@ -1165,11 +1165,7 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
 mod classic_soak {
     use super::*;
     #[cfg(feature = "wasm")]
-    use mod_abi::view::{
-        ViewEntity, ViewFrameInfo, ViewPointerState, ViewScreenPoint, WorldPickResult, cursor_icon,
-        entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind, pointer_flags,
-        screen_flags,
-    };
+    use mod_abi::view::{ViewEntity, ViewFrameInfo, entity_flags, frame_flags};
     use net::handshake::Credentials;
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
@@ -1187,8 +1183,7 @@ mod classic_soak {
     use wasm_host::Host;
     #[cfg(feature = "wasm")]
     use wasm_host::view::{
-        CompiledView, ViewBusValue, ViewFrameInput, ViewGuest, ViewGuestConfig, ViewStepResult,
-        validate_view,
+        CompiledView, ViewFrameInput, ViewGuest, ViewGuestConfig, ViewStepResult, validate_view,
     };
 
     const RTWP_ID: &str = combat_rtwp::MOD_ID;
@@ -1203,7 +1198,6 @@ mod classic_soak {
     struct BuiltStack {
         rtwp_root: PathBuf,
         bleed_root: PathBuf,
-        rtwp_view_wasm: Vec<u8>,
         bleed_hud_wasm: Vec<u8>,
     }
 
@@ -1234,23 +1228,11 @@ mod classic_soak {
                 let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("phase5-7-stack");
                 let ws = approved_tests::workspace();
 
-                let rtwp_view_dir = approved_tests::build_wasm(
-                    &ws.join("mods/kotor-classic-rtwp/view_wasm"),
-                    &scratch.join("target-rtwp-view"),
-                )?;
                 let bleed_sim = approved_tests::sith_bleed_module(env!("CARGO_TARGET_TMPDIR"))?;
                 let bleed_hud = approved_tests::sith_bleed_hud_module(env!("CARGO_TARGET_TMPDIR"))?;
 
                 let rtwp_root = scratch.join("mod-rtwp");
                 copy_tree(&ws.join("mods/kotor-classic-rtwp"), &rtwp_root);
-                let rtwp_view_wasm =
-                    std::fs::read(rtwp_view_dir.join("kotor_classic_rtwp_view.wasm"))
-                        .expect("read rtwp view wasm");
-                std::fs::write(
-                    rtwp_root.join("kotor_classic_rtwp_view.wasm"),
-                    &rtwp_view_wasm,
-                )
-                .expect("write rtwp view wasm");
 
                 let bleed_root = scratch.join("mod-sith-bleed");
                 copy_tree(&ws.join("samples/mods/sith-bleed"), &bleed_root);
@@ -1260,7 +1242,6 @@ mod classic_soak {
                 Some(BuiltStack {
                     rtwp_root,
                     bleed_root,
-                    rtwp_view_wasm,
                     bleed_hud_wasm: bleed_hud,
                 })
             })
@@ -1275,14 +1256,11 @@ mod classic_soak {
     }
 
     /// Loads `mods/kotor-classic-rtwp` TOGETHER with `samples/mods/sith-bleed`
-    /// (and steps both `kotor_classic_rtwp_view.wasm` and `sith_bleed_hud.wasm`):
+    /// and steps `sith_bleed_hud.wasm` alongside `ui::rtwp::publish`:
     /// - Zero stage, component, input, or UI bus conflicts.
     /// - `sith-bleed`'s `kjk_on_damage` scales RTwP lightsaber `DealCombatBlow`
     ///   hits on bleeding targets AND `kjk_component_tick` deterministically
     ///   ticks 4 HP/sec bleed damage alongside RTwP 3-second combat rounds.
-    /// - View WASM emits `gui_mp_killu` in TSL and `gui_mp_attacku` in K1 for
-    ///   both hovered hostile cursor and `reticle_icon`, and `gui_mp_dismineu`
-    ///   for mines.
     #[cfg(feature = "wasm")]
     #[test]
     fn mod_stacking_classic_rtwp_with_sith_bleed_and_hud() {
@@ -1499,23 +1477,9 @@ mod classic_soak {
             "stacked RTwP + sith-bleed must be bit-exact deterministic"
         );
 
-        // 4. Step BOTH view WASMs (`kotor_classic_rtwp_view` + `sith_bleed_hud`)
-        //    and check zero bus key collisions AND K1 vs TSL hostile cursor icons!
+        // 4. Step `sith_bleed_hud.wasm` alongside the native Classic HUD and
+        //    check zero bus key collisions across namespaces.
         let wasm_host = Host::with_cache(None).expect("wasm host");
-        let rtwp_val = validate_view(RTWP_ID, &stack.rtwp_view_wasm).expect("valid rtwp view");
-        let rtwp_compiled =
-            CompiledView::compile(&wasm_host, &rtwp_val).expect("compile rtwp view");
-        let mut rtwp_view = ViewGuest::new(
-            rtwp_compiled,
-            ViewGuestConfig {
-                mod_id: RTWP_ID.into(),
-                components: vec![format!("{RTWP_ID}:rtwp_hud_sync")],
-                targets: vec![RTWP_ID.into()],
-                notices: vec![RTWP_ID.into()],
-                ..ViewGuestConfig::default()
-            },
-        )
-        .expect("rtwp view guest");
         let bleed_val =
             validate_view(BLEED_HUD_ID, &stack.bleed_hud_wasm).expect("valid bleed hud view");
         let bleed_compiled =
@@ -1530,12 +1494,7 @@ mod classic_soak {
         )
         .expect("bleed hud view guest");
 
-        for (is_tsl, expected_hostile_cursor) in
-            [(true, cursor_icon::KILL), (false, cursor_icon::ATTACK)]
-        {
-            let mut hud_row = vec![0u8; 32];
-            hud_row[0] = 1;
-            hud_row[1] = 1 | (u8::from(is_tsl) << 2);
+        for is_tsl in [true, false] {
             let mut bleed_row = vec![0u8; 8];
             bleed_row.copy_from_slice(&15_000u64.to_le_bytes());
 
@@ -1562,61 +1521,34 @@ mod classic_soak {
                         ..Default::default()
                     },
                 ],
-                components: BTreeMap::from([
-                    (format!("{RTWP_ID}:rtwp_hud_sync"), vec![(1, hud_row)]),
-                    (format!("{BLEED_ID}:bleed"), vec![(20, bleed_row)]),
-                ]),
-                pointer: ViewPointerState {
-                    cursor_x: 300.0,
-                    cursor_y: 200.0,
-                    flags: pointer_flags::IN_WINDOW,
-                    ..Default::default()
-                },
-                world_picker: Some(Arc::new(|_, _, _| WorldPickResult {
-                    hit_kind: pick_kind::ACTOR,
-                    entity_id: 20,
-                    object_kind: pick_object_kind::CREATURE,
-                    flags: pick_flags::HOSTILE,
-                    ..Default::default()
-                })),
-                projector: Some(Arc::new(|_| {
-                    Some(ViewScreenPoint {
-                        x: 300.0,
-                        y: 200.0,
-                        depth: 5.0,
-                        nx: 0.0,
-                        ny: 0.0,
-                        // The game's projector marks a point inside the
-                        // window as on the screen, and the view module draws
-                        // a reticle only there.
-                        flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
-                    })
-                })),
+                components: BTreeMap::from([(format!("{BLEED_ID}:bleed"), vec![(20, bleed_row)])]),
                 mode_active_mods: BTreeSet::from([RTWP_ID.to_string()]),
                 ..Default::default()
             });
 
-            let rtwp_out = match rtwp_view.step(Arc::clone(&frame_input)) {
-                ViewStepResult::Ok(o) => o,
-                other => panic!("rtwp view failed: {other:?}"),
-            };
             let bleed_out = match bleed_view.step(frame_input) {
                 ViewStepResult::Ok(o) => o,
                 other => panic!("bleed hud view failed: {other:?}"),
             };
-            assert_eq!(
-                rtwp_out.cursor.as_ref().and_then(|c| c.icon.as_deref()),
-                Some(expected_hostile_cursor),
-                "is_tsl={is_tsl}: hostile cursor"
+            let mut bus = ui::bus::UiDataBus::default();
+            ui::rtwp::publish(
+                &mut bus,
+                RTWP_ID,
+                &ui::rtwp::HudInput {
+                    view_ms: 2000,
+                    tsl: is_tsl,
+                    in_round: true,
+                    ..ui::rtwp::HudInput::default()
+                },
             );
-            assert_eq!(
-                rtwp_out.bus_writes.get("reticle_icon"),
-                Some(&ViewBusValue::Icon(Some("hostilereticle".to_string()))),
-                "is_tsl={is_tsl}: reticle_icon"
-            );
-            // Both view mods live in their own mod namespaces with zero key collisions.
-            assert!(!rtwp_out.bus_writes.is_empty());
+            assert!(!bus.is_empty());
             assert!(!bleed_out.bus_writes.is_empty());
+            for key in bleed_out.bus_writes.keys() {
+                assert!(
+                    bus.get(&format!("mod:{BLEED_HUD_ID}:{key}")).is_none(),
+                    "bleed hud key must live in its own namespace: {key}"
+                );
+            }
         }
     }
 

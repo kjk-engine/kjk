@@ -999,9 +999,9 @@ pub(crate) fn project(
         .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
         .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
     // A Classic KOTOR HUD mode draws KOTOR's own target ring, hover brackets,
-    // and off-screen edge arrow through its view mod (`LBL_RTWP_TARGET_RETICLE`
-    // / `LBL_RTWP_RETICLE`), so suppress the engine's interaction reticle,
-    // arrow, and target outline glow to avoid duplicate reticles.
+    // and off-screen edge arrow (`LBL_RTWP_TARGET_RETICLE` / `LBL_RTWP_RETICLE`),
+    // so suppress the engine's interaction reticle, arrow, and target outline
+    // glow to avoid duplicate reticles.
     let kotor_hud = modes
         .as_deref()
         .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_HUD));
@@ -1714,8 +1714,8 @@ pub(crate) struct ClassicSelection {
     memory: session::view_rig::SelectionMemory,
 }
 
-/// Schedules `drawn_targets`. It runs only while a view mod is mounted,
-/// because only the view mods read `DrawnTargets`.
+/// Schedules `drawn_targets`. It runs only while a view mod is mounted or
+/// the Classic mode is active, because only those consumers read `DrawnTargets`.
 fn add_drawn_targets(app: &mut App) {
     app.init_resource::<DrawnTargets>().add_systems(
         PostUpdate,
@@ -1725,17 +1725,22 @@ fn add_drawn_targets(app: &mut App) {
     );
 }
 
-/// Whether any view mod is mounted (`view_mods::ViewModRuntime`).
-fn view_mod_mounted(runtime: Option<Res<crate::view_mods::ViewModRuntime>>) -> bool {
+/// Whether any view mod is mounted (`view_mods::ViewModRuntime`) or an active
+/// mode provides KOTOR's HUD (`ModeCaps::KOTOR_HUD`).
+fn view_mod_mounted(
+    runtime: Option<Res<crate::view_mods::ViewModRuntime>>,
+    caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+) -> bool {
     runtime.is_some_and(|runtime| !runtime.is_empty())
+        || caps.is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_HUD))
 }
 
-/// Finding 19 of the real-time regression review. The game measures the
-/// drawn models' reticle points only while a view mod is mounted to read
-/// them.
+/// The game measures the drawn models' reticle points only while a view mod is
+/// mounted or the Classic mode is active to read them.
 ///
-/// With no view mod mounted, a frame leaves `DrawnTargets` as it was. The
-/// measuring system would clear it on a frame with no presented snapshot.
+/// With neither active, a frame leaves `DrawnTargets` as it was. Once Classic
+/// mode turns on, the measuring system runs and clears stale offsets on a frame
+/// with no presented snapshot.
 #[cfg(feature = "probes")]
 pub fn drawn_targets_probes() -> sim::probe::Checks {
     let mut app = App::new();
@@ -1752,11 +1757,39 @@ pub fn drawn_targets_probes() -> sim::probe::Checks {
     };
     app.insert_resource(kept.clone());
     app.world_mut().run_schedule(PostUpdate);
-    let after = app.world().resource::<DrawnTargets>();
-    vec![(
-        "the reticle points are not measured while no view mod is mounted",
-        sim::probe::check(*after == kept, format!("after one frame {after:?}")),
-    )]
+    let after_idle = app.world().resource::<DrawnTargets>().clone();
+
+    let mut mode_ids = crate::combat_modes::CombatModeIds::default();
+    mode_ids.0.insert(0, "test.kotor.hud".to_string());
+    let spec = sim::hooks::SimModeSpec {
+        mod_index: 0,
+        caps: sim::hooks::ModeCaps::COMBAT_ACTION | sim::hooks::ModeCaps::KOTOR_HUD,
+        ground_nav: true,
+        switchable: true,
+    };
+    app.insert_resource(crate::combat_modes::ActiveModeCapabilities::of(
+        &[spec],
+        &[0],
+        &mode_ids,
+    ));
+    app.world_mut().run_schedule(PostUpdate);
+    let after_classic = app.world().resource::<DrawnTargets>().clone();
+    vec![
+        (
+            "the reticle points are not measured while no view mod or Classic mode is active",
+            sim::probe::check(
+                after_idle == kept,
+                format!("after one frame {after_idle:?}"),
+            ),
+        ),
+        (
+            "the reticle points are measured while the Classic mode is active",
+            sim::probe::check(
+                after_classic == DrawnTargets::default(),
+                format!("after Classic frame {after_classic:?}"),
+            ),
+        ),
+    ]
 }
 
 pub struct TargetViewPlugin;
@@ -1768,7 +1801,7 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
             .init_resource::<LookTurn>()
-            .init_resource::<crate::kotor_hud_model::KotorHudModel>()
+            .init_resource::<crate::rtwp::kotor_hud_model::KotorHudModel>()
             .init_resource::<ClassicSelection>();
         add_drawn_targets(app);
         app
@@ -1844,7 +1877,7 @@ fn target(
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
-        ResMut<crate::kotor_hud_model::KotorHudModel>,
+        ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -2754,10 +2787,12 @@ fn target(
                             label.extend_from_slice(b": ");
                             label.extend_from_slice(spike);
                         }
-                        unlock_col.push(crate::kotor_hud_model::HudTargetEntry {
+                        unlock_col.push(crate::rtwp::kotor_hud_model::HudTargetEntry {
                             icon: icon(choice, kind).into(),
                             label,
-                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
+                            action: crate::rtwp::kotor_hud_model::HudTargetAction::EngineChoice(
+                                menu_idx,
+                            ),
                             count: None,
                         });
                     }
@@ -2768,13 +2803,15 @@ fn target(
                                 kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
                             }
                         };
-                        mine_col.push(crate::kotor_hud_model::HudTargetEntry {
+                        mine_col.push(crate::rtwp::kotor_hud_model::HudTargetEntry {
                             icon: look(choice).map_or_else(
                                 || icon(choice, kind).into(),
                                 |(_, icon, _)| icon.clone(),
                             ),
                             label,
-                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
+                            action: crate::rtwp::kotor_hud_model::HudTargetAction::EngineChoice(
+                                menu_idx,
+                            ),
                             count: None,
                         });
                     }

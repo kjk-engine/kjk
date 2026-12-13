@@ -2903,7 +2903,7 @@ fn navigate_kotor_hud(
     ),
     photo: Option<Res<crate::photo_mode::PhotoMode>>,
     mode_caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
-    mut hud_model: Option<ResMut<crate::kotor_hud_model::KotorHudModel>>,
+    mut hud_model: Option<ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>>,
     mut ui: Option<ResMut<crate::ui_view::Ui>>,
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,

@@ -5,15 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-#[cfg(feature = "wasm")]
-use std::sync::OnceLock;
 
 use fmt_odyssey::gui::{Control, Gui};
-#[cfg(feature = "wasm")]
+use mod_abi::view::cursor_icon;
+#[cfg(feature = "rig")]
 use mod_abi::view::{
-    ViewEntity, ViewFrameInfo, ViewPointerState, ViewScreenPoint, ViewUiEvent, WorldPickResult,
-    cursor_icon, cursor_mode, entity_flags, frame_flags, pick_flags, pick_kind, pick_object_kind,
-    pointer_buttons, pointer_flags, screen_flags, ui_event_kind,
+    ViewEntity, ViewPointerState, ViewScreenPoint, WorldPickResult, cursor_mode, entity_flags,
+    pick_flags, pick_kind, pick_object_kind, pointer_buttons, pointer_flags, screen_flags,
+    ui_event_kind,
 };
 use record::pkg::{Compression, KjkmArchive, ModSource};
 use record::{
@@ -26,14 +25,10 @@ use sim::combat::Outcome;
 use sim::hooks::ModHooks;
 use sim::script::actions::{Action as ScriptAction, Queued};
 use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
-use ui::bus::BusValue;
+use ui::bus::{BusValue, UiDataBus};
+use ui::rtwp::{HudInput, QueuedSlot};
 use ui::screens::hud;
 use ui::vm::ViewModel;
-#[cfg(feature = "wasm")]
-use wasm_host::{
-    CompiledView, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput, ViewGuest, ViewGuestConfig,
-    ViewStepResult, validate_view,
-};
 
 const MOD_ID: &str = combat_rtwp::MOD_ID;
 
@@ -46,8 +41,6 @@ const MOD_FILES: [&str; 6] = [
     "ui/tokens.json",
     "scripts/rtwp_events.rhai",
 ];
-#[cfg(feature = "wasm")]
-const VIEW_MODULE: &str = "kotor_classic_rtwp_view.wasm";
 
 /// The world's component tables of the mod, in the order `mod.toml`
 /// declares them.
@@ -65,33 +58,6 @@ const FROM_SCRIPT: u32 = 1 << 5;
 
 fn mod_root() -> PathBuf {
     approved_tests::workspace().join("mods/kotor-classic-rtwp")
-}
-
-/// The built view module copied into a scratch mod folder, once per test binary.
-#[cfg(feature = "wasm")]
-fn built_view() -> Option<&'static Path> {
-    static BUILT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let source = mod_root();
-            let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic-rtwp");
-            let target = scratch.join("target");
-            let modules = approved_tests::build_wasm(&source.join("view_wasm"), &target)?;
-            let root = scratch.join("mod");
-            let copies = MOD_FILES
-                .iter()
-                .map(|file| (source.join(file), root.join(file)))
-                .chain(std::iter::once((
-                    modules.join(VIEW_MODULE),
-                    root.join(VIEW_MODULE),
-                )));
-            for (from, to) in copies {
-                std::fs::create_dir_all(to.parent().expect("a folder")).expect("mod folder");
-                std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
-            }
-            Some(root)
-        })
-        .as_deref()
 }
 
 fn read(path: &Path) -> String {
@@ -773,224 +739,207 @@ fn script_queue_drives_hostile_rounds() {
 /// One frame of the view module with the mode on, the game paused for an
 /// enemy sighting, the cursor over a hostile character and a click on the
 /// second queue slot.
-#[cfg(feature = "wasm")]
-fn view_frame(mode_on: bool, paused: bool) -> ViewFrameInput {
-    let mut hud = vec![0u8; 32];
-    hud[0] = 1;
-    hud[1] = 1;
-    hud[2] = 2;
-    hud[4] = 1;
-    hud[5] = 3;
-    hud[20..24].copy_from_slice(&1000u32.to_le_bytes());
-    hud[24..26].copy_from_slice(&3000u16.to_le_bytes());
+/// The Classic HUD publisher fills the queue pictures, queue count, round bar
+/// and pause/combat banners on `UiDataBus`, and clamps a slightly ahead
+/// `round_start_ms` to 0 instead of wrapping.
+#[test]
+fn classic_hud_queue_round_and_banners() {
+    let mut bus = UiDataBus::default();
+    let base = HudInput {
+        view_ms: 2500,
+        tsl: false,
+        paused: true,
+        pause_reason: Some(1),
+        in_round: true,
+        auto_attack: false,
+        closing: false,
+        move_cancelled_at: None,
+        queue_len: 2,
+        queue: [
+            QueuedSlot { kind: 1, row: 0 },
+            QueuedSlot { kind: 3, row: 0 },
+            QueuedSlot::default(),
+            QueuedSlot::default(),
+        ],
+        round_start_ms: 1000,
+        round_ms: 3000,
+        debug_overlay: false,
+        clear_debug: false,
+    };
+    ui::rtwp::publish(&mut bus, MOD_ID, &base);
+    let get = |bus: &UiDataBus, key: &str| bus.get(&format!("mod:{MOD_ID}:{key}")).cloned();
+    let icon = |name: &str| BusValue::Icon(Some(name.to_string()));
+    let text = |value: &str| BusValue::Text(value.to_string());
+    let expected = [
+        ("queue0", icon("i_attack")),
+        ("queue1", icon(cursor_icon::USE)),
+        ("queue2", BusValue::Icon(None)),
+        ("queue_count", text("2")),
+        ("round", BusValue::Ratio(1500.0, 3000.0)),
+        ("in_combat", BusValue::Bool(true)),
+        ("banner", text("PAUSED: Enemy Sighted")),
+        ("banner_strref", BusValue::Int(48385)),
+        ("banner_on", BusValue::Bool(true)),
+    ];
+    for (key, value) in &expected {
+        assert_eq!(get(&bus, key).as_ref(), Some(value), "{key}");
+    }
+
+    let resumed = HudInput {
+        paused: false,
+        pause_reason: None,
+        ..base
+    };
+    ui::rtwp::publish(&mut bus, MOD_ID, &resumed);
+    assert_eq!(get(&bus, "banner"), Some(text("Combat mode engaged.")));
+    assert_eq!(get(&bus, "banner_strref"), Some(BusValue::Int(48208)));
+
+    let ahead = HudInput {
+        view_ms: 900,
+        ..resumed
+    };
+    ui::rtwp::publish(&mut bus, MOD_ID, &ahead);
+    assert_eq!(get(&bus, "round"), Some(BusValue::Ratio(0.0, 3000.0)));
+}
+
+/// The native Classic HUD frees the cursor and shows the attack cursor over a
+/// selected hostile character. A left click there queues an attack, a click on
+/// a queue slot cancels it, and left-clicking empty ground sends no `click_move`.
+#[cfg(feature = "rig")]
+#[test]
+fn classic_hud_cursor_clicks_and_reticle() {
+    use kjk_game::rtwp::rows::HudSyncRow;
+    use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+
     let hostile = 2;
-    let picker = move |_: f32, _: f32, _: f32| WorldPickResult {
+    let entity = |id: u32, side: u32| ViewEntity {
+        id,
+        flags: entity_flags::ALIVE | entity_flags::FIGHTER | side,
+        ..ViewEntity::default()
+    };
+    let make_host = |pick: WorldPickResult| {
+        approved_tests::MockClassicHost {
+            entities: vec![
+                entity(1, entity_flags::PARTY),
+                entity(hostile, entity_flags::HOSTILE),
+            ],
+            pick: Some(pick),
+            los: true,
+            ..Default::default()
+        }
+        .with_projector(|_: [f32; 3]| {
+            Some(ViewScreenPoint {
+                x: 320.0,
+                y: 200.0,
+                nx: 0.4,
+                ny: 0.33,
+                depth: 3.0,
+                flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
+            })
+        })
+    };
+    let mut hud_bytes = [0u8; 32];
+    hud_bytes[0] = 1;
+    hud_bytes[1] = 1;
+    hud_bytes[2] = 2;
+    hud_bytes[4] = 1;
+    hud_bytes[5] = 3;
+    hud_bytes[20..24].copy_from_slice(&1000u32.to_le_bytes());
+    hud_bytes[24..26].copy_from_slice(&3000u16.to_le_bytes());
+    let hud_row = HudSyncRow::decode(&hud_bytes);
+
+    let pointer = ViewPointerState {
+        cursor_x: 400.0,
+        cursor_y: 300.0,
+        window_w: 800.0,
+        window_h: 600.0,
+        scale_factor: 1.0,
+        buttons_held: pointer_buttons::LEFT,
+        buttons_pressed: pointer_buttons::LEFT,
+        flags: pointer_flags::IN_WINDOW | pointer_flags::CURSOR_VISIBLE,
+        ..ViewPointerState::default()
+    };
+
+    let mut state = RtwpHudState::default();
+    let mut bus = UiDataBus::default();
+    let mut sent: Vec<(String, Vec<u8>)> = Vec::new();
+    let ui_events = [(ui_event_kind::CLICK, "rtwp_queue_cancel".to_string(), 1)];
+    let host = make_host(WorldPickResult {
         hit_kind: pick_kind::ACTOR,
         entity_id: hostile,
         object_kind: pick_object_kind::CREATURE,
         flags: pick_flags::HOSTILE,
         world_pos: [3.0, 0.0, 1.0],
         ..WorldPickResult::default()
+    });
+    let frame = ClassicFrameInput {
+        view_ms: 2500,
+        dt_secs: 0.016,
+        own_entity: 1,
+        target_entity: hostile,
+        tsl: false,
+        paused: true,
+        in_combat: false,
+        debug_overlay: false,
+        pointer,
+        camera_pos: Some([-5.0, 0.0, 2.0]),
+        view_pressed_mask: 0,
+        ui_events: &ui_events,
+        pause_reason_notice: Some(1),
+        hud_row,
     };
-    let projector = |_: [f32; 3]| {
-        Some(ViewScreenPoint {
+    let out = state.step_frame(MOD_ID, &frame, &host, &mut bus, |id, payload| {
+        sent.push((id.to_string(), payload));
+    });
+    assert_eq!(out.cursor_mode, cursor_mode::FREE_RMB_ORBIT);
+    assert_eq!(out.cursor_icon, cursor_icon::ATTACK);
+    let get = |bus: &UiDataBus, key: &str| bus.get(&format!("mod:{MOD_ID}:{key}")).cloned();
+    assert_eq!(
+        get(&bus, "reticle_icon"),
+        Some(BusValue::Icon(Some("hostilereticle".to_string())))
+    );
+    assert_eq!(
+        get(&bus, "reticle"),
+        Some(BusValue::Vec2 {
             x: 320.0,
             y: 200.0,
-            nx: 0.4,
-            ny: 0.33,
-            depth: 3.0,
-            flags: screen_flags::IN_FRONT | screen_flags::ON_SCREEN,
+            visible: true,
         })
-    };
-    let entity = |id: u32, side: u32| ViewEntity {
-        id,
-        flags: entity_flags::ALIVE | entity_flags::FIGHTER | side,
-        ..ViewEntity::default()
-    };
-    ViewFrameInput {
-        sim_tick: 10,
-        info: ViewFrameInfo {
-            view_ms: 2500,
-            dt_secs: 0.016,
-            alpha: 1.0,
-            own_entity: 1,
-            target_entity: hostile,
-            entity_count: 2,
-            flags: if paused { frame_flags::PAUSED } else { 0 },
-        },
-        entities: vec![
-            entity(1, entity_flags::PARTY),
-            entity(hostile, entity_flags::HOSTILE),
-        ],
-        components: BTreeMap::from([(format!("{MOD_ID}:rtwp_hud_sync"), vec![(1, hud)])]),
-        notices: vec![(MOD_ID.to_string(), 0xFF03, vec![1, 0, 0xFF, 0])],
-        pointer: ViewPointerState {
-            cursor_x: 400.0,
-            cursor_y: 300.0,
-            window_w: 800.0,
-            window_h: 600.0,
-            scale_factor: 1.0,
-            buttons_held: pointer_buttons::LEFT,
-            buttons_pressed: pointer_buttons::LEFT,
-            flags: pointer_flags::IN_WINDOW | pointer_flags::CURSOR_VISIBLE,
-            ..ViewPointerState::default()
-        },
-        ui_events_by_mod: BTreeMap::from([(
-            MOD_ID.to_string(),
-            vec![ViewUiEvent::new(
-                ui_event_kind::CLICK,
-                "rtwp_queue_cancel",
-                1,
-            )],
-        )]),
-        world_picker: Some(Arc::new(picker)),
-        projector: Some(Arc::new(projector)),
-        mode_active_mods: if mode_on {
-            BTreeSet::from([MOD_ID.to_string()])
-        } else {
-            BTreeSet::new()
-        },
-        ..ViewFrameInput::default()
-    }
-}
-
-#[cfg(feature = "wasm")]
-fn view_step(view: &mut ViewGuest, input: ViewFrameInput) -> ViewFrameOutput {
-    match view.step(Arc::new(input)) {
-        ViewStepResult::Ok(out) => out,
-        ViewStepResult::Fault(fault) => panic!("the view module failed: {fault}"),
-        ViewStepResult::Disabled => panic!("the view module is disabled"),
-    }
-}
-
-/// The view module frees the cursor and shows the attack cursor over a
-/// hostile character. A left click there queues an attack, and a click on
-/// a queue slot cancels it. The module fills the queue pictures, the
-/// queue count, the round bar, the reticle and the pause banner with its
-/// reason. With the mode off, it asks for nothing.
-#[cfg(feature = "wasm")]
-#[test]
-fn view_module_cursor_clicks_and_hud() {
-    let Some(root) = built_view() else {
-        return;
-    };
-    let bytes = std::fs::read(root.join(VIEW_MODULE)).expect("the view module");
-    let host = Host::with_cache(None).expect("wasm host");
-    let validated = validate_view(MOD_ID, &bytes).expect("a valid view module");
-    let compiled = CompiledView::compile(&host, &validated).expect("compiled");
-    let mut view = ViewGuest::new(
-        compiled,
-        ViewGuestConfig {
-            mod_id: MOD_ID.into(),
-            components: vec![format!("{MOD_ID}:rtwp_hud_sync")],
-            targets: vec![MOD_ID.into()],
-            notices: vec![MOD_ID.into()],
-            ..ViewGuestConfig::default()
-        },
-    )
-    .expect("the view guest starts");
-
-    let out = view_step(&mut view, view_frame(true, true));
-    let cursor = out.cursor.as_ref().expect("a cursor request");
-    assert_eq!(cursor.mode, cursor_mode::FREE_RMB_ORBIT);
-    assert_eq!(cursor.icon.as_deref(), Some(cursor_icon::ATTACK));
-    let icon = |name: &str| ViewBusValue::Icon(Some(name.to_string()));
-    let text = |value: &str| ViewBusValue::Text(value.to_string());
-    let expected = [
-        ("queue0", icon("i_attack")),
-        ("queue1", icon(cursor_icon::USE)),
-        ("queue2", ViewBusValue::Icon(None)),
-        ("queue_count", text("2")),
-        ("round", ViewBusValue::Ratio(1500.0, 3000.0)),
-        ("in_combat", ViewBusValue::Bool(true)),
-        ("banner", text("PAUSED: Enemy Sighted")),
-        ("reticle_icon", icon("hostilereticle")),
-        (
-            "reticle",
-            ViewBusValue::Vec2 {
-                x: 320.0,
-                y: 200.0,
-                visible: true,
-            },
-        ),
-    ];
-    for (key, value) in &expected {
-        assert_eq!(out.bus_writes.get(*key), Some(value), "{key}");
-    }
-    let sent: Vec<(&str, &[u8])> = out
-        .actions
-        .iter()
-        .map(|call| {
-            assert_eq!(call.target_mod_id, MOD_ID);
-            (call.input_id.as_str(), call.payload.as_slice())
-        })
-        .collect();
+    );
     let push = attack(2, None);
     assert_eq!(
         sent,
-        [
-            ("queue_cancel", &[1u8][..]),
-            ("queue_push", push.as_slice())
+        vec![
+            ("queue_cancel".to_string(), vec![1u8]),
+            ("queue_push".to_string(), push),
         ]
     );
 
-    let mut resumed_in = view_frame(true, false);
-    resumed_in.sim_tick = 11;
-    let resumed = view_step(&mut view, resumed_in);
-    // The leader still has orders queued, so the banner goes from the pause
-    // to KOTOR's combat mode message (K1's string 48208) and stays up.
-    assert_eq!(
-        resumed.bus_writes.get("banner"),
-        Some(&text("Combat mode engaged."))
-    );
-    assert_eq!(
-        resumed.bus_writes.get("banner_strref"),
-        Some(&wasm_host::view::ViewBusValue::Int(48208))
-    );
-
-    // Left-clicking empty ground never triggers point-and-click movement in
-    // Classic KOTOR (original KOTOR moves with keyboard / LMB+RMB, never ground clicks).
-    let ground_frame = |sim_tick: u64, click_to_move: bool| {
-        let mut frame = view_frame(true, false);
-        frame.sim_tick = sim_tick;
-        frame.ui_events_by_mod.clear();
-        if click_to_move {
-            frame.info.flags |= frame_flags::CLICK_TO_MOVE;
-        }
-        frame.world_picker = Some(Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
-            hit_kind: pick_kind::GROUND,
-            entity_id: mod_abi::NO_ID,
-            walkable: 1,
-            world_pos: [4.5, -2.0, 0.0],
-            ..WorldPickResult::default()
-        }));
-        frame
+    // Left-clicking empty ground never emits `click_move`.
+    let ground_host = make_host(WorldPickResult {
+        hit_kind: pick_kind::GROUND,
+        entity_id: mod_abi::NO_ID,
+        walkable: 1,
+        world_pos: [4.5, -2.0, 0.0],
+        ..WorldPickResult::default()
+    });
+    let ground_frame = ClassicFrameInput {
+        paused: false,
+        ui_events: &[],
+        pause_reason_notice: None,
+        ..frame
     };
-    for (tick, flag) in [(12, false), (13, true)] {
-        let out = view_step(&mut view, ground_frame(tick, flag));
-        assert!(
-            out.actions.is_empty(),
-            "empty ground click must not emit click_move (click_to_move={flag})"
-        );
-    }
-
-    // A slightly ahead `round_start` clamps round progress to 0 rather than
-    // wrapping to 100%.
-    let mut ahead = view_frame(true, false);
-    ahead.sim_tick = 14;
-    ahead.info.view_ms = 900;
-    let ahead_out = view_step(&mut view, ahead);
-    assert_eq!(
-        ahead_out.bus_writes.get("round"),
-        Some(&ViewBusValue::Ratio(0.0, 3000.0))
+    sent.clear();
+    state.step_frame(
+        MOD_ID,
+        &ground_frame,
+        &ground_host,
+        &mut bus,
+        |id, payload| {
+            sent.push((id.to_string(), payload));
+        },
     );
-
-    let mut off_in = view_frame(false, false);
-    off_in.sim_tick = 15;
-    let off = view_step(&mut view, off_in);
-    assert!(off.cursor.is_none());
-    assert!(off.actions.is_empty());
-    assert!(off.bus_writes.is_empty());
+    assert!(sent.is_empty(), "empty ground click must not emit actions");
 }
 
 /// Engine `Action::Break` / `Action::Resume` pause and resume cleanly in

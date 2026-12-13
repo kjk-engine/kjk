@@ -1424,7 +1424,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         app.insert_resource(crate::combat_modes::CombatModeIds::of_profile(
             view_profile.as_deref(),
         ));
-        app.insert_resource(crate::kotor_hud_model::KotorHudLayouts::of_profile(
+        app.insert_resource(crate::rtwp::kotor_hud_model::KotorHudLayouts::of_profile(
             view_profile.as_deref(),
         ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));

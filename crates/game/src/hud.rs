@@ -122,12 +122,10 @@ impl Plugin for HudPlugin {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
             crate::net_graph::NetGraphPlugin,
-            crate::rtwp_debug::RtwpDebugPlugin,
+            crate::rtwp::RtwpPlugin,
             crate::scripted_input::ScriptedInputPlugin,
         ))
         .init_resource::<crate::progress::Told>()
-        .init_resource::<crate::kotor_hud_model::KotorHudModel>()
-        .init_resource::<crate::kotor_hud_model::KotorHudLayouts>()
         .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
         .add_systems(
             Update,
@@ -1005,8 +1003,8 @@ fn show(
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
     (mut hud_model, hud_layouts): (
-        ResMut<crate::kotor_hud_model::KotorHudModel>,
-        Option<Res<crate::kotor_hud_model::KotorHudLayouts>>,
+        ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
+        Option<Res<crate::rtwp::kotor_hud_model::KotorHudLayouts>>,
     ),
     (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
 ) {
@@ -1265,7 +1263,7 @@ fn show(
                 .is_some_and(|module| module.game == "tsl");
             let hud_mod = ui.vm.bus.hud_mod();
             let layout = hud_layouts.as_deref().map_or_else(
-                || crate::kotor_hud_model::KotorHudModel::default_layout(tsl),
+                || crate::rtwp::kotor_hud_model::KotorHudModel::default_layout(tsl),
                 |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
             );
             let slots = hud_model.rebuild_bar(

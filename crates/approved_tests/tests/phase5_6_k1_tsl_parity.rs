@@ -2,10 +2,10 @@
 //! BBD/Reflection, Sneak Attack, All 7 Autopause Triggers, K1+TSL Support,
 //! Real Icons, Detailed Combat Log & Gamepad Controls.
 //!
-//! Exercises `combat_rtwp` and (with `--features wasm`)
-//! `kotor_classic_rtwp_view.wasm` via both a deterministic `SimV7Host`
-//! harness (exact table-driven d20/feat/form/BBD/sneak/APR/autopause checks)
-//! and live `SimWorld` / `ViewGuest` integration tests.
+//! Exercises `combat_rtwp`, `ui::rtwp` and (with `--features rig`)
+//! `kjk_game::rtwp` via both a deterministic `SimV7Host` harness (exact
+//! table-driven d20/feat/form/BBD/sneak/APR/autopause checks) and live
+//! `SimWorld` / Classic HUD integration tests.
 
 mod classic_mock;
 
@@ -1065,10 +1065,11 @@ fn all_seven_autopause_triggers_and_view_banners() {
         assert!(host.pauses().is_empty());
     }
 
-    // Verify View WASM displays the exact banner for ALL 7 triggers + manual pause!
-    #[cfg(feature = "wasm")]
-    if let Some(art) = built_view() {
-        let mut view = load_view_guest(art);
+    // Verify the Classic HUD publishes the exact banner for ALL 7 triggers + manual pause.
+    {
+        use ui::bus::{BusValue, UiDataBus};
+        use ui::rtwp::HudInput;
+
         let banners = [
             (1u16, "PAUSED: Enemy Sighted"),
             (2, "PAUSED: End of Combat Round"),
@@ -1079,30 +1080,21 @@ fn all_seven_autopause_triggers_and_view_banners() {
             (7, "PAUSED: Party Member Injured"),
             (100, "PAUSED"),
         ];
-        for (idx, &(reason, expected_banner)) in banners.iter().enumerate() {
-            let mut input = ViewFrameInput {
-                sim_tick: 10 + idx as u64,
-                info: ViewFrameInfo {
+        for &(reason, expected_banner) in &banners {
+            let mut bus = UiDataBus::default();
+            ui::rtwp::publish(
+                &mut bus,
+                MOD_ID,
+                &HudInput {
                     view_ms: 1000,
-                    own_entity: 1,
-                    flags: frame_flags::PAUSED,
-                    ..Default::default()
+                    paused: true,
+                    pause_reason: Some(reason),
+                    ..HudInput::default()
                 },
-                notices: vec![(
-                    MOD_ID.to_string(),
-                    0xFF03,
-                    vec![reason as u8, (reason >> 8) as u8, 0xFF, 0],
-                )],
-                mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-                ..Default::default()
-            };
-            input.pointer.flags = pointer_flags::IN_WINDOW;
-            let ViewStepResult::Ok(out) = view.step(Arc::new(input)) else {
-                panic!("view step failed");
-            };
+            );
             assert_eq!(
-                out.bus_writes.get("banner"),
-                Some(&ViewBusValue::Text(expected_banner.to_string())),
+                bus.get(&format!("mod:{MOD_ID}:banner")),
+                Some(&BusValue::Text(expected_banner.to_string())),
                 "reason={reason}"
             );
         }
@@ -1213,7 +1205,9 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
     let tsl_root = tsl_mod_root();
     let k1_root = k1_mod_root();
 
-    // 1. Verify K1 package shares the view WASM crate without duplicating `view_wasm/`.
+    // 1. Verify neither package carries WASM crate folders.
+    assert!(!ws.join("mods/kotor-classic-rtwp/wasm").exists());
+    assert!(!ws.join("mods/kotor-classic-rtwp/view_wasm").exists());
     assert!(!ws.join("mods/kotor-classic-rtwp-k1/wasm").exists());
     assert!(!ws.join("mods/kotor-classic-rtwp-k1/view_wasm").exists());
 
@@ -1285,39 +1279,103 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
         assert!(errors.is_empty(), "{}: {errors:?}", game.key());
     }
 
-    // 4. Real KOTOR icons in queue slots, target block, K1 3-slot vs TSL 6-slot action bar,
-    // right-click/wheel cycling, Mine Sighted view pick, and pause-safe Xbox gamepad controls!
-    #[cfg(feature = "wasm")]
-    if let Some(art) = built_view() {
-        let mut view = load_view_guest(art);
-        let step_view = |view: &mut ViewGuest, input: ViewFrameInput| -> ViewFrameOutput {
-            match view.step(Arc::new(input)) {
-                ViewStepResult::Ok(o) => o,
-                ViewStepResult::Fault(f) => panic!("view fault: {f}"),
-                ViewStepResult::Disabled => panic!("view disabled"),
-            }
-        };
+    // 4. Real KOTOR icons in queue slots for K1 vs TSL (runs unconditionally
+    // without WASM or rig).
+    {
+        use ui::bus::{BusValue, UiDataBus};
+        use ui::rtwp::{HudInput, QueuedSlot};
 
-        let make_hud = |is_tsl: bool| {
-            let mut hud = vec![0u8; 32];
+        let make_input = |tsl: bool| HudInput {
+            view_ms: 1000,
+            tsl,
+            paused: true,
+            in_round: true,
+            queue_len: 4,
+            queue: [
+                QueuedSlot { kind: 2, row: 11 }, // Flurry -> i_flurry01 / if_flurry01
+                QueuedSlot { kind: 3, row: 35 }, // Force Lightning -> ip_lightning
+                QueuedSlot { kind: 4, row: 1 },  // Medpac -> ii_medeqpmnt_002
+                QueuedSlot { kind: 3, row: 999 }, // Unknown power -> fallback gui_mp_useu
+            ],
+            ..HudInput::default()
+        };
+        let mut bus_k1 = UiDataBus::default();
+        ui::rtwp::publish(&mut bus_k1, MOD_ID, &make_input(false));
+        let mut bus_tsl = UiDataBus::default();
+        ui::rtwp::publish(&mut bus_tsl, MOD_ID, &make_input(true));
+
+        let get = |bus: &UiDataBus, key: &str| bus.get(&format!("mod:{MOD_ID}:{key}")).cloned();
+        let icon = |s: &str| BusValue::Icon(Some(s.to_string()));
+        assert_eq!(get(&bus_k1, "queue0"), Some(icon("i_flurry01")));
+        assert_eq!(get(&bus_k1, "queue1"), Some(icon("ip_lightning")));
+        assert_eq!(get(&bus_k1, "queue2"), Some(icon("ii_medeqpmnt_002")));
+        assert_eq!(
+            get(&bus_k1, "queue3"),
+            Some(icon(cursor_icon::USE)),
+            "unmapped power row safely falls back to gui_mp_useu"
+        );
+        assert!(
+            get(&bus_k1, "target_slot0").is_none() && get(&bus_k1, "action_slot0").is_none(),
+            "Classic HUD publisher must not overwrite KotorHudModel bar or target slots"
+        );
+        assert_eq!(
+            get(&bus_tsl, "queue0"),
+            Some(icon("if_flurry01")),
+            "TSL flag selects TSL feat icons"
+        );
+
+        // 5. Every queue icon is a texture in the corresponding game install when present.
+        let slot_key = |key: &str| {
+            key.strip_prefix(&format!("mod:{MOD_ID}:"))
+                .is_some_and(|local| {
+                    ["queue", "target_slot", "action_slot"]
+                        .iter()
+                        .any(|prefix| local.starts_with(prefix))
+                })
+        };
+        for (game, bus) in [(Game::Kotor1, &bus_k1), (Game::Kotor2, &bus_tsl)] {
+            if discovery.get(game).is_none() {
+                continue;
+            }
+            let assets = ui::assets::GuiAssets::open(&discovery, game).expect("open install");
+            for (key, value) in bus.values() {
+                if let (true, BusValue::Icon(Some(name))) = (slot_key(key), value) {
+                    let textures = [fmt_odyssey::ResType::TPC, fmt_odyssey::ResType::TGA];
+                    assert!(
+                        assets.resolver().find_any(name, &textures).is_some(),
+                        "{}: {key} shows {name}, which the game does not have",
+                        game.key()
+                    );
+                }
+            }
+        }
+    }
+
+    // 6. Pause-safe gamepad target cycling, B cancel, queue-slot click cancel,
+    // mine hover sighting, and the 16-mine deduplication ring.
+    #[cfg(feature = "rig")]
+    {
+        use kjk_game::rtwp::controls::{BIT_CANCEL, BIT_TARGET_NEXT};
+        use kjk_game::rtwp::rows::HudSyncRow;
+        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use mod_abi::view::ViewPointerState;
+        use ui::bus::{BusValue, UiDataBus};
+
+        let make_hud_row = |is_tsl: bool| {
+            let mut hud = [0u8; 32];
             hud[0] = 1;
             hud[1] = 1 | (u8::from(is_tsl) << 2);
             hud[2] = 4;
-            // Slot 0: Flurry (kind=2, row=11 -> i_flurry01 / if_flurry01)
             hud[4] = 2;
             hud[8..10].copy_from_slice(&11u16.to_le_bytes());
-            // Slot 1: Force Lightning (kind=3, row=35 -> ip_lightning)
             hud[5] = 3;
             hud[10..12].copy_from_slice(&35u16.to_le_bytes());
-            // Slot 2: Medpac (kind=4, row=1 -> ii_medeqpmnt_002)
             hud[6] = 4;
             hud[12..14].copy_from_slice(&1u16.to_le_bytes());
-            // Slot 3: Unknown power (kind=3, row=999 -> fallback gui_mp_useu)
             hud[7] = 3;
             hud[14..16].copy_from_slice(&999u16.to_le_bytes());
-            hud
+            HudSyncRow::decode(&hud)
         };
-
         let entities = vec![
             ViewEntity {
                 id: 1,
@@ -1337,7 +1395,20 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
                 ..Default::default()
             },
         ];
-        let projector = Arc::new(|p: [f32; 3]| {
+        let pointer = ViewPointerState {
+            flags: pointer_flags::IN_WINDOW,
+            ..Default::default()
+        };
+
+        let mut state = RtwpHudState::default();
+        let mut bus = UiDataBus::default();
+        let mut sent: Vec<(String, Vec<u8>)> = Vec::new();
+        let host = approved_tests::MockClassicHost {
+            entities: entities.clone(),
+            los: true,
+            ..Default::default()
+        }
+        .with_projector(|p: [f32; 3]| {
             Some(ViewScreenPoint {
                 x: 100.0 + p[0] * 10.0,
                 y: 200.0,
@@ -1348,218 +1419,103 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
             })
         });
 
-        // Frame 1 (K1, paused): check real K1 queue icons; action bar & target menu
-        // slots belong to the engine's `KotorHudModel` (Phase E), not `view_wasm`.
-        let mut f1 = ViewFrameInput {
-            sim_tick: 1,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: 1,
-                target_entity: 20,
-                entity_count: 3,
-                flags: frame_flags::PAUSED,
-                ..Default::default()
-            },
-            entities: entities.clone(),
-            components: BTreeMap::from([(
-                format!("{MOD_ID}:rtwp_hud_sync"),
-                vec![(1, make_hud(false))],
-            )]),
-            projector: Some(projector.clone()),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
+        // Frame 1 (TSL, paused): RT cycles target 20 -> 30 while paused.
+        let f1 = ClassicFrameInput {
+            view_ms: 1000,
+            dt_secs: 0.016,
+            own_entity: 1,
+            target_entity: 20,
+            tsl: true,
+            paused: true,
+            in_combat: false,
+            debug_overlay: false,
+            pointer,
+            camera_pos: Some([-5.0, 0.0, 2.0]),
+            view_pressed_mask: BIT_TARGET_NEXT,
+            ui_events: &[],
+            pause_reason_notice: None,
+            hud_row: make_hud_row(true),
         };
-        f1.pointer.flags = pointer_flags::IN_WINDOW;
-        let out1 = step_view(&mut view, f1);
-        let icon = |s: &str| ViewBusValue::Icon(Some(s.to_string()));
-        assert_eq!(out1.bus_writes.get("queue0"), Some(&icon("i_flurry01")));
-        assert_eq!(out1.bus_writes.get("queue1"), Some(&icon("ip_lightning")));
+        state.step_frame(MOD_ID, &f1, &host, &mut bus, |id, p| {
+            sent.push((id.into(), p))
+        });
         assert_eq!(
-            out1.bus_writes.get("queue2"),
-            Some(&icon("ii_medeqpmnt_002"))
-        );
-        assert_eq!(
-            out1.bus_writes.get("queue3"),
-            Some(&icon(cursor_icon::USE)),
-            "unmapped power row safely falls back to gui_mp_useu"
-        );
-        assert!(
-            !out1.bus_writes.contains_key("target_slot0")
-                && !out1.bus_writes.contains_key("action_slot0"),
-            "Phase E: view_wasm must not overwrite engine KotorHudModel bar/target slots"
-        );
-
-        // Frame 2 (TSL, paused): `frame_flags::TSL` selects TSL feat icons (`if_flurry01`)
-        // and RT cycles target 20 -> 30 while paused!
-        let mut f2 = ViewFrameInput {
-            sim_tick: 2,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: 1,
-                target_entity: 20,
-                entity_count: 3,
-                flags: frame_flags::PAUSED | frame_flags::TSL,
-                ..Default::default()
-            },
-            entities: entities.clone(),
-            components: BTreeMap::from([(
-                format!("{MOD_ID}:rtwp_hud_sync"),
-                vec![(1, make_hud(true))],
-            )]),
-            view_inputs: ViewInputState {
-                pressed_mask: 1 << 1, // RT next target
-                ..Default::default()
-            },
-            projector: Some(projector.clone()),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
-        };
-        f2.pointer.flags = pointer_flags::IN_WINDOW;
-        let out2 = step_view(&mut view, f2);
-        assert_eq!(
-            out2.bus_writes.get("queue0"),
-            Some(&icon("if_flurry01")),
-            "frame_flags::TSL selects TSL feat icons"
-        );
-        // The selected target's reticle follows the newly cycled hostile 30
-        // (x = 100 + 8*10 = 180). The `reticle` key holds the hover brackets,
-        // which belong to the object under the mouse pointer.
-        assert_eq!(
-            out2.bus_writes.get("target_reticle"),
-            Some(&ViewBusValue::Vec2 {
+            bus.get(&format!("mod:{MOD_ID}:target_reticle")),
+            Some(&BusValue::Vec2 {
                 x: 180.0,
                 y: 200.0,
-                visible: true
+                visible: true,
             })
         );
         assert!(
-            out2.actions
-                .iter()
-                .any(|a| a.input_id == "set_target" && a.payload == 30u32.to_le_bytes()),
+            sent.iter()
+                .any(|(id, p)| id == "set_target" && p == &30u32.to_le_bytes()),
             "RT must cycle soft-lock target to 30"
         );
 
-        // Frame 3: B button cancels front queued action, clicking a queue slot cancels
-        // that slot, and hovering a detected mine emits `mine_sighted`!
-        let mut f3 = ViewFrameInput {
-            sim_tick: 3,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: 1,
-                target_entity: 30,
-                entity_count: 3,
-                flags: frame_flags::PAUSED | frame_flags::TSL,
-                ..Default::default()
-            },
+        // Frame 2: B button cancels front queued action, clicking a queue slot cancels
+        // that slot, and hovering a detected mine emits `mine_sighted`.
+        sent.clear();
+        let mine_host = approved_tests::MockClassicHost {
             entities,
-            components: BTreeMap::from([(
-                format!("{MOD_ID}:rtwp_hud_sync"),
-                vec![(1, make_hud(true))],
-            )]),
-            view_inputs: ViewInputState {
-                pressed_mask: 1 << 7, // B cancel
-                ..Default::default()
-            },
-            ui_events_by_mod: BTreeMap::from([(
-                MOD_ID.to_string(),
-                vec![ViewUiEvent::new(
-                    ui_event_kind::CLICK,
-                    "rtwp_queue_cancel",
-                    2,
-                )],
-            )]),
-            world_picker: Some(Arc::new(|_: f32, _: f32, _: f32| WorldPickResult {
+            pick: Some(WorldPickResult {
                 hit_kind: pick_kind::MINE,
                 entity_id: 55,
                 object_kind: pick_object_kind::TRIGGER,
                 flags: pick_flags::HOSTILE,
                 ..Default::default()
-            })),
-            projector: Some(projector),
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
+            }),
+            los: true,
             ..Default::default()
         };
-        f3.pointer.flags = pointer_flags::IN_WINDOW;
-        let out3 = step_view(&mut view, f3);
-        assert!(
-            out3.actions
-                .iter()
-                .any(|a| a.input_id == "queue_cancel" && a.payload == [0])
-        );
-        assert!(
-            out3.actions
-                .iter()
-                .any(|a| a.input_id == "queue_cancel" && a.payload == [2])
-        );
-        assert!(
-            out3.actions
-                .iter()
-                .any(|a| a.input_id == "mine_sighted" && a.payload == 55u32.to_le_bytes())
-        );
-
-        // 5. Every icon of the queue, the target menu and the action bar is a
-        // texture of the game that shows it (`feat.2da`, `spells.2da` and the
-        // item templates of the engine's HUD), when that game is installed.
-        let slot_key = |key: &str| {
-            ["queue", "target_slot", "action_slot"]
-                .iter()
-                .any(|prefix| key.starts_with(prefix))
+        let ui_events = [(ui_event_kind::CLICK, "rtwp_queue_cancel".to_string(), 2)];
+        let f2 = ClassicFrameInput {
+            target_entity: 30,
+            view_pressed_mask: BIT_CANCEL,
+            ui_events: &ui_events,
+            ..f1
         };
-        for (game, outs) in [
-            (Game::Kotor1, [&out1].as_slice()),
-            (Game::Kotor2, &[&out2, &out3]),
-        ] {
-            if discovery.get(game).is_none() {
-                continue;
-            }
-            let assets = ui::assets::GuiAssets::open(&discovery, game).expect("open install");
-            for (key, value) in outs.iter().flat_map(|out| &out.bus_writes) {
-                if let (true, ViewBusValue::Icon(Some(name))) = (slot_key(key), value) {
-                    let textures = [fmt_odyssey::ResType::TPC, fmt_odyssey::ResType::TGA];
-                    assert!(
-                        assets.resolver().find_any(name, &textures).is_some(),
-                        "{}: {key} shows {name}, which the game does not have",
-                        game.key()
-                    );
-                }
-            }
-        }
+        state.step_frame(MOD_ID, &f2, &mine_host, &mut bus, |id, p| {
+            sent.push((id.into(), p))
+        });
+        assert!(sent.iter().any(|(id, p)| id == "queue_cancel" && p == &[0]));
+        assert!(sent.iter().any(|(id, p)| id == "queue_cancel" && p == &[2]));
+        assert!(
+            sent.iter()
+                .any(|(id, p)| id == "mine_sighted" && p == &55u32.to_le_bytes())
+        );
 
-        // 6. Each mine is reported once, also after more mines than the view
-        // module remembers (16): the 17th mine replaces the oldest one.
-        let mut hover_mine = |tick: u64, mine: u32| -> bool {
-            let mut input = ViewFrameInput {
-                sim_tick: tick,
-                info: ViewFrameInfo {
-                    view_ms: 1000,
-                    own_entity: 1,
-                    flags: frame_flags::PAUSED,
-                    ..Default::default()
-                },
-                world_picker: Some(Arc::new(move |_: f32, _: f32, _: f32| WorldPickResult {
+        // Each mine is reported once, also after more mines than the 16-entry ring.
+        let mut hover_mine = |mine: u32| -> bool {
+            let mut actions = Vec::new();
+            let h = approved_tests::MockClassicHost {
+                pick: Some(WorldPickResult {
                     hit_kind: pick_kind::MINE,
                     entity_id: mine,
                     object_kind: pick_object_kind::TRIGGER,
                     flags: pick_flags::HOSTILE,
                     ..Default::default()
-                })),
-                mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
+                }),
+                los: true,
                 ..Default::default()
             };
-            input.pointer.flags = pointer_flags::IN_WINDOW;
-            step_view(&mut view, input)
-                .actions
-                .iter()
-                .any(|a| a.input_id == "mine_sighted")
+            let f = ClassicFrameInput {
+                target_entity: NO_ID,
+                view_pressed_mask: 0,
+                ui_events: &[],
+                hud_row: None,
+                ..f1
+            };
+            state.step_frame(MOD_ID, &f, &h, &mut bus, |id, p| {
+                actions.push((id.to_string(), p))
+            });
+            actions.iter().any(|(id, _)| id == "mine_sighted")
         };
-        for (n, mine) in (100..117).enumerate() {
-            assert!(
-                hover_mine(10 + n as u64, mine),
-                "new mine {mine} is reported"
-            );
+        for mine in 100..117 {
+            assert!(hover_mine(mine), "new mine {mine} is reported");
         }
-        assert!(!hover_mine(40, 116), "the 17th mine is not reported again");
-        assert!(!hover_mine(41, 116), "nor on the next frame");
+        assert!(!hover_mine(116), "the 17th mine is not reported again");
+        assert!(!hover_mine(116), "nor on the next frame");
     }
 }
 

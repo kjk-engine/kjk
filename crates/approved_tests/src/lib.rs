@@ -429,3 +429,62 @@ pub fn module_source(
         .map(ResolverSource)
         .map_err(|error| error.to_string())
 }
+
+#[cfg(feature = "rig")]
+type MockProjector = Box<dyn Fn([f32; 3]) -> Option<mod_abi::view::ViewScreenPoint>>;
+
+/// Configurable mock implementation of [`kjk_game::rtwp::ClassicFrameHost`] for
+/// approved tests that exercise the native Classic HUD cursor, reticles and
+/// gamepad controls.
+#[cfg(feature = "rig")]
+#[derive(Default)]
+pub struct MockClassicHost {
+    pub entities: Vec<mod_abi::view::ViewEntity>,
+    pub pick: Option<mod_abi::view::WorldPickResult>,
+    pub project_fn: Option<MockProjector>,
+    pub reticle_points: std::collections::BTreeMap<u32, [f32; 3]>,
+    pub los: bool,
+}
+
+#[cfg(feature = "rig")]
+impl MockClassicHost {
+    pub fn with_los(mut self, los: bool) -> Self {
+        self.los = los;
+        self
+    }
+
+    pub fn with_projector(
+        mut self,
+        f: impl Fn([f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> + 'static,
+    ) -> Self {
+        self.project_fn = Some(Box::new(f));
+        self
+    }
+}
+
+#[cfg(feature = "rig")]
+impl kjk_game::rtwp::ClassicFrameHost for MockClassicHost {
+    fn entity(&self, id: u32) -> Option<mod_abi::view::ViewEntity> {
+        self.entities.iter().find(|e| e.id == id).copied()
+    }
+
+    fn entities(&self) -> &[mod_abi::view::ViewEntity] {
+        &self.entities
+    }
+
+    fn pick_world(&self, _x: f32, _y: f32, _max_m: f32) -> Option<mod_abi::view::WorldPickResult> {
+        self.pick
+    }
+
+    fn project_to_screen(&self, point: [f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> {
+        self.project_fn.as_ref().and_then(|f| f(point))
+    }
+
+    fn reticle_point(&self, entity_id: u32) -> Option<[f32; 3]> {
+        self.reticle_points.get(&entity_id).copied()
+    }
+
+    fn has_los(&self, _a: [f32; 3], _b: [f32; 3]) -> bool {
+        self.los
+    }
+}

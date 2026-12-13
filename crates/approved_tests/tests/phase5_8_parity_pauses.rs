@@ -211,40 +211,33 @@ fn both_packages_declare_the_pauses() {
     }
 }
 
-/// The Classic view module shows K1's words for the two pauses.
-#[cfg(feature = "wasm")]
+/// The Classic HUD publishes K1's words and strrefs for the two pauses.
 #[test]
 fn view_banners_for_the_pauses() {
-    let Some(art) = built_view() else { return };
-    let mut view = load_view_guest(art);
+    use ui::bus::{BusValue, UiDataBus};
+    use ui::rtwp::HudInput;
+
     let banners = [
-        (TARGET_CHANGED, "PAUSED: Target Changed"),
-        (MENU_USED, "PAUSED: Menu Used"),
+        (TARGET_CHANGED, "PAUSED: Target Changed", 42481),
+        (MENU_USED, "PAUSED: Menu Used", 42482),
     ];
-    for (idx, (reason, banner)) in banners.into_iter().enumerate() {
-        let mut input = ViewFrameInput {
-            sim_tick: 10 + idx as u64,
-            info: ViewFrameInfo {
-                view_ms: 1000,
-                own_entity: PLAYER,
-                flags: frame_flags::PAUSED,
-                ..Default::default()
-            },
-            notices: vec![(
-                MOD_ID.to_string(),
-                0xFF03,
-                vec![reason as u8, (reason >> 8) as u8, 0xFF, 0],
-            )],
-            mode_active_mods: BTreeSet::from([MOD_ID.to_string()]),
-            ..Default::default()
+    for (reason, banner, strref) in banners {
+        let mut bus = UiDataBus::default();
+        let input = HudInput {
+            view_ms: 1000,
+            paused: true,
+            pause_reason: Some(reason),
+            ..HudInput::default()
         };
-        input.pointer.flags = pointer_flags::IN_WINDOW;
-        let ViewStepResult::Ok(out) = view.step(Arc::new(input)) else {
-            panic!("view step failed");
-        };
+        ui::rtwp::publish(&mut bus, MOD_ID, &input);
         assert_eq!(
-            out.bus_writes.get("banner"),
-            Some(&ViewBusValue::Text(banner.to_string())),
+            bus.get(&format!("mod:{MOD_ID}:banner")),
+            Some(&BusValue::Text(banner.to_string())),
+            "reason {reason}"
+        );
+        assert_eq!(
+            bus.get(&format!("mod:{MOD_ID}:banner_strref")),
+            Some(&BusValue::Int(strref)),
             "reason {reason}"
         );
     }
