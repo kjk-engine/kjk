@@ -1213,6 +1213,7 @@ fn choose_plants(
 }
 
 /// One entity per room patch under the new scene's root.
+#[allow(clippy::too_many_arguments)]
 fn spawn(
     mut commands: Commands,
     scene: Res<SceneContent>,

@@ -68,6 +68,10 @@ impl Names {
         self.0.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     fn slot(&self, name: &str) -> Option<usize> {
         // The latest definition wins.
         self.0.iter().rposition(|n| n == name)
