@@ -72,7 +72,9 @@ rfd.workspace = true
 sp-fidelity = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 sp-fidelity-wgpu = { version = "=0.3.4", features = ["frame-generation"], optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+# The step thread's priority on macOS (`src/sim_worker.rs`), and the local
+# time zone that the save screens show a save's time in (`src/save_view.rs`).
+[target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
 # The `dlss` feature's Bevy (`bevy/dlss` is `bevy_internal/dlss`).

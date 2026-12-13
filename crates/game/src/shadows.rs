@@ -33,7 +33,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
-use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT};
+use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
 
 /// The shadows' list, which every Odyssey material reads.
 pub const AREA_SHADOWS: Handle<ShaderBuffer> = uuid_handle!("3c8f1d27-94b6-4e0a-b5d3-6a2e7f90c41b");
@@ -1654,7 +1654,12 @@ fn kept_lights(
     let mut lamps: Vec<(f32, usize)> = all
         .iter()
         .enumerate()
-        .filter(|(_, light)| light.kind.x == 0 && light.kind.z != LIGHT_COMBAT && !is_sun(light))
+        .filter(|(_, light)| {
+            light.kind.x == 0
+                && light.kind.z != LIGHT_COMBAT
+                && light.kind.w != LIGHT_SOURCE_ROOM_ANIMATED
+                && !is_sun(light)
+        })
         .filter_map(|(index, light)| {
             let at = light.position_radius.truncate();
             let reach = light.position_radius.w;

@@ -70,6 +70,8 @@ pub struct Ui {
     /// Where the console's `ui down` and `ui drag` hold the main button
     /// down, until `ui up` lets it go.
     scripted_hold: Option<[f32; 2]>,
+    /// The right stick's sideways push a script holds (`ui turn X`).
+    scripted_turn: f32,
     /// What is drawn over play: KOTOR's HUD as last drawn, the floating
     /// target block's hold, and the layouts of barks, the conversation, the
     /// status summary and the area transition panel, once read.
@@ -199,6 +201,7 @@ impl Ui {
             layer_roles: Vec::new(),
             scripted: Vec::new(),
             scripted_hold: None,
+            scripted_turn: 0.0,
             over: ui::over_play::OverPlay::default(),
             settings_revision: 0,
             datapad_up: None,
@@ -877,7 +880,8 @@ fn requests(
                 None => warn!(target: "console", "ui script: {what:?} is not a script's screen"),
             },
             [
-                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up",
+                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up"
+                | "turn",
                 ..,
             ] => {
                 ui.scripted.push(request);
@@ -1046,12 +1050,27 @@ fn member(vm: &ui::vm::ViewModel, n: &str) -> Option<u32> {
 /// Y` moves the held pointer, and `ui up X Y` lets the button go there. The
 /// pointer stays where the button is held, frame after frame, until `ui up`
 /// (`held`), so a drag can be pictured halfway.
+///
+/// `ui turn X` pushes the right stick sideways, from -1 (left) to 1
+/// (right), frame after frame until `ui turn 0` (`turn`).
 pub(crate) fn console_input(
     pending: &[Vec<String>],
     input: &mut ui::input::UiInput,
-    held: &mut Option<[f32; 2]>,
+    (held, turn): (&mut Option<[f32; 2]>, &mut f32),
 ) {
     use ui::input::Key;
+    for words in pending {
+        if let [verb, x] = words.as_slice()
+            && verb == "turn"
+            && let Ok(x) = x.parse::<f32>()
+            && x.is_finite()
+        {
+            *turn = x.clamp(-1.0, 1.0);
+        }
+    }
+    if *turn != 0.0 {
+        input.turn = *turn;
+    }
     if let Some(at) = *held {
         input.pointer = Some(at);
         input.held = true;
@@ -1081,6 +1100,8 @@ pub(crate) fn console_input(
             ["nav", "activate"] => keys.push(Key::Activate),
             ["nav", "primary"] => keys.push(Key::Primary),
             ["nav", "second"] => keys.push(Key::Second),
+            ["nav", "third"] => keys.push(Key::Third),
+            ["nav", "selectall"] => keys.push(Key::SelectAll),
             ["raw", key] => input.raw.push(key.to_string()),
             ["back"] => keys.push(Key::Back),
             ["type", rest @ ..] => text.push_str(&rest.join(" ")),
@@ -1295,7 +1316,7 @@ fn step(
     console_input(
         &std::mem::take(&mut ui.scripted),
         &mut input,
-        &mut ui.scripted_hold,
+        (&mut ui.scripted_hold, &mut ui.scripted_turn),
     );
     ui.summary_hover = false;
     if waiting {
@@ -2136,6 +2157,10 @@ struct WorldRest {
     /// The settings and the window of the last frame. A change to either
     /// draws the world again.
     stamp: Stamp,
+    /// A menu was open in the last frame, over the world or docked beside
+    /// it. The frame a menu opens during play is captured for a save's
+    /// screenshot (`save_shot`).
+    menu_last: bool,
 }
 
 /// The settings' revision and the window's size in one frame.
@@ -2364,12 +2389,34 @@ fn rest_scene(
     ui: Res<Ui>,
     time: Res<Time<Real>>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    world: Option<Res<crate::sim_host::WorldHere>>,
+    mut taking: Option<ResMut<crate::save_shot::Taking>>,
+    mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
+    windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,
     measuring: Option<Res<crate::graphics_guard::Measuring>>,
     mut rest: Local<WorldRest>,
 ) {
+    // The frame a menu opens during play, over the world or docked beside
+    // it, is captured for a save's screenshot, and so is the frame after a
+    // quick save's key (`save_shot`). The world is drawn under the menu for
+    // that frame. A popup over play, such as a container's, takes none.
+    let menu = ui.stack.covers_world() || ui.stack.docked_width(ui.floating.window).is_some();
+    let opened = menu && !rest.menu_last && world.is_some();
+    rest.menu_last = menu;
+    let fresh = shot
+        .as_deref_mut()
+        .is_some_and(crate::save_shot::SaveShot::take_fresh);
+    // A run with no window, such as a headless one, takes no screenshot,
+    // and its frames keep their interface.
+    let shooting = (opened || fresh) && taking.is_some() && !windows.is_empty();
+    if let Some(taking) = taking.as_deref_mut()
+        && taking.0 != shooting
+    {
+        taking.0 = shooting;
+    }
     let held = scene_hold.is_some_and(|hold| hold.0);
     let motion = ui.stack.motion();
     let docked = !held
@@ -2394,10 +2441,12 @@ fn rest_scene(
     } = rest.note_frame(dt, stamp, docked, &measuring);
     let (active, keep, still) = if !docked {
         rest.stop_resting();
-        let active = !(ui.stack.covers_world() && !held);
+        // The frame captured for a save's screenshot draws the world under
+        // the menu that opened over it.
+        let active = !(ui.stack.covers_world() && !held) || shooting;
         rest.drew_last = active;
         (active, false, false)
-    } else if rest.judge() {
+    } else if shooting || rest.judge() {
         rest.stop_resting();
         rest.drew_last = true;
         (true, false, false)
@@ -2496,6 +2545,7 @@ fn shift_scene(
     mut commands: Commands,
     ui: Res<Ui>,
     shot: Option<Res<crate::play_view::ShotTaken>>,
+    taking: Option<Res<crate::save_shot::Taking>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<
         (
@@ -2509,7 +2559,14 @@ fn shift_scene(
     >,
 ) {
     let window = ui.floating.window;
-    let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    // On a frame captured for a save screenshot (`save_shot::Taking`), the UI
+    // is hidden (`bare_shot`); keep the scene camera unshifted so the shot is
+    // framed normally rather than offset for the hidden docked panel.
+    let docked = if taking.is_some_and(|taking| taking.0) {
+        None
+    } else {
+        ui.stack.docked_width(window).filter(|width| *width > 0.0)
+    };
     let beside = ui.stack.motion().map_or(1.0, |motion| motion.beside);
     let aim = shot
         .as_ref()

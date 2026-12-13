@@ -990,10 +990,18 @@ pub(crate) fn hide_own(
 /// corner line is already hidden for that frame, but the screens' image can
 /// still hold what an earlier frame drew, and a notice or a screen could be
 /// up. Nothing of the interface is in the picture.
-fn bare_shot(photo: Res<PhotoMode>, mut composites: Query<&mut crate::ui_composite::UiComposite>) {
+///
+/// The frame captured for a save's screenshot (`save_shot::Taking`) shows
+/// the world alone too.
+fn bare_shot(
+    photo: Res<PhotoMode>,
+    saving: Option<Res<crate::save_shot::Taking>>,
+    mut composites: Query<&mut crate::ui_composite::UiComposite>,
+) {
+    let bare = photo.taking || saving.is_some_and(|taking| taking.0);
     for mut composite in &mut composites {
-        if composite.bare != photo.taking {
-            composite.bare = photo.taking;
+        if composite.bare != bare {
+            composite.bare = bare;
         }
     }
 }

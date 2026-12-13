@@ -488,10 +488,70 @@ impl Waited {
     }
 }
 
-/// The world waits this frame (a movie up, a break): every sound but the
-/// beds is paused where it was (`sound`).
+/// The world waits this frame (a movie up, a break), or a menu that holds
+/// the world is on screen: every sound but the beds is paused where it was
+/// (`sound`). A menu pauses the sounds from the frame it opens, even while
+/// the world still steps to take an action that was waiting.
 #[derive(Resource, Default)]
 pub struct Frozen(pub bool);
+
+/// Where a menu that holds the world is in its opening (`advance`). The
+/// step that its opening sends (`ScreenOpened`) is heard, as the world's
+/// sounds of the same moment are: a container's lid opening as its screen
+/// comes up. Once that step has landed, the menu keeps the world's sounds
+/// paused through every step a later action of the menu takes (a page
+/// turned to, an item equipped), which is not heard.
+#[derive(Resource, Default)]
+pub struct MenuHush {
+    /// An action of the menu has waited for its step since it opened.
+    waited: bool,
+    /// That step has landed: the world's sounds stay paused from here.
+    settled: bool,
+}
+
+impl MenuHush {
+    /// Notes this frame's menu, `shown` (one that holds the world is
+    /// open) with an action of it waiting for its step or not, and gives
+    /// whether the menu keeps the world's sounds paused this frame.
+    pub(crate) fn step(&mut self, shown: bool, action_waiting: bool) -> bool {
+        if !shown {
+            *self = MenuHush::default();
+        } else if action_waiting {
+            self.waited = true;
+        } else if self.waited {
+            self.settled = true;
+        }
+        shown && self.settled
+    }
+
+    /// The probe of `step`: a menu opened, its opening's step, two pages
+    /// turned to and the menu closed, then opened again.
+    #[cfg(feature = "probes")]
+    pub(crate) fn probe() -> Result<String, String> {
+        let mut hush = MenuHush::default();
+        // (shown, an action waiting, the world's sounds paused by the menu)
+        let frames = [
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+            (true, true, true),
+            (true, false, true),
+            (true, true, true),
+            (false, false, false),
+            (true, false, false),
+            (true, true, false),
+            (true, false, true),
+        ];
+        let wrong: Vec<usize> = (frames.iter().enumerate())
+            .filter(|(_, (shown, waiting, paused))| hush.step(*shown, *waiting) != *paused)
+            .map(|(frame, _)| frame)
+            .collect();
+        sim::probe::check(
+            wrong.is_empty(),
+            format!("the opening's step heard, later steps paused; wrong frames {wrong:?}"),
+        )
+    }
+}
 
 /// The moment heard and shown (ms): the game's (`view_ms`) plus the time
 /// the world waited for movies.
@@ -1287,6 +1347,7 @@ impl Plugin for SimHostPlugin {
             .init_resource::<crate::save_view::SaveOutcome>()
             .init_resource::<crate::save_view::Autosaved>()
             .init_resource::<Frozen>()
+            .init_resource::<MenuHush>()
             .init_resource::<crate::swallow::Swallowed>()
             .init_resource::<PresentedDoors>()
             .init_resource::<DismemberSlowRequest>()
@@ -2628,7 +2689,10 @@ fn save_world(
     mut authority: ResMut<Authority>,
     mut request: ResMut<crate::save_view::SaveRequest>,
     mut outcome: ResMut<crate::save_view::SaveOutcome>,
-    made: Option<Res<crate::character::Made>>,
+    (made, played): (
+        Option<Res<crate::character::Made>>,
+        Option<Res<crate::save_view::Played>>,
+    ),
     showing: Option<Res<crate::movie_view::Showing>>,
     own: Option<Res<OwnSeat>>,
     settings: Option<Res<crate::settings::Settings>>,
@@ -2646,7 +2710,12 @@ fn save_world(
         Slot::Named(asked.slot),
         asked.name,
         asked.area,
-        character,
+        Recorded {
+            character,
+            party: asked.party,
+            played: played.and_then(|played| played.now()),
+            shot: asked.shot,
+        },
         movie,
         seat,
     )
@@ -2692,6 +2761,18 @@ enum Slot {
     Auto,
 }
 
+/// What a save records of the player's game beside the world: the
+/// character made in character creation, and the portraits of the party
+/// members, the leader's first (`saves::Meta::party`).
+struct Recorded {
+    character: Option<ui::intent::CharacterDesc>,
+    party: Vec<String>,
+    /// The time played, in seconds (`saves::Meta::played`).
+    played: Option<u64>,
+    /// The screenshot written beside the save (`save_shot`).
+    shot: Option<std::sync::Arc<crate::save_shot::Picture>>,
+}
+
 /// The world saved into `slot`, named `name`, in the area called `area`,
 /// stamped with this build; its id, meta and bytes. Refused as KOTOR
 /// refuses (`saves::refusal` for `seat`), while a module loads and during a
@@ -2701,7 +2782,7 @@ fn store(
     slot: Slot,
     name: String,
     area: String,
-    character: Option<ui::intent::CharacterDesc>,
+    made: Recorded,
     movie: bool,
     seat: Seat,
 ) -> Result<(String, saves::Meta, Vec<u8>), String> {
@@ -2727,7 +2808,9 @@ fn store(
         area,
         saved: saves::now(),
         seats: snapshot.seats(),
-        character,
+        character: made.character,
+        party: made.party,
+        played: made.played,
         build: Some(env!("KJK_GIT_SHA").into()),
         version: Some(env!("KJK_VERSION").into()),
         game: snapshot
@@ -2770,6 +2853,14 @@ fn store(
         }
         Slot::Auto => saves::write_auto(&root, &world, &meta, Some(&story))?,
     };
+    // The screenshot beside the save, which the save screens show. The
+    // save's folder is new, so a screenshot of an earlier save in the same
+    // slot is gone.
+    if let Some(shot) = made.shot.as_deref()
+        && let Err(why) = saves::write_shot(&root, &id, ui::assets::SHOT_FILE, &shot.png)
+    {
+        warn!(target: "saves", id, "the save's screenshot is not written: {why}");
+    }
     // The whole save's hash (the VM's state too): a load of it says the
     // same (`play::load`).
     let bytes = blake3::hash(&world);
@@ -2913,6 +3004,7 @@ fn probe_host_clock_offset(
         .init_resource::<ModuleRequest>()
         .init_resource::<Waited>()
         .init_resource::<Frozen>()
+        .init_resource::<MenuHush>()
         .init_resource::<ReloadRequest>()
         .init_resource::<CameraAim>()
         .init_resource::<States>()
@@ -3082,6 +3174,10 @@ fn autosave(
         Option<Res<FromSave>>,
         Commands,
     ),
+    (ui, played): (
+        Option<Res<crate::ui_view::Ui>>,
+        Option<Res<crate::save_view::Played>>,
+    ),
 ) {
     // The newest module came from a save: the game's first, loaded from
     // the menu, or a save loaded in place.
@@ -3129,12 +3225,25 @@ fn autosave(
     let movie = showing.is_some_and(|showing| showing.0);
     let seat = own.map_or(Seat(0), |own| own.0);
     let character = made.and_then(|made| made.0.clone());
+    let party = ui
+        .as_deref()
+        .map_or_else(Vec::new, |ui| crate::save_view::party_now(&ui.vm));
+    // An autosave is named after the planet alone, as a save made on the
+    // screens is.
+    let name = ui::screens::save_groups::planet_and_area(&area)
+        .0
+        .to_string();
     match store(
         &mut authority,
         Slot::Auto,
-        area.clone(),
+        name,
         area,
-        character,
+        Recorded {
+            character,
+            party,
+            played: played.and_then(|played| played.now()),
+            shot: None,
+        },
         movie,
         seat,
     ) {
@@ -3156,9 +3265,14 @@ fn autosave(
 /// The reload of the save `id` starts: its module planned as an install
 /// for the session's seats and the players it was planned for; or why not,
 /// for the host (the save does not read or decode, a module is loading,
-/// this run plans none).
-fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> Result<(), String> {
-    let (save, _) =
+/// this run plans none). It gives the save's time played
+/// (`saves::Meta::played`), which the game counts on from.
+fn reload_start(
+    authority: &mut Authority,
+    id: &str,
+    loading: &mut Loading,
+) -> Result<Option<u64>, String> {
+    let (save, meta) =
         crate::save_view::read(id).map_err(|why| format!("The save does not load: {why}"))?;
     let request = authority
         .lifecycle
@@ -3185,7 +3299,7 @@ fn reload_start(authority: &mut Authority, id: &str, loading: &mut Loading) -> R
     {
         job.reload = Some(Box::new(save));
     }
-    Ok(())
+    Ok(meta.played)
 }
 
 /// A save just written goes to every player as a copy (I30 P17), saying
@@ -3370,12 +3484,13 @@ fn advance(
         Option<ResMut<SelectedPower>>,
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
     ),
-    (mut waited, mut autopilot, mut frozen, mut reload, folder): (
+    (mut waited, mut autopilot, (mut frozen, mut menu_hush), mut reload, folder, mut played): (
         ResMut<Waited>,
         Option<ResMut<crate::target_view::Autopilot>>,
-        ResMut<Frozen>,
+        (ResMut<Frozen>, ResMut<MenuHush>),
         ResMut<ReloadRequest>,
         Res<RunFolder>,
+        Option<ResMut<crate::save_view::Played>>,
     ),
     (
         mut outgoing,
@@ -3494,12 +3609,20 @@ fn advance(
     // A save loaded in place (the party fell, or a load during play): its
     // module planned as an install, the world made from the save at its
     // commit; or why not, in a message.
-    if let Some(id) = reload.0.take()
-        && let Err(why) = reload_start(authority, &id, &mut loading)
-    {
-        warn!(target: "saves", id, "not reloaded: {why}");
-        if let Some(ui) = ui.as_deref_mut() {
-            crate::save_view::refuse_on_screen(ui, why);
+    if let Some(id) = reload.0.take() {
+        match reload_start(authority, &id, &mut loading) {
+            // The time played counts on from the save's.
+            Ok(then) => {
+                if let Some(played) = played.as_deref_mut() {
+                    *played = crate::save_view::Played::from(then);
+                }
+            }
+            Err(why) => {
+                warn!(target: "saves", id, "not reloaded: {why}");
+                if let Some(ui) = ui.as_deref_mut() {
+                    crate::save_view::refuse_on_screen(ui, why);
+                }
+            }
         }
     }
     // A module being planned: its loading screen, then its commit.
@@ -3763,12 +3886,20 @@ fn advance(
     let live = matches!(authority.source, Source::Live { .. });
     let mut on_break = live && authority.on_break();
     let summary_up = live && input.summary_up() && !authority.solo.hosting();
-    let menu_up = live
+    // A menu that holds the world lets it run while an action the menu
+    // sent waits (a page turned to, an item equipped), so that the action
+    // lands. After the step its opening sends, its sounds stay paused all
+    // the same (`Frozen`, `MenuHush`): the one step a later action takes is
+    // not heard. In a game others can join, no menu holds the world, and
+    // none hushes it.
+    let menu_shown = live
         && matches!(authority.driver, Driver::Player(None))
         && ui
             .as_deref()
-            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack))
-        && !authority.solo.action_waiting();
+            .is_some_and(|ui| menu_holds_world(authority.solo.hosting(), &ui.stack));
+    let action_waiting = authority.solo.action_waiting();
+    let menu_up = menu_shown && !action_waiting;
+    let menu_hushed = menu_hush.step(menu_shown, action_waiting);
     let unseen = picture
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
@@ -3819,7 +3950,7 @@ fn advance(
     }
     let installing = authority.job.is_some();
     authority.solo.hold(waiting);
-    frozen.0 = waiting;
+    frozen.0 = waiting || menu_hushed;
     authority.solo.pump();
     let playing = authority.solo.playing();
     if !playing && authority.is_checked_in() {

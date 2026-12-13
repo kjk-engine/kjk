@@ -492,6 +492,7 @@ pub fn run(options: RunOptions) -> AppExit {
             crate::script_screens::ScriptScreensPlugin,
             (
                 crate::save_view::SaveViewPlugin,
+                crate::save_shot::SaveShotPlugin,
                 crate::report::ReportPlugin,
                 crate::photo_mode::PhotoModePlugin,
             ),

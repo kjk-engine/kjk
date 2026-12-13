@@ -63,7 +63,9 @@ impl Bus {
 /// which only add. `Mod(tag, slot)` isolates each view mod's channels from
 /// base-game channels and from other view mods. `OneShot` is shared
 /// globally across all entities (matching K1/TSL's `m_pOneShotStream` for
-/// `c_`/`p_`/`n_` 3D scripted sounds).
+/// `c_`/`p_`/`n_` 3D scripted sounds). `Bark` is shared globally too: a
+/// bark's voice (a line over someone's head, outside a conversation) cuts
+/// off the bark voice playing, whoever said it, as both games do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Channel {
     Auto,
@@ -73,6 +75,7 @@ pub enum Channel {
     Body,
     Mod(u32, u8),
     OneShot,
+    Bark,
 }
 
 impl Channel {
@@ -86,7 +89,13 @@ impl Channel {
     }
 
     fn is_global(self) -> bool {
-        self == Channel::OneShot
+        matches!(self, Channel::OneShot | Channel::Bark)
+    }
+
+    /// Whether it is a voice: heard on the voice bus, and kept while out of
+    /// earshot, so that it is heard again when its speaker comes back.
+    fn is_voice(self) -> bool {
+        matches!(self, Channel::Voice | Channel::Bark)
     }
 }
 
@@ -526,6 +535,20 @@ impl Mixer {
         });
     }
 
+    /// Stops every sound in `channel` now, whoever's it is, and any waiting
+    /// to start there: the barks' voices when a conversation's line
+    /// begins.
+    pub fn stop_channel(&mut self, channel: Channel) {
+        self.queue.retain(|(_, sound)| sound.channel != channel);
+        self.voices.retain_mut(|voice| {
+            let stop = voice.channel == channel;
+            if stop {
+                voice.handle.stop(Tween::default());
+            }
+            !stop
+        });
+    }
+
     /// Who hears from now on.
     pub fn listen(&mut self, listener: Listener) {
         self.listener = listener;
@@ -715,13 +738,18 @@ impl Mixer {
             self.unheard += 1;
             return;
         }
+        // Sounds played to their end give their places back first. While a
+        // pause lasts nothing else takes them out, so a menu's sounds
+        // filled every place and took paused sounds' places.
+        self.voices
+            .retain(|voice| voice.handle.state() != PlaybackState::Stopped);
         let own = sound.emitter.entity.is_some() && sound.emitter.entity == self.listener.entity;
         let taken = self.voices.iter().position(|voice| {
             sound.channel.cuts_off(voice.channel)
                 && (sound.channel.is_global() || voice.emitter.entity == sound.emitter.entity)
         });
-        let freed =
-            taken.or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own))?);
+        let freed = taken
+            .or_else(|| (self.voices.len() >= MOST_VOICES).then(|| self.oldest(own, interface))?);
         if let Some(at) = freed {
             self.voices.swap_remove(at).handle.stop(Tween::default());
         } else if self.voices.len() >= MOST_VOICES {
@@ -735,9 +763,10 @@ impl Mixer {
             .volume(volume)
             .panning(panning)
             .playback_rate(PlaybackRate(sound.rate));
-        let bus = match sound.channel {
-            Channel::Voice => Bus::Voice,
-            _ => Bus::Effects,
+        let bus = if sound.channel.is_voice() {
+            Bus::Voice
+        } else {
+            Bus::Effects
         };
         let Ok(handle) = self.track(bus).play(data) else {
             return;
@@ -755,11 +784,14 @@ impl Mixer {
     }
 
     /// The voice that gives way to a new one: the oldest, but never the
-    /// listener's own for another's.
-    fn oldest(&self, own: bool) -> Option<usize> {
+    /// listener's own for another's, and never an interface sound for a
+    /// sound of the world (`interface` is whether the new one is one), so
+    /// a fight's sounds do not cut a menu's click short.
+    fn oldest(&self, own: bool, interface: bool) -> Option<usize> {
         self.voices
             .iter()
             .enumerate()
+            .filter(|(_, voice)| interface || !voice.interface)
             .filter(|(_, voice)| {
                 own || voice.emitter.entity.is_none()
                     || voice.emitter.entity != self.listener.entity
@@ -777,7 +809,7 @@ impl Mixer {
                 return false;
             }
             let (left, right) = spatial::gains(&listener, &voice.emitter);
-            if left == 0.0 && right == 0.0 && voice.channel != Channel::Voice {
+            if left == 0.0 && right == 0.0 && !voice.channel.is_voice() {
                 voice.handle.stop(Tween::default());
                 return false;
             }

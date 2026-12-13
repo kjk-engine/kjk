@@ -840,7 +840,7 @@ impl Plugin for ViewModPlugin {
             .init_resource::<HudEvents>()
             .init_resource::<ModCursor>()
             .init_resource::<ModRigCamera>()
-            .add_systems(Update, show_mod_cursor.after(ViewModsStepped))
+            .add_systems(Update, show_cursor.after(ViewModsStepped))
             .add_systems(
                 Update,
                 step_view_mods
@@ -860,14 +860,28 @@ impl Plugin for ViewModPlugin {
 /// The largest cursor picture the game shows, in pixels on each side.
 const MAX_CURSOR_PX: u32 = 256;
 
-/// Shows the KOTOR cursor a view mod asked for (`ModCursor::icon`) while
-/// it frees the cursor. The picture is the game's own texture of that name,
-/// such as `gui_mp_defaultu`. When the texture is not found, or the mod
-/// names none, the window shows the system's arrow.
+/// The pressed form of KOTOR's arrow (`cursor_icon::DEFAULT`), whose ring
+/// glows.
+const DEFAULT_PRESSED: &str = "gui_mp_defaultd";
+
+/// Shows KOTOR's own cursor, from the game whose menus show
+/// (`ui::assets::GuiAssets::game`). KOTOR 1's arrow is blue and KOTOR 2's
+/// is teal. While the left or the right mouse button is held, the arrow's
+/// pressed form shows, whose ring glows. Both games draw these two from
+/// their Windows executable (`fmt_odyssey::exe_cursor`), and so does kjk.
+/// For an install without one, they are the textures `gui_mp_defaultu` and
+/// `gui_mp_defaultd` (`cursor_picture`). While a view mod frees the cursor
+/// and names one of KOTOR's cursors (`ModCursor::icon`), such as
+/// `gui_mp_talku`, that texture shows instead. When a cursor is not found,
+/// does not read or is too big, the window shows the system's arrow. Before
+/// the menus' files are open, the system's arrow shows too.
 #[allow(clippy::type_complexity)]
-fn show_mod_cursor(
+fn show_cursor(
     mod_cursor: Res<ModCursor>,
-    ui: Option<Res<crate::ui_view::Ui>>,
+    (ui, mouse): (
+        Option<Res<crate::ui_view::Ui>>,
+        Option<Res<ButtonInput<MouseButton>>>,
+    ),
     (screens, photo, overlay, replies, presented): (
         Option<Res<crate::ui_view::UiOpen>>,
         Option<Res<crate::photo_mode::PhotoMode>>,
@@ -876,13 +890,24 @@ fn show_mod_cursor(
         Option<Res<crate::sim_host::PresentedSnapshot>>,
     ),
     mut images: Option<ResMut<Assets<Image>>>,
-    windows: Query<Entity, With<bevy::window::PrimaryWindow>>,
+    windows: Query<(Entity, &bevy::window::CursorOptions), With<bevy::window::PrimaryWindow>>,
     mut commands: Commands,
     (mut loaded, mut shown): (
-        Local<BTreeMap<(Option<vfs::Game>, String), Option<Handle<Image>>>>,
-        Local<Option<(Option<vfs::Game>, String)>>,
+        Local<BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>>,
+        Local<Option<(vfs::Game, String)>>,
     ),
 ) {
+    let Some(game) = (ui.as_deref())
+        .and_then(|ui| ui.assets.as_ref())
+        .map(|assets| assets.game)
+    else {
+        return;
+    };
+    // Avoid redundant cursor updates while the pointer is hidden during 3D play.
+    let any_visible = windows.iter().any(|(_, opts)| opts.visible);
+    if !any_visible && shown.is_some() {
+        return;
+    }
     let context = session::view_rig::CursorContext {
         overlay: overlay.is_some_and(|overlay| overlay.0),
         ui_open: screens.is_some_and(|s| s.0) || ui.as_deref().is_some_and(|u| u.stack.is_open()),
@@ -892,33 +917,57 @@ fn show_mod_cursor(
         mod_mode: mod_cursor.mode,
         rmb_held: false,
     };
-    let owns_cursor =
-        session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod;
-    let campaign = ui.as_deref().and_then(|u| u.vm.session.campaign);
-    let wanted = owns_cursor
-        .then(|| mod_cursor.icon.clone().map(|name| (campaign, name)))
-        .flatten();
+    // Let ReShade's overlay use the system cursor.
+    let wanted = if context.overlay {
+        None
+    } else {
+        let owns_cursor =
+            session::view_rig::cursor_owner(context) == session::view_rig::CursorOwner::ViewMod;
+        let held =
+            mouse.is_some_and(|mouse| mouse.any_pressed([MouseButton::Left, MouseButton::Right]));
+        let name = match mod_cursor.icon.clone().filter(|_| owns_cursor) {
+            Some(name) => name,
+            None if held => DEFAULT_PRESSED.to_string(),
+            None => mod_abi::view::cursor_icon::DEFAULT.to_string(),
+        };
+        Some((game, name))
+    };
     if *shown == wanted {
         return;
     }
-    let handle = match (&wanted, images.as_deref_mut()) {
-        (Some(key), Some(images)) => loaded
-            .entry(key.clone())
-            .or_insert_with(|| cursor_image(ui.as_deref(), images, &key.1))
-            .clone(),
+    let picture = match (&wanted, images.as_deref_mut()) {
+        (Some(key), Some(images)) => {
+            if !loaded.contains_key(key) {
+                if key
+                    .1
+                    .eq_ignore_ascii_case(mod_abi::view::cursor_icon::DEFAULT)
+                    || key.1.eq_ignore_ascii_case(DEFAULT_PRESSED)
+                {
+                    // Read both arrow cursors from the executable in a single
+                    // disk read so the first mouse press does not hitch.
+                    preload_default_cursors(ui.as_deref(), images, game, &mut loaded);
+                } else {
+                    let entry =
+                        cursor_image(ui.as_deref(), images, &key.1).map(|handle| (handle, (0, 0)));
+                    loaded.insert(key.clone(), entry);
+                }
+            }
+            loaded.get(key).cloned().flatten()
+        }
         _ => None,
     };
     *shown = wanted;
-    let icon = match handle {
-        Some(handle) => bevy::window::CursorIcon::Custom(bevy::window::CustomCursor::Image(
-            bevy::window::CustomCursorImage {
+    let icon = match picture {
+        Some((handle, hotspot)) => bevy::window::CursorIcon::Custom(
+            bevy::window::CustomCursor::Image(bevy::window::CustomCursorImage {
                 handle,
+                hotspot,
                 ..Default::default()
-            },
-        )),
+            }),
+        ),
         None => bevy::window::CursorIcon::System(bevy::window::SystemCursorIcon::Default),
     };
-    for window in &windows {
+    for (window, _) in &windows {
         commands.entity(window).insert(icon.clone());
     }
 }
@@ -938,6 +987,80 @@ pub fn resolve_cursor_texture<'a>(
     resolver.read_texture(alt).map(|found| (alt, found))
 }
 
+/// Reads both default arrow cursors (unpressed and pressed) for `game` in one
+/// executable read, falling back to textures (`gui_mp_defaultu` / `gui_mp_defaultd`)
+/// when the install has no executable or lacks a group.
+fn preload_default_cursors(
+    ui: Option<&crate::ui_view::Ui>,
+    images: &mut Assets<Image>,
+    game: vfs::Game,
+    loaded: &mut BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u16))>>,
+) {
+    use fmt_odyssey::exe_cursor::{ARROW, ARROW_PRESSED};
+    let pair = [
+        (mod_abi::view::cursor_icon::DEFAULT, ARROW),
+        (DEFAULT_PRESSED, ARROW_PRESSED),
+    ];
+    let from_exe = ui
+        .and_then(|ui| ui.assets.as_ref())
+        .and_then(|assets| assets.executable())
+        .and_then(|path| match std::fs::read(path) {
+            Ok(bytes) => match fmt_odyssey::exe_cursor::cursors(&bytes, &[ARROW, ARROW_PRESSED]) {
+                Ok(found) => Some(found),
+                Err(why) => {
+                    warn!(target: "mods", "the game's cursors do not read: {why}");
+                    None
+                }
+            },
+            Err(why) => {
+                warn!(target: "mods", "the game's executable does not read: {why}");
+                None
+            }
+        });
+    for (at, (name, _)) in pair.into_iter().enumerate() {
+        let exe_pic = from_exe
+            .as_ref()
+            .and_then(|list| list.get(at))
+            .and_then(|cursor| cursor.as_ref())
+            .and_then(|cursor| {
+                let handle = rgba_image(images, cursor.width, cursor.height, cursor.rgba.clone())?;
+                Some((handle, cursor.hotspot))
+            });
+        let pic = exe_pic.or_else(|| cursor_image(ui, images, name).map(|handle| (handle, (0, 0))));
+        loaded.insert((game, name.to_string()), pic);
+    }
+}
+
+/// A picture of `width` by `height` pixels from `rgba` (RGBA8, rows from the
+/// top), or none when it is empty, larger than `MAX_CURSOR_PX`, or its
+/// pixels do not fill it.
+fn rgba_image(
+    images: &mut Assets<Image>,
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+) -> Option<Handle<Image>> {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    if width == 0 || height == 0 || width > MAX_CURSOR_PX || height > MAX_CURSOR_PX {
+        return None;
+    }
+    if rgba.len() != (width * height * 4) as usize {
+        return None;
+    }
+    let image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
+    );
+    Some(images.add(image))
+}
+
 /// The game's texture `name` as a cursor picture, or none when it is not
 /// found, does not read, or is larger than `MAX_CURSOR_PX`.
 fn cursor_image(
@@ -945,7 +1068,6 @@ fn cursor_image(
     images: &mut Assets<Image>,
     name: &str,
 ) -> Option<Handle<Image>> {
-    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
     let assets = ui?.assets.as_ref()?;
     let (resolved, result) = resolve_cursor_texture(assets.resolver(), name)?;
     let texture = match result {
@@ -962,22 +1084,7 @@ fn cursor_image(
     if width == 0 || height == 0 || width > MAX_CURSOR_PX || height > MAX_CURSOR_PX {
         return None;
     }
-    let rgba = texture.rgba(0, 0)?;
-    if rgba.len() != (width * height * 4) as usize {
-        return None;
-    }
-    let image = Image::new(
-        Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        TextureDimension::D2,
-        rgba,
-        TextureFormat::Rgba8UnormSrgb,
-        bevy::asset::RenderAssetUsages::MAIN_WORLD | bevy::asset::RenderAssetUsages::RENDER_WORLD,
-    );
-    Some(images.add(image))
+    rgba_image(images, width, height, texture.rgba(0, 0)?)
 }
 
 /// Projects `[view_wasm]` world-space markers through this frame's scene camera

@@ -245,6 +245,7 @@ fn log(
             out,
         );
     }
+    // The log's bar shows only while the log does not fit.
     if let Some(bar) = bar {
         let mut placed = bar.clone();
         placed.extent = Rect {
@@ -253,7 +254,7 @@ fn log(
             width: bar_wide as i32,
             height: h as i32,
         };
-        painter.scrollbar(&placed, rows.len(), fit, first, out);
+        painter.scrollbar(&placed, (rows.len(), fit, first), false, out);
     }
 }
 
