@@ -35,7 +35,7 @@ pub enum Command {
     /// Sets how hard it rains on the film clock, going from one intensity to
     /// another over a time (`rain 0 1 30 8`: from 0 to 1 over 30 s, 8 s in),
     /// or hands the rain back to the weather (`rain off`).
-    Rain(Option<crate::path::RainRamp>),
+    Rain(Option<crate::rain::RainRamp>),
     /// Writes the runtime's state to `<name>.json` in the run folder.
     Dump(String),
     /// Puts the camera at a point (game space, metres) looking along a yaw
@@ -462,7 +462,7 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
             ("rain", [from, to, seconds, start @ ..]) if start.len() <= 1 => {
                 let number = |word: &str| word.parse::<f32>().ok().filter(|v| v.is_finite());
                 let ramp = (|| {
-                    Some(crate::path::RainRamp {
+                    Some(crate::rain::RainRamp {
                         from: number(from)?.clamp(0.0, 1.0),
                         to: number(to)?.clamp(0.0, 1.0),
                         seconds: number(seconds)?.max(0.0),

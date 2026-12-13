@@ -11,6 +11,7 @@
 
 mod gpu_times;
 mod path;
+mod rain;
 mod script;
 mod video;
 mod vitals;
@@ -27,7 +28,8 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-pub use path::{CameraPath, PathKey, RainRamp};
+pub use path::{CameraPath, PathKey};
+pub use rain::RainRamp;
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
 };

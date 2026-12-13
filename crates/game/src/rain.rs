@@ -487,7 +487,7 @@ pub(crate) fn update_rain_map(
 }
 
 /// Loads the rain map's and the ripples' shaders, which `odyssey.wesl`
-/// imports under `MATERIAL_WEATHER`.
+/// imports under `MATERIAL_WEATHER`, and `ssr.wesl` under `RAIN_RINGS`.
 pub(crate) fn load_shaders(app: &mut App) {
     load_internal_asset!(app, SHADER, "rain_map.wesl", crate::shader_checks::wesl);
     load_internal_asset!(
