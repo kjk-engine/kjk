@@ -246,6 +246,23 @@ A place where the air is denser, such as a pit full of smog. Up to 24 pockets an
 | `height` | 0 | How far up from its foot it reaches, in metres. 0 makes a ball. |
 | `density` | 0.02 | The density it adds at its middle, per metre. |
 
+## The visual settings
+
+A look file can tune some of the graphics options for its area, with these keys at its top level. Each one gives the value the area is tuned for, where the player keeps the option's default. The values hold only while the area is drawn, and the player's own settings come back in the next area.
+
+| Key | The option it tunes | How the player's own setting is kept |
+|---|---|---|
+| `exposure_bias` | Exposure | The player's offset from the default exposure is added. |
+| `bloom_strength` | Bloom | The player's share of the default bloom is kept. |
+| `volumetrics_strength` | Volumetrics strength | The player's share of the default is kept. |
+| `ssr_strength` | Reflection strength | The player's share of the default is kept. |
+| `ao_strength` | Ambient occlusion strength | The player's share of the default is kept. |
+| `pbr_specular` | Specular strength | The player's share of the default is kept. |
+| `rt_gi_strength` | Ray-traced global illumination strength | The player's share of the default is kept. |
+| `tonemap` | Tone mapping | It applies only while the player keeps the default tone mapping. |
+
+For example, a look file with `ssr_strength = 1.5` gives a player at the default strength of 1 a strength of 1.5, and a player who chose 0.8 a strength of 1.2. Each value stays within its option's range.
+
 ## The Volumetrics option
 
 The Volumetrics row of the graphics options offers Ultra (RT) only in an area with a fog grid, on a card that traces rays. There, Ultra lets walls, ships and characters cut the light of every lamp in the fog. Ultra needs Shadows at Ultra, and otherwise draws as High. A player who chose Ultra in such an area keeps the choice, and every other area draws it as High.
