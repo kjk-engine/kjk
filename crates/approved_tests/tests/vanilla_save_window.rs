@@ -433,10 +433,14 @@ fn discovery_lists_damaged_saves_with_the_reason() {
         write_files(&locked, &all, 360);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
             .expect("the folder is locked");
-        wanted.push((
-            "000005 - Locked",
-            Err("This folder could not be opened".into()),
-        ));
+        // A user who may open every folder, such as root on a build
+        // machine, still opens it, and then it is an ordinary save.
+        let summary = if std::fs::read_dir(&locked).is_err() {
+            Err("This folder could not be opened".into())
+        } else {
+            Ok(None)
+        };
+        wanted.push(("000005 - Locked", summary));
         locked
     };
     let found = vanilla::find(&[vanilla::Place {

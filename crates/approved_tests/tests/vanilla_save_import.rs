@@ -2491,8 +2491,10 @@ fn mod_placements_by_the_version_the_save_had() {
 fn failing_part_by_part() {
     type Break = fn(&mut Synthetic, Game);
     type Check = fn(&Translation, Game) -> bool;
-    fn refused(translation: &Translation, part: &str) -> bool {
-        matches!(&translation.report.refusal, Some(Refusal::Broken { part: broken, .. }) if broken == part)
+    /// Whether the import is refused because the save's file `file` is
+    /// broken. The refusal names the file in brackets after its plain name.
+    fn refused(translation: &Translation, file: &str) -> bool {
+        matches!(&translation.report.refusal, Some(Refusal::Broken { part, .. }) if part.contains(&format!("({file})")))
     }
     let rows: [(&str, Break, Check); 10] = [
         (

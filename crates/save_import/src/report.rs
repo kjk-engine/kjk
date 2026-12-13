@@ -1225,8 +1225,10 @@ pub struct Report {
     /// Why the import is refused; none when it may go on.
     pub refusal: Option<Refusal>,
     pub facts: Vec<Fact>,
-    /// What a player knows the things of the facts by.
-    pub names: Names,
+    /// What a player knows the things of the facts by. It is boxed, so
+    /// that a report stays small enough to move around in the editor's
+    /// messages.
+    pub names: Box<Names>,
 }
 
 impl Report {
