@@ -35,8 +35,8 @@ const USAGE: &str = "perf-job: the client of kjk's perf server.
       frames, and prints the pictures' paths.
   perf-job show RESULT.json [--top 40]     prints a result's tables again.
   perf-job start --area AREA [--exe PATH] [--env K=V]...   starts the server.
-  perf-job status                          says what the server is doing.
-  perf-job stop                            ends the server.
+  perf-job status                          says what each server is doing.
+  perf-job stop                            ends every server.
 
 Every command takes --home DIR, the folder perf-job keeps its files in, or
 reads it from KJK_PERF_HOME. --lock CMD, or KJK_PERF_LOCK, names a command
@@ -130,14 +130,27 @@ fn main() -> ExitCode {
         Some("show") => show_file(&args[1..]),
         Some("run") => paths().and_then(|paths| run(&paths, &args[1..])),
         Some("start") => paths().and_then(|paths| start_command(&paths, &args[1..])),
-        Some("status") => paths().map(|paths| match status(&paths.server) {
-            Some(status) => println!(
-                "{}",
-                serde_json::to_string_pretty(&status).unwrap_or_else(|_| String::new())
-            ),
-            None => println!("no server"),
+        Some("status") => paths().map(|paths| {
+            for srv in server_folders(&paths) {
+                let name = srv
+                    .file_name()
+                    .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+                match status(&srv) {
+                    Some(status) => println!(
+                        "{name}: {}",
+                        serde_json::to_string_pretty(&status).unwrap_or_else(|_| String::new())
+                    ),
+                    None => println!("{name}: no server"),
+                }
+            }
         }),
-        Some("stop") => paths().and_then(|paths| stop(&paths.server)),
+        Some("stop") => paths().and_then(|paths| {
+            let _client = client_lock(&paths)?;
+            for srv in server_folders(&paths) {
+                stop(&srv)?;
+            }
+            Ok(())
+        }),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -337,13 +350,39 @@ struct Started {
     #[serde(default)]
     exe: Option<PathBuf>,
     startup: BTreeMap<String, String>,
+    /// The size and time of the binary the server copied at its start
+    /// (`binary_stamp`). `None` in what a job wants.
+    #[serde(default)]
+    binary: Option<String>,
 }
 
-/// Whether a server started as `now` serves `want`: the same binary and
-/// start-up settings, and an area started with the same settings and
-/// settings file. Another such area the server travels to (`Job::area`).
+/// The binary a server started as `want` runs.
+fn source_binary(paths: &Paths, want: &Started) -> PathBuf {
+    want.exe.clone().unwrap_or_else(|| paths.exe())
+}
+
+/// The size and modification time of `path`, which change when the binary
+/// is built again in place.
+fn binary_stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()?
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()?;
+    Some(format!("{} {}", meta.len(), modified.as_nanos()))
+}
+
+/// Whether a server started as `now` serves `want`: the same binary, not
+/// built again since, the same start-up settings, and an area started with
+/// the same settings and settings file. Another such area the server
+/// travels to (`Job::area`).
 fn same_start(paths: &Paths, now: &Started, want: &Started) -> bool {
     if now.exe != want.exe || now.startup != want.startup {
+        return false;
+    }
+    let stamp = binary_stamp(&source_binary(paths, want));
+    if stamp.is_none() || now.binary != stamp {
         return false;
     }
     if now.area == want.area {
@@ -404,6 +443,7 @@ fn launch(
     // job's options never outlive the server.
     let home = server.join("home");
     std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_file(home.join("settings.json"));
     if let Some(settings) = &area.settings {
         std::fs::copy(settings, home.join("settings.json"))
             .map_err(|e| format!("{}: {e}", settings.display()))?;
@@ -431,7 +471,8 @@ fn launch(
     );
     // The server runs a copy of its binary, so a build that replaces the
     // binary never touches a running server.
-    let source = want.exe.clone().unwrap_or_else(|| paths.exe());
+    let source = source_binary(paths, want);
+    let stamp = binary_stamp(&source);
     let run_dir = server.join("run");
     let _ = std::fs::remove_dir_all(&run_dir);
     std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
@@ -489,15 +530,42 @@ fn launch(
     }
     detach(&mut command);
     let child = spawn(&mut command).map_err(|e| format!("{}: {e}", exe.display()))?;
-    let text = serde_json::to_string(want).unwrap_or_else(|_| String::new());
+    let pid = child.id();
+    // The client keeps its child, to collect it when it ends: an ended
+    // child that nobody collects still answers as a live process.
+    if let Ok(mut children) = CHILDREN.lock() {
+        children.push(child);
+    }
+    let started = Started {
+        binary: stamp,
+        ..want.clone()
+    };
+    let text = serde_json::to_string(&started).unwrap_or_else(|_| String::new());
     std::fs::write(server.join("started.json"), text).map_err(|e| e.to_string())?;
-    std::fs::write(server.join("pid"), child.id().to_string()).map_err(|e| e.to_string())?;
-    println!(
-        "server started (pid {}) on {}; loading",
-        child.id(),
-        want.area
-    );
+    std::fs::write(server.join("pid"), format!("{pid}\n{}", exe.display()))
+        .map_err(|e| e.to_string())?;
+    println!("server started (pid {pid}) on {}; loading", want.area);
     Ok(())
+}
+
+/// The servers this client started.
+static CHILDREN: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
+
+/// Collects the children of this client that ended. Gives whether `pid`
+/// was one of them.
+fn collect_ended(pid: u32) -> bool {
+    let Ok(mut children) = CHILDREN.lock() else {
+        return false;
+    };
+    let mut ended = false;
+    children.retain_mut(|child| match child.try_wait() {
+        Ok(Some(_)) | Err(_) => {
+            ended |= child.id() == pid;
+            false
+        }
+        Ok(None) => true,
+    });
+    ended
 }
 
 fn prune_logs(logs: &Path, keep: usize) {
@@ -512,30 +580,62 @@ fn prune_logs(logs: &Path, keep: usize) {
     }
 }
 
-/// Whether the process the client last started for `srv` still runs.
+/// The process the client last started for `srv`, from its `pid` file:
+/// its id and the binary it runs.
+fn server_pid(srv: &Path) -> Option<(u32, PathBuf)> {
+    let text = std::fs::read_to_string(srv.join("pid")).ok()?;
+    let mut lines = text.lines();
+    let pid = lines.next()?.trim().parse::<u32>().ok()?;
+    let exe = PathBuf::from(lines.next()?.trim());
+    Some((pid, exe))
+}
+
+/// Whether the process the client last started for `srv` still runs. A
+/// process that ended but was not collected yet has ended. So has a
+/// process that runs another binary: the system gave the server's id to
+/// another program.
 fn process_alive(srv: &Path) -> bool {
-    let Some(pid) = std::fs::read_to_string(srv.join("pid"))
-        .ok()
-        .and_then(|text| text.trim().parse::<u32>().ok())
-    else {
+    let Some((pid, exe)) = server_pid(srv) else {
         return false;
     };
+    if collect_ended(pid) {
+        return false;
+    }
     if cfg!(windows) {
+        let Some(image) = exe
+            .file_name()
+            .map(|name| name.to_string_lossy().to_lowercase())
+        else {
+            return false;
+        };
         Command::new("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH", "/FO", "CSV"])
             .output()
             .is_ok_and(|out| {
                 let quoted = format!("\"{pid}\"");
-                String::from_utf8_lossy(&out.stdout)
-                    .lines()
-                    .any(|line| line.split(',').nth(1) == Some(quoted.as_str()))
+                String::from_utf8_lossy(&out.stdout).lines().any(|line| {
+                    let mut columns = line.split(',');
+                    let name = columns
+                        .next()
+                        .map(|name| name.trim_matches('"').to_lowercase());
+                    columns.next() == Some(quoted.as_str()) && name.as_deref() == Some(&image)
+                })
             })
     } else {
-        Command::new("kill")
-            .args(["-0", &pid.to_string()])
+        // `ps` gives the process's state, `Z` for one that ended, and its
+        // command line, which starts with the binary's path.
+        Command::new("ps")
+            .args(["-o", "stat=", "-o", "args=", "-p", &pid.to_string()])
             .stderr(Stdio::null())
-            .status()
-            .is_ok_and(|status| status.success())
+            .output()
+            .is_ok_and(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                let line = text.trim();
+                let (state, args) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+                !state.is_empty()
+                    && !state.starts_with('Z')
+                    && args.trim_start().starts_with(&*exe.to_string_lossy())
+            })
     }
 }
 
@@ -625,13 +725,19 @@ fn stop(srv: &Path) -> Result<(), String> {
                 ..Job::default()
             },
         );
+        let alive = srv.join("jobs").join("zzzz-quit.alive");
         for _ in 0..60 {
             std::thread::sleep(Duration::from_secs(1));
             if !matches!(state(srv).as_deref(), Some("idle" | "busy" | "loading")) {
                 break;
             }
+            // A busy or loading server takes the quit only later, and
+            // only while its client is still there.
+            let _ = touch(&alive);
         }
+        let _ = std::fs::remove_file(&alive);
     } else if !process_alive(srv) {
+        let _ = std::fs::remove_file(srv.join("pid"));
         println!("no server");
         return Ok(());
     }
@@ -639,13 +745,15 @@ fn stop(srv: &Path) -> Result<(), String> {
     // binary cannot be replaced until it has.
     for _ in 0..30 {
         if !process_alive(srv) {
+            let _ = std::fs::remove_file(srv.join("pid"));
             println!("server stopped");
             return Ok(());
         }
         std::thread::sleep(Duration::from_secs(1));
     }
-    if let Ok(pid) = std::fs::read_to_string(srv.join("pid")) {
-        let pid = pid.trim().to_string();
+    // `process_alive` said the id still runs the server's binary.
+    if let Some((pid, _)) = server_pid(srv) {
+        let pid = pid.to_string();
         let _ = if cfg!(windows) {
             Command::new("taskkill").args(["/PID", &pid, "/F"]).status()
         } else {
@@ -653,6 +761,7 @@ fn stop(srv: &Path) -> Result<(), String> {
         };
         for _ in 0..10 {
             if !process_alive(srv) {
+                let _ = std::fs::remove_file(srv.join("pid"));
                 break;
             }
             std::thread::sleep(Duration::from_secs(1));
@@ -660,6 +769,36 @@ fn stop(srv: &Path) -> Result<(), String> {
         println!("server killed");
     }
     Ok(())
+}
+
+/// Holds the client lock of the perf home (`HOME/client.lock`) until it is
+/// dropped. Two clients would stop each other's servers or share their
+/// folders, so a second client waits here for the first to finish. This
+/// holds even when the machine's lock (`--lock`) gives both a shared turn.
+fn client_lock(paths: &Paths) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(&paths.home).map_err(|e| e.to_string())?;
+    let path = paths.home.join("client.lock");
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            println!(
+                "another perf-job client uses {}; waiting for it",
+                paths.home.display()
+            );
+            file.lock()
+                .map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        Err(std::fs::TryLockError::Error(error)) => {
+            return Err(format!("{}: {error}", path.display()));
+        }
+    }
+    Ok(file)
 }
 
 /// This process's parent, which becomes another (init) when the parent ends.
@@ -748,6 +887,7 @@ fn start_command(paths: &Paths, args: &[String]) -> Result<(), String> {
     if let Some(done) = under_lock(paths, "server-start", false) {
         return done;
     }
+    let _client = client_lock(paths)?;
     let opts = options(args, &[]);
     let env: Vec<(String, String)> = opts
         .all("env")
@@ -764,6 +904,7 @@ fn start_command(paths: &Paths, args: &[String]) -> Result<(), String> {
             .to_string(),
         exe: opts.get("exe").map(resolve_exe).transpose()?,
         startup: env.into_iter().collect(),
+        binary: None,
     };
     ensure(paths, &paths.server, &want, &[])?;
     println!("server ready on {}", want.area);
@@ -784,6 +925,7 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
         .first()
         .ok_or("perf-job run takes a name")?
         .clone();
+    perf_job::check_name("the job", &name)?;
     let area_name = opts
         .get("area")
         .ok_or("perf-job run takes --area")?
@@ -907,6 +1049,7 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
     if let Some(done) = under_lock(paths, &format!("server-{name}"), pictures) {
         return done;
     }
+    let _client = client_lock(paths)?;
     // `--exe PATH`: the shared server runs this binary (built with the
     // server in it) and stays loaded for the next job that names it.
     let own_exe = opts.get("exe").map(resolve_exe).transpose()?;
@@ -922,6 +1065,7 @@ fn run(paths: &Paths, args: &[String]) -> Result<(), String> {
             area: area_name.clone(),
             exe: own_exe.clone(),
             startup: BTreeMap::new(),
+            binary: None,
         };
         ensure(paths, &paths.server, &own, &[])?;
         run_job(&paths.server, &format!("{stamp}-{name}"), &job)?
@@ -1145,6 +1289,7 @@ fn run_with_restarts(
                     (key.clone(), value)
                 })
                 .collect(),
+            binary: None,
         })
         .collect();
     let mut distinct: Vec<Started> = Vec::new();
@@ -1156,6 +1301,13 @@ fn run_with_restarts(
     let folders: Vec<PathBuf> = (1..=distinct.len())
         .map(|n| paths.home.join(format!("server-{n}")))
         .collect();
+    // The shared server would hold memory the job's servers need, and its
+    // frames would run beside theirs.
+    stop(&paths.server)?;
+    // The job's servers end by themselves once idle for this long, even if
+    // this client is killed before it stops them.
+    let idle_exit = [("KJK_PERF_IDLE_EXIT".to_string(), "600".to_string())];
+    let mut used = vec![false; folders.len()];
     // Load every server once, while memory allows.
     let mut kept = true;
     for (index, (want, folder)) in distinct.iter().zip(&folders).enumerate() {
@@ -1176,8 +1328,10 @@ fn run_with_restarts(
                     gb(needed),
                     gb(free)
                 );
-                for folder in &folders[1..] {
-                    let _ = stop(folder);
+                for (folder, used) in folders.iter().zip(&mut used).skip(1) {
+                    if std::mem::take(used) {
+                        let _ = stop(folder);
+                    }
                 }
                 break;
             }
@@ -1189,8 +1343,9 @@ fn run_with_restarts(
             want.exe,
             want.startup
         );
-        if let Err(error) = ensure(paths, folder, want, &[]) {
-            for folder in &folders {
+        used[index] = true;
+        if let Err(error) = ensure(paths, folder, want, &idle_exit) {
+            for (folder, _) in folders.iter().zip(&used).filter(|(_, used)| **used) {
                 let _ = stop(folder);
             }
             return Err(error);
@@ -1208,8 +1363,10 @@ fn run_with_restarts(
             let variant = &job.variants[block.variant];
             let want = &wants[block.variant];
             let which = distinct.iter().position(|d| d == want).unwrap_or(0);
-            let folder = if kept { &folders[which] } else { &folders[0] };
-            ensure(paths, folder, want, &[])?;
+            let which = if kept { which } else { 0 };
+            used[which] = true;
+            ensure(paths, &folders[which], want, &idle_exit)?;
+            let folder = &folders[which];
             let mut one = job.clone();
             one.blocks = 1;
             one.screenshots = job.screenshots && block.round == 0;
@@ -1236,7 +1393,7 @@ fn run_with_restarts(
         Ok(())
     })();
     // The job's own servers end with it, to give their memory back.
-    for folder in &folders {
+    for (folder, _) in folders.iter().zip(&used).filter(|(_, used)| **used) {
         let _ = stop(folder);
     }
     result?;
