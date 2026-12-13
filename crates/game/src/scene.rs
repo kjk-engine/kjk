@@ -3420,7 +3420,21 @@ impl<'t> Spawner<'t> {
                 let (parent_entity, local_xform) =
                     node_parent(model_root, nodes, rest_xforms, part.node);
                 for piece in &pieces {
-                    let mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    if let Some(light) = &light {
+                        // The piece's vertices, in the order `odyssey_mesh`
+                        // numbers them.
+                        let mut seen = std::collections::BTreeSet::new();
+                        let colours: Vec<[f32; 4]> = (piece.iter())
+                            .filter(|&&corner| seen.insert(corner))
+                            .map(|&corner| {
+                                light
+                                    .get(corner as usize)
+                                    .map_or([1.0; 4], |[r, g, b]| [*r, *g, *b, 1.0])
+                            })
+                            .collect();
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+                    }
                     let child = commands
                         .spawn((
                             Mesh3d(stores.meshes.add(mesh)),
@@ -3434,6 +3448,7 @@ impl<'t> Spawner<'t> {
                     commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
+                tally.vertex_lit += usize::from(light.is_some());
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
                 return Vec::new();

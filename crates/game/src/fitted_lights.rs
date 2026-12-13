@@ -2111,34 +2111,47 @@ fn patches(spots: &[Spot], step: f32) -> Vec<Found> {
     found
 }
 
-/// Joins tubes that lie end to end (`JOIN_THICK`).
+/// Joins tubes that lie end to end (`JOIN_THICK`). Each join is the first
+/// pair, in the order of `found`, that lies end to end. A pair already
+/// found apart is looked at again only when a join changed one of its two
+/// lamps.
 fn join_tubes(found: &mut Vec<Found>) {
     // Half a tube is at least as long as thick, and no tube is thicker
     // than `TUBE_THICK`.
     let tube = |lamp: &Found| {
         lamp.thick > 0.0 && lamp.thick <= TUBE_THICK && 2.0 * lamp.half >= lamp.thick
     };
+    let joined = |first: &Found, second: &Found| -> Option<(Vec3, f32)> {
+        if !tube(first) || !tube(second) {
+            return None;
+        }
+        let apart = second.centre - first.centre;
+        let way = apart.try_normalize()?;
+        let thick = first.thick.max(second.thick);
+        let gap = apart.length() - first.half - second.half;
+        (2.0 * (first.half + second.half) >= SLENDER * thick
+            && way.dot(first.way).abs() >= 0.9
+            && way.dot(second.way).abs() >= 0.9
+            && gap >= -0.25 * thick
+            && gap <= (JOIN_THICK * thick).min(JOIN_GAP))
+        .then_some((way, apart.length()))
+    };
+    // Every pair whose first lamp comes before `from` was found apart,
+    // unless one of its lamps is `changed`.
+    let mut from = 0;
+    let mut changed = vec![false; found.len()];
     loop {
+        let changed_at: Vec<usize> = (0..found.len()).filter(|&at| changed[at]).collect();
         let mut pair = None;
         'search: for a in 0..found.len() {
-            for b in a + 1..found.len() {
-                let (first, second) = (&found[a], &found[b]);
-                if !tube(first) || !tube(second) {
-                    continue;
-                }
-                let apart = second.centre - first.centre;
-                let Some(way) = apart.try_normalize() else {
-                    continue;
-                };
-                let thick = first.thick.max(second.thick);
-                let gap = apart.length() - first.half - second.half;
-                if 2.0 * (first.half + second.half) >= SLENDER * thick
-                    && way.dot(first.way).abs() >= 0.9
-                    && way.dot(second.way).abs() >= 0.9
-                    && gap >= -0.25 * thick
-                    && gap <= (JOIN_THICK * thick).min(JOIN_GAP)
-                {
-                    pair = Some((a, b, way, apart.length()));
+            let again: &mut dyn Iterator<Item = usize> = if a >= from || changed[a] {
+                &mut (a + 1..found.len())
+            } else {
+                &mut changed_at.iter().copied().filter(|&b| b > a)
+            };
+            for b in again {
+                if let Some((way, apart)) = joined(&found[a], &found[b]) {
+                    pair = Some((a, b, way, apart));
                     break 'search;
                 }
             }
@@ -2147,6 +2160,12 @@ fn join_tubes(found: &mut Vec<Found>) {
             return;
         };
         let second = found.swap_remove(b);
+        changed.swap_remove(b);
+        changed[a] = true;
+        if b < changed.len() {
+            changed[b] = true;
+        }
+        from = a;
         let first = &mut found[a];
         let area = first.area + second.area;
         let half = 0.5 * (first.half + apart + second.half);
@@ -2158,16 +2177,40 @@ fn join_tubes(found: &mut Vec<Found>) {
     }
 }
 
+/// The most pieces and the most lamps one glowing mesh gives. No stock mesh
+/// comes near: the most is 725 lamps, on Dxun's `mg_ms1` in 421dxn. The cap
+/// keeps a mod's mesh of many thousand glowing pieces from slowing an
+/// area's load, as joining tubes compares lamps two by two.
+const MOST_PER_MESH: usize = 2048;
+
+/// Keeps the `most` items of `items` with the largest `area`, in their
+/// order.
+fn keep_largest<T>(items: &mut Vec<T>, most: usize, area: impl Fn(&T) -> f32) {
+    if items.len() <= most {
+        return;
+    }
+    let mut areas: Vec<f32> = items.iter().map(&area).collect();
+    areas.sort_by(|a, b| b.total_cmp(a));
+    let least = areas[most - 1];
+    let mut kept = 0;
+    items.retain(|item| {
+        let keep = kept < most && area(item) >= least;
+        kept += usize::from(keep);
+        keep
+    });
+}
+
 /// The pieces and the lamps of a mesh, given its triangles' corners three
 /// by three, and their texture coordinates and the texture where the mesh
 /// has them.
 ///
 /// Triangles that share a corner (to the millimetre) are one piece. The
-/// pieces are as `Glow::parts` says, the largest first. Every piece and
-/// every lamp is kept. Before 11 December 2026 only the 48 largest pieces
-/// and the 96 largest lamps were, and a room that draws all its lamps
-/// with one mesh lost its small ones: the 20 lamp posts of Nar Shaddaa's
-/// deck shed no light.
+/// pieces are as `Glow::parts` says, the largest first. Up to
+/// `MOST_PER_MESH` pieces and lamps are kept, which is every one of a
+/// stock mesh. Before 11 December 2026 only the 48 largest pieces and the
+/// 96 largest lamps were, and a room that draws all its lamps with one mesh
+/// lost its small ones: the 20 lamp posts of Nar Shaddaa's deck shed no
+/// light.
 ///
 /// The lamps are as `Glow::lamps` says. A piece whose texture is bright all
 /// over, or hardly at all, is one lamp. In any other piece each bright
@@ -2255,6 +2298,8 @@ pub fn parts(
         found.push(lamp);
     }
     wholes.sort_by(|a, b| b.0.total_cmp(&a.0));
+    wholes.truncate(MOST_PER_MESH);
+    keep_largest(&mut found, MOST_PER_MESH, |lamp| lamp.area);
     join_tubes(&mut found);
     for lamp in &mut found {
         // A lamp set into a wall that faces more up than out, but not

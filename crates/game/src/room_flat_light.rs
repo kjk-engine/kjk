@@ -125,14 +125,31 @@ pub fn light(
             continue;
         }
         let m = world(part);
-        let mut light: Vec<Option<[f32; 3]>> = Vec::with_capacity(part.positions.len());
-        for (k, p) in part.positions.iter().enumerate() {
-            let at = Vec3::from_array(transform_point(&m, *p));
+        let points: Vec<Vec3> = (part.positions.iter())
+            .map(|p| Vec3::from_array(transform_point(&m, *p)))
+            .collect();
+        // Only the triangles within reach of the mesh's box are read, so a
+        // room's load does not pass over all its lightmapped triangles for
+        // every vertex.
+        let (low, high) = points.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(low, high), p| (low.min(*p), high.max(*p)),
+        );
+        let (low, high) = (low - REACH, high + REACH);
+        let near: Vec<&Lit> = (lit.iter())
+            .filter(|tri| {
+                let tri_low = tri.corners[0].min(tri.corners[1]).min(tri.corners[2]);
+                let tri_high = tri.corners[0].max(tri.corners[1]).max(tri.corners[2]);
+                tri_low.cmple(high).all() && tri_high.cmpge(low).all()
+            })
+            .collect();
+        let mut light: Vec<Option<[f32; 3]>> = Vec::with_capacity(points.len());
+        for (k, at) in points.iter().enumerate() {
             let normal = part
                 .normals
                 .get(k)
                 .map(|n| Vec3::from_array(transform_dir(&m, *n)));
-            light.push(read(&lit, at, normal));
+            light.push(read(&near, *at, normal));
         }
         let hits: Vec<[f32; 3]> = light.iter().flatten().copied().collect();
         if (hits.len() as f32) < FOUND_SHARE * light.len() as f32 {
@@ -149,9 +166,9 @@ pub fn light(
 
 /// The baked light at the nearest point of the triangles of `lit` whose
 /// plane holds `at` and that face the way of `normal`.
-fn read(lit: &[Lit], at: Vec3, normal: Option<Vec3>) -> Option<[f32; 3]> {
+fn read(lit: &[&Lit], at: Vec3, normal: Option<Vec3>) -> Option<[f32; 3]> {
     let mut best: Option<(f32, &Lit, [f32; 3])> = None;
-    for tri in lit {
+    for &tri in lit {
         if normal.is_some_and(|n| n.dot(tri.normal) < SAME_WAY) {
             continue;
         }
