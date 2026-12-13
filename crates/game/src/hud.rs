@@ -1271,7 +1271,7 @@ fn show(
             let slots = hud_model.rebuild_bar(
                 ui.assets.as_mut(),
                 snapshot,
-                (entity.id, &sheet, &fighter),
+                (entity.id, &sheet, fighter),
                 library,
                 &layout,
             );
