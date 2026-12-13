@@ -4,8 +4,8 @@
 //! sky, finds nothing on screen. With a picture of the area's surroundings it
 //! takes its colour from the picture instead of from nothing.
 //!
-//! The picture is `env/<module>.png` in a mod of the profile
-//! (`LevelData::surroundings_files`): six square views, 90
+//! The picture is `env/<module>.png` in a mod of the profile, which the
+//! area's remaster data finds (`area_data`): six square views, 90
 //! degrees wide, taken from one point of the area and stacked top to bottom
 //! in the order of `FACES`. They can be shot with the game's own `camera`
 //! and `screenshot` commands, with the interface hidden. Each view is the
@@ -107,15 +107,11 @@ fn show_on_scene(
     };
 }
 
-/// The surroundings of `module`, when a mod of the profile has a picture
+/// The surroundings of the area of `area_data`, when a mod of the profile has a picture
 /// of them, tuned by its look file. A picture that does not read, or whose
 /// height is not six times its width, is reported and left out.
-pub fn read(level_data: &crate::level_data::LevelData, module: &str) -> Option<Surroundings> {
-    let module = module.trim().to_ascii_lowercase();
-    if module.is_empty() {
-        return None;
-    }
-    let file = level_data.surroundings_files.get(&module)?;
+pub fn read(area_data: &crate::area_data::AreaData) -> Option<Surroundings> {
+    let file = area_data.surroundings_file()?;
     let path = file.label();
     let picture = match file
         .read()
@@ -132,8 +128,8 @@ pub fn read(level_data: &crate::level_data::LevelData, module: &str) -> Option<S
         warn!("surroundings {path}: {width}x{height} is not six square views stacked");
         return None;
     }
-    let look = crate::look_file::load(level_data, &module);
-    let table = look.as_ref().map(|look| look.as_table());
+    let look = area_data.look();
+    let table = look.as_ref().map(|look| &look.table);
     let number = |key: &str| table.and_then(|table| crate::look_file::number(table, key));
     let vec3 = |key: &str| table.and_then(|table| crate::look_file::vec3(table, key));
     let blur = number("env_blur").unwrap_or(SHARP_BLUR).max(0.0);

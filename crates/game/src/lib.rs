@@ -33,6 +33,7 @@ pub mod ambience;
 pub mod ambient_fx;
 pub mod ambient_occlusion;
 pub mod anim_audit_log;
+pub mod area_data;
 pub mod arena;
 mod armory;
 pub mod atmosphere;

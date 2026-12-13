@@ -1,47 +1,13 @@
-//! An area's look file: `looks/<area>.toml` in a mod of the profile
-//! (`LevelData::look_files`), which a texture pack or a remaster ships to
-//! tune how its area is drawn. The latest mod in the load order that has
-//! one wins. Without a file for the area, it is drawn with the defaults.
-//! Texture packs tune their maps in it (`material_maps`), and the area its
-//! air and weather (`AreaLook`). The file is read on the loader thread when
-//! its area loads (`Look::read`), and every part of the game reads it from
-//! the loaded scene (`viewer::LoadedScene::look`). Never read by `sim`.
-
-use std::sync::Arc;
+//! An area's look file: `looks/<area>.toml` in a mod of the profile, which
+//! a texture pack or a remaster ships to tune how its area is drawn. The
+//! latest mod in the load order that has one wins, and the area's remaster
+//! data reads it (`area_data`). Without a file for the area, it is drawn
+//! with the defaults. Texture packs tune their maps in it
+//! (`material_maps`), and the area its air and weather (`AreaLook`). Every
+//! part of the game reads it from the loaded scene
+//! (`viewer::LoadedScene::look`). Never read by `sim`.
 
 use bevy::prelude::*;
-
-use crate::level_data::LevelData;
-
-/// The look file of `module` in the profile's mods, read anew, when a mod
-/// has one. A file that does not read or does not parse is reported and
-/// left out.
-pub fn load(level_data: &LevelData, module: &str) -> Option<toml_edit::DocumentMut> {
-    let module = module.trim().to_ascii_lowercase();
-    if module.is_empty() {
-        return None;
-    }
-    let file = level_data.look_files.get(&module)?;
-    let text = match file.read().and_then(|bytes| {
-        String::from_utf8(bytes).map_err(|_| "it is not UTF-8 text".to_string())
-    }) {
-        Ok(text) => text,
-        Err(error) => {
-            warn!("look file {}: {error}", file.label());
-            return None;
-        }
-    };
-    match text.parse() {
-        Ok(document) => {
-            info!("look file: {}", file.label());
-            Some(document)
-        }
-        Err(error) => {
-            warn!("look file {}: {error}", file.label());
-            None
-        }
-    }
-}
 
 /// The keys and tables of a look file that give its area air or weather.
 /// A file with none of them, such as one that tunes only texture maps
@@ -84,13 +50,6 @@ pub struct Look {
 }
 
 impl Look {
-    /// The look file of `module`, read and parsed, when a mod of the
-    /// profile has one.
-    pub fn read(level_data: &LevelData, module: &str) -> Option<Arc<Look>> {
-        let table = load(level_data, module)?.as_table().clone();
-        Some(Arc::new(Look::of(table)))
-    }
-
     /// The look of a file whose text is `text`, or why it does not parse.
     pub fn parse(text: &str) -> Result<Look, String> {
         let document: toml_edit::DocumentMut = text.parse().map_err(|error| format!("{error}"))?;

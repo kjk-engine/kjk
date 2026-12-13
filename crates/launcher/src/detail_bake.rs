@@ -876,9 +876,10 @@ fn texels(
     let mut room_names: Vec<Option<String>> = vec![None; walkable.len()];
     // A room is baked as the game draws it: with its replacement from the
     // profile's mods, when it has one (`kjk_game::replacement`).
+    let area_data = kjk_game::area_data::AreaData::load(level_data, &area.resref);
     let drawn: Vec<Option<std::sync::Arc<Vec<MeshIr>>>> = (objects.iter())
         .map(|object| match object.owner {
-            Owner::Room(_) => kjk_game::replacement::draw_meshes(level_data, &object.model.ir, true),
+            Owner::Room(_) => kjk_game::replacement::draw_meshes(&area_data, &object.model.ir, true),
             _ => None,
         })
         .collect();

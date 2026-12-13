@@ -2219,9 +2219,9 @@ pub(crate) struct Spawner<'t> {
     /// Its area's look file, when it has one: the materials take its
     /// weather (`weather_of`).
     pub(crate) look: Option<Arc<crate::look_file::Look>>,
-    /// The level data of the profile's mods, whose rooms and models may be
-    /// replaced (`replacement`). None draws every model as it is.
-    pub(crate) level_data: Option<Arc<crate::level_data::LevelData>>,
+    /// The area's remaster data, whose rooms and models may be replaced
+    /// (`replacement`). None draws every model as it is.
+    pub(crate) area_data: Option<Arc<crate::area_data::AreaData>>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2254,9 +2254,9 @@ pub struct SharedImages {
     /// The area's look file. Everything spawned in the area later takes its
     /// weather too.
     look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
-    /// The level data of the profile's mods. Everything spawned in the area
-    /// later is drawn with its replacements too (`replacement`).
-    level_data: std::sync::Mutex<Option<Arc<crate::level_data::LevelData>>>,
+    /// The area's remaster data. Everything spawned in the area later is
+    /// drawn with its replacements too (`replacement`).
+    area_data: std::sync::Mutex<Option<Arc<crate::area_data::AreaData>>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -2571,8 +2571,8 @@ impl<'t> Spawner<'t> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        spawner.level_data = shared
-            .level_data
+        spawner.area_data = shared
+            .area_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
@@ -2622,7 +2622,7 @@ impl<'t> Spawner<'t> {
             rest_box: None,
             maps: crate::material_maps::AreaMaps::default(),
             look: None,
-            level_data: None,
+            area_data: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2817,8 +2817,8 @@ impl<'t> Spawner<'t> {
         // only. A room whose replacement gives its meshes new lightmaps is
         // drawn replaced only under a bake, the one thing that can light
         // them.
-        let replaced = self.level_data.as_deref().and_then(|level_data| {
-            let drawn = crate::replacement::draw_meshes(level_data, &placed.ir, is_room)?;
+        let replaced = self.area_data.as_deref().and_then(|area_data| {
+            let drawn = crate::replacement::draw_meshes(area_data, &placed.ir, is_room)?;
             (!is_room
                 || self.area.baked
                 || crate::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
@@ -4202,9 +4202,9 @@ pub(crate) fn spawn_scene(
         .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
     *loaded
         .images
-        .level_data
+        .area_data
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.level_data.clone());
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(loaded.area_data.clone());
     let mut spawner = Spawner::sharing(
         &loaded.textures,
         loaded.area_light(),

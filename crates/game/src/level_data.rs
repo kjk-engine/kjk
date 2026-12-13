@@ -272,26 +272,9 @@ pub struct LevelData {
     map_provider: Option<Arc<map_build::MapProvider>>,
     /// Diagnostics noted while reading solid Jedi Academy prop meshes.
     pub notes: Vec<String>,
-    /// The latest mod folder that holds a flora file for each area
-    /// (`flora/<area>.toml`, `flora::Flora::for_area`), keyed by lowercase
-    /// area name. A flora file names its sheet of plant pictures by a path
-    /// inside its mod, so only a mod folder on disk is read. A packed mod's
-    /// flora is not read yet.
-    pub flora_roots: BTreeMap<String, PathBuf>,
-    /// The latest mod's light file for each area (`lights/<area>.toml`,
-    /// `fitted_lights::remaster_lights`), as text, keyed by lowercase area
-    /// name.
-    pub light_files: BTreeMap<String, String>,
-    /// The latest mod's replacement of each room and model
-    /// (`rooms/<room>.glb`, `models/<model>.glb`, `replacement`), keyed by
-    /// that path in lower case.
-    pub replacement_files: BTreeMap<String, ModFileRef>,
-    /// The latest mod's look file for each area (`looks/<area>.toml`,
-    /// `look_file::Look`), keyed by lowercase area name.
-    pub look_files: BTreeMap<String, ModFileRef>,
-    /// The latest mod's picture of each area's surroundings
-    /// (`env/<area>.png`, `surroundings`), keyed by lowercase area name.
-    pub surroundings_files: BTreeMap<String, ModFileRef>,
+    /// The profile's mods, in load order, which the remaster systems read
+    /// their files from (`area_data`).
+    pub mods: Vec<ModSource>,
     /// Explicit Jedi Academy install supplied when opening this install.
     ja_install: Option<vfs::Install>,
     /// Lazily opened `JaStack` for `ja_install`, cached for the install's
@@ -316,20 +299,17 @@ impl LevelData {
         // is missing, naming the mod clearly.
         crate::installs::check_ja_assets_requirement(solved_mods, ja.is_some())?;
 
+        let mut mods: Vec<ModSource> = Vec::new();
         let mut area_layers: BTreeMap<String, Vec<(String, AreaFile)>> = BTreeMap::new();
         let mut map_layers: BTreeMap<String, Vec<(String, MapFile)>> = BTreeMap::new();
         let mut cut_layers: BTreeMap<String, Vec<(String, CutFile)>> = BTreeMap::new();
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();
         let mut bake_layers: BTreeMap<String, Vec<(String, BakeSource)>> = BTreeMap::new();
-        let mut flora_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
-        let mut light_files: BTreeMap<String, String> = BTreeMap::new();
-        let mut replacement_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
-        let mut look_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
-        let mut surroundings_files: BTreeMap<String, ModFileRef> = BTreeMap::new();
 
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
             let source = sources.get(&solved.root)?;
+            mods.push(source.clone());
 
             // `areas/<module>.toml`
             for (rel, text) in source.texts("areas", ".toml", false)? {
@@ -406,83 +386,6 @@ impl LevelData {
                 let kinds = KindsFile::parse(&text)
                     .map_err(|err| format!("mod {mod_id:?}: {rel}: {err}"))?;
                 kind_layers.push((mod_id.clone(), kinds));
-            }
-
-            // `flora/<area>.toml`, and its test variants
-            // `flora/<area>.<variant>.toml`. A later mod's file wins.
-            if let ModSource::Dir(root) = &source {
-                for rel in source.list_subdir("flora", "toml")? {
-                    let Some(area) = rel
-                        .strip_prefix("flora/")
-                        .and_then(|name| name.split('.').next())
-                        .filter(|area| !area.is_empty() && !area.contains('/'))
-                    else {
-                        continue;
-                    };
-                    flora_roots.insert(area.to_ascii_lowercase(), root.clone());
-                }
-            }
-
-            // `lights/<area>.toml`. A later mod's file wins.
-            for (rel, text) in source.texts("lights", ".toml", false)? {
-                let Some(area) = rel
-                    .strip_prefix("lights/")
-                    .and_then(|name| name.strip_suffix(".toml"))
-                    .filter(|area| !area.is_empty() && !area.contains(['/', '.']))
-                else {
-                    continue;
-                };
-                light_files.insert(area.to_ascii_lowercase(), text);
-            }
-
-            // `looks/<area>.toml` and `env/<area>.png`. A later mod's file
-            // wins.
-            for (folder, ext, files) in [
-                ("looks", "toml", &mut look_files),
-                ("env", "png", &mut surroundings_files),
-            ] {
-                for rel in source.list_subdir(folder, ext)? {
-                    let Some(area) = rel
-                        .strip_prefix(folder)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .and_then(|name| name.strip_suffix(&format!(".{ext}")))
-                        .filter(|area| !area.is_empty() && !area.contains(['/', '.']))
-                    else {
-                        continue;
-                    };
-                    files.insert(
-                        area.to_ascii_lowercase(),
-                        ModFileRef {
-                            source: source.clone(),
-                            path: rel.clone(),
-                        },
-                    );
-                }
-            }
-
-            // `rooms/<room>.glb` and `models/<model>.glb`. A later mod's
-            // file wins.
-            for folder in ["rooms", "models"] {
-                for rel in source.list_subdir(folder, "glb")? {
-                    let key = rel.to_ascii_lowercase();
-                    let Some(name) = key
-                        .strip_prefix(folder)
-                        .and_then(|rest| rest.strip_prefix('/'))
-                        .and_then(|rest| rest.strip_suffix(".glb"))
-                    else {
-                        continue;
-                    };
-                    if name.is_empty() || name.contains('/') {
-                        continue;
-                    }
-                    replacement_files.insert(
-                        key.clone(),
-                        ModFileRef {
-                            source: source.clone(),
-                            path: rel,
-                        },
-                    );
-                }
             }
 
             // `bakes/<module>/`
@@ -599,11 +502,7 @@ impl LevelData {
             ja_level_digests: BTreeMap::new(),
             map_provider: None,
             notes: Vec::new(),
-            flora_roots,
-            light_files,
-            replacement_files,
-            look_files,
-            surroundings_files,
+            mods,
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };

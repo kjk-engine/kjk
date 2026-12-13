@@ -1,6 +1,6 @@
 //! Room and model replacement: a mod may give a room or a placeable's (or a
 //! door's) model new geometry, as `rooms/<room>.glb` or `models/<model>.glb`
-//! (`LevelData::replacement_files`). `kjk export-room` and `kjk
+//! (`area_data::AreaData::replacement_file`). `kjk export-room` and `kjk
 //! export-model` write the file to start from (`model_glb`).
 //!
 //! The replacement is drawn only. The room's or the model's own meshes keep
@@ -24,18 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use asset_odyssey::model::{MeshIr, ModelIr};
 use bevy::log::{info, warn};
 
-use crate::level_data::LevelData;
-
-/// The file that replaces room or model `name`, if a mod has one.
-fn file_of<'a>(
-    level_data: &'a LevelData,
-    name: &str,
-    is_room: bool,
-) -> Option<&'a crate::level_data::ModFileRef> {
-    let folder = if is_room { "rooms" } else { "models" };
-    let key = format!("{folder}/{}.glb", name.trim().to_ascii_lowercase());
-    level_data.replacement_files.get(&key)
-}
+use crate::area_data::AreaData;
 
 /// A built replacement, by the file it was built from and when that file
 /// last changed.
@@ -45,12 +34,8 @@ type Built = (Option<std::time::SystemTime>, Option<Arc<Vec<MeshIr>>>);
 /// its own meshes with the file's in their place, and the file's added
 /// meshes after them. `None` draws the model's own. A result is kept until
 /// its file changes, so the loader thread can build it first.
-pub fn draw_meshes(
-    level_data: &LevelData,
-    ir: &ModelIr,
-    is_room: bool,
-) -> Option<Arc<Vec<MeshIr>>> {
-    let file = file_of(level_data, &ir.name, is_room)?;
+pub fn draw_meshes(area_data: &AreaData, ir: &ModelIr, is_room: bool) -> Option<Arc<Vec<MeshIr>>> {
+    let file = area_data.replacement_file(&ir.name, is_room)?;
     static CACHE: OnceLock<Mutex<HashMap<String, Built>>> = OnceLock::new();
     let key = format!("{}|{}", file.label(), ir.name.to_ascii_lowercase());
     let stamp = file.modified();
@@ -128,8 +113,8 @@ pub fn new_lightmaps(ir: &ModelIr, drawn: &[MeshIr]) -> Vec<NewLightmap> {
 }
 
 /// The new lightmaps of room `ir`'s replacement, empty when it has none.
-pub fn room_new_lightmaps(level_data: &LevelData, ir: &ModelIr) -> Vec<NewLightmap> {
-    draw_meshes(level_data, ir, true).map_or_else(Vec::new, |drawn| new_lightmaps(ir, &drawn))
+pub fn room_new_lightmaps(area_data: &AreaData, ir: &ModelIr) -> Vec<NewLightmap> {
+    draw_meshes(area_data, ir, true).map_or_else(Vec::new, |drawn| new_lightmaps(ir, &drawn))
 }
 
 /// The meshes of the file `bytes` fitted to the model `ir`.

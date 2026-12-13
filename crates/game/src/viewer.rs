@@ -331,6 +331,9 @@ pub struct LoadedScene {
     pub lighting_mode: crate::fitted_lights::Mode,
     /// Merged Studio level data of the install that built this scene.
     pub level_data: Arc<crate::level_data::LevelData>,
+    /// The area's remaster data, read from the profile's mods when the
+    /// area loaded (`area_data`).
+    pub area_data: Arc<crate::area_data::AreaData>,
     /// Whether a used bake of the area asks for its rooms' surfaces with no
     /// lightmap to be dark (`dark_unlit`).
     pub dark_unlit: bool,
@@ -351,8 +354,8 @@ pub struct LoadedScene {
     pub surroundings: Option<crate::surroundings::Surroundings>,
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
-    /// The area's look file, read once off the main thread
-    /// (`look_file::Look`), when a mod of the profile has one.
+    /// The area's look file (`look_file::Look`), when a mod of the profile
+    /// has one (`area_data`).
     pub look: Option<Arc<crate::look_file::Look>>,
     /// The drip points of the rain's runoff, made off the main thread.
     pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
@@ -3297,13 +3300,13 @@ fn room_lightmaps(rooms: &[RoomView], models: &[Placed]) -> BTreeSet<String> {
 /// The lightmaps that the replacements of `rooms` add and the game files do
 /// not have (`replacement::room_new_lightmaps`).
 fn new_room_lightmaps(
-    level_data: &crate::level_data::LevelData,
+    area_data: &crate::area_data::AreaData,
     rooms: &[RoomView],
     models: &[Placed],
 ) -> Vec<crate::replacement::NewLightmap> {
     let mut out: Vec<crate::replacement::NewLightmap> = Vec::new();
     for placed in rooms.iter().filter_map(|room| models.get(room.model?)) {
-        for new in crate::replacement::room_new_lightmaps(level_data, &placed.ir) {
+        for new in crate::replacement::room_new_lightmaps(area_data, &placed.ir) {
             if !out.iter().any(|known| known.name == new.name) {
                 out.push(new);
             }
@@ -3360,6 +3363,7 @@ pub fn module_scene_with(
     let module = ir.name.as_str();
     let area = &ir.areas[area];
     let mut laps = crate::launch_times::Laps::new("kotor stage/scene");
+    let area_data = Arc::new(crate::area_data::AreaData::load(&level_data, module));
     // The options' Enhanced Lightmaps and Classic lighting as the load begins.
     let lightmaps = crate::lighting_bakes::next_area();
     let classic = crate::fitted_lights::classic();
@@ -3405,7 +3409,7 @@ pub fn module_scene_with(
         grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
     // The area's flora file (`flora`), or a prototype shape for a test.
     let flora = has_grass
-        .then(|| crate::flora::Flora::for_area(&level_data, &area.resref, crate::grass_blades::setting()))
+        .then(|| area_data.flora(crate::grass_blades::setting()))
         .flatten();
     let prototype = has_grass
         && flora.is_none()
@@ -3474,7 +3478,7 @@ pub fn module_scene_with(
                 // room's own when it has none.
                 let replaced = lightmap
                     .is_none()
-                    .then(|| crate::replacement::draw_meshes(&level_data, &ir, true))
+                    .then(|| crate::replacement::draw_meshes(&area_data, &ir, true))
                     .flatten();
                 let drawn: Option<&[asset_odyssey::model::MeshIr]> = lightmap.is_none().then(|| {
                     replaced
@@ -3507,7 +3511,7 @@ pub fn module_scene_with(
             });
             // Builds the room's replacement off the main thread, so the
             // scene's spawn finds it built.
-            let _ = crate::replacement::draw_meshes(&level_data, &ir, true);
+            let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
             let walk: Vec<(u32, [[f32; 3]; 3])> = if shaped_grass {
                 asset_odyssey::grass::walk_faces(&parsed)
                     .into_iter()
@@ -4090,7 +4094,7 @@ pub fn module_scene_with(
         }
     }
     let mut lm_names = room_lightmaps(&rooms, &models);
-    for new in new_room_lightmaps(&level_data, &rooms, &models) {
+    for new in new_room_lightmaps(&area_data, &rooms, &models) {
         textures
             .entry(new.name.clone())
             .or_insert_with(|| new_lightmap_picture(&new));
@@ -4147,13 +4151,14 @@ pub fn module_scene_with(
         baked: area_baked,
         lighting_mode,
         level_data: Arc::clone(&level_data),
+        area_data: Arc::clone(&area_data),
         dark_unlit: dark,
         stored_lightmaps,
         fitted_lights: None,
         water_sdf: None,
         surroundings: None,
         rain_map: None,
-        look: crate::look_file::Look::read(&level_data, module),
+        look: area_data.look(),
         runoff: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
@@ -4230,7 +4235,7 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = crate::surroundings::read(&level_data, module);
+    scene.surroundings = crate::surroundings::read(&area_data);
     laps.lap("surroundings");
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);
