@@ -346,6 +346,12 @@ pub struct LoadedScene {
     pub fitted_lights: Option<crate::fitted_lights::Prebuilt>,
     /// The area water SDF texture and params prebuilt off the main thread.
     pub water_sdf: Option<(bevy::image::Image, crate::water_sdf::WaterSdfParams)>,
+    /// The area's surroundings for missed reflections, read and blurred off
+    /// the main thread, when a texture pack has a picture of them.
+    pub surroundings: Option<crate::surroundings::Surroundings>,
+    /// The area's look file from the profile's mods (`look_file`), read
+    /// once on the loader thread.
+    pub look: Option<Arc<toml_edit::DocumentMut>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -489,6 +495,7 @@ impl LoadedScene {
             shadowed: self.lit,
             probed: self.lit,
             dark_unlit: self.baked && self.dark_unlit,
+            baked: self.baked,
             fitted: crate::fitted_lights::wanted_in_mode(self.lighting_mode),
         }
     }
@@ -987,6 +994,29 @@ pub fn texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
         return Some((*arc).clone());
     }
     result
+}
+
+/// A companion map of a texture pack, read and decoded by its whole name
+/// (`Resolver::read_mod_only_texture`), with the numbers its TXI sets to
+/// tune the texture it belongs to (`material_maps::tuning_of`). It is not
+/// kept in the texture cache, whose keys are found by the cut name.
+fn companion_texture(resolver: &Resolver, name: &str) -> Option<TextureIr> {
+    let (texture, txi) = match resolver.read_mod_only_texture(name)? {
+        Ok(read) => read,
+        Err(why) => {
+            warn!("companion map {name} does not read: {why}");
+            return None;
+        }
+    };
+    let Some(decoded) = TextureIr::from_texture(&texture, txi.as_ref()) else {
+        warn!("companion map {name} does not decode");
+        return None;
+    };
+    let mut fitted = crate::scene::fit_to_gpu(&decoded, Some(name)).unwrap_or(decoded);
+    if let Some(txi) = &txi {
+        fitted.facts.tuning = crate::material_maps::tuning_of(txi);
+    }
+    Some(fitted)
 }
 
 impl LoadedScene {
@@ -2839,7 +2869,7 @@ pub(crate) fn textures<'m>(
     // (`BladeSpec::own`). A blade a mod ships is meshes its hilt grows from
     // nothing (`BladeSpec::meshes`).
     let mut names: Vec<String> = Vec::new();
-    let mut companions: Vec<String> = Vec::new();
+    let mut diffuse: BTreeSet<String> = BTreeSet::new();
     let mut objects_envmaps = Vec::new();
     for placed in models {
         objects_envmaps.extend(WornEnvMap::name(placed.envmap.as_ref()).cloned());
@@ -2867,16 +2897,17 @@ pub(crate) fn textures<'m>(
             .filter_map(|m| m.texture.as_deref())
             .chain(placed.ir.folded.iter().filter_map(|m| m.texture.as_deref()))
         {
-            let lower = name.to_ascii_lowercase();
-            companions.push(format!("{lower}_n"));
-            companions.push(format!("{lower}_rm"));
+            diffuse.insert(name.to_ascii_lowercase());
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
-    // Env maps the loaded textures' TXI names, and the objects'.
+    // Env maps the loaded textures' TXI names, and the objects'. A TXI's
+    // `DEFAULT` placeholder resolves to the area's default env map at spawn
+    // time, not a literal texture named `default`.
     let envmaps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
+        .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
     load_many(envmaps, &mut textures, Some(&mut missing));
@@ -2890,13 +2921,26 @@ pub(crate) fn textures<'m>(
         })
         .collect();
     load_many(bumps, &mut textures, Some(&mut missing));
-    // Optional bump/normal maps for non-water surfaces and Override companion PBR textures (`_n`, `_rm`).
+    // Optional bump/normal maps for non-water surfaces.
     let all_bumps: Vec<String> = textures
         .values()
         .filter_map(|tex: &TextureIr| tex.facts.bumpmap.clone())
-        .chain(companions)
         .collect();
     load_many(all_bumps, &mut textures, None);
+    // The companion maps a mod's override folder holds, each under its own
+    // key (`material_maps::companions`).
+    let companions: Vec<(String, String)> = diffuse
+        .iter()
+        .flat_map(|name| crate::material_maps::companions(name))
+        .filter(|(file, _)| resolver.mod_only_texture(file))
+        .collect();
+    let decoded = par_map(&companions, |(file, _)| companion_texture(resolver, file));
+    for ((_, key), tex) in companions.into_iter().zip(decoded) {
+        if let Some(tex) = tex {
+            textures.insert(key, tex);
+        }
+    }
+    crate::material_maps::settle_rm_maps(&mut textures);
     (textures, missing)
 }
 
@@ -3812,6 +3856,18 @@ pub fn module_scene_with(
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
     let (mut textures, mut missing) = textures(resolver, &models);
+    if let Some(default_env) = creatures.default_envmap.as_deref()
+        && !textures.contains_key(default_env)
+        && textures.values().any(|tex| {
+            tex.facts
+                .envmap
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("default"))
+        })
+        && let Some(tex) = texture(resolver, default_env)
+    {
+        textures.insert(default_env.to_string(), tex);
+    }
     if let Some(sky) = &sky {
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
@@ -3882,6 +3938,8 @@ pub fn module_scene_with(
         stored_lightmaps,
         fitted_lights: None,
         water_sdf: None,
+        surroundings: None,
+        look: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -3957,6 +4015,9 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
+    scene.look = crate::look_file::load(resolver, module).map(Arc::new);
+    scene.surroundings = crate::surroundings::read(resolver, module, scene.look.as_deref());
+    laps.lap("surroundings");
     if crate::fitted_lights::wanted_in_rt_mode(scene.lighting_mode, scene.baked)
         && std::env::var_os("KJK_FITTED_DUMP").is_none()
     {

@@ -1178,96 +1178,107 @@ impl Install {
     /// for local caches (`Install::world` and `Install::fast_world_digest`).
     pub fn full_profile_digest(&self) -> Option<[u8; 32]> {
         *self.full_profile_digest.get_or_init(|| {
-            let mount = self.profile_mount.as_ref()?;
-            let overlay_digest = mount.content_digest().ok().flatten();
-            let rec_digest = self.record_db.as_deref().map(record::RecordDB::digest);
-            let has_powers = !self.power_shapes.is_empty();
-            let has_styles = !self.saber_styles.is_empty();
-            let has_wasm = !self.wasm_mods.is_empty();
-            let has_inputs = self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| !loaded.inputs.entries.is_empty());
-            let has_components = self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| !loaded.components.is_empty());
-            let has_rules = self
-                .loaded
-                .as_ref()
-                .is_some_and(|loaded| loaded.applied_rule_count > 0);
-            let maps_sim = self.level_data.maps_sim_digest();
-            let maps_visual = self.level_data.maps_visual_digest();
-            if overlay_digest.is_none()
-                && rec_digest.is_none()
-                && !has_powers
-                && !has_styles
-                && !has_wasm
-                && !has_inputs
-                && !has_components
-                && !has_rules
-                && self.level_data.areas_sim_digest().is_none()
-                && maps_sim.is_none()
-                && maps_visual.is_none()
-            {
-                return None;
-            }
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(b"kjk-profile-full-v1\n");
-            hasher.update(&mount.profile.digest());
-            if let Some(base_digest) = overlay_digest {
-                hasher.update(b"overlay\n");
-                hasher.update(&base_digest);
-            }
-            if let Some(loaded) = &self.loaded {
-                hasher.update(b"rules\n");
-                hasher.update(&loaded.rules.edition().to_le_bytes());
-                for (id, key, number) in loaded.rules.mods.iter() {
-                    hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
-                }
-                if has_inputs {
-                    hasher.update(b"inputs\n");
-                    hasher.update(&loaded.inputs.digest());
-                }
-                if has_components {
-                    hasher.update(b"components\n");
-                    hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
-                }
-                if let Some(settings) = crate::mod_hooks::settings_digest(&loaded.mod_settings) {
-                    hasher.update(b"settings\n");
-                    hasher.update(&settings);
-                }
-            }
-            if has_powers {
-                hasher.update(b"powers\n");
-                hasher.update(&record::power_shapes_digest(&self.power_shapes));
-            }
-            if has_styles {
-                hasher.update(b"styles\n");
-                hasher.update(&record::saber_styles_digest(&self.saber_styles));
-            }
-            if has_wasm {
-                hasher.update(b"wasm_meta\n");
-                hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
-            }
-            if let Some(rec_digest) = rec_digest {
-                hasher.update(b"record_db\n");
-                hasher.update(&rec_digest);
-            }
-            if let Some(areas_sim) = self.level_data.areas_sim_digest() {
-                hasher.update(b"areas_sim\n");
-                hasher.update(&areas_sim);
-            }
-            if let Some(maps_sim) = maps_sim {
-                hasher.update(b"maps_sim\n");
-                hasher.update(&maps_sim);
-            }
-            if let Some(maps_visual) = maps_visual {
-                hasher.update(b"maps_visual\n");
-                hasher.update(&maps_visual);
-            }
-            Some(*hasher.finalize().as_bytes())
+            let edition = (self.loaded.as_ref()).map_or(0, |loaded| loaded.rules.edition());
+            self.full_profile_digest_at_edition(edition)
         })
+    }
+
+    /// [`Self::full_profile_digest`] as it would be if the rule book's
+    /// edition were `edition`. Every rule edit changes the edition, so the
+    /// golden tests compare their full digests at the fixed edition they
+    /// were recorded at, and check this at the real edition against
+    /// [`Self::full_profile_digest`].
+    #[doc(hidden)]
+    pub fn full_profile_digest_at_edition(&self, edition: u64) -> Option<[u8; 32]> {
+        let mount = self.profile_mount.as_ref()?;
+        let overlay_digest = mount.content_digest().ok().flatten();
+        let rec_digest = self.record_db.as_deref().map(record::RecordDB::digest);
+        let has_powers = !self.power_shapes.is_empty();
+        let has_styles = !self.saber_styles.is_empty();
+        let has_wasm = !self.wasm_mods.is_empty();
+        let has_inputs = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| !loaded.inputs.entries.is_empty());
+        let has_components = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| !loaded.components.is_empty());
+        let has_rules = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.applied_rule_count > 0);
+        let maps_sim = self.level_data.maps_sim_digest();
+        let maps_visual = self.level_data.maps_visual_digest();
+        if overlay_digest.is_none()
+            && rec_digest.is_none()
+            && !has_powers
+            && !has_styles
+            && !has_wasm
+            && !has_inputs
+            && !has_components
+            && !has_rules
+            && self.level_data.areas_sim_digest().is_none()
+            && maps_sim.is_none()
+            && maps_visual.is_none()
+        {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-profile-full-v1\n");
+        hasher.update(&mount.profile.digest());
+        if let Some(base_digest) = overlay_digest {
+            hasher.update(b"overlay\n");
+            hasher.update(&base_digest);
+        }
+        if let Some(loaded) = &self.loaded {
+            hasher.update(b"rules\n");
+            hasher.update(&edition.to_le_bytes());
+            for (id, key, number) in loaded.rules.mods.iter() {
+                hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
+            }
+            if has_inputs {
+                hasher.update(b"inputs\n");
+                hasher.update(&loaded.inputs.digest());
+            }
+            if has_components {
+                hasher.update(b"components\n");
+                hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
+            }
+            if let Some(settings) = crate::mod_hooks::settings_digest(&loaded.mod_settings) {
+                hasher.update(b"settings\n");
+                hasher.update(&settings);
+            }
+        }
+        if has_powers {
+            hasher.update(b"powers\n");
+            hasher.update(&record::power_shapes_digest(&self.power_shapes));
+        }
+        if has_styles {
+            hasher.update(b"styles\n");
+            hasher.update(&record::saber_styles_digest(&self.saber_styles));
+        }
+        if has_wasm {
+            hasher.update(b"wasm_meta\n");
+            hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
+        }
+        if let Some(rec_digest) = rec_digest {
+            hasher.update(b"record_db\n");
+            hasher.update(&rec_digest);
+        }
+        if let Some(areas_sim) = self.level_data.areas_sim_digest() {
+            hasher.update(b"areas_sim\n");
+            hasher.update(&areas_sim);
+        }
+        if let Some(maps_sim) = maps_sim {
+            hasher.update(b"maps_sim\n");
+            hasher.update(&maps_sim);
+        }
+        if let Some(maps_visual) = maps_visual {
+            hasher.update(b"maps_visual\n");
+            hasher.update(&maps_visual);
+        }
+        Some(*hasher.finalize().as_bytes())
     }
 
     /// The mods of the profile the install was opened with, as its levels

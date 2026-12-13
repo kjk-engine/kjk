@@ -346,7 +346,7 @@ pub fn arm(
     let objects = Instances::in_snapshot(&swap.level, current);
     let catalog = swap.level.scripts().map(|library| library.items());
     for entity in &current.entities {
-        let Some(sheet) = entity.sheet else {
+        let Some(sheet) = entity.sheet.as_ref() else {
             continue;
         };
         let owner = match entity.kind {
@@ -354,8 +354,8 @@ pub fn arm(
             Kind::Object(_, index) => Owner::Creature(index),
             _ => continue,
         };
-        let worn = worn(current, &objects, catalog, (entity, &sheet));
-        let wanted = holding(&sheet, &worn);
+        let worn = worn(current, &objects, catalog, (entity, sheet));
+        let wanted = holding(sheet, &worn);
         // The exe plays the new wield's draw as a slot's weapon changes
         // (its equip handler; players' characters draw as JA's do).
         let changed = matches!(owner, Owner::Creature(_))
@@ -379,7 +379,7 @@ pub fn arm(
         if armory.failed.get(&owner) == Some(&wanted) {
             continue;
         }
-        if let Some(task) = armory.load(sheet, worn) {
+        if let Some(task) = armory.load(*sheet, worn) {
             let draws = changed
                 || armory
                     .loading
@@ -390,7 +390,7 @@ pub fn arm(
                 Underway {
                     id: entity.id,
                     holding: wanted,
-                    sheet,
+                    sheet: *sheet,
                     draws,
                     task,
                 },

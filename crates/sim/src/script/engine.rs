@@ -5507,10 +5507,9 @@ impl Engine<'_> {
                 let stealth = self.library.constant("SKILL_STEALTH") == Some(skill);
                 match self.character(caller) {
                     Some(c) if stealth => {
-                        use crate::combat::sheet::{flags, skills};
+                        let game = crate::combat::passive::Game::named(&self.view.module.game);
                         let on = !c.stealth
-                            && c.worn.skills[skills::STEALTH] > 0
-                            && c.worn.flags & flags::STEALTH_UNIT != 0
+                            && crate::combat::passive::can_enter_stealth(&c.worn, game)
                             && !c.in_combat;
                         self.out.changes.push(Change::Stealth { who: caller, on });
                     }

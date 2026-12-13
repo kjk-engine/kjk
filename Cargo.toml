@@ -77,6 +77,14 @@ libc = "0.2"
 # XDG portal on Linux and the Steam Deck).
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 steamworks = "0.13"
+# Join-code STUN UDP hole-punching (`net/relay`): pure-Rust STUN + E2E AEAD +
+# blocking HTTPS signaling (no tokio, no OpenSSL, no TURN).
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.8"
 # `kjk original`'s copy of an original game: each file cloned where the
 # disk can (APFS, Btrfs, XFS, ReFS), else copied.
 reflink-copy = "0.1.33"
@@ -92,6 +100,7 @@ save_editor = { path = "crates/save_editor", default-features = false }
 # without task pools, reflection and backtraces.
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 console = { path = "crates/console" }
+perf_job = { path = "crates/perf_job" }
 commands = { path = "crates/commands" }
 golden = { path = "crates/golden" }
 serde = { version = "1", features = ["derive"] }

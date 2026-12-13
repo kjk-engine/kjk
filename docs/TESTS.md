@@ -104,7 +104,11 @@ five fixed profiles: no mods, a mod folder that changes the simulation, a
 client-only mod folder, a client-only packed mod, and a packed mod that
 changes the simulation. `golden_install_digests` records the same five as
 opened installs, with `--features rig`. A packed mod and its folder have the
-same simulation digest.
+same simulation digest. The full digest of an opened install hashes the rule
+book's edition, and every rule edit changes the edition. So the test compares
+the full digests at the edition they were recorded at
+(`Install::full_profile_digest_at_edition`). It also checks that the full
+digest at today's edition is the install's own full digest.
 `full_digest_follows_folder_and_archive_order` stages a profile with a mod
 folder and a packed mod, once in each order. It checks that the two orders
 give different full digests of the mount.
@@ -282,6 +286,34 @@ The check `scrollbar_arrows_scroll` was added to `gui_layouts` on
 scrollbar arrows steps the scroll by one row, holding the pointer over an
 arrow repeats after the initial delay, moving off the arrow while held
 pauses scrolling, releasing stops it, and the selected row stays unchanged.
+The three tests of `companion_maps` were proposed 2026-12-13 for pull
+request 1200 (Better Materials) and await approval. They check how a
+texture pack's companion maps (`_n`, `_rm`, `_e` and `_h`) are found and
+read. `companion_maps_on_a_made_up_install` runs without an install. It
+checks that a companion map comes only from a mod's override folder and by
+its whole name, never cut to 16 characters. It checks that a texture the
+game ships, such as Darth Bandon's head `n_darthband01_h`, is never a
+companion map, even when a mod replaces it as a TGA or as a TPC. It checks
+that a glow map for a 16-character flip-book texture is read with no TXI
+and as one image. `no_companion_maps_on_stock_installs` runs on the
+installs `.env` names. It checks that no TPC or TGA of either game finds a
+companion map, with the game's own override folder mounted.
+`companion_map_of_an_animated_tsl_texture` runs on the TSL install. It
+checks that a glow map for the animated force wall `tel_force_wall_1` is
+read as one image, without the force wall's flip-book TXI.
+The test `perf_job_area_profile`, in `perf_job_areas.rs`, was added on
+2026-12-13 for pull request 1200 and awaits approval. It checks that a perf
+server area file may name a mod profile file, that a relative path is taken
+from the area file's folder, and that the server is then started with
+`--profile` and that file. An area without a profile starts the server with
+no `--profile`.
+The test `look_files_in_mods` was added to `companion_maps` on 2026-12-13
+for pull request 1200 and awaits approval. It runs without an install. It
+checks that an area's look file (`looks/<module>.toml`) and its
+surroundings picture (`env/<module>.png`) are found in the profile's mods,
+in a mod folder or in a packed mod. The latest mod in the load order wins,
+and the path is compared without case. A file of the same path in the
+install itself, or in its override folder, is never read.
 `door_template_tag_follows_game_rule` was proposed 2026-11-29 and awaits
 approval. A KOTOR 1 door made from its template keeps its template's tag,
 and a KOTOR 2 door takes the tag its GIT entry writes. In both games the
@@ -1002,7 +1034,7 @@ runs.
 | `area_additions_clip_and_nav_faces` (proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. `session::area_additions::apply_clip` keeps built-in `.clip` files intact when additions are absent, empty, or non-solid, and appends solid boxes, solid props/panels, and Jedi Academy prop triangles when present; `edit_nav_faces` adds `Walkable` and `Floor` top faces and cuts out `Block` footprints. No installs |
 | `publish_lights_outputs_and_additive_mode` (proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. `xtask::publish_lights::publish_lights_to` writes all five outputs (`<game>.toml`, `fittings.toml` fittings/placed/lamps, `levels/<module>.txt`, and `bake.toml`), skips new maps, preserves existing built-in lights and lamps idempotently in D23 additive mode (`own_lights` unset), and replaces or clears entries only when `own_lights = true`. No installs |
 | `box_changes_sim_digest_and_light_changes_full_digest` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Table of area and lighting edits on a scratch TSL install: moving a collision box changes both `sim_profile_digest` (`areas_sim`) and `full_profile_digest`, while changing a light, adding a lamp or sun, or editing `lighting/kinds.toml` leaves `sim_profile_digest` unchanged and changes only `full_profile_digest`. No installs |
-| `profile_without_studio_data_keeps_m2a_golden_digests` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Re-checks the five M2a golden profiles without Studio data and confirms `sim_profile_digest` and `full_profile_digest` match the M2a golden hex values bit for bit. No installs |
+| `profile_without_studio_data_keeps_m2a_golden_digests` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Re-checks the five M2a golden profiles without Studio data and confirms `sim_profile_digest` and `full_profile_digest` match the M2a golden hex values bit for bit. The full digests are compared at the rule book's edition of the M2a recording, so a rule edit does not move them. No installs |
 | `coop_handshake_accepts_lighting_diff_and_refuses_box_diff` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Two co-op peers with different lighting mods pass `net::wire::Credentials::check`, and two peers with different collision boxes are refused. No installs |
 | `solid_ja_prop_mesh_mismatch_refuses_handshake` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. Two peers with synthetic Jedi Academy installs whose `crate.md3` geometry differs fail `Credentials::check` when a mod places that prop with `solid = true`, and pass when `solid = false`. No installs |
 | `packed_bake_loads_through_bake_source_without_disk_writes` (with `--features rig`; proposed 2026-12-10, awaiting approval) | In `crates/approved_tests/tests/studio_level_data.rs`. A `.kjkmod` archive containing `bakes/danm13/m13aa_01a.klm` and `props.txt` loads through `BakeSource` and `kjk_game::viewer::detail_baked_from_source` with zero files written to disk and the archive opened once. No installs |

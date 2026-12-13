@@ -989,6 +989,7 @@ type CursorCache = BTreeMap<(vfs::Game, String), Option<(Handle<Image>, (u16, u1
 /// Reads both default arrow cursors (unpressed and pressed) for `game` in one
 /// executable read, falling back to textures (`gui_mp_defaultu` / `gui_mp_defaultd`)
 /// when the install has no executable or lacks a group.
+#[allow(clippy::type_complexity)]
 fn preload_default_cursors(
     ui: Option<&crate::ui_view::Ui>,
     images: &mut Assets<Image>,

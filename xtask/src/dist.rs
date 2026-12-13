@@ -363,17 +363,22 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     // The SDK's folder, checked before a build that would need it.
     let dlss_sdk = dlss.then(Dlss::from_env).transpose()?;
-    // Every package has FSR (the `fsr` feature), which needs no SDK.
+    // Every package has FSR (the `fsr` feature), which needs no SDK, and
+    // join-code STUN hole-punching (`relay`).
     let kjk_features: &[&str] = if studio {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,editor_tools,fsr",
+            "wasm-mods,editor_tools,fsr,relay",
         ]
     } else if dlss {
-        &["--no-default-features", "--features", "wasm-mods,dlss,fsr"]
+        &[
+            "--no-default-features",
+            "--features",
+            "wasm-mods,dlss,fsr,relay",
+        ]
     } else {
-        &["--no-default-features", "--features", "wasm-mods,fsr"]
+        &["--no-default-features", "--features", "wasm-mods,fsr,relay"]
     };
     // Each program of the package and the features it is built (and its
     // licences read) with: kjk and the save editor in the player's package,

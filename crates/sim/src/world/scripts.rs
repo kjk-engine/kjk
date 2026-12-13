@@ -669,7 +669,19 @@ pub(super) fn scripts(
                     .filter(|fighting| {
                         fighting.0.covert.stealth || fighting.0.covert.opener_until >= now
                     })
-                    .map(|_| skill(crate::combat::sheet::skills::STEALTH).unwrap_or(0)),
+                    .map(|_| {
+                        let tsl = crate::combat::passive::Game::named(&module.game)
+                            == crate::combat::passive::Game::Tsl;
+                        crate::stealth::rank_with_rules(
+                            Some(library),
+                            &worn,
+                            &now_sheet,
+                            crate::combat::sheet::skills::STEALTH,
+                            tsl,
+                            book,
+                        )
+                        .clamp(i16::MIN as i32, i16::MAX as i32) as i16
+                    }),
                 awareness: skill(crate::combat::sheet::skills::AWARENESS).unwrap_or(0),
                 in_combat: fighting.is_some_and(|fighting| fighting.0.combat_until > now),
                 still,

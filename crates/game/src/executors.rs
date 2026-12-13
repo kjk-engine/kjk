@@ -11,8 +11,9 @@
 //! run with a window keeps the render schedule multithreaded whatever
 //! `KJK_EXEC` names; headless runs make no surface and still take it.
 
+use bevy::app::{FixedMainScheduleOrder, MainScheduleOrder};
 use bevy::core_pipeline::{Core2d, Core3d};
-use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
+use bevy::ecs::schedule::{InternedScheduleLabel, ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderGraph;
 use bevy::render::{ExtractSchedule, Render, RenderApp};
@@ -21,8 +22,12 @@ use bevy::winit::WinitPlugin;
 /// The schedules run on one thread: the main app's, the render
 /// schedule and the render graph's (measured 2026-11-07, 1920x1080 on a
 /// Ryzen 7 3700X: Harbinger 130 to 141 fps, the Dune Sea 219 to 230; the
-/// extract schedule on one thread was slower).
-const DEFAULT: &str = "main,render,graph";
+/// extract schedule on one thread was slower). `allmain` is `main` and the
+/// main app's other per-frame schedules (2026-12-13, perf server: Nar
+/// Shaddaa's Refugee Landing Pad and the Taris cantina 0.04 to 0.48 ms a
+/// frame faster on an i7-8700K with Vulkan, the landing pad on an M4 Max
+/// the same to 0.13 ms faster).
+const DEFAULT: &str = "allmain,render,graph";
 
 /// Whether the window's surface must be made on the main thread, as Bevy
 /// has it for these.
@@ -51,6 +56,24 @@ impl Plugin for ExecutorsPlugin {
             single(main, Update);
             single(main, PostUpdate);
             single(main, Last);
+        }
+        // `allmain`: every schedule of the main app's frame. These are
+        // `main`'s five and the others that Bevy runs on the multithreaded
+        // executor: the fixed-step ones, `StateTransition`, `SpawnScene` and
+        // the like. The startup schedules stay multithreaded, because they
+        // run once, during loading.
+        if has("allmain") {
+            let main = app.main_mut();
+            let mut labels: Vec<InternedScheduleLabel> = Vec::new();
+            if let Some(order) = main.world().get_resource::<MainScheduleOrder>() {
+                labels.extend(order.labels.iter().copied());
+            }
+            if let Some(order) = main.world().get_resource::<FixedMainScheduleOrder>() {
+                labels.extend(order.labels.iter().copied());
+            }
+            for label in labels {
+                single(main, label);
+            }
         }
         let Some(render) = app.get_sub_app_mut(RenderApp) else {
             return;

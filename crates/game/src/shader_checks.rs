@@ -12,8 +12,20 @@
 //! runtime checks for it (`checked`). wgpu then clamps every index into an
 //! array in the shader, and bounds every loop. Bevy's own shaders stay
 //! unchecked.
+//!
+//! `KJK_SHADER_DIR` makes kjk read its shaders from a folder instead of the
+//! copies built into the program, so that a change to a shader needs no
+//! build. `KJK_SHADER_DIR=src` names this crate's source folder in the
+//! checkout the program was built from. kjk then also watches those files
+//! while it runs, and a shader that changes is compiled again at once,
+//! with every pipeline that uses it.
 
+use bevy::prelude::*;
 use bevy::shader::{Shader, ValidateShader};
+use bevy::time::common_conditions::on_real_timer;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 /// Whether kjk's shaders are compiled with wgpu's runtime checks.
 /// `KJK_CHECKED_SHADERS=1` (or `on`) turns them on and `0` (or `off`)
@@ -41,11 +53,213 @@ pub fn wesl(source: impl Into<std::borrow::Cow<'static, str>>, path: impl AsRef<
     let name = std::path::Path::new(path)
         .file_name()
         .map_or_else(|| path.into(), |name| name.to_string_lossy());
+    wesl_from(source, &name, &name)
+}
+
+/// A kjk shader registered as `name` whose source is the file `file`, for a
+/// source registered a second time under another name.
+pub fn wesl_from(
+    source: impl Into<std::borrow::Cow<'static, str>>,
+    file: &str,
+    name: &str,
+) -> Shader {
+    let source = source.into();
+    seed(file, &source);
+    match from_disk(file, name) {
+        Some(source) => shader(source, name),
+        None => shader(source, name),
+    }
+}
+
+/// The perf server's shader folder starts empty, and each shader the game
+/// loads is written there from the copy built into the program. The folder
+/// then holds the shaders of the binary that runs, on every machine.
+fn seed(file: &str, source: &str) {
+    if crate::perf_server::folder().is_none() {
+        return;
+    }
+    let Some(dir) = shader_dir() else {
+        return;
+    };
+    let file = dir.join(file);
+    if file.is_file() {
+        return;
+    }
+    let written = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&file, source));
+    if let Err(error) = written {
+        warn!("perf server: {} not written: {error}", file.display());
+    }
+}
+
+fn shader(source: impl Into<std::borrow::Cow<'static, str>>, name: &str) -> Shader {
     let mut shader = Shader::from_wesl(source, format!("embedded://kjk/{name}"));
     if checked() {
         shader.validate_shader = ValidateShader::Enabled;
     }
     shader
+}
+
+/// The folder that `KJK_SHADER_DIR` names, if it is set.
+pub fn shader_dir() -> Option<&'static Path> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::var_os("KJK_SHADER_DIR")?;
+        Some(if dir == "src" {
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src")
+        } else {
+            PathBuf::from(dir)
+        })
+    })
+    .as_deref()
+}
+
+/// The shaders read from `shader_dir`: the name each is registered under,
+/// its file, and the time the file was last written when it was read.
+static ON_DISK: Mutex<Vec<(String, PathBuf, SystemTime)>> = Mutex::new(Vec::new());
+
+/// Locks a mutex of this module. A thread that panicked while holding it
+/// left only whole entries, so the lock is taken all the same.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The source of the file `file` of `shader_dir`, for the shader registered
+/// as `name`, or `None` when the folder is not set or has no such file.
+fn from_disk(file: &str, name: &str) -> Option<String> {
+    let dir = shader_dir()?;
+    let file = dir.join(file);
+    let read = std::fs::read_to_string(&file).and_then(|source| {
+        let written = std::fs::metadata(&file)?.modified()?;
+        Ok((source, written))
+    });
+    match read {
+        Ok((source, written)) => {
+            lock(&ON_DISK).push((name.to_owned(), file, written));
+            lock(&IN_USE).insert(name.to_owned(), source.clone());
+            Some(source)
+        }
+        Err(err) => {
+            warn!(
+                "KJK_SHADER_DIR: {} not read, the built-in copy is used: {err}",
+                file.display()
+            );
+            None
+        }
+    }
+}
+
+/// Compiles a shader read from `shader_dir` again when its file changes.
+pub struct ShaderDiskPlugin;
+
+impl Plugin for ShaderDiskPlugin {
+    fn build(&self, app: &mut App) {
+        if let Some(dir) = shader_dir() {
+            info!("KJK_SHADER_DIR: shaders are read from {}", dir.display());
+            // The perf server switches shader folders itself (`use_folder`).
+            // Watching the files would cost its main thread a few tenths of
+            // a millisecond a frame that a player does not pay.
+            if crate::perf_server::folder().is_some() {
+                return;
+            }
+            app.add_systems(
+                Update,
+                reload_changed.run_if(on_real_timer(Duration::from_millis(250))),
+            );
+        }
+    }
+}
+
+/// Reads every shader that came from `shader_dir` from the folder `dir`
+/// instead, or from `shader_dir` again when `dir` is `None`. A file that
+/// `dir` lacks is read from `shader_dir`, so a folder may hold only the
+/// shaders it changes. Only a shader whose source differs from the one in
+/// use is compiled again. Gives the names compiled again. Fails when a
+/// shader cannot be read, or when `dir` is given but kjk runs without
+/// `shader_dir`, so a variant never measures the shaders of another.
+pub(crate) fn use_folder(
+    dir: Option<&Path>,
+    shaders: &mut Assets<Shader>,
+) -> Result<Vec<String>, String> {
+    let Some(base) = shader_dir() else {
+        return match dir {
+            Some(dir) => Err(no_shader_dir(dir)),
+            None => Ok(Vec::new()),
+        };
+    };
+    let on_disk = lock(&ON_DISK);
+    let mut in_use = lock(&IN_USE);
+    let mut changed = Vec::new();
+    for (name, file, _) in on_disk.iter() {
+        let Some(file_name) = file.file_name() else {
+            continue;
+        };
+        let from = dir
+            .map(|dir| dir.join(file_name))
+            .filter(|file| file.is_file())
+            .unwrap_or_else(|| base.join(file_name));
+        let source = std::fs::read_to_string(&from)
+            .map_err(|error| format!("{}: {error}", from.display()))?;
+        if in_use.get(name) == Some(&source) {
+            continue;
+        }
+        replace(shaders, name, &source);
+        in_use.insert(name.clone(), source);
+        changed.push(name.clone());
+    }
+    Ok(changed)
+}
+
+/// Whether a shader folder can stand in for the shaders in use: only when
+/// they are read from `shader_dir`.
+pub(crate) fn folders_usable(dir: &Path) -> Result<(), String> {
+    match shader_dir() {
+        Some(_) => Ok(()),
+        None => Err(no_shader_dir(dir)),
+    }
+}
+
+fn no_shader_dir(dir: &Path) -> String {
+    format!(
+        "{}: kjk reads its shaders from inside itself, so another folder cannot replace them; start the server with KJK_SHADER_DIR set",
+        dir.display()
+    )
+}
+
+/// The source each shader from `shader_dir` was last compiled from.
+static IN_USE: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+fn replace(shaders: &mut Assets<Shader>, name: &str, source: &str) {
+    let path = format!("embedded://kjk/{name}");
+    let ids: Vec<_> = shaders
+        .iter()
+        .filter(|(_, shader)| shader.path == path)
+        .map(|(id, _)| id)
+        .collect();
+    for id in ids {
+        if let Some(mut slot) = shaders.get_mut(id) {
+            *slot = shader(source.to_owned(), name);
+        }
+    }
+}
+
+fn reload_changed(mut shaders: ResMut<Assets<Shader>>) {
+    let mut on_disk = lock(&ON_DISK);
+    for (name, file, seen) in on_disk.iter_mut() {
+        let Ok(written) = std::fs::metadata(&*file).and_then(|meta| meta.modified()) else {
+            continue;
+        };
+        if written == *seen {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(&*file) else {
+            continue;
+        };
+        *seen = written;
+        replace(&mut shaders, name, &source);
+        lock(&IN_USE).insert(name.clone(), source);
+        info!("KJK_SHADER_DIR: {name} changed and is compiled again");
+    }
 }
 
 /// Every kjk shader, by its file name.

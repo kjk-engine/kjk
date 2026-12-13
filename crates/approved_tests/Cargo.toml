@@ -35,9 +35,11 @@ map_build.workspace = true
 miniz_oxide.workspace = true
 zip = { version = "9", default-features = false, features = ["deflate"] }
 mod_abi.workspace = true
-net = { workspace = true, features = ["probes"] }
+net = { workspace = true, features = ["probes", "relay"] }
 original_find.workspace = true
 patcher.workspace = true
+# `perf_job_areas`: the perf server's area files.
+perf_job.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
 record.workspace = true
 # `replay_corpus_*`: the replay corpus's tool, without kjk or game data.

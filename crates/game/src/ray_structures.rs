@@ -5,10 +5,9 @@
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
-//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`), except under Metal
-//! (`RayQueries::available`). The Odyssey material's layout
-//! and Bevy's buffers are then made for them when the plugins finish
-//! (`available`). They are built and traced only while Shadows is at Ultra
+//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`, `RayQueries::available`). The
+//! Odyssey material's layout and Bevy's buffers are then made for them when
+//! the plugins finish (`available`). They are built and traced only while Shadows is at Ultra
 //! and the anti-aliasing is TAA or DLSS (`RayQueries::traced`). Under MSAA,
 //! Ultra draws as High does. `KJK_RAYS=on` makes a run use Ultra whatever
 //! Shadows says. With `KJK_RAYS=off` the render device is made without ray
@@ -252,15 +251,8 @@ pub fn set_traced_in_shaders(traced: bool) {
 pub struct RayQueries {
     /// The render device has `WgpuFeatures::EXPERIMENTAL_RAY_QUERY`.
     pub offered: bool,
-    /// The card offers ray queries, the backend is not Metal, and `KJK_RAYS`
-    /// is not `off`. The options then offer Shadows at Ultra.
-    ///
-    /// wgpu 29's Metal shaders cannot walk a ray query's candidate hits.
-    /// Naga writes `rayQueryProceed` as a flag that stays true and drops
-    /// `rayQueryConfirmIntersection`, so `ray_visibility`'s loop never ends
-    /// and the GPU abandons the whole frame, which then shows black. Every
-    /// shadow ray needs that loop to leave out the fragment's own body and
-    /// the lights that do not cast from a caster (`ray_blocks`).
+    /// The card offers ray queries and `KJK_RAYS` is not `off`. The options
+    /// then offer Shadows at Ultra.
     pub available: bool,
     /// The structures are built and traced this frame. They are available,
     /// Shadows is at Ultra or `KJK_RAYS=on` asks for it, and the
@@ -270,6 +262,9 @@ pub struct RayQueries {
     /// pipelines compile (`lifecycle_view::SceneHold`). Structures are kept
     /// empty without rebuilding BLAS/TLAS until the hold lifts.
     pub held: bool,
+    /// The backend is Metal. A merged structure's matrices are then written
+    /// as Metal reads them (`matrix_bytes`).
+    pub metal: bool,
 }
 
 /// On a door's model root. Its meshes get structures as a placeable's do.
@@ -503,9 +498,10 @@ impl Plugin for RayStructuresPlugin {
             .is_some_and(|adapter| Backends::from(adapter.backend) == Backends::METAL);
         let queries = RayQueries {
             offered,
-            available: offered && !metal && asked() != Some(false),
+            available: offered && asked() != Some(false),
             traced: false,
             held: false,
+            metal,
         };
         AVAILABLE.store(queries.available, Ordering::Relaxed);
         info!(
@@ -1019,6 +1015,24 @@ fn rows(placed: Mat4) -> [f32; 12] {
     out
 }
 
+/// The bytes of a geometry's matrix in a merged structure's transform
+/// buffer. wgpu takes three rows of four floats (`rows`), as Vulkan does.
+/// wgpu 30's Metal backend hands the buffer to Metal as it is, and Metal
+/// reads it as four columns of three floats. So under Metal the matrix is
+/// written as columns, or each geometry stands at a scrambled place and no
+/// ray meets it.
+fn matrix_bytes(rows: [f32; 12], metal: bool) -> [u8; MATRIX_BYTES as usize] {
+    let values = match metal {
+        false => rows,
+        true => std::array::from_fn(|at| rows[(at % 3) * 4 + at / 3]),
+    };
+    let mut bytes = [0; MATRIX_BYTES as usize];
+    for (at, value) in values.into_iter().enumerate() {
+        bytes[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
 /// A placed vertex is already in the world.
 const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
 
@@ -1155,7 +1169,7 @@ fn geometries_per(device: &RenderDevice) -> usize {
 fn merged_parts(
     device: &RenderDevice,
     inputs: &[Input],
-    per: usize,
+    (per, metal): (usize, bool),
     label: &'static str,
 ) -> Vec<Part> {
     inputs
@@ -1164,9 +1178,7 @@ fn merged_parts(
         .map(|(at, chunk)| {
             let mut bytes = Vec::with_capacity(chunk.len() * MATRIX_BYTES as usize);
             for input in chunk {
-                for value in input.placed {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
+                bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
             }
             let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some(label),
@@ -1231,14 +1243,12 @@ fn part_entries<'a>(parts: &'a [Part], inputs: &'a [Input], per: usize) -> Vec<B
 fn merged_one_part(
     device: &RenderDevice,
     inputs: &[Input],
-    base: u32,
+    (base, metal): (u32, bool),
     label: &'static str,
 ) -> Part {
     let mut bytes = Vec::with_capacity(inputs.len() * MATRIX_BYTES as usize);
     for input in inputs {
-        for value in input.placed {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
     }
     let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
         label: Some(label),
@@ -1322,7 +1332,7 @@ fn region_and_chunk(kind: usize, device_per: usize) -> (usize, usize, usize) {
 fn settle_props(
     (merged, kind): (&mut MergedProps, usize),
     props: &[PropDraw],
-    (frame, device_per): (u32, usize),
+    (frame, device_per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue, numbers): (&RenderDevice, &RenderQueue, &Buffer),
 ) -> Vec<(usize, Vec<Input>)> {
@@ -1421,7 +1431,7 @@ fn settle_props(
         }
         if !inputs.is_empty() {
             let base = (from + chunk_idx * chunk_cap) as u32;
-            let part = merged_one_part(device, &inputs, base, label);
+            let part = merged_one_part(device, &inputs, (base, metal), label);
             queue.write_buffer(numbers, u64::from(base) * 4, &written);
             merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
             rebuilt.push((chunk_idx, inputs));
@@ -1461,7 +1471,7 @@ fn settle_props(
             }
             if !inputs.is_empty() {
                 let base = (from + chunk_idx * chunk_cap) as u32;
-                let part = merged_one_part(device, &inputs, base, label);
+                let part = merged_one_part(device, &inputs, (base, metal), label);
                 queue.write_buffer(numbers, u64::from(base) * 4, &written);
                 merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
                 rebuilt.push((chunk_idx, inputs));
@@ -1484,7 +1494,7 @@ fn settle_props(
 fn settle_rooms(
     merged: &mut MergedRooms,
     (rooms, generation): (&[RoomDraw], u64),
-    (frame, per): (u32, usize),
+    (frame, per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue): (&RenderDevice, &RenderQueue),
     surfaces: (&Buffer, &mut Buffer, &mut usize),
@@ -1523,7 +1533,7 @@ fn settle_rooms(
     if merged.built == Some(wanted) || frame.wrapping_sub(merged.since) < STABLE_FRAMES {
         return None;
     }
-    merged.parts = merged_parts(device, &inputs, per, "ray_structures_rooms");
+    merged.parts = merged_parts(device, &inputs, (per, metal), "ray_structures_rooms");
     merged.meshes = rooms.iter().map(|room| room.mesh).collect();
     merged.built = Some(wanted);
 
@@ -1783,7 +1793,7 @@ pub(crate) fn build(
         settle_props(
             (&mut structures.merged_props[kind], kind),
             &props,
-            (frame, per),
+            (frame, per, queries.metal),
             buffers,
             (&device, &queue, &structures.numbers),
         )
@@ -1833,7 +1843,7 @@ pub(crate) fn build(
     let room_inputs = settle_rooms(
         &mut structures.merged_rooms,
         (&rooms, structures.rooms_generation),
-        (frame, per),
+        (frame, per, queries.metal),
         buffers,
         (&device, &queue),
         (

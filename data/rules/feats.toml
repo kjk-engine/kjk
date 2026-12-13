@@ -274,6 +274,21 @@ summary = "Grants +{feats.force_sensitive.points:bare} Force points."
 source = "TSL's description"
 see = "sim::combat::passive::learn"
 
+[war_veteran]
+title = "War Veteran"
+summary = "Grants +{feats.war_veteran.points:bare} Vitality points to the KOTOR 2 player character."
+applies = ["feat:WAR_VETERAN"]
+
+[war_veteran.points]
+name = "War Veteran Points"
+type = "u16"
+value = 25
+unit = "HP"
+range = [0, 500]
+summary = "Grants +{feats.war_veteran.points:bare} Vitality points."
+source = "TSL's description"
+see = "sim::combat::passive::learn"
+
 [force_focus]
 title = "Force Focus"
 summary = "Adds +{feats.force_focus.dc[0]:bare} (Force Focus), +{feats.force_focus.dc[1]:bare} (Advanced), or +{feats.force_focus.dc[2]:bare} (Mastery) to Force power save DCs in KOTOR 1, and +{feats.force_focus.dc_tsl[0]:bare}, +{feats.force_focus.dc_tsl[1]:bare}, or +{feats.force_focus.dc_tsl[2]:bare} in KOTOR 2. Only your highest rank applies."

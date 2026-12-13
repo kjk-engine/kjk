@@ -30,7 +30,13 @@ pub mod mod_sync;
 pub mod netem;
 #[cfg(feature = "probes")]
 pub mod probes;
+#[cfg(feature = "relay")]
+pub mod relay_peer;
+#[cfg(all(feature = "probes", feature = "relay"))]
+pub mod relay_probes;
 pub mod session;
+#[cfg(feature = "relay")]
+pub mod stun;
 pub mod wire;
 mod worker;
 
@@ -69,6 +75,9 @@ pub enum Peer {
     Local(u32),
     /// A player's Steam ID (`io::Steam`).
     Steam(u64),
+    /// A player reached by join-code relay (`io::Relay`): sequential guest ID
+    /// on the host, or packed room code on a guest.
+    Relay(u64),
 }
 
 impl std::fmt::Display for Peer {
@@ -77,12 +86,22 @@ impl std::fmt::Display for Peer {
             Peer::Addr(address) => address.fmt(f),
             Peer::Local(index) => write!(f, "local {index}"),
             Peer::Steam(id) => f.write_str(&steam_address(*id)),
+            Peer::Relay(id) => match decode_relay_code(*id) {
+                Some(code) => f.write_str(&relay_code_address(&code)),
+                None => write!(f, "relay:{id}"),
+            },
         }
     }
 }
 
 /// The prefix of a Steam ID written as an address.
 const STEAM_PREFIX: &str = "steam:";
+/// The prefix of a relay join code written as an address.
+const RELAY_CODE_PREFIX: &str = "code:";
+/// Unambiguous 31-character alphabet used for 6-character join codes (`XXX-XXX`).
+pub const RELAY_CODE_ALPHABET: &str = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
+/// High tag byte distinguishing packed room codes from sequential guest IDs.
+const PACKED_CODE_TAG: u8 = b'R';
 
 /// A Steam ID as an address a player types or Steam hands over.
 pub fn steam_address(id: u64) -> String {
@@ -96,6 +115,72 @@ pub fn parse_steam(address: &str) -> Option<u64> {
         .parse()
         .ok()
         .filter(|&id| id != 0)
+}
+
+/// A join code formatted as a `code:XXX-XXX` address.
+pub fn relay_code_address(code: &str) -> String {
+    format!("{RELAY_CODE_PREFIX}{code}")
+}
+
+/// Parses either `code:XXX-XXX` / `code:XXXXXX` (case-insensitive) or a bare
+/// hyphenated join code `XXX-XXX` into its canonical uppercase `XXX-XXX` form.
+pub fn parse_relay_code(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    let (explicit, rest) = if trimmed
+        .as_bytes()
+        .get(..5)
+        .is_some_and(|p| p.eq_ignore_ascii_case(RELAY_CODE_PREFIX.as_bytes()))
+    {
+        (true, trimmed[5..].trim())
+    } else {
+        (false, trimmed)
+    };
+
+    if !explicit {
+        // Require the `XXX-XXX` hyphenated form when unprefixed so plain 6-char
+        // hostnames or Steam friend names are never misread as join codes.
+        let bytes = rest.as_bytes();
+        if bytes.len() != 7 || bytes[3] != b'-' {
+            return None;
+        }
+    }
+
+    let cleaned: String = rest
+        .chars()
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .map(|c| c.to_ascii_uppercase())
+        .collect();
+    if cleaned.len() != 6 || !cleaned.chars().all(|c| RELAY_CODE_ALPHABET.contains(c)) {
+        return None;
+    }
+    Some(format!("{}-{}", &cleaned[..3], &cleaned[3..]))
+}
+
+/// Packs a canonical `XXX-XXX` join code into a `Peer::Relay` `u64` identifier.
+pub fn encode_relay_code(input: &str) -> Option<u64> {
+    let code = parse_relay_code(input)?;
+    let raw: Vec<u8> = code.bytes().filter(|&b| b != b'-').collect();
+    if raw.len() != 6 {
+        return None;
+    }
+    let mut bytes = [0u8; 8];
+    bytes[0..6].copy_from_slice(&raw);
+    bytes[7] = PACKED_CODE_TAG;
+    Some(u64::from_le_bytes(bytes))
+}
+
+/// Unpacks a `Peer::Relay` identifier back into its canonical `XXX-XXX` code,
+/// returning `None` for host-assigned sequential guest IDs (`1, 2, ...`).
+pub fn decode_relay_code(id: u64) -> Option<String> {
+    let bytes = id.to_le_bytes();
+    if bytes[7] != PACKED_CODE_TAG || bytes[6] != 0 {
+        return None;
+    }
+    let raw = std::str::from_utf8(&bytes[0..6]).ok()?;
+    if !raw.chars().all(|c| RELAY_CODE_ALPHABET.contains(c)) {
+        return None;
+    }
+    Some(format!("{}-{}", &raw[..3], &raw[3..]))
 }
 
 /// One datagram received, stamped with when it arrived (as close to the

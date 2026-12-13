@@ -475,7 +475,9 @@ fn mark(
     // A blade's hits on bodies, new this frame.
     for snapshot in &presented.1 {
         for entity in &snapshot.entities {
-            let Some(f) = entity.fighter else { continue };
+            let Some(f) = entity.fighter.as_ref() else {
+                continue;
+            };
             for event in f.events.iter().flatten() {
                 let blade = matches!(event.weapon, Some(Delivery::Saber(_) | Delivery::Melee));
                 let struck = matches!(

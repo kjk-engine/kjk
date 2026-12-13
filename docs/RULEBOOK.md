@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `57c7105b45dcb459`.
+Edition `ccf51314bf34882b`.
 
 ## Contents
 
@@ -55,6 +55,7 @@ Edition `57c7105b45dcb459`.
   - [Skill Feats](#feats-skills)
   - [Toughness](#feats-toughness)
   - [Force Sensitive](#feats-force-sensitive)
+  - [War Veteran](#feats-war-veteran)
   - [Force Focus](#feats-force-focus)
   - [Feat Attacks for Ranged Weapons](#feats-specials)
   - [Sneak Attack](#feats-sneak-attack)
@@ -2173,6 +2174,16 @@ Grants +40 Force points once when learned.
 <a id="feats-force-sensitive-points"></a>**Force Sensitive Points** = **40 FP** · `feats.force_sensitive.points`
 
 Grants +40 Force points.
+
+<sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
+
+### <a id="feats-war-veteran"></a>War Veteran
+
+Grants +25 Vitality points to the KOTOR 2 player character.
+
+<a id="feats-war-veteran-points"></a>**War Veteran Points** = **25 HP** · `feats.war_veteran.points`
+
+Grants +25 Vitality points.
 
 <sub>Source: TSL's description. Code: `sim::combat::passive::learn`.</sub>
 
@@ -6847,7 +6858,15 @@ When a path becomes shorter than 1 meters, the creature stops trying and stays w
 
 A character with Force Camouflage and no ranks in Stealth counts as having 1 rank.
 
-<sub>Source: TSL's executable. Code: `sim::script::Engine::skill_rank`.</sub>
+<sub>Source: TSL's executable. Code: `sim::stealth::rank_with_rules`.</sub>
+
+<a id="force-routines-camouflage-bonus"></a>**Force Camouflage Stealth Bonus** = **4 points / 8 points** (`4 / 8 points`) · `force.routines.camouflage_bonus`
+
+Improved **4 points** · Master **8 points**
+
+Improved Force Camouflage adds +4 to Stealth and Master Force Camouflage adds +8. Only the highest rank applies.
+
+<sub>Source: TSL's descriptions. Code: `sim::stealth::rank_with_rules`.</sub>
 
 <a id="force-routines-shot-grace-ms"></a>**Cutscene Shot Delay** = **0.2 seconds** (`200 ms`) · `force.routines.shot_grace_ms`
 
