@@ -450,8 +450,9 @@ pub struct WorkbenchView {
 
 /// An item the workbench may make: its table's row, the item, its tab
 /// (the table's `group`: armour, ranged, melee, lightsaber, other), its
-/// price, whether the maker's skill reaches it, the skill and the maker's
-/// total in it ("Repair: 5"), how many the party carries.
+/// price, whether the maker's skill reaches it, the skill with both the
+/// maker's rank and the required rank ("Repair: 5 / 12"), how many the party
+/// carries.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeView {
