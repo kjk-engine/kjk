@@ -50,7 +50,7 @@ const DIR_ANGLES_RAD: [f32; DIR_COUNT] = [
 ];
 
 /// Time constant (seconds) easing overall directional locomotion weight in/out.
-const EASE_S: f32 = 0.16;
+const EASE_S: f32 = 0.18;
 /// Speed thresholds (m/s) for idle -> walk -> run blending.
 const MOVE_SPEED_MPS: f32 = 0.25;
 const WALK_SPEED_MPS: f32 = 2.1;
@@ -609,7 +609,11 @@ impl FloorGuard {
         });
     }
 
-    fn enforce(&self, transforms: &mut impl Transforms) {
+    fn enforce(&self, weight: f32, transforms: &mut impl Transforms) {
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-4 {
+            return;
+        }
         let mut min_sole = f32::INFINITY;
         for (chain, rest_ankle_z, rest_rot) in &self.feet {
             let mut pos = Vec3::ZERO;
@@ -641,7 +645,7 @@ impl FloorGuard {
                 parent_rot = (parent_rot * tr.rotation).normalize();
             }
         }
-        let lift_local = parent_rot.inverse() * Vec3::new(0.0, 0.0, -min_sole);
+        let lift_local = parent_rot.inverse() * Vec3::new(0.0, 0.0, -min_sole * w);
         transforms.set(self.pelvis, |now| {
             let mut next = *now;
             next.translation += lift_local;
@@ -1033,7 +1037,7 @@ impl FootLock {
             let mut contact_sole_z = 1.0f32;
             let mut foot_in_swing = false;
 
-            if active_weight <= 0.05 {
+            if active_weight <= 0.12 {
                 // Smoothly ease any residual pin out instead of skipping IK on
                 // frame 1 (prevents 1-frame leg snap on sudden stop or yield).
                 pin.locked = false;
@@ -1515,7 +1519,7 @@ impl DirLoco {
 
         let fast = motion.speed >= WALK_SPEED_MPS * 1.15;
         let dir_alpha = if dt > 0.0 {
-            1.0 - (-dt / 0.06).exp()
+            1.0 - (-dt / 0.075).exp()
         } else {
             1.0
         };
@@ -1535,7 +1539,7 @@ impl DirLoco {
                     d_ang.abs()
                 };
             }
-            let max_d_ang = 540.0_f32.to_radians() * dt.max(1e-3);
+            let max_d_ang = 450.0_f32.to_radians() * dt.max(1e-3);
             self.rel_dir =
                 wrap_rad(self.rel_dir + (d_ang * dir_alpha).clamp(-max_d_ang, max_d_ang));
         }
@@ -1733,8 +1737,13 @@ impl DirLoco {
             let covered_speed = (stride * cps).max(0.15);
             let raw_stride = (axis_speed / covered_speed).clamp(0.85, 1.32);
             self.stride_scale += (raw_stride - self.stride_scale) * speed_alpha;
-        } else {
-            self.cadence_cps = 0.0;
+        } else if dt > 0.0 {
+            self.cadence_cps *= 1.0 - speed_alpha;
+            if self.move_share > 0.02 && self.cadence_cps > 0.05 {
+                self.phase = (self.phase + self.cadence_cps * dt).rem_euclid(1.0);
+            } else {
+                self.cadence_cps = 0.0;
+            }
             self.stride_scale += (1.0 - self.stride_scale) * speed_alpha;
         }
         if let Some(idle) = &self.idle {
@@ -1933,7 +1942,7 @@ impl DirLoco {
             }
         }
         if let Some(guard) = &self.floor_guard {
-            guard.enforce(transforms);
+            guard.enforce(1.0, transforms);
         }
         if let Some(lock) = &mut self.foot_lock {
             let turn_lock_w = if self.turn_step.is_some() {
@@ -1945,12 +1954,12 @@ impl DirLoco {
                 root_world,
                 root_yaw_rad,
                 self.last_dt,
-                (self.weight * self.move_share).max(turn_lock_w),
+                (self.weight * self.weight * self.move_share).max(turn_lock_w),
                 transforms,
             );
         }
         if let Some(guard) = &self.floor_guard {
-            guard.enforce(transforms);
+            guard.enforce(1.0, transforms);
         }
     }
 
@@ -1961,7 +1970,7 @@ impl DirLoco {
             return;
         }
         if let Some(guard) = &self.floor_guard {
-            guard.enforce(transforms);
+            guard.enforce(1.0, transforms);
         }
     }
 
