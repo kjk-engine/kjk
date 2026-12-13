@@ -2,7 +2,8 @@
 //! flora file lists them (the section "The flora system" of
 //! `docs/research/2026-12-12-youtube-grass-technique.md`).
 //!
-//! Each area may have one file, `<KJK_REMASTER>/flora/<area>.toml`. It names
+//! Each area may have one file, `flora/<area>.toml` in a mod folder of the
+//! profile (`LevelData::flora_roots`). It names
 //! the sheet of plant pictures, the kinds of plant cut from it, and the
 //! layers: per layer its plants, their size, its density per Grass Density
 //! setting, where it grows (the walkmesh's grass faces, or the room meshes
@@ -265,10 +266,18 @@ fn file_of(root: &Path, area: &str, variant: Option<&str>) -> Option<PathBuf> {
 impl Flora {
     /// The flora of area `area` (its resref), at the Grass Density setting
     /// `density` (1 Normal, 2 Dense, 4 Very Dense), or `None` when the area
-    /// has no file or the remaster is off. A file that does not read is
-    /// logged and drawn as KOTOR's grass.
-    pub fn for_area(area: &str, density: f32) -> Option<Flora> {
-        let root = crate::look_file::root()?;
+    /// has no file. The file is read from the latest of the profile's mod
+    /// folders that has one (`LevelData::flora_roots`). A file that does
+    /// not read is logged and drawn as KOTOR's grass.
+    pub fn for_area(
+        level_data: &crate::level_data::LevelData,
+        area: &str,
+        density: f32,
+    ) -> Option<Flora> {
+        let root = level_data
+            .flora_roots
+            .get(&area.to_ascii_lowercase())?
+            .as_path();
         // Through `live_env`, so the perf server can switch it with a reload.
         let variant = crate::live_env::var("KJK_FLORA_VARIANT").filter(|v| !v.is_empty());
         let file = file_of(root, area, variant.as_deref())?;

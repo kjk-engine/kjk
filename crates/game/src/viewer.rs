@@ -3366,12 +3366,12 @@ pub fn module_scene_with(
         grass.as_ref().is_some_and(|drawn| !drawn.missing_texture) && !grassy.is_empty();
     // The area's flora file (`flora`), or a prototype shape for a test.
     let flora = has_grass
-        .then(|| crate::flora::Flora::for_area(&area.resref, crate::grass_blades::setting()))
+        .then(|| crate::flora::Flora::for_area(&level_data, &area.resref, crate::grass_blades::setting()))
         .flatten();
     let prototype = has_grass
         && flora.is_none()
-        && grass_placing
-            .is_some_and(|placing| crate::grass_blades::density(&placing.texture).is_some());
+        && grass_placing.is_some()
+        && crate::grass_blades::density().is_some();
     // The shaped grass chooses its plants by the walkmesh of every room.
     let shaped_grass = flora.is_some() || prototype;
     let room_results = par_map(&area.rooms, |room| {
@@ -3408,7 +3408,7 @@ pub fn module_scene_with(
                     }
                     Some((blades, layer))
                 } else if prototype {
-                    crate::grass_blades::density(&placing.texture).map(|factor| {
+                    crate::grass_blades::density().map(|factor| {
                         let blades = asset_odyssey::grass::denser_tufts(
                             &faces,
                             placing,

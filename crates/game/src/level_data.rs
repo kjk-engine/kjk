@@ -238,6 +238,12 @@ pub struct LevelData {
     map_provider: Option<Arc<map_build::MapProvider>>,
     /// Diagnostics noted while reading solid Jedi Academy prop meshes.
     pub notes: Vec<String>,
+    /// The latest mod folder that holds a flora file for each area
+    /// (`flora/<area>.toml`, `flora::Flora::for_area`), keyed by lowercase
+    /// area name. A flora file names its sheet of plant pictures by a path
+    /// inside its mod, so only a mod folder on disk is read. A packed mod's
+    /// flora is not read yet.
+    pub flora_roots: BTreeMap<String, PathBuf>,
     /// Explicit Jedi Academy install supplied when opening this install.
     ja_install: Option<vfs::Install>,
     /// Lazily opened `JaStack` for `ja_install`, cached for the install's
@@ -267,6 +273,7 @@ impl LevelData {
         let mut cut_layers: BTreeMap<String, Vec<(String, CutFile)>> = BTreeMap::new();
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();
         let mut bake_layers: BTreeMap<String, Vec<(String, BakeSource)>> = BTreeMap::new();
+        let mut flora_roots: BTreeMap<String, PathBuf> = BTreeMap::new();
 
         for solved in solved_mods {
             let mod_id = solved.manifest.id.clone();
@@ -347,6 +354,21 @@ impl LevelData {
                 let kinds = KindsFile::parse(&text)
                     .map_err(|err| format!("mod {mod_id:?}: {rel}: {err}"))?;
                 kind_layers.push((mod_id.clone(), kinds));
+            }
+
+            // `flora/<area>.toml`, and its test variants
+            // `flora/<area>.<variant>.toml`. A later mod's file wins.
+            if let ModSource::Dir(root) = &source {
+                for rel in source.list_subdir("flora", "toml")? {
+                    let Some(area) = rel
+                        .strip_prefix("flora/")
+                        .and_then(|name| name.split('.').next())
+                        .filter(|area| !area.is_empty() && !area.contains('/'))
+                    else {
+                        continue;
+                    };
+                    flora_roots.insert(area.to_ascii_lowercase(), root.clone());
+                }
             }
 
             // `bakes/<module>/`
@@ -463,6 +485,7 @@ impl LevelData {
             ja_level_digests: BTreeMap::new(),
             map_provider: None,
             notes: Vec::new(),
+            flora_roots,
             ja_install: ja.cloned(),
             ja_stack: Arc::new(OnceLock::new()),
         };
