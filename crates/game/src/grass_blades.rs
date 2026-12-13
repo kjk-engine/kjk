@@ -846,8 +846,13 @@ impl Shapes {
                     let Some(own_art) = picture(file) else {
                         continue;
                     };
-                    let mean = art_mean(&own_art);
-                    let colour = tint_of(mean, kind.pastel);
+                    // A piece that lies on the ground keeps its own colour
+                    // and takes the floor's (`floor`), not the grass's.
+                    let colour = if *lie {
+                        Vec3::ONE
+                    } else {
+                        tint_of(art_mean(&own_art), kind.pastel)
+                    };
                     // Across and up are shares of the mesh's height, which
                     // grows with the tuft's size.
                     let tall = height_m * kind.scale / quad.max(0.1);
@@ -1454,7 +1459,10 @@ pub fn place_fields(
     let mut path = PointGrid(Default::default());
     let mut walkable = PointGrid(Default::default());
     let mut gate = PointGrid(Default::default());
-    let mut grassy = PointGrid(Default::default());
+    // The track's exact edges: the bare ground's triangles, and the edges
+    // of grass and obstacle faces (`track_field`).
+    let mut edges_of = SegmentGrid::default();
+    let mut bare_faces = SegmentGrid::default();
     let mut walkmesh = FaceGrid::default();
     for (material, corners) in faces {
         let ground = ground_of(surfaces, *material);
@@ -1476,7 +1484,6 @@ pub fn place_fields(
             Ground::Water => Some(&mut water),
             Ground::Obstacle => Some(&mut obstacle),
             Ground::Path => Some(&mut path),
-            Ground::Grass => Some(&mut grassy),
             _ => None,
         };
         if let Some(grid) = grid {
@@ -1484,6 +1491,15 @@ pub fn place_fields(
                 grid.add_segment(flat[i], flat[(i + 1) % 3]);
             }
             grid.add((flat[0] + flat[1] + flat[2]) / 3.0);
+        }
+        match ground {
+            Ground::Grass | Ground::Obstacle => {
+                for i in 0..3 {
+                    edges_of.add(flat[i], flat[(i + 1) % 3]);
+                }
+            }
+            Ground::Path => bare_faces.add_triangle(flat),
+            _ => {}
         }
         if *material == DRAWN_WATER {
             continue;
@@ -1510,6 +1526,7 @@ pub fn place_fields(
     for (count, a, b) in edges.values() {
         if *count == 1 {
             obstacle.add_segment(*a, *b);
+            edges_of.add(*a, *b);
         }
     }
     let mut zones: Vec<Vec<Vec2>> = Vec::new();
@@ -1536,7 +1553,7 @@ pub fn place_fields(
         .flat_map(|blades| blades.tufts.iter())
         .map(|tuft| Vec2::new(tuft.position[0], tuft.position[1]))
         .collect();
-    let track = track_field(&all, &grassy, &obstacle, &path);
+    let track = track_field(&all, &edges_of, &bare_faces);
     for patch in patches.iter_mut() {
         let Some(blades) = patch.blades.as_mut() else {
             continue;
@@ -1598,6 +1615,67 @@ pub fn place_fields(
     }
 }
 
+/// Segments and triangles seen from above, by the cells of a 2 m grid they
+/// reach: the exact edges and the bare ground of the track (`track_field`).
+#[derive(Default)]
+struct SegmentGrid {
+    segments: std::collections::HashMap<(i32, i32), Vec<(Vec2, Vec2)>>,
+    triangles: std::collections::HashMap<(i32, i32), Vec<[Vec2; 3]>>,
+}
+
+impl SegmentGrid {
+    const CELL_M: f32 = 2.0;
+
+    fn cells(low: Vec2, high: Vec2) -> impl Iterator<Item = (i32, i32)> {
+        let c = |v: f32| (v / Self::CELL_M).floor() as i32;
+        let (lx, hx, ly, hy) = (c(low.x), c(high.x), c(low.y), c(high.y));
+        let big = (hx - lx + 1) * (hy - ly + 1) > 4096;
+        (lx..=hx)
+            .flat_map(move |x| (ly..=hy).map(move |y| (x, y)))
+            .filter(move |_| !big)
+    }
+
+    fn add(&mut self, a: Vec2, b: Vec2) {
+        for cell in Self::cells(a.min(b), a.max(b)) {
+            self.segments.entry(cell).or_default().push((a, b));
+        }
+    }
+
+    fn add_triangle(&mut self, t: [Vec2; 3]) {
+        for cell in Self::cells(t[0].min(t[1]).min(t[2]), t[0].max(t[1]).max(t[2])) {
+            self.triangles.entry(cell).or_default().push(t);
+        }
+    }
+
+    /// The distance to the nearest segment, at most `most`.
+    fn nearest_within(&self, p: Vec2, most: f32) -> f32 {
+        let mut best = most;
+        for cell in Self::cells(p - Vec2::splat(most), p + Vec2::splat(most)) {
+            for (a, b) in self.segments.get(&cell).into_iter().flatten() {
+                let ab = *b - *a;
+                let t = ((p - *a).dot(ab) / ab.length_squared().max(1e-9)).clamp(0.0, 1.0);
+                best = best.min(p.distance(*a + ab * t));
+            }
+        }
+        best
+    }
+
+    /// Whether a triangle lies under `p`.
+    fn inside(&self, p: Vec2) -> bool {
+        let cell = (
+            (p.x / Self::CELL_M).floor() as i32,
+            (p.y / Self::CELL_M).floor() as i32,
+        );
+        self.triangles.get(&cell).is_some_and(|list| {
+            list.iter().any(|[a, b, c]| {
+                let side = |u: Vec2, v: Vec2| (v - u).perp_dot(p - u);
+                let (d1, d2, d3) = (side(*a, *b), side(*b, *c), side(*c, *a));
+                !((d1 < 0.0 || d2 < 0.0 || d3 < 0.0) && (d1 > 0.0 || d2 > 0.0 || d3 > 0.0))
+            })
+        })
+    }
+}
+
 /// The side (metres) of the cells of `TrackField`.
 const TRACK_CELL_M: f32 = 0.5;
 /// How far (metres) `TrackField` looks for the middle line of bare ground.
@@ -1622,18 +1700,14 @@ impl TrackField {
 }
 
 /// The distance from the middle line of the bare ground at each of
-/// `points`' cells. A cell's edge distance is how far it lies from grass,
-/// an obstacle or the walkmesh's edge, or 0 when it is not on bare ground
-/// (`path` within one cell). The middle line is where that distance peaks.
+/// `points`' cells. A cell's edge distance is how far it lies from the
+/// nearest edge of a grass or obstacle face or the walkmesh's open edge
+/// (`edges`), or 0 when its middle is not on a bare ground triangle
+/// (`bare`). The middle line is where that distance peaks.
 /// A cell's track value is the highest edge distance within
 /// `TRACK_REACH_M`, less its own: on a corridor of bare ground, the
 /// distance to its middle line.
-fn track_field(
-    points: &[Vec2],
-    grassy: &PointGrid,
-    obstacle: &PointGrid,
-    path: &PointGrid,
-) -> TrackField {
+fn track_field(points: &[Vec2], edges: &SegmentGrid, bare: &SegmentGrid) -> TrackField {
     let reach = (TRACK_REACH_M / TRACK_CELL_M).ceil() as i32;
     let mut wanted: std::collections::HashSet<(i32, i32)> = Default::default();
     for p in points {
@@ -1657,12 +1731,8 @@ fn track_field(
         .iter()
         .map(|&c| {
             let p = middle(c);
-            let bare = path.nearest_within(p, TRACK_CELL_M) < TRACK_CELL_M;
-            let e = if bare {
-                let most = TRACK_REACH_M + 0.5;
-                grassy
-                    .nearest_within(p, most)
-                    .min(obstacle.nearest_within(p, most))
+            let e = if bare.inside(p) {
+                edges.nearest_within(p, TRACK_REACH_M + 0.5)
             } else {
                 0.0
             };
@@ -1970,6 +2040,26 @@ pub fn ranked(values: &[f32]) -> Vec<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn track_is_the_distance_from_the_middle_of_a_path() {
+        // A bare path 4 m wide along x, between two edges of grass.
+        let (mut edges, mut bare) = (SegmentGrid::default(), SegmentGrid::default());
+        let corner = |x: f32, y: f32| Vec2::new(x, y);
+        bare.add_triangle([corner(0.0, 0.0), corner(20.0, 0.0), corner(20.0, 4.0)]);
+        bare.add_triangle([corner(0.0, 0.0), corner(20.0, 4.0), corner(0.0, 4.0)]);
+        edges.add(corner(0.0, 0.0), corner(20.0, 0.0));
+        edges.add(corner(0.0, 4.0), corner(20.0, 4.0));
+        let points = [corner(10.1, 2.1), corner(10.1, 0.6), corner(10.1, -1.0)];
+        let field = track_field(&points, &edges, &bare);
+        assert!(field.at(points[0]) < 0.3, "{}", field.at(points[0]));
+        assert!(
+            (field.at(points[1]) - 1.0).abs() < 0.3,
+            "{}",
+            field.at(points[1])
+        );
+        assert_eq!(field.at(points[2]), FIELD_REACH_M);
+    }
 
     /// The rules of Dxun's plants as they were written in code before the
     /// flora files (commit 400675a92), to check that Dxun's file gives the
