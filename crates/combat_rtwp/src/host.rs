@@ -199,4 +199,47 @@ impl<'a> Host<'a> {
             Err(code) => code,
         }
     }
+
+    /// Consumes a grenade item and starts its throw animation without spawning
+    /// the ballistic projectile yet.
+    pub fn start_grenade_throw(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        release_ms: u16,
+    ) -> i32 {
+        if self.inner.is_paused() {
+            return SIM_ERR_PAUSED_FORBIDDEN;
+        }
+        match self
+            .inner
+            .start_grenade_throw(actor, target, item_id, spell_row, release_ms)
+        {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
+
+    /// Spawns a ballistic thrown grenade projectile from `actor` toward
+    /// `target`, using `target_pos_m` when the target is absent.
+    pub fn lob_grenade(
+        &mut self,
+        actor: u32,
+        target: u32,
+        target_pos_m: [f32; 3],
+        spell_row: u16,
+    ) -> i32 {
+        if self.inner.is_paused() {
+            return SIM_ERR_PAUSED_FORBIDDEN;
+        }
+        match self
+            .inner
+            .lob_grenade(actor, target, target_pos_m, spell_row)
+        {
+            Ok(()) => 0,
+            Err(code) => code,
+        }
+    }
 }

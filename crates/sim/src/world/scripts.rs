@@ -620,6 +620,17 @@ pub(super) fn scripts(
         }
     }
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
+        // Run power hooks on scriptless or arena casts (such as Classic casts
+        // and shaped mod powers) even when no module script library is loaded.
+        if !hooks.power.is_empty() && !shaped.0.is_empty() {
+            crate::hooks::run_power(
+                &hooks.power,
+                &shaped.0,
+                |_| true,
+                &mut scripts.state,
+                clock.time_ms,
+            );
+        }
         return;
     };
     let scripts = &mut *scripts;

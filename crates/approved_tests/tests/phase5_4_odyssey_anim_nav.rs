@@ -144,24 +144,27 @@ struct ArcGroundNavMod(Arc<GroundNavMod>);
 
 impl ModHooks for ArcGroundNavMod {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks {
+        Hooks {
             sim_modes: self.0.specs.clone(),
             ..Hooks::default()
-        };
-        let key = HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        };
-        hooks
-            .combat_tick
-            .insert(key, Box::new(CmdEmitter(Arc::clone(&self.0))))
-            .unwrap();
-        hooks
-            .mode_change
-            .insert(key, Box::new(ModeRecorder(Arc::clone(&self.0))))
-            .unwrap();
-        hooks
+        }
+    }
+
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        let spec = self.0.specs[0];
+        approved_tests::single_sim_v7_mode_registry(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("test.ground_nav", "0.1.0")
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable),
+            Some(Arc::new(CmdEmitter(Arc::clone(&self.0)))),
+            Some(Arc::new(ModeRecorder(Arc::clone(&self.0)))),
+        )
     }
 
     fn digest(&self) -> [u8; 32] {
@@ -860,9 +863,9 @@ fn combat_exchange_replication_roundtrip_expiry_and_first_party_hash_invariance(
         "all combat exchanges must expire cleanly after duration_ms"
     );
 
-    // 7. Classic grenade throw (`spell_row: 87`) stages a ballistic `Bolt` at
-    //    the `throwgren` release moment (`820 ms`) instead of detonating at t=0,
-    //    and a Classic medpac (`spell_row: 64`) updates `pack.last` for audio.
+    // 7. `SimCmdUseConsumable` with a grenade (`spell_row: 87`) emits a
+    //    `GrenadeThrow` exchange and spawns a ballistic `Bolt` projectile,
+    //    and a medpac (`spell_row: 64`) updates `pack.last` for audio.
     mod_impl.push_cmd(ValidatedSimCmd::UseConsumable(SimCmdUseConsumable {
         kind: sim_cmd::USE_CONSUMABLE,
         flags: consumable_flags::FREE_ACTION,
@@ -890,25 +893,13 @@ fn combat_exchange_replication_roundtrip_expiry_and_first_party_hash_invariance(
         "grenade must emit GrenadeThrow exchange"
     );
     assert!(
-        !throw_snap.entities.iter().any(|e| e.missile.is_some()),
-        "grenade bolt must wait for the throwgren release moment (0.82 s)"
+        throw_snap.entities.iter().any(|e| e.missile.is_some()),
+        "UseConsumable grenade must spawn a ballistic Bolt projectile"
     );
     let b_med = throw_snap.get(b).and_then(|e| e.fighter).unwrap();
     assert_eq!(
         b_med.pack.last.0, 64,
         "Classic medpac must stamp pack.last so power_fx plays gui_inject"
-    );
-    let mut saw_grenade_bolt = false;
-    for t in 142..=220 {
-        let s = step_at(&mut world, t, &empty);
-        if s.entities.iter().any(|e| e.missile.is_some()) {
-            saw_grenade_bolt = true;
-            break;
-        }
-    }
-    assert!(
-        saw_grenade_bolt,
-        "grenade must spawn a ballistic Bolt after the throwgren release delay"
     );
 
     // 8. Unlit lightsaber must never report `weapon_drawn = true` even if

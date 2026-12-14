@@ -191,10 +191,6 @@ pub struct Hooks {
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
     pub motion: HookList<dyn MotionHook>,
-    /// Authority-only combat tick hooks (`kjk_combat_tick`, ABI v7, PR 5.2).
-    pub combat_tick: HookList<dyn CombatTickHook>,
-    /// Authority-only mode switch hooks (`kjk_on_mode_change`, ABI v7, PR 5.2).
-    pub mode_change: HookList<dyn ModeChangeHook>,
     /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
     /// namespaces and runtime setting lookups (PR 5.2).
     pub mod_ids: std::collections::BTreeMap<u32, String>,
@@ -269,8 +265,6 @@ impl Hooks {
             && self.action.is_empty()
             && self.component_tick.is_empty()
             && self.motion.is_empty()
-            && self.combat_tick.is_empty()
-            && self.mode_change.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -320,8 +314,7 @@ impl Hooks {
                     let idx = **idx;
                     idx != mod_index_u32
                         && id.eq_ignore_ascii_case(&desc.id)
-                        && !self.combat_tick.keys().any(|k| k.mod_index == idx)
-                        && !self.mode_change.keys().any(|k| k.mod_index == idx)
+                        && registry.by_mod_index(idx).is_none()
                         && !self.action.keys().any(|k| k.mod_index == idx)
                 })
                 .map(|(&idx, _)| idx)

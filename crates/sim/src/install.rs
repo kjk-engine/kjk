@@ -243,6 +243,10 @@ impl SimWorld {
         // combat modes, and mod settings.
         let level = if level.combat_modes().is_empty() && !self.level().combat_modes().is_empty() {
             level.with_combat_modes(self.level().combat_modes().clone())
+        } else if !level.combat_modes().has_builtin_modes()
+            && self.level().combat_modes().has_builtin_modes()
+        {
+            level.with_combat_modes(self.level().combat_modes().builtin_only())
         } else {
             level
         };

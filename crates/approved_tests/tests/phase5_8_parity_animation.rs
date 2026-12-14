@@ -519,20 +519,27 @@ struct Hooked(Arc<NavMod>);
 
 impl ModHooks for Hooked {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks {
+        Hooks {
             sim_modes: self.0.specs.clone(),
             ..Hooks::default()
-        };
-        let key = HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        };
-        hooks
-            .combat_tick
-            .insert(key, Box::new(Emitter(Arc::clone(&self.0))))
-            .unwrap();
-        hooks
+        }
+    }
+
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        let spec = self.0.specs[0];
+        approved_tests::single_sim_v7_mode_registry(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("test.parity_anim", "0.1.0")
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable),
+            Some(Arc::new(Emitter(Arc::clone(&self.0)))),
+            None,
+        )
     }
 
     fn digest(&self) -> [u8; 32] {

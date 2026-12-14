@@ -139,6 +139,30 @@ pub fn use_item(host: &mut Host<'_>, actor: u32, target: u32, item_id: u32, spel
     }))
 }
 
+/// Consumes a grenade item and starts its throw animation without spawning
+/// its ballistic projectile yet.
+pub fn start_grenade_throw(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    item_id: u32,
+    spell_row: u16,
+    release_ms: u16,
+) -> i32 {
+    host.start_grenade_throw(actor, target, item_id, spell_row, release_ms)
+}
+
+/// Spawns a ballistic thrown grenade projectile from `actor` toward `target`.
+pub fn lob_grenade(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    target_pos_m: [f32; 3],
+    spell_row: u16,
+) -> i32 {
+    host.lob_grenade(actor, target, target_pos_m, spell_row)
+}
+
 /// Sets mine kit `item_id` for `actor` at `point_m` (actor's position when `flags == 0`).
 pub fn lay_mine(host: &mut Host<'_>, actor: u32, item_id: u32, point_m: [f32; 3]) -> i32 {
     host.emit(ValidatedSimCmd::LayMine(SimCmdLayMine {

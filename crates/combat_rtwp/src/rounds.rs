@@ -9,8 +9,8 @@
 
 use mod_abi::NO_ID;
 use mod_abi::sim_v7::{
-    SimActorSummary, SimCmdDealCombatBlow, actor_flags, blow_flags, cc_flags, combatant_flags,
-    exchange_flags, feedback_kind, relation, sim_cmd,
+    ConsumableEntry, SimActorSummary, SimCmdDealCombatBlow, actor_flags, blow_flags, cc_flags,
+    combatant_flags, consumable_kind, exchange_flags, feedback_kind, relation, sim_cmd,
 };
 use sim_core::hooks::ValidatedSimCmd;
 
@@ -20,7 +20,15 @@ use crate::cmd;
 use crate::d20::{self, Mitigation, RoundInput, Side, outcome};
 use crate::feats;
 use crate::host::Host;
-use crate::state::{self, ActorState, Blow, MOST_BLOWS, Slot, blow_bits, flags, kind, slot_flags};
+use crate::state::{
+    self, ActorState, Blow, MOST_BLOWS, PendingGrenade, Slot, blow_bits, flags, kind, slot_flags,
+};
+
+/// Release timing in milliseconds of KOTOR's `throwgren` animation clip.
+pub const GRENADE_RELEASE_MS: u64 = 820;
+
+/// Crowd-control bits that cancel a pending grenade throw before release.
+const GRENADE_CANCEL_CC: u32 = HELPLESS | cc_flags::FEAR;
 
 /// A character who is stunned, paralyzed, asleep, knocked down, held or
 /// choked starts no round.
@@ -88,6 +96,15 @@ fn step(
     let party = side & combatant_flags::PARTY != 0;
     let player = side & combatant_flags::PLAYER_CONTROLLED != 0;
     st.set(flags::RESUMED_NOW, false);
+
+    if let Some(pending) = st.pending_grenade {
+        if me.life != 0 || me.cc_flags & GRENADE_CANCEL_CC != 0 {
+            st.pending_grenade = None;
+        } else if cx.now >= pending.due_ms {
+            st.pending_grenade = None;
+            cmd::lob_grenade(host, id, pending.target, pending.at(), pending.spell_row);
+        }
+    }
 
     // Trigger 2: Party Member Downed / Dead.
     if me.life != 0 {
@@ -190,7 +207,7 @@ fn step(
         st.blows_len = 0;
         return;
     }
-    use_free_item(host, id, st);
+    use_free_item(host, cx.now, id, st);
 
     let round_ms = host.rules().round_ms;
     if st.has(flags::IN_ROUND) {
@@ -226,7 +243,7 @@ fn step(
         if target_gone {
             st.next_round_ms = st.next_round_ms.min(cx.now + 250);
         }
-        use_free_item(host, id, st);
+        use_free_item(host, cx.now, id, st);
     }
     if cx.now < st.next_round_ms || me.cc_flags & HELPLESS != 0 {
         return;
@@ -234,10 +251,43 @@ fn step(
     start_round(host, cx, id, side, me, others, st);
 }
 
+/// Triggers a consumable use for `actor`, staging grenades for their release
+/// moment and applying other consumables immediately.
+pub(crate) fn trigger_consumable(
+    host: &mut Host<'_>,
+    now: u64,
+    actor: u32,
+    target: u32,
+    item: ConsumableEntry,
+    st: &mut ActorState,
+) -> i32 {
+    if item.kind == consumable_kind::GRENADE {
+        let status = cmd::start_grenade_throw(
+            host,
+            actor,
+            target,
+            item.item_id,
+            item.spell_row,
+            GRENADE_RELEASE_MS as u16,
+        );
+        if status == 0 {
+            let target_pos_m = host.summary(target).map_or([0.0; 3], |s| s.pos_m);
+            st.pending_grenade = Some(PendingGrenade {
+                due_ms: now + GRENADE_RELEASE_MS,
+                target,
+                spell_row: item.spell_row,
+                at_bits: target_pos_m.map(f32::to_bits),
+            });
+        }
+        return status;
+    }
+    cmd::use_item(host, actor, target, item.item_id, item.spell_row)
+}
+
 /// Uses an item from the inventory screen at once, if the character has
 /// not used one in this round yet. Otherwise the item waits for the next
 /// round.
-fn use_free_item(host: &mut Host<'_>, id: u32, st: &mut ActorState) {
+fn use_free_item(host: &mut Host<'_>, now: u64, id: u32, st: &mut ActorState) {
     let Some(slot) = st.front() else {
         return;
     };
@@ -254,7 +304,7 @@ fn use_free_item(host: &mut Host<'_>, id: u32, st: &mut ActorState) {
         slot.target
     };
     if let Some(item) = host.find_consumable(id, slot.row as u8, slot.item_id) {
-        cmd::use_item(host, id, target, item.item_id, item.spell_row);
+        trigger_consumable(host, now, id, target, item, st);
         st.set(flags::FREE_ITEM_USED, true);
     } else {
         cmd::log_status(
@@ -1010,10 +1060,10 @@ fn start_round(
             st.pop();
             let item_kind = slot.row as u8;
             if let Some(item) = host.find_consumable(id, item_kind, slot.item_id) {
-                if item_kind == mod_abi::sim_v7::consumable_kind::MINE {
+                if item_kind == consumable_kind::MINE {
                     cmd::lay_mine(host, id, item.item_id, me.pos_m);
                 } else {
-                    cmd::use_item(host, id, target, item.item_id, item.spell_row);
+                    trigger_consumable(host, cx.now, id, target, item, st);
                 }
                 // Using a self-item out of combat (Medpac, Stim, Shield, Mine) must
                 // not enter combat or raise DISENGAGE.

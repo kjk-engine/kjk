@@ -93,6 +93,31 @@ pub trait CombatWorld {
     /// Queues one validated command for the simulation to apply after the call
     /// finishes.
     fn emit(&mut self, cmd: ValidatedSimCmd) -> Result<(), i32>;
+
+    /// Consumes a grenade item and starts its throw animation without spawning
+    /// its ballistic projectile yet.
+    fn start_grenade_throw(
+        &mut self,
+        _actor: u32,
+        _target: u32,
+        _item_id: u32,
+        _spell_row: u16,
+        _release_ms: u16,
+    ) -> Result<(), i32> {
+        Err(mod_abi::wasm::SIM_ERR_NOT_FOUND)
+    }
+
+    /// Spawns a ballistic thrown grenade projectile from `actor` toward
+    /// `target`, using `target_pos_m` when the target is absent.
+    fn lob_grenade(
+        &mut self,
+        _actor: u32,
+        _target: u32,
+        _target_pos_m: [f32; 3],
+        _spell_row: u16,
+    ) -> Result<(), i32> {
+        Err(mod_abi::wasm::SIM_ERR_NOT_FOUND)
+    }
 }
 
 /// Typed component row access over any [`CombatWorld`].

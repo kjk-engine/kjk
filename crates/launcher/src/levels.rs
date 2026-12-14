@@ -155,7 +155,7 @@ impl Installers {
             None => return Err(format!("{}: no such level without a module", id.name)),
             Some(place) => self.module(discovery, place, seats)?,
         };
-        let level = if level.combat_modes().is_empty() {
+        let level = if !level.combat_modes().has_builtin_modes() {
             level.with_combat_modes(crate::builtin_combat_modes())
         } else {
             level

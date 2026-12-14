@@ -55,7 +55,7 @@ pub fn run(host: &mut Host<'_>, ctx: &ActionCtx, action: ClassicAction) {
         return;
     }
     let mut st = before;
-    apply(host, actor, command, &mut st);
+    apply(host, ctx.now_ms, actor, command, &mut st);
     state::store_actor(host, actor, &st, Some(&before));
 }
 
@@ -136,7 +136,7 @@ fn refused_in_suit(host: &Host<'_>, actor: u32, command: &Command) -> bool {
         .is_some_and(|me| me.actor_flags & actor_flags::RESTRICTED != 0)
 }
 
-fn apply(host: &mut Host<'_>, actor: u32, command: Command, st: &mut ActorState) {
+fn apply(host: &mut Host<'_>, now: u64, actor: u32, command: Command, st: &mut ActorState) {
     st.set(flags::MOVE_CANCELLED, false);
     match command {
         Command::Push(mut slot) => {
@@ -204,7 +204,7 @@ fn apply(host: &mut Host<'_>, actor: u32, command: Command, st: &mut ActorState)
             free,
             target,
             item_id,
-        } => use_item(host, actor, kind, free, target, item_id, st),
+        } => use_item(host, now, actor, kind, free, target, item_id, st),
     }
 }
 
@@ -223,8 +223,10 @@ fn choose_target(host: &mut Host<'_>, actor: u32, target: u32, st: &mut ActorSta
 /// the game is paused, the item waits in the queue and is used as soon as
 /// the game goes on. A second item in the same round, or an item used from
 /// the action bar, waits for the character's next round.
+#[allow(clippy::too_many_arguments)]
 fn use_item(
     host: &mut Host<'_>,
+    now: u64,
     actor: u32,
     item_kind: u8,
     free: bool,
@@ -247,7 +249,7 @@ fn use_item(
     if free
         && !st.has(flags::FREE_ITEM_USED)
         && let Some(item) = host.find_consumable(actor, item_kind, item_id)
-        && cmd::use_item(host, actor, target, item.item_id, item.spell_row) == 0
+        && crate::rounds::trigger_consumable(host, now, actor, target, item, st) == 0
     {
         st.set(flags::FREE_ITEM_USED, true);
         return;

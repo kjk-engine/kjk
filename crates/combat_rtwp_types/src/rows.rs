@@ -28,6 +28,8 @@ pub const COMP_PARTY_ID: &str = "rtwp_party";
 const MAGIC_V1: u32 = u32::from_le_bytes(*b"RTW1");
 /// First 4 bytes of a version 2 `rtwp_actor` row (208 bytes, with `item_id` per slot).
 const MAGIC_V2: u32 = u32::from_le_bytes(*b"RTW2");
+/// First 4 bytes of a version 3 `rtwp_actor` row (236 bytes, with a pending grenade throw).
+const MAGIC_V3: u32 = u32::from_le_bytes(*b"RTW3");
 /// First 4 bytes of every `rtwp_party` row.
 const PARTY_MAGIC: u32 = u32::from_le_bytes(*b"RTP1");
 
@@ -35,6 +37,8 @@ const PARTY_MAGIC: u32 = u32::from_le_bytes(*b"RTP1");
 pub const ACTOR_BYTES_V1: usize = 192;
 /// Byte length of a version 2 `rtwp_actor` row.
 pub const ACTOR_BYTES: usize = 208;
+/// Byte length of a version 3 `rtwp_actor` row with a pending grenade throw.
+pub const ACTOR_BYTES_V3: usize = 236;
 /// Byte length of one `rtwp_hud_sync` row.
 pub const HUD_BYTES: usize = 32;
 /// Byte length of one `rtwp_party` row.
@@ -409,7 +413,48 @@ pub mod blow_bits {
     pub const REFLECT_IMPACT: u8 = 1 << 7;
 }
 
-/// Per-character Classic combat state stored in `rtwp_actor` (208 bytes).
+/// A Classic grenade throw waiting for the `throwgren` release moment.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PendingGrenade {
+    /// Simulation timestamp when the ballistic projectile spawns, in milliseconds.
+    pub due_ms: u64,
+    /// Target entity ID for the thrown grenade.
+    pub target: u32,
+    /// `spells.2da` row of the thrown grenade.
+    pub spell_row: u16,
+    /// Fallback target position in metres encoded as IEEE-754 `f32` bits.
+    pub at_bits: [u32; 3],
+}
+
+impl PendingGrenade {
+    /// Decodes the fallback target position in metres.
+    #[inline]
+    pub fn at(&self) -> [f32; 3] {
+        self.at_bits.map(f32::from_bits)
+    }
+}
+
+/// Encoded byte buffer for an `rtwp_actor` row.
+///
+/// Rows without a pending grenade use the 208-byte version 2 layout.
+/// Rows with a pending grenade use the 236-byte version 3 layout.
+#[derive(Clone, Copy, Debug)]
+pub enum ActorRowBytes {
+    V2([u8; ACTOR_BYTES]),
+    V3([u8; ACTOR_BYTES_V3]),
+}
+
+impl AsRef<[u8]> for ActorRowBytes {
+    #[inline]
+    fn as_ref(&self) -> &[u8] {
+        match self {
+            Self::V2(bytes) => bytes,
+            Self::V3(bytes) => bytes,
+        }
+    }
+}
+
+/// Per-character Classic combat state stored in `rtwp_actor` (208 bytes, or 236 bytes while a grenade throw is pending).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ActorState {
     pub flags: u32,
@@ -437,6 +482,8 @@ pub struct ActorState {
     pub nav_wait: u8,
     /// Compact 1-byte active feat code for the current round.
     pub round_feat: u8,
+    /// Pending grenade throw awaiting its release frame.
+    pub pending_grenade: Option<PendingGrenade>,
 }
 
 impl ActorState {
@@ -459,6 +506,7 @@ impl ActorState {
             round_kind: kind::NONE,
             nav_wait: 0,
             round_feat: 0,
+            pending_grenade: None,
         }
     }
 
@@ -632,16 +680,39 @@ impl ActorState {
         b
     }
 
-    /// Decodes a version 1 (192-byte) or version 2 (208-byte) `rtwp_actor` row.
+    /// Encodes the character state into its version 2 (208-byte) or version 3
+    /// (236-byte) byte buffer.
+    pub fn encode_bytes(&self) -> ActorRowBytes {
+        let base = self.encode();
+        let Some(pending) = self.pending_grenade else {
+            return ActorRowBytes::V2(base);
+        };
+        let mut b = [0u8; ACTOR_BYTES_V3];
+        b[..ACTOR_BYTES].copy_from_slice(&base);
+        put(&mut b, 0, &MAGIC_V3.to_le_bytes());
+        put(&mut b, ACTOR_BYTES, &pending.due_ms.to_le_bytes());
+        put(&mut b, ACTOR_BYTES + 8, &pending.target.to_le_bytes());
+        put(&mut b, ACTOR_BYTES + 12, &pending.spell_row.to_le_bytes());
+        for (i, bits) in pending.at_bits.iter().enumerate() {
+            put(&mut b, ACTOR_BYTES + 16 + i * 4, &bits.to_le_bytes());
+        }
+        ActorRowBytes::V3(b)
+    }
+
+    /// Decodes a version 1 (192-byte), version 2 (208-byte), or version 3
+    /// (236-byte) `rtwp_actor` row.
     pub fn decode(b: &[u8]) -> Option<Self> {
         if b.len() < ACTOR_BYTES_V1 {
             return None;
         }
         let magic = u32_at(b, 0);
-        let has_item_ids = if magic == MAGIC_V2 && b.len() >= ACTOR_BYTES {
-            true
+        let (has_item_ids, has_pending_grenade) = if magic == MAGIC_V3 && b.len() >= ACTOR_BYTES_V3
+        {
+            (true, true)
+        } else if magic == MAGIC_V2 && b.len() >= ACTOR_BYTES {
+            (true, false)
         } else if magic == MAGIC_V1 {
-            false
+            (false, false)
         } else {
             return None;
         };
@@ -689,16 +760,28 @@ impl ActorState {
         s.round_kind = b[TAIL_AT + 1];
         s.nav_wait = b[TAIL_AT + 2];
         s.round_feat = b[TAIL_AT + 3];
+        if has_pending_grenade {
+            s.pending_grenade = Some(PendingGrenade {
+                due_ms: u64_at(b, ACTOR_BYTES),
+                target: u32_at(b, ACTOR_BYTES + 8),
+                spell_row: u16_at(b, ACTOR_BYTES + 12),
+                at_bits: [
+                    u32_at(b, ACTOR_BYTES + 16),
+                    u32_at(b, ACTOR_BYTES + 20),
+                    u32_at(b, ACTOR_BYTES + 24),
+                ],
+            });
+        }
         Some(s)
     }
 }
 
 impl ComponentRow for ActorState {
     const INDEX: u16 = COMP_ACTOR;
-    type Bytes = [u8; ACTOR_BYTES];
+    type Bytes = ActorRowBytes;
 
-    fn encode_row(&self) -> [u8; ACTOR_BYTES] {
-        self.encode()
+    fn encode_row(&self) -> ActorRowBytes {
+        self.encode_bytes()
     }
 
     fn decode_row(bytes: &[u8]) -> Option<Self> {

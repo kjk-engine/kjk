@@ -499,10 +499,10 @@ fn prework_4_5_12_medpacs_grenades_and_kill_xp() {
 }
 
 // ============================================================================
-// Classic Mod WASM Tests (`--features wasm,script-mods`)
+// Native Classic Mode Combat Rule Tests
 // ============================================================================
 
-mod classic_wasm_tests {
+mod classic_mode_tests {
     use super::classic_mock::*;
     use mod_abi::sim_v7::{actor_flags, weapon_flags, weapon_flags_ext};
 
