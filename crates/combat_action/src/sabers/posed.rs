@@ -1,7 +1,4 @@
-//! Real-time server skeleton pose following and lock freezing (`combat.sabers`).
-//!
-//! Shared [`Posed`], [`Shown`], and [`Posed::pose`] remain in
-//! [`sim_world::saber::blades`] because `game` reads them.
+//! Real-time server skeleton pose following and lock freezing for `combat.sabers`.
 
 use sim_world::motion::{Anim, AnimTable, MotionState};
 use sim_world::saber::blades::{Posed, Shown};

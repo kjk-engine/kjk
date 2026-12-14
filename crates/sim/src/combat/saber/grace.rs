@@ -20,7 +20,7 @@ use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
 use super::{Move, Style};
 
-pub use sim_world::saber::grace::{GRACE_MS, Grace, HELD, Held, hold, saw_before, wait};
+pub use sim_world::saber::grace::{GRACE_MS, Grace, HELD, Held};
 
 fn encode_held(held: &Held, out: &mut Writer) {
     out.u32(held.by.0);

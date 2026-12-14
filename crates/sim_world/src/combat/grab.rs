@@ -73,18 +73,6 @@ impl Grapple {
     }
 }
 
-/// The finisher a movement key selects: forward is 1, left or right is 2, and
-/// back is 3.
-#[inline]
-pub fn keyed_finisher(forward: i8, right: i8) -> Option<u8> {
-    match (forward.signum(), right.signum()) {
-        (0, 0) => None,
-        (-1, 0) => Some(3),
-        (_, 0) => Some(1),
-        _ => Some(2),
-    }
-}
-
 /// How far in JA units a victim `distance` units away may stand above or below
 /// the grabber.
 #[inline]

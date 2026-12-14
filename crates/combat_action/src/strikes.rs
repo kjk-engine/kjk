@@ -20,7 +20,7 @@ use sim_world::{
 
 use sim_world::combat::strikes::{
     BatonSwing, Standing, baton_swing_with_rules, beast_in_arc_with_rules, blow_cadence_ms, fists,
-    in_front, met_round, nearest, punch, punch_timing_of, reach_with_rules,
+    in_front, met_round, nearest, punch, punch_timing_of, strike_reach_with_rules,
 };
 use sim_world::humanoid_space_with_rules;
 
@@ -28,9 +28,6 @@ use sim_world::humanoid_space_with_rules;
 pub(crate) fn register(schedule: &mut Schedule) {
     schedule.add_systems(strikes.in_set(StageSet(Stage::CombatStrikes)));
 }
-
-/// Runs strike cleanup on mode switch.
-pub(crate) fn on_mode_switch_cleanup(_world: &mut World) {}
 
 /// Runs creature strikes, bare-handed punches, and stun baton swings for one tick.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -126,7 +123,7 @@ pub fn strikes(
             ),
         };
         let ps = &player.0;
-        let reach = reach_with_rules(&strike, space, book);
+        let reach = strike_reach_with_rules(&strike, space, book);
         let within = |body: &Standing| {
             let ([cx, cy], wider) = body.round;
             let (x, y) = (cx - ps.origin[0], cy - ps.origin[1]);

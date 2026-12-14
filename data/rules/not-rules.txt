@@ -219,7 +219,7 @@ crates/combat_action/src/mind/pace.rs CENTRE  # an index into Pace::holds
 crates/sim_world/src/combat/pace.rs FENCER  # the game's rank number of a fencer
 crates/combat_action/src/mind/pace.rs FORWARD  # an index into Pace::holds
 crates/combat_action/src/mind/pace.rs LEFT  # an index into Pace::holds
-crates/sim_world/src/combat/pace.rs LIEUTENANT  # the game's rank number of a lieutenant
+crates/combat_action/src/mind/pace.rs LIEUTENANT  # the game's rank number of a lieutenant
 crates/combat_action/src/mind/pace.rs NONE  # an index into Pace::holds
 crates/combat_action/src/mind/pace.rs RIGHT  # an index into Pace::holds
 crates/sim_world/src/combat/passive.rs NOT_PROFICIENT  # dialog.tlk line

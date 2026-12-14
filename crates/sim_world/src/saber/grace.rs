@@ -59,30 +59,3 @@ impl Held {
         self.tick + u64::from(self.wait)
     }
 }
-
-/// The ticks of `msec` a hit is held on a player whose view lags `lag_ms`.
-#[inline]
-pub fn wait(lag_ms: u16, msec: u32) -> u8 {
-    (u32::from(lag_ms.min(GRACE_MS)) / msec.max(1)).min(u32::from(u8::MAX)) as u8
-}
-
-/// Whether the command for `tick`, made `lag_ms` behind it, was made while
-/// its player saw the world as it was before `hit_tick`.
-#[inline]
-pub fn saw_before(tick: u64, lag_ms: u16, msec: u32, hit_tick: u64) -> bool {
-    tick.saturating_sub(u64::from(lag_ms) / u64::from(msec.max(1))) < hit_tick
-}
-
-/// Holds `held` in a free slot of `grace`; when none is free the oldest
-/// leaves for it, and comes back to land at once.
-pub fn hold(grace: &mut Grace, held: Held) -> Option<Held> {
-    if let Some(free) = grace.iter_mut().find(|slot| slot.is_none()) {
-        *free = Some(held);
-        return None;
-    }
-    let oldest = grace
-        .iter_mut()
-        .min_by_key(|slot| slot.map_or(u64::MAX, |h| h.tick))
-        .expect("a fighter holds some");
-    oldest.replace(held)
-}

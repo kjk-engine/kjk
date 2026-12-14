@@ -238,9 +238,22 @@ pub fn quads_meet(a: &[[Vec3; 3]; 2], b: &[[Vec3; 3]; 2]) -> bool {
     a.iter().any(|x| b.iter().any(|y| triangles_meet(x, y)))
 }
 
-pub use sim_world::saber::sweep::{
-    CONTACTS, Contact, Delivery, PASS_BLOWS, PASS_GAP_MS, Pay, SEVERAL_BUDGET, Swing, yaw_to,
-};
+pub use sim_world::saber::sweep::{CONTACTS, Contact, Delivery, Pay, Swing};
+
+/// A blade back in a body within this long of leaving it is the same pass (ms).
+pub const PASS_GAP_MS: u64 = rules::sabers::sweep::PASS_GAP_MS;
+
+/// One pass of a move of several swings is worth up to this many blows (thousandths).
+pub const PASS_BLOWS: u32 = rules::sabers::sweep::PASS_BLOWS;
+
+/// A move of several swings reaches up to this many rolls in all (thousandths).
+pub const SEVERAL_BUDGET: u32 = rules::sabers::sweep::SEVERAL_BUDGET;
+
+/// Returns the yaw from `from` to `to` in degrees, in `(-180, 180]`.
+#[inline]
+pub fn yaw_to(from: Vec3, to: Vec3) -> f32 {
+    sim_world::saber::blades::normalize_180(atan2_deg(to[1] - from[1], to[0] - from[0]))
+}
 
 /// How far `p` is from the segment `a`→`b`.
 pub fn distance_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {

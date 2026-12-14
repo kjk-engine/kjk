@@ -25,12 +25,10 @@ impl StagePlugin for CombatActionPlugin {
         grapples::register(schedule);
         motion::register(schedule);
         sabers::register(schedule);
-        mind::register(schedule);
         stances::register(schedule);
     }
 
     fn on_mode_switch_cleanup(&self, world: &mut World) {
-        strikes::on_mode_switch_cleanup(world);
         grapples::on_mode_switch_cleanup(world);
     }
 
