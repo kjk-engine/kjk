@@ -416,10 +416,28 @@ The same PC ran 7824a6913 in play (`KJK_MOVIES=0`), at 1280×720 with FSR 3.1 up
 - **NVIDIA's sleep works only part of the time.** In 65 of the 154 measured seconds with the mode on, the main thread waited about 1.7 ms in NVIDIA's sleep. The render thread then waited in no present, the game ran at about 162 frames a second, and the driver measured 7.4 ms from input to the end of the present. In the other 89 seconds the sleep returned at once, the game ran at 165, and the delay was 11.5 ms, the same as with the mode off. A run stayed in one state for many seconds and changed state without any change in the game. The driver alone decides when to sleep. It seems not to sleep when the screen's refresh rate, not the graphics card, holds the frame rate.
 - After the mode was switched off, the log still showed NVIDIA's times, some of them broken (up to 5,057 ms). The game now reports NVIDIA's times only while it uses NVIDIA's mode.
 
+### Third Windows test, 2026-12-14
+
+The same PC ran 352dbf9c8 in play. No run logged a latency warning or an error.
+
+- **The original slow menu is fixed.** These runs left out `KJK_UNCAPPED`, so the menu was held to 60 frames a second, as for a player. After 11 seconds with frame generation making about 83 real frames a second, the graphics options ran at 60 frames a second with the mode on and with it off. With the mode on, NVIDIA's driver applied the limit: the main thread waited 12.5 ms in NVIDIA's sleep, and the driver measured 7.0 ms from input to the end of the present.
+- **A limit just below the refresh rate makes NVIDIA's sleep work every time.** With a limit of 160 on the 165 Hz screen, the sleep worked in all 87 measured seconds of three runs with the mode on (two with On, one with On + Boost).
+
+| Run | Frames a second | Main thread's wait | Render thread's time | Delay until the present |
+|---|---|---|---|---|
+| Limit 165, mode off (second test) | 165.0 | 0.0 ms | 4.5 ms | 11.6 ms |
+| Limit 160, mode off | 160.0 | 1.8 ms | 3.7 ms | 9.0 ms |
+| Limit 160, On | 158.9 | 1.8 ms | 2.0 ms | 7.3 ms |
+| Limit 160, On (second run) | 158.8 | 1.8 ms | 1.9 ms | 7.3 ms |
+| Limit 160, On + Boost | 159.1 | 1.7 ms | 1.9 ms | 7.2 ms |
+
+At the refresh rate, every frame waited in its present for the screen. Below it, the frames never waited there. A limit of 160 lowered the delay even with the mode off, from 11.6 ms to 9.0 ms, because kjk's own pacer then waits before input instead.
+
+The owner did not send the NVIDIA Control Panel settings or the log of the check by hand.
+
 ### Not done yet
 
-- The menu with NVIDIA's driver holding it to 60 frames a second, after frame generation, has not been run again.
-- NVIDIA's sleep does not work reliably while the screen's refresh rate holds the frame rate. A frame rate limit just below the refresh rate may make it work every time. This needs a test, and the owner's decision on whether the game should set such a limit by itself.
+- Whether the game should set a limit just below the screen's refresh rate by itself is the owner's decision.
 - AMD Anti-Lag has not run on any machine.
 - The other hardware tests in "Hardware tests" are still open.
 
