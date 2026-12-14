@@ -18,7 +18,8 @@ use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
 use sim_core::rng::SimRng;
 use sim_world::bolts::{
-    GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, scripted_hit, step_lob, throw_grenade,
+    GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, priming_grenade, scripted_hit, step_lob,
+    throw_grenade,
 };
 use sim_world::combat::blows;
 use sim_world::combat::damage::{Source, fighter_in_hand_with_rules as in_hand_with_rules};
@@ -41,7 +42,12 @@ use sim_world::{
 pub(super) fn fire(
     clock: Res<Clock>,
     level: Res<CombatLevel>,
-    (sent, scene, rulebook): (Res<TorsoSent>, Res<SceneHeld>, Res<RuleBookRes>),
+    (sent, scene, party_leader, rulebook): (
+        Res<TorsoSent>,
+        Res<SceneHeld>,
+        Res<PartyLeader>,
+        Res<RuleBookRes>,
+    ),
     (reputation, regard_factions, scene_strikes): (
         Res<FactionReputation>,
         Res<BashableRegard>,
@@ -67,6 +73,7 @@ pub(super) fn fire(
 ) {
     let rulebook = &rulebook.0;
     let authority = clock.reason != StepReason::Predict;
+    let lent = party_leader.0;
     let states = level.door_states(objects.iter());
     let shots = Sides::of_actors(
         level.repute.as_ref(),
@@ -91,16 +98,13 @@ pub(super) fn fire(
                 )
             }),
     );
-    let regard = Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
-    let bashable = object_bodies(
-        placed
-            .iter()
-            .filter(|(_, object)| object.kind == ObjectKind::Placeable),
-        regard,
-    );
+    let mut bashable = None;
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, avatar, ..)| (avatar.is_none(), avatar.map(|a| a.0), id.0));
     for (id, avatar, object, sheet, mut player, mut fighting) in actors {
+        if clock.reason == StepReason::Predict && !played(id.0, avatar, lent) {
+            continue;
+        }
         let fighter = &mut fighting.0;
         if disabled_shooter(fighter, clock.time_ms) {
             continue;
@@ -169,6 +173,17 @@ pub(super) fn fire(
             next_id.0 += 1;
             continue;
         }
+        if priming_grenade(
+            fighter,
+            &sheet,
+            &usable,
+            throwing,
+            firing_launcher,
+            clock.time_ms,
+        ) {
+            fighter.shooting.lower();
+            continue;
+        }
         let scripted = scene_strikes.is_scripted_shooter(id.0);
         if (!scripted && !scene.world)
             || !fighter.alive()
@@ -218,16 +233,27 @@ pub(super) fn fire(
         let muzzle = hand_muzzle(&player.0, spec.muzzle, hand_of);
         let eye_at = eye(&player.0);
         let share = (1000 / u16::from(spec.shards.max(1))).max(1);
-        let bodies = shots.met(id.0, targets.met_by(id.0));
-        let solid_targets = shot_targets(
-            &bodies,
-            None,
-            (&targets, &shots),
-            id.0,
-            (avatar.is_some(), scripted),
-            &bashable,
-            &[],
-        );
+        let solid_targets = (spec.speed.is_none() && !scripted).then(|| {
+            let bashable = bashable.get_or_insert_with(|| {
+                let regard = Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
+                object_bodies(
+                    placed
+                        .iter()
+                        .filter(|(_, object)| object.kind == ObjectKind::Placeable),
+                    regard,
+                )
+            });
+            let bodies = shots.met(id.0, targets.met_by(id.0));
+            shot_targets(
+                &bodies,
+                None,
+                (&targets, &shots),
+                id.0,
+                (played(id.0, avatar, lent), scripted),
+                bashable,
+                &[],
+            )
+        });
         for shard in 0..spec.shards {
             let mut view = player.0.view;
             if spec.spread > 0.0 && (shard > 0 || spec.shards == 1) {
@@ -238,13 +264,13 @@ pub(super) fn fire(
             let (direction, ..) = math::angle_vectors(view);
             match spec.speed {
                 None => {
-                    if scripted {
+                    let Some(solid_targets) = solid_targets.as_deref() else {
                         // Instant disruptor scripted blow timing is handled in the script stage.
                         continue;
-                    }
+                    };
                     let end = math::mad(eye_at, rulebook.weapons.disruptor.range, direction);
                     let trace = level.with(states.as_deref(), |world| {
-                        Bodies::new(world, &solid_targets)
+                        Bodies::new(world, solid_targets)
                             .skipping(id.0.0 | BODY)
                             .shot(scale(eye_at, UNIT), scale(end, UNIT), &Extents::POINT, SHOT)
                     });

@@ -416,10 +416,10 @@ impl MotionStepCtx<'_> {
         arms.fighter.force.hand_out(self.time_ms) || self.hand_state(arms)
     }
 
-    /// Lowers a blaster (`TORSO_DROPWEAP1`) and holds `weapon_wait_ms` for the
-    /// drop duration.
+    /// Lowers a blaster (`TORSO_DROPWEAP1`) and keeps `weapon_wait_ms` at least
+    /// as long as the drop duration.
     #[inline]
-    pub fn lower_gun(&mut self, arms: &mut Arms<'_>) {
+    fn lower_gun(&mut self, arms: &mut Arms<'_>) {
         self.animator.play(
             self.ps,
             Parts::UPPER,
@@ -492,9 +492,9 @@ impl MotionStepCtx<'_> {
             )
     }
 
-    /// Returns true when a blade in hand is held in low ready (`holds::LOWERED`).
+    /// Returns true when a blade in hand is in low ready (`holds::LOWERED`).
     #[inline]
-    pub fn blade_lowered(&self, arms: &Arms<'_>) -> bool {
+    fn blade_lowered(&self, arms: &Arms<'_>) -> bool {
         self.cmd.holds & holds::LOWERED != 0
             && self.cmd.holds & holds::BLOCK == 0
             && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
@@ -577,7 +577,6 @@ impl MotionStepCtx<'_> {
     /// Runs weapon draw/sheath (`keep_out`, gun raise/lower, holster), shared
     /// lightsaber on/off rules (combat, conversations, Stealth Mode, unequip or
     /// swap, draw, and TSL fake combat), timer countdowns, and torso alignment.
-    #[inline]
     pub fn weapon_housekeeping_fallback(&mut self, arms: &mut Arms<'_>, hands_busy: bool) {
         if hands_busy {
             return;
@@ -617,7 +616,6 @@ impl MotionStepCtx<'_> {
 
     /// Advances knockdown recovery from `Hand::Knockdown` through `Hand::Risen`
     /// back to `Hand::None`, returning true while the character remains down.
-    #[inline]
     fn hand_state(&mut self, arms: &mut Arms<'_>) -> bool {
         let now = self.time_ms;
         let saber = &mut arms.fighter.saber;

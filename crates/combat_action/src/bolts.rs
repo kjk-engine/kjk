@@ -8,6 +8,7 @@ use crate::sabers::grace;
 use bevy_ecs::prelude::*;
 use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
+use sim_world::bolts::{bolt_hit, bolt_source, scripted_hit};
 use sim_world::combat::blows;
 use sim_world::combat::{missiles, passive};
 use sim_world::math::{self, scale};
@@ -369,5 +370,3 @@ pub fn turn(
         }
     }
 }
-
-pub use sim_world::bolts::{bolt_hit, bolt_source, scripted_hit};

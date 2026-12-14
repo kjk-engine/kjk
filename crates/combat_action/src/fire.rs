@@ -43,8 +43,7 @@ pub(crate) fn register(schedule: &mut Schedule) {
     schedule.add_systems(fire.in_set(StageSet(Stage::CombatFire)));
 }
 
-pub use sim_world::bolts::homing_speed_with_rules;
-use sim_world::bolts::{GrenadeThrow, disabled_shooter, throw_grenade};
+use sim_world::bolts::{GrenadeThrow, disabled_shooter, priming_grenade, throw_grenade};
 
 /// Advances blaster raise-to-aim state for `msec` while the player's aim input
 /// is active. Creatures never aim.
@@ -285,18 +284,14 @@ pub fn fire(
             continue;
         }
         let weapon = held_with_rules(&sheet, fighter, rulebook);
-        let readying = (throwing
-            && !fighter.pack.charge_off
-            && fighter
-                .pack
-                .next(&usable, |u| u == items::Use::Grenade)
-                .is_some())
-            || (firing_launcher
-                && fighter
-                    .pack
-                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)
-                    .is_some());
-        if readying || fighter.pack.charging_from.is_some() {
+        if priming_grenade(
+            fighter,
+            &sheet,
+            &usable,
+            throwing,
+            firing_launcher,
+            clock.time_ms,
+        ) {
             if weapon.delivery.ranged() {
                 weapons::count_down(&mut fighter.weapon_wait_ms, clock.msec);
             }

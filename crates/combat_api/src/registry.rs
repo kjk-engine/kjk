@@ -136,13 +136,6 @@ impl CombatModeRegistry {
     /// any built-in combat package version is recorded.
     #[inline]
     pub fn has_builtin_modes(&self) -> bool {
-        self.has_versions()
-    }
-
-    /// Returns whether `mode_versions()` is non-empty (at least one built-in
-    /// mode or recorded built-in combat package version).
-    #[inline]
-    pub fn has_versions(&self) -> bool {
         !self.extra_versions.is_empty()
             || self
                 .entries
