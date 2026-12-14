@@ -507,16 +507,27 @@ The check `journal_first_quest` was extended on 2026-12-14, and the
 extension awaits approval. It checks that the pad's right trigger steps
 the journal's sort from time to name, to planet and round to time again,
 and that the left trigger steps it back.
-The checks `equip_pad_buttons` and `save_mouse_hints` were added to
-`gui_layouts` on 2026-12-14 and await approval. `equip_pad_buttons`
-checks that a pad's X on the equip page's slots switches weapons and its
-hint says so, and that in a slot's list both A and X wear the item the
-cursor is on. `save_mouse_hints` checks that while no pad plays the Load
-screen names Right Click, Middle Click, Ctrl+Click and Ctrl+A with what
-each does, that a bookmarked save's Right Click reads Remove Bookmark,
-that select mode drops Rename and Ctrl+Click, and that a pad playing
-shows the pad's hints instead. `equip_lists_open_at_top` now expects A on
-the left hand's list to wear its first row at once, as X does.
+The checks `equip_pad_buttons`, `save_mouse_hints`, `input_icons` and
+`hint_colour` were added to `gui_layouts` on 2026-12-14 and await
+approval. `equip_pad_buttons` checks that a pad's X on the equip page's
+slots switches weapons and its hint says so, and that in a slot's list
+both A and X wear the item the cursor is on. `save_mouse_hints` checks
+that while no pad plays the Load screen shows a right click, a middle
+click, a Ctrl+click and Ctrl+A, each as its icon (`icons::RIGHT_CLICK`,
+`MIDDLE_CLICK`, `CTRL_CLICK` and `CTRL_A`) with what it does, and that
+the hint bar draws each of the four icons as a picture. It checks that a
+bookmarked save's right click reads Remove Bookmark, that select mode
+drops Rename and the Ctrl+click, and that a pad playing shows the pad's
+hints instead. `input_icons` checks that each mouse and key icon is made
+48 pixels tall with its picture drawn, that the left, right and middle
+click each light their own button and no other, and that an unknown
+input is refused. `hint_colour` checks that the hint bar's words take the
+first button's colour that is not a highlight colour (KOTOR 2's pale
+highlight of each of its palettes, or KOTOR 1's yellow), take the
+palette's base colour where every button is lit, and take the first
+button's colour as before where it is not lit.
+`equip_lists_open_at_top` now expects A on the left hand's list to wear
+its first row at once, as X does.
 The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
 awaits approval. It checks that a list row with the look `over_frame`
 shows both its lines in a row whose frame has room inside it for one

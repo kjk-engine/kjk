@@ -1627,12 +1627,19 @@ save the cursor is on, Y picks every save that is not bookmarked, and B
 leaves select mode. The View button (Back, Select or Share on some pads,
 the left middle button of a Steam Deck) renames the save. LB shows the
 previous character's saves and RB the next character's, with a click.
-While no pad plays, hints along the screen's foot name what the mouse
-and the keys do, as the pad's hints name its buttons
-(`Screen::mouse_hints`): Right Click (Bookmark or Remove Bookmark),
-Middle Click (Rename), Ctrl+Click (Select Saves) and Ctrl+A (Select
-All), each only where it does something. Each input's name stands in a
-box like a key's cap.
+While no pad plays, hints along the screen's foot show what the mouse
+and the keys do, as the pad's hints show its buttons
+(`Screen::mouse_hints`): a right click (Bookmark or Remove Bookmark), a
+middle click (Rename), Ctrl and a left click (Select Saves) and Ctrl and
+A (Select All), each only where it does something. Each input is an icon
+drawn in the pad's buttons' look and at their size (`icons::INPUT_PREFIX`):
+a mouse with the pressed button or its wheel lit, and a key's cap with
+its name, CTRL or A, the two of a pair joined by a plus.
+The hints' words, the pad's and these, are in the colour the screen's
+layout writes its buttons' words in, passing over a button whose words
+are lit in the highlight colour (`screen::hint_tint`). So the journal's
+hints are in the interface's colour, as every other screen's are, and not
+in the pale highlight (yellow in KOTOR 1) its first button is written in.
 The pad's hints name each of these buttons by what it does. Y's hint
 reads Select Saves, and Select All in select mode, so it never reads the
 same as A's Select. The row the cursor is on has the focus's look while

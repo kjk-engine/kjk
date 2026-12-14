@@ -104,8 +104,6 @@ const HINT_END: f32 = 14.0;
 const HINT_GAP: f32 = 4.0;
 const HINT_SPACE: f32 = 14.0;
 const HINT_FONT: &str = "dialogfont16x16";
-/// The room either side of a key's name in its box (`Hint::keys`).
-const HINT_KEY_PAD: f32 = 4.0;
 /// The room round a tooltip's words (layout pixels).
 const TIP_PAD: f32 = 4.0;
 
@@ -114,9 +112,10 @@ const TIP_PAD: f32 = 4.0;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hint {
     pub buttons: Vec<&'static str>,
-    /// The mouse's or the keyboard's input, written in a key's box where
-    /// no pad's button stands (`Screen::mouse_hints`): "Right Click".
-    pub keys: Vec<u8>,
+    /// The mouse's or the keyboard's input where no pad's button stands
+    /// (`Screen::mouse_hints`): textures made in the pad's buttons' look
+    /// (`icons::INPUT_PREFIX`), drawn as the buttons are.
+    pub inputs: Vec<&'static str>,
     pub words: Vec<u8>,
 }
 
@@ -946,9 +945,9 @@ impl<'a> Painter<'a> {
     /// The pad's `hints` along the bottom of a frame `w` × `h` wide (the
     /// strip reaching `reach` past its sides, as the screens' veil does),
     /// right to left from its right: each hint's buttons as `kind`'s pad
-    /// draws them (`icons`), or its mouse's or keyboard's input in a key's
-    /// box (`Hint::keys`), then its words in the layout's buttons' colour
-    /// (`tint`), as console games show them.
+    /// draws them (`icons`), or its mouse's or keyboard's input drawn in
+    /// the same look (`Hint::inputs`), then its words in the layout's
+    /// buttons' colour (`tint`), as console games show them.
     pub fn hint_bar(
         &mut self,
         (kind, tint): (&str, Option<[f32; 3]>),
@@ -990,34 +989,10 @@ impl<'a> Painter<'a> {
                 out,
             );
             x -= HINT_GAP;
-            if !hint.keys.is_empty() {
-                // The input's name in a box with a rim, as a key's cap.
-                let wide = font
-                    .as_ref()
-                    .map_or(0.0, |font| font.measure(&hint.keys))
-                    .ceil()
-                    + 2.0 * HINT_KEY_PAD;
-                x -= wide;
-                let cap = [x, top + (HINT_BAR - HINT_ICON) / 2.0, wide, HINT_ICON];
-                let [l, t, w, h] = cap;
-                out.quads.push(Quad::solid(cap, color));
-                out.quads.push(Quad::solid(
-                    [l + 1.0, t + 1.0, w - 2.0, h - 2.0],
-                    [0.0, 0.0, 0.0, 0.9],
-                ));
-                self.text(
-                    HINT_FONT,
-                    &hint.keys,
-                    [l, t, w + 1.0, h],
-                    align::CENTRE | align::MIDDLE,
-                    color,
-                    out,
-                );
-                x -= 2.0;
-            }
-            for button in hint.buttons.iter().rev() {
-                let name = crate::icons::pad_texture(kind, button);
-                let Some(id) = self.texture(Source::Campaign, &name) else {
+            let pads = (hint.buttons.iter()).map(|button| crate::icons::pad_texture(kind, button));
+            let inputs = hint.inputs.iter().map(|input| input.to_string());
+            for name in pads.chain(inputs).collect::<Vec<_>>().iter().rev() {
+                let Some(id) = self.texture(Source::Campaign, name) else {
                     continue;
                 };
                 let (iw, ih) = self.textures.size(id);

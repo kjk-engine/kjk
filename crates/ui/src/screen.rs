@@ -198,8 +198,9 @@ pub trait Screen: Send + Sync {
     }
     /// The hints along its foot while no pad plays, for what the mouse and
     /// the keys do on it that no button of its own shows (a save's
-    /// bookmark, its rename): each the input's name, written in a key's box
-    /// ("Right Click"), and its words. None shows no hints.
+    /// bookmark, its rename): each the input's icon, drawn in the pad's
+    /// buttons' look (`icons::RIGHT_CLICK`), and its words. None shows no
+    /// hints.
     fn mouse_hints(&self, _vm: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
         None
     }
@@ -817,6 +818,22 @@ fn beneath(gui: &mut Gui, under: Gui) {
 
 /// The frame KOTOR 2's full-screen layouts are made for.
 const KOTOR2_FRAME: (i32, i32) = (800, 600);
+
+/// The colour the hint bar writes its words in for layout `gui`: the
+/// colour the layout writes its buttons' words in (not an icon's), passing
+/// over a button whose words are lit in the highlight colour
+/// (`skin::is_hilight`), as the journal's are, so that every screen's hints
+/// share the interface's colour. `None` (the palette's base colour) where
+/// no button's words have a colour of their own.
+pub(crate) fn hint_tint(gui: &Gui) -> Option<[f32; 3]> {
+    gui.walk()
+        .filter(|control| control.kind == Kind::Button)
+        .filter_map(|control| control.text.as_ref())
+        .filter(|text| text.strref.is_some() || !text.text.is_empty())
+        .map(|text| text.color)
+        .find(|color| !color.is_some_and(crate::skin::is_hilight))
+        .flatten()
+}
 
 /// Whether `gui` is a full-screen layout of KOTOR 2's: its root fills the
 /// 800 × 600 frame. Popups (smaller roots) and KOTOR 1's 640 × 480 layouts
@@ -2204,14 +2221,7 @@ impl Stack {
                 && let hints = entry.foot_hints(gui, vm, &painter)
                 && !hints.is_empty()
             {
-                // In the colour the layout writes its buttons' words in
-                // (not an icon's).
-                let tint = gui
-                    .walk()
-                    .filter(|control| control.kind == Kind::Button)
-                    .filter_map(|control| control.text.as_ref())
-                    .find(|text| text.strref.is_some() || !text.text.is_empty())
-                    .and_then(|text| text.color);
+                let tint = hint_tint(gui);
                 let reach = if barred.is_some() || entry.dock.is_some() {
                     0.0
                 } else {
@@ -3640,9 +3650,9 @@ impl Entry {
             return self.hints(gui, vm, painter);
         }
         (self.screen.mouse_hints(vm).into_iter().flatten())
-            .map(|(keys, words)| Hint {
+            .map(|(input, words)| Hint {
                 buttons: Vec::new(),
-                keys: keys.as_bytes().to_vec(),
+                inputs: vec![input],
                 words,
             })
             .collect()
@@ -3659,7 +3669,7 @@ impl Entry {
         };
         let hint = |buttons: &[&'static str], words: Vec<u8>| Hint {
             buttons: buttons.to_vec(),
-            keys: Vec::new(),
+            inputs: Vec::new(),
             words,
         };
         let mut hints = Vec::new();

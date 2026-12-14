@@ -980,20 +980,25 @@ fn picture(stack: &Stack, vm: &ViewModel, tag: &str) -> Option<String> {
     stack.state_of(tag, vm).and_then(|state| state.fill)
 }
 
-/// The save screens' hints for the mouse and the keys: while no
-/// pad plays, the Load screen's foot names what a right click, a middle
-/// click, a Ctrl+click and Ctrl+A do, each only where it does something;
-/// while a pad plays, the pad's hints stand there instead.
+/// The save screens' hints for the mouse and the keys: while no pad plays,
+/// the Load screen's foot shows what a right click, a middle click, a
+/// Ctrl+click and Ctrl+A do, each only where it does something, each input
+/// as its icon (`icons::RIGHT_CLICK`), which the hint bar draws as it draws
+/// the pad's buttons; while a pad plays, the pad's hints stand there
+/// instead.
 pub(super) fn save_mouse_hints() -> Vec<Check> {
+    use crate::draw::TextureId;
+    use crate::icons::{CTRL_A, CTRL_CLICK, MIDDLE_CLICK, RIGHT_CLICK};
+    use crate::skin::Source;
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
     let vm = grouped_vm();
     let named = |stack: &Stack, assets: &mut Fake, vm: &ViewModel| -> Vec<(String, String)> {
         (stack.foot_hints(assets, vm).into_iter())
             .map(|hint| {
-                let keys = String::from_utf8_lossy(&hint.keys).into_owned();
+                let inputs = hint.inputs.join(" ");
                 let words = String::from_utf8_lossy(&hint.words).into_owned();
-                (keys, words)
+                (inputs, words)
             })
             .collect()
     };
@@ -1010,7 +1015,30 @@ pub(super) fn save_mouse_hints() -> Vec<Check> {
     };
     let padded = opened("load", &mut assets, &pad);
     let pad_keys = (padded.foot_hints(&mut assets, &pad).into_iter())
-        .all(|hint| hint.keys.is_empty() && !hint.buttons.is_empty());
+        .all(|hint| hint.inputs.is_empty() && !hint.buttons.is_empty());
+    // The bar draws each input's icon, as it draws a pad's button.
+    let mut fake = Fake::new();
+    let mut painter = crate::paint::Painter::new(&mut fake, crate::paint::Palette::k1());
+    let mut out = crate::draw::DrawList::default();
+    let icons = [RIGHT_CLICK, MIDDLE_CLICK, CTRL_CLICK, CTRL_A];
+    let bar: Vec<crate::paint::Hint> = (icons.iter())
+        .map(|input| crate::paint::Hint {
+            buttons: Vec::new(),
+            inputs: vec![input],
+            words: b"Words".to_vec(),
+        })
+        .collect();
+    painter.hint_bar(("xbox", None), &bar, (800.0, 600.0), 0.0, &mut out);
+    let drawn: Vec<&str> = (icons.iter().copied())
+        .filter(|icon| {
+            (fake.asked.iter()).any(|(source, name)| *source == Source::Campaign && name == icon)
+        })
+        .collect();
+    let images = out
+        .quads
+        .iter()
+        .filter(|quad| quad.texture != TextureId::WHITE)
+        .count();
     let pair = |keys: &str, words: &str| (keys.to_string(), words.to_string());
     vec![check(
         "save_mouse_hints",
@@ -1018,16 +1046,16 @@ pub(super) fn save_mouse_hints() -> Vec<Check> {
             &format!("a save chosen, all four: {first:?}"),
             first
                 == [
-                    pair("Right Click", "Bookmark"),
-                    pair("Middle Click", "Rename"),
-                    pair("Ctrl+Click", "Select Saves"),
-                    pair("Ctrl+A", "Select All"),
+                    pair(RIGHT_CLICK, "Bookmark"),
+                    pair(MIDDLE_CLICK, "Rename"),
+                    pair(CTRL_CLICK, "Select Saves"),
+                    pair(CTRL_A, "Select All"),
                 ],
         )
         .and_then(|()| {
             expect(
                 &format!("a bookmarked save: {marked:?}"),
-                marked.first() == Some(&pair("Right Click", "Remove Bookmark")),
+                marked.first() == Some(&pair(RIGHT_CLICK, "Remove Bookmark")),
             )
         })
         .and_then(|()| {
@@ -1035,13 +1063,83 @@ pub(super) fn save_mouse_hints() -> Vec<Check> {
                 &format!("in select mode, no rename or Ctrl+click: {selecting:?}"),
                 selecting
                     == [
-                        pair("Right Click", "Remove Bookmark"),
-                        pair("Ctrl+A", "Select All"),
+                        pair(RIGHT_CLICK, "Remove Bookmark"),
+                        pair(CTRL_A, "Select All"),
                     ],
             )
         })
         .and_then(|()| expect("while a pad plays, the pad's hints", pad_keys))
-        .map(|()| "the save screens name what the mouse and the keys do while no pad plays".into()),
+        .and_then(|()| {
+            expect(
+                &format!("the bar draws each input's icon: {drawn:?}, {images} pictures"),
+                drawn == icons && images == icons.len(),
+            )
+        })
+        .map(|()| {
+            "the save screens show icons for what the mouse and the keys do while no pad plays"
+                .into()
+        }),
+    )]
+}
+
+/// The hint bar's words take the colour a layout writes its buttons' words
+/// in (`screen::hint_tint`), passing over a button lit in the highlight
+/// colour, so the journal's hints are in the interface's own colour, as
+/// every other screen's are, and not in the pale highlight (yellow in
+/// KOTOR 1) its first button is written in.
+pub(super) fn hint_colour() -> Vec<Check> {
+    let stock = crate::tokens::UiTokens::embedded();
+    let coloured = |tag: &str, color: [f32; 3]| {
+        let mut control = button(tag, [20, 20, 100, 20], b"Words");
+        if let Some(text) = control.text.as_mut() {
+            text.color = Some(color);
+        }
+        control
+    };
+    let tint = |controls: Vec<Control>| crate::screen::hint_tint(&root(800, 600, controls));
+    let (base, hilight) = (stock.tsl_layout.base, stock.tsl_layout.hilight);
+    let lit_first = tint(vec![
+        coloured("BTN_LIT", hilight),
+        coloured("BTN_EXIT", base),
+    ]);
+    let engine_lit = tint(vec![
+        coloured("BTN_LIT", stock.tsl_engine.hilight),
+        coloured("BTN_EXIT", base),
+    ]);
+    let k1_lit = tint(vec![
+        coloured("BTN_LIT", stock.k1.hilight),
+        coloured("BTN_EXIT", stock.k1.base),
+    ]);
+    let all_lit = tint(vec![coloured("BTN_LIT", hilight)]);
+    let plain = tint(vec![
+        coloured("BTN_EXIT", base),
+        coloured("BTN_LIT", hilight),
+    ]);
+    vec![check(
+        "hint_colour",
+        expect(
+            &format!("a lit button first, the next one's colour: {lit_first:?}"),
+            lit_first == Some(base) && engine_lit == Some(base),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("KOTOR 1's yellow passed over too: {k1_lit:?}"),
+                k1_lit == Some(stock.k1.base),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("only lit buttons, the palette's base: {all_lit:?}"),
+                all_lit.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the first button's colour as before: {plain:?}"),
+                plain == Some(base),
+            )
+        })
+        .map(|()| "hints in the interface's colour, never the highlight".into()),
     )]
 }
 
