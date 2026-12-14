@@ -335,6 +335,7 @@ pub fn classic_start_mode_probes() -> Checks {
     let tsl = classic_start(true, false, false, "soldier", false);
     let combat = |ja_missing| ui::vm::CombatOptionsView {
         ja_missing,
+        action_combat_missing: false,
         combat_mode_fixed: false,
         modes: vec![ui::vm::CombatModeView {
             mod_id: MODE.into(),

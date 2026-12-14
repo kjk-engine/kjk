@@ -107,18 +107,19 @@ pub fn combat_choices(vm: &ViewModel) -> Vec<(CombatChoice, String, bool)> {
     let ja = !vm.combat.ja_missing;
     let session = vm.session_rules.as_deref();
     let rules_allowed = |rules: &str| ja && session.is_none_or(|kept| kept == rules);
-    let mut choices = vec![
-        (
+    let mut choices = Vec::new();
+    if !vm.combat.action_combat_missing {
+        choices.push((
             CombatChoice::JediAcademy,
             strings::SABER_RULES_JA.to_string(),
             rules_allowed(MODE_JA),
-        ),
-        (
+        ));
+        choices.push((
             CombatChoice::Advanced,
             strings::SABER_RULES_ADVANCED.to_string(),
             rules_allowed(MODE_ADVANCED),
-        ),
-    ];
+        ));
+    }
     choices.extend((vm.combat.modes.iter()).map(|mode| {
         (
             CombatChoice::Mod(mode.mod_id.clone()),
