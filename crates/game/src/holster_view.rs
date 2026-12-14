@@ -52,7 +52,7 @@ impl Plugin for HolsterViewPlugin {
             holster
                 .in_set(Holstered)
                 .after(crate::pad::Sampled)
-                .after(crate::bar_view::Used),
+                .after(crate::hud_api::BarUsed),
         );
     }
 }
@@ -183,7 +183,7 @@ impl Key {
 #[allow(clippy::too_many_arguments)]
 fn holster(
     actions: Option<Res<crate::pad::Actions>>,
-    bar_use: Option<Res<crate::bar_view::BarUse>>,
+    bar_use: Option<Res<crate::hud_api::BarUse>>,
     taken: Busy,
     (outgoing, aim, time): (
         Option<ResMut<Outgoing>>,

@@ -10,25 +10,23 @@
 //! dress, as it refuses equipping one.
 
 use bevy::prelude::*;
+use kjk_game::hud_api::{BAR, OwnSeat, PresentedSnapshot, Prompts, SceneSwap, Ui, UiStepped};
 use sim::Snapshot;
-use sim::combat::bar::{Content, FeatLine, Rules};
+use sim::combat::bar::{Content, Rules};
 use sim::combat::items::Shelf;
-use ui::intent::{BarContent, BarEdit};
+use ui::intent::BarContent;
 use ui::screens::tab::Page;
 use ui::vm::BarSetupView;
 
+use crate::bar_hud::{Stock, bar_description, bar_entry, chosen_items, setup_slots};
 use crate::bar_view::Means;
-use crate::pad::Prompts;
 use crate::pick_view::Picking;
-use crate::settings::BAR;
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-use crate::ui_view::Ui;
 
 pub struct BarSetupViewPlugin;
 
 impl Plugin for BarSetupViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, show.before(crate::ui_view::Stepped));
+        app.add_systems(Update, show.before(UiStepped));
     }
 }
 
@@ -44,32 +42,7 @@ fn named(content: Content) -> BarContent {
     }
 }
 
-/// The content that the screen's `content` names. There is none for an item
-/// kind or a feat attack line past the end of the game's lists.
-fn content_of(content: BarContent) -> Option<Content> {
-    Some(match content {
-        BarContent::Power(row) => Content::Power(row),
-        BarContent::Item(at) => Content::Item(*Shelf::ALL.get(usize::from(at))?),
-        BarContent::Mine => Content::Mine,
-        BarContent::Feat(at) => Content::Feat(*FeatLine::ALL.get(usize::from(at))?),
-        BarContent::Stealth => Content::Stealth,
-        BarContent::Device(row) => Content::Device(row),
-    })
-}
-
-/// The sim's edit for the screen's `edit`.
-pub(crate) fn edit_of(edit: BarEdit) -> Option<sim::action::BarEdit> {
-    Some(match edit {
-        BarEdit::Put { slot, content } => sim::action::BarEdit::Put {
-            slot,
-            content: content_of(content)?,
-        },
-        BarEdit::Clear { slot } => sim::action::BarEdit::Clear { slot },
-        BarEdit::Hide { row, hide } => sim::action::BarEdit::Hide { row, hide },
-    })
-}
-
-/// The name the info box gives each kind of item, by `Shelf`. No line of
+/// The name the info box uses for each kind of item, by `Shelf`. No line of
 /// either game names these kinds, so these are kjk's own words.
 const KIND_NAMES: [&str; 5] = [
     "Medpacs",
@@ -123,9 +96,9 @@ fn view(
     prompts: &Prompts,
 ) -> BarSetupView {
     let identity = (means.me, &means.sheet, means.fighter);
-    let (chosen, counts) = crate::hud::chosen_items(snapshot, identity, library, picking);
+    let (chosen, counts) = chosen_items(snapshot, identity, library, picking);
     let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
-    let stock = crate::hud::Stock {
+    let stock = Stock {
         chosen: &chosen,
         mine: mine.as_ref(),
         devices: &means.devices,
@@ -140,7 +113,7 @@ fn view(
         .collect();
     let mut view = BarSetupView {
         who: means.me.0,
-        slots: crate::hud::setup_slots(ui, means, (stock, &counts), labels),
+        slots: setup_slots(ui, means, (stock, &counts), labels),
         keys: BAR.iter().map(|key| prompts.raw_key(*key)).collect(),
         contents: (means.sheet.bar.slots().iter())
             .map(|content| content.map(named))
@@ -148,8 +121,8 @@ fn view(
         ..BarSetupView::default()
     };
     for content in &means.assignable {
-        let mut entry = crate::hud::bar_entry(ui, *content, means, stock);
-        entry.description = crate::hud::bar_description(ui, *content, &means.sheet, stock);
+        let mut entry = bar_entry(ui, *content, means, stock);
+        entry.description = bar_description(ui, *content, &means.sheet, stock);
         if let Content::Item(shelf) = content {
             let several = counts[*shelf as usize] >= 2;
             told_as_kind(&mut entry, *shelf, several);

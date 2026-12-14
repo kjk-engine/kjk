@@ -398,7 +398,7 @@ fn input() -> Result<String, String> {
         },
         (
             &crate::sim_host::Controls::default(),
-            &crate::bar_view::BarUse::default(),
+            &crate::hud_api::BarUse::default(),
         ),
         || crate::sim_host::InHand {
             rules: sim::combat::saber::SaberRules::default(),

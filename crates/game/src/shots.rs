@@ -222,6 +222,9 @@ pub struct OwnFire {
     /// The own character at own time, as its newest prediction by then has
     /// it (its Force effects show from it).
     pub own: Option<sim::EntityState>,
+    /// Inputs for the own blaster crosshair (`game_action_hud::reticle_view`):
+    /// own entity at own time, own time (ms), and camera vertical FOV (degrees).
+    pub reticle_input: Option<(sim::EntityState, f64, f32)>,
     /// The own blaster's crosshair as the own time shows it, before easing
     /// (`reticle_view::of`).
     pub reticle: Option<ui::vm::ReticleView>,

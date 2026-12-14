@@ -54,7 +54,7 @@ pub type ReportPartGather = fn(&World) -> Option<(&'static str, Vec<u8>)>;
 
 /// Extra text files registered by client HUD plugins for F12 bug reports.
 #[derive(Resource, Default)]
-pub struct ExtraReportParts(pub Vec<ReportPartGather>);
+pub(crate) struct ExtraReportParts(pub(crate) Vec<ReportPartGather>);
 
 /// Registers a bug-report attachment builder on `app`.
 pub fn register_report_part(app: &mut App, gather: ReportPartGather) {

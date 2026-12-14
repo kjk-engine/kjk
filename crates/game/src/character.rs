@@ -260,12 +260,7 @@ fn entry(assets: &mut GuiAssets, table: &str, row: usize, columns: [&str; 3]) ->
 /// Row `row`'s description in column `column` of `table`, followed by the
 /// rulebook's lines for it (`rulebook_text`). The character pages and the
 /// action bar setup both show this text.
-pub(crate) fn described_row(
-    assets: &mut GuiAssets,
-    table: &str,
-    row: usize,
-    column: &str,
-) -> Vec<u8> {
+pub fn described_row(assets: &mut GuiAssets, table: &str, row: usize, column: &str) -> Vec<u8> {
     let mut told = assets.cell_text(table, row, column).unwrap_or(Vec::new());
     let tags = rulebook_text::row_tags(assets, table, row);
     told.extend(rulebook_text::told(&tags));

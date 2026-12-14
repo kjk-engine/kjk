@@ -59,7 +59,7 @@ pub struct Firewall {
 /// Both `sim` and every native combat mode depend on `combat_api`, so it may
 /// depend only on `sim_core`, `rules`, and `mod_abi`. Both `sim` and
 /// `combat_rtwp` depend on `combat_rules`, so it may depend only on `rules`
-/// and `sim_core`. Both `combat_rtwp` and `game` depend on
+/// and `sim_core`. Both `combat_rtwp` and `game_rtwp_hud` depend on
 /// `combat_rtwp_types`, so it may depend only on `sim_core`. Both `sim` and
 /// extracted combat crates depend on `sim_world`, so it may depend only on
 /// `bevy_ecs`, `collision`, `combat_rules`, `rules`, and `sim_core`.

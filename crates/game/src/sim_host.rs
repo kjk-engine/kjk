@@ -1339,7 +1339,6 @@ impl Plugin for SimHostPlugin {
         // The keys and the pads play reads (`pad::Actions`), with or
         // without the screens (`kjk sim view` drives seat 0 by them).
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
-            .add_plugins(crate::aim_assist::AimAssistPlugin)
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
             .init_resource::<ReloadRequest>()
@@ -1369,13 +1368,13 @@ impl Plugin for SimHostPlugin {
                             .run_if(crate::net_join::joined),
                     )
                         .after(crate::pad::Sampled)
-                        .after(crate::pick_view::Picked)
+                        .after(crate::hud_api::Picked)
                         // The camera's input (and the lock's, before it) is read first,
                         // so the command takes its run and its turn once a frame.
                         .after(crate::camera_tune::Steered)
-                        .after(crate::bar_view::Used)
+                        .after(crate::hud_api::BarUsed)
                         .after(crate::holster_view::Holstered)
-                        .after(crate::wheel_view::Released),
+                        .after(crate::hud_api::WheelReleased),
                     note_doors,
                     forget_world_tick,
                 )
@@ -1707,23 +1706,26 @@ pub(crate) struct PlayerInput<'w, 's> {
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
     showing: Option<Res<'w, crate::movie_view::Showing>>,
     feel: Option<Res<'w, MouseFeel>>,
-    picking: Option<Res<'w, crate::pick_view::Picking>>,
+    picking: Option<Res<'w, crate::scripted_input::ScriptedPlayInput>>,
     orbit: Option<Res<'w, crate::camera_tune::Orbit>>,
     /// The guns camera's field of view, which the aimed turn follows
     /// (`camera_tune::aimed_zoom`).
     camera: Option<Res<'w, crate::camera_tune::CameraTune>>,
     summary: Option<Res<'w, crate::progress::SummaryHold>>,
-    wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
+    wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     pad_feel: Option<Res<'w, crate::pad::PadFeel>>,
-    lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
-    aim: (
-        Option<Res<'w, crate::aim_assist::AimLock>>,
-        Option<Res<'w, crate::aim_assist::AimAssistTune>>,
-    ),
+    aim: AimAssistParams<'w>,
 }
+
+type AimAssistParams<'w> = (
+    Option<Res<'w, crate::hud_api::AimLock>>,
+    Option<Res<'w, crate::hud_api::AimAssistTune>>,
+    Option<Res<'w, crate::hud_api::AimAssistApply>>,
+);
 
 /// A frame's `PlayerInput`.
 pub(crate) struct Read {
@@ -1761,7 +1763,8 @@ impl PlayerInput<'_, '_> {
         (mouse, look): (Vec2, Look),
         headless: bool,
     ) -> Vec2 {
-        let (Some(actions), (Some(aim), Some(tune)), Some(time)) = (actions, &self.aim, &self.time)
+        let (Some(actions), (Some(aim), Some(tune), Some(apply)), Some(time)) =
+            (actions, &self.aim, &self.time)
         else {
             return pad;
         };
@@ -1772,7 +1775,7 @@ impl PlayerInput<'_, '_> {
         {
             return pad;
         }
-        crate::aim_assist::assist(
+        (apply.0)(
             pad,
             actions.aim.length(),
             actions.stick.length(),
@@ -1865,7 +1868,7 @@ impl PlayerInput<'_, '_> {
             .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
             .and_then(|aim| {
                 let view = locked_view(snapshot, seat, look)?;
-                Some(crate::lock_on::follow(
+                Some(crate::hud_api::lock_follow(
                     view,
                     aim,
                     self.time.as_deref().map_or(0.0, Time::delta_secs),
@@ -2075,7 +2078,7 @@ pub(crate) fn keyboard(actions: &Actions) -> Command {
 /// `sim::script::dialogue::answer`). The power the force button casts
 /// comes from the action bar each frame (`bar_view::BarUse`).
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Controls {
+pub struct Controls {
     pub weapon: u8,
     pub reply: u8,
     /// The `--moves` script's last answer byte, and the byte last sent
@@ -2158,10 +2161,10 @@ pub struct CameraAim(pub [i8; 3], pub u16);
 /// (`Actions::feat_under_block`) makes only a blaster's feat attack. What is
 /// in hand is read at most once, and only when the shared button, the stick,
 /// R or the next-feat key needs it.
-pub(crate) fn player_command(
+pub fn player_command(
     actions: &Actions,
     look: Look,
-    (controls, bar): (&Controls, &crate::bar_view::BarUse),
+    (controls, bar): (&Controls, &crate::hud_api::BarUse),
     hand: impl FnOnce() -> InHand,
 ) -> Command {
     let hand = std::cell::LazyCell::new(hand);
@@ -2241,7 +2244,7 @@ pub(crate) fn player_command(
 /// What the button Block shares decides by: the session's saber rules and
 /// what the body the seat moves holds.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct InHand {
+pub struct InHand {
     pub rules: sim::combat::saber::SaberRules,
     /// What it holds is a blade the sim lets a block be held with
     /// (`sim::combat::saber::duel::can_hold`): a lightsaber, lit or put
@@ -2275,7 +2278,7 @@ impl InHand {
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
     /// character, or the companion it drives or leads with). A seat with no
     /// living body holds nothing.
-    pub(crate) fn of(last: &Snapshot, level: &Level, seat: Seat) -> InHand {
+    pub fn of(last: &Snapshot, level: &Level, seat: Seat) -> InHand {
         use sim::combat::Delivery;
         let body = last
             .body(seat)
@@ -3529,8 +3532,8 @@ fn advance(
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
     (bar_use, wheel, mut replay, mut mod_logs, mut mod_floaties, mut stealth_latch): (
-        Option<Res<crate::bar_view::BarUse>>,
-        Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::hud_api::BarUse>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::Replay>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
@@ -4032,7 +4035,7 @@ fn advance(
     states.0.insert("arrived".into(), arrived);
     let scale = {
         let open = wheel.as_ref().is_some_and(|wheel| wheel.open);
-        let wheel = crate::wheel_view::time_scale(open, authority.last.seats());
+        let wheel = crate::hud_api::wheel_time_scale(open, authority.last.seats());
         let photo = photo.map_or(1.0, crate::photo_mode::PhotoMode::scale);
         (authority.slowed.scale(time.elapsed_secs_f64()))
             .min(wheel)
@@ -4186,7 +4189,7 @@ fn advance(
     let bar = bar_use
         .as_deref()
         .cloned()
-        .unwrap_or(crate::bar_view::BarUse::default());
+        .unwrap_or(crate::hud_api::BarUse::default());
     if let (Some(selected), Some(power)) = (selected.as_deref_mut(), bar.force) {
         selected.0 = power;
     }
