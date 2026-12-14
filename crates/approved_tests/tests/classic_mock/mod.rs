@@ -1,7 +1,7 @@
-//! The mock host and the built Classic mod that the Classic mode's
+//! The mock host and native Classic mode that the Classic mode's
 //! approved tests share (`phase5_6_k1_tsl_parity` and
-//! `phase5_8_parity_combat`). The host answers the module's imports from a
-//! table of characters, and records every command the module sends.
+//! `phase5_8_parity_combat`). The host answers the mode's world queries from a
+//! table of characters, and records every command the mode sends.
 
 #![allow(dead_code, unused_imports)]
 

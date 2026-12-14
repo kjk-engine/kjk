@@ -535,7 +535,7 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 }
 
 // ============================================================================
-// 2. Real Classic WASM mod: guest naming another player's character queues
+// 2. Native Classic mode: guest naming another player's character queues
 //    nothing; host commands uncontrolled companion; guest F7 ignored;
 //    mode off during pause keeps pause
 // ============================================================================

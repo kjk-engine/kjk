@@ -766,7 +766,7 @@ mod wasm_tests {
         assert_eq!((laid[0].actor, laid[0].item_id), (1, 303));
     }
 
-    /// Shared engine payloads fed directly into the Classic WASM mod:
+    /// Shared engine payloads delivered directly to the native Classic mode:
     /// `use_consumable` with actor & no target (`target = NO_ID`), and with
     /// target & no actor (`actor = NO_ID`).
     #[test]
