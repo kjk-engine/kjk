@@ -217,9 +217,17 @@ pub struct ScriptedPlayApplied;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Picked;
 
-/// Runs when the real-time action bar has written [`BarUse`].
+/// Runs when the real-time action bar and always-on bar inputs have written [`BarUse`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BarUsed;
+
+/// Runs inside [`BarUsed`] when always-on mod action keys have written to `Outgoing`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModActionsDispatched;
+
+/// Runs inside [`BarUsed`] when `game_action_hud::bar_view::use_bar` has run.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ActionBarUsed;
 
 /// Runs when `wheel_view::let_go` has queued power-wheel actions.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]

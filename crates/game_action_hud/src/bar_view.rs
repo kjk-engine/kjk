@@ -43,9 +43,10 @@ use sim::inventory::Device;
 use sim::{Seat, SimId, Snapshot};
 
 use kjk_game::hud_api::{
-    Actions, ActiveModeCapabilities, BAR, BarUsed as Used, Bits, KeyAction as Key, ModActions,
-    ModKeyMap, Outgoing, OwnSeat, PadSampled, Picked, PresentedSnapshot, ReplyInput, SceneSwap,
-    Showing, Targeted, Ui, gate_keys, input_busy, pad_bit, pad_step, worn_sheet,
+    ActionBarUsed, Actions, ActiveModeCapabilities, BAR, BarUsed as Used, Bits, KeyAction as Key,
+    ModActions, ModActionsDispatched, ModKeyMap, Outgoing, OwnSeat, PadSampled, Picked,
+    PresentedSnapshot, ReplyInput, SceneSwap, Showing, Targeted, Ui, gate_keys, input_busy,
+    pad_bit, pad_step, worn_sheet,
 };
 pub use kjk_game::hud_api::{BarUse, merge_bar_use};
 
@@ -445,7 +446,12 @@ impl Plugin for BarViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BarUse>().add_systems(
             PreUpdate,
-            use_bar.in_set(Used).after(Picked).after(PadSampled),
+            use_bar
+                .in_set(ActionBarUsed)
+                .in_set(Used)
+                .after(ModActionsDispatched)
+                .after(Picked)
+                .after(PadSampled),
         );
     }
 }
@@ -522,71 +528,55 @@ pub(crate) fn use_bar(
         .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::ITEMS_COMBAT));
     let busy = input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
-    // Mod action & cast keys (`[inputs.<id>]`) while play has the keys.
+    // Mod cast keys (`[inputs.<id>]`) while play has the keys. Mod action keys
+    // (`ResolvedModInputKind::Action`) are dispatched in `combat_modes::dispatch_mod_actions`
+    // immediately before `use_bar`.
     if !closed
+        && !force_cast_replaced
         && let (Some(mod_actions), Some(mod_keys)) = (mod_actions.as_deref(), mod_keys.as_deref())
+        && let (Some(presented), Some(own), Some(swap)) =
+            (presented.as_ref(), own.as_ref(), swap.as_ref())
     {
-        let paused = presented
-            .as_ref()
-            .is_some_and(|presented| presented.0.current().paused_by.is_some());
-        for &idx in &mod_actions.pressed {
-            if let Some((entry, _)) = mod_keys.entries.get(idx)
-                && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
-                    entry.kind
-                && let Some(outgoing) = outgoing.as_mut()
-            {
-                outgoing.0.extend(session::mod_hooks::mod_input_actions(
-                    (entry.mod_index, tag, pause_policy),
-                    Vec::new(),
-                    paused,
-                ));
+        // A mod cast key whose press joined the queue does nothing more while held.
+        *queued_mod = queued_mod
+            .filter(|idx| mod_actions.held.contains(idx) && !mod_actions.pressed.contains(idx));
+        let snapshot = presented.0.current();
+        let target_foe = foe(targeted.as_deref(), snapshot);
+        for &idx in &mod_actions.held {
+            if *queued_mod == Some(idx) {
+                continue;
             }
-        }
-        if !force_cast_replaced
-            && let (Some(presented), Some(own), Some(swap)) =
-                (presented.as_ref(), own.as_ref(), swap.as_ref())
-        {
-            // A mod cast key whose press joined the queue does nothing more while held.
-            *queued_mod = queued_mod
-                .filter(|idx| mod_actions.held.contains(idx) && !mod_actions.pressed.contains(idx));
-            let snapshot = presented.0.current();
-            let target_foe = foe(targeted.as_deref(), snapshot);
-            for &idx in &mod_actions.held {
-                if *queued_mod == Some(idx) {
-                    continue;
-                }
-                let Some((entry, _)) = mod_keys.entries.get(idx) else {
-                    continue;
-                };
-                let session::mod_hooks::ResolvedModInputKind::Cast { power } = &entry.kind else {
-                    continue;
-                };
-                let pressed = mod_actions.pressed.contains(&idx);
-                let waiting = wheel.as_ref().is_some_and(|wheel| wheel.queued());
-                match mod_cast_step(
-                    snapshot,
-                    own.0,
-                    &swap.level,
-                    power,
-                    target_foe,
-                    pressed,
-                    true,
-                    waiting,
-                ) {
-                    Some(Ok(used)) => {
-                        if let Some(outgoing) = outgoing.as_mut() {
-                            outgoing.0.extend(used.actions.iter().cloned());
-                        }
-                        merge_bar_use(&mut bar_use, used, None, false);
+            let Some((entry, _)) = mod_keys.entries.get(idx) else {
+                continue;
+            };
+            let session::mod_hooks::ResolvedModInputKind::Cast { power } = &entry.kind else {
+                continue;
+            };
+            let pressed = mod_actions.pressed.contains(&idx);
+            let waiting = wheel.as_ref().is_some_and(|wheel| wheel.queued());
+            match mod_cast_step(
+                snapshot,
+                own.0,
+                &swap.level,
+                power,
+                target_foe,
+                pressed,
+                true,
+                waiting,
+            ) {
+                Some(Ok(used)) => {
+                    if let Some(outgoing) = outgoing.as_mut() {
+                        outgoing.0.extend(used.actions.iter().cloned());
                     }
-                    Some(Err(due)) => {
-                        if let Some(wheel) = wheel.as_mut() {
-                            wheel.queue(due);
-                            *queued_mod = Some(idx);
-                        }
-                    }
-                    None => {}
+                    merge_bar_use(&mut bar_use, used, None, false);
                 }
+                Some(Err(due)) => {
+                    if let Some(wheel) = wheel.as_mut() {
+                        wheel.queue(due);
+                        *queued_mod = Some(idx);
+                    }
+                }
+                None => {}
             }
         }
     }
@@ -607,11 +597,8 @@ pub(crate) fn use_bar(
     bar_use.held = Some(slot);
     let snapshot = presented.0.current();
     if snapshot.body(own.0).is_none() && snapshot.remote(own.0).is_some() {
-        // The droid's stim dart is its kit's third button, read as the
-        // medpac button (`sim::remote`).
-        if slot == 0 {
-            bar_use.buttons |= buttons::MEDPAC;
-        }
+        // The remote droid's stim dart is written by `combat_modes::remote_droid_stim`
+        // right after `use_bar`.
         return;
     }
     let foe = foe(targeted.as_deref(), snapshot);
