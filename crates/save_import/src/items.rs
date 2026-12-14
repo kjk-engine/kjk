@@ -113,7 +113,7 @@ impl Items<'_, '_> {
                 .and_then(|crystal| {
                     self.install
                         .items
-                        .recolour(&crystal, facts.base_item)
+                        .recolour(&crystal, facts)
                         .map(str::to_string)
                 })
             {
