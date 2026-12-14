@@ -65,6 +65,15 @@
 //! moss_pbr = "rock/moss_pbr.png"
 //! moss = 0.6
 //! moss_tile_m = 1.5
+//! # Optional: real relief (`wall_shape`). The walls' triangles are cut
+//! # into pieces of `shape_step_m` metres and pushed into the rock by up to
+//! # `shape_depth_m` metres (default 0, off), in bulges about `shape_size_m`
+//! # across (default 3) and in layers `shape_layer_m` high (default 0.9).
+//! # They never move out, so paths and collisions stay where they are.
+//! shape_depth_m = 0.5
+//! shape_size_m = 3.0
+//! shape_layer_m = 0.9
+//! shape_step_m = 0.2
 //! ```
 //!
 //! Only the first rock of the file is drawn for now.
@@ -135,6 +144,26 @@ struct RockToml {
     moss: f32,
     #[serde(default = "default_moss_tile")]
     moss_tile_m: f32,
+    #[serde(default)]
+    shape_depth_m: f32,
+    #[serde(default = "default_shape_size")]
+    shape_size_m: f32,
+    #[serde(default = "default_shape_layer")]
+    shape_layer_m: f32,
+    #[serde(default = "default_shape_step")]
+    shape_step_m: f32,
+}
+
+fn default_shape_size() -> f32 {
+    3.0
+}
+
+fn default_shape_layer() -> f32 {
+    0.9
+}
+
+fn default_shape_step() -> f32 {
+    0.2
 }
 
 fn default_wet() -> f32 {
@@ -223,6 +252,14 @@ pub struct Rock {
     pub moss_pbr: Option<PathBuf>,
     pub moss: f32,
     pub moss_tile_m: f32,
+    /// Real relief (`wall_shape`): how deep the walls are pushed in, the
+    /// size of the bulges, the height of the layers and the size of the
+    /// pieces the triangles are cut into, in metres. A depth of 0 leaves
+    /// the walls flat.
+    pub shape_depth_m: f32,
+    pub shape_size_m: f32,
+    pub shape_layer_m: f32,
+    pub shape_step_m: f32,
 }
 
 /// The file of rock materials.
@@ -278,6 +315,10 @@ impl Materials {
                     moss_pbr: r.moss_pbr.as_deref().map(|p| folder.join(p)),
                     moss: r.moss.clamp(0.0, 2.0),
                     moss_tile_m: r.moss_tile_m.clamp(0.1, 50.0),
+                    shape_depth_m: r.shape_depth_m.clamp(0.0, 3.0),
+                    shape_size_m: r.shape_size_m.clamp(0.5, 50.0),
+                    shape_layer_m: r.shape_layer_m.clamp(0.1, 10.0),
+                    shape_step_m: r.shape_step_m.clamp(0.05, 2.0),
                     name: r.name,
                 })
             })

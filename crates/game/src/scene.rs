@@ -2231,6 +2231,9 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the rock walls take over
     /// (`surface_walls::Rock::textures`). Empty without a rock.
     pub(crate) walls: Vec<String>,
+    /// The rock walls' real relief (`wall_shape`), when the rock asks for
+    /// it: their room meshes are cut and pushed into the rock.
+    pub(crate) wall_shape: Option<crate::wall_shape::AreaShape>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2635,6 +2638,7 @@ impl<'t> Spawner<'t> {
             area_data: None,
             ground: Vec::new(),
             walls: Vec::new(),
+            wall_shape: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2863,6 +2867,20 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
+            // A rock wall with real relief is cut and pushed into the rock,
+            // unless it carries a light per corner, which is the old
+            // corners'.
+            let flat_lit = room_flat_light.get(part_index).is_some_and(Option::is_some);
+            let shaped = (is_room && light.is_none() && !flat_lit)
+                .then_some(self.wall_shape.as_ref())
+                .flatten()
+                .filter(|shape| shape.shapes(part))
+                .map(|shape| {
+                    let to_game = placement(placed)
+                        * rest_xforms.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+                    shape.shaped(part, to_game)
+                });
+            let part = shaped.as_ref().unwrap_or(part);
             let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
@@ -4255,6 +4273,30 @@ pub(crate) fn spawn_scene(
     }
     if let Some(walls) = &loaded.walls {
         spawner.walls = walls.rock.textures.clone();
+        let rock = &walls.rock;
+        if rock.shape_depth_m > 0.0 {
+            let shape = crate::wall_shape::Shape {
+                depth: rock.shape_depth_m,
+                size: rock.shape_size_m,
+                layer: rock.shape_layer_m,
+                step: rock.shape_step_m,
+            };
+            let rooms = loaded.rooms.iter().filter_map(|room| room.model).flat_map(|index| {
+                let placed = &loaded.models[index];
+                let rest = node_rest_transforms(&placed.ir.nodes);
+                let frame = placement(placed);
+                placed
+                    .ir
+                    .meshes
+                    .iter()
+                    .map(|part| crate::wall_shape::RoomMesh {
+                        part,
+                        to_game: frame * rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY),
+                    })
+                    .collect::<Vec<_>>()
+            });
+            spawner.wall_shape = Some(crate::wall_shape::AreaShape::build(shape, &rock.textures, rooms));
+        }
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
