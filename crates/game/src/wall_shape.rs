@@ -6,10 +6,12 @@
 //! and in layers, when the area loads.
 //!
 //! The wall is only ever pushed in, never out, so the paths, the walkmesh
-//! and what stops a character stay where they were. A corner a rock wall
-//! shares with any other room face (the floor, a wall of another texture)
-//! does not move, and the push fades in over `FADE_M` from such corners,
-//! so no gap opens between the wall and what it meets.
+//! and what stops a character stay where they were. Where a rock wall
+//! meets any other room face (the floor, a wall of another texture) it
+//! does not move, and the push fades in over `FADE_M` from that face, so
+//! no gap opens between the wall and what it meets. That holds too where
+//! KOTOR's wall goes on below the floor, which it often does: the floor's
+//! edge would otherwise stand in the air in front of the moved wall.
 //!
 //! Neighbouring wall meshes must move alike, or cracks open between them.
 //! So everything is decided from places in the game's space alone: a
@@ -47,34 +49,34 @@ pub struct AreaShape {
     /// The textures whose room faces are rock walls, in lower case.
     textures: Vec<String>,
     normals: HashMap<[i32; 3], Vec3>,
-    /// The segments (or single corners) where a rock wall meets another
-    /// room face.
-    pinned: Segments,
+    /// Every room face that is not a rock wall: the wall stays put where it
+    /// meets one.
+    pinned: Triangles,
 }
 
-/// Segments sorted into cells of `FADE_M`, to find the nearest one within
+/// Triangles sorted into cells of `FADE_M`, to find the nearest one within
 /// `FADE_M` of a place.
 #[derive(Default)]
-struct Segments {
-    cells: HashMap<[i32; 3], Vec<(Vec3, Vec3)>>,
+struct Triangles {
+    cells: HashMap<[i32; 3], Vec<[Vec3; 3]>>,
 }
 
-impl Segments {
-    fn add(&mut self, a: Vec3, b: Vec3) {
-        let lo = cell_key(a.min(b));
-        let hi = cell_key(a.max(b));
-        // A segment longer than many cells (a huge floor's edge) goes in
-        // every cell its box covers.
+impl Triangles {
+    fn add(&mut self, t: [Vec3; 3]) {
+        let lo = cell_key(t[0].min(t[1]).min(t[2]));
+        let hi = cell_key(t[0].max(t[1]).max(t[2]));
+        // A triangle larger than a cell (a floor's) goes in every cell its
+        // box covers.
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
-                    self.cells.entry([x, y, z]).or_default().push((a, b));
+                    self.cells.entry([x, y, z]).or_default().push(t);
                 }
             }
         }
     }
 
-    /// The distance from `p` to the nearest segment, `FADE_M` when none is
+    /// The distance from `p` to the nearest triangle, `FADE_M` when none is
     /// that close.
     fn nearest(&self, p: Vec3) -> f32 {
         let c = cell_key(p);
@@ -85,8 +87,8 @@ impl Segments {
                     let Some(segments) = self.cells.get(&[c[0] + x, c[1] + y, c[2] + z]) else {
                         continue;
                     };
-                    for &(a, b) in segments {
-                        nearest = nearest.min(segment_distance(p, a, b));
+                    for t in segments {
+                        nearest = nearest.min(triangle_distance(p, t));
                     }
                 }
             }
@@ -115,7 +117,7 @@ impl AreaShape {
     pub fn build<'a>(shape: Shape, textures: &[String], rooms: impl Iterator<Item = RoomMesh<'a>>) -> AreaShape {
         let textures: Vec<String> = textures.iter().map(|t| t.to_ascii_lowercase()).collect();
         let mut normals: HashMap<[i32; 3], Vec3> = HashMap::new();
-        let mut other = Segments::default();
+        let mut other = Triangles::default();
         let mut wall_triangles: Vec<[Vec3; 3]> = Vec::new();
         for room in rooms {
             let wall = is_wall(&textures, room.part);
@@ -132,27 +134,11 @@ impl AreaShape {
                     }
                     wall_triangles.push(p);
                 } else {
-                    for k in 0..3 {
-                        other.add(p[k], p[(k + 1) % 3]);
-                    }
+                    other.add(p);
                 }
             }
         }
-        // A wall corner that lies on another face's edge stays put, and so
-        // does a wall edge whose two ends do.
-        let mut pinned = Segments::default();
-        for p in &wall_triangles {
-            for k in 0..3 {
-                let (a, b) = (p[k], p[(k + 1) % 3]);
-                match (other.nearest(a) < WELD_M * 2.0, other.nearest(b) < WELD_M * 2.0) {
-                    (true, true) => pinned.add(a, b),
-                    (true, false) => pinned.add(a, a),
-                    (false, true) => pinned.add(b, b),
-                    (false, false) => {}
-                }
-            }
-        }
-        AreaShape { shape, textures, normals, pinned }
+        AreaShape { shape, textures, normals, pinned: other }
     }
 
     /// Whether `part` is a rock wall this shapes.
@@ -356,11 +342,39 @@ fn face_normal(part: &asset_odyssey::model::MeshIr, to_game: Mat4, t: &[u32], p:
     n
 }
 
-fn segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_squared();
-    let t = if len2 > 0.0 { ((p - a).dot(ab) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    p.distance(a + ab * t)
+/// The distance from `p` to triangle `t` (Ericson, Real-Time Collision
+/// Detection, 5.1.5).
+fn triangle_distance(p: Vec3, t: &[Vec3; 3]) -> f32 {
+    let [a, b, c] = *t;
+    let (ab, ac, ap) = (b - a, c - a, p - a);
+    let (d1, d2) = (ab.dot(ap), ac.dot(ap));
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return p.distance(a);
+    }
+    let bp = p - b;
+    let (d3, d4) = (ab.dot(bp), ac.dot(bp));
+    if d3 >= 0.0 && d4 <= d3 {
+        return p.distance(b);
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        return p.distance(a + ab * (d1 / (d1 - d3)));
+    }
+    let cp = p - c;
+    let (d5, d6) = (ab.dot(cp), ac.dot(cp));
+    if d6 >= 0.0 && d5 <= d6 {
+        return p.distance(c);
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        return p.distance(a + ac * (d2 / (d2 - d6)));
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        return p.distance(b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6))));
+    }
+    let denom = 1.0 / (va + vb + vc);
+    p.distance(a + ab * (vb * denom) + ac * (vc * denom))
 }
 
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
@@ -459,5 +473,27 @@ mod tests {
             }
         }
         assert!(a.positions.iter().any(|p| p[0] < -0.05), "the wall did not move");
+    }
+
+    #[test]
+    fn a_wall_through_the_floor_stays_on_it() {
+        // The wall goes from 1 m below the floor to 3 m above it, and
+        // shares no corner with the floor.
+        let w = wall(vec![[0.0, 0.0, -1.0], [0.0, 4.0, -1.0], [0.0, 4.0, 3.0], [0.0, 0.0, 3.0]], vec![0, 1, 2, 0, 2, 3], "dxn_clif3");
+        let floor = wall(vec![[-2.0, -1.0, 0.0], [3.0, -1.0, 0.0], [3.0, 5.0, 0.0], [-2.0, 5.0, 0.0]], vec![0, 2, 1, 0, 3, 2], "dxn_grnd");
+        let shape = Shape { depth: 1.0, size: 3.0, layer: 0.9, step: 0.2 };
+        let area = AreaShape::build(
+            shape,
+            &["dxn_clif3".into()],
+            [&w, &floor].into_iter().map(|part| RoomMesh { part, to_game: Mat4::IDENTITY }),
+        );
+        let shaped = area.shaped(&w, Mat4::IDENTITY);
+        // Near the floor line the wall has hardly moved.
+        for p in &shaped.positions {
+            if p[2].abs() < 0.05 {
+                assert!(p[0] > -0.02, "{p:?} left the floor's edge");
+            }
+        }
+        assert!(shaped.positions.iter().any(|p| p[0] < -0.1), "the wall did not move");
     }
 }
