@@ -246,6 +246,13 @@ impl SimWorld {
         } else {
             level
         };
+        let level = match (
+            level.explicit_stage_plugins(),
+            self.level().explicit_stage_plugins(),
+        ) {
+            (None, Some(plugins)) => level.with_stage_plugins(Arc::clone(plugins)),
+            _ => level,
+        };
         let mut next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
         *next.mod_settings_mut() = self.mod_settings().clone();
         // Every companion standing in the module left is kept by the party

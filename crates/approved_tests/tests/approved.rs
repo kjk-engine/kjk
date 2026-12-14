@@ -15,6 +15,7 @@ use sim::determinism::{PINNED_TICKS, Setup};
 /// merge (`bumps/README.md`).
 #[test]
 fn sim_determinism() {
+    approved_tests::init_stage_plugins();
     let pinned = pinned_hash().expect("the workflows pin one hash");
     let left = hash_left_to_merge().expect("the bump files read");
     let report = sim::determinism::run(&Setup::pinned(), PINNED_TICKS);

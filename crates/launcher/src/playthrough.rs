@@ -863,7 +863,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let goals = parse(&options.route)?;
             let (anims, _) = crate::stage::anims(discovery);
             let installer = Installer::new(discovery, game, Arc::new(anims))?
-                .with_combat_modes(crate::builtin_combat_modes());
+                .with_combat_modes(crate::builtin_combat_modes())
+                .with_stage_plugins(crate::builtin_stage_plugins());
             let kept = kept_base_items(installer.base_resolver()?)?;
             let build = options
                 .build

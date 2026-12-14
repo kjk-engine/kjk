@@ -50,6 +50,10 @@ pub struct Level {
     /// Native combat modes available to worlds built in this level
     /// (`with_combat_modes`).
     pub(super) combat_modes: combat_api::CombatModeRegistry,
+    /// Explicit stage plugins for worlds built in this level
+    /// (`with_stage_plugins`). When `None`, the world uses the process default
+    /// set by `set_default_stage_plugins`.
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -172,6 +176,7 @@ impl Level {
             style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
             combat_modes: combat_api::CombatModeRegistry::new(),
+            stage_plugins: None,
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -211,6 +216,32 @@ impl Level {
     /// Native combat modes available to worlds built in this level.
     pub fn combat_modes(&self) -> &combat_api::CombatModeRegistry {
         &self.combat_modes
+    }
+
+    /// Attaches explicit stage plugins to this level, overriding the process
+    /// default plugins. Passing an empty slice disables all stage plugins.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    ) -> Level {
+        Level {
+            stage_plugins: Some(stage_plugins.into()),
+            ..self
+        }
+    }
+
+    /// Explicit stage plugins attached to this level, if any.
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+        self.stage_plugins.as_ref()
+    }
+
+    /// Effective stage plugins for worlds built in this level: the explicit
+    /// list when set, otherwise the process default plugins.
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+        match &self.stage_plugins {
+            Some(plugins) => Arc::clone(plugins),
+            None => default_stage_plugins(),
+        }
     }
 
     /// Whether this level and `other` hold the same native combat mode list.

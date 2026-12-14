@@ -38,6 +38,7 @@ fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 blake3.workspace = true
+combat_action.workspace = true
 combat_rtwp = { workspace = true, optional = true }
 combat_rtwp_types = { workspace = true, optional = true }
 lz4_flex.workspace = true

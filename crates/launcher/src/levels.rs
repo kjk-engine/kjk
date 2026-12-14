@@ -76,7 +76,8 @@ impl Installers {
         let anims = self.anims(discovery);
         let made = Arc::new(
             Installer::open_with_profile(discovery, game, anims, true, self.profile.as_deref())?
-                .with_combat_modes(crate::builtin_combat_modes()),
+                .with_combat_modes(crate::builtin_combat_modes())
+                .with_stage_plugins(crate::builtin_stage_plugins()),
         );
         self.made.push(made.clone());
         Ok(made)
@@ -154,8 +155,13 @@ impl Installers {
             None => return Err(format!("{}: no such level without a module", id.name)),
             Some(place) => self.module(discovery, place, seats)?,
         };
-        Ok(if level.combat_modes().is_empty() {
+        let level = if level.combat_modes().is_empty() {
             level.with_combat_modes(crate::builtin_combat_modes())
+        } else {
+            level
+        };
+        Ok(if level.explicit_stage_plugins().is_none() {
+            level.with_stage_plugins(crate::builtin_stage_plugins())
         } else {
             level
         })

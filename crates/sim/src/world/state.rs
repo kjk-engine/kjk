@@ -361,6 +361,7 @@ impl SimWorld {
                 .state
                 .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
+        let stage_plugins = level.stage_plugins();
         world.insert_resource(combat_level(&level));
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
@@ -387,7 +388,7 @@ impl SimWorld {
                 false,
             );
         }
-        let schedule = build_schedule();
+        let schedule = build_schedule(&stage_plugins);
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         Ok(SimWorld {
@@ -1529,99 +1530,135 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
     }
 }
 
-pub(super) fn build_schedule() -> Schedule {
+/// Parent set for the 44 stages that run while the party is running
+/// (`party::running`). Putting the condition on one parent set keeps
+/// once-per-tick evaluation across all 44 stages.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RunningStages;
+
+/// Parent set for the 3 stages that run in normal and zero-time steps
+/// (`party::stepping`): `ModModeSwitch`, `InputDrivers`, and `ModMirror`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct SteppingStages;
+
+/// Parent set for the stage that runs only in zero-time steps
+/// (`party::zero_dt`): `ModPausedActions`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ZeroDtStages;
+
+/// Parent set for the 5-stage real-time combat block
+/// (`modes::combat_action_live`): `CombatFire`, `CombatSabers`,
+/// `CombatStrikes`, `CombatGrapples`, and `CombatBolts`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ActionCombatStages;
+
+pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Schedule {
+    use sim_world::StageSet;
+
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
-    schedule.add_systems(
-        (
-            staged(party::breaks, Stage::SessionBreaks),
-            staged(modes::mode_switch, Stage::ModModeSwitch).run_if(party::stepping),
-            staged(modes::paused_actions, Stage::ModPausedActions).run_if(party::zero_dt),
-            staged(drivers::assign, Stage::InputDrivers).run_if(party::stepping),
-            (
-                staged(minigame::steer, Stage::InputMinigame),
-                (
-                    staged(scene::hold, Stage::InputSceneHold),
-                    staged(remote::launch, Stage::InputRemoteLaunch),
-                    staged(hold_talkers, Stage::InputHoldTalkers),
-                    staged(restrict_seats, Stage::InputRestrictSeats),
-                    staged(ready_grenades, Stage::InputReadyGrenades),
-                    staged(tick_opening_doors, Stage::InputOpeningDoors),
-                )
-                    .chain(),
-                (
-                    staged(made_faces, Stage::DecideFaces),
-                    staged(minds::think, Stage::DecideMinds),
-                )
-                    .chain(),
-                staged(powers::force, Stage::PreForce),
-                (
-                    staged(stances::picks, Stage::PreStances).run_if(modes::combat_action_live),
-                    staged(feat_styles::feat_styles, Stage::PreFeatStyles)
-                        .run_if(modes::combat_action_live),
-                    staged(move_actors, Stage::MoveActors),
-                    staged(remote::flight::fly, Stage::MoveRemoteFlight),
-                    staged(remote::kit::kit, Stage::MoveRemoteKit),
-                )
-                    .chain(),
-                (
-                    staged(modes::pre_combat_reset, Stage::PreCombatReset),
-                    staged(modes::mod_combat, Stage::ModCombat),
-                    (
-                        staged(fire, Stage::CombatFire),
-                        staged(sabers::sabers, Stage::CombatSabers),
-                        staged(strikes::strikes, Stage::CombatStrikes),
-                        staged(grapples::grapples, Stage::CombatGrapples),
-                        staged(fly, Stage::CombatBolts),
-                    )
-                        .chain()
-                        .run_if(modes::combat_action_live),
-                )
-                    .chain(),
-                (
-                    staged(hurt, Stage::HitHurt),
-                    staged(objects::objects, Stage::HitObjects),
-                    staged(party::combat, Stage::HitPartyCombat),
-                    staged(falls::falls, Stage::HitFalls),
-                )
-                    .chain(),
-                (
-                    staged(interact, Stage::WorldInteract),
-                    staged(party::ready, Stage::WorldPartyReady),
-                )
-                    .chain(),
-                staged(containers::containers, Stage::WorldContainers),
-                (
-                    staged(locks::locks, Stage::WorldLocks),
-                    staged(covert::covert, Stage::WorldCovert),
-                )
-                    .chain(),
-                staged(wander, Stage::WorldWander),
-                staged(spawn_wanderers, Stage::WorldSpawnWanderers),
-                (
-                    staged(integrate, Stage::PostIntegrate),
-                    staged(charting::explore, Stage::PostExplore),
-                )
-                    .chain(),
-                staged(expire, Stage::PostExpire),
-                staged(history::remember, Stage::PostHistory),
-                (
-                    staged(scripts::scripts, Stage::StoryScripts),
-                    staged(scene::hold, Stage::StorySceneHold),
-                    staged(scripts::apply, Stage::StoryApply),
-                    staged(locks::refused, Stage::StoryLocksRefused),
-                    staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
-                    staged(bars::settle, Stage::StoryBars),
-                    staged(mod_events, Stage::ModEvents),
-                )
-                    .chain(),
-            )
-                .chain()
-                .run_if(party::running),
-            staged(mod_mirror, Stage::ModMirror).run_if(party::stepping),
-        )
-            .chain(),
-    );
+
+    for pair in Stage::ALL.windows(2) {
+        schedule.configure_sets(StageSet(pair[0]).before(StageSet(pair[1])));
+    }
+
+    schedule.configure_sets(RunningStages.run_if(party::running));
+    schedule.configure_sets(SteppingStages.run_if(party::stepping));
+    schedule.configure_sets(ZeroDtStages.run_if(party::zero_dt));
+    schedule.configure_sets(ActionCombatStages.run_if(modes::combat_action_live));
+
+    for stage in Stage::ALL {
+        match stage {
+            Stage::SessionBreaks => {}
+            Stage::ModModeSwitch | Stage::InputDrivers | Stage::ModMirror => {
+                schedule.configure_sets(StageSet(stage).in_set(SteppingStages));
+            }
+            Stage::ModPausedActions => {
+                schedule.configure_sets(StageSet(stage).in_set(ZeroDtStages));
+            }
+            _ => {
+                schedule.configure_sets(StageSet(stage).in_set(RunningStages));
+            }
+        }
+        if stage.authority_only() {
+            schedule.configure_sets(StageSet(stage).run_if(super::on_authority));
+        }
+    }
+
+    schedule.configure_sets(StageSet(Stage::PreStances).run_if(modes::combat_action_live));
+    schedule.configure_sets(StageSet(Stage::PreFeatStyles).run_if(modes::combat_action_live));
+    for stage in [
+        Stage::CombatFire,
+        Stage::CombatSabers,
+        Stage::CombatStrikes,
+        Stage::CombatGrapples,
+        Stage::CombatBolts,
+    ] {
+        schedule.configure_sets(StageSet(stage).in_set(ActionCombatStages));
+    }
+
+    schedule.add_systems((
+        staged(party::breaks, Stage::SessionBreaks),
+        staged(modes::mode_switch, Stage::ModModeSwitch),
+        staged(modes::paused_actions, Stage::ModPausedActions),
+        staged(drivers::assign, Stage::InputDrivers),
+        staged(minigame::steer, Stage::InputMinigame),
+        staged(scene::hold, Stage::InputSceneHold),
+        staged(remote::launch, Stage::InputRemoteLaunch),
+        staged(hold_talkers, Stage::InputHoldTalkers),
+        staged(restrict_seats, Stage::InputRestrictSeats),
+        staged(ready_grenades, Stage::InputReadyGrenades),
+        staged(tick_opening_doors, Stage::InputOpeningDoors),
+        staged(made_faces, Stage::DecideFaces),
+        staged(minds::think, Stage::DecideMinds),
+        staged(powers::force, Stage::PreForce),
+    ));
+    schedule.add_systems(staged(stances::picks, Stage::PreStances));
+    schedule.add_systems(staged(feat_styles::feat_styles, Stage::PreFeatStyles));
+    schedule.add_systems((
+        staged(move_actors, Stage::MoveActors),
+        staged(remote::flight::fly, Stage::MoveRemoteFlight),
+        staged(remote::kit::kit, Stage::MoveRemoteKit),
+        staged(modes::pre_combat_reset, Stage::PreCombatReset),
+        staged(modes::mod_combat, Stage::ModCombat),
+    ));
+    schedule.add_systems(staged(fire, Stage::CombatFire));
+    schedule.add_systems(staged(sabers::sabers, Stage::CombatSabers));
+    schedule.add_systems(staged(strikes::strikes, Stage::CombatStrikes));
+    schedule.add_systems(staged(grapples::grapples, Stage::CombatGrapples));
+    schedule.add_systems(staged(fly, Stage::CombatBolts));
+    schedule.add_systems((
+        staged(hurt, Stage::HitHurt),
+        staged(objects::objects, Stage::HitObjects),
+        staged(party::combat, Stage::HitPartyCombat),
+        staged(falls::falls, Stage::HitFalls),
+        staged(interact, Stage::WorldInteract),
+        staged(party::ready, Stage::WorldPartyReady),
+        staged(containers::containers, Stage::WorldContainers),
+        staged(locks::locks, Stage::WorldLocks),
+        staged(covert::covert, Stage::WorldCovert),
+        staged(wander, Stage::WorldWander),
+        staged(spawn_wanderers, Stage::WorldSpawnWanderers),
+        staged(integrate, Stage::PostIntegrate),
+        staged(charting::explore, Stage::PostExplore),
+        staged(expire, Stage::PostExpire),
+        staged(history::remember, Stage::PostHistory),
+    ));
+    schedule.add_systems((
+        staged(scripts::scripts, Stage::StoryScripts),
+        staged(scene::hold, Stage::StorySceneHold),
+        staged(scripts::apply, Stage::StoryApply),
+        staged(locks::refused, Stage::StoryLocksRefused),
+        staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
+        staged(bars::settle, Stage::StoryBars),
+        staged(mod_events, Stage::ModEvents),
+        staged(mod_mirror, Stage::ModMirror),
+    ));
+
+    for plugin in plugins {
+        plugin.register_systems(&mut schedule);
+    }
+
     schedule
 }
 
