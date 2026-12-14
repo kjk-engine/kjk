@@ -675,7 +675,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 }
 
 #[derive(Resource)]
-pub(crate) struct View {
+pub struct View {
     pub(crate) cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
@@ -816,6 +816,13 @@ pub(crate) struct View {
     staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
+}
+
+impl View {
+    /// Returns the active scene's character cast.
+    pub fn cast(&self) -> &Cast {
+        &self.cast
+    }
 }
 
 /// A joined player's own character, ahead of the host's snapshots: its

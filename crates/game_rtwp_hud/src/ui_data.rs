@@ -1,5 +1,5 @@
 //! Built-in Classic KOTOR combat HUD layout patches and design tokens
-//! compiled into `game` when the `combat-rtwp` feature is enabled.
+//! compiled into `game_rtwp_hud` when the `combat-rtwp` feature is enabled.
 //!
 //! Handed to `ui::assets::GuiAssets` whenever the running build registers the
 //! Classic combat mode, so the Classic HUD works without a profile overlay while

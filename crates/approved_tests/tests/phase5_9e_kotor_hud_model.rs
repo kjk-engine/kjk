@@ -853,7 +853,7 @@ mod wasm_tests {
     #[cfg(feature = "rig")]
     #[test]
     fn tsl_bit_selects_k1_and_tsl_hostile_cursor() {
-        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::UiDataBus;
 
@@ -1022,7 +1022,7 @@ mod wasm_tests {
 #[cfg(feature = "rig")]
 mod hud_model_tests {
     use super::*;
-    use kjk_game::rtwp::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
+    use game_rtwp_hud::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
     use sim::combat::Fighter;
     use ui::bus::UiEventKind;
 

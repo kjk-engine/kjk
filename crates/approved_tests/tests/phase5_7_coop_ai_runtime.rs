@@ -1020,7 +1020,7 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
     use mod_abi::view::cursor_icon;
     use vfs::Game;
 
-    let ui_dir = approved_tests::workspace().join("crates/game/src/rtwp/ui_data");
+    let ui_dir = approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data");
     let desc = combat_rtwp::ClassicMode::default().description();
     let registry = {
         let mut b = sim::CombatModeRegistry::builder();

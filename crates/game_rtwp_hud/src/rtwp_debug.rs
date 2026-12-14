@@ -16,15 +16,18 @@ use console::{DumpDue, DumpFacts};
 use golden::diag::{
     Anim, Clip, CursorPick, GuiSoundFact, Me, Round, RtwpFacts, StickyTarget, UiFacts,
 };
+pub use kjk_game::hud_api::RtwpDebugRequests;
+use kjk_game::hud_api::{
+    ActiveCombatModes, AnimationRigMode, Cast, ClassicTarget, Headless, HudEvents, ModCursor,
+    ModesPublished, OverlayCamera, OwnSeat, PlayView, PresentedSnapshot, RtwpDebugOverlayActive,
+    SceneCamera, SceneSwap, Ui, UiSoundsHeard, UiSoundsPlayed, UiStepped, ViewModsStepped,
+    register_report_part, set_crash_rtwp,
+};
 use mod_abi::view::{pick_flags, pick_kind};
 use sim::Snapshot;
 use ui::bus::BusValue;
 
 const SOUND_RING_CAP: usize = 8;
-
-/// Pending commands sent to the RTwP diagnostic overlay (`rtwp debug on|off|toggle|print`).
-#[derive(Resource, Default)]
-pub struct RtwpDebugRequests(pub Vec<String>);
 
 /// Runtime state of the developer diagnostic overlay and telemetry ring.
 #[derive(Resource)]
@@ -66,18 +69,22 @@ pub struct RtwpDebugPlugin;
 
 impl Plugin for RtwpDebugPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<RtwpDebug>()
+        let initial = RtwpDebug::default();
+        let initial_on = initial.on;
+        register_report_part(app, gather_report_part);
+        app.insert_resource(initial)
+            .insert_resource(RtwpDebugOverlayActive(initial_on))
             .init_resource::<RtwpDebugRequests>()
             .add_systems(
                 Update,
                 (
                     toggle,
-                    hear.after(crate::ui_view::Stepped)
-                        .before(crate::ui_sounds::screens)
+                    hear.after(UiStepped)
+                        .before(UiSoundsPlayed)
                         .run_if(wants_sounds),
                     gather
-                        .after(crate::view_mods::ViewModsStepped)
-                        .after(crate::combat_modes::ModesPublished)
+                        .after(ViewModsStepped)
+                        .after(ModesPublished)
                         .before(console::ConsoleQueue)
                         .run_if(wants_gather),
                     crumb.after(gather),
@@ -87,7 +94,14 @@ impl Plugin for RtwpDebugPlugin {
     }
 }
 
-fn wants_sounds(debug: Res<RtwpDebug>, headless: Option<Res<crate::scene::Headless>>) -> bool {
+fn gather_report_part(world: &World) -> Option<(&'static str, Vec<u8>)> {
+    let rtwp = gather_now(world);
+    serde_json::to_vec_pretty(&rtwp)
+        .ok()
+        .map(|bytes| ("rtwp.json", bytes))
+}
+
+fn wants_sounds(debug: Res<RtwpDebug>, headless: Option<Res<Headless>>) -> bool {
     debug.on || headless.is_some_and(|h| h.0)
 }
 
@@ -95,7 +109,11 @@ fn wants_gather(debug: Res<RtwpDebug>, facts: Res<DumpFacts>, due: Res<DumpDue>)
     debug.on || (facts.wanted() && due.0)
 }
 
-fn toggle(mut debug: ResMut<RtwpDebug>, mut requests: ResMut<RtwpDebugRequests>) {
+fn toggle(
+    mut debug: ResMut<RtwpDebug>,
+    mut requests: ResMut<RtwpDebugRequests>,
+    mut overlay_active: ResMut<RtwpDebugOverlayActive>,
+) {
     debug.frame = debug.frame.wrapping_add(1);
     for cmd in requests.0.drain(..) {
         match cmd.as_str() {
@@ -112,9 +130,12 @@ fn toggle(mut debug: ResMut<RtwpDebug>, mut requests: ResMut<RtwpDebugRequests>)
             _ => {}
         }
     }
+    if overlay_active.0 != debug.on {
+        overlay_active.0 = debug.on;
+    }
 }
 
-fn hear(mut debug: ResMut<RtwpDebug>, heard: Option<Res<crate::ui_sounds::Heard>>) {
+fn hear(mut debug: ResMut<RtwpDebug>, heard: Option<Res<UiSoundsHeard>>) {
     let Some(heard) = heard else {
         return;
     };
@@ -138,20 +159,17 @@ fn gather(
     mut facts_out: ResMut<DumpFacts>,
     due: Res<DumpDue>,
     (presented, swap, own_seat): (
-        Option<Res<crate::sim_host::PresentedSnapshot>>,
-        Option<Res<crate::sim_host::SceneSwap>>,
-        Option<Res<crate::sim_host::OwnSeat>>,
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<SceneSwap>>,
+        Option<Res<OwnSeat>>,
     ),
     (modes, classic_target, mod_cursor, hud_events): (
-        Option<Res<crate::combat_modes::ActiveCombatModes>>,
-        Option<Res<crate::combat_modes::ClassicTarget>>,
-        Option<Res<crate::view_mods::ModCursor>>,
-        Option<Res<crate::view_mods::HudEvents>>,
+        Option<Res<ActiveCombatModes>>,
+        Option<Res<ClassicTarget>>,
+        Option<Res<ModCursor>>,
+        Option<Res<HudEvents>>,
     ),
-    (ui, view): (
-        Option<Res<crate::ui_view::Ui>>,
-        Option<Res<crate::play_view::View>>,
-    ),
+    (ui, view): (Option<Res<Ui>>, Option<Res<PlayView>>),
 ) {
     let built = build_facts(
         debug.frame,
@@ -165,7 +183,7 @@ fn gather(
         mod_cursor.as_deref(),
         hud_events.as_deref(),
         ui.as_deref(),
-        view.as_deref().map(|v| &v.cast),
+        view.as_deref().map(PlayView::cast),
     );
     if due.0
         && facts_out.wanted()
@@ -179,7 +197,7 @@ fn gather(
 fn crumb(mut debug: ResMut<RtwpDebug>) {
     if !debug.on {
         if debug.last_crumb_text.take().is_some() {
-            crate::crash::note(|c| c.rtwp = None);
+            set_crash_rtwp(None);
         }
         return;
     }
@@ -195,7 +213,7 @@ fn crumb(mut debug: ResMut<RtwpDebug>) {
     };
     let text = golden::diag::format_overlay(facts);
     if debug.last_crumb_text.as_deref() != Some(text.as_str()) {
-        crate::crash::note(|c| c.rtwp = Some(text.clone()));
+        set_crash_rtwp(Some(text.clone()));
         debug.last_crumb_text = Some(text);
     }
     debug.last_crumb = Some(now);
@@ -205,7 +223,7 @@ fn crumb(mut debug: ResMut<RtwpDebug>) {
 fn draw(
     mut commands: Commands,
     debug: Res<RtwpDebug>,
-    scene: Query<Option<&RenderTarget>, crate::lifecycle_view::SceneCamera>,
+    scene: Query<Option<&RenderTarget>, SceneCamera>,
     mut cam_q: Query<(Entity, &mut Camera), With<RtwpDebugCamera>>,
     mut boxes: Query<&mut Visibility, With<RtwpDebugBox>>,
     mut labels: Query<&mut Text, With<RtwpDebugText>>,
@@ -238,7 +256,7 @@ fn draw(
                 ..default()
             },
             RenderLayers::none(),
-            crate::lifecycle_view::OverlayCamera,
+            OverlayCamera,
             RtwpDebugCamera,
         ));
         if let Some(target) = target {
@@ -298,17 +316,15 @@ pub fn gather_now(world: &World) -> RtwpFacts {
         frame,
         on,
         sounds,
-        world.get_resource::<crate::sim_host::PresentedSnapshot>(),
-        world.get_resource::<crate::sim_host::SceneSwap>(),
-        world.get_resource::<crate::sim_host::OwnSeat>(),
-        world.get_resource::<crate::combat_modes::ActiveCombatModes>(),
-        world.get_resource::<crate::combat_modes::ClassicTarget>(),
-        world.get_resource::<crate::view_mods::ModCursor>(),
-        world.get_resource::<crate::view_mods::HudEvents>(),
-        world.get_resource::<crate::ui_view::Ui>(),
-        world
-            .get_resource::<crate::play_view::View>()
-            .map(|v| &v.cast),
+        world.get_resource::<PresentedSnapshot>(),
+        world.get_resource::<SceneSwap>(),
+        world.get_resource::<OwnSeat>(),
+        world.get_resource::<ActiveCombatModes>(),
+        world.get_resource::<ClassicTarget>(),
+        world.get_resource::<ModCursor>(),
+        world.get_resource::<HudEvents>(),
+        world.get_resource::<Ui>(),
+        world.get_resource::<PlayView>().map(PlayView::cast),
     )
 }
 
@@ -317,15 +333,15 @@ fn build_facts(
     frame: u64,
     overlay: bool,
     sounds: &VecDeque<GuiSoundFact>,
-    presented: Option<&crate::sim_host::PresentedSnapshot>,
-    swap: Option<&crate::sim_host::SceneSwap>,
-    own_seat: Option<&crate::sim_host::OwnSeat>,
-    modes: Option<&crate::combat_modes::ActiveCombatModes>,
-    classic_target: Option<&crate::combat_modes::ClassicTarget>,
-    mod_cursor: Option<&crate::view_mods::ModCursor>,
-    hud_events: Option<&crate::view_mods::HudEvents>,
-    ui: Option<&crate::ui_view::Ui>,
-    cast: Option<&crate::cast::Cast>,
+    presented: Option<&PresentedSnapshot>,
+    swap: Option<&SceneSwap>,
+    own_seat: Option<&OwnSeat>,
+    modes: Option<&ActiveCombatModes>,
+    classic_target: Option<&ClassicTarget>,
+    mod_cursor: Option<&ModCursor>,
+    hud_events: Option<&HudEvents>,
+    ui: Option<&Ui>,
+    cast: Option<&Cast>,
 ) -> RtwpFacts {
     let snap = presented.map(|p| p.0.current());
     let mode = modes.and_then(|m| m.0.first().cloned());
@@ -469,8 +485,7 @@ fn build_facts(
 
     // The driver's chosen clips are reported only while the Classic rig
     // draws them. Under Jedi Academy's rig no KOTOR clip is chosen.
-    let native =
-        cast.filter(|c| c.anim_rig_mode() == crate::odyssey_anim::AnimationRigMode::OdysseyNative);
+    let native = cast.filter(|c| c.anim_rig_mode() == AnimationRigMode::OdysseyNative);
     let chosen = |id: sim::SimId| {
         native
             .and_then(|c| c.odyssey_runtime().selected_clip(id))
@@ -591,7 +606,7 @@ fn build_round(bus: Option<&ui::bus::UiDataBus>) -> Round {
 
 fn entity_label(
     snap: Option<&Snapshot>,
-    swap: Option<&crate::sim_host::SceneSwap>,
+    swap: Option<&SceneSwap>,
     eid: u32,
 ) -> Option<(Option<String>, Option<String>)> {
     let snap = snap?;
@@ -604,12 +619,7 @@ fn entity_label(
     Some((tag, name))
 }
 
-fn check_los(
-    snap: &Snapshot,
-    swap: Option<&crate::sim_host::SceneSwap>,
-    from_m: [f32; 3],
-    to_m: [f32; 3],
-) -> bool {
+fn check_los(snap: &Snapshot, swap: Option<&SceneSwap>, from_m: [f32; 3], to_m: [f32; 3]) -> bool {
     let Some(swap) = swap else {
         return true;
     };
