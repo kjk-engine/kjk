@@ -241,7 +241,7 @@ fn built_schedule_matches_stages() {
                     stepping_groups.insert(group);
                 }
                 None => wrong.push(format!(
-                    "system {at} ({id}) is not in a stepping parent set"
+                    "system {at} ({id}) is not in a stepping set"
                 )),
             }
         }
@@ -250,7 +250,7 @@ fn built_schedule_matches_stages() {
                 Some(group) => {
                     zero_dt_groups.insert(group);
                 }
-                None => wrong.push(format!("system {at} ({id}) is not in a zero_dt parent set")),
+                None => wrong.push(format!("system {at} ({id}) is not in a zero_dt set")),
             }
         }
         if expect_combat_action {
