@@ -200,15 +200,36 @@ impl Stage {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StageSet(pub Stage);
 
+/// Ordering label for `sim`'s own core system inside a shared [`Stage`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StageCoreSet(pub Stage);
+
+/// Ordering label for external [`StagePlugin`] systems inside a shared [`Stage`],
+/// running after [`StageCoreSet`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StagePluginSet(pub Stage);
+
+/// Ordering label for `sim`'s post-plugin flush system inside [`Stage::ModCombat`],
+/// running after [`StagePluginSet`].
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StageFlushSet(pub Stage);
+
 /// A plugin that registers systems into [`StageSet`]s of `sim`'s tick schedule.
 pub trait StagePlugin: Send + Sync {
     /// Adds this plugin's systems to `schedule`, each placed in its [`StageSet`].
     fn register_systems(&self, schedule: &mut Schedule);
 
     /// The plugin's type name. Two plugin lists build the same schedule when
-    /// they hold the same names in the same order.
+    /// they contain the same names in the same order.
     fn name(&self) -> &'static str {
         std::any::type_name::<Self>()
+    }
+
+    /// Whether this plugin queues deferred script requests into
+    /// [`crate::ClassicScriptQueue`] during [`Stage::ModCombat`] that `sim`
+    /// must flush before [`Stage::CombatBolts`].
+    fn needs_mod_combat_flush(&self) -> bool {
+        false
     }
 
     /// Returns the real-time weapon and saber motion driver, when this plugin provides one.

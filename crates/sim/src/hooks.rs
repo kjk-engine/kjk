@@ -43,136 +43,8 @@ use crate::script::Cast;
 use crate::script::effects::{Applied, Effect};
 use crate::snapshot::SimId;
 
-/// Per-tick collector enforcing hard count and byte limits on discrete
-/// `Notice::Mod` messages emitted by simulation hooks (Phase 3.1a).
-#[derive(Debug, Default)]
-pub struct ModNoticeSink {
-    per_mod: std::collections::BTreeMap<u16, (usize, usize)>,
-    per_seat: std::collections::BTreeMap<u8, (usize, usize)>,
-    out: Vec<(crate::input::Seat, crate::notice::ModNotice)>,
-    dropped: usize,
-}
-
-impl ModNoticeSink {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Pushes one mod notice for `seat` (or broadcasts to `0..seat_count` when
-    /// `seat` is `None`). Enforces:
-    /// - `payload.len() <= MAX_MOD_NOTICE_PAYLOAD` (256 B)
-    /// - at most 8 notices and 512 payload bytes per mod per tick
-    /// - at most 16 notices and 1,024 payload bytes per seat per tick
-    ///
-    /// Returns `true` if accepted for at least one seat, or `false` if dropped.
-    pub fn push(
-        &mut self,
-        seat: Option<crate::input::Seat>,
-        mod_index: u16,
-        tag: u16,
-        payload: Vec<u8>,
-        seat_count: u8,
-    ) -> bool {
-        use sim_core::hooks::wasm::{
-            MAX_MOD_NOTICE_BYTES_PER_MOD_TICK, MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK,
-            MAX_MOD_NOTICE_PAYLOAD, MAX_MOD_NOTICES_PER_MOD_TICK, MAX_MOD_NOTICES_PER_SEAT_TICK,
-        };
-        let len = payload.len();
-        if len > MAX_MOD_NOTICE_PAYLOAD {
-            self.dropped += 1;
-            return false;
-        }
-        let mod_slot = self.per_mod.entry(mod_index).or_insert((0, 0));
-        if mod_slot.0 + 1 > MAX_MOD_NOTICES_PER_MOD_TICK
-            || mod_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_MOD_TICK
-        {
-            self.dropped += 1;
-            return false;
-        }
-        let targets: Vec<u8> = match seat {
-            Some(s) => vec![s.0],
-            None => (0..seat_count.max(1)).collect(),
-        };
-        let mut accepted_any = false;
-        for s in targets {
-            let seat_slot = self.per_seat.entry(s).or_insert((0, 0));
-            if seat_slot.0 + 1 > MAX_MOD_NOTICES_PER_SEAT_TICK
-                || seat_slot.1 + len > MAX_MOD_NOTICE_BYTES_PER_SEAT_TICK
-            {
-                self.dropped += 1;
-                continue;
-            }
-            seat_slot.0 += 1;
-            seat_slot.1 += len;
-            self.out.push((
-                crate::input::Seat(s),
-                crate::notice::ModNotice {
-                    mod_index,
-                    tag,
-                    payload: payload.clone(),
-                },
-            ));
-            accepted_any = true;
-        }
-        if accepted_any {
-            mod_slot.0 += 1;
-            mod_slot.1 += len;
-        }
-        accepted_any
-    }
-
-    /// How many notices were dropped due to payload, per-mod, or per-seat caps.
-    pub fn dropped(&self) -> usize {
-        self.dropped
-    }
-
-    /// Drains all accepted notices and resets per-tick counters.
-    pub fn drain(&mut self) -> Vec<(crate::input::Seat, crate::notice::ModNotice)> {
-        self.per_mod.clear();
-        self.per_seat.clear();
-        self.dropped = 0;
-        std::mem::take(&mut self.out)
-    }
-}
-
-/// One mod's `[sim]` section as the sim reads it (PR 5.1). The game makes
-/// one for each mod of a profile that replaces built-in stages
-/// (`session::mod_hooks`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct SimModeSpec {
-    /// The mod's position among the profile's sim mods (`sim_mod_index`).
-    pub mod_index: u16,
-    /// The engine stages the mod replaces (`[sim].replaces`) and the client
-    /// parts it provides (`[client].provides`).
-    pub caps: ModeCaps,
-    /// Whether characters move on the ground only while the mod is active
-    /// (`locomotion_mode = "ground_nav"`).
-    pub ground_nav: bool,
-    /// Whether a player can turn the mod on and off (`switchable = true`).
-    /// A mod that is not switchable is always active.
-    pub switchable: bool,
-}
-
-impl SimModeSpec {
-    /// Whether the mod replaces the game's firing, lightsaber, strike,
-    /// grapple and projectile stages (`"combat.action"`).
-    pub fn combat_action(&self) -> bool {
-        self.caps.contains(ModeCaps::COMBAT_ACTION)
-    }
-
-    /// Whether the mod replaces the game's choice of combat targets and its
-    /// combat pacing for computer-controlled characters
-    /// (`"decide.combat_ai"`).
-    pub fn combat_ai(&self) -> bool {
-        self.caps.contains(ModeCaps::COMBAT_AI)
-    }
-
-    /// Whether this mod and `other` replace or provide at least one
-    /// capability in common. Two such mods are never active together.
-    pub fn overlaps(&self, other: &SimModeSpec) -> bool {
-        !self.caps.common(other.caps).is_empty()
-    }
-}
+pub use sim_world::modes::SimModeSpec;
+pub use sim_world::notice::ModNoticeSink;
 
 /// The hooks of a world, one ordered list for each kind.
 ///
@@ -390,17 +262,6 @@ impl Hooks {
 }
 
 pub use sim_world::hooks::{ComponentRowReader, MoveSite, mod_inputs_for};
-
-impl ComponentRowReader for crate::components::ModComponentTables {
-    fn collect_all_peers_rows<'a>(
-        &'a self,
-        mod_index: u32,
-        entity: SimId,
-        out: &mut Vec<CompRowRef<'a>>,
-    ) {
-        self.collect_rows_for_mod(mod_index, &[entity], true, out);
-    }
-}
 
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
 /// game makes one when it opens an install with a mod profile

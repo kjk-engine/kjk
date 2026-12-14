@@ -6649,6 +6649,7 @@ version = "0.0.0"
 dependencies = [
  "asset_odyssey",
  "blake3",
+ "combat_action",
  "edit",
  "eframe",
  "egui 0.37.0",
@@ -6883,7 +6884,9 @@ name = "sim_world"
 version = "0.0.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "collision",
+ "combat_api",
  "combat_rules",
  "rules",
  "sim_core",
@@ -7189,6 +7192,7 @@ dependencies = [
  "clap",
  "collision",
  "collision_odyssey",
+ "combat_action",
  "console",
  "fmt_ja",
  "fmt_odyssey",

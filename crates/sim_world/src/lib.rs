@@ -7,16 +7,24 @@
 
 pub mod bolts;
 pub mod bulk;
+pub mod classic_bridge;
 pub mod combat;
+pub mod components;
+pub mod ground_nav;
 pub mod history;
 pub mod hooks;
 pub mod input;
+pub mod kv;
 pub mod level;
 pub mod location;
 pub mod math;
+pub mod mod_state;
+pub mod modes;
 pub mod motion;
 pub mod muzzle;
+pub mod notice;
 pub mod object;
+pub mod party;
 pub mod saber;
 pub mod skeleton;
 pub mod stages;
@@ -26,25 +34,45 @@ pub mod walk;
 pub mod world;
 
 pub use bulk::Bulk;
+pub use classic_bridge::{
+    ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView, ClassicUseItem,
+};
 pub use combat::{
     Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
     Weapon,
+};
+pub use components::ModComponentTables;
+pub use ground_nav::{
+    ActiveCombatExchanges, ActiveForceLeaps, CombatExchange, CombatExchangeKind,
+    EXCHANGE_FLAG_DEFLECTED, EXCHANGE_FLAG_REFLECTED, FacingGoalEntry, ForceLeapArc, Goal,
+    MAX_FORCE_LEAPS, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
+    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind,
+    creature_model, opt_sim_id, walks_or_runs_motion,
 };
 pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
 pub use hooks::{
     ComponentRowReader, MoveComponents, MoveSite, SaberMoveHooks, SharedSaberMoves, mod_inputs_for,
 };
 pub use input::{Command, SEATS, Seat, buttons, holds};
+pub use kv::{DeferredModEvents, ModKvStore};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
+pub use mod_state::{
+    DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
+    ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPause, ModPauseState, ModSettings,
+    ModWeaponSets, NextEffectId, PendingFeedback, SeatsHeld, push_capped, push_capped_exchange,
+};
+pub use modes::{ActiveSimModes, LocomotionMode, ModeTransition, PendingModeSwitch, SimModeSpec};
 pub use motion::{ActionMotion, Arms, MotionHit, MotionState, MotionStepCtx, Other, Player};
 pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
+pub use notice::{ModNotice, ModNoticeSink, Notice, Notices};
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
+pub use party::{PartyState, ReadyCheck};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
-pub use stages::{Phase, Stage, StagePlugin, StageSet};
+pub use stages::{Phase, Stage, StageCoreSet, StageFlushSet, StagePlugin, StagePluginSet, StageSet};
 pub use stances::InstanceNames;
 pub use step::{
     Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,

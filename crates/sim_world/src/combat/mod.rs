@@ -1,6 +1,7 @@
 //! Shared combat data types and deterministic leaf helpers below `sim`.
 
 pub mod ai;
+pub mod balance;
 pub mod bar;
 pub mod bloom;
 pub mod blows;
@@ -20,6 +21,7 @@ pub mod missiles;
 pub mod pace;
 pub mod passive;
 pub mod picks;
+pub mod rounds;
 pub mod sheet;
 pub mod specials;
 pub mod spells;

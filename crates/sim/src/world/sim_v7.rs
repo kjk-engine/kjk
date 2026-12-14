@@ -16,7 +16,7 @@ use sim_core::hooks::wasm::{
 };
 use sim_core::hooks::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ExtraDamageView,
-    ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, ModSettingDefault,
+    ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry,
     ModeChangeCtx, NO_ID, OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary,
     SimSettingValue, SimV7Host, UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status,
     blow_flags, cast_flags, cc_flags, combat_ctx_flags, combatant_flags, consumable_flags,
@@ -54,10 +54,6 @@ use crate::script::effects::{Hold, blows};
 use crate::script::hooks::Hook as ScriptHook;
 use crate::script::{Cast, Pending, last};
 use crate::snapshot::SimId;
-
-/// Hard cap on per-world buffered mod combat log / feedback / exchange records
-/// so callers that do not drain them cannot leak unbounded memory.
-const MAX_BUFFERED_MOD_RECORDS: usize = 512;
 
 /// Maximum valid damage value accepted from `SimCmd::DealCombatBlow`.
 const MAX_MOD_BLOW_DAMAGE: i32 = 100_000;
@@ -118,166 +114,12 @@ impl CombatModes {
     }
 }
 
-/// Tracks active weapon set toggle in box/arena levels without script inventory.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModWeaponSets(pub BTreeMap<u32, u8>);
-
-/// Runtime typed settings store for all loaded mods (`[settings.<key>]`, PR 5.2).
-///
-/// Initialized from manifest defaults on `Hooks` (`ModSettingDefault`), and
-/// overridable at runtime (e.g. from the Options UI or tests).
-#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
-pub struct ModSettings {
-    values: BTreeMap<(u32, String), SimSettingValue>,
-    mod_ids: BTreeMap<String, u32>,
-}
-
-impl ModSettings {
-    /// Builds a fresh settings table populated from `defaults`.
-    pub fn from_defaults(defaults: &[ModSettingDefault]) -> Self {
-        let mut settings = Self::default();
-        settings.apply_defaults(defaults);
-        settings
-    }
-
-    /// Populates missing keys from `defaults` and records `mod_id -> mod_index`
-    /// mappings without clobbering already-overridden values.
-    pub fn apply_defaults(&mut self, defaults: &[ModSettingDefault]) {
-        for spec in defaults {
-            self.mod_ids.insert(spec.mod_id.clone(), spec.mod_index);
-            self.values
-                .entry((spec.mod_index, spec.key.clone()))
-                .or_insert_with(|| spec.default.clone());
-        }
-    }
-
-    /// Replaces `mod_id -> mod_index` index mappings from `Hooks::mod_ids`.
-    pub fn register_mod_ids(&mut self, mod_ids: &BTreeMap<u32, String>) {
-        for (&idx, id) in mod_ids {
-            self.mod_ids.insert(id.clone(), idx);
-        }
-    }
-
-    /// Reads the typed value for `(mod_index, key)`.
-    pub fn get(&self, mod_index: u32, key: &str) -> Option<&SimSettingValue> {
-        self.values.get(&(mod_index, key.to_string()))
-    }
-
-    /// Sets a typed setting value by `(mod_index, key)`.
-    pub fn set(&mut self, mod_index: u32, key: impl Into<String>, value: SimSettingValue) {
-        self.values.insert((mod_index, key.into()), value);
-    }
-
-    /// Reads a setting value by `(mod_id, key)` when `mod_id` is registered.
-    pub fn get_by_mod_id(&self, mod_id: &str, key: &str) -> Option<&SimSettingValue> {
-        let &mod_index = self.mod_ids.get(mod_id)?;
-        self.get(mod_index, key)
-    }
-
-    /// Sets a setting value by `(mod_id, key)`. Returns `false` if `mod_id` is unknown.
-    pub fn set_by_mod_id(&mut self, mod_id: &str, key: &str, value: SimSettingValue) -> bool {
-        let Some(&mod_index) = self.mod_ids.get(mod_id) else {
-            return false;
-        };
-        self.set(mod_index, key, value);
-        true
-    }
-
-    /// All stored `(mod_index, key) -> value` entries in deterministic order.
-    pub fn entries(&self) -> &BTreeMap<(u32, String), SimSettingValue> {
-        &self.values
-    }
-}
-
-/// Active ground-nav goals requested by `[sim]` mods via `SimCmd::SetNavGoal`.
-///
-/// Kept separate from `scripts.state.goals` so `StoryScripts` (which replaces
-/// `scripts.state.goals` each tick) never wipes mod-driven navigation goals.
-/// Active ground-nav goals requested by `[sim]` mods (`SimCmd::SetNavGoal`).
-/// Persisted in [`crate::snapshot::Snapshot::mod_nav_goals`].
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModNavGoals(pub BTreeMap<u32, super::ground_nav::NavGoalEntry>);
-
-impl ModNavGoals {
-    pub(crate) fn to_snapshot(&self) -> Vec<(SimId, super::ground_nav::NavGoalEntry)> {
-        self.0
-            .iter()
-            .take(super::ground_nav::MAX_MOD_NAV_GOALS)
-            .map(|(&actor, &entry)| (SimId(actor), entry))
-            .collect()
-    }
-
-    pub(crate) fn from_snapshot(list: &[(SimId, super::ground_nav::NavGoalEntry)]) -> Self {
-        Self(
-            list.iter()
-                .map(|&(actor, entry)| (actor.0, entry))
-                .collect(),
-        )
-    }
-}
-
-/// The yaw (degrees) each actor turns to after a `SimCmd::SetNavGoal` with
-/// `FACE_TARGET` reached its goal, by actor id (PR 5.7a / Phase C). Each entry
-/// records the `owner_mod` that requested it and is persisted in
-/// [`crate::snapshot::Snapshot::mod_facing_goals`].
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModFacingGoals(pub BTreeMap<u32, super::ground_nav::FacingGoalEntry>);
-
-impl ModFacingGoals {
-    pub(crate) fn to_snapshot(&self) -> Vec<(SimId, super::ground_nav::FacingGoalEntry)> {
-        self.0
-            .iter()
-            .take(super::ground_nav::MAX_MOD_FACING_GOALS)
-            .map(|(&actor, &entry)| (SimId(actor), entry))
-            .collect()
-    }
-
-    pub(crate) fn from_snapshot(list: &[(SimId, super::ground_nav::FacingGoalEntry)]) -> Self {
-        Self(
-            list.iter()
-                .map(|&(actor, entry)| (actor.0, entry))
-                .collect(),
-        )
-    }
-}
-
-/// Buffered structured combat log entries emitted by `SimCmd::EmitCombatLog`.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModCombatLogBuffer(pub Vec<ModCombatLogEntry>);
-
-/// Buffered structured floating feedback events emitted by `SimCmd::EmitFloatingFeedback`.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModFloatingFeedbackBuffer(pub Vec<ModFloatingFeedbackEntry>);
-
-/// Buffered combat choreography exchanges emitted by `SimCmd::PlayCombatExchange`.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModCombatExchangeBuffer(pub Vec<ModCombatExchangeEntry>);
-
-/// Tracks the most recent mod-requested tactical pause (`SimCmd::RequestPause`).
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ModPauseState {
-    pub owner_mod: Option<u32>,
-    pub reason_tag: Option<u16>,
-}
-
-impl ModPauseState {
-    pub(crate) fn from_snapshot(snap: Option<crate::snapshot::ModPause>) -> Self {
-        match snap {
-            Some(p) => Self {
-                owner_mod: Some(p.owner_mod),
-                reason_tag: Some(p.reason_tag),
-            },
-            None => Self::default(),
-        }
-    }
-
-    pub(crate) fn to_snapshot(self) -> Option<crate::snapshot::ModPause> {
-        Some(crate::snapshot::ModPause {
-            owner_mod: self.owner_mod?,
-            reason_tag: self.reason_tag?,
-        })
-    }
-}
+pub use sim_world::mod_state::ModSettings;
+pub(crate) use sim_world::ground_nav::{ModFacingGoals, ModNavGoals};
+pub(crate) use sim_world::mod_state::{
+    MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer, ModCombatLogBuffer,
+    ModFloatingFeedbackBuffer, ModPauseState, ModWeaponSets, push_capped, push_capped_exchange,
+};
 
 /// Deterministic snapshot of one character entity for ABI v7 `"kjk_sim"` queries.
 struct ActorSnap {
@@ -2210,22 +2052,6 @@ fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, QueuedHostCmd)>, now: u64, 
             notices.0.push((seat, Notice::Mod(mn)));
         }
     }
-}
-
-fn push_capped<T>(buf: &mut Vec<T>, item: T, cap: usize) {
-    if buf.len() >= cap {
-        buf.remove(0);
-    }
-    buf.push(item);
-}
-
-/// Buffers a combat exchange record for the mods, dropping the oldest once
-/// the buffer has `MAX_BUFFERED_MOD_RECORDS` entries.
-pub(super) fn push_capped_exchange(
-    buf: &mut Vec<ModCombatExchangeEntry>,
-    entry: ModCombatExchangeEntry,
-) {
-    push_capped(buf, entry, MAX_BUFFERED_MOD_RECORDS);
 }
 
 /// Unholsters `entity`'s weapon (`Sheath::Fight`) and ignites its lightsaber

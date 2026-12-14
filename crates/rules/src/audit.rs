@@ -87,7 +87,15 @@ pub const FIREWALLS: [Firewall; 7] = [
     },
     Firewall {
         manifest: "crates/sim_world/Cargo.toml",
-        allowed: &["bevy_ecs", "collision", "combat_rules", "rules", "sim_core"],
+        allowed: &[
+            "bevy_ecs",
+            "blake3",
+            "collision",
+            "combat_api",
+            "combat_rules",
+            "rules",
+            "sim_core",
+        ],
     },
     Firewall {
         manifest: "crates/combat_action/Cargo.toml",
