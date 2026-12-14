@@ -6,40 +6,44 @@
 //! can be. With 2 frames, the graphics card always has the next frame
 //! waiting, and the input is one frame older.
 //!
-//! Measured on an M-series Mac with the graphics card as the bottleneck,
-//! 1 frame added about 1.2 ms to every frame, at any frame size, even though
-//! the processor always submitted the next frame before the graphics card
-//! needed it:
+//! 1 frame lowers the frame rate only when the processor's part of a frame,
+//! from reading input to submitting the frame's commands, takes about as
+//! long as a whole frame. The main thread and the render thread must then
+//! work on two frames at once, and 1 frame does not let them. Measured on an
+//! M-series Mac, headless, with no frame rate limit:
 //!
-//! | Frame size | Frames | Frames a second | Median delay |
-//! |---|---|---|---|
-//! | 2560×1440 | 1 | 109.7 | 17.6 ms |
-//! | 2560×1440 | 2 | 125.1 | 23.0 ms |
-//! | 3840×2160 | 1 | 54.5 | 35.6 ms |
-//! | 3840×2160 | 2 | 58.2 | 49.9 ms |
+//! | Frame size | Frames | Frames a second | Input to submit | Frame period | Median delay |
+//! |---|---|---|---|---|---|
+//! | 1280×720 | 1 | 244 to 261 | 3.7 ms | 3.7 ms | 7.5 to 7.9 ms |
+//! | 1280×720 | 2 | 352 to 360 | 3.6 to 3.9 ms | 2.7 to 2.9 ms | 7.9 to 8.5 ms |
+//! | 1920×1080 | 1 | 181 to 186 | 4.0 to 4.1 ms | 5.1 to 5.4 ms | 10.3 to 10.6 ms |
+//! | 1920×1080 | 2 | 176 to 191 | 4.1 to 4.2 ms | 5.1 ms | 15.4 to 15.9 ms |
+//! | 2560×1440 | 1 | 119 | 4.3 to 4.4 ms | 8.1 to 8.3 ms | 15.9 to 16.4 ms |
+//! | 2560×1440 | 2 | 116 to 120 | 4.4 ms | 8.0 to 8.1 ms | 24.2 to 25.5 ms |
 //!
-//! The fixed cost matters most when frames are short, and the delay that
-//! 1 frame saves is one frame long. So the limiter uses 2 frames once the
-//! frame period falls below 10 ms (above 100 frames a second), and 1 frame
-//! again once it rises above 12 ms (below about 83 frames a second). The gap
-//! between the two thresholds is larger than the 1.2 ms that the change
-//! itself makes, so the limiter does not switch back and forth.
+//! So the limiter uses 2 frames once the time from input to submit is at
+//! least 90% of the frame period, and 1 frame again once it is below 85%.
+//! With 2 frames the period is never longer than with 1, so a switch never
+//! makes the next switch back come true, and the limiter does not switch
+//! back and forth.
 
 use std::time::{Duration, Instant};
 
 /// How much each new frame moves the running averages.
 const WEIGHT: f32 = 0.05;
-/// With 1 frame queued, the limiter moves to 2 frames below this period.
-const TO_TWO_MS: f32 = 10.0;
-/// With 2 frames queued, the limiter moves back to 1 frame above this period.
-const TO_ONE_MS: f32 = 12.0;
+/// With 1 frame queued, the limiter moves to 2 frames once the time from
+/// input to submit is at least this part of the frame period.
+const TO_TWO: f32 = 0.9;
+/// With 2 frames queued, the limiter moves back to 1 frame once the time
+/// from input to submit is below this part of the frame period.
+const TO_ONE: f32 = 0.85;
 
 #[derive(Debug, Default)]
 pub(crate) struct Queue {
     /// The running average of the time between two frames' starts, in ms.
     period_ms: Option<f32>,
     /// The running average of the time from a frame's input to the submit
-    /// of its commands, in ms. Only the log shows it.
+    /// of its commands, in ms.
     submit_ms: Option<f32>,
     last_start: Option<Instant>,
     two: bool,
@@ -72,18 +76,18 @@ impl Queue {
 
     /// The number of frames for the next wait.
     pub(crate) fn frames(&mut self) -> u64 {
-        if let Some(period) = self.period_ms {
-            self.two = next_is_two(self.two, period);
+        if let (Some(submit), Some(period)) = (self.submit_ms, self.period_ms)
+            && period > 0.0
+        {
+            self.two = next_is_two(self.two, submit / period);
         }
         if self.two { 2 } else { 1 }
     }
 }
 
 /// Whether the next wait uses 2 frames, after one that did (`two`) or not.
-fn next_is_two(two: bool, period_ms: f32) -> bool {
-    if two {
-        period_ms <= TO_ONE_MS
-    } else {
-        period_ms < TO_TWO_MS
-    }
+/// `submit_per_period` is the time from input to submit divided by the
+/// frame period.
+fn next_is_two(two: bool, submit_per_period: f32) -> bool {
+    submit_per_period >= if two { TO_ONE } else { TO_TWO }
 }

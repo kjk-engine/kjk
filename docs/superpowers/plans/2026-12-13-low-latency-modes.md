@@ -330,10 +330,10 @@ What the runs show:
 - With the mode off and no frame rate limit, the main thread ran up to 176 frames ahead of the graphics card, because nothing stopped it. In a window, the swapchain stops it after 2 or 3 frames, so a window's delay with the mode off is far lower than these headless numbers. The frame rate of the off runs counts the main thread's frames. The graphics card finished fewer.
 - kjk's own limiter removes the queue. The delay falls to 2 or 3 frames.
 - When the graphics card is not the bottleneck (the 60-a-second loop), the limiter never waits and changes nothing.
-- A queue of 1 frame makes every frame about 1.2 ms longer on this Mac, at any frame size. This led to the self-choosing queue in `latency/queue.rs`. It uses 2 frames above 100 frames a second, and 1 frame below about 83.
+- A queue of 1 frame made every frame about 1.2 ms longer on this Mac, at any frame size. This led to a first self-choosing queue, which used 2 frames above 100 frames a second. The checks of 2026-12-14 (below) found that a bug caused the 1.2 ms, and replaced that rule.
 - AMD Anti-Lag and NVIDIA's mode cannot run on a Mac. Neither can frame generation, which needs FSR on Windows or Linux.
 
-The setting stays on by default (decision 3). It removes the queue wherever frames queue. Above 100 frames a second, the self-choosing queue lowers the frame rate by about 1% (123.9 instead of 125.1 frames a second). Below 83 frames a second, it lowers the frame rate by up to 7% and shortens the delay by one whole frame.
+The setting stays on by default (decision 3). It removes the queue wherever frames queue.
 
 ### Checks on Linux, 2026-12-14
 
@@ -343,6 +343,35 @@ The gate ran on Colab, without the `dlss` feature, because the Colab VM has no D
 - `cargo clippy -q -p launcher --all-targets --no-default-features -- -D warnings` passed.
 - `cargo test --release -p approved_tests -p launcher --test approved` passed all 275 tests.
 - 7 unit tests of `latency` passed. They checked the setting's names, the choice of method, the queue's thresholds and the delay percentiles. They were written only to check the code while it was written. Permanent tests live only in `crates/approved_tests`, after the owner approves them, so the 7 tests were taken out before the commit.
+
+### Checks on the owner's Mac, 2026-12-14
+
+The owner asked for the pull request to be tested on the Mac. Every run was headless, and used a scratch kjk folder (`KJK_HOME`) with a copy of the owner's settings. Other threads were compiling and testing on the Mac at the same time, and the Mac was on battery, so frame rates varied by a few percent from run to run.
+
+The checks found a bug. `BeforeInput` ran on Bevy's multithreaded executor, so `before_input` ran as a task of the compute task pool, which has one thread in kjk. The render thread runs that pool's tasks while it waits for its own, so it could take the wait and sleep in it. The frame just handed to it was then drawn after the wait. With a frame rate limit of 60, the delay from input until the graphics card finished the frame was 26 ms, against 16 ms with the headless loop's own wait of 60 frames a second. `BeforeInput` now runs on one thread (`SingleThreadedExecutor`), so the waits happen on the main thread. Afterwards the limit of 60 gave 16 ms, the limit of 30 gave 15 ms instead of 34 ms, and every limit still held its frame rate within 0.2 frames a second.
+
+The same bug caused the 1.2 ms that a queue of 1 frame seemed to add. After the fix, 1 frame cost no frame rate at 1920×1080, 2560×1440 and 3840×2160. It did lower the frame rate by about 30% at 1280×720, where the game drew about 350 frames a second, because the processor's part of a frame took as long as a whole frame. `latency/queue.rs` now uses 2 frames once the time from input to submit is at least 90% of the frame period, and 1 frame again below 85%.
+
+The new rule, with no frame rate limit unless named:
+
+| Frame size | Frame rate limit | Frames queued | Frames a second | Median delay | Before the fix |
+|---|---|---|---|---|---|
+| 1280×720 | none | chosen: 2 | 364.5 | 7.9 ms | |
+| 1280×720 | 165 | chosen: 1 | 165.0 | 7.9 ms | 9.9 ms |
+| 1920×1080 | none | chosen: 1 | 201.9 | 9.5 ms | |
+| 2560×1440 | none | chosen: 1 | 123.0 | 15.3 ms | 23.0 ms, chosen: 2 |
+| 2560×1440 | 60 | chosen: 1 | 60.0 | 14.2 ms | 26 ms |
+| 3840×2160 | none | chosen: 1 | 57.7 | 33.5 ms | 35.8 ms |
+
+The choice settled within 2 seconds of the area loading and never switched back and forth.
+
+Other checks:
+
+- The method follows the setting. A headless run with no `KJK_LOW_LATENCY` and one with `off` used no method. `on`, `boost` and an unknown value used kjk's own limiter.
+- The graphics menu shows "Low Latency Mode" on the Quality tab, after Frame Generation, with its help text. The right arrow key changed On to On + Boost, and Apply saved `display.low_latency` as `boost`.
+- A bug report made with `ui report` has the low latency lines in `performance.txt`: the setting, the method, the driver's support and the delays.
+- A run of 3 minutes at 2560×1440 with no frame rate limit, and one of 2 minutes with the owner's limit of 165, stayed at 125 frames a second with 1 frame queued. After the area loaded, the 99th percentile of the delay was never above 20.2 ms, and the log had no errors.
+- The release build of `launcher` on the Mac has no new warnings. `cargo clippy -q -p game -p ui -p launcher --all-targets --all-features -- -D warnings` passed on the Mac, which compiles the code that only macOS builds.
 
 ### Not done yet
 

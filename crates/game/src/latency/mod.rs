@@ -4,7 +4,8 @@
 //! that moment and the frame's present makes the input older. Bevy's
 //! pipelined rendering runs the `RenderExtractApp` schedule after a frame has
 //! gone to the render thread and before the next frame's window events, so
-//! every wait that should make input newer runs there (`before_input`):
+//! every wait that should make input newer runs there (`before_input`), on
+//! the main thread itself:
 //!
 //! - the frame rate limit (`display::pace` only works out when the next frame
 //!   is due, and leaves the wait to this module),
@@ -32,7 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use bevy::ecs::schedule::ScheduleLabel;
+use bevy::ecs::schedule::{ScheduleLabel, SingleThreadedExecutor};
 use bevy::prelude::*;
 use bevy::render::pipelined_rendering::RenderExtractApp;
 use bevy::render::renderer::RenderDevice;
@@ -363,6 +364,15 @@ impl Plugin for LatencyPlugin {
         if let Some(extract) = app.get_sub_app_mut(RenderExtractApp) {
             extract.update_schedule = Some(BeforeInput.intern());
             extract.add_systems(BeforeInput, before_input);
+            // The waits must happen on the main thread itself. Bevy's
+            // multithreaded executor would run `before_input` as a task of
+            // the compute task pool, which has one thread in kjk (`runtime`).
+            // The render thread runs that pool's tasks while it waits for its
+            // own, so it could take the wait and sleep in it, and the frame
+            // just handed to it was drawn after the wait.
+            extract.edit_schedule(BeforeInput, |schedule| {
+                schedule.set_executor(SingleThreadedExecutor::new());
+            });
             shared().waits_before_input.store(true, Ordering::Release);
         }
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {

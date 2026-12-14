@@ -42,6 +42,15 @@ waits there:
    next frame is due and hands the time to the module.
 2. The wait of the method in use (below).
 
+`BeforeInput` runs on one thread, so these waits happen on the main thread
+itself. With Bevy's multithreaded executor, the wait ran as a task of
+Bevy's compute task pool, which has only one thread in kjk. The render
+thread runs that pool's tasks while it waits for its own tasks, so it
+could take the wait and sleep in it. The frame just handed to it was then
+drawn after the wait, and its input was as old as before. On an M-series
+Mac with a frame rate limit of 60, this made the delay from input until
+the graphics card finished the frame 26 ms instead of 16 ms.
+
 A run without pipelined rendering has no `RenderExtractApp`. In that case
 `display::pace` waits itself, as before.
 
@@ -60,17 +69,22 @@ game.
 
 With 1 frame, the input is as new as it can be. With 2 frames, the
 graphics card always has the next frame waiting, and the input is one frame
-older. On an M-series Mac with the graphics card as the bottleneck, 1 frame
-added about 1.2 ms to every frame, at any frame size. That cost is 12% of
-a frame at 125 frames a second, but only 7% at 58 frames a second, where
-1 frame saves 14 ms of delay.
+older. 1 frame lowers the frame rate only when the processor's part of a
+frame, from reading input to submitting the frame's commands, takes about
+as long as a whole frame. The main thread and the render thread must then
+work on two frames at once, and 1 frame does not let them. On an M-series
+Mac with no frame rate limit, 1 frame cost no frame rate at 1920×1080,
+2560×1440 and 3840×2160, and shortened the delay by 5 to 23 ms. At
+1280×720, where the game drew about 350 frames a second with 2 frames, 1
+frame lowered the frame rate by about 30% and shortened the delay by less
+than 1 ms.
 
-The limiter therefore chooses for itself (`latency/queue.rs`). It keeps a
-running average of the frame period. It uses 2 frames once the period falls
-below 10 ms (above 100 frames a second), and 1 frame again once the period
-rises above 12 ms (below about 83 frames a second). The gap between the two
-thresholds is larger than the 1.2 ms that the switch itself makes, so the
-limiter does not switch back and forth.
+The limiter therefore chooses for itself (`latency/queue.rs`). It keeps
+running averages of the frame period and of the time from a frame's input
+to the submit of its commands. It uses 2 frames once that time is at least
+90% of the frame period, and 1 frame again once it is below 85%. With 2
+frames the period is never longer than with 1, so the limiter does not
+switch back and forth.
 
 ### AMD Anti-Lag
 
