@@ -1,7 +1,40 @@
 //! Blade-wielder AI pacing state carried on [`crate::combat::ai::Mind`].
 
+use sim_core::SimId;
+use sim_core::rng::SimRng;
+
+use super::ai;
 use crate::math::Vec3;
+use crate::motion::HALF_WIDTH;
 use crate::saber::Style;
+
+/// How often a fencer thinks (ms).
+pub const THINK_MS: u64 = ::rules::ai::tempo::THINK_MS;
+/// How fast a fencer turns to face its foe.
+pub const TURN_RATE: f32 = ::rules::ai::tempo::TURN_RATE;
+/// Rank number of a lieutenant, one above a fencer: up to it, a parrying
+/// creature does not close in.
+pub const LIEUTENANT: u8 = 4;
+/// How far out a blade's tip is, centre to centre (units), summed left to
+/// right.
+pub const TIP: f32 = ::rules::ai::blades::BLADE_LENGTH
+    + ::rules::ai::blades::TIP_WIDTHS * HALF_WIDTH
+    + ::rules::ai::blades::TIP_MARGIN;
+/// How far ahead a fencer judges where its foe will be (ms).
+pub const LEAD_MS: f32 = ::rules::ai::blades::LEAD_MS;
+/// The Stamina a creature keeps after a special move it starts.
+pub const SPECIAL_KEEP: i32 = ::rules::ai::duelling::SPECIAL_KEEP;
+/// How close (units) to a target a creature walks instead of running.
+pub const WALK_WITHIN: f32 = ::rules::ai::duelling::WALK_WITHIN;
+/// How long (ms) a target moves away before a creature runs after it.
+pub const BACKING_MS: u64 = ::rules::ai::duelling::BACKING_MS;
+
+/// [`TIP`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn tip_with_rules(book: &::rules::RuleBook) -> f32 {
+    let blades = &book.ai.blades;
+    blades.blade_length + blades.tip_widths * HALF_WIDTH + blades.tip_margin
+}
 
 /// What a creature with a melee weapon can start, by who it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -276,4 +309,421 @@ pub struct Pace {
     pub swing_began: bool,
     pub drift: [f32; 2],
     pub special_began: u64,
+}
+
+impl Pace {
+    /// What the last think started, once.
+    #[inline]
+    pub fn take_told(&mut self) -> Option<Told> {
+        self.told.take()
+    }
+
+    /// Whether the last think asked for a Force Push, once.
+    #[inline]
+    pub fn take_push(&mut self) -> bool {
+        std::mem::take(&mut self.push_now)
+    }
+
+    /// Whether the push taken is one against a perch, which starts its wait
+    /// only once the power has started, once.
+    #[inline]
+    pub fn take_push_waits(&mut self) -> bool {
+        std::mem::take(&mut self.push_waits)
+    }
+
+    /// Forgets what it did about a target's perch when its fight ends. A
+    /// fighter that switched to its ranged weapon still switches back.
+    #[inline]
+    pub fn forget_perch(&mut self, now: u64) {
+        if self.off_floor_since != 0 {
+            self.off_floor_since = 0;
+            self.floor_since = if self.swapped { now.max(1) } else { 0 };
+            self.jump_tries = 0;
+            self.run_up = false;
+            self.hide_at = None;
+        }
+    }
+
+    /// When the ready pose ends, while it is held (else 0).
+    #[inline]
+    pub fn windup_until(&self) -> u64 {
+        if self.charge == Charge::Windup {
+            self.charge_until
+        } else {
+            0
+        }
+    }
+
+    /// The run or its ending attack is under way.
+    #[inline]
+    pub fn charging(&self) -> bool {
+        matches!(self.charge, Charge::Run | Charge::Strike | Charge::Swing)
+    }
+
+    /// Whom the charge, or its wind-up, is at.
+    #[inline]
+    pub fn charging_at(&self) -> Option<SimId> {
+        (self.charge != Charge::None).then(|| SimId(self.charge_foe.wrapping_sub(1)))
+    }
+
+    /// The run or its ending has gone on past its time.
+    #[inline]
+    pub fn charge_late(&self, now: u64) -> bool {
+        self.charge > Charge::Windup && now >= self.charge_until
+    }
+}
+
+/// Where a think means to go relative to its foe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Hold,
+    Advance,
+    Retreat,
+}
+
+/// What a fighter's enemy holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arms {
+    Saber { lit: bool },
+    Gun { firing: bool },
+    Other,
+}
+
+/// What a creature does about a fact it reads of its target or of itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reaction {
+    #[default]
+    None,
+    Press,
+    SwingNow,
+    BreakBlock,
+    BackOff,
+    StepAway,
+    /// A boss stays where it is with its guard up while its target winds up
+    /// a kata or a spin.
+    Guard,
+}
+
+/// What breaks a block that has been held for long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breaker {
+    Kick,
+    Push,
+    Special,
+}
+
+/// How a fighter can get at a target that stands off the walkable floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The target stands on the floor.
+    Floor,
+    /// Its weapon reaches the target from the floor.
+    Blade,
+    /// A plain jump puts it on the target's perch.
+    Jump,
+    /// A Force jump puts it there.
+    ForceJump,
+    /// It cannot get at the target.
+    Not,
+}
+
+/// What a fighter that cannot get at its target does instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    Push,
+    Ranged,
+    Hide,
+}
+
+/// What ends a charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Lunge,
+    RunningSwing,
+}
+
+/// How a creature with a melee weapon closes on a target with a blaster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approach {
+    /// A walk with its guard up, standing while bolts come.
+    WalkGuarded,
+    Run,
+    Charge,
+}
+
+/// What a mind knows on a think.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sight {
+    pub foe: SimId,
+    /// From its blade's tip to where its enemy will be (`LEAD_MS`; units).
+    pub gap: f32,
+    /// Within its view (`ai.blades.view`).
+    pub in_view: bool,
+    /// How fast the two close (units a second), none when neither moves.
+    pub closing: Option<f32>,
+    pub arms: Arms,
+    /// Its enemy swings, stands on the ground, moves.
+    pub swinging: bool,
+    pub grounded: bool,
+    pub moving: bool,
+    /// How squarely its enemy comes at it or faces it (a dot).
+    pub coming: f32,
+    /// How squarely it faces its enemy (a dot).
+    pub facing: f32,
+    /// Its own swing is under way.
+    pub busy: bool,
+    pub ally: bool,
+    /// The Advanced rules' pacing applies (`SaberRules::duel`).
+    pub duel: bool,
+    /// Its enemy holds a ranged weapon, and moves directly away from it.
+    pub ranged: bool,
+    /// It turns bolts, when its enemy last fired, and whether a bolt is coming.
+    pub deflects: bool,
+    pub shot_at: u64,
+    pub bolt_incoming: bool,
+    pub receding: bool,
+    /// Enemy guard and stagger state.
+    pub blocking: bool,
+    pub tired: bool,
+    pub reeling: bool,
+    pub facing_away: bool,
+    pub special: bool,
+    pub foe_bounced: bool,
+    /// Own Stamina, tier, and lock state.
+    pub own_points: i32,
+    pub tier: Tier,
+    pub own_lock: bool,
+    pub own_ducked: bool,
+    pub own_ready: bool,
+    pub own_free: bool,
+    pub own_kicking: bool,
+    pub style: Option<Style>,
+    pub kata_cost: Option<i32>,
+    pub lunge_cost: i32,
+    pub knows_push: bool,
+    pub push_reach: f32,
+    pub aware: bool,
+    pub own_swinging: bool,
+    pub other_charging: bool,
+    pub health: f32,
+    pub saber_move: u8,
+    pub bounced: bool,
+    pub broken: bool,
+    pub parried: bool,
+    pub pain_until: u64,
+    pub veteran: bool,
+    pub restrained: bool,
+    pub older: i32,
+    pub pool: u16,
+    pub side_cost: i32,
+    pub can_jump: bool,
+    pub grenade: Option<f32>,
+    pub own_running: bool,
+    pub own_rolling: bool,
+    pub own_drawn: bool,
+    pub foe_away: f32,
+    pub foe_around: f32,
+    pub foe_disabled: bool,
+    pub foe_hit_at: u64,
+}
+
+/// A think's dice, from a hash.
+pub struct Dice {
+    now: u64,
+    id: SimId,
+    salt: u64,
+}
+
+impl Dice {
+    #[inline]
+    pub fn new(now: u64, id: SimId) -> Dice {
+        Dice { now, id, salt: 40 }
+    }
+
+    /// A number in [0, 1).
+    #[inline]
+    pub fn unit(&mut self) -> f32 {
+        self.salt += 1;
+        ai::dice(self.now, self.id, self.salt)
+    }
+
+    /// `low` to `high`, both in.
+    #[inline]
+    pub fn roll_between(&mut self, low: i64, high: i64) -> i64 {
+        let span = (high - low).max(0) + 1;
+        low + ((self.unit() * span as f32) as i64).min(span - 1)
+    }
+
+    /// `low` to `high` ms.
+    #[inline]
+    pub fn ms(&mut self, low: u64, high: u64) -> u64 {
+        self.roll_between(low as i64, high as i64) as u64
+    }
+
+    #[inline]
+    pub fn real_between(&mut self, low: f32, high: f32) -> f32 {
+        low + self.unit() * (high - low)
+    }
+
+    /// One time in `n + 1`.
+    #[inline]
+    pub fn one_in(&mut self, n: i64) -> bool {
+        self.roll_between(0, n) == 0
+    }
+}
+
+/// A creature's tier: a boss by its tag, else Skilled with a lightsaber or at
+/// least one Force power, else Ordinary. `forced` overrides all three.
+#[inline]
+pub fn tier(lightsaber: bool, force_powers: usize, boss_tag: bool, forced: Option<Tier>) -> Tier {
+    forced.unwrap_or(if boss_tag {
+        Tier::Boss
+    } else if lightsaber || force_powers > 0 {
+        Tier::Skilled
+    } else {
+        Tier::Ordinary
+    })
+}
+
+/// The creature tags that are a Boss, one a line (`data/duel_bosses.txt`).
+const BOSS_TAGS: &str = include_str!("../../../../data/duel_bosses.txt");
+
+/// The creature tags that are Skilled with a melee weapon, one a line
+/// (`data/duel_skilled.txt`).
+const SKILLED_TAGS: &str = include_str!("../../../../data/duel_skilled.txt");
+
+/// Whether `tag` is a line of `list`, in any case. Empty lines and lines
+/// that start with `#` are not tags.
+#[inline]
+fn listed(list: &str, tag: &str) -> bool {
+    list.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .any(|line| line.eq_ignore_ascii_case(tag))
+}
+
+/// Whether `tag` is one of the Boss tags, in any case.
+#[inline]
+pub fn is_boss_tag(tag: &str) -> bool {
+    listed(BOSS_TAGS, tag)
+}
+
+/// Whether `tag` is one of the tags of elite blade fighters, in any case.
+#[inline]
+pub fn is_skilled_tag(tag: &str) -> bool {
+    listed(SKILLED_TAGS, tag)
+}
+
+/// Whether a fighter is an elite (`ai.choices.specials`): it holds a melee
+/// weapon that is not a lightsaber (`melee`), and it knows the second or
+/// third rank of a melee feat attack (`second_rank`) or its tag is in
+/// `data/duel_skilled.txt`.
+#[inline]
+pub fn elite(melee: bool, second_rank: bool, tag: &str) -> bool {
+    melee && (second_rank || is_skilled_tag(tag))
+}
+
+/// A fighter's tier once the elite rule and the companion rule are applied
+/// to `found`. An Ordinary elite and an Ordinary companion are Skilled. A
+/// tier the bench forced stays.
+#[inline]
+pub fn lifted_tier(found: Tier, forced: Option<Tier>, elite: bool, companion: bool) -> Tier {
+    match found {
+        Tier::Ordinary if forced.is_none() && (elite || companion) => Tier::Skilled,
+        tier => tier,
+    }
+}
+
+/// Whether a companion of `level` takes the Boss chance for special moves
+/// and the Boss wait after a choice.
+#[inline]
+pub fn veteran(companion: bool, level: u8) -> bool {
+    veteran_with_rules(companion, level, &::rules::DEFAULTS)
+}
+
+/// [`veteran`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn veteran_with_rules(companion: bool, level: u8, book: &::rules::RuleBook) -> bool {
+    companion && level >= book.ai.choices.specials.companion_boss_level
+}
+
+/// A creature's tier as the mind finds it.
+#[inline]
+pub fn found_tier(
+    lightsaber: bool,
+    force_powers: usize,
+    (tag, in_party): (&str, bool),
+    forced: Option<Tier>,
+) -> Tier {
+    tier(
+        lightsaber,
+        force_powers,
+        !in_party && is_boss_tag(tag),
+        forced,
+    )
+}
+
+/// How long a creature of `tier` takes to raise its guard against a swing
+/// that began (ms).
+#[inline]
+pub fn guard_delay_ms(tier: Tier, rng: &mut SimRng) -> u64 {
+    guard_delay_ms_with_rules(tier, rng, &::rules::DEFAULTS)
+}
+
+/// [`guard_delay_ms`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn guard_delay_ms_with_rules(tier: Tier, rng: &mut SimRng, book: &::rules::RuleBook) -> u64 {
+    let guard_delay = &book.ai.duelling.tiers.guard_delay_ms;
+    let [low, high] = match tier {
+        Tier::Ordinary => guard_delay.ordinary,
+        Tier::Skilled => guard_delay.skilled,
+        Tier::Boss => {
+            let usual = guard_delay.boss;
+            let quick = rng.below(book.ai.duelling.tiers.boss_quick_one_in as u32) == 0;
+            return if quick { usual / 2 } else { usual };
+        }
+    };
+    low + u64::from(rng.below((high - low + 1) as u32))
+}
+
+/// How long a creature of `tier` cannot block after it is hit (ms).
+#[inline]
+pub fn hit_lock_ms(tier: Tier) -> u64 {
+    hit_lock_ms_with_rules(tier, &::rules::DEFAULTS)
+}
+
+/// [`hit_lock_ms`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn hit_lock_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.hit_lock_ms[tier as usize]
+}
+
+/// Extra guard delay (ms) added when a creature of `tier` switches block sides.
+#[inline]
+pub fn side_switch_ms(tier: Tier) -> u64 {
+    side_switch_ms_with_rules(tier, &::rules::DEFAULTS)
+}
+
+/// [`side_switch_ms`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn side_switch_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.side_switch_ms[tier as usize]
+}
+
+/// Whether a creature's guard is down due to hit lockout or swing reaction delay.
+#[inline]
+pub fn guard_is_down(tier: Tier, hit_ms: Option<u64>, swing: Option<(u64, u64)>) -> bool {
+    guard_is_down_with_rules(tier, hit_ms, swing, &::rules::DEFAULTS)
+}
+
+/// [`guard_is_down`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn guard_is_down_with_rules(
+    tier: Tier,
+    hit_ms: Option<u64>,
+    swing: Option<(u64, u64)>,
+    book: &::rules::RuleBook,
+) -> bool {
+    hit_ms.is_some_and(|ms| ms < hit_lock_ms_with_rules(tier, book))
+        || swing.is_some_and(|(ms, delay)| ms < delay)
 }

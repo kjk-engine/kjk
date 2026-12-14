@@ -210,6 +210,11 @@ pub trait StagePlugin: Send + Sync {
         None
     }
 
+    /// Returns the real-time combat AI pacing driver, when this plugin provides one.
+    fn action_mind(&self) -> Option<&dyn crate::mind::ActionMind> {
+        None
+    }
+
     /// Runs the pre-damage blade block check for a creature strike inside `hit.hurt`.
     #[allow(clippy::too_many_arguments)]
     fn strike_block(

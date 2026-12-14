@@ -14,6 +14,7 @@ pub mod input;
 pub mod level;
 pub mod location;
 pub mod math;
+pub mod mind;
 pub mod motion;
 pub mod muzzle;
 pub mod object;
@@ -37,6 +38,7 @@ pub use hooks::{
 pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
+pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
 pub use motion::{ActionMotion, Arms, MotionHit, MotionState, MotionStepCtx, Other, Player};
 pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,

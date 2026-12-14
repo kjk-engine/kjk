@@ -3,6 +3,8 @@
 use collision::UNIT;
 use sim_core::SimId;
 
+use crate::combat::ai;
+use crate::input::Command;
 use crate::math::{self, Vec3};
 use crate::motion::{self, MotionState};
 
@@ -32,6 +34,44 @@ pub fn on_floor_of(at: Vec3, spot: Vec3, book: &rules::RuleBook) -> bool {
 pub fn floor_to_origin(floor_m: Vec3) -> Vec3 {
     let [x, y, z] = math::scale(floor_m, 1.0 / UNIT);
     [x, y, z - motion::SOLE_Z]
+}
+
+/// The command that runs `player` at `corner`, looking level at it.
+#[inline]
+pub fn toward(player: &MotionState, corner: Vec3) -> Command {
+    let (_, yaw) = ai::aim(player.origin, corner);
+    Command {
+        forward: 127,
+        ..ai::looking(player, 0.0, yaw)
+    }
+}
+
+/// The keys (forward, right) that move a character looking along `yaw`
+/// (degrees) toward `dir` (flat), each the share of a full key the way has
+/// along it (`G_UcmdMoveForDir`).
+#[inline]
+pub fn keys_toward(yaw: f32, dir: Vec3) -> (i8, i8) {
+    let (ahead, side, _) = math::angle_vectors([0.0, yaw, 0.0]);
+    let mut dir = [dir[0], dir[1], 0.0];
+    if math::normalize(&mut dir) <= f32::EPSILON {
+        return (0, 0);
+    }
+    let key = |axis: Vec3| (math::dot(axis, dir) * 127.0).round().clamp(-127.0, 127.0) as i8;
+    (key(ahead), key(side))
+}
+
+/// The keys that make `command` (a walker's: it looks where it goes) move
+/// `player` the same way while it looks along `yaw` instead.
+#[inline]
+pub fn rebased(player: &MotionState, command: &Command, yaw: f32) -> (i8, i8) {
+    let looks = math::short_to_degrees(command.angles[1].wrapping_add(player.view_offset[1]));
+    let (ahead, side, _) = math::angle_vectors([0.0, looks, 0.0]);
+    let way = math::mad(
+        math::scale(ahead, f32::from(command.forward)),
+        f32::from(command.right),
+        side,
+    );
+    keys_toward(yaw, way)
 }
 
 /// Computes deterministic `(duration_ms, apex_z_units)` for a `GroundNav` link
