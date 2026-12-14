@@ -5,8 +5,11 @@
 //! triangle is cut into small pieces and pushed into the rock, in bulges
 //! and in layers, when the area loads.
 //!
-//! The wall is only ever pushed in, never out, so the paths, the walkmesh
-//! and what stops a character stay where they were. Where a rock wall
+//! The rock is only ever pushed in, so the paths, the walkmesh and what
+//! stops a character stay where they were. The one exception is a pile of
+//! soil at the foot of the wall (`soil_out`): the floor's soil seems to rise
+//! against the rock, as if the rock had sunk into it. It stands up to
+//! `SOIL_OUT_M` out over the floor, which only the eye sees. Where a rock wall
 //! meets any other room face (the floor, a wall of another texture) it
 //! does not move, and the push fades in over `FOOT_M` from that face, so
 //! no gap opens between the wall and what it meets. That holds too where
@@ -35,9 +38,11 @@ const FOOT_M: f32 = 0.3;
 const WELD_M: f32 = 0.005;
 /// How much the beds rise per metre along the game's X and Y.
 const DIP: [f32; 2] = [0.07, 0.035];
-/// Over how many metres up from the floor the rock takes on the soil
-/// (`AreaShape::contact`).
-const CONTACT_M: f32 = 0.6;
+/// The pile of soil at the foot of a wall: how far it stands out over the
+/// floor, and how high it rises against the rock on average (from about
+/// 0.45 to 1.55 times that along the wall).
+const SOIL_OUT_M: f32 = 0.3;
+const SOIL_HEIGHT_M: f32 = 0.35;
 /// The most times a triangle is halved, so a huge one cannot make
 /// millions of pieces.
 const MOST_SPLITS: u32 = 10;
@@ -185,11 +190,30 @@ impl AreaShape {
         t * t * (3.0 - 2.0 * t)
     }
 
-    /// How far `p` (game space) stands from the floor, from 0 on it to 1 at
-    /// `CONTACT_M` and beyond: the shortest distance in 3D, so it follows a
-    /// path that climbs or steps.
+    /// How high the soil piles against the rock at `p`.
+    fn soil_height(&self, p: Vec3) -> f32 {
+        SOIL_HEIGHT_M * (0.45 + 1.1 * fbm(p / 1.5 + Vec3::splat(41.0), 3))
+    }
+
+    /// How far the pile of soil stands out from the rock at `p`, a curve
+    /// that is `SOIL_OUT_M` (times its height's share) on the floor and
+    /// meets the rock at the top of the pile. The distance is the shortest
+    /// one to the floor in 3D, so the pile follows a path that climbs.
+    fn soil_out(&self, p: Vec3) -> f32 {
+        let h = self.soil_height(p);
+        let d = self.floor.nearest(p);
+        if d >= h {
+            return 0.0;
+        }
+        let t = 1.0 - d / h;
+        SOIL_OUT_M * (h / SOIL_HEIGHT_M).min(1.0) * t * t
+    }
+
+    /// How far `p` stands from the floor against twice its pile's height,
+    /// from 0 on the floor to 1: the pile ends at 0.5. The shader paints
+    /// the pile with the soil and fades it out above (`wall_surface`).
     fn contact(&self, p: Vec3) -> f32 {
-        (self.floor.nearest(p) / CONTACT_M).clamp(0.0, 1.0)
+        (self.floor.nearest(p) / (2.0 * self.soil_height(p))).clamp(0.0, 1.0)
     }
 
     /// For each corner of the shaped `part` (`to_game` taking it to the
@@ -281,12 +305,16 @@ impl AreaShape {
         for c in &verts {
             let n = c.out;
             let d = self.depth(c.game);
-            let moved = c.game - n * d;
+            // The soil pushes out level, so a corner on the floor stays on
+            // it, even at the foot of a wall that leans back.
+            let level = Vec3::new(n.x, n.y, 0.0).normalize_or(n);
+            let moved = c.game - n * d + level * self.soil_out(c.game);
             // The moved surface leans towards where the push deepens.
+            let net = |q: Vec3| self.depth(q) - self.soil_out(q);
             let grad = Vec3::new(
-                self.depth(c.game + Vec3::X * eps) - self.depth(c.game - Vec3::X * eps),
-                self.depth(c.game + Vec3::Y * eps) - self.depth(c.game - Vec3::Y * eps),
-                self.depth(c.game + Vec3::Z * eps) - self.depth(c.game - Vec3::Z * eps),
+                net(c.game + Vec3::X * eps) - net(c.game - Vec3::X * eps),
+                net(c.game + Vec3::Y * eps) - net(c.game - Vec3::Y * eps),
+                net(c.game + Vec3::Z * eps) - net(c.game - Vec3::Z * eps),
             ) / (2.0 * eps);
             let along = grad - n * n.dot(grad);
             let normal = (n + along).normalize_or(n);
@@ -553,13 +581,15 @@ mod tests {
         };
         assert!(!edge(&a).is_empty());
         assert_eq!(edge(&a), edge(&b));
-        // Nothing moves out of the rock, and the foot on the floor stays.
+        // Only the pile of soil stands out, no farther than SOIL_OUT_M and
+        // no higher than its tallest; the foot stays at the floor's height.
         for p in a.positions.iter().chain(&b.positions) {
-            assert!(p[0] <= 1e-5, "{p:?} moved out");
-            if p[2].abs() < 1e-5 {
-                assert!(p[0].abs() < 1e-4, "{p:?} left the floor");
+            assert!(p[0] <= SOIL_OUT_M + 1e-4, "{p:?} stands out too far");
+            if p[2] > 1.6 * SOIL_HEIGHT_M {
+                assert!(p[0] <= 1e-5, "{p:?} moved out above the soil");
             }
         }
+        assert!(a.positions.iter().any(|p| p[2].abs() < 1e-5 && p[0] > 0.05), "no soil at the foot");
         assert!(a.positions.iter().any(|p| p[0] < -0.05), "the wall did not move");
     }
 
@@ -577,14 +607,15 @@ mod tests {
             [&w, &floor].into_iter().map(|part| RoomMesh { part, to_game: Mat4::IDENTITY }),
         );
         let shaped = area.shaped(&w, Mat4::IDENTITY);
-        // Near the floor line the wall has hardly moved.
+        // Near the floor line the rock has not moved in: the soil stands
+        // there.
         for p in &shaped.positions {
             if p[2].abs() < 0.05 {
                 assert!(p[0] > -0.02, "{p:?} left the floor's edge");
             }
         }
         assert!(shaped.positions.iter().any(|p| p[0] < -0.1), "the wall did not move");
-        // The foot is on the soil, and 2 m up is clear of it.
+        // The foot is in the soil, and 2 m up is clear of it.
         let tangents = area.contact_tangents(&shaped, Mat4::IDENTITY);
         for (p, t) in shaped.positions.iter().zip(&tangents) {
             if p[2].abs() < 1e-3 {

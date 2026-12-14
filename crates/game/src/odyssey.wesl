@@ -696,8 +696,9 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
 const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
 
 // `contact` is how far the pixel stands from the floor, from 0 on it to 1 at
-// 60 cm and beyond (`wall_shape::AreaShape::contact_tangents`), 1 on a wall
-// that does not carry it.
+// twice the height of the pile of soil at the wall's foot, which ends at 0.5
+// (`wall_shape::AreaShape::contact_tangents`), 1 on a wall that does not
+// carry it.
 fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
     let sharp = exp2(bias);
     let dx = dpdx(world) * sharp;
@@ -717,7 +718,12 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
         bent += big.bent * ground.wall_macro.z;
         height = mix(height, big.height, 0.4);
     }
-    let shaded = normalize(face + bent);
+    // The pile of soil at the foot of the wall is soil all over; above it
+    // the soil thins out on the rock along a ragged line, highest in the
+    // rock's hollows. The soil does not show the rock's cracks and layers.
+    let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
+    let foot = 1.0 - smoothstep(0.45, 0.75, contact - 0.2 * ragged - 0.15 * (0.5 - height));
+    let shaded = normalize(face + bent * (1.0 - foot));
     // Water: the whole rock is a little wet, and much wetter in streaks
     // where rain runs down the steep faces. Wet rock is darker and
     // glossier, and its hollows are the wettest.
@@ -730,18 +736,16 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     // The foot of the wall: soil, mud and moss creep up the rock from the
     // floor, highest in its hollows, along a ragged line, so the floor runs
     // into the rock instead of stopping at a straight seam.
-    let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
-    let foot = smoothstep(0.0, 1.0, 1.0 - contact + 0.45 * ragged + 0.25 * (0.5 - height));
-    out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.85 * foot);
+    out.colour = mix(out.colour, WALL_FOOT_SOIL, foot);
     out.roughness = mix(out.roughness, 0.85, foot);
-    out.occlusion *= mix(1.0, 0.7, foot);
+    out.occlusion *= mix(1.0, 0.8, foot);
     // Soil up the wall: it gathers on the faces that look up, in clumps,
     // more in the hollows than on the bumps, and rain leaves faint stains
     // of it in its streaks. Moss grows on it.
     let ledge = smoothstep(0.3, 0.7, shaded.y) * mix(0.5, 1.0, 1.0 - height);
     let patches = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.1 + vec2<f32>(world.y * 0.6, 8.7)));
     let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
-    out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.7 * dirt);
+    out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.85 * dirt);
     out.roughness = mix(out.roughness, 0.8, dirt);
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
@@ -752,7 +756,7 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
         let moss = wall_layer(world, dx, dy, s, slope, i32(ground.wall_wet.w), ground.tiles.z, 1.0, 1.0, 5.0);
-        let want = ground.wall_wet.z * (up * clumps + 0.5 * foot * clumps + 0.6 * dirt);
+        let want = ground.wall_wet.z * (up * clumps + 0.3 * foot * clumps + 0.2 * dirt);
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
         out.colour = mix(out.colour, moss.colour, share);
         out.roughness = mix(out.roughness, moss.roughness, share);
