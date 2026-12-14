@@ -55,6 +55,9 @@ pub struct Installer {
     bake_folder: Option<std::path::PathBuf>,
     /// Native combat modes attached to every level planned by this installer.
     combat_modes: sim::CombatModeRegistry,
+    /// Explicit stage plugins attached to every level planned by this
+    /// installer, when set.
+    stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -333,6 +336,7 @@ impl Installer {
             links: false,
             bake_folder: None,
             combat_modes: sim::CombatModeRegistry::new(),
+            stage_plugins: None,
         })
     }
 
@@ -340,6 +344,18 @@ impl Installer {
     pub fn with_combat_modes(self, combat_modes: sim::CombatModeRegistry) -> Self {
         Installer {
             combat_modes,
+            ..self
+        }
+    }
+
+    /// Attaches explicit stage plugins to every level planned by this
+    /// installer.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim::StagePlugin>]>>,
+    ) -> Self {
+        Installer {
+            stage_plugins: Some(stage_plugins.into()),
             ..self
         }
     }
@@ -476,6 +492,9 @@ impl Installer {
             .clone()
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone());
+        if let Some(plugins) = &self.stage_plugins {
+            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        }
         Ok(plan)
     }
 
@@ -526,6 +545,9 @@ impl Installer {
             .clone()
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone());
+        if let Some(plugins) = &self.stage_plugins {
+            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        }
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;

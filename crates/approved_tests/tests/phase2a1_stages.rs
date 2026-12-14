@@ -1,6 +1,13 @@
 //! The named stages of the sim's tick (`docs/SIM.md`, section "Stages").
 
-use sim::{Phase, Stage, scheduled_systems, stage_order};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use sim::{Phase, Stage, StagePlugin, scheduled_systems_with, stage_order_with};
+
+fn default_plugins() -> Vec<Arc<dyn StagePlugin>> {
+    vec![Arc::new(combat_action::CombatActionPlugin)]
+}
 
 /// One pinned stage: its ID, its phase, the system's name as `bevy_ecs`
 /// reports it, and whether the system runs only on the authority.
@@ -149,6 +156,16 @@ const COMBAT_ACTION: [&str; 7] = [
     "combat.bolts",
 ];
 
+/// The five combat stages grouped under a single `modes::combat_action_live`
+/// parent set.
+const ACTION_COMBAT_BLOCK: [&str; 5] = [
+    "combat.fire",
+    "combat.sabers",
+    "combat.strikes",
+    "combat.grapples",
+    "combat.bolts",
+];
+
 /// The stages after which `bevy_ecs` applies queued commands, in tick order.
 /// A change to the systems' order or parameters can move these points, and
 /// a moved point can change what the sim computes.
@@ -163,7 +180,7 @@ const SYNCS_AFTER: [&str; 5] = [
 /// The stages of the built tick schedule run in the order of `Stage::ALL`.
 #[test]
 fn stage_order_matches_table() {
-    assert_eq!(stage_order(), Stage::ALL.to_vec());
+    assert_eq!(stage_order_with(&default_plugins()), Stage::ALL.to_vec());
     assert!(Stage::ALL.is_sorted(), "Stage's order is the tick's order");
 }
 
@@ -193,14 +210,63 @@ fn stages_are_pinned() {
 /// where queued commands are applied are the pinned ones.
 #[test]
 fn built_schedule_matches_stages() {
-    let systems = scheduled_systems();
+    let systems = scheduled_systems_with(&default_plugins());
     assert_eq!(systems.len(), PINNED.len());
     let mut wrong = Vec::new();
+    let mut running_groups = BTreeSet::new();
+    let mut stepping_groups = BTreeSet::new();
+    let mut zero_dt_groups = BTreeSet::new();
+    let mut action_block_groups = BTreeSet::new();
+    let mut pre_action_groups = BTreeSet::new();
     for (at, (system, (id, _, name, _))) in systems.iter().zip(PINNED).enumerate() {
         let Some(&stage) = system.stages.first() else {
             wrong.push(format!("system {at} ({}) has no stage", system.name));
             continue;
         };
+        let expect_running = at > 0 && !ZERO_DT.contains(&id);
+        let expect_stepping = ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id);
+        let expect_zero_dt = ZERO_DT_ONLY.contains(&id);
+        let expect_combat_action = COMBAT_ACTION.contains(&id);
+        if expect_running {
+            match system.running_group {
+                Some(group) => {
+                    running_groups.insert(group);
+                }
+                None => wrong.push(format!("system {at} ({id}) is not in a running parent set")),
+            }
+        }
+        if expect_stepping {
+            match system.stepping_group {
+                Some(group) => {
+                    stepping_groups.insert(group);
+                }
+                None => wrong.push(format!(
+                    "system {at} ({id}) is not in a stepping parent set"
+                )),
+            }
+        }
+        if expect_zero_dt {
+            match system.zero_dt_group {
+                Some(group) => {
+                    zero_dt_groups.insert(group);
+                }
+                None => wrong.push(format!("system {at} ({id}) is not in a zero_dt parent set")),
+            }
+        }
+        if expect_combat_action {
+            match system.combat_action_group {
+                Some(group) => {
+                    if ACTION_COMBAT_BLOCK.contains(&id) {
+                        action_block_groups.insert(group);
+                    } else {
+                        pre_action_groups.insert(group);
+                    }
+                }
+                None => wrong.push(format!(
+                    "system {at} ({id}) is not in a combat_action_live set"
+                )),
+            }
+        }
         let checks = [
             (system.stages.len() == 1, "is in more than one stage"),
             (stage.id() == id, "is not in its pinned stage"),
@@ -213,19 +279,19 @@ fn built_schedule_matches_stages() {
                 "has an `on_authority` condition that differs from its stage",
             ),
             (
-                system.while_running == (at > 0 && !ZERO_DT.contains(&id)),
+                system.while_running == expect_running,
                 "has the wrong `party::running` condition",
             ),
             (
-                system.while_stepping == (ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id)),
+                system.while_stepping == expect_stepping,
                 "has the wrong `party::stepping` condition",
             ),
             (
-                system.while_zero_dt == ZERO_DT_ONLY.contains(&id),
+                system.while_zero_dt == expect_zero_dt,
                 "has the wrong `party::zero_dt` condition",
             ),
             (
-                system.while_combat_action == COMBAT_ACTION.contains(&id),
+                system.while_combat_action == expect_combat_action,
                 "has the wrong `modes::combat_action_live` condition",
             ),
         ];
@@ -238,6 +304,35 @@ fn built_schedule_matches_stages() {
     assert!(
         wrong.is_empty(),
         "schedule differs from the stages: {wrong:#?}"
+    );
+    assert_eq!(
+        running_groups.len(),
+        1,
+        "all 44 running stages must share one parent set for once-per-tick evaluation"
+    );
+    assert_eq!(
+        stepping_groups.len(),
+        1,
+        "all 3 stepping stages must share one parent set for once-per-tick evaluation"
+    );
+    assert_eq!(
+        zero_dt_groups.len(),
+        1,
+        "zero_dt stage must sit in its parent set"
+    );
+    assert_eq!(
+        action_block_groups.len(),
+        1,
+        "all 5 action combat stages must share one parent set for once-per-tick evaluation"
+    );
+    assert_eq!(
+        pre_action_groups.len(),
+        2,
+        "PreStances and PreFeatStyles each use their own combat_action_live condition"
+    );
+    assert!(
+        action_block_groups.is_disjoint(&pre_action_groups),
+        "PreStances and PreFeatStyles must not share the 5-stage action combat parent set"
     );
     let syncs: Vec<&str> = systems
         .iter()

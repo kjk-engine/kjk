@@ -23,6 +23,13 @@ pub fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// Registers the built-in stage plugins for approved tests that build worlds
+/// with `Level::arena()` or `Level::new(...)`.
+pub fn init_stage_plugins() {
+    sim::set_default_stage_plugins([std::sync::Arc::new(combat_action::CombatActionPlugin)
+        as std::sync::Arc<dyn sim::StagePlugin>]);
+}
+
 /// `KEY=VALUE` lines of the workspace's `.env` (as kjk reads it); empty
 /// when there is none.
 fn dotenv() -> HashMap<String, String> {

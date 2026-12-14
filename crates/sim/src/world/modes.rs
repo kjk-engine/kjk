@@ -487,8 +487,13 @@ pub(super) fn transition(
         )
     };
 
-    // 3. Finish every grapple (stores pending finisher on dead-marked victims).
+    // 3. Finish every grapple (stores pending finisher on dead-marked victims)
+    //    and run any registered stage plugin mode-switch cleanup.
     super::grapples::finish_all(world);
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    for plugin in stage_plugins.iter() {
+        plugin.on_mode_switch_cleanup(world);
+    }
 
     // 4. End every real-time Force effect, purge Grip deferred code, restore
     //    gripped gravity & run speed, clear CARRIED, and stop Force jump lift.

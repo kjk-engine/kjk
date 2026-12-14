@@ -225,9 +225,11 @@ pub(crate) use movement::*;
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
 pub use sim_v7::ModSettings;
-pub use stages::{Phase, Stage};
+pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]
-pub use stages::{ScheduledSystem, scheduled_systems, stage_order};
+pub use stages::{
+    ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
+};
 use {bolts::*, harm::*, state::*};
 pub use {firing::*, interaction::*, level::*};
 
