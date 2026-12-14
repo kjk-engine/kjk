@@ -279,8 +279,16 @@ and its thumb filling the track inside the frame. Both arrows show, the
 lower one upside down, at the pulsing alpha, and they are kept as pulsing
 quads. With more rows than show, the thumb is as long as the share that
 shows and stands where the first row shown is. A list with no rows, or
-that shows no row, has no bar. A bar of words to read is not drawn while
-every row shows, and is drawn while some rows do not.
+that shows no row, has no bar. A bar of words to read outside a menu is
+not drawn while every row shows, and is drawn while some rows do not. The
+bar is drawn four fifths as wide as its place. The check
+`list_frame_leaves_bar` was added to `gui_layouts` on 2026-12-14 and
+awaits approval. It checks that a list box's frame stops before its scroll
+bar while the bar shows. It checks that a list of rows to pick shows its
+bar while every row shows, and that a menu's list of words to read does as
+well. It checks that any other list of words to read shows no bar while its
+words fit, and that its frame then takes the whole box. The check
+`description_wheels` now finds the thumb of the thinner bar.
 The check `scrollbar_arrows_scroll` was added to `gui_layouts` on
 2026-12-12 and awaits approval. It checks that clicking a list's
 scrollbar arrows steps the scroll by one row, holding the pointer over an
@@ -523,6 +531,50 @@ check, as the games' executables hold their arrow. It checks the
 picture's size, its hotspot, its colours and its clear pixel, that a
 cursor group the executable lacks is none, and that bytes that are not an
 executable are refused.
+The check `item_rows_shorter` was added to `gui_layouts` on 2026-12-14
+and awaits approval. It checks that an item list's rows are made seven
+ninths as tall as the layout gives them, also when the list stands
+inside another control. It checks that a KOTOR 1 item row and a list that is not
+named keep their heights.
+The checks `equip_slot_hover` and `item_icon_frame` were added to
+`gui_layouts` on 2026-12-14 and await approval.
+`equip_slot_hover` checks that the slot under the pointer is named in the
+bar above the equip list, that the list shows only what that slot can
+equip (its "None" row with the `inone` icon, what it holds marked
+equipped), that it stays when the pointer leaves the slots, that a slot
+chosen shows the same list, and that an item for no slot looked at is
+never listed. `item_icon_frame` checks that an item row's icon is drawn in
+KOTOR 2's frame `uibit_eqp_itm1`, as tall and wide as the row, with no
+square, and that the square is drawn where the art lacks the frame. It
+checks that a stack of 5 stands in the frame `uibit_eqp_itm2` and a stack
+of 120 in `uibit_eqp_itm3`, each with its count written in the frame's
+own count box.
+The check `journal_first_quest` was extended on 2026-12-14, and the
+extension awaits approval. It checks that the pad's right trigger steps
+the journal's sort from time to name, to planet and round to time again,
+and that the left trigger steps it back.
+The checks `equip_pad_buttons`, `save_mouse_hints`, `input_icons` and
+`hint_colour` were added to `gui_layouts` on 2026-12-14 and await
+approval. `equip_pad_buttons` checks that a pad's X on the equip page's
+slots switches weapons and its hint says so, and that in a slot's list
+both A and X wear the item the cursor is on. `save_mouse_hints` checks
+that while no pad plays the Load screen shows a right click, a middle
+click, a Ctrl+click and Ctrl+A, each as its icon (`icons::RIGHT_CLICK`,
+`MIDDLE_CLICK`, `CTRL_CLICK` and `CTRL_A`) with what it does, and that
+the hint bar draws each of the four icons as a picture. It checks that a
+bookmarked save's right click reads Remove Bookmark, that select mode
+drops Rename and the Ctrl+click, that a damaged save drops Rename, that
+the host screen drops both Ctrl hints, and that a pad playing shows the
+pad's hints instead. `input_icons` checks that each mouse and key icon is made
+48 pixels tall with its picture drawn, that the left, right and middle
+click each light their own button and no other, and that an unknown
+input is refused. `hint_colour` checks that the hint bar's words take the
+first button's colour that is not a highlight colour (KOTOR 2's pale
+highlight of each of its palettes, or KOTOR 1's yellow), take the
+palette's base colour where every button is lit, and take the first
+button's colour as before where it is not lit.
+`equip_lists_open_at_top` now expects A on the left hand's list to wear
+its first row at once, as X does.
 The check `row_over_frame` was added to `gui_layouts` on 2026-12-13 and
 awaits approval. It checks that a list row with the look `over_frame`
 shows both its lines in a row whose frame has room inside it for one

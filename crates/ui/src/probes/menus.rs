@@ -980,6 +980,195 @@ fn picture(stack: &Stack, vm: &ViewModel, tag: &str) -> Option<String> {
     stack.state_of(tag, vm).and_then(|state| state.fill)
 }
 
+/// The save screens' hints for the mouse and the keys: while no pad plays,
+/// the Load screen's foot shows what a right click, a middle click, a
+/// Ctrl+click and Ctrl+A do, each only where it does something, each input
+/// as its icon (`icons::RIGHT_CLICK`), which the hint bar draws as it draws
+/// the pad's buttons; while a pad plays, the pad's hints stand there
+/// instead.
+pub(super) fn save_mouse_hints() -> Vec<Check> {
+    use crate::draw::TextureId;
+    use crate::icons::{CTRL_A, CTRL_CLICK, MIDDLE_CLICK, RIGHT_CLICK};
+    use crate::skin::Source;
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let vm = grouped_vm();
+    let named = |stack: &Stack, assets: &mut Fake, vm: &ViewModel| -> Vec<(String, String)> {
+        (stack.foot_hints(assets, vm).into_iter())
+            .map(|hint| {
+                let inputs = hint.inputs.join(" ");
+                let words = String::from_utf8_lossy(&hint.words).into_owned();
+                (inputs, words)
+            })
+            .collect()
+    };
+    let mut load = opened("load", &mut assets, &vm);
+    let first = named(&load, &mut assets, &vm);
+    // The bookmarked save under it.
+    load.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let marked = named(&load, &mut assets, &vm);
+    load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let selecting = named(&load, &mut assets, &vm);
+    let mut damaged_vm = grouped_vm();
+    damaged_vm.saves[0].damaged = true;
+    let damaged_load = opened("load", &mut assets, &damaged_vm);
+    let damaged = named(&damaged_load, &mut assets, &damaged_vm);
+    let mut host = opened("host", &mut assets, &vm);
+    // Past the "New game" row onto the first save.
+    host.click_row("LB_GAMES", 1);
+    host.step(&mut assets, &vm, &keys(&[]));
+    let hosted = named(&host, &mut assets, &vm);
+    let pad = ViewModel {
+        pad_playing: true,
+        ..grouped_vm()
+    };
+    let padded = opened("load", &mut assets, &pad);
+    let pad_keys = (padded.foot_hints(&mut assets, &pad).into_iter())
+        .all(|hint| hint.inputs.is_empty() && !hint.buttons.is_empty());
+    // The bar draws each input's icon, as it draws a pad's button.
+    let mut fake = Fake::new();
+    let mut painter = crate::paint::Painter::new(&mut fake, crate::paint::Palette::k1());
+    let mut out = crate::draw::DrawList::default();
+    let icons = [RIGHT_CLICK, MIDDLE_CLICK, CTRL_CLICK, CTRL_A];
+    let bar: Vec<crate::paint::Hint> = (icons.iter())
+        .map(|input| crate::paint::Hint {
+            buttons: Vec::new(),
+            inputs: vec![input],
+            words: b"Words".to_vec(),
+        })
+        .collect();
+    painter.hint_bar(("xbox", None), &bar, (800.0, 600.0), 0.0, &mut out);
+    let drawn: Vec<&str> = (icons.iter().copied())
+        .filter(|icon| {
+            (fake.asked.iter()).any(|(source, name)| *source == Source::Campaign && name == icon)
+        })
+        .collect();
+    let images = out
+        .quads
+        .iter()
+        .filter(|quad| quad.texture != TextureId::WHITE)
+        .count();
+    let pair = |keys: &str, words: &str| (keys.to_string(), words.to_string());
+    vec![check(
+        "save_mouse_hints",
+        expect(
+            &format!("a save chosen, all four: {first:?}"),
+            first
+                == [
+                    pair(RIGHT_CLICK, "Bookmark"),
+                    pair(MIDDLE_CLICK, "Rename"),
+                    pair(CTRL_CLICK, "Select Saves"),
+                    pair(CTRL_A, "Select All"),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a bookmarked save: {marked:?}"),
+                marked.first() == Some(&pair(RIGHT_CLICK, "Remove Bookmark")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("in select mode, no rename or Ctrl+click: {selecting:?}"),
+                selecting
+                    == [
+                        pair(RIGHT_CLICK, "Remove Bookmark"),
+                        pair(CTRL_A, "Select All"),
+                    ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a damaged save drops Rename: {damaged:?}"),
+                damaged
+                    == [
+                        pair(RIGHT_CLICK, "Bookmark"),
+                        pair(CTRL_CLICK, "Select Saves"),
+                        pair(CTRL_A, "Select All"),
+                    ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the host screen drops both Ctrl hints: {hosted:?}"),
+                hosted == [pair(RIGHT_CLICK, "Bookmark"), pair(MIDDLE_CLICK, "Rename")],
+            )
+        })
+        .and_then(|()| expect("while a pad plays, the pad's hints", pad_keys))
+        .and_then(|()| {
+            expect(
+                &format!("the bar draws each input's icon: {drawn:?}, {images} pictures"),
+                drawn == icons && images == icons.len(),
+            )
+        })
+        .map(|()| {
+            "the save screens show icons for what the mouse and the keys do while no pad plays"
+                .into()
+        }),
+    )]
+}
+
+/// The hint bar's words take the colour a layout writes its buttons' words
+/// in (`screen::hint_tint`), passing over a button lit in the highlight
+/// colour, so the journal's hints are in the interface's own colour, as
+/// every other screen's are, and not in the pale highlight (yellow in
+/// KOTOR 1) its first button is written in.
+pub(super) fn hint_colour() -> Vec<Check> {
+    let stock = crate::tokens::UiTokens::embedded();
+    let coloured = |tag: &str, color: [f32; 3]| {
+        let mut control = button(tag, [20, 20, 100, 20], b"Words");
+        if let Some(text) = control.text.as_mut() {
+            text.color = Some(color);
+        }
+        control
+    };
+    let tint = |controls: Vec<Control>| crate::screen::hint_tint(&root(800, 600, controls));
+    let (base, hilight) = (stock.tsl_layout.base, stock.tsl_layout.hilight);
+    let lit_first = tint(vec![
+        coloured("BTN_LIT", hilight),
+        coloured("BTN_EXIT", base),
+    ]);
+    let engine_lit = tint(vec![
+        coloured("BTN_LIT", stock.tsl_engine.hilight),
+        coloured("BTN_EXIT", base),
+    ]);
+    let k1_lit = tint(vec![
+        coloured("BTN_LIT", stock.k1.hilight),
+        coloured("BTN_EXIT", stock.k1.base),
+    ]);
+    let all_lit = tint(vec![coloured("BTN_LIT", hilight)]);
+    let plain = tint(vec![
+        coloured("BTN_EXIT", base),
+        coloured("BTN_LIT", hilight),
+    ]);
+    vec![check(
+        "hint_colour",
+        expect(
+            &format!("a lit button first, the next one's colour: {lit_first:?}"),
+            lit_first == Some(base) && engine_lit == Some(base),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("KOTOR 1's yellow passed over too: {k1_lit:?}"),
+                k1_lit == Some(stock.k1.base),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("only lit buttons, the palette's base: {all_lit:?}"),
+                all_lit.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the first button's colour as before: {plain:?}"),
+                plain == Some(base),
+            )
+        })
+        .map(|()| "hints in the interface's colour, never the highlight".into()),
+    )]
+}
+
 /// The save screens' party boxes and bumpers (`screens::save_groups`):
 /// - the three boxes under the save's picture show the portraits of the
 ///   save's party, the leader's in `LBL_PM1`, and a box with no member
@@ -4768,6 +4957,54 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
     )]
 }
 
+/// The rows of an item list made seven ninths as tall as the layout gives
+/// them (`screens::fit_item_rows`). The
+/// list may stand inside another control. A KOTOR 1 item row (`ProtoItem`)
+/// keeps its height, and so does a list that is not named.
+pub(super) fn item_rows_shorter() -> Vec<Check> {
+    let row = |kind: Kind| {
+        Box::new(Control {
+            kind,
+            ..button("PROTOITEM", [0, 0, 200, 64], b"")
+        })
+    };
+    let list = |tag: &str, kind: Kind| Control {
+        kind: Kind::ListBox,
+        proto: Some(row(kind)),
+        ..button(tag, [0, 0, 200, 300], b"")
+    };
+    let mut panel = button("PANEL", [0, 0, 640, 480], b"");
+    panel.children.push(list("LB_ITEMS", Kind::Button));
+    let mut layout = root(
+        640,
+        480,
+        vec![
+            panel,
+            list("LB_INVITEMS", Kind::ProtoItem),
+            list("LB_OTHER", Kind::Button),
+        ],
+    );
+    crate::screens::fit_item_rows(&mut layout, &["LB_ITEMS", "LB_INVITEMS"]);
+    let height = |tag: &str| {
+        layout
+            .find(tag)
+            .and_then(|list| list.proto.as_deref())
+            .map(|proto| proto.extent.height)
+    };
+    let heights = (
+        height("LB_ITEMS"),
+        height("LB_INVITEMS"),
+        height("LB_OTHER"),
+    );
+    vec![check("item_rows_shorter", {
+        expect(
+            &format!("rows of the item list, a KOTOR 1 item list and another list: {heights:?}"),
+            heights == (Some(50), Some(64), Some(64)),
+        )
+        .map(|()| "item rows 64 tall made 50 tall, seven ninths".into())
+    })]
+}
+
 /// The saves' screenshots (`assets::SHOT_PREFIX`):
 /// - a save's screenshot is read from `screen.png` in its folder, and a
 ///   name that reaches out of the saves' folder reads nothing;
@@ -6960,8 +7197,8 @@ pub(super) fn equip_droid_slots() -> Vec<Check> {
 /// Each slot's list opens with its cursor at the top, though the slots
 /// share one list (#269, #270): a pad scrolled far down the right hand's
 /// list of every gun and sword, then in the shorter left hand's list, chose
-/// nothing with A and crashed the game with Up. Here the left hand's list
-/// takes its first row with A, Up stays in it, and Equip wears that row.
+/// nothing with A and crashed the game with Up. Here A on the left hand's
+/// list wears its first row, as X and Equip do.
 pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     use crate::intent::GameAction;
     let (right, both) = (1 << 4, 1 << 4 | 1 << 5);
@@ -6985,9 +7222,10 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     press(&mut stack, &mut assets, &vm, "BTN_BACK");
     press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     press(&mut stack, &mut assets, &vm, "LB_ITEMS");
-    // The cursor on the list's top row: Activate chooses the first item.
-    stack.step(&mut assets, &vm, &keys(&[Key::Activate]));
-    let raised = press(&mut stack, &mut assets, &vm, "BTN_EQUIP");
+    // The cursor on the list's top row: Activate wears the first item.
+    let raised = stack
+        .step(&mut assets, &vm, &keys(&[Key::Activate]))
+        .intents;
     let wanted = Intent::Game(GameAction::Equip {
         who: 7,
         item: 50,
