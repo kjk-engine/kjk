@@ -4,7 +4,7 @@
 //! (PR 5.2).
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -29,8 +29,8 @@ use sim_world::classic_bridge::{
     MAX_TEMP_SHIELD_POINTS, delivery_to_u8, u8_to_delivery, weapon_reach_m,
 };
 use sim_world::{
-    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView,
-    ClassicUseItem, NextEffectId, PendingFeedback,
+    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicSimOps, ClassicStepView,
+    ClassicUseItem,
 };
 
 use super::{
@@ -49,7 +49,7 @@ use crate::combat::sheet::{
     Ability, DAMAGE_TYPES, Delivery, Sheet, build, feats, flags as sheet_fl,
 };
 use crate::combat::{Fighter, gear, mind};
-use crate::hooks::{Hooks, ModNoticeSink, SimModeSpec};
+use crate::hooks::{Hooks, ModNoticeSink};
 use crate::input::Seat;
 use crate::math;
 use crate::module::{ObjectData, Side};
@@ -3700,9 +3700,311 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
     (busy, all_busy)
 }
 
-/// Populates [`ClassicStepView`] with the thin script-backed and module-backed
-/// state needed by built-in ECS combat mode plugins.
-#[allow(clippy::too_many_arguments)]
+/// Builds the function-pointer table registered into `World` so extracted ECS
+/// combat mode plugins can read script-backed state lazily and execute
+/// script-coupled commands in exact emission order without depending on `sim`.
+pub(crate) fn classic_sim_ops() -> ClassicSimOps {
+    ClassicSimOps {
+        ai_style: classic_ai_style,
+        careers: classic_careers,
+        is_perceived: classic_is_perceived,
+        script_queue_head: classic_script_queue_head,
+        is_talking: classic_is_talking,
+        pc_level: classic_pc_level,
+        party_flags: classic_party_flags,
+        consumable_stack: classic_consumable_stack,
+        find_consumable: classic_find_consumable,
+        exec_script_cmd: classic_exec_script_cmd,
+        alloc_effect_ids: classic_alloc_effect_ids,
+        push_feedback: classic_push_feedback,
+    }
+}
+
+fn classic_ai_style(world: &World, entity_id: u32) -> Option<i32> {
+    world
+        .resource::<super::scripts::Scripts>()
+        .state
+        .party
+        .ai_styles
+        .get(&entity_id)
+        .copied()
+}
+
+fn classic_careers(world: &World, entity_id: u32) -> Option<([u8; 3], [u8; 3])> {
+    let career = world
+        .resource::<super::scripts::Scripts>()
+        .state
+        .careers
+        .get(&entity_id)?;
+    let mut classes = [u8::MAX; 3];
+    let mut levels = [0u8; 3];
+    for (i, &(cls, lvl)) in career.iter().take(3).enumerate() {
+        classes[i] = cls;
+        levels[i] = lvl;
+    }
+    Some((classes, levels))
+}
+
+fn classic_is_perceived(world: &World, observer: u32, other: u32) -> bool {
+    world
+        .resource::<super::scripts::Scripts>()
+        .state
+        .perceived
+        .get(&observer)
+        .is_some_and(|p| p.seen.contains(&other))
+}
+
+fn classic_script_queue_head(world: &World, entity_id: u32) -> ScriptQueueHead {
+    let state = &world.resource::<super::scripts::Scripts>().state;
+    build_script_queue_head(state, entity_id)
+}
+
+fn classic_is_talking(
+    world: &World,
+    entity_id: u32,
+    driver_seat: u8,
+    host_bodies: (Option<SimId>, Option<SimId>),
+) -> bool {
+    let state = &world.resource::<super::scripts::Scripts>().state;
+    if state.talk.conversations.is_empty() {
+        return false;
+    }
+    let obj_id = ObjectId(entity_id);
+    let pair = [
+        host_bodies.0.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+        host_bodies.1.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+    ];
+    state.talk.conversations.iter().any(|c| {
+        c.takes_part(obj_id, pair) || c.asker == obj_id || (c.party && driver_seat != u8::MAX)
+    })
+}
+
+fn classic_pc_level(world: &World) -> i32 {
+    world.resource::<super::scripts::Scripts>().state.pc_level()
+}
+
+fn classic_party_flags(world: &World) -> (bool, bool) {
+    let party = &world.resource::<super::scripts::Scripts>().state.party;
+    (party.solo, party.restrict)
+}
+
+fn item_accessible_to_actor(
+    item: &crate::inventory::Item,
+    entity_id: u32,
+    in_party: bool,
+    is_party_member: &dyn Fn(u32) -> bool,
+) -> bool {
+    if !in_party {
+        return item.holder == entity_id;
+    }
+    let in_party_bag = item.holder == crate::inventory::PARTY && item.slot.is_none();
+    let on_self = item.holder == entity_id;
+    let on_party_bag = item.slot.is_none() && is_party_member(item.holder);
+    in_party_bag || on_self || on_party_bag
+}
+
+fn classic_consumable_stack(
+    world: &World,
+    entity_id: u32,
+    in_party: bool,
+    item_id: u32,
+    is_party_member: &dyn Fn(u32) -> bool,
+) -> Option<u16> {
+    let library = world.resource::<Static>().0.scripts()?;
+    let state = &world.resource::<super::scripts::Scripts>().state;
+    let item = state.items.get(&item_id)?;
+    if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
+        return None;
+    }
+    let facts = state.item_facts(library.items(), &item.template)?;
+    let (kind, _) = classify_item_consumable(facts)?;
+    if kind == consumable_kind::MINE && item.slot.is_some() {
+        return None;
+    }
+    let stack = if kind == consumable_kind::MINE {
+        item.stack
+    } else {
+        item.uses(facts)
+    };
+    Some(stack)
+}
+
+fn classic_find_consumable(
+    world: &World,
+    entity_id: u32,
+    kind_filter: u8,
+    in_party: bool,
+    target_item_id: u32,
+    reserved: &BTreeMap<(u32, u32), u16>,
+    is_party_member: &dyn Fn(u32) -> bool,
+) -> (bool, Option<ConsumableEntry>) {
+    let Some(library) = world.resource::<Static>().0.scripts() else {
+        return (false, None);
+    };
+    let catalog = library.items();
+    let state = &world.resource::<super::scripts::Scripts>().state;
+    let mut any_script_entry = false;
+    let mut best: Option<(u32, &str, u16, u16, u16, u8)> = None;
+
+    for (&item_id, item) in state.items.iter() {
+        if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
+            continue;
+        }
+        let Some(facts) = state.item_facts(catalog, &item.template) else {
+            continue;
+        };
+        let Some((kind, spell_row)) = classify_item_consumable(facts) else {
+            continue;
+        };
+        if kind == consumable_kind::MINE && item.slot.is_some() {
+            continue;
+        }
+        let raw_stack = if kind == consumable_kind::MINE {
+            item.stack
+        } else {
+            item.uses(facts)
+        };
+        if raw_stack == 0 {
+            continue;
+        }
+        if kind_filter != consumable_kind::ALL && kind != kind_filter {
+            continue;
+        }
+        any_script_entry = true;
+        let spent = reserved.get(&(0, item_id)).copied().unwrap_or(0);
+        let stack_count = if raw_stack == u16::MAX {
+            u16::MAX
+        } else {
+            raw_stack.saturating_sub(spent)
+        };
+        if stack_count == 0 {
+            continue;
+        }
+        if target_item_id != 0 {
+            if item_id == target_item_id {
+                best = Some((
+                    item_id,
+                    item.template.as_str(),
+                    spell_row,
+                    facts.base_item,
+                    stack_count,
+                    kind,
+                ));
+                break;
+            }
+        } else if best.is_none_or(|(best_id, ..)| item_id < best_id) {
+            best = Some((
+                item_id,
+                item.template.as_str(),
+                spell_row,
+                facts.base_item,
+                stack_count,
+                kind,
+            ));
+        }
+    }
+
+    let found = best.map(
+        |(item_id, template, spell_row, base_item, stack_count, kind)| {
+            let hash = blake3::hash(template.as_bytes());
+            let label_hash = u32::from_le_bytes(hash.as_bytes()[..4].try_into().unwrap());
+            ConsumableEntry {
+                item_id,
+                label_hash,
+                spell_row,
+                base_item,
+                stack_count,
+                kind,
+                dc: 0,
+            }
+        },
+    );
+    (any_script_entry, found)
+}
+
+fn classic_exec_script_cmd(
+    world: &mut World,
+    actors_by_id: &BTreeMap<u32, Entity>,
+    mod_index: u32,
+    now: u64,
+    cmd: ClassicScriptCmd,
+) {
+    match cmd {
+        ClassicScriptCmd::StartCastPower(c) => {
+            exec_start_cast_power(world, actors_by_id, c, now);
+        }
+        ClassicScriptCmd::UseConsumable(c) => {
+            exec_use_consumable(world, actors_by_id, c);
+        }
+        ClassicScriptCmd::StartGrenadeThrow {
+            actor,
+            target,
+            item_id,
+            spell_row,
+            release_ms,
+        } => {
+            exec_start_grenade_throw(
+                world,
+                actors_by_id,
+                actor,
+                target,
+                item_id,
+                spell_row,
+                release_ms,
+                now,
+            );
+        }
+        ClassicScriptCmd::LobGrenade {
+            actor,
+            target,
+            target_pos_m,
+            spell_row,
+        } => {
+            exec_lob_grenade(
+                world,
+                actors_by_id,
+                actor,
+                target,
+                target_pos_m,
+                spell_row,
+                now,
+            );
+        }
+        ClassicScriptCmd::LayMine(c) => {
+            exec_lay_mine(world, actors_by_id, c, now);
+        }
+        ClassicScriptCmd::SwitchWeaponSet(c) => {
+            exec_switch_weapon_set(world, actors_by_id, c, now);
+        }
+        ClassicScriptCmd::ForceLeap(c) => {
+            super::ground_nav::start_force_leap(world, actors_by_id, mod_index, c, now);
+        }
+        ClassicScriptCmd::AdvanceScriptAction(c) => {
+            exec_advance_script_action(world, c);
+        }
+        ClassicScriptCmd::FireScriptEvent(c) => {
+            exec_fire_script_event(world, actors_by_id, c);
+        }
+    }
+}
+
+fn classic_alloc_effect_ids(world: &mut World, count: u32) -> u32 {
+    let mut scripts = world.resource_mut::<super::scripts::Scripts>();
+    let first_id = scripts.state.next_effect;
+    scripts.state.next_effect = first_id.wrapping_add(count);
+    first_id
+}
+
+fn classic_push_feedback(world: &mut World, feedback: Vec<sim_world::Feedback>) {
+    if !feedback.is_empty() {
+        let mut prog = world.resource_mut::<Progressed>();
+        Arc::make_mut(&mut prog.0).feedback.extend(feedback);
+    }
+}
+
+/// Populates [`ClassicStepView`] with minimal per-step routing metadata and
+/// refreshes [`sim_world::PartyLeader`] so built-in ECS combat mode plugins
+/// always see the current party leader even outside `RunningStages`.
 fn populate_classic_step_view(
     world: &mut World,
     _now: u64,
@@ -3712,162 +4014,15 @@ fn populate_classic_step_view(
     pazaak_busy: Vec<u32>,
     all_seats_in_pazaak: bool,
 ) {
-    let level = world.resource::<Static>().0.clone();
-    let in_minigame = world.resource::<super::minigame::Minigame>().0.is_some();
-    let items_provider = items_combat_provider(
-        world.resource::<Hooks>(),
-        world.resource::<super::modes::ActiveSimModes>(),
-    );
-    let mut actor_rows: Vec<(SimId, Option<Seat>, bool, bool)> = world
-        .query::<(&Id, Option<&Avatar>, Option<&Object>, &Fighting)>()
-        .iter(world)
-        .map(|(id, avatar, object, fighting)| {
-            (
-                id.0,
-                avatar.map(|a| a.0),
-                object.is_some(),
-                super::in_party(avatar, &fighting.0),
-            )
-        })
-        .collect();
-    actor_rows.sort_by_key(|(id, _, _, _)| *id);
-
-    let (
-        party_solo,
-        party_restrict,
-        pc_level,
-        ai_styles,
-        careers,
-        perceived_seen,
-        script_heads,
-        talking_actors,
-        party_consumables,
-        actor_consumables,
-    ) = {
-        let scripts = world.resource::<super::scripts::Scripts>();
-        let state = &scripts.state;
-        let lent = super::lent(&state.party);
-        let avatars = actor_rows.iter().map(|&(id, av, _, _)| (id, av));
-        let seat_0 = actor_rows
-            .iter()
-            .find(|&&(_, av, is_obj, _)| av == Some(super::LEADER_SEAT) && !is_obj)
-            .or_else(|| {
-                actor_rows
-                    .iter()
-                    .find(|&&(_, av, _, _)| av == Some(super::LEADER_SEAT))
-            })
-            .map(|&(id, ..)| id);
-        let host_bodies = super::host_bodies(seat_0, lent);
-
-        let mut talking = BTreeSet::new();
-        let mut heads = BTreeMap::new();
-        let mut party_ids = BTreeSet::new();
-        for &(id, _, _, is_party) in &actor_rows {
-            if is_party {
-                party_ids.insert(id.0);
-            }
-            let driver_seat =
-                super::scripts::seats::seat_of(id, avatars.clone(), lent).map_or(u8::MAX, |s| s.0);
-            let obj_id = ObjectId(id.0);
-            if state.talk.conversations.iter().any(|c| {
-                c.takes_part(obj_id, host_bodies)
-                    || c.asker == obj_id
-                    || (c.party && driver_seat != u8::MAX)
-            }) {
-                talking.insert(id.0);
-            }
-            if state.actions.contains_key(&id.0) {
-                heads.insert(id.0, build_script_queue_head(state, id.0));
-            }
-        }
-
-        let perceived_seen: BTreeMap<u32, BTreeSet<u32>> = state
-            .perceived
-            .iter()
-            .map(|(&observer, p)| (observer, p.seen.iter().copied().collect()))
-            .collect();
-
-        let mut party_items = Vec::new();
-        let mut actor_items: BTreeMap<u32, Vec<ConsumableEntry>> = BTreeMap::new();
-        if let Some(library) = level.scripts() {
-            let catalog = library.items();
-            for (&item_id, item) in state.items.iter() {
-                let Some(facts) = state.item_facts(catalog, &item.template) else {
-                    continue;
-                };
-                let Some((kind, spell_row)) = classify_item_consumable(facts) else {
-                    continue;
-                };
-                if kind == consumable_kind::MINE && item.slot.is_some() {
-                    continue;
-                }
-                let stack_count = if kind == consumable_kind::MINE {
-                    item.stack
-                } else {
-                    item.uses(facts)
-                };
-                if stack_count == 0 {
-                    continue;
-                }
-                let hash = blake3::hash(item.template.as_bytes());
-                let label_hash = u32::from_le_bytes(hash.as_bytes()[..4].try_into().unwrap());
-                let entry = ConsumableEntry {
-                    item_id,
-                    label_hash,
-                    spell_row,
-                    base_item: facts.base_item,
-                    stack_count,
-                    kind,
-                    dc: 0,
-                };
-                let in_shared_party_bag = (item.holder == crate::inventory::PARTY
-                    && item.slot.is_none())
-                    || (item.slot.is_none() && party_ids.contains(&item.holder));
-                if in_shared_party_bag {
-                    party_items.push(entry);
-                } else {
-                    actor_items.entry(item.holder).or_default().push(entry);
-                }
-            }
-            party_items.sort_by_key(|e| e.item_id);
-            for entries in actor_items.values_mut() {
-                entries.sort_by_key(|e| e.item_id);
-            }
-        }
-
-        (
-            state.party.solo,
-            state.party.restrict,
-            state.pc_level(),
-            state.party.ai_styles.clone(),
-            state.careers.clone(),
-            perceived_seen,
-            heads,
-            talking,
-            party_items,
-            actor_items,
-        )
-    };
+    let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
+    world.resource_mut::<sim_world::PartyLeader>().0 = lent;
 
     let mut view = world.resource_mut::<ClassicStepView>();
     view.populated = true;
-    view.in_minigame = in_minigame;
     view.door_used = door_used_flag;
-    view.party_solo = party_solo;
-    view.party_restrict = party_restrict;
-    view.pc_level = pc_level;
-    view.has_script_library = level.scripts().is_some();
-    view.items_combat_provider = items_provider;
     view.active_builtin_combat_modes = active_builtin_combat_modes;
-    view.ai_styles = ai_styles;
-    view.careers = careers;
-    view.perceived_seen = perceived_seen;
-    view.script_heads = script_heads;
-    view.talking_actors = talking_actors;
     view.pazaak_busy = pazaak_busy;
     view.all_seats_in_pazaak = all_seats_in_pazaak;
-    view.party_consumables = party_consumables;
-    view.actor_consumables = actor_consumables;
     view.actions = staged_actions;
 }
 
@@ -3875,8 +4030,6 @@ fn populate_classic_step_view(
 /// stages [`ClassicStepView`] for built-in ECS combat mode plugins.
 pub(crate) fn run_mod_combat_stage(world: &mut World) {
     world.resource_mut::<ClassicStepView>().clear();
-    world.resource_mut::<ClassicScriptQueue>().clear();
-    world.resource_mut::<PendingFeedback>().0.clear();
 
     let clock = world.resource::<Clock>();
     let now = clock.time_ms;
@@ -4101,11 +4254,6 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
 
     // 2. Stage `ClassicStepView` for built-in ECS combat mode plugins.
     if !builtin_actions.is_empty() || !active_builtin_combat_modes.is_empty() {
-        let next_effect = world
-            .resource::<super::scripts::Scripts>()
-            .state
-            .next_effect;
-        world.resource_mut::<NextEffectId>().0 = next_effect;
         let (pazaak_busy, all_busy) = if active_builtin_combat_modes.is_empty() {
             (Vec::new(), false)
         } else {
@@ -4122,118 +4270,6 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
             all_busy,
         );
     }
-}
-
-/// Drains deferred script-coupled commands, effect IDs, and pending feedback
-/// emitted by built-in ECS combat mode plugins at the end of `Stage::ModCombat`.
-pub(crate) fn flush_classic_scripts(world: &mut World) {
-    if !world.resource::<ClassicStepView>().populated {
-        return;
-    }
-    let next_effect = world.resource::<NextEffectId>().0;
-    world
-        .resource_mut::<super::scripts::Scripts>()
-        .state
-        .next_effect = next_effect;
-
-    let feedback = std::mem::take(&mut world.resource_mut::<PendingFeedback>().0);
-    if !feedback.is_empty() {
-        let mut prog = world.resource_mut::<Progressed>();
-        Arc::make_mut(&mut prog.0).feedback.extend(feedback);
-    }
-
-    let (mod_index, cmds) = {
-        let mut queue = world.resource_mut::<ClassicScriptQueue>();
-        (queue.mod_index, std::mem::take(&mut queue.cmds))
-    };
-    if !cmds.is_empty() {
-        let now = world.resource::<Clock>().time_ms;
-        let actors_by_id: BTreeMap<u32, Entity> = world
-            .query::<(Entity, &Id)>()
-            .iter(world)
-            .map(|(e, id)| (id.0.0, e))
-            .collect();
-        for cmd in cmds {
-            match cmd {
-                ClassicScriptCmd::StartCastPower(c) => {
-                    exec_start_cast_power(world, &actors_by_id, c, now);
-                }
-                ClassicScriptCmd::UseConsumable(c) => {
-                    exec_use_consumable(world, &actors_by_id, c);
-                }
-                ClassicScriptCmd::StartGrenadeThrow {
-                    actor,
-                    target,
-                    item_id,
-                    spell_row,
-                    release_ms,
-                } => {
-                    exec_start_grenade_throw(
-                        world,
-                        &actors_by_id,
-                        actor,
-                        target,
-                        item_id,
-                        spell_row,
-                        release_ms,
-                        now,
-                    );
-                }
-                ClassicScriptCmd::LobGrenade {
-                    actor,
-                    target,
-                    target_pos_m,
-                    spell_row,
-                } => {
-                    exec_lob_grenade(
-                        world,
-                        &actors_by_id,
-                        actor,
-                        target,
-                        target_pos_m,
-                        spell_row,
-                        now,
-                    );
-                }
-                ClassicScriptCmd::LayMine(c) => {
-                    exec_lay_mine(world, &actors_by_id, c, now);
-                }
-                ClassicScriptCmd::SwitchWeaponSet(c) => {
-                    exec_switch_weapon_set(world, &actors_by_id, c, now);
-                }
-                ClassicScriptCmd::ForceLeap(c) => {
-                    super::ground_nav::start_force_leap(world, &actors_by_id, mod_index, c, now);
-                }
-                ClassicScriptCmd::AdvanceScriptAction(c) => {
-                    exec_advance_script_action(world, c);
-                }
-                ClassicScriptCmd::FireScriptEvent(c) => {
-                    exec_fire_script_event(world, &actors_by_id, c);
-                }
-                ClassicScriptCmd::PushExchange(replicated) => {
-                    world
-                        .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
-                        .push(replicated);
-                }
-                ClassicScriptCmd::ApplyTempRoundMod {
-                    mod_index: m_idx,
-                    cmd,
-                } => {
-                    exec_apply_temp_round_mod(world, &actors_by_id, m_idx, cmd, now);
-                }
-                ClassicScriptCmd::ApplyExchangeVisual { cmd, .. } => {
-                    let _ = exec_play_exchange_visual(world, &actors_by_id, cmd, now);
-                }
-            }
-        }
-        let after_effect = world
-            .resource::<super::scripts::Scripts>()
-            .state
-            .next_effect;
-        world.resource_mut::<NextEffectId>().0 = after_effect;
-    }
-
-    world.resource_mut::<ClassicStepView>().clear();
 }
 
 /// Runs WASM `Action::Mod` hooks and stages built-in ECS combat mode actions
@@ -4469,13 +4505,4 @@ fn run_mod_actions_with_v7(
     world.insert_resource(components);
     world.insert_resource(mod_kv);
     apply_sim_cmds(world, cmds, now, paused);
-}
-
-/// Checks if `spec` is active in `modes` (helper exposed for tests and modes).
-#[allow(dead_code)]
-pub(crate) fn spec_replaces_combat(
-    spec: &SimModeSpec,
-    modes: &super::modes::ActiveSimModes,
-) -> bool {
-    spec.combat_action() && modes.is_spec_active(spec)
 }
