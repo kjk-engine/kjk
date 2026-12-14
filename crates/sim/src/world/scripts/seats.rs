@@ -316,7 +316,7 @@ pub(super) fn seat_actions(
                 upgrade,
                 replace,
             } => script::items::may_upgrade(view, state, *seat, player, *item)
-                .and_then(|()| state.fit(catalog, out, *item, *upgrade, *replace)),
+                .and_then(|()| state.fit(catalog, out, *item, *upgrade, *replace, book)),
             Action::Unfit { item, row } => {
                 script::items::may_upgrade(view, state, *seat, player, *item)
                     .and_then(|()| state.unfit(catalog, out, *item, *row))
@@ -331,7 +331,7 @@ pub(super) fn seat_actions(
                         .map(|held| {
                             script::items::wearer(library, view, state, out, ObjectId(held.holder))
                         });
-                    state.assemble(catalog, out, (*item, changes), wearer.as_ref())
+                    state.assemble(catalog, out, (*item, changes), (wearer.as_ref(), book))
                 })
             }
             // TSL's workbench: done, the bench told again as it stands, with

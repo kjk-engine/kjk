@@ -232,7 +232,16 @@ on the authority; a save carries it.
   crystals, one of anything else (`properties::room`), a full kind only in
   place of the fitted one named (it goes back to the party). A colour
   crystal makes a lightsaber the template of its colour for its hilt, its
-  old crystal back to the party, what is fitted kept. `Action::Unfit {
+  old crystal back to the party, what is fitted kept. Both games pick the
+  crystal's `upcrystals.2da` column by the hilt's base item `itemtype`
+  (40 short, 41 regular, 39 double-bladed; `ItemFacts::hilt`) and make
+  whatever template that column names. The new lightsaber may be of
+  another kind: Edge of Darkness's DupliSaber hilts name one lightsaber in
+  all three columns. If the wearer may then no longer hold it in its hand
+  (a double-bladed lightsaber in the off hand), it goes back to the party,
+  as KOTOR 2's bench does. A new main hand lightsaber that the off hand's
+  weapon no longer goes with sends that weapon back to the party, as an
+  equip does. `Action::Unfit {
   item, row }` (wire 27) takes one out. Refusals: `Notice::CannotUpgrade`.
   Approved test `item_uses` (`upgrades`).
 - **TSL's upgrades**: an item of an `UpgradeLevel` has slots by its base
