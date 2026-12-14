@@ -2815,7 +2815,15 @@ fn finish_classic_cast(
         from_item: false,
         area_effect: None,
     };
-    if level.scripts().is_none() {
+    let to_shaped = match (level.scripts(), level.module()) {
+        (Some(library), Some(_)) => {
+            let shapes = crate::combat::force::Shapes::of(Some(&**library));
+            shapes.of_mod_row(pending.spell_row).is_some()
+                && library.impact(pending.spell_row).is_none()
+        }
+        _ => true,
+    };
+    if to_shaped {
         world
             .resource_mut::<super::scripts::ShapedCasts>()
             .0
