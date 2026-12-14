@@ -3,13 +3,16 @@
 //! on the right, and the changes at the bottom.
 
 mod icons;
+mod import;
 mod list;
 mod pages;
+mod picture;
 mod save_dialog;
 mod shell;
 mod shot;
 mod style;
 
+pub use picture::pictures;
 pub use style::use_fonts;
 
 use std::collections::{BTreeMap, HashMap};
@@ -109,6 +112,8 @@ pub struct App {
     pages: pages::State,
     /// How the last write went, while the save screen shows it.
     outcome: Option<save_dialog::Outcome>,
+    /// The window "Import a KOTOR save", while it is open.
+    importer: Option<import::ImportWindow>,
 }
 
 impl App {
@@ -134,6 +139,7 @@ impl App {
             icons: icons::Icons::default(),
             pages: pages::State::default(),
             outcome: None,
+            importer: None,
         };
         match root {
             Some(root) => app.use_root(root),
@@ -396,21 +402,36 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let start = std::time::Instant::now();
+        let busy = self.frame(ui);
+        if busy {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        self.shot.drawn(start.elapsed(), busy);
+        self.shot.frame(ui.ctx(), busy);
+    }
+}
+
+impl App {
+    /// One frame of the window: what finished reading taken in, and
+    /// everything drawn. Whether something is still being read or worked
+    /// on, so the window should draw again soon.
+    fn frame(&mut self, ui: &mut egui::Ui) -> bool {
         self.receive();
         let busy = self
             .catalogs
             .values()
             .any(|loading| matches!(loading, Loading::Pending(_)))
-            || self.open.as_ref().is_some_and(|open| open.level.is_some());
-        if busy {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(100));
-        }
-        let start = std::time::Instant::now();
+            || self.open.as_ref().is_some_and(|open| open.level.is_some())
+            || self
+                .importer
+                .as_ref()
+                .is_some_and(|window| window.model.looking() || window.model.busy().is_some());
         self.draw(ui);
         self.save_dialog(ui.ctx());
-        self.shot.drawn(start.elapsed(), busy);
-        self.shot.frame(ui.ctx(), busy);
+        self.import_window(ui.ctx());
+        busy
     }
 }
 

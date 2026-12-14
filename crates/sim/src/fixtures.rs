@@ -346,6 +346,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.always_update.insert(2);
     script.pazaak_won = true;
     script.credits_started = true;
+    script.load_from_save = true;
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
@@ -673,6 +674,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         credits_started: _,
         seen_templates: _,
         seed_seen_datapads: _,
+        load_from_save: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -688,6 +690,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
+        load_from_save,
     );
     out
 }

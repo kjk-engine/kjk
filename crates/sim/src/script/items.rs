@@ -478,7 +478,7 @@ impl State {
     /// entry's flags: one joining a stack listed before keeps that stack's,
     /// as the engines add a loaded item to an inventory. A creature's
     /// components and chemicals are its own counts (`pool_carried`).
-    pub(crate) fn stock(&mut self, library: &Library, object: u32, held: &[Held], creature: bool) {
+    pub fn stock(&mut self, library: &Library, object: u32, held: &[Held], creature: bool) {
         let catalog = library.items();
         for held in held {
             let first_new = FIRST_ITEM + self.next_item;
