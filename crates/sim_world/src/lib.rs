@@ -7,17 +7,25 @@
 
 pub mod bolts;
 pub mod bulk;
+pub mod classic_bridge;
 pub mod combat;
+pub mod components;
+pub mod ground_nav;
 pub mod history;
 pub mod hooks;
 pub mod input;
+pub mod kv;
 pub mod level;
 pub mod location;
 pub mod math;
 pub mod mind;
+pub mod mod_state;
+pub mod modes;
 pub mod motion;
 pub mod muzzle;
+pub mod notice;
 pub mod object;
+pub mod party;
 pub mod saber;
 pub mod skeleton;
 pub mod stages;
@@ -27,28 +35,51 @@ pub mod walk;
 pub mod world;
 
 pub use bulk::Bulk;
+pub use classic_bridge::{
+    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView,
+    ClassicUseItem,
+};
 pub use combat::{
     Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
     Weapon,
+};
+pub use components::ModComponentTables;
+pub use ground_nav::{
+    ActiveCombatExchanges, ActiveForceLeaps, CombatExchange, CombatExchangeKind,
+    EXCHANGE_FLAG_DEFLECTED, EXCHANGE_FLAG_REFLECTED, FacingGoalEntry, ForceLeapArc, Goal,
+    MAX_FORCE_LEAPS, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
+    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind,
+    creature_model, opt_sim_id, walks_or_runs_motion,
 };
 pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
 pub use hooks::{
     ComponentRowReader, MoveComponents, MoveSite, SaberMoveHooks, SharedSaberMoves, mod_inputs_for,
 };
 pub use input::{Command, SEATS, Seat, buttons, holds};
+pub use kv::{DeferredModEvents, ModKvStore};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
 pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
+pub use mod_state::{
+    DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
+    ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPause, ModPauseState, ModSettings,
+    ModWeaponSets, NextEffectId, PendingFeedback, SeatsHeld, push_capped, push_capped_exchange,
+};
+pub use modes::{ActiveSimModes, LocomotionMode, ModeTransition, PendingModeSwitch, SimModeSpec};
 pub use motion::{ActionMotion, Arms, MotionHit, MotionState, MotionStepCtx, Other, Player};
 pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
+pub use notice::{ModNotice, ModNoticeSink, Notice, Notices};
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
+pub use party::{PartyState, ReadyCheck};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
 #[cfg(feature = "probes")]
 pub use stages::LockOpening;
-pub use stages::{Phase, Stage, StagePlugin, StageSet};
+pub use stages::{
+    Phase, Stage, StageCoreSet, StageFlushSet, StagePlugin, StagePluginSet, StageSet,
+};
 pub use stances::InstanceNames;
 pub use step::{
     Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
@@ -59,10 +90,10 @@ pub use world::{
     BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,
     LEADER_SEAT, PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike,
     SceneStrikes, SeatActions, SeatInputs, ShootableMines, Sides, SpellAt, SpellCast, SpellsAt,
-    Targets, acting_body, attackable, bashable_objects, body, body_with, bulk_of, faction_of,
-    in_party, keyed_by, object_bodies, object_bulk, object_middle, personal_space_of,
-    placeable_bodies, played, round_of, sheet_of, shootable_mine_bodies_with_rules, shot_targets,
-    side_of, trap_shootable, trap_shot_box, trap_shot_box_with_rules,
+    Targets, acting_body, attackable, bashable_objects, body, body_of, body_with, bulk_of,
+    faction_of, in_party, keyed_by, object_bodies, object_bulk, object_middle, personal_space_of,
+    placeable_bodies, played, round_of, seat_of, sheet_of, shootable_mine_bodies_with_rules,
+    shot_targets, side_of, trap_shootable, trap_shot_box, trap_shot_box_with_rules,
 };
 
 pub(crate) fn write_fixed<T>(

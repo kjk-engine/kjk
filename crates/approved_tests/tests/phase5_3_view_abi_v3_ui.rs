@@ -1391,38 +1391,35 @@ default = "classic"
         ground_nav: false,
         switchable: true,
     });
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            mod_index: 0,
-            priority: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new(manifest.id.clone(), "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_ground_nav(false)
-            .with_switchable(true),
-        Some(Arc::new(
-            move |_ctx: &sim::hooks::CombatStepCtx, host: &mut dyn sim::hooks::SimV7Host| {
-                let mut log = observed_hook.lock().unwrap();
-                log.clear();
-                for key in [
-                    "auto_pause",
-                    "difficulty",
-                    "round_ms",
-                    "scale",
-                    "profile_tag",
-                ] {
-                    log.push((key.to_string(), host.read_mod_setting(0, key)));
-                }
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                mod_index: 0,
+                priority: 0,
+                entry: 0,
             },
-        )),
-        None,
-    );
+            Box::new(
+                move |_ctx: &sim::hooks::CombatStepCtx, host: &mut dyn sim::hooks::SimV7Host| {
+                    let mut log = observed_hook.lock().unwrap();
+                    log.clear();
+                    for key in [
+                        "auto_pause",
+                        "difficulty",
+                        "round_ms",
+                        "scale",
+                        "profile_tag",
+                    ] {
+                        log.push((key.to_string(), host.read_mod_setting(0, key)));
+                    }
+                },
+            ),
+        )
+        .unwrap();
 
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), approved_tests::arena())
         .expect("arena world");
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
 
     // Activate mode 0 and step once -> hook reads manifest defaults.
     let mut activate = sim::TickInput::default();
@@ -1832,77 +1829,74 @@ fn mod_combat_log_and_floating_feedback_bridge() {
         ground_nav: false,
         switchable: true,
     });
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            mod_index: 0,
-            priority: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("kotor.rtwp", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_ground_nav(false)
-            .with_switchable(true),
-        Some(Arc::new(
-            |_ctx: &sim::hooks::CombatStepCtx, host: &mut dyn sim::hooks::SimV7Host| {
-                let _ = host.emit_sim_cmd(
-                    0,
-                    ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
-                        kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
-                        flags: 0,
-                        actor: 1,
-                        target: 2,
-                        strref_or_key: 0,
-                        category: combat_log_category::ATTACK,
-                        pad: 0,
-                        args: [14, 9, 17, 1, 15, 0],
-                    }),
-                );
-                let _ = host.emit_sim_cmd(
-                    0,
-                    ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
-                        kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
-                        flags: 0,
-                        actor: 2,
-                        target: 1,
-                        strref_or_key: 0,
-                        category: combat_log_category::SHIELD,
-                        pad: 0,
-                        args: [10, 40, 0, 0, 0, 0],
-                    }),
-                );
-                let _ = host.emit_sim_cmd(
-                    0,
-                    ValidatedSimCmd::EmitFloatingFeedback(SimCmdEmitFloatingFeedback {
-                        kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
-                        flags: 0,
-                        entity: 2,
-                        strref_or_key: 0,
-                        value: 24,
-                        feedback_kind: feedback_kind::CRIT,
-                        pad: 0,
-                    }),
-                );
-                let _ = host.emit_sim_cmd(
-                    0,
-                    ValidatedSimCmd::EmitFloatingFeedback(SimCmdEmitFloatingFeedback {
-                        kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
-                        flags: 0,
-                        entity: 1,
-                        strref_or_key: 0,
-                        value: 0,
-                        feedback_kind: feedback_kind::DEFLECT,
-                        pad: 0,
-                    }),
-                );
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                mod_index: 0,
+                priority: 0,
+                entry: 0,
             },
-        )),
-        None,
-    );
+            Box::new(
+                |_ctx: &sim::hooks::CombatStepCtx, host: &mut dyn sim::hooks::SimV7Host| {
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
+                            kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
+                            flags: 0,
+                            actor: 1,
+                            target: 2,
+                            strref_or_key: 0,
+                            category: combat_log_category::ATTACK,
+                            pad: 0,
+                            args: [14, 9, 17, 1, 15, 0],
+                        }),
+                    );
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitCombatLog(SimCmdEmitCombatLog {
+                            kind: mod_abi::sim_cmd::EMIT_COMBAT_LOG,
+                            flags: 0,
+                            actor: 2,
+                            target: 1,
+                            strref_or_key: 0,
+                            category: combat_log_category::SHIELD,
+                            pad: 0,
+                            args: [10, 40, 0, 0, 0, 0],
+                        }),
+                    );
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitFloatingFeedback(SimCmdEmitFloatingFeedback {
+                            kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
+                            flags: 0,
+                            entity: 2,
+                            strref_or_key: 0,
+                            value: 24,
+                            feedback_kind: feedback_kind::CRIT,
+                            pad: 0,
+                        }),
+                    );
+                    let _ = host.emit_sim_cmd(
+                        0,
+                        ValidatedSimCmd::EmitFloatingFeedback(SimCmdEmitFloatingFeedback {
+                            kind: mod_abi::sim_cmd::EMIT_FLOATING_FEEDBACK,
+                            flags: 0,
+                            entity: 1,
+                            strref_or_key: 0,
+                            value: 0,
+                            feedback_kind: feedback_kind::DEFLECT,
+                            pad: 0,
+                        }),
+                    );
+                },
+            ),
+        )
+        .unwrap();
 
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), approved_tests::arena())
         .expect("arena world");
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
 
     let mut activate = sim::TickInput::default();
     activate.act(

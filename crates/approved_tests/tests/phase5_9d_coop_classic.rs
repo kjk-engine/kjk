@@ -544,9 +544,7 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_companion() {
     let classic_modes = {
         let mut b = sim::CombatModeRegistry::builder();
-        let _ = b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
-            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-        });
+        let _ = b.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description());
         b.build()
     };
     let level = coop_party_level(
@@ -842,22 +840,16 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
                 ground_nav: false,
                 switchable: false,
             });
-            hooks
-        }
-        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
             let out = Arc::clone(&self.out);
-            approved_tests::single_sim_v7_mode_registry(
-                HookKey {
-                    priority: 0,
-                    mod_index: 0,
-                    entry: 0,
-                },
-                combat_api::ModeDescription::new("test.talk_probe", "0.1.0")
-                    .with_caps(ModeCaps::COMBAT_ACTION)
-                    .with_ground_nav(false)
-                    .with_switchable(false),
-                Some(Arc::new(
-                    move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+            hooks
+                .combat_tick
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 0,
+                        entry: 0,
+                    },
+                    Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                         let mut guard = out.lock().unwrap();
                         guard.ctx_conversations.push(ctx.conversations);
                         let mut list = Vec::new();
@@ -871,10 +863,10 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
                                 );
                             }
                         }
-                    },
-                )),
-                None,
-            )
+                    }),
+                )
+                .unwrap();
+            hooks
         }
         fn digest(&self) -> [u8; 32] {
             [0xD4; 32]
@@ -1078,31 +1070,25 @@ fn coop_pazaak_stops_only_pazaak_player_while_host_keeps_fighting() {
                 ground_nav: false,
                 switchable: false,
             });
-            hooks
-        }
-        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
             let seen = Arc::clone(&self.seen);
-            approved_tests::single_sim_v7_mode_registry(
-                HookKey {
-                    priority: 0,
-                    mod_index: 0,
-                    entry: 0,
-                },
-                combat_api::ModeDescription::new("test.pazaak_probe", "0.1.0")
-                    .with_caps(ModeCaps::COMBAT_ACTION)
-                    .with_ground_nav(false)
-                    .with_switchable(false),
-                Some(Arc::new(
-                    move |_ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+            hooks
+                .combat_tick
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 0,
+                        entry: 0,
+                    },
+                    Box::new(move |_ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                         let mut list: Vec<CombatantEntry> = Vec::new();
                         host.list_active_combatants(&mut list);
                         seen.lock()
                             .unwrap()
                             .push(list.into_iter().map(|e| e.entity_id).collect());
-                    },
-                )),
-                None,
-            )
+                    }),
+                )
+                .unwrap();
+            hooks
         }
         fn digest(&self) -> [u8; 32] {
             [0xD5; 32]

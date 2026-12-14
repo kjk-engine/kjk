@@ -59,7 +59,7 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
 /// and verification of the built-in Classic KOTOR mode's component lifetimes.
 #[test]
 fn manifest_component_lifetimes_parse_and_classic_packages_declare_them() {
-    use combat_api::{CombatMode, ComponentLifetime};
+    use combat_api::ComponentLifetime;
 
     let desc = combat_rtwp::ClassicMode::default().description();
     let lt = |id: &str| {

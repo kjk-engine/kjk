@@ -735,3 +735,66 @@ impl ForceState {
         due
     }
 }
+
+/// KOTOR's Force power DC for `caster` (`GetSpellSaveDC`):
+/// base + level + WIS + CHA + Force Focus.
+#[inline]
+pub fn save_dc(caster: &crate::combat::Sheet) -> i32 {
+    save_dc_with_rules(caster, &rules::DEFAULTS)
+}
+
+/// [`save_dc`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook) -> i32 {
+    save_dc_for_with_rules(caster, None, book)
+}
+
+/// [`save_dc_with_rules`] for a specific `spells.2da` `row`.
+pub fn save_dc_for_with_rules(
+    caster: &crate::combat::Sheet,
+    row: Option<u16>,
+    book: &rules::RuleBook,
+) -> i32 {
+    use crate::combat::sheet::{Ability, feats, flags};
+    let tsl = caster.flags & flags::TSL != 0;
+    let focus_table = if tsl {
+        book.feats.force_focus.dc_tsl
+    } else {
+        book.feats.force_focus.dc
+    };
+    let focus = feats::FORCE_FOCUS
+        .iter()
+        .zip(focus_table)
+        .filter(|(feat, _)| caster.knows(**feat))
+        .map(|(_, bonus)| bonus)
+        .max()
+        .unwrap_or(0);
+    let base = if tsl && row.is_some_and(|r| book.force.rolls.scream_rows_tsl.contains(&r)) {
+        book.force.rolls.scream_dc_base_tsl
+    } else {
+        book.force.rolls.dc_base
+    };
+    base + i32::from(caster.level)
+        + caster.modifier(Ability::Wisdom)
+        + caster.modifier(Ability::Charisma)
+        + focus
+}
+
+/// Force resistance (`ResistForce`; 0 for none).
+#[inline]
+pub fn resistance(level: u8, tier: u8, granted: i32) -> i32 {
+    resistance_with_rules(level, tier, granted, &rules::DEFAULTS)
+}
+
+/// [`resistance`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn resistance_with_rules(level: u8, tier: u8, granted: i32, book: &rules::RuleBook) -> i32 {
+    let rolls = &book.force.rolls;
+    let from_absorb = match tier.min(2) {
+        0 => 0,
+        tier => {
+            rolls.resistance_base + rolls.resistance_per_tier * i32::from(tier) + i32::from(level)
+        }
+    };
+    from_absorb.max(granted).clamp(0, rolls.resistance_most)
+}

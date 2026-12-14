@@ -657,6 +657,7 @@ fn the_reticle_point_follows_kotors_nodes() {
 /// character opens a container and takes its grenade.
 #[test]
 fn a_container_opens_in_combat() {
+    approved_tests::init_stage_plugins();
     let checks = sim::containers::probes();
     let (_, result) = (checks.iter())
         .find(|(name, _)| *name == "opens_in_combat")
