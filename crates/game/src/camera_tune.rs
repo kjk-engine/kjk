@@ -589,7 +589,7 @@ pub(crate) struct CameraInput<'w, 's> {
     power_wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
-    lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     modes: Option<Res<'w, crate::combat_modes::ActiveModeCapabilities>>,
 }
 
@@ -675,7 +675,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     // and the mouse and the right stick do not turn that camera: it follows
     // the enemy (`lock_on`). The free look through the own eyes still turns
     // the head.
-    let locked = crate::lock_on::on(input.lock.as_deref());
+    let locked = input.lock.as_deref().is_some_and(|lock| lock.on);
     let key =
         (actions.held(Action::Orbit) || actions.held(Action::FreeLook)) && (!locked || orbit.first);
     if key {
@@ -766,7 +766,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         // turning and levelling (`lock_on::recentre`). Nothing is handed
         // to the character until the camera is behind it, or the move
         // would cut the turn short and keep the camera's tilt.
-        if crate::lock_on::recentring(input.lock.as_deref()) {
+        if input.lock.as_deref().is_some_and(|lock| lock.recentring) {
             return;
         }
         let way = way.unwrap_or(0.0);
@@ -920,7 +920,7 @@ pub struct CameraTunePlugin;
 /// it (`sim_host::advance`, `net_join::advance`), so it counts each frame's
 /// turn exactly once.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Steered;
+pub struct Steered;
 
 impl Plugin for CameraTunePlugin {
     fn build(&self, app: &mut App) {

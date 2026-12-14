@@ -5,6 +5,7 @@
 
 use bevy::prelude::*;
 
+pub mod aim_assist;
 pub mod aim_fx;
 pub mod bar_hud;
 pub mod bar_setup_view;
@@ -15,9 +16,20 @@ pub mod duel_view;
 pub mod feat_view;
 pub mod grip_view;
 pub mod hitmarker_view;
+pub mod lock_on;
 pub mod pick_view;
 pub mod reticle_view;
 pub mod wheel_view;
+
+/// Registers real-time combat plugins that run in both full play sessions and
+/// standalone sim sessions (`Scene::Sim`), matching `SimHostPlugin`.
+pub struct ActionSimPlugin;
+
+impl Plugin for ActionSimPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(aim_assist::AimAssistPlugin);
+    }
+}
 
 /// Registers the real-time combat HUD and visual plugins for a play session.
 pub struct ActionHudPlugin;
@@ -25,7 +37,9 @@ pub struct ActionHudPlugin;
 impl Plugin for ActionHudPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins((
+            ActionSimPlugin,
             aim_fx::AimFxPlugin,
+            lock_on::LockOnPlugin,
             duel_view::DuelViewPlugin,
             hitmarker_view::HitmarkerViewPlugin,
             block_reticle_view::BlockReticlePlugin,

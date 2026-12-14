@@ -1339,7 +1339,6 @@ impl Plugin for SimHostPlugin {
         // The keys and the pads play reads (`pad::Actions`), with or
         // without the screens (`kjk sim view` drives seat 0 by them).
         app.add_plugins((crate::pad::PadPlugin, crate::camera_tune::CameraTunePlugin))
-            .add_plugins(crate::aim_assist::AimAssistPlugin)
             .init_resource::<Waited>()
             .init_resource::<CameraAim>()
             .init_resource::<ReloadRequest>()
@@ -1717,12 +1716,13 @@ pub(crate) struct PlayerInput<'w, 's> {
     wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
     pad_feel: Option<Res<'w, crate::pad::PadFeel>>,
-    lock: Option<Res<'w, crate::lock_on::LockOn>>,
+    lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
     aim: (
-        Option<Res<'w, crate::aim_assist::AimLock>>,
-        Option<Res<'w, crate::aim_assist::AimAssistTune>>,
+        Option<Res<'w, crate::hud_api::AimLock>>,
+        Option<Res<'w, crate::hud_api::AimAssistTune>>,
+        Option<Res<'w, crate::hud_api::AimAssistApply>>,
     ),
 }
 
@@ -1762,7 +1762,8 @@ impl PlayerInput<'_, '_> {
         (mouse, look): (Vec2, Look),
         headless: bool,
     ) -> Vec2 {
-        let (Some(actions), (Some(aim), Some(tune)), Some(time)) = (actions, &self.aim, &self.time)
+        let (Some(actions), (Some(aim), Some(tune), Some(apply)), Some(time)) =
+            (actions, &self.aim, &self.time)
         else {
             return pad;
         };
@@ -1773,7 +1774,7 @@ impl PlayerInput<'_, '_> {
         {
             return pad;
         }
-        crate::aim_assist::assist(
+        (apply.0)(
             pad,
             actions.aim.length(),
             actions.stick.length(),
@@ -1866,7 +1867,7 @@ impl PlayerInput<'_, '_> {
             .filter(|_| !self.movie_up() && !wheeling && self.photo().is_none())
             .and_then(|aim| {
                 let view = locked_view(snapshot, seat, look)?;
-                Some(crate::lock_on::follow(
+                Some(crate::hud_api::lock_follow(
                     view,
                     aim,
                     self.time.as_deref().map_or(0.0, Time::delta_secs),
@@ -2276,7 +2277,7 @@ impl InHand {
     /// What the body `seat` moves holds in `last` (`Snapshot::body`: its own
     /// character, or the companion it drives or leads with). A seat with no
     /// living body holds nothing.
-    pub(crate) fn of(last: &Snapshot, level: &Level, seat: Seat) -> InHand {
+    pub fn of(last: &Snapshot, level: &Level, seat: Seat) -> InHand {
         use sim::combat::Delivery;
         let body = last
             .body(seat)

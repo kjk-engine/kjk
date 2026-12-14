@@ -2068,13 +2068,14 @@ fn play_with_context(
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
     #[cfg(feature = "combat-action")]
-    let plugins: Option<runtime::AddPlugins> = {
-        let with_action_hud = matches!(scene, runtime::Scene::Empty | runtime::Scene::Launch(_));
-        with_action_hud.then(|| -> runtime::AddPlugins {
-            Box::new(|app| {
-                app.add_plugins(game_action_hud::ActionHudPlugin);
-            })
-        })
+    let plugins: Option<runtime::AddPlugins> = match &scene {
+        runtime::Scene::Empty | runtime::Scene::Launch(_) => Some(Box::new(|app| {
+            app.add_plugins(game_action_hud::ActionHudPlugin);
+        })),
+        runtime::Scene::Sim(_) => Some(Box::new(|app| {
+            app.add_plugins(game_action_hud::ActionSimPlugin);
+        })),
+        _ => None,
     };
     #[cfg(not(feature = "combat-action"))]
     let plugins: Option<runtime::AddPlugins> = None;

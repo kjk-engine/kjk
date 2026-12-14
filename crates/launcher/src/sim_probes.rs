@@ -35,7 +35,8 @@ const GROUPS: &[Group] = &[
     ("menu figure", kjk_game::menu_figure_probes),
     ("sound groups", asset_odyssey::sound::group_probes),
     ("pad", kjk_game::pad::probes),
-    ("aim assist", kjk_game::aim_assist::probes),
+    #[cfg(feature = "combat-action")]
+    ("aim assist", game_action_hud::aim_assist::probes),
     ("stim effect", kjk_game::stim_fx::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
@@ -64,7 +65,8 @@ const GROUPS: &[Group] = &[
     ("visual settings", kjk_game::visual_settings::probes),
     #[cfg(feature = "combat-action")]
     ("item_keys", game_action_hud::pick_view::probes),
-    ("lock-on", kjk_game::lock_on::probes),
+    #[cfg(feature = "combat-action")]
+    ("lock-on", game_action_hud::lock_on::probes),
     #[cfg(feature = "combat-action")]
     ("action_bar", game_action_hud::bar_view::probes::probes),
     ("reticle nodes", kjk_game::target_view::reticle_node_probes),

@@ -134,7 +134,7 @@ const TURN_SETTLE_MS: u64 = 400;
 /// is how long the camera stays put where it should be once the turn has
 /// ended (ms, `SNAP_AFTER_MS`, `play_view::View::snap_camera`).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct LookTurn(pub Option<Turning>, pub f32);
+pub struct LookTurn(pub Option<Turning>, pub f32);
 
 /// How long after a turn onto an object stepped to the camera keeps going
 /// straight to where it should be (ms, `LookTurn`), so that its chase and
@@ -143,7 +143,7 @@ pub(crate) const SNAP_AFTER_MS: f32 = 300.0;
 
 /// A turn under way (`LookTurn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Turning {
+pub struct Turning {
     /// The whole turn (degrees, as `pad::Actions::turn` takes them: x to
     /// the right, y down).
     pub total: Vec2,
@@ -190,7 +190,7 @@ const HALF_TURN_MS: f32 = 250.0;
 
 /// How long the view takes to make `turn` (degrees across and down,
 /// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
-pub(crate) fn turn_ms(turn: Vec2) -> f32 {
+pub fn turn_ms(turn: Vec2) -> f32 {
     turn.length() / 180.0 * HALF_TURN_MS
 }
 
@@ -206,7 +206,7 @@ const AIM_PASSES: usize = 4;
 /// where the camera will stand when it ends, worked out again from each
 /// aim (`AIM_PASSES`), so that one turn lands on the object, with no
 /// correction after it. Without a pivot it is aimed from the camera.
-pub(crate) fn camera_turn(
+pub fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -967,7 +967,7 @@ pub(crate) fn project(
         Res<DumpDue>,
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
@@ -988,7 +988,7 @@ pub(crate) fn project(
     let since_swap = match (*swap_seen, swaps) {
         (Some((seen, ms)), Some(swaps)) if seen == swaps => ms + dt_ms,
         (Some(_), Some(_)) => 0.0,
-        _ => crate::lock_on::PULSE_MS,
+        _ => crate::hud_api::LOCK_PULSE_MS,
     };
     *swap_seen = swaps.map(|swaps| (swaps, since_swap));
     // The point the camera swings round as the view turns: the own body's
@@ -1018,7 +1018,7 @@ pub(crate) fn project(
     // on enemies" says, centred on the lock point (`lock_on`).
     let lock_point = lock
         .as_deref()
-        .filter(|lock| lock.object().is_some() && lock.object() == targeted.object)
+        .filter(|lock| lock.object.is_some() && lock.object == targeted.object)
         .and_then(|lock| lock.point);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
@@ -1129,7 +1129,7 @@ pub(crate) fn project(
         .and_then(|body| reticle_on_screen(body, &cameras))
         .map(|reticle| ui::vm::TargetReticle {
             style,
-            pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            pulse: lock_point.map_or(0.0, |_| crate::hud_api::lock_swap_pulse(since_swap)),
             locked: lock_point.is_some(),
             friendly: !target.hostile,
             ..reticle
@@ -1866,7 +1866,7 @@ fn target(
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
         Res<LookTurn>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::first_person::Eyes>>,
     ),
     (mut made, mut shakes): (
@@ -1923,7 +1923,7 @@ fn target(
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
     // step keys and the mouse wheel step from enemy to enemy there, not
     // through the target's interactions.
-    let locked = lock.as_deref().and_then(crate::lock_on::LockOn::object);
+    let locked = lock.as_deref().and_then(|lock| lock.object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| {
@@ -2712,7 +2712,7 @@ fn target(
         .map(|entity| entity.id);
     targeted.chest = candidate
         .filter(|_| targeted.creature.is_some())
-        .map(crate::lock_on::torso);
+        .map(crate::hud_api::lock_torso);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.

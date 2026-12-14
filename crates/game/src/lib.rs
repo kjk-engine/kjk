@@ -47,7 +47,7 @@ pub fn build_stamp() -> BuildStamp {
 }
 
 pub mod acting;
-pub mod aim_assist;
+mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
@@ -159,7 +159,6 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
-pub mod lock_on;
 mod lock_view;
 mod loose_parts;
 mod loose_sim;

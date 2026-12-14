@@ -9,8 +9,15 @@
 use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
+pub use crate::aim_assist_tune::{
+    ADS_KEYS, ADS_OUTER_CONE, ADS_RANGE, APPLIES, AimAssistApply, AimAssistTune, AimLock,
+    AimLockTarget, DEBUG, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS,
+    HIP_RANGE, HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, PRESET, ROTATIONAL, SNAP, SNAP_RANGE,
+    SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
+};
 pub use crate::battle_music::{Body, bodies_and_blows, hostility};
 pub use crate::blaster_view::{BlasterShots, Held as HeldBlasterFx, feat_row as blaster_feat_row};
+pub use crate::camera_tune::{Orbit, Steered as CameraSteered};
 pub use crate::cast::{
     BodyHeads, BodyHeights, BodyRoots, Guns, HEAD_M, body_sheet, me, sheet, weapon, worn_sheet,
 };
@@ -28,11 +35,11 @@ pub use crate::lifecycle_view::SceneCamera;
 pub use crate::loot::{Outgoing, words};
 pub use crate::movie_view::Showing;
 pub use crate::pad::{
-    Actions, Bits, ModActions, PadMap, Prompts, Sampled as PadSampled, Taken, bit as pad_bit,
-    gate_keys, open_keys, step as pad_step, wheel_badges,
+    Actions, Bits, Device, ModActions, PadMap, Prompts, Sampled as PadSampled, Taken,
+    bit as pad_bit, gate_keys, open_keys, step as pad_step, wheel_badges,
 };
-pub use crate::photo_mode::off as photo_mode_off;
-pub use crate::play_view::{CameraTaken, Drawn as PlayViewDrawn};
+pub use crate::photo_mode::{PhotoMode, off as photo_mode_off};
+pub use crate::play_view::{Aim, CameraTaken, Drawn as PlayViewDrawn, Hands, View};
 pub use crate::rulebook_text::game_bytes;
 pub use crate::scene::game_to_bevy;
 pub use crate::scripted_input::ScriptedPlayInput;
@@ -49,8 +56,9 @@ pub use crate::sim_host::{
     Controls, InHand, Look, OwnSeat, PresentedDoors, PresentedSnapshot, SceneSwap, player_command,
     view_ms,
 };
-pub use crate::target_view::Targeted;
+pub use crate::target_view::{LookTurn, Targeted, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::{Floated as UiFloated, Stepped as UiStepped, Ui, UiIntents};
+pub use crate::weapons::armed as weapon_armed;
 
 /// Runs when `hud::show` updates the HUD view-model and 3D HUD bars.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -167,4 +175,62 @@ pub fn input_busy(
     ui.is_some_and(|ui| ui.stack.is_open())
         || replies.is_some_and(|replies| replies.active)
         || showing.is_some_and(|showing| showing.0)
+}
+
+/// Public lock-on state written each frame by `game_action_hud::lock_on` and
+/// read by `camera_tune`, `play_view`, `sim_host`, and `target_view`.
+#[derive(Resource, Debug, Default, Clone)]
+pub struct ActionLockState {
+    pub on: bool,
+    pub recentring: bool,
+    pub orbit: Option<f32>,
+    pub camera_yaw: Option<f32>,
+    pub point: Option<[f32; 3]>,
+    pub object: Option<u32>,
+    pub aim: Option<Vec2>,
+    pub swaps: u32,
+}
+
+/// How long the Dot style's lock-on ring takes to swell out after a swap (ms).
+const LOCK_PULSE_OUT_MS: f32 = 70.0;
+
+/// How long the Dot style's lock-on ring pulse lasts (ms).
+pub const LOCK_PULSE_MS: f32 = 260.0;
+
+/// How far the Dot style's ring has swollen `ms` after a lock-on swap (0 to 1).
+#[inline]
+pub fn lock_swap_pulse(ms: f32) -> f32 {
+    if !(0.0..LOCK_PULSE_MS).contains(&ms) {
+        return 0.0;
+    }
+    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
+    if ms < LOCK_PULSE_OUT_MS {
+        smooth(ms / LOCK_PULSE_OUT_MS)
+    } else {
+        1.0 - smooth((ms - LOCK_PULSE_OUT_MS) / (LOCK_PULSE_MS - LOCK_PULSE_OUT_MS))
+    }
+}
+
+/// The middle of a creature's torso (game space, metres).
+#[inline]
+pub fn lock_torso(candidate: &sim::target::Candidate) -> [f32; 3] {
+    candidate.up(0.6)
+}
+
+/// The turn (degrees: x to the right, y down) that brings `view` toward `aim`
+/// while locked on, matching `game_action_hud::lock_on::follow`.
+#[inline]
+pub fn lock_follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
+    const GIVE_PITCH_DEG: f32 = 2.0;
+    const YAW_RATE: f32 = 12.0;
+    const CATCH_RATE: f32 = 7.0;
+    const DRIFT_RATE: f32 = 0.6;
+    let eased = |rate: f32| 1.0 - (-rate * seconds).exp();
+    let along = |off: f32, give: f32| {
+        let past = off.signum() * (off.abs() - give).max(0.0);
+        past * eased(CATCH_RATE) + (off - past) * eased(DRIFT_RATE)
+    };
+    let yaw = sim::combat::mind::turn(aim.y, view.y);
+    let pitch = aim.x - view.x;
+    Vec2::new(-yaw * eased(YAW_RATE), along(pitch, GIVE_PITCH_DEG))
 }

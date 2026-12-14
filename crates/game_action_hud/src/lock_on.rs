@@ -45,9 +45,12 @@ use console::{DumpDue, DumpFacts};
 use sim::module::ObjectKind;
 use sim::target::Candidate;
 
-use crate::play_view::Hands;
-use crate::settings::Action;
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+use kjk_game::hud_api::{
+    ActionLockState, ActionPickState, ActionWheelState, Actions, Aim, CameraSteered, Hands,
+    KeyAction as Action, LookTurn, Orbit, OwnSeat, PadSampled, PhotoMode, Picked, PresentedDoors,
+    PresentedSnapshot, ReplyInput, SceneCamera, SceneSwap, Showing, Turning, Ui, game_to_bevy,
+    input_busy, turn_ms, wheel_turned,
+};
 
 /// The farthest an enemy can be locked onto, in metres.
 pub(crate) const MAX_LOCK_M: f32 = 25.0;
@@ -444,7 +447,7 @@ impl Eye<'_> {
     /// scaled to match, so that directions on the screen keep their
     /// angles). None behind the camera.
     fn on_screen(&self, at: [f32; 3]) -> Option<Vec2> {
-        let bevy = crate::scene::game_to_bevy() * Vec3::from_array(at);
+        let bevy = game_to_bevy() * Vec3::from_array(at);
         if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
             return None;
         }
@@ -461,7 +464,7 @@ impl Eye<'_> {
     /// left or right edge (of a 16:9 screen at most, `WIDEST_HOLD_ASPECT`),
     /// and `SWAP_HOLD_UP` of the way to the top or bottom.
     fn well_inside(&self, at: [f32; 3]) -> bool {
-        let bevy = crate::scene::game_to_bevy() * Vec3::from_array(at);
+        let bevy = game_to_bevy() * Vec3::from_array(at);
         if self.place.affine().inverse().transform_point3(bevy).z > 0.0 {
             return false;
         }
@@ -652,16 +655,16 @@ fn in_sight(
 /// The input lock-on reads.
 #[derive(bevy::ecs::system::SystemParam)]
 pub(crate) struct LockInput<'w, 's> {
-    actions: Option<Res<'w, crate::pad::Actions>>,
+    actions: Option<Res<'w, Actions>>,
     wheel: MessageReader<'w, 's, MouseWheel>,
-    ui: Option<Res<'w, crate::ui_view::Ui>>,
-    replies: Option<Res<'w, crate::dialogue_view::ReplyInput>>,
-    showing: Option<Res<'w, crate::movie_view::Showing>>,
-    picking: Option<Res<'w, crate::hud_api::ActionPickState>>,
-    power_wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
-    aim: Option<Res<'w, crate::play_view::Aim>>,
+    ui: Option<Res<'w, Ui>>,
+    replies: Option<Res<'w, ReplyInput>>,
+    showing: Option<Res<'w, Showing>>,
+    picking: Option<Res<'w, ActionPickState>>,
+    power_wheel: Option<Res<'w, ActionWheelState>>,
+    aim: Option<Res<'w, Aim>>,
     /// Photo mode zooms with the wheel, so the wheel steps no lock then.
-    photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
+    photo: Option<Res<'w, PhotoMode>>,
     time: Res<'w, Time<Real>>,
 }
 
@@ -671,13 +674,8 @@ pub(crate) struct LockWorld<'w, 's> {
     presented: Option<Res<'w, PresentedSnapshot>>,
     own: Option<Res<'w, OwnSeat>>,
     swap: Option<Res<'w, SceneSwap>>,
-    doors: Option<Res<'w, crate::sim_host::PresentedDoors>>,
-    cameras: Query<
-        'w,
-        's,
-        (&'static GlobalTransform, &'static Camera),
-        crate::lifecycle_view::SceneCamera,
-    >,
+    doors: Option<Res<'w, PresentedDoors>>,
+    cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
 }
 
 /// Each frame, before the camera and the player's command: the Lock-On key
@@ -687,22 +685,45 @@ pub(crate) struct LockWorld<'w, 's> {
 /// (`LockOn::aim`).
 #[allow(clippy::too_many_arguments)]
 fn steer(
-    mut input: LockInput,
+    input: LockInput,
     world: LockWorld,
     mut lock: ResMut<LockOn>,
-    mut orbit: Option<ResMut<crate::camera_tune::Orbit>>,
-    mut look_turn: Option<ResMut<crate::target_view::LookTurn>>,
+    mut lock_state: ResMut<ActionLockState>,
+    orbit: Option<ResMut<Orbit>>,
+    look_turn: Option<ResMut<LookTurn>>,
+    dump: (ResMut<DumpFacts>, Res<DumpDue>),
+) {
+    steer_inner(input, world, &mut lock, orbit, look_turn, dump);
+    *lock_state = ActionLockState {
+        on: lock.on(),
+        recentring: lock.recentring(),
+        orbit: lock.orbit,
+        camera_yaw: lock.camera_yaw,
+        point: lock.point,
+        object: lock.object(),
+        aim: lock.aim,
+        swaps: lock.swaps,
+    };
+}
+
+#[allow(clippy::too_many_arguments)]
+fn steer_inner(
+    mut input: LockInput,
+    world: LockWorld,
+    lock: &mut LockOn,
+    mut orbit: Option<ResMut<Orbit>>,
+    mut look_turn: Option<ResMut<LookTurn>>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
     let dt_ms = input.time.delta_secs() * 1000.0;
-    let wheel = crate::hud_api::wheel_turned(&mut input.wheel);
+    let wheel = wheel_turned(&mut input.wheel);
     lock.aim = None;
     lock.point = None;
     lock.orbit = None;
     // The swaps before this frame's steps, to tell one made now.
     let swaps_before = lock.swaps;
     lock.flick_wait_ms = (lock.flick_wait_ms - dt_ms).max(0.0);
-    recentre(&mut lock, orbit.as_deref_mut(), dt_ms);
+    recentre(lock, orbit.as_deref_mut(), dt_ms);
     // A conversation or a movie lets go. A screen keeps the lock, but
     // nothing is pressed meanwhile.
     let talking = input
@@ -710,7 +731,7 @@ fn steer(
         .as_deref()
         .is_some_and(|replies| replies.active)
         || input.showing.as_deref().is_some_and(|showing| showing.0);
-    let busy = crate::hud_api::input_busy(
+    let busy = input_busy(
         input.ui.as_deref(),
         input.replies.as_deref(),
         input.showing.as_deref(),
@@ -726,7 +747,7 @@ fn steer(
     if talking || gun || (toggled && lock.on()) {
         lock.release();
         if toggled || talking {
-            note(&mut facts, &dump_due, &lock);
+            note(&mut facts, &dump_due, lock);
             return;
         }
     }
@@ -754,13 +775,13 @@ fn steer(
         .and_then(|entity| Some((entity, entity.player?)))
     else {
         lock.release();
-        note(&mut facts, &dump_due, &lock);
+        note(&mut facts, &dump_due, lock);
         return;
     };
     let Ok((place, camera)) = world.cameras.single() else {
         return;
     };
-    let to_game = crate::scene::game_to_bevy().inverse();
+    let to_game = game_to_bevy().inverse();
     let eye = Eye {
         from: to_game * place.translation(),
         forward: (to_game * *place.forward()).normalize_or_zero(),
@@ -816,7 +837,7 @@ fn steer(
                 // character, level.
                 lock.recentre_ms = RECENTRE_MS;
                 if let Some(look_turn) = look_turn.as_deref_mut() {
-                    look_turn.0 = Some(crate::target_view::Turning {
+                    look_turn.0 = Some(Turning {
                         total: Vec2::new(0.0, -ps.view[0]),
                         span_ms: RECENTRE_MS,
                         done_ms: 0.0,
@@ -827,7 +848,7 @@ fn steer(
         }
     }
     let Some(locked) = lock.locked else {
-        note(&mut facts, &dump_due, &lock);
+        note(&mut facts, &dump_due, lock);
         return;
     };
     // The enemy as the lock holds it now: still a foe, still in range.
@@ -852,7 +873,7 @@ fn steer(
     });
     let Some(point) = held.filter(|point| away(point.at) <= MAX_LOCK_M * BREAK_SHARE) else {
         lock.release();
-        note(&mut facts, &dump_due, &lock);
+        note(&mut facts, &dump_due, lock);
         return;
     };
     lock.unseen_ms = if sight(&point) {
@@ -862,7 +883,7 @@ fn steer(
     };
     if lock.unseen_ms > UNSEEN_MS {
         lock.release();
-        note(&mut facts, &dump_due, &lock);
+        note(&mut facts, &dump_due, lock);
         return;
     }
     let mut point = point;
@@ -885,10 +906,7 @@ fn steer(
         && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
         && !actions
             .is_some_and(|actions| actions.held(Action::Orbit) || actions.held(Action::FreeLook))
-        && !input
-            .photo
-            .as_deref()
-            .is_some_and(crate::photo_mode::PhotoMode::is_on);
+        && !input.photo.as_deref().is_some_and(PhotoMode::is_on);
     // No turn of the wheel is no step: 0.0's `signum` is 1.
     let wheeled = if wheel_free && actions.is_some() && wheel != 0.0 {
         -(wheel.signum() as i32)
@@ -1011,8 +1029,7 @@ fn steer(
         && ((swapped && lock.hold_off.is_none()) || (lock.hold_off.is_some() && !inside));
     if turn_now {
         lock.hold_off = None;
-        let span = (crate::target_view::turn_ms(Vec2::new(off, 0.0)) * SWAP_TURN_SLOWER)
-            .max(SWAP_TURN_LEAST_MS);
+        let span = (turn_ms(Vec2::new(off, 0.0)) * SWAP_TURN_SLOWER).max(SWAP_TURN_LEAST_MS);
         lock.camera_turn = Some((camera_yaw, span, 0.0));
     }
     // Where the camera aims to look: along the line over the shoulder to
@@ -1056,14 +1073,14 @@ fn steer(
     let pitch = (pitch - lift(away(point.at))).min(STEEPEST_DOWN_DEG);
     lock.aim = Some(Vec2::new(pitch, yaw));
     lock.point = Some(point.at);
-    note(&mut facts, &dump_due, &lock);
+    note(&mut facts, &dump_due, lock);
 }
 
 /// The camera coming back behind the character after lock-on found no
 /// enemy: the orbit's turn round the character eases out over
 /// `RECENTRE_MS`, and so does its pitch. The view's pitch levels through
 /// `LookTurn`.
-fn recentre(lock: &mut LockOn, orbit: Option<&mut crate::camera_tune::Orbit>, dt_ms: f32) {
+fn recentre(lock: &mut LockOn, orbit: Option<&mut Orbit>, dt_ms: f32) {
     if lock.recentre_ms <= 0.0 {
         return;
     }
@@ -1103,13 +1120,12 @@ impl Plugin for LockOnPlugin {
         // After the actions are read and the run's commands are in them, and
         // before the camera reads the orbit key (`camera_tune::steer`) and
         // the player's command is made (`sim_host`).
-        app.init_resource::<LockOn>().add_systems(
-            PreUpdate,
-            steer
-                .after(crate::pad::Sampled)
-                .after(crate::hud_api::Picked)
-                .before(crate::camera_tune::Steered),
-        );
+        app.init_resource::<LockOn>()
+            .init_resource::<ActionLockState>()
+            .add_systems(
+                PreUpdate,
+                steer.after(PadSampled).after(Picked).before(CameraSteered),
+            );
     }
 }
 
