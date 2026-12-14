@@ -65,6 +65,13 @@
 //! moss_pbr = "rock/moss_pbr.png"
 //! moss = 0.6
 //! moss_tile_m = 1.5
+//! # Optional: the floor's soil, packed like `picture` and `pbr` (the
+//! # ground's soil fits), with the metres a repeat covers. It paints the
+//! # pile of soil at the foot of the walls and the soil on their ledges;
+//! # without it they take one flat soil colour.
+//! soil_picture = "rock/soil.png"
+//! soil_pbr = "rock/soil_pbr.png"
+//! soil_tile_m = 2.5
 //! # Optional: real relief (`wall_shape`). The walls' triangles are cut
 //! # into pieces of `shape_step_m` metres and pushed into the rock by up to
 //! # `shape_depth_m` metres (default 0, off), in bulges about `shape_size_m`
@@ -145,6 +152,12 @@ struct RockToml {
     #[serde(default = "default_moss_tile")]
     moss_tile_m: f32,
     #[serde(default)]
+    soil_picture: Option<String>,
+    #[serde(default)]
+    soil_pbr: Option<String>,
+    #[serde(default = "default_soil_tile")]
+    soil_tile_m: f32,
+    #[serde(default)]
     shape_depth_m: f32,
     #[serde(default = "default_shape_size")]
     shape_size_m: f32,
@@ -152,6 +165,10 @@ struct RockToml {
     shape_layer_m: f32,
     #[serde(default = "default_shape_step")]
     shape_step_m: f32,
+}
+
+fn default_soil_tile() -> f32 {
+    2.5
 }
 
 fn default_shape_size() -> f32 {
@@ -252,6 +269,11 @@ pub struct Rock {
     pub moss_pbr: Option<PathBuf>,
     pub moss: f32,
     pub moss_tile_m: f32,
+    /// The floor's soil, for the foot of the walls and their ledges, and
+    /// the metres one repeat covers.
+    pub soil_picture: Option<PathBuf>,
+    pub soil_pbr: Option<PathBuf>,
+    pub soil_tile_m: f32,
     /// Real relief (`wall_shape`): how deep the walls are pushed in, the
     /// size of the bulges, the height of the layers and the size of the
     /// pieces the triangles are cut into, in metres. A depth of 0 leaves
@@ -315,6 +337,9 @@ impl Materials {
                     moss_pbr: r.moss_pbr.as_deref().map(|p| folder.join(p)),
                     moss: r.moss.clamp(0.0, 2.0),
                     moss_tile_m: r.moss_tile_m.clamp(0.1, 50.0),
+                    soil_picture: r.soil_picture.as_deref().map(|p| folder.join(p)),
+                    soil_pbr: r.soil_pbr.as_deref().map(|p| folder.join(p)),
+                    soil_tile_m: r.soil_tile_m.clamp(0.1, 50.0),
                     shape_depth_m: r.shape_depth_m.clamp(0.0, 3.0),
                     shape_size_m: r.shape_size_m.clamp(0.5, 50.0),
                     shape_layer_m: r.shape_layer_m.clamp(0.1, 10.0),
@@ -337,6 +362,8 @@ pub struct AreaWalls {
     pub has_macro: bool,
     /// Which surface the moss is, when the rock has moss.
     pub moss_layer: Option<u32>,
+    /// Which surface the soil is, when the rock has it.
+    pub soil_layer: Option<u32>,
     pub surfaces: Surfaces,
 }
 
@@ -388,12 +415,19 @@ impl AreaWalls {
             colours.push(Some(fit(read(c)?)));
             pbrs.push(Some(fit(read(p)?)));
         }
+        let mut soil_layer = None;
+        if let (Some(c), Some(p)) = (&rock.soil_picture, &rock.soil_pbr) {
+            soil_layer = Some(colours.len() as u32);
+            colours.push(Some(fit(read(c)?)));
+            pbrs.push(Some(fit(read(p)?)));
+        }
         let mips = size.max(1).ilog2() + 1;
         let layers = colours.len() as u32;
         Ok(Some(AreaWalls {
             rock: rock.clone(),
             has_macro,
             moss_layer,
+            soil_layer,
             surfaces: Surfaces {
                 size,
                 mips,
@@ -429,6 +463,10 @@ impl AreaWalls {
         params.tiles[0] = 1.0 / self.rock.tile_m;
         params.tiles[1] = 1.0 / self.rock.macro_tile_m;
         params.tiles[2] = 1.0 / self.rock.moss_tile_m;
+        // Two values the walls do not otherwise use carry the soil: its
+        // repeat, and its surface plus one (0 when the rock has none).
+        params.tiles[3] = 1.0 / self.rock.soil_tile_m;
+        params.look.w = self.soil_layer.map_or(0.0, |layer| layer as f32 + 1.0);
         params.wall_wet = Vec4::new(
             self.rock.wet,
             self.rock.streaks,

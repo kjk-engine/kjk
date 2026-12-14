@@ -723,7 +723,13 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     // rock's hollows. The soil does not show the rock's cracks and layers.
     let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
     let foot = 1.0 - smoothstep(0.45, 0.75, contact - 0.2 * ragged - 0.15 * (0.5 - height));
-    let shaded = normalize(face + bent * (1.0 - foot));
+    // The floor's own soil picture when the rock has it (its surface plus
+    // one in `look.w`, its repeat in `tiles.w`), else its mean colour.
+    var soil = WallLayer(WALL_FOOT_SOIL, 0.85, 1.0, 0.5, vec3<f32>(0.0));
+    if ground.look.w > 0.5 {
+        soil = wall_layer(world, dx, dy, s, slope, i32(ground.look.w) - 1, ground.tiles.w, 1.0, 1.0, 5.0);
+    }
+    let shaded = normalize(face + mix(bent, soil.bent, foot));
     // Water: the whole rock is a little wet, and much wetter in streaks
     // where rain runs down the steep faces. Wet rock is darker and
     // glossier, and its hollows are the wettest.
@@ -736,8 +742,8 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     // The foot of the wall: soil, mud and moss creep up the rock from the
     // floor, highest in its hollows, along a ragged line, so the floor runs
     // into the rock instead of stopping at a straight seam.
-    out.colour = mix(out.colour, WALL_FOOT_SOIL, foot);
-    out.roughness = mix(out.roughness, 0.85, foot);
+    out.colour = mix(out.colour, soil.colour, foot);
+    out.roughness = mix(out.roughness, soil.roughness, foot);
     out.occlusion *= mix(1.0, 0.8, foot);
     // Soil up the wall: it gathers on the faces that look up, in clumps,
     // more in the hollows than on the bumps, and rain leaves faint stains
@@ -745,8 +751,8 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     let ledge = smoothstep(0.3, 0.7, shaded.y) * mix(0.5, 1.0, 1.0 - height);
     let patches = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.1 + vec2<f32>(world.y * 0.6, 8.7)));
     let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
-    out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.85 * dirt);
-    out.roughness = mix(out.roughness, 0.8, dirt);
+    out.colour = mix(out.colour, soil.colour, 0.85 * dirt);
+    out.roughness = mix(out.roughness, soil.roughness, dirt);
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
