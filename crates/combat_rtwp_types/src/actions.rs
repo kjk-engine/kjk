@@ -22,7 +22,7 @@ pub mod tag {
     pub const TARGET_CHANGED: u16 = 12;
     pub const MENU_USED: u16 = 13;
     /// Fixed 14-byte `use_consumable` tag referencing exact `item_id` and `actor`.
-    pub const USE_CONSUMABLE: u16 = use_consumable_action::TAG;
+    pub const USE_CONSUMABLE: u16 = super::use_consumable_action::TAG;
 }
 
 /// Client-side view input tags for Classic KOTOR gamepad target/cancel bindings.
@@ -35,7 +35,7 @@ pub mod view_tag {
 /// Bit flags in [`UseConsumable::flags`].
 pub mod use_consumable_flags {
     /// Item used from the inventory screen, eligible for the free item per round.
-    pub const FREE: u8 = use_consumable_action::FREE;
+    pub const FREE: u8 = super::use_consumable_action::FREE;
 }
 
 /// Byte length of the fixed [`UseConsumable`] payload (`tag::USE_CONSUMABLE`).
