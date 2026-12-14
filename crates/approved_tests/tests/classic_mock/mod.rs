@@ -168,7 +168,7 @@ impl MockSimHost {
         }
     }
 
-    fn refresh_combatants(&mut self) {
+    pub fn refresh_combatants(&mut self) {
         self.combatants_cache.clear();
         for (&id, a) in &self.actors {
             self.combatants_cache.push(CombatantEntry {

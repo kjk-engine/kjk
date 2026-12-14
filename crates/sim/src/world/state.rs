@@ -469,7 +469,7 @@ impl SimWorld {
             .set_specs(kv_specs);
     }
 
-    /// Replaces the world's native combat mode instances from `registry`,
+    /// Replaces the world's combat mode instances from `registry`,
     /// outside any step, and merges their declared metadata into the world's
     /// hooks, component tables, active modes, and settings defaults.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {

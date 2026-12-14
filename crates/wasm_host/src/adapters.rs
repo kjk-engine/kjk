@@ -27,9 +27,8 @@ use mod_abi::{
     ModeChangeCtx, MotionCtx, MotionOut, MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
 };
 use sim_core::hooks::{
-    AiTactic, CombatTickHook, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook,
-    ModAction, ModeChangeHook, MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host,
-    StatusEffect,
+    AiTactic, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook, ModAction,
+    MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host, StatusEffect,
 };
 
 use crate::fault::ModFault;
@@ -386,56 +385,6 @@ impl WasmModAction {
     }
 }
 
-/// A `CombatTickHook` that calls `kjk_combat_tick(ctx_ptr, dt_ms)` under
-/// `COMBAT_TICK_FUEL` (ABI v7).
-pub struct WasmCombatTick {
-    handle: GuestHandle,
-    mod_index: u32,
-}
-
-impl WasmCombatTick {
-    pub fn new(handle: &GuestHandle, mod_index: u32) -> Result<WasmCombatTick, ModFault> {
-        let export = HOOK_EXPORTS[hook::COMBAT_TICK];
-        handle.with(|guest| {
-            if guest.has_hook(export) {
-                Ok(WasmCombatTick {
-                    handle: handle.clone(),
-                    mod_index,
-                })
-            } else {
-                Err(ModFault::invalid(
-                    guest.mod_id(),
-                    format!("it does not export the hook function `{export}`"),
-                ))
-            }
-        })
-    }
-}
-
-/// A `ModeChangeHook` that calls `kjk_on_mode_change(ctx_ptr, is_active)` (ABI v7).
-pub struct WasmModeChange {
-    handle: GuestHandle,
-    mod_index: u32,
-}
-
-impl WasmModeChange {
-    pub fn new(handle: &GuestHandle, mod_index: u32) -> Result<WasmModeChange, ModFault> {
-        let export = HOOK_EXPORTS[hook::ON_MODE_CHANGE];
-        handle.with(|guest| {
-            if guest.has_hook(export) {
-                Ok(WasmModeChange {
-                    handle: handle.clone(),
-                    mod_index,
-                })
-            } else {
-                Err(ModFault::invalid(
-                    guest.mod_id(),
-                    format!("it does not export the hook function `{export}`"),
-                ))
-            }
-        })
-    }
-}
 adapter!(
     /// A `ComponentTick` that calls `kjk_component_tick` in batches fitting
     /// inside `IO_BYTES`.
@@ -847,28 +796,6 @@ impl ModAction for WasmModAction {
 
     fn drain_notices(&self, out: &mut Vec<PendingModNotice>) {
         self.handle.drain_notices(out);
-    }
-}
-
-impl CombatTickHook for WasmCombatTick {
-    fn combat_tick(&self, ctx: &CombatStepCtx, host: &mut dyn SimV7Host) {
-        let result = self
-            .handle
-            .with(|guest| guest.call_combat_tick(self.mod_index, ctx, host));
-        if let Err(fault) = result {
-            self.handle.report(fault);
-        }
-    }
-}
-
-impl ModeChangeHook for WasmModeChange {
-    fn on_mode_change(&self, ctx: &ModeChangeCtx, is_active: bool, host: &mut dyn SimV7Host) {
-        let result = self
-            .handle
-            .with(|guest| guest.call_mode_change(self.mod_index, ctx, is_active, host));
-        if let Err(fault) = result {
-            self.handle.report(fault);
-        }
     }
 }
 

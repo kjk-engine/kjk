@@ -803,18 +803,26 @@ mod wasm_tests {
         module.section(&code);
 
         let bytes = module.finish();
-        use wasm_host::{Guest, GuestHandle, Host, WasmCombatTick, validate};
+        use combat_api::{CombatMode, ModeDescription};
+        use wasm_host::{Guest, GuestHandle, Host, WasmCombatMode, validate};
         let wasm_host = Host::with_cache(None).expect("host");
         let validated = validate("test.paging", &bytes).expect("valid paging wasm");
         let guest = Guest::load_with(&wasm_host, &validated, &[]).expect("load paging wasm");
         let handle = GuestHandle::new(guest);
-        let tick_hook = WasmCombatTick::new(&handle, 0).expect("tick hook");
+        let mut mode = WasmCombatMode::new(
+            handle,
+            0,
+            ModeDescription::new("test.paging", "0.1.0"),
+            true,
+            false,
+        );
 
         let mut mock = MockSimHost::new();
         for id in 1u32..=81 {
             mock.actors
                 .insert(id, fighter(id, id == 1, [0.0; 3], melee_weapon(false)));
         }
+        mock.refresh_combatants();
         let ctx = CombatStepCtx {
             now_ms: 100,
             tick: 1,
@@ -822,7 +830,7 @@ mod wasm_tests {
             active_count: 81,
             ..Default::default()
         };
-        tick_hook.combat_tick(&ctx, &mut mock);
+        mode.tick(&ctx, &mut mock);
 
         let out = mock.components.get(&(1, 0)).expect("paging output");
         let u = |off: usize| u32::from_le_bytes(out[off..off + 4].try_into().unwrap());

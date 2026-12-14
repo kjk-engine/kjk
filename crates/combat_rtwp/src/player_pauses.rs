@@ -1,6 +1,5 @@
 //! The Target Changed and Menu Used pauses. The player's own input starts
-//! both of them, so the game and the view module send each one to this
-//! module as an input.
+//! both of them, so the Classic HUD sends each one to this mode as an input.
 //!
 //! K1 pauses with Target Changed when the player presses the next target or
 //! the previous target key while the player's character is in combat. The
@@ -25,7 +24,7 @@ use mod_abi::sim_v7::combatant_flags;
 use crate::host::Host;
 use crate::sighted;
 
-/// The pause reasons that the view module shows as K1's banners.
+/// The pause reasons that the Classic HUD shows as K1's banners.
 pub const TARGET_CHANGED: u16 = 8;
 pub const MENU_USED: u16 = 9;
 
