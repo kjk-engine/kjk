@@ -513,7 +513,7 @@ pub fn combat_options_view_with_modes(
         }
     }
     let action_combat_missing = fixed_combat
-        || (combat_modes.has_versions()
+        || (combat_modes.has_builtin_modes()
             && !combat_modes
                 .mode_versions()
                 .iter()

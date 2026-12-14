@@ -21,7 +21,7 @@ use crate::world::{
 /// Speed (units per second) of a wrist-launched dart or rocket over `distance`,
 /// read from `book`.
 #[inline]
-pub fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
+fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
     let metres = (distance * UNIT).max(1.0);
     let launched = &book.grenades.launched;
     (launched.speed_per_log * collision::trig::ln(metres) + launched.speed_base)
@@ -50,6 +50,30 @@ pub fn disabled_shooter(fighter: &mut Fighter, now: u64) -> bool {
     false
 }
 
+/// Returns whether `fighter` is priming a grenade or wrist launcher at `now`.
+#[inline]
+pub fn priming_grenade(
+    fighter: &Fighter,
+    sheet: &Sheet,
+    usable: &[Option<items::Carried>; items::KINDS],
+    throwing: bool,
+    firing_launcher: bool,
+    now: u64,
+) -> bool {
+    let readying = (throwing
+        && !fighter.pack.charge_off
+        && fighter
+            .pack
+            .next(usable, |u| u == items::Use::Grenade)
+            .is_some())
+        || (firing_launcher
+            && fighter
+                .pack
+                .keyed(sheet, items::Shelf::Launcher, now)
+                .is_some());
+    readying || fighter.pack.charging_from.is_some()
+}
+
 /// Parameters describing one grenade throw or wrist-launcher shot.
 pub struct GrenadeThrow {
     pub carried: items::Carried,
@@ -65,7 +89,6 @@ pub struct GrenadeThrow {
 /// grenade or wrist-launched dart/rocket, shared by `combat_action::fire` and
 /// `sim::world::cutscene_combat::fire`.
 #[allow(clippy::too_many_arguments)]
-#[inline]
 pub fn throw_grenade(
     level: &CombatLevel,
     states: Option<&[u8]>,
@@ -155,7 +178,6 @@ pub fn throw_grenade(
 /// (impact spell cast or direct blast) when it detonates. Returns true when the
 /// projectile burst and must be despawned.
 #[allow(clippy::too_many_arguments)]
-#[inline]
 pub fn step_lob<'a>(
     level: &CombatLevel,
     states: Option<&[u8]>,

@@ -584,7 +584,7 @@ impl Stage {
                 combat_modes,
             ),
         }?;
-        if (!combat_modes.is_empty() || combat_modes.has_versions())
+        if (!combat_modes.is_empty() || combat_modes.has_builtin_modes())
             && !stage.level.combat_modes().has_builtin_modes()
         {
             stage.level = stage.level.with_combat_modes(combat_modes.clone());
