@@ -1774,6 +1774,9 @@ struct PendingStaticPart {
     uv1: Vec<[f32; 2]>,
     uv2: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
+    /// A shaped rock wall's tangents, which carry how far each corner is
+    /// from the floor (`wall_shape::AreaShape::contact_tangents`).
+    tangents: Option<Vec<[f32; 4]>>,
     indices: Vec<u32>,
     ray_tris: Option<Vec<crate::ray_structures::RayTriLocal>>,
 }
@@ -2112,6 +2115,8 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
     let mut uv1 = Vec::with_capacity(total_verts);
     let mut uv2 = Vec::with_capacity(total_verts);
     let mut colors = Vec::with_capacity(total_verts);
+    let has_tangents = parts.iter().all(|p| p.tangents.is_some());
+    let mut tangents = has_tangents.then(|| Vec::with_capacity(total_verts));
     let mut indices = Vec::with_capacity(total_indices);
 
     for p in parts {
@@ -2126,6 +2131,12 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
         uv1.extend_from_slice(&p.uv1);
         uv2.extend_from_slice(&p.uv2);
         colors.extend_from_slice(&p.colors);
+        if let (Some(dst), Some(src)) = (&mut tangents, &p.tangents) {
+            dst.extend(src.iter().map(|t| {
+                let v = m.transform_vector3(Vec3::new(t[0], t[1], t[2]));
+                [v.x, v.y, v.z, t[3]]
+            }));
+        }
         indices.extend(p.indices.iter().map(|&i| base + i));
     }
 
@@ -2137,6 +2148,9 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv1);
     mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uv2);
     mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colors);
+    if let Some(tangents) = tangents {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+    }
     mesh.insert_indices(Indices::U32(indices));
     mesh
 }
@@ -3051,6 +3065,17 @@ impl<'t> Spawner<'t> {
         light: Option<Vec<[f32; 3]>>,
         merge: Option<StaticMerge>,
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
+        // A rock wall with real relief carries how far each corner is from
+        // the floor, for the blend of its foot into the soil.
+        let contact = is_room
+            .then_some(self.wall_shape.as_ref())
+            .flatten()
+            .filter(|shape| shape.shapes(part))
+            .map(|shape| {
+                let to_game =
+                    placement(placed) * rest_xforms.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+                shape.contact_tangents(part, to_game)
+            });
         let tally = &mut self.tally;
         let textures = &self.textures;
         let usage = mesh_usage(placed, part, self.bakes);
@@ -3653,6 +3678,7 @@ impl<'t> Spawner<'t> {
                         vec![[0.0f32; 2]; count]
                     },
                     colors,
+                    tangents: contact.clone(),
                     indices: part.indices.clone(),
                     ray_tris,
                 });
@@ -3722,6 +3748,9 @@ impl<'t> Spawner<'t> {
             .then(|| crate::first_person::split_mixed_head_mesh(&placed.ir, part))
             .flatten();
         let mut base_mesh = odyssey_mesh(part, usage, lightmap.is_some(), None);
+        if let Some(tangents) = &contact {
+            base_mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents.clone());
+        }
         if let Some(light) = &light {
             let colours: Vec<[f32; 4]> = light.iter().map(|[r, g, b]| [*r, *g, *b, 1.0]).collect();
             base_mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
@@ -4295,7 +4324,12 @@ pub(crate) fn spawn_scene(
                     })
                     .collect::<Vec<_>>()
             });
-            spawner.wall_shape = Some(crate::wall_shape::AreaShape::build(shape, &rock.textures, rooms));
+            spawner.wall_shape = Some(crate::wall_shape::AreaShape::build(
+                shape,
+                &rock.textures,
+                &spawner.ground,
+                rooms,
+            ));
         }
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();

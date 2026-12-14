@@ -691,7 +691,14 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
 // (`wall_macro`), many metres to a repeat, lays the cliff's big joints,
 // ledges and stains over the rock: its light and dark scale the colour and
 // its tilt adds to the normal.
-fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>) -> GroundPixel {
+// The floor's soil, linear: the mean of the 402dxn ground's soil picture.
+// The foot of a rock wall blends into it (`wall_surface`).
+const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
+
+// `contact` is how far the pixel stands from the floor, from 0 on it to 1 at
+// 60 cm and beyond (`wall_shape::AreaShape::contact_tangents`), 1 on a wall
+// that does not carry it.
+fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
     let sharp = exp2(bias);
     let dx = dpdx(world) * sharp;
     let dy = dpdy(world) * sharp;
@@ -720,6 +727,14 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>) ->
     out.colour = mix(vec3<f32>(dot(out.colour, LUMA)), out.colour, 1.0 + 0.2 * wet);
     // Not a mirror: a film of water on rough stone still scatters the sky.
     out.roughness = mix(out.roughness, mix(0.3, 0.16, streak), wet);
+    // The foot of the wall: soil, mud and moss creep up the rock from the
+    // floor, highest in its hollows, along a ragged line, so the floor runs
+    // into the rock instead of stopping at a straight seam.
+    let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
+    let foot = smoothstep(0.0, 1.0, 1.0 - contact + 0.45 * ragged + 0.25 * (0.5 - height));
+    out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.85 * foot);
+    out.roughness = mix(out.roughness, 0.85, foot);
+    out.occlusion *= mix(1.0, 0.7, foot);
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
@@ -729,7 +744,7 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>) ->
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
         let moss = wall_layer(world, dx, dy, s, slope, i32(ground.wall_wet.w), ground.tiles.z, 1.0, 1.0, 5.0);
-        let want = ground.wall_wet.z * up * clumps;
+        let want = ground.wall_wet.z * (up * clumps + 0.5 * foot * clumps);
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
         out.colour = mix(out.colour, moss.colour, share);
         out.roughness = mix(out.roughness, moss.roughness, share);
@@ -6496,7 +6511,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
         if ground.wall.x > 0.5 {
-            ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face, eye);
+            var contact = 1.0;
+@if(VERTEX_TANGENTS) {
+            contact = in.world_tangent.w;
+}
+            ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face, eye, contact);
         } else {
             ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
         }

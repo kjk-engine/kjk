@@ -35,6 +35,9 @@ const FOOT_M: f32 = 0.3;
 const WELD_M: f32 = 0.005;
 /// How much the beds rise per metre along the game's X and Y.
 const DIP: [f32; 2] = [0.07, 0.035];
+/// Over how many metres up from the floor the rock takes on the soil
+/// (`AreaShape::contact`).
+const CONTACT_M: f32 = 0.6;
 /// The most times a triangle is halved, so a huge one cannot make
 /// millions of pieces.
 const MOST_SPLITS: u32 = 10;
@@ -59,6 +62,9 @@ pub struct AreaShape {
     /// Every room face that is not a rock wall: the wall stays put where it
     /// meets one.
     pinned: Triangles,
+    /// The floor's faces (the ground system's textures), which the foot of
+    /// a wall blends into.
+    floor: Triangles,
 }
 
 /// Triangles sorted into cells of `FADE_M`, to find the nearest one within
@@ -121,8 +127,17 @@ pub struct RoomMesh<'a> {
 impl AreaShape {
     /// Reads every room mesh of the area (`rooms`), the rock walls among
     /// them by their texture (`textures`).
-    pub fn build<'a>(shape: Shape, textures: &[String], rooms: impl Iterator<Item = RoomMesh<'a>>) -> AreaShape {
+    /// `floor` names the ground's textures: the faces a wall's foot blends
+    /// into. Without them, every face that is not a rock wall counts.
+    pub fn build<'a>(
+        shape: Shape,
+        textures: &[String],
+        floor: &[String],
+        rooms: impl Iterator<Item = RoomMesh<'a>>,
+    ) -> AreaShape {
         let textures: Vec<String> = textures.iter().map(|t| t.to_ascii_lowercase()).collect();
+        let floor_textures: Vec<String> = floor.iter().map(|t| t.to_ascii_lowercase()).collect();
+        let mut floor = Triangles::default();
         let mut normals: HashMap<[i32; 3], Vec3> = HashMap::new();
         let mut other = Triangles::default();
         let mut wall_triangles: Vec<[Vec3; 3]> = Vec::new();
@@ -142,10 +157,13 @@ impl AreaShape {
                     wall_triangles.push(p);
                 } else {
                     other.add(p);
+                    if floor_textures.is_empty() || is_wall(&floor_textures, room.part) {
+                        floor.add(p);
+                    }
                 }
             }
         }
-        AreaShape { shape, textures, normals, pinned: other }
+        AreaShape { shape, textures, normals, pinned: other, floor }
     }
 
     /// Whether `part` is a rock wall this shapes.
@@ -165,6 +183,31 @@ impl AreaShape {
     fn fade(&self, p: Vec3) -> f32 {
         let t = (self.pinned.nearest(p) / FOOT_M).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
+    }
+
+    /// How far `p` (game space) stands from the floor, from 0 on it to 1 at
+    /// `CONTACT_M` and beyond: the shortest distance in 3D, so it follows a
+    /// path that climbs or steps.
+    fn contact(&self, p: Vec3) -> f32 {
+        (self.floor.nearest(p) / CONTACT_M).clamp(0.0, 1.0)
+    }
+
+    /// For each corner of the shaped `part` (`to_game` taking it to the
+    /// game's space), a tangent whose W carries `contact`, for the shader's
+    /// blend of the wall's foot into the floor (`wall_surface`). Its XYZ is
+    /// any direction along the surface; nothing reads it.
+    pub fn contact_tangents(&self, part: &asset_odyssey::model::MeshIr, to_game: Mat4) -> Vec<[f32; 4]> {
+        let has_normals = part.normals.len() == part.positions.len();
+        part.positions
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let n = if has_normals { Vec3::from_array(part.normals[i]) } else { Vec3::Z };
+                let along = n.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+                let c = self.contact(to_game.transform_point3(Vec3::from_array(*p)));
+                [along.x, along.y, along.z, c]
+            })
+            .collect()
     }
 
     /// How many metres the rock at `p` is pushed in.
@@ -486,6 +529,7 @@ mod tests {
         let area = AreaShape::build(
             shape,
             &["dxn_clif3".into()],
+            &["dxn_grnd".into()],
             [&left, &right, &floor].into_iter().map(|part| RoomMesh { part, to_game: Mat4::IDENTITY }),
         );
         assert!(area.shapes(&left) && !area.shapes(&floor));
@@ -526,6 +570,7 @@ mod tests {
         let area = AreaShape::build(
             shape,
             &["dxn_clif3".into()],
+            &["dxn_grnd".into()],
             [&w, &floor].into_iter().map(|part| RoomMesh { part, to_game: Mat4::IDENTITY }),
         );
         let shaped = area.shaped(&w, Mat4::IDENTITY);
@@ -536,5 +581,15 @@ mod tests {
             }
         }
         assert!(shaped.positions.iter().any(|p| p[0] < -0.1), "the wall did not move");
+        // The foot is on the soil, and 2 m up is clear of it.
+        let tangents = area.contact_tangents(&shaped, Mat4::IDENTITY);
+        for (p, t) in shaped.positions.iter().zip(&tangents) {
+            if p[2].abs() < 1e-3 {
+                assert!(t[3] < 0.05, "{p:?} {t:?}");
+            }
+            if p[2] > 2.0 {
+                assert!((t[3] - 1.0).abs() < 1e-6, "{p:?} {t:?}");
+            }
+        }
     }
 }
