@@ -170,6 +170,7 @@ pub fn same_section_layout(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Iterates `(section_idx, payload)` entries stored in one `EntityPart::mods` blob.
+#[allow(clippy::result_unit_err)]
 pub fn iter_entity_mods(bytes: &[u8]) -> Result<Vec<(u16, &[u8])>, ()> {
     if bytes.is_empty() {
         return Ok(Vec::new());
