@@ -2,7 +2,7 @@
 //! or every room of a module at its layout position (`kjk module`), with the
 //! textures their meshes name.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use std::sync::{Arc, Mutex};
 
@@ -3617,8 +3617,69 @@ fn place_flora(
             _ => None,
         })
         .collect();
+    drop_twin_tufts(&mut drawn.patches);
     crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
     drawn.flora = flora.map(crate::flora::Shared::new);
+}
+
+/// Tufts of one layer this close (metres) on every axis are one plant
+/// placed twice (`drop_twin_tufts`).
+const TWIN_M: f32 = 0.02;
+
+/// Keeps one of each pair of shaped tufts that stand at the same place in
+/// the same layer. A layer places its tufts face by face from each face's
+/// corners, so a face that a room's model holds twice (402dxn has 2,576
+/// such tufts) grows the same plant twice, drawn twice at the same depth.
+/// The copy kept is the one with the brighter ground light.
+fn drop_twin_tufts(patches: &mut [GrassPatch]) {
+    let cell = |c: f32| (c / TWIN_M).round() as i64;
+    let lum = |g: [f32; 3]| 0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2];
+    let mut best: HashMap<(u8, i64, i64, i64), (usize, usize, f32)> = HashMap::new();
+    for (p, patch) in patches.iter().enumerate() {
+        let Some(blades) = &patch.blades else { continue };
+        for (i, tuft) in blades.tufts.iter().enumerate() {
+            let [x, y, z] = tuft.position;
+            let key = (blades.layer[i], cell(x), cell(y), cell(z));
+            let light = lum(blades.ground.get(i).copied().unwrap_or([1.0; 3]));
+            let entry = best.entry(key).or_insert((p, i, light));
+            if light > entry.2 {
+                *entry = (p, i, light);
+            }
+        }
+    }
+    let kept: HashSet<(usize, usize)> = best.values().map(|&(p, i, _)| (p, i)).collect();
+    let placed: usize = patches
+        .iter()
+        .filter_map(|patch| patch.blades.as_ref())
+        .map(|blades| blades.tufts.len())
+        .sum();
+    if placed > kept.len() {
+        bevy::log::info!("flora: {} tufts placed twice left out", placed - kept.len());
+    }
+    for (p, patch) in patches.iter_mut().enumerate() {
+        let Some(blades) = &mut patch.blades else { continue };
+        let keep: Vec<bool> = (0..blades.tufts.len()).map(|i| kept.contains(&(p, i))).collect();
+        if keep.iter().all(|k| *k) {
+            continue;
+        }
+        fn filter<T>(items: &mut Vec<T>, keep: &[bool]) {
+            if items.len() == keep.len() {
+                let mut index = 0;
+                items.retain(|_| {
+                    index += 1;
+                    keep[index - 1]
+                });
+            }
+        }
+        filter(&mut blades.tufts, &keep);
+        filter(&mut blades.ground, &keep);
+        filter(&mut blades.fields, &keep);
+        filter(&mut blades.layer, &keep);
+        filter(&mut blades.floor, &keep);
+        if blades.tufts.is_empty() {
+            patch.blades = None;
+        }
+    }
 }
 
 /// The fast path of a flora file's reload (`area_data::AreaData::reload`):
