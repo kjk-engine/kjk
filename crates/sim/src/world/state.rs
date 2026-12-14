@@ -284,9 +284,18 @@ impl SimWorld {
         world.init_resource::<MadeFaces>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
-        let mut hooks = match level.mods() {
-            Some(mods) => mods.hooks(),
-            None => crate::hooks::Hooks::default(),
+        let book = Arc::clone(&world.resource::<super::RuleBookRes>().0);
+        let (mut hooks, combat_modes) = match level.mods() {
+            Some(mods) => {
+                let (hooks, prebuilt) = mods.hooks_and_modes(book.as_ref());
+                let combat_modes =
+                    sim_v7::CombatModes::from_parts(level.combat_modes(), prebuilt, book.as_ref());
+                (hooks, combat_modes)
+            }
+            None => (
+                crate::hooks::Hooks::default(),
+                sim_v7::CombatModes::from_registry(level.combat_modes(), book.as_ref()),
+            ),
         };
         hooks.merge_combat_modes(level.combat_modes());
         let mut mod_components =
@@ -303,10 +312,6 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
-        let native_combat_modes = sim_v7::CombatModes::from_registry(
-            level.combat_modes(),
-            world.resource::<super::RuleBookRes>().0.as_ref(),
-        );
         let saber_move_hooks = sim_world::SaberMoveHooks {
             hooks: hooks.saber_move.clone(),
             input_ranges: hooks.input_ranges.clone(),
@@ -314,7 +319,7 @@ impl SimWorld {
         world.insert_resource(saber_move_hooks);
         world.insert_resource(sim_world::MoveComponents::default());
         world.insert_resource(hooks);
-        world.insert_resource(native_combat_modes);
+        world.insert_resource(combat_modes);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
         world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
@@ -409,13 +414,17 @@ impl SimWorld {
 
     /// Replaces the world's runtime [`rules::RuleBook`].
     pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
-        let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
+        let (combat_modes, keep) = {
+            let level = &self.world.resource::<Static>().0;
+            (
+                level.combat_modes().clone(),
+                level.mods().map(|mods| mods.combat_modes()),
+            )
+        };
         if !combat_modes.is_empty() {
             self.world
-                .insert_resource(sim_v7::CombatModes::from_registry(
-                    &combat_modes,
-                    rules.as_ref(),
-                ));
+                .resource_mut::<sim_v7::CombatModes>()
+                .rebuild_with_rules(&combat_modes, keep.as_ref(), rules.as_ref());
         }
         self.world.insert_resource(super::RuleBookRes(rules));
     }
@@ -743,24 +752,30 @@ impl SimWorld {
             // from these plugins, so the restored world must too.
             self.schedule = build_schedule(&level.stage_plugins());
         }
-        if !same_combat_modes {
-            let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
-            self.world
-                .insert_resource(sim_v7::CombatModes::from_registry(
-                    level.combat_modes(),
-                    rules.as_ref(),
-                ));
-        }
         if !same_mods {
-            let mut hooks = level
-                .mods()
-                .map_or_else(Default::default, |mods| mods.hooks());
+            let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
+            let (mut hooks, combat_modes) = match level.mods() {
+                Some(mods) => {
+                    let (hooks, prebuilt) = mods.hooks_and_modes(rules.as_ref());
+                    let combat_modes = sim_v7::CombatModes::from_parts(
+                        level.combat_modes(),
+                        prebuilt,
+                        rules.as_ref(),
+                    );
+                    (hooks, combat_modes)
+                }
+                None => (
+                    crate::hooks::Hooks::default(),
+                    sim_v7::CombatModes::from_registry(level.combat_modes(), rules.as_ref()),
+                ),
+            };
             hooks.merge_combat_modes(level.combat_modes());
             let descriptors = hooks.components.clone();
             let lifetimes = hooks.component_lifetimes.clone();
             let kv_specs = hooks.kv_specs.clone();
             let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
             mod_settings.register_mod_ids(&hooks.mod_ids);
+            self.world.insert_resource(combat_modes);
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
             self.world.insert_resource(mod_settings);
             {
@@ -774,6 +789,11 @@ impl SimWorld {
                 .resource_mut::<crate::kv::ModKvStore>()
                 .set_specs(kv_specs);
         } else if !same_combat_modes {
+            let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
+            let keep = level.mods().map(|mods| mods.combat_modes());
+            self.world
+                .resource_mut::<sim_v7::CombatModes>()
+                .rebuild_with_rules(level.combat_modes(), keep.as_ref(), rules.as_ref());
             let (descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
                 let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
                 hooks.merge_combat_modes(level.combat_modes());

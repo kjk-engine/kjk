@@ -1006,6 +1006,7 @@ pub struct ProfileMods {
     mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
     motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
     motion_require_component: std::collections::BTreeMap<u32, u16>,
+    cached_combat_modes: std::sync::OnceLock<combat_api::CombatModeRegistry>,
     #[cfg(feature = "wasm-mods")]
     modules: Vec<Module>,
 }
@@ -1036,6 +1037,7 @@ impl ProfileMods {
     ) -> Self {
         self.kv_specs = kv_specs;
         self.mod_records = mod_records;
+        self.cached_combat_modes = std::sync::OnceLock::new();
         self
     }
 
@@ -1047,8 +1049,170 @@ impl ProfileMods {
                 .or_insert_with(|| s.mod_id.clone());
         }
         self.mod_settings = settings;
+        self.cached_combat_modes = std::sync::OnceLock::new();
         self
     }
+
+    fn base_hooks(&self) -> Hooks {
+        Hooks {
+            input_ranges: self.input_ranges.clone(),
+            pause_actions: self.pause_actions.iter().copied().collect(),
+            sim_modes: self.sim_modes.clone(),
+            components: self.components.clone(),
+            component_lifetimes: self.component_lifetimes.clone(),
+            mirrors: self.mirrors.clone(),
+            kv_specs: self.kv_specs.clone(),
+            mod_records: self.mod_records.clone(),
+            mod_ids: self.mod_ids.clone(),
+            mod_settings: self.mod_settings.clone(),
+            mod_feat_rows: self.mod_feat_rows.clone(),
+            motion_require_feat: self.motion_require_feat.clone(),
+            motion_require_component: self.motion_require_component.clone(),
+            ..Default::default()
+        }
+    }
+
+    #[cfg(feature = "wasm-mods")]
+    fn mode_spec_for(&self, module: &Module) -> Option<WasmModeSpec> {
+        use sim::hooks::wasm::{EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_ON_MODE_CHANGE};
+        let tick_priority = module
+            .hooks
+            .iter()
+            .find(|(export, _)| export == EXPORT_COMBAT_TICK)
+            .map(|(_, priority)| *priority);
+        let mode_change_priority = module
+            .hooks
+            .iter()
+            .find(|(export, _)| export == EXPORT_ON_MODE_CHANGE)
+            .map(|(_, priority)| *priority);
+        let action_priority = module
+            .hooks
+            .iter()
+            .find(|(export, _)| export == EXPORT_ACTION)
+            .map(|(_, priority)| *priority);
+        let mod_index = module.load_index;
+        let spec = self
+            .sim_modes
+            .iter()
+            .find(|spec| u32::from(spec.mod_index) == mod_index);
+        let replaces_items_combat =
+            spec.is_some_and(|spec| spec.caps.contains(ModeCaps::ITEMS_COMBAT));
+        if tick_priority.is_none()
+            && mode_change_priority.is_none()
+            && !(action_priority.is_some() && replaces_items_combat)
+        {
+            return None;
+        }
+        let id = self
+            .mod_ids
+            .get(&mod_index)
+            .cloned()
+            .unwrap_or_else(|| format!("wasm.mod.{mod_index}"));
+        let version = self
+            .mod_records
+            .iter()
+            .find(|record| record.id == id)
+            .map_or_else(String::new, |record| record.version.clone());
+        let mut description = combat_api::ModeDescription::new(id, version);
+        if let Some(spec) = spec {
+            description = description
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable);
+        }
+        for comp in self
+            .components
+            .iter()
+            .filter(|comp| comp.mod_index == mod_index)
+        {
+            let lifetime = self
+                .component_lifetimes
+                .get(&(mod_index, comp.local_index))
+                .copied()
+                .unwrap_or(ComponentLifetime::Entity);
+            description = description.with_component(combat_api::ModeComponentSpec {
+                component_id: comp.component_id.clone(),
+                local_index: comp.local_index,
+                size: comp.size,
+                sync: comp.sync,
+                lifetime,
+            });
+        }
+        let tick_key = HookKey {
+            priority: tick_priority
+                .unwrap_or_else(|| mode_change_priority.or(action_priority).unwrap_or(0)),
+            mod_index,
+            entry: 0,
+        };
+        let mode_change_key = HookKey {
+            priority: mode_change_priority.unwrap_or(tick_key.priority),
+            mod_index,
+            entry: 0,
+        };
+        Some(WasmModeSpec {
+            tick_key,
+            mode_change_key,
+            description,
+            has_combat_tick: tick_priority.is_some(),
+            has_mode_change: mode_change_priority.is_some(),
+            has_action: action_priority.is_some(),
+        })
+    }
+
+    fn build_combat_modes(&self) -> combat_api::CombatModeRegistry {
+        #[cfg(feature = "wasm-mods")]
+        {
+            let mut builder = combat_api::CombatModeRegistry::builder();
+            for module in &self.modules {
+                let Some(spec) = self.mode_spec_for(module) else {
+                    continue;
+                };
+                let mod_index = module.load_index;
+                let compiled = std::sync::Arc::clone(&module.compiled);
+                let factory_desc = spec.description.clone();
+                let has_combat_tick = spec.has_combat_tick;
+                let has_mode_change = spec.has_mode_change;
+                let has_action = spec.has_action;
+                let _ = builder.register_with_description(
+                    spec.tick_key,
+                    spec.mode_change_key,
+                    spec.description,
+                    move |_| match compiled.guest() {
+                        Ok(guest) => Box::new(
+                            wasm_host::WasmCombatMode::new(
+                                wasm_host::GuestHandle::new(guest),
+                                mod_index,
+                                factory_desc.clone(),
+                                has_combat_tick,
+                                has_mode_change,
+                            )
+                            .with_action(has_action),
+                        ),
+                        Err(fault) => {
+                            eprintln!("{fault}. The mod's combat mode is left out of this world.");
+                            Box::new(wasm_host::WasmCombatMode::disabled(factory_desc.clone()))
+                        }
+                    },
+                );
+            }
+            builder.build()
+        }
+        #[cfg(not(feature = "wasm-mods"))]
+        {
+            combat_api::CombatModeRegistry::new()
+        }
+    }
+}
+
+/// Resolved combat mode registration metadata for one WASM module.
+#[cfg(feature = "wasm-mods")]
+struct WasmModeSpec {
+    tick_key: HookKey,
+    mode_change_key: HookKey,
+    description: combat_api::ModeDescription,
+    has_combat_tick: bool,
+    has_mode_change: bool,
+    has_action: bool,
 }
 
 /// Resolves all `[settings.<key>]` declarations across sim-affecting mods in
@@ -1449,6 +1613,7 @@ pub fn hooks_of_full_with_mirrors(
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
+                cached_combat_modes: std::sync::OnceLock::new(),
                 modules,
             });
         }
@@ -1480,6 +1645,7 @@ pub fn hooks_of_full_with_mirrors(
             mod_feat_rows,
             motion_require_feat,
             motion_require_component,
+            cached_combat_modes: std::sync::OnceLock::new(),
             modules,
         })
     }
@@ -1503,6 +1669,7 @@ pub fn hooks_of_full_with_mirrors(
                 mod_feat_rows,
                 motion_require_feat,
                 motion_require_component,
+                cached_combat_modes: std::sync::OnceLock::new(),
             }),
         }
     }
@@ -1516,22 +1683,7 @@ impl ModHooks for ProfileMods {
     /// printed to standard error.
     fn hooks(&self) -> Hooks {
         #[cfg_attr(not(feature = "wasm-mods"), allow(unused_mut))]
-        let mut hooks = Hooks {
-            input_ranges: self.input_ranges.clone(),
-            pause_actions: self.pause_actions.iter().copied().collect(),
-            sim_modes: self.sim_modes.clone(),
-            components: self.components.clone(),
-            component_lifetimes: self.component_lifetimes.clone(),
-            mirrors: self.mirrors.clone(),
-            kv_specs: self.kv_specs.clone(),
-            mod_records: self.mod_records.clone(),
-            mod_ids: self.mod_ids.clone(),
-            mod_settings: self.mod_settings.clone(),
-            mod_feat_rows: self.mod_feat_rows.clone(),
-            motion_require_feat: self.motion_require_feat.clone(),
-            motion_require_component: self.motion_require_component.clone(),
-            ..Default::default()
-        };
+        let mut hooks = self.base_hooks();
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
             let non_mode_hooks: Vec<(&str, i32)> = module
@@ -1566,118 +1718,75 @@ impl ModHooks for ProfileMods {
     }
 
     fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        self.cached_combat_modes
+            .get_or_init(|| self.build_combat_modes())
+            .clone()
+    }
+
+    fn hooks_and_modes(
+        &self,
+        _book: &rules::RuleBook,
+    ) -> (Hooks, Vec<sim::hooks::InstantiatedCombatMode>) {
+        #[cfg_attr(not(feature = "wasm-mods"), allow(unused_mut))]
+        let mut hooks = self.base_hooks();
+        #[cfg_attr(not(feature = "wasm-mods"), allow(unused_mut))]
+        let mut modes: Vec<sim::hooks::InstantiatedCombatMode> = Vec::new();
         #[cfg(feature = "wasm-mods")]
-        {
-            use sim::hooks::wasm::{EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_ON_MODE_CHANGE};
-            let mut builder = combat_api::CombatModeRegistry::builder();
-            for module in &self.modules {
-                let tick_priority = module
-                    .hooks
-                    .iter()
-                    .find(|(export, _)| export == EXPORT_COMBAT_TICK)
-                    .map(|(_, priority)| *priority);
-                let mode_change_priority = module
-                    .hooks
-                    .iter()
-                    .find(|(export, _)| export == EXPORT_ON_MODE_CHANGE)
-                    .map(|(_, priority)| *priority);
-                let action_priority = module
-                    .hooks
-                    .iter()
-                    .find(|(export, _)| export == EXPORT_ACTION)
-                    .map(|(_, priority)| *priority);
-                let mod_index = module.load_index;
-                let spec = self
-                    .sim_modes
-                    .iter()
-                    .find(|spec| u32::from(spec.mod_index) == mod_index);
-                let replaces_items_combat =
-                    spec.is_some_and(|spec| spec.caps.contains(ModeCaps::ITEMS_COMBAT));
-                if tick_priority.is_none()
-                    && mode_change_priority.is_none()
-                    && !(action_priority.is_some() && replaces_items_combat)
-                {
-                    continue;
-                }
-                let id = self
-                    .mod_ids
-                    .get(&mod_index)
-                    .cloned()
-                    .unwrap_or_else(|| format!("wasm.mod.{mod_index}"));
-                let version = self
-                    .mod_records
-                    .iter()
-                    .find(|record| record.id == id)
-                    .map_or_else(String::new, |record| record.version.clone());
-                let mut description = combat_api::ModeDescription::new(id, version);
-                if let Some(spec) = spec {
-                    description = description
-                        .with_caps(spec.caps)
-                        .with_ground_nav(spec.ground_nav)
-                        .with_switchable(spec.switchable);
-                }
-                for comp in self
-                    .components
-                    .iter()
-                    .filter(|comp| comp.mod_index == mod_index)
-                {
-                    let lifetime = self
-                        .component_lifetimes
-                        .get(&(mod_index, comp.local_index))
-                        .copied()
-                        .unwrap_or(ComponentLifetime::Entity);
-                    description = description.with_component(combat_api::ModeComponentSpec {
-                        component_id: comp.component_id.clone(),
-                        local_index: comp.local_index,
-                        size: comp.size,
-                        sync: comp.sync,
-                        lifetime,
-                    });
-                }
-                let tick_key = HookKey {
-                    priority: tick_priority
-                        .unwrap_or_else(|| mode_change_priority.or(action_priority).unwrap_or(0)),
-                    mod_index,
-                    entry: 0,
-                };
-                let mode_change_key = HookKey {
-                    priority: mode_change_priority.unwrap_or(tick_key.priority),
-                    mod_index,
-                    entry: 0,
-                };
-                let compiled = std::sync::Arc::clone(&module.compiled);
-                let has_combat_tick = tick_priority.is_some();
-                let has_mode_change = mode_change_priority.is_some();
-                let has_action = action_priority.is_some();
-                let factory_desc = description.clone();
-                let _ = builder.register_with_description(
-                    tick_key,
-                    mode_change_key,
-                    description,
-                    move |_| match compiled.guest() {
-                        Ok(guest) => Box::new(
-                            wasm_host::WasmCombatMode::new(
-                                wasm_host::GuestHandle::new(guest),
-                                mod_index,
-                                factory_desc.clone(),
-                                has_combat_tick,
-                                has_mode_change,
-                            )
-                            .with_action(has_action),
-                        ),
-                        Err(fault) => {
-                            eprintln!("{fault}. The mod's combat mode is left out of this world.");
-                            Box::new(wasm_host::WasmCombatMode::disabled(factory_desc.clone()))
-                        }
-                    },
-                );
+        for module in &self.modules {
+            let non_mode_hooks: Vec<(&str, i32)> = module
+                .hooks
+                .iter()
+                .filter(|(export, _)| {
+                    export != sim::hooks::wasm::EXPORT_COMBAT_TICK
+                        && export != sim::hooks::wasm::EXPORT_ON_MODE_CHANGE
+                })
+                .map(|(export, priority)| (export.as_str(), *priority))
+                .collect();
+            let mode_spec = self.mode_spec_for(module);
+            if non_mode_hooks.is_empty() && mode_spec.is_none() {
+                continue;
             }
-            builder.build()
+            let handle = match module.compiled.guest() {
+                Ok(guest) => Some(wasm_host::GuestHandle::new(guest)),
+                Err(fault) => {
+                    eprintln!("{fault}. The mod's hooks are left out of this world.");
+                    None
+                }
+            };
+            if let Some(handle) = &handle {
+                for (export, priority) in non_mode_hooks {
+                    let key = HookKey {
+                        priority,
+                        mod_index: module.load_index,
+                        entry: 0,
+                    };
+                    insert(&mut hooks, key, export, handle);
+                }
+                if let Some(spec) = mode_spec {
+                    modes.push((
+                        spec.tick_key,
+                        spec.mode_change_key,
+                        Box::new(
+                            wasm_host::WasmCombatMode::new(
+                                handle.clone(),
+                                module.load_index,
+                                spec.description,
+                                spec.has_combat_tick,
+                                spec.has_mode_change,
+                            )
+                            .with_action(spec.has_action),
+                        ),
+                    ));
+                }
+            } else if let Some(spec) = mode_spec {
+                modes.push((
+                    spec.tick_key,
+                    spec.mode_change_key,
+                    Box::new(wasm_host::WasmCombatMode::disabled(spec.description)),
+                ));
+            }
         }
-        #[cfg(not(feature = "wasm-mods"))]
-        {
-            combat_api::CombatModeRegistry::new()
-        }
+        (hooks, modes)
     }
 
     fn digest(&self) -> [u8; 32] {

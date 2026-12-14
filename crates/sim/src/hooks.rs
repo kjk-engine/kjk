@@ -402,6 +402,9 @@ impl ComponentRowReader for crate::components::ModComponentTables {
     }
 }
 
+/// One instantiated combat mode paired with its tick key and mode-change key.
+pub type InstantiatedCombatMode = (HookKey, HookKey, Box<dyn CombatMode>);
+
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
 /// game makes one when it opens an install with a mod profile
 /// (`session::mod_hooks::hooks_of`), and every world built in a level that
@@ -455,9 +458,28 @@ pub trait ModHooks: Send + Sync {
         &[]
     }
 
-    /// Native combat modes provided by this profile.
+    /// Combat modes provided by this profile.
     fn combat_modes(&self) -> CombatModeRegistry {
         CombatModeRegistry::new()
+    }
+
+    /// Builds hooks and profile combat mode instances together for one world so
+    /// a WASM mod declaring both uses one guest and one fault counter per world.
+    fn hooks_and_modes(&self, book: &rules::RuleBook) -> (Hooks, Vec<InstantiatedCombatMode>) {
+        let hooks = self.hooks();
+        let modes = self
+            .combat_modes()
+            .entries()
+            .iter()
+            .map(|entry| {
+                (
+                    entry.key(),
+                    entry.mode_change_key(),
+                    entry.instantiate_with_rules(book),
+                )
+            })
+            .collect();
+        (hooks, modes)
     }
 }
 

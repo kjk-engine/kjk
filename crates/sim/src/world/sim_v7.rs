@@ -103,18 +103,58 @@ pub(crate) struct CombatModes {
 
 impl CombatModes {
     pub(crate) fn from_registry(registry: &CombatModeRegistry, book: &rules::RuleBook) -> Self {
-        let entries = registry.instantiate_with_rules(book);
-        let mut mode_change_order: Vec<(sim_core::hooks::HookKey, usize)> = registry
-            .entries()
-            .iter()
-            .enumerate()
-            .map(|(idx, entry)| (entry.mode_change_key(), idx))
-            .collect();
+        Self::from_parts(registry, Vec::new(), book)
+    }
+
+    pub(crate) fn from_parts(
+        registry: &CombatModeRegistry,
+        mut prebuilt: Vec<crate::hooks::InstantiatedCombatMode>,
+        book: &rules::RuleBook,
+    ) -> Self {
+        for entry in registry.entries() {
+            if prebuilt.iter().any(|(key, _, _)| *key == entry.key()) {
+                continue;
+            }
+            prebuilt.push((
+                entry.key(),
+                entry.mode_change_key(),
+                entry.instantiate_with_rules(book),
+            ));
+        }
+        prebuilt.sort_by_key(|(key, _, _)| *key);
+        let mut entries = Vec::with_capacity(prebuilt.len());
+        let mut mode_change_order = Vec::with_capacity(prebuilt.len());
+        for (idx, (tick_key, mode_change_key, mode)) in prebuilt.into_iter().enumerate() {
+            entries.push((tick_key, mode));
+            mode_change_order.push((mode_change_key, idx));
+        }
         mode_change_order.sort_by_key(|&(key, _)| key);
         Self {
             entries,
             mode_change_order,
         }
+    }
+
+    pub(crate) fn rebuild_with_rules(
+        &mut self,
+        registry: &CombatModeRegistry,
+        keep: Option<&CombatModeRegistry>,
+        book: &rules::RuleBook,
+    ) {
+        let mut mode_change_keys: Vec<Option<sim_core::hooks::HookKey>> =
+            vec![None; self.entries.len()];
+        for &(mc_key, idx) in &self.mode_change_order {
+            mode_change_keys[idx] = Some(mc_key);
+        }
+        let kept: Vec<_> = std::mem::take(&mut self.entries)
+            .into_iter()
+            .zip(mode_change_keys)
+            .filter(|((key, _), _)| {
+                keep.is_some_and(|reg| reg.by_mod_index(key.mod_index).is_some())
+            })
+            .map(|((tick_key, mode), mc_key)| (tick_key, mc_key.unwrap_or(tick_key), mode))
+            .collect();
+        *self = Self::from_parts(registry, kept, book);
     }
 
     #[inline]
