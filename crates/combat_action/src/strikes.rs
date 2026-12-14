@@ -1,16 +1,19 @@
 //! Unarmed punches, stun baton swings, and creature strikes (`Stage::CombatStrikes`).
 
 use bevy_ecs::prelude::*;
+use collision::{Body, UNIT};
+use sim_core::SimId;
 use sim_world::combat::damage::{self, FriendlyFire, Second, Source};
 use sim_world::combat::fighter::Fists;
 use sim_world::combat::items;
 use sim_world::combat::picks::Melee;
 use sim_world::combat::sheet::Delivery;
 use sim_world::input::buttons;
-use sim_world::math;
-use sim_world::motion::{self, AnimTable};
+use sim_world::math::{self, Vec3};
+use sim_world::motion::{self, AnimTable, MotionState};
 use sim_world::object::Strike;
 use sim_world::saber::{Change, Kit, Style, duel};
+use sim_world::step::BODY;
 use sim_world::{
     Avatar, BashableRegard, Clock, CombatLevel, ConversationHold, FactionReputation, Fighter,
     Fighting, Hit, Hits, Id, Object, PartyLeader, Player, PlayerSheet, Regard, RuleBookRes, Rules,
@@ -19,8 +22,8 @@ use sim_world::{
 };
 
 use sim_world::combat::strikes::{
-    BatonSwing, Standing, baton_swing_with_rules, beast_in_arc_with_rules, blow_cadence_ms, fists,
-    in_front, met_round, nearest, punch, punch_timing_of, strike_reach_with_rules,
+    BatonSwing, baton_swing_with_rules, beast_in_arc_with_rules, fists, in_cone, met_round, punch,
+    punch_timing_of, strike_reach_with_rules,
 };
 use sim_world::humanoid_space_with_rules;
 
@@ -371,4 +374,123 @@ fn cadence(round: i32, beast: bool, book: &rules::RuleBook) -> u32 {
     let counted =
         i64::from(round) * i64::from(book.creatures.beasts.per_round) / book.combat.damage.pace;
     counted.max(1) as u32
+}
+
+/// Returns the cadence in ms for a humanoid blow: a baton swing interval or a
+/// full combat round.
+#[inline]
+pub fn blow_cadence_ms(swing: Option<BatonSwing>, book: &rules::RuleBook) -> u32 {
+    swing.map_or(book.combat.timing.round_ms as u32, |swing| {
+        u32::from(swing.interval_ms)
+    })
+}
+
+/// Character or bashable target position snapshot for strike targeting.
+#[derive(Clone, Copy)]
+pub struct Standing {
+    pub id: SimId,
+    pub origin: Vec3,
+    pub round: ([f32; 2], f32),
+    pub chest: Vec3,
+    pub alive: bool,
+    pub party: bool,
+}
+
+/// Projects a bashable door or placeable `body` to its closest point from
+/// `origin` in JA units.
+#[inline]
+pub fn nearest(body: &Body, origin: Vec3) -> Standing {
+    let point: Vec3 = std::array::from_fn(|i| {
+        let at = origin[i] * UNIT;
+        if at < body.min[i] || at > body.max[i] {
+            at.clamp(body.min[i], body.max[i]) / UNIT
+        } else {
+            origin[i]
+        }
+    });
+    Standing {
+        id: SimId(body.entity & !BODY),
+        origin: point,
+        round: ([point[0], point[1]], 0.0),
+        chest: point,
+        alive: true,
+        party: false,
+    }
+}
+
+/// Selects the target in front of `ps` matching `meets`, preferring `target`
+/// then nearest.
+pub fn in_front(
+    ps: &MotionState,
+    bodies: &[Standing],
+    own: SimId,
+    target: Option<SimId>,
+    meets: impl Fn(&Standing) -> bool,
+    book: &rules::RuleBook,
+) -> Option<Standing> {
+    let front = book.creatures.fists.front;
+    let flat = |body: &Standing| {
+        let ([x, y], _) = body.round;
+        [x - ps.origin[0], y - ps.origin[1], 0.0]
+    };
+    let mut met = bodies
+        .iter()
+        .filter(|body| body.id != own && meets(body) && in_cone(ps, body.round.0, front));
+    let nearest = met
+        .clone()
+        .min_by(|a, b| math::length(flat(a)).total_cmp(&math::length(flat(b))));
+    met.find(|body| Some(body.id) == target)
+        .or(nearest)
+        .copied()
+}
+
+/// Checks that a puncher standing inside a bashable doorway touches it from any
+/// facing direction (`nearest`, `in_front`).
+#[cfg(feature = "probes")]
+pub fn doorway_punch_probe() -> (&'static str, Result<String, String>) {
+    let origin = [1422.7007, 7747.086, 295.0653];
+    let door = Body {
+        entity: 7 | BODY,
+        min: [35.2, 196.2, 6.9],
+        max: [36.5, 197.4, 9.9],
+        contents: collision::Contents::default(),
+    };
+    let faced: Vec<bool> = [0.0f32, 90.0, 175.3, 270.0]
+        .into_iter()
+        .map(|yaw| {
+            let ps = MotionState::standing(origin, yaw);
+            let body = nearest(&door, ps.origin);
+            in_front(&ps, &[body], SimId(1), None, |_| true, &rules::DEFAULTS)
+                .is_some_and(|met| met.id == SimId(7))
+        })
+        .collect();
+    let detail = format!("met facing 0, 90, 175.3, 270 degrees: {faced:?}");
+    let result = if faced.iter().all(|met| *met) {
+        Ok(detail)
+    } else {
+        Err(detail)
+    };
+    ("punch_lands_from_a_doorway", result)
+}
+
+/// Checks that stun baton blows pace by their swing interval while unarmed blows
+/// pace by a full combat round (`blow_cadence_ms`).
+#[cfg(feature = "probes")]
+pub fn baton_cadence_probe() -> (&'static str, Result<String, String>) {
+    let cadences: Vec<(u32, u16)> = (0..2)
+        .map(|chain| {
+            let swing = sim_world::combat::strikes::baton_swing(chain);
+            (
+                blow_cadence_ms(Some(swing), &rules::DEFAULTS),
+                swing.interval_ms,
+            )
+        })
+        .collect();
+    let ok = cadences
+        .iter()
+        .all(|(cadence, interval)| *cadence == u32::from(*interval))
+        && blow_cadence_ms(None, &rules::DEFAULTS) == sim_world::combat::ROUND_MS as u32;
+    let detail = format!("baton cadences and intervals {cadences:?}");
+    let result = if ok { Ok(detail) } else { Err(detail) };
+    ("baton_hit_paced_by_interval", result)
 }

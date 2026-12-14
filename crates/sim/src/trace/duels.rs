@@ -181,7 +181,7 @@ pub(super) fn duel_skeleton() -> Result<SkeletonData, String> {
 
 /// Which animations a duel's table leaves out (`anims`).
 #[derive(Clone, PartialEq)]
-pub(crate) enum Missing {
+pub enum Missing {
     None,
     /// About one in nine.
     Sparse,
@@ -192,7 +192,7 @@ pub(crate) enum Missing {
 /// The animations: each a run of the skeleton's frames found from its
 /// name (4 to 33 frames of 30 to 79 ms), with the skeleton; some left out
 /// as `missing` says.
-pub(crate) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
+pub fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
     let table = AnimTable::from_lookup(|name| {
         let h = blake3::hash(name.as_bytes());
         let b = h.as_bytes();
@@ -1224,7 +1224,7 @@ fn mod_style(a: &[String], entry: usize) -> Result<crate::combat::saber::styles:
 
 /// Plays the duel scenario `text` (its first) with no trace: every tick's
 /// snapshot, for a probe.
-pub(super) fn play(text: &str) -> Result<Vec<Snapshot>, String> {
+pub fn play(text: &str) -> Result<Vec<Snapshot>, String> {
     let scenarios = super::scenario::parse(text)?;
     let scenario = scenarios.first().ok_or("no scenario")?;
     let mut duel = Duel::new();

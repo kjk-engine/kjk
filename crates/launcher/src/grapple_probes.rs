@@ -4,20 +4,19 @@
 //! duels' animations are made up (`duels::duel_anims`), so the clips'
 //! lengths are the table's, not JA's; the checks read them from it.
 
-use super::duels::{Missing, duel_anims, play};
-use crate::Seat;
-use crate::combat::Fighter;
-use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
-use crate::combat::fighter::Location;
-use crate::combat::passive::Game;
-use crate::combat::sheet::{Delivery, Sheet, Weapon};
-use crate::math;
-use crate::motion::{Anim, MotionState};
-use crate::probe::{Checks, check};
-use crate::rng::SimRng;
-use crate::snapshot::{Kind, Snapshot};
-use crate::world::grapples::gap_units;
+use combat_action::grapples::{gap_units, level_within};
 use rules::duel::grab;
+use sim::combat::Fighter;
+use sim::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
+use sim::combat::fighter::Location;
+use sim::combat::passive::Game;
+use sim::combat::sheet::{Delivery, Sheet, Weapon};
+use sim::math;
+use sim::motion::{Anim, MotionState};
+use sim::probe::{Checks, check};
+use sim::rng::SimRng;
+use sim::trace::{Missing, duel_anims, play};
+use sim::{Kind, Seat, Snapshot};
 
 /// The victim's maximum hit points, and a wound that leaves it at 30%.
 const MAX_HP: i32 = 400;
@@ -25,7 +24,7 @@ const HURT: i32 = MAX_HP * 30;
 
 /// Ticks that take at least `ms`.
 fn steps(ms: i32) -> i32 {
-    (ms * crate::rate::TICK_HZ as i32 + 999) / 1000
+    (ms * sim::TICK_HZ as i32 + 999) / 1000
 }
 
 /// What seat `n` was at each tick.
@@ -129,7 +128,7 @@ fn grab_miss_stumbles() -> Result<String, String> {
          place 1 400 0 {} 180\ntick 20\ntick 1 b0=grab\ntick {} b0=attack\n",
         fighters("fists", ""),
         rules::duel::meters::POINTS_MAX,
-        0.125 - crate::motion::SOLE_Z,
+        0.125 - sim::motion::SOLE_Z,
         steps(reach + miss),
     ))?;
     let seen = states(&ticks, 0);
@@ -241,8 +240,7 @@ fn stance(a: &MotionState, b: &MotionState) -> (f32, f32, f32) {
     way[2] = 0.0;
     let apart = math::normalize(&mut way);
     let yaw = way[1].atan2(way[0]).to_degrees();
-    let off =
-        |looks: f32, want: f32| crate::combat::saber::blades::normalize_180(looks - want).abs();
+    let off = |looks: f32, want: f32| sim::combat::saber::blades::normalize_180(looks - want).abs();
     (apart, off(a.view[1], yaw), off(b.view[1], yaw + 180.0))
 }
 
@@ -267,9 +265,9 @@ fn victim_placed() -> Result<String, String> {
 fn grab_at_wall_keeps_victim_clear() -> Result<String, String> {
     // The block's face is at x = −6 m; the grabber faces it.
     let face = -6.0 / collision::UNIT;
-    let half = crate::motion::HALF_WIDTH;
+    let half = sim::motion::HALF_WIDTH;
     let victim_x = face + half + 2.0;
-    let z = 0.125 - crate::motion::SOLE_Z;
+    let z = 0.125 - sim::motion::SOLE_Z;
     let ticks = play(&format!(
         "scenario probe\nrules advanced\nseed 7\n{}begin\nwound 1 {HURT}\nduel 0 points={}\n\
          place 0 {} 0 {z} 180\nplace 1 {victim_x} 0 {z} 0\ntick 20\ntick 1 b0=grab\ntick {}\n",
@@ -368,8 +366,7 @@ fn grab_under_ja_rules() -> Result<String, String> {
 /// than JA's flat 8 units allow, and is taken. A victim 1 m up a ledge at
 /// that reach is not.
 fn grab_on_a_slope() -> Result<String, String> {
-    use crate::world::grapples::level_within;
-    let reach = crate::world::strikes::player_punch_reach_m() / collision::UNIT;
+    let reach = sim::player_punch_reach_m() / collision::UNIT;
     let slope = 1.15 / 4.73;
     let below = reach * slope;
     let ledge = 1.0 / collision::UNIT;
@@ -403,7 +400,7 @@ fn grab_a_blade(away: bool) -> Result<(bool, bool, bool), String> {
     ))?;
     let parried = states(&ticks, 1)
         .iter()
-        .any(|(_, f)| f.saber.current_move == crate::combat::saber::Move::K1_T_);
+        .any(|(_, f)| f.saber.current_move == sim::combat::saber::Move::K1_T_);
     let held = states(&ticks, 1).iter().any(|(_, f)| f.grapple.is_some());
     Ok((parried, held, played(&ticks, 0, Anim::BOTH_KYLE_MISS)))
 }
@@ -464,7 +461,7 @@ fn finisher_blows_full_damage() -> Result<String, String> {
         &grabber,
         &Weapon::UNARMED,
         &target,
-        crate::combat::passive::Game::K1,
+        sim::combat::passive::Game::K1,
     );
     let mut bad = Vec::new();
     for seed in 0..20 {
@@ -504,7 +501,7 @@ fn blows_on(ticks: &[Snapshot]) -> Vec<i32> {
     let mut seen = std::collections::BTreeMap::new();
     for (_, f) in states(ticks, 1) {
         for event in f.newest() {
-            if event.by == Some(crate::SimId(0)) && event.weapon == Some(Delivery::Unarmed) {
+            if event.by == Some(sim::SimId(0)) && event.weapon == Some(Delivery::Unarmed) {
                 seen.insert(event.sequence, event.damage);
             }
         }
@@ -659,7 +656,7 @@ fn third_party_kill_waits_for_release() -> Result<String, String> {
     let (a, b) = (states(&ticks, 0), states(&ticks, 1));
     let punched = b.iter().any(|(_, f)| {
         f.newest()
-            .any(|event| event.by == Some(crate::SimId(2)) && event.damage > 0)
+            .any(|event| event.by == Some(sim::SimId(2)) && event.damage > 0)
     }) || b
         .iter()
         .any(|(_, f)| f.grapple.is_some_and(|held| held.dead));
@@ -716,7 +713,7 @@ fn kicked_victim_stays_held() -> Result<String, String> {
     let b = states(&ticks, 1);
     let kicked = b.iter().any(|(_, f)| {
         f.newest()
-            .any(|event| event.by == Some(crate::SimId(2)) && event.damage > 0)
+            .any(|event| event.by == Some(sim::SimId(2)) && event.damage > 0)
     });
     let floored_held = b
         .iter()
@@ -851,7 +848,7 @@ fn creature_legs(ticks: &[Snapshot]) -> Vec<Anim> {
         .iter()
         .filter_map(|tick| {
             tick.entities.iter().find_map(|entity| {
-                (entity.kind == Kind::Object(crate::module::ObjectKind::Creature, 0))
+                (entity.kind == Kind::Object(sim::module::ObjectKind::Creature, 0))
                     .then_some(entity.player)
                     .flatten()
             })
@@ -875,7 +872,7 @@ fn enemy_against(rules: &str, hp: i32) -> Result<(bool, bool), String> {
     let grabbed = legs.contains(&Anim::BOTH_KYLE_GRAB);
     let punched = ticks.iter().any(|tick| {
         tick.entities.iter().any(|entity| {
-            entity.kind == Kind::Object(crate::module::ObjectKind::Creature, 0)
+            entity.kind == Kind::Object(sim::module::ObjectKind::Creature, 0)
                 && entity.player.is_some_and(|ps| {
                     matches!(ps.torso.anim, Anim::BOTH_MELEE1 | Anim::BOTH_MELEE2)
                 })
@@ -1034,7 +1031,7 @@ fn creature_states(ticks: &[Snapshot]) -> Vec<(MotionState, Fighter)> {
         .iter()
         .filter_map(|tick| {
             tick.entities.iter().find_map(|entity| {
-                (entity.kind == Kind::Object(crate::module::ObjectKind::Creature, 0))
+                (entity.kind == Kind::Object(sim::module::ObjectKind::Creature, 0))
                     .then(|| entity.player.zip(entity.fighter))
                     .flatten()
             })
@@ -1084,7 +1081,7 @@ fn held_victim_keeps_its_clip() -> Result<String, String> {
             .filter(|(ps, f)| {
                 ps.legs.anim != clip(f)
                     || ps.torso.anim != clip(f)
-                    || f.saber.change != crate::combat::saber::Change::None
+                    || f.saber.change != sim::combat::saber::Change::None
                     || f.last_command.buttons != 0
             })
             .map(|(ps, f)| {

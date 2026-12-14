@@ -32,7 +32,6 @@ pub mod duel_probes;
 pub mod duelling_probes;
 pub(crate) mod duels;
 mod geometry;
-pub mod grapple_probes;
 mod movement;
 mod moves;
 mod record;
@@ -46,6 +45,7 @@ pub mod style_probes;
 use std::path::{Path, PathBuf};
 
 pub use diff::{Divergence, diff};
+pub use duels::{Missing, duel_anims, play};
 pub use movement::{Gen, blocked_all};
 pub use record::{Record, Trace};
 pub use scenario::{Scenario, int};

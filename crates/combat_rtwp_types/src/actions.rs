@@ -4,6 +4,7 @@
 //! `combat_rtwp`.
 
 use sim_core::hooks::NO_ID;
+use sim_core::hooks::sim_v7::use_consumable_action;
 
 use crate::rows::kind;
 
@@ -20,8 +21,8 @@ pub mod tag {
     pub const MINE_SIGHTED: u16 = 11;
     pub const TARGET_CHANGED: u16 = 12;
     pub const MENU_USED: u16 = 13;
-    /// Fixed 14-byte `use_consumable` tag carrying exact `item_id` and `actor`.
-    pub const USE_CONSUMABLE: u16 = 14;
+    /// Fixed 14-byte `use_consumable` tag referencing exact `item_id` and `actor`.
+    pub const USE_CONSUMABLE: u16 = super::use_consumable_action::TAG;
 }
 
 /// Client-side view input tags for Classic KOTOR gamepad target/cancel bindings.
@@ -34,11 +35,11 @@ pub mod view_tag {
 /// Bit flags in [`UseConsumable::flags`].
 pub mod use_consumable_flags {
     /// Item used from the inventory screen, eligible for the free item per round.
-    pub const FREE: u8 = 1 << 0;
+    pub const FREE: u8 = super::use_consumable_action::FREE;
 }
 
 /// Byte length of the fixed [`UseConsumable`] payload (`tag::USE_CONSUMABLE`).
-pub const USE_CONSUMABLE_LEN: usize = 14;
+pub const USE_CONSUMABLE_LEN: usize = use_consumable_action::LEN;
 /// Byte length of the base [`UsePower`] payload before the optional 4-byte actor.
 pub const USE_POWER_LEN: usize = 18;
 /// Byte length of the base [`UseFeat`] payload before the optional 4-byte actor.
@@ -257,13 +258,8 @@ impl ClassicAction {
             }
             Self::TargetChanged | Self::MenuUsed => Vec::new(),
             Self::UseConsumable(v) => {
-                let mut out = Vec::with_capacity(USE_CONSUMABLE_LEN);
-                out.push(v.kind);
-                out.push(v.flags);
-                out.extend_from_slice(&v.target.to_le_bytes());
-                out.extend_from_slice(&v.item_id.to_le_bytes());
-                out.extend_from_slice(&v.actor.to_le_bytes());
-                out
+                use_consumable_action::encode(v.kind, v.flags, v.target, v.item_id, v.actor)
+                    .to_vec()
             }
         }
     }
@@ -364,15 +360,13 @@ impl ClassicAction {
             tag::TARGET_CHANGED => Some(Self::TargetChanged),
             tag::MENU_USED => Some(Self::MenuUsed),
             tag::USE_CONSUMABLE => {
-                if payload.len() != USE_CONSUMABLE_LEN {
-                    return None;
-                }
+                let (kind, flags, target, item_id, actor) = use_consumable_action::decode(payload)?;
                 Some(Self::UseConsumable(UseConsumable {
-                    kind: payload[0],
-                    flags: payload[1],
-                    target: u32_le(payload, 2)?,
-                    item_id: u32_le(payload, 6)?,
-                    actor: u32_le(payload, 10)?,
+                    kind,
+                    flags,
+                    target,
+                    item_id,
+                    actor,
                 }))
             }
             _ => None,

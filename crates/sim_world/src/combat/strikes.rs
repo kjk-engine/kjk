@@ -1,6 +1,6 @@
 //! Pure leaf helpers for unarmed punches, stun baton swings, and beast strikes.
 
-use collision::{Body, UNIT};
+use collision::UNIT;
 use sim_core::SimId;
 
 use crate::bulk::Bulk;
@@ -8,7 +8,7 @@ use crate::combat::fighter::Fists;
 use crate::math::{self, Vec3};
 use crate::motion::{self, Anim, AnimTable, MotionState};
 use crate::object::Strike;
-use crate::step::{BODY, humanoid_space_with_rules};
+use crate::step::humanoid_space_with_rules;
 use crate::world::{body, round_of};
 
 /// How far a beast's `strike` reaches in JA units from its personal space in
@@ -194,72 +194,4 @@ pub fn beast_in_arc_with_rules(
     book: &rules::RuleBook,
 ) -> bool {
     in_cone(ps, target_center, book.creatures.beasts.front)
-}
-
-/// The cadence in ms for a humanoid blow: a baton swing interval or a full
-/// combat round.
-#[inline]
-pub fn blow_cadence_ms(swing: Option<BatonSwing>, book: &rules::RuleBook) -> u32 {
-    swing.map_or(book.combat.timing.round_ms as u32, |swing| {
-        u32::from(swing.interval_ms)
-    })
-}
-
-/// A character or bashable target position snapshot for strike targeting.
-#[derive(Clone, Copy)]
-pub struct Standing {
-    pub id: SimId,
-    pub origin: Vec3,
-    pub round: ([f32; 2], f32),
-    pub chest: Vec3,
-    pub alive: bool,
-    pub party: bool,
-}
-
-/// Projects a bashable door or placeable `body` to its closest point from
-/// `origin` in JA units.
-#[inline]
-pub fn nearest(body: &Body, origin: Vec3) -> Standing {
-    let point: Vec3 = std::array::from_fn(|i| {
-        let at = origin[i] * UNIT;
-        if at < body.min[i] || at > body.max[i] {
-            at.clamp(body.min[i], body.max[i]) / UNIT
-        } else {
-            origin[i]
-        }
-    });
-    Standing {
-        id: SimId(body.entity & !BODY),
-        origin: point,
-        round: ([point[0], point[1]], 0.0),
-        chest: point,
-        alive: true,
-        party: false,
-    }
-}
-
-/// Selects the target in front of `ps` matching `meets`, preferring `target`
-/// then nearest.
-pub fn in_front(
-    ps: &MotionState,
-    bodies: &[Standing],
-    own: SimId,
-    target: Option<SimId>,
-    meets: impl Fn(&Standing) -> bool,
-    book: &rules::RuleBook,
-) -> Option<Standing> {
-    let front = book.creatures.fists.front;
-    let flat = |body: &Standing| {
-        let ([x, y], _) = body.round;
-        [x - ps.origin[0], y - ps.origin[1], 0.0]
-    };
-    let mut met = bodies
-        .iter()
-        .filter(|body| body.id != own && meets(body) && in_cone(ps, body.round.0, front));
-    let nearest = met
-        .clone()
-        .min_by(|a, b| math::length(flat(a)).total_cmp(&math::length(flat(b))));
-    met.find(|body| Some(body.id) == target)
-        .or(nearest)
-        .copied()
 }
