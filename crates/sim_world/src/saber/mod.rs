@@ -546,6 +546,7 @@ impl Kit {
         }
     }
 
+    #[inline]
     pub fn with_style_unlocks(mut self, sheet: &Sheet, unlocks: &StyleUnlocks) -> Kit {
         if !unlocks.is_empty() {
             self.desann = unlocks.tier_for(Style::Desann, &sheet.feats);
@@ -555,6 +556,7 @@ impl Kit {
         self
     }
 
+    #[inline]
     pub fn of_with_styles(sheet: &Sheet, book: &::rules::RuleBook, unlocks: &StyleUnlocks) -> Kit {
         Self::of_with_rules(sheet, book).with_style_unlocks(sheet, unlocks)
     }
@@ -634,11 +636,13 @@ impl Kit {
         }
     }
 
+    #[inline]
     pub fn style_for(&self, hand: u8, last: Option<Style>) -> Option<Style> {
         self.forced_style(hand)
             .or_else(|| self.single_for(hand, last))
     }
 
+    #[inline]
     pub fn single_for(&self, hand: u8, last: Option<Style>) -> Option<Style> {
         let blade = self.blade(hand)?;
         let singles = self.singles(blade);
@@ -651,6 +655,7 @@ impl Kit {
         ))
     }
 
+    #[inline]
     pub fn next_single(&self, hand: u8, style: Style) -> Option<Style> {
         let blade = self.blade(hand)?;
         let singles = self.singles(blade);
@@ -816,6 +821,7 @@ impl Kit {
         }
     }
 
+    #[inline]
     pub fn paced(&self, style: Style, cadence_ms: u32) -> u32 {
         self.paced_with_rules(style, cadence_ms, &::rules::DEFAULTS)
     }
@@ -856,10 +862,12 @@ impl Kit {
         line == Melee::Flurry && self.flurry > 0
     }
 
+    #[inline]
     pub fn attack_speed(&self, style: Style) -> u16 {
         self.attack_speed_with_rules(style, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn attack_speed_with_rules(&self, style: Style, book: &::rules::RuleBook) -> u16 {
         match style {
             Style::Dual | Style::Staff => self.line_speed_with_rules(self.line(style), book),
@@ -871,6 +879,7 @@ impl Kit {
         self.line_speed_with_rules(line, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn line_speed_with_rules(&self, line: Melee, book: &::rules::RuleBook) -> u16 {
         match self.flurry_rank() {
             Some(rank) if self.flurries(line) => book.saber_moves.styles.flurry_speed[rank],
@@ -882,6 +891,7 @@ impl Kit {
         Self::whole_ms_with_rules(style, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn whole_ms_with_rules(style: Option<Style>, book: &::rules::RuleBook) -> u32 {
         let whole = damage::whole_cadence_ms(book);
         match style {

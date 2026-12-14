@@ -158,6 +158,7 @@ impl Playback {
 
     /// The frame shown at `now_ms` with the fraction toward the next
     /// (what the pick-up rule reads off the other part).
+    #[inline]
     pub fn frame_at(&self, now_ms: i64) -> f32 {
         let shown = self.frames(now_ms);
         shown.current as f32 + shown.lerp
@@ -220,6 +221,7 @@ impl Playback {
     }
 
     /// The blend under way at `now_ms` and how far through it is.
+    #[inline]
     pub fn blending(&self, now_ms: i64) -> Option<(Blend, f32)> {
         let blend = self.blend?;
         let elapsed = now_ms.saturating_sub(blend.start_ms) as f32;
