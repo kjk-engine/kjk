@@ -441,12 +441,8 @@ fn build_facts(
     // The locomotion the sim runs, from its active modes.
     let locomotion = match (snap, swap) {
         (Some(snap), Some(swap)) => {
-            let specs = swap
-                .level
-                .mods()
-                .map(|mods| mods.sim_modes())
-                .unwrap_or(&[]);
-            let modes = sim::ActiveSimModes::new(snap.active_sim_modes.clone(), specs);
+            let specs = swap.level.sim_mode_specs();
+            let modes = sim::ActiveSimModes::new(snap.active_sim_modes.clone(), &specs);
             format!("{:?}", modes.locomotion_mode())
         }
         _ if mode.is_some() => "GroundNav".to_string(),

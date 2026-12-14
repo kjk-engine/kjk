@@ -456,8 +456,14 @@ pub fn run(options: RunOptions) -> AppExit {
                 .world()
                 .contains_resource::<crate::settings::ActiveModInputs>()
         {
+            let initial_tsl = app
+                .world()
+                .get_resource::<crate::session_flow::RunContext>()
+                .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
+                .or_else(crate::menu_figure::newest_campaign)
+                == Some(vfs::Game::Kotor2);
             let mut mod_inputs = session::mod_hooks::ModInputs::default();
-            mod_inputs.merge_combat_modes(&combat_modes, true);
+            mod_inputs.merge_combat_modes(&combat_modes, initial_tsl);
             app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         }
         app.add_plugins((
