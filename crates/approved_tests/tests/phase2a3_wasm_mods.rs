@@ -243,7 +243,7 @@ fn doubler_level(folder: &Path, bytes: &[u8]) -> Level {
         session::mod_hooks::hooks_of(&rules::RuleBook::defaults(), &mods, &|_, _| None, [7; 32])
             .expect("the module loads");
     assert_eq!(loaded.wasm_count(), 1);
-    Level::arena().with_mods(Some(Arc::new(loaded) as Arc<dyn ModHooks>))
+    approved_tests::arena().with_mods(Some(Arc::new(loaded) as Arc<dyn ModHooks>))
 }
 
 /// The key every hook of the doubler's mod has: priority 0 from
@@ -382,12 +382,12 @@ fn profile_status_hook_runs_in_steps() {
     assert_eq!(world.hooks().status.keys().collect::<Vec<_>>(), [KEY]);
     let start = with_effects(world.snapshot());
     world.restore_from(&start, &level).expect("the same arena");
-    let mut native = SimWorld::from_snapshot(&start, Level::arena()).expect("the arena");
+    let mut native = SimWorld::from_snapshot(&start, approved_tests::arena()).expect("the arena");
     native.set_hooks(Hooks {
         status: listed(Box::new(NativeTick) as Box<dyn StatusEffect>),
         ..Hooks::default()
     });
-    let mut bare = SimWorld::from_snapshot(&start, Level::arena()).expect("the arena");
+    let mut bare = SimWorld::from_snapshot(&start, approved_tests::arena()).expect("the arena");
     const TICKS: u64 = 125;
     let second = {
         let (start, level) = (start.clone(), level.clone());

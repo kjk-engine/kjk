@@ -146,7 +146,7 @@ fn coop_party_level(
     enemies: &[[f32; 3]],
     mods: Option<Arc<dyn ModHooks>>,
 ) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     for &(npc, pos) in companions {
         let mut ally = ObjectData::unknown(&format!("comp_{npc}"), pos, 0.0);
@@ -786,7 +786,7 @@ fn mod_request_pause_refuses_resume_and_force() {
         }
     }
 
-    let level = Level::arena().with_mods(Some(Arc::new(BadResumeMod {
+    let level = approved_tests::arena().with_mods(Some(Arc::new(BadResumeMod {
         results: Arc::clone(&results),
     })));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("world");
@@ -1507,7 +1507,7 @@ fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
         }
     }
 
-    let level = sim::determinism::proving_ground().with_mods(Some(Arc::new(SwitchMod)));
+    let level = approved_tests::proving_ground().with_mods(Some(Arc::new(SwitchMod)));
     let mut host = SimWorld::new(
         WorldConfig {
             seats: 2,

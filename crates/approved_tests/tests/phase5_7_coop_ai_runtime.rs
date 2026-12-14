@@ -143,7 +143,7 @@ fn ground_nav_world(seats: u8) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     let config = WorldConfig {
         seats,
         sheet: Sheet::dev_soldier(),
@@ -438,7 +438,7 @@ fn three_seats() -> SimWorld {
         seats: 3,
         ..WorldConfig::one_seat()
     };
-    SimWorld::new(config, Level::arena()).expect("a three-seat world")
+    SimWorld::new(config, approved_tests::arena()).expect("a three-seat world")
 }
 
 /// Any seat may resume any pause: a pause called by a guest ends on the host's
@@ -526,7 +526,7 @@ fn any_seat_resumes() {
             seats: 3,
             ..WorldConfig::one_seat()
         },
-        Level::arena().with_mods(Some(Arc::new(AutoPauseMod))),
+        approved_tests::arena().with_mods(Some(Arc::new(AutoPauseMod))),
     )
     .expect("three-seat mod world");
     let mut mtick = 0;
@@ -687,7 +687,7 @@ fn old_unpause_snapshot_loads() {
     assert_eq!(loaded.mod_pause, None);
 
     // Stepping from the loaded snapshot: any seat's Resume (Seat 2) ends the pause.
-    let mut restored = SimWorld::from_snapshot(&loaded, Level::arena()).expect("restores");
+    let mut restored = SimWorld::from_snapshot(&loaded, approved_tests::arena()).expect("restores");
     let after = step_at(
         &mut restored,
         loaded.tick + 1,
@@ -726,7 +726,7 @@ fn ai_style_selector_reaches_get_npc_ai_style() {
     // The proving ground with scripts and one ally placed beside the player.
     // The scripts' step, which takes the party's orders while the game runs,
     // only runs in a level with scripts.
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("the proving ground's module")).clone();
     let mut ally = ObjectData::unknown("probe_ally", [1.5, 0.0, 0.0], 0.0);
     ally.sheet = Some(Sheet::commoner());
@@ -992,7 +992,7 @@ fn pause_policy_resume_from_any_seat() {
             seats: 2,
             ..WorldConfig::one_seat()
         },
-        Level::arena(),
+        approved_tests::arena(),
     )
     .expect("two-seat world");
     let mut tick = 0;

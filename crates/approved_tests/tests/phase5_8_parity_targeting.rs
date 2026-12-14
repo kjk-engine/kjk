@@ -27,7 +27,7 @@ use session::view_rig::{
     GroundHit, PickTarget, Selectable, SelectionFrame, SelectionMemory, classic_click,
     classic_select, creature_menu_point, nearest_head, pick_world, pick_world_held, soles_of,
 };
-use sim::{Level, SimWorld, WorldConfig};
+use sim::{SimWorld, WorldConfig};
 use ui::bus::{BusValue, MODE_ACTIVE_KEY};
 use ui::screens::hud::{FloatHold, any_blocking_at, fit_name, floated};
 use ui::vm::{TargetAction, TargetPoint, TargetView, ViewModel};
@@ -189,7 +189,8 @@ fn the_selection_follows_kotors_passive_selection() {
 /// the middle of its movement box, which stands 0.61 metres higher (R1).
 #[test]
 fn the_name_block_floats_over_the_soles() {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("the arena");
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("the arena");
     let creature = world.snapshot().entities[0];
     assert!(creature.player.is_some(), "the arena's first entity moves");
     let soles = soles_of(&creature);

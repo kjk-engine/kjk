@@ -13,7 +13,7 @@ use script_host::{
 use sim::components::ModComponentTables;
 use sim::hooks::{HookKey, Hooks};
 use sim::kv::{ModKvStore, WorldColdBackend};
-use sim::{Level, SimWorld, SnapshotHash, StepReason, TickInput, WorldConfig};
+use sim::{SimWorld, SnapshotHash, StepReason, TickInput, WorldConfig};
 use sim_core::cold_cx::{
     ColdCx, KvNamespaceSpec, KvSync, KvValue, LEGACY_SCHEMA_VERSION, SaveUpgradeHook,
 };
@@ -400,7 +400,7 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
         });
 
         let mut world =
-            SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("create world");
+            SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("create world");
         world.set_hooks(hooks);
 
         // Seed a legacy key to exercise `on_save_upgrade` (LEGACY -> 2).

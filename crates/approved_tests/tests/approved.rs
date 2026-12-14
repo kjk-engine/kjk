@@ -4447,7 +4447,7 @@ fn conversation(discovery: &vfs::Discovery, module: &str, seconds: u64) -> Vec<S
         sheet: sim::combat::Sheet::dev_soldier(),
         guests: sim::Guests::Avatars,
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan.commit(&mut world).expect("the module installs");
     let rate = sim::TickRate::default();
     let (mut reply, mut answered) = (0, std::collections::BTreeSet::new());
@@ -6182,7 +6182,7 @@ fn saves_round_trip() {
     let root = std::env::temp_dir().join(format!("kjk-saves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
 
-    let level = sim::determinism::proving_ground();
+    let level = approved_tests::proving_ground();
     let mut world = sim::SimWorld::new(Setup::pinned().world, level.clone()).expect("a world");
     walk(&mut world, 300);
     let first = save(&root, &mut world, None);
@@ -6218,7 +6218,7 @@ fn saves_round_trip() {
         wanderers: 0,
         ..Setup::pinned().world
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan().commit(&mut world).expect("it installs");
     let mut talking = None;
     for _ in 0..70 * sim::TICK_HZ {
@@ -8603,8 +8603,8 @@ fn hold_and_resume() {
 #[test]
 fn restore_from_matches_from_snapshot() {
     let setup = sim::determinism::Setup::pinned();
-    let arena = sim::Level::arena();
-    let proving = sim::determinism::proving_ground();
+    let arena = approved_tests::arena();
+    let proving = approved_tests::proving_ground();
     let mut live = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
 
     let step_firing = |world: &mut sim::SimWorld, count: u64| {
@@ -11082,7 +11082,7 @@ object GetFirstPC();
     let catalog = script_ncs::Catalog::parse(catalog_src).expect("catalog");
     let library = sim::script::Library::new(catalog, scripts, sim::script::Talents::default())
         .with_lent_icons(icon_map, canonical);
-    let level = sim::determinism::proving_ground().with_scripts(library);
+    let level = approved_tests::proving_ground().with_scripts(library);
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("sim world");
     let mut tick = 0u64;
     let mut step_once = |world: &mut sim::SimWorld| {
@@ -12374,7 +12374,7 @@ fn streams_survive_a_snapshot() {
     ];
 
     let setup = Setup::pinned();
-    let arena = sim::Level::arena();
+    let arena = approved_tests::arena();
     let base = sim::SimWorld::new(setup.world, arena.clone())
         .expect("an arena world")
         .snapshot();

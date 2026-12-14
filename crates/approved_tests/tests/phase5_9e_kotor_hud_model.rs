@@ -312,7 +312,7 @@ impl ModHooks for StubClassicMode {
 }
 
 fn weapon_swap_level(game: &str, mods: Option<Arc<dyn ModHooks>>) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving module")).clone();
     data.game = game.into();
     data.traps = vec![TrapRow {
@@ -1089,7 +1089,7 @@ mod hud_model_tests {
     #[test]
     fn k1_and_tsl_bar_layouts_and_exact_item_ids_in_hud_model() {
         let lib = sample_library();
-        let mut snapshot = SimWorld::new(WorldConfig::one_seat(), Level::arena())
+        let mut snapshot = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
             .expect("arena world")
             .snapshot();
         let goods = Arc::make_mut(&mut snapshot.goods);

@@ -312,13 +312,13 @@ fn built_schedule_matches_stages() {
     );
     assert_eq!(
         stepping_groups.len(),
-        1,
-        "all 3 stepping stages must share one parent set for once-per-tick evaluation"
+        3,
+        "each of the 3 stepping stages checks `party::stepping` right before it runs"
     );
     assert_eq!(
         zero_dt_groups.len(),
         1,
-        "zero_dt stage must sit in its parent set"
+        "the zero_dt stage checks its own condition"
     );
     assert_eq!(
         action_block_groups.len(),

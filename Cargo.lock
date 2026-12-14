@@ -6649,6 +6649,7 @@ version = "0.0.0"
 dependencies = [
  "asset_odyssey",
  "blake3",
+ "combat_action",
  "edit",
  "eframe",
  "egui 0.37.0",
@@ -6862,6 +6863,7 @@ dependencies = [
  "blake3",
  "bumps",
  "collision",
+ "combat_action",
  "combat_api",
  "combat_rules",
  "fmt_odyssey",
@@ -7189,6 +7191,7 @@ dependencies = [
  "clap",
  "collision",
  "collision_odyssey",
+ "combat_action",
  "console",
  "fmt_ja",
  "fmt_odyssey",

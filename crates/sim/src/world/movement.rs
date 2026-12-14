@@ -630,6 +630,10 @@ pub(super) fn move_actors(
             .unwrap_or(crate::snapshot::ObjectState::GONE)
     };
     bumped.0.clear();
+    let stage_plugins = level.0.stage_plugins();
+    let action_motion = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_motion());
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
@@ -1273,10 +1277,6 @@ pub(super) fn move_actors(
                     || (duels && mine_other.party && their_side.party)
             })
         };
-        let stage_plugins = level.0.stage_plugins();
-        let action_motion = stage_plugins
-            .iter()
-            .find_map(|plugin| plugin.action_motion());
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
             kit: &kit,

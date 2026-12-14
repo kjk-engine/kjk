@@ -180,7 +180,7 @@ impl Step<'_, '_> {
 
     /// What a special costing `percent` of the bar takes from `arms`'
     /// fighter under the Advanced rules, in Stamina: `percent` of its
-    /// maximum (`standing::special_cost`).
+    /// maximum (`duel::special_cost`).
     fn stamina_cost(&self, arms: &Arms, percent: u16) -> i32 {
         duel::special_cost(
             i32::from(percent),

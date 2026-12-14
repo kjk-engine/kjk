@@ -63,7 +63,7 @@ pub(crate) const NEAREST_SIGHT: f32 = 1.0 / UNIT;
 /// a living body of `snapshot` that `me`'s shots stop on
 /// (`sim::Snapshot::shot_stops_on`). A line that meets nothing ends
 /// `sim::combat::weapons::HITSCAN_RANGE` out. The sim sends the player's
-/// bolts from the muzzle to this same point (`sim::world::firing`), so a
+/// bolts from the muzzle to this same point (`combat_action::fire`), so a
 /// barrel aimed at it points where the shots go. The line passes through
 /// party members and neutrals, as the shots do. It starts beside the head,
 /// where the camera stands over the shoulder, so it often grazes a

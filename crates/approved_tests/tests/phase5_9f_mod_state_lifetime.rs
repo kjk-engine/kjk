@@ -200,7 +200,7 @@ fn area_level(
     with_hostile: bool,
     mods: Option<Arc<dyn ModHooks>>,
 ) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving module")).clone();
     data.name = module_name.into();
     data.game = "k1".into();

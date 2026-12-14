@@ -213,7 +213,7 @@ fn arena_ground_nav_world(
     sheet.items[0] = Some(sim::combat::items::Carried { row: 112, count: 3 }); // Medpac
     sheet.items[1] = Some(sim::combat::items::Carried { row: 132, count: 2 }); // Frag grenade
     edit_sheet(&mut sheet);
-    let level = Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Full);
+    let level = approved_tests::arena().with_friendly_fire(sim::combat::FriendlyFire::Full);
     ground_nav_world_on(level, seats, sheet)
 }
 
@@ -233,8 +233,11 @@ fn synthetic_navmesh_world() -> (SimWorld, Arc<GroundNavMod>, SimId) {
         }
     }
     let nav = collision::nav::NavMesh::build(&tris, 0.38);
-    let (world, mod_impl, ids) =
-        ground_nav_world_on(Level::arena().with_nav(nav), 1, Sheet::dev_soldier());
+    let (world, mod_impl, ids) = ground_nav_world_on(
+        approved_tests::arena().with_nav(nav),
+        1,
+        Sheet::dev_soldier(),
+    );
     (world, mod_impl, ids[0])
 }
 
@@ -630,7 +633,7 @@ fn ground_nav_force_leap_ballistic_arc_landing_and_rejection() {
 #[test]
 fn ground_nav_live_mode_switch_preserves_pose_damps_velocity_and_clears_nav() {
     let mod_impl = GroundNavMod::new(true);
-    let level = Level::arena()
+    let level = approved_tests::arena()
         .with_friendly_fire(sim::combat::FriendlyFire::Full)
         .with_mods(Some(Arc::new(ArcGroundNavMod(Arc::clone(&mod_impl)))));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("world");
@@ -1645,7 +1648,7 @@ fn ground_nav_runs_at_the_creaturespeed_table_rate() {
     let mut sheet = Sheet::dev_soldier();
     sheet.weapons = [None, None];
     let (mut world, _mod_impl, ids) =
-        ground_nav_world_on(Level::arena().with_scripts(library), 1, sheet);
+        ground_nav_world_on(approved_tests::arena().with_scripts(library), 1, sheet);
     let mut snap = world.snapshot();
     for t in 2..=12 {
         snap = step_at(&mut world, t, &move_input(Seat(0), 127, 0, 0, 0));
@@ -1940,7 +1943,7 @@ fn ground_nav_goes_round_a_wall_end_when_its_slide_ends() {
         [[x0, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]],
     ];
     let nav = collision::nav::NavMesh::build(&tris, 0.38);
-    let level = Level::arena().with_nav(nav);
+    let level = approved_tests::arena().with_nav(nav);
     let (mut world, _mod_impl, ids) = ground_nav_world_on(level, 1, Sheet::dev_soldier());
     let pc = ids[0];
     let mut world = placed_at(&mut world, &[(pc, [-5.615, -4.255])]);
@@ -2005,7 +2008,7 @@ fn ground_nav_walk_from_a_wall_end_goes_round_a_gap_too_narrow_for_a_body() {
         (LocomotionMode::GroundNav, true),
         (LocomotionMode::JaDefault, false),
     ] {
-        let level = Level::arena().with_nav(nav.clone());
+        let level = approved_tests::arena().with_nav(nav.clone());
         let (mut world, _mod_impl, ids) = ground_nav_world_on(level, 1, Sheet::dev_soldier());
         let pc = ids[0];
         let mut world = placed_at(&mut world, &[(pc, start)]);
@@ -2140,7 +2143,7 @@ fn ground_nav_keyed_walk_goes_round_a_body_near_a_corner() {
     let ticks = 10_000 / u64::from(DT_MS);
     let space = sim::personal_space_of(None);
     for (meets, arrives) in [(true, true), (false, false)] {
-        let level = Level::arena()
+        let level = approved_tests::arena()
             .with_nav(nav.clone())
             .with_friendly_fire(sim::combat::FriendlyFire::Full);
         let (mut world, _mod_impl, ids) = ground_nav_world_on(level, 2, Sheet::dev_soldier());
@@ -2218,8 +2221,11 @@ fn ground_nav_keyed_walk_climbs_a_steep_walkmesh_face() {
         nav.faces.iter().any(|face| face.steep),
         "the rise counts as steep for the action mode's body"
     );
-    let (mut world, _mod_impl, ids) =
-        ground_nav_world_on(Level::arena().with_nav(nav), 1, Sheet::dev_soldier());
+    let (mut world, _mod_impl, ids) = ground_nav_world_on(
+        approved_tests::arena().with_nav(nav),
+        1,
+        Sheet::dev_soldier(),
+    );
     let pc = ids[0];
     let mut world = placed_at(&mut world, &[(pc, [-2.0, 0.0])]);
     let east = move_input_yaw(Seat(0), 0.0, 127, 0, 0, 0);

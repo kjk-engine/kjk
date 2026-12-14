@@ -84,7 +84,7 @@ impl Dice {
     }
 }
 
-/// `attacker`'s weapon in `hand` as the hand holds it (`world::firing`'s
+/// `attacker`'s weapon in `hand` as the hand holds it (`combat_action::fire`'s
 /// `in_hand`, without a battle stim) and `style` swings it.
 fn in_hand(attacker: &Sheet, kit: &Kit, style: Style, hand: u8, game: Game) -> Weapon {
     let mut weapon = forms::weapon(attacker, attacker.held(hand));
