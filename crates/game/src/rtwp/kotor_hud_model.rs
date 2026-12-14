@@ -859,7 +859,7 @@ impl KotorHudModel {
 
     /// Rebuilds the Classic target menu for a bashable door or attackable
     /// placeable: Column 0 holds Bash / Attack + the leader's weapon combat
-    /// feats (queued through `kotor-classic-rtwp` just like creature attacks,
+    /// feats (queued through Classic combat just like creature attacks,
     /// working paused and unpaused), while subsequent columns hold any
     /// non-combat lock actions (Security, TSL Lock Mine) as `EngineChoice`s.
     pub fn rebuild_object_target_cols(

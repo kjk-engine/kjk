@@ -1400,7 +1400,6 @@ crates/combat_rtwp/src/forms_tsl.rs NIMAN  # spells.2da row number for Form VI N
 crates/combat_rtwp/src/forms_tsl.rs SHIEN  # spells.2da row number for Form V Shien
 crates/combat_rtwp/src/forms_tsl.rs SHII_CHO  # spells.2da row number for Form I Shii-Cho
 crates/combat_rtwp/src/forms_tsl.rs SORESU  # spells.2da row number for Form III Soresu
-crates/combat_rtwp/src/lib.rs RULE_KEYS  # ordered list of legacy mod rule key names for RuleBook::mod_number lookup
 crates/combat_rtwp/src/player_pauses.rs MENU_USED  # wire autopause reason tag for Menu Used
 crates/combat_rtwp/src/player_pauses.rs TARGET_CHANGED  # wire autopause reason tag for Target Changed
 crates/combat_rtwp/src/rounds.rs BLOW_FLAG_FIRST_ATTACK  # bit flag in SimCmdDealCombatBlow::flags marking the first attack of a round
