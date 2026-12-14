@@ -156,24 +156,13 @@ pub const SINGLE: usize = 0;
 /// Index of the double-bladed saber in [`SABERS`].
 pub const STAFF: usize = 1;
 
-/// Stand-in length of a single melee weapon blade in JA units.
-pub const MELEE_LENGTH: f32 = ::rules::sabers::blades::MELEE_LENGTH;
-/// Stand-in length of each end of a melee staff in JA units.
-pub const MELEE_STAFF_LENGTH: f32 = ::rules::sabers::blades::MELEE_STAFF_LENGTH;
 /// Maximum age in milliseconds for a blade trail to remain fresh.
 pub const TRAIL_MS: u64 = ::rules::sabers::blades::TRAIL_MS;
 /// Length of a short lightsaber blade as a fraction of a regular blade.
 pub const SHORT_SABER_SHARE: f32 = ::rules::sabers::blades::SHORT_SABER / 100.0;
 
-/// Returns the forward placement push factor per unit of speed under default rules.
 #[inline]
-pub fn push_per_speed(msec: u32) -> f32 {
-    push_per_speed_with_rules(msec, &::rules::DEFAULTS)
-}
-
-/// [`push_per_speed`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn push_per_speed_with_rules(msec: u32, book: &::rules::RuleBook) -> f32 {
+fn push_per_speed_with_rules(msec: u32, book: &::rules::RuleBook) -> f32 {
     book.sabers.blades.push_frames * msec as f32 / 1000.0
 }
 

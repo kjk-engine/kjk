@@ -439,7 +439,7 @@ impl Step<'_, '_> {
     /// open for its full length after attack is let go, until the block
     /// ends. A new press opens a new full window. Held
     /// while running, without walk or attack, it blocks only with the
-    /// running block's points in the meter (`duel::runs_blocking`).
+    /// running block's points in the meter (`duel_rules::runs_blocking`).
     fn duel_block(&mut self, arms: &mut Arms, blade: Blade) {
         let now = self.time_ms;
         let fighter = &*arms.fighter;
@@ -459,7 +459,7 @@ impl Step<'_, '_> {
             || current.attack()
             || current.kick()
             || roll_playing(self.ps, self.ps.legs.anim)
-            || fighter.hp <= duel::LAST_HEALTH
+            || fighter.hp <= duel_rules::LAST_HEALTH
             || self.cmd.buttons & others != 0;
         let hold = duel_rules::Hold {
             blade: saber.thrown.is_none(),
@@ -474,7 +474,7 @@ impl Step<'_, '_> {
             && !(blade.saber && self.dark(arms))
             && self.cmd.holds & holds::BLOCK != 0
             && duel_rules::can_hold_with_rules(&hold, self.rules)
-            && (attack || !running || duel::runs_blocking_with_rules(hold.meter, self.rules));
+            && (attack || !running || duel_rules::runs_blocking_with_rules(hold.meter, self.rules));
         if valid && !arms.fighter.saber.on {
             self.light(arms);
         }
@@ -1450,7 +1450,7 @@ impl Step<'_, '_> {
             return true;
         }
         matches!(style, Some(Style::Fast | Style::Tavion))
-            && sim_world::combat::pace::RANK >= sim_world::combat::pace::FENCER
+            && crate::mind::pace::RANK >= crate::mind::pace::FENCER
             && Self::roll(arms, 0, 1) != 0
     }
 

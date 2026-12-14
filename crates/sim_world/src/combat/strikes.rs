@@ -34,7 +34,7 @@ pub fn strike_reach_with_rules(
 /// How far a humanoid's punch reaches in JA units from its personal space in
 /// metres.
 #[inline]
-pub fn punch_reach(personal_space: f32) -> f32 {
+fn punch_reach(personal_space: f32) -> f32 {
     punch_reach_with_rules(personal_space, &rules::DEFAULTS)
 }
 

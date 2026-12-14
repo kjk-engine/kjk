@@ -216,7 +216,7 @@ crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (
 crates/sim_world/src/combat/pace.rs ALL  # every stage of a charge in wire order, a list (an enum's values)
 crates/combat_action/src/mind/pace.rs BACK  # an index into Pace::holds
 crates/combat_action/src/mind/pace.rs CENTRE  # an index into Pace::holds
-crates/sim_world/src/combat/pace.rs FENCER  # the game's rank number of a fencer
+crates/combat_action/src/mind/pace.rs FENCER  # the game's rank number of a fencer
 crates/combat_action/src/mind/pace.rs FORWARD  # an index into Pace::holds
 crates/combat_action/src/mind/pace.rs LEFT  # an index into Pace::holds
 crates/combat_action/src/mind/pace.rs LIEUTENANT  # the game's rank number of a lieutenant
@@ -868,7 +868,7 @@ crates/combat_action/src/sabers/duel.rs ASIDE  # a table of moves (game facts: t
 crates/combat_action/src/sabers/duel.rs BOUNCES  # a table of moves (game facts: an attack's bounces)
 crates/combat_action/src/sabers/duel.rs STAGGERS  # a table of moves (game facts: the heavy staggers)
 crates/combat_action/src/sabers/duel.rs STUMBLES  # a table of animation ids (the stumbles)
-crates/sim_world/src/saber/duel.rs LAST_HEALTH  # a unit: one hit point, in the hundredths health is kept in
+crates/combat_action/src/sabers/duel_rules.rs LAST_HEALTH  # a unit: one hit point, in the hundredths health is kept in
 crates/sim_world/src/skeleton/stance.rs GAITS  # a table of animation names (a lit blade's runs and backward walks)
 crates/sim_world/src/skeleton/stance.rs JA_PARRY  # the played-sequence number of JA's first parry
 crates/sim_world/src/skeleton/stance.rs MAX_SETS  # a format's size: a fighter's stance set is a u8, and 0 is no set
