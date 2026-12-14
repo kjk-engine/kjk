@@ -646,22 +646,27 @@ impl SaberMove for WasmSaberMove {
     }
 }
 
+struct ActionCall<'a> {
+    ctx: &'a ActionCtx,
+    payload: &'a [u8],
+    comp_rows: &'a [CompRowRef<'a>],
+}
+
 fn invoke_mod_action(
     handle: &GuestHandle,
     mod_index: u32,
-    ctx: &ActionCtx,
-    payload: &[u8],
-    comp_rows: &[CompRowRef<'_>],
+    call: ActionCall<'_>,
     out: &mut EffectCmds,
     comp_writes: &mut Vec<CompWrite>,
     host: Option<&mut dyn SimV7Host>,
 ) -> bool {
     const CTX: usize = size_of::<ActionCtx>();
-    let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+    let slice = &call.payload[..call.payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
     let ctx = ActionCtx {
         payload_len: slice.len() as u16,
-        ..*ctx
+        ..*call.ctx
     };
+    let comp_rows = call.comp_rows;
     let payload_padded = align4(slice.len());
     let base_in_len = CTX + payload_padded;
     let base_out_len = out.size();
@@ -755,9 +760,11 @@ impl WasmModAction {
         let _ = invoke_mod_action(
             &self.handle,
             self.mod_index,
-            ctx,
-            payload,
-            comp_rows,
+            ActionCall {
+                ctx,
+                payload,
+                comp_rows,
+            },
             out,
             comp_writes,
             host,
@@ -1063,9 +1070,11 @@ impl combat_api::CombatMode for WasmCombatMode {
             invoke_mod_action(
                 handle,
                 self.mod_index,
-                &action_ctx,
-                &payload,
-                &comp_rows,
+                ActionCall {
+                    ctx: &action_ctx,
+                    payload: &payload,
+                    comp_rows: &comp_rows,
+                },
                 &mut out,
                 &mut comp_writes,
                 Some(&mut bridge),
