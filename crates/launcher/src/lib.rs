@@ -3,7 +3,7 @@
 //! it plays is the game's (`kjk_game`, `crates/game`). The library has two
 //! other doors, both for the approved tests: [`rig_measure`], the skeleton
 //! probes' measures without a window (`timeline_jolt_ceilings`), and
-//! `probes` (with the `probes` feature, on by default), the grass's, the
+//! `probes` (with the `probes` feature, off by default), the grass's, the
 //! weather's and the emitters' checks.
 
 // `outln!`, the game's `println!` for piped output.

@@ -1,7 +1,7 @@
 //! The verbs that check and measure rather than play (`kjk sim`,
 //! `kjk collision`, `kjk combat`, `kjk script`, ...): the `probes`
-//! feature, on by default. A build without it (`--no-default-features`)
-//! is the game alone.
+//! feature, off by default (`cargo kjk-probes` builds it). The default
+//! build has the `checks` verbs only (`kjk chain`, `kjk playthrough`).
 
 use std::process::ExitCode;
 

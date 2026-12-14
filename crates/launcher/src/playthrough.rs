@@ -134,8 +134,11 @@ struct StoryCheck;
 #[cfg(not(feature = "probes"))]
 impl StoryCheck {
     fn asked(_installer: &Installer, _game: Game, _module: String) -> Option<Self> {
+        // A story check asked of a build without it fails at once, so that
+        // an unrun check never looks like a pass.
         if std::env::var_os("KJK_SCENE_CHECK").is_some() {
-            eprintln!("story check: KJK_SCENE_CHECK requires --features probes");
+            eprintln!("story check: KJK_SCENE_CHECK needs a build with --features probes");
+            std::process::exit(2);
         }
         None
     }

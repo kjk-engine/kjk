@@ -993,10 +993,12 @@ anims!(
 );
 
 impl Anim {
+    #[inline]
     pub fn index(self) -> u16 {
         self as u16
     }
 
+    #[inline]
     pub fn from_index(index: u16) -> Option<Anim> {
         Anim::ALL.get(usize::from(index)).copied()
     }
@@ -1009,6 +1011,7 @@ impl Anim {
     }
 
     /// `offset` places further in the list (slope stances step so).
+    #[inline]
     pub fn offset(self, offset: i32) -> Anim {
         let index = i32::from(self.index()) + offset;
         u16::try_from(index)
@@ -1017,6 +1020,7 @@ impl Anim {
             .unwrap_or(self)
     }
 
+    #[inline]
     pub fn between(self, first: Anim, last: Anim) -> bool {
         (first..=last).contains(&self)
     }
@@ -1050,11 +1054,13 @@ impl AnimInfo {
         looping: false,
     };
 
+    #[inline]
     pub fn missing(&self) -> bool {
         self.first_frame == 0 && self.frames == 0
     }
 
     /// A held animation's timer: every frame's time.
+    #[inline]
     pub fn length_ms(&self) -> i32 {
         self.frames * self.frame_lerp.abs()
     }
@@ -1062,6 +1068,7 @@ impl AnimInfo {
     /// A saber move's held timer at `speed`: every frame but the first,
     /// shortened by the whole milliseconds `speed` saves (not divided by
     /// it: QUIRKS.md Q-0008), less one; one frame when that leaves nothing.
+    #[inline]
     pub fn move_hold_ms(&self, speed: f32) -> i32 {
         let frame = self.frame_lerp.abs();
         let hold = (self.frames - 1) * frame;
@@ -1107,6 +1114,7 @@ impl AnimTable {
     }
 
     /// The stance sets, if the level has any.
+    #[inline]
     pub fn stances(&self) -> Option<&StanceSets> {
         self.stances.as_deref()
     }
@@ -1130,6 +1138,7 @@ impl AnimTable {
 
     /// The skeleton, if the host had it: without one no blade has a place,
     /// so blades hit, block and clash nothing (runs without JA's data).
+    #[inline]
     pub fn skeleton(&self) -> Option<&SkeletonData> {
         self.skeleton.as_deref()
     }
@@ -1148,6 +1157,7 @@ impl AnimTable {
         })
     }
 
+    #[inline]
     pub fn get(&self, anim: Anim) -> &AnimInfo {
         &self.infos[usize::from(anim.index())]
     }
@@ -1612,11 +1622,13 @@ fn spinning_set() -> AnimSet {
 }
 
 /// One of the four rolls (not the roll's stab).
+#[inline]
 pub fn is_roll(anim: Anim) -> bool {
     matches!(anim, BOTH_ROLL_B | BOTH_ROLL_F | BOTH_ROLL_L | BOTH_ROLL_R)
 }
 
 /// One of the cartwheels: the arials and the staff's butterflies.
+#[inline]
 pub fn is_cartwheel(anim: Anim) -> bool {
     matches!(
         anim,
@@ -1625,11 +1637,13 @@ pub fn is_cartwheel(anim: Anim) -> bool {
 }
 
 /// `anim` is a roll and the legs' timer still runs.
+#[inline]
 pub fn roll_playing(ps: &MotionState, anim: Anim) -> bool {
     is_roll(anim) && ps.legs.timer > 0
 }
 
 /// `anim` is a roll and the legs' timer has run out.
+#[inline]
 pub fn roll_spent(ps: &MotionState, anim: Anim) -> bool {
     is_roll(anim) && ps.legs.timer < 1
 }
@@ -1640,20 +1654,24 @@ pub fn is_run(anim: Anim) -> bool {
     FAMILIES.running.has(anim)
 }
 
+#[inline]
 pub fn is_landing(anim: Anim) -> bool {
     FAMILIES.landing.has(anim)
 }
 
 /// One of the slope stances.
+#[inline]
 pub fn is_slope_stance(anim: Anim) -> bool {
     FAMILIES.slope.has(anim)
 }
 
 /// Lying knocked down, or getting up.
+#[inline]
 pub fn is_knockdown(anim: Anim) -> bool {
     FAMILIES.knockdown.has(anim)
 }
 
+#[inline]
 pub fn is_kick(anim: Anim) -> bool {
     FAMILIES.kicking.has(anim)
 }
@@ -1677,10 +1695,12 @@ pub fn clip_speed_with_rules(anim: Anim, rules: &rules::RuleBook) -> f32 {
 /// A grab's animation (`world::grapples`): the reach, the miss, a
 /// finisher on either side, or the victim's flight (JA's grapple moves,
 /// bg_panimate.c:695).
+#[inline]
 pub fn is_grapple(anim: Anim) -> bool {
     anim.between(BOTH_KYLE_GRAB, BOTH_PLAYER_PA_3_FLY)
 }
 
+#[inline]
 pub fn is_kata(anim: Anim) -> bool {
     FAMILIES.kata.has(anim)
 }
@@ -1692,28 +1712,34 @@ pub fn in_special_jump(anim: Anim) -> bool {
 }
 
 /// A flip, or one of the two leaping attacks.
+#[inline]
 pub fn is_leap(anim: Anim) -> bool {
     FAMILIES.special_jump.has(anim)
 }
 
+#[inline]
 pub fn is_flip(anim: Anim) -> bool {
     FAMILIES.flipping.has(anim)
 }
 
+#[inline]
 pub fn is_jump(anim: Anim) -> bool {
     FAMILIES.jumping.has(anim)
 }
 
 /// The animation of a special attack, but the arials and cartwheels.
+#[inline]
 pub fn is_special_move(anim: Anim) -> bool {
     FAMILIES.special_attack.has(anim)
 }
 
+#[inline]
 pub fn is_spin(anim: Anim) -> bool {
     FAMILIES.spinning.has(anim)
 }
 
 /// One of the lit saber stances.
+#[inline]
 pub fn is_lit_stance(anim: Anim) -> bool {
     matches!(
         anim,
@@ -1730,12 +1756,14 @@ pub fn is_lit_stance(anim: Anim) -> bool {
 /// Whether `anim` is a saber swing, transition, start, return, bounce,
 /// deflection, or guard animation in any style group (including appended
 /// Desann and Tavion groups).
+#[inline]
 pub fn is_saber_swing_anim(anim: Anim) -> bool {
     anim.between(BOTH_A1_T__B_, BOTH_H1_S1_BR)
         || anim.between(BOTH_A4_T__B_, BOTH_D4_B____)
         || anim.between(BOTH_A5_T__B_, BOTH_D5_B____)
 }
 
+#[inline]
 pub fn standing(anim: Anim) -> bool {
     matches!(
         anim,

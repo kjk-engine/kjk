@@ -1412,11 +1412,11 @@ impl SimWorld {
             input.iter().map(|(seat, command)| (seat, *command)),
             input.views(),
         );
-        let has_components = !self
+        let tracked = !self
             .world
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
-        self.world.resource_mut::<DespawnedIds>().track = has_components;
+        self.world.resource_mut::<DespawnedIds>().track = tracked;
         self.schedule.run(&mut self.world);
         // Drop component rows for despawned entities at the end of every step
         // (rather than inside `snapshot()`) so `advance_only` and `step` keep
@@ -1426,6 +1426,13 @@ impl SimWorld {
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
         if has_components {
+            // The tables were empty when the step began, so no despawn was
+            // recorded during it. A mode may have written rows mid-step for
+            // an entity that a later stage despawned, so every row is checked
+            // against the living entities this once.
+            if !tracked {
+                self.needs_full_prune = true;
+            }
             let mut despawned = std::mem::take(&mut self.world.resource_mut::<DespawnedIds>().ids);
             if self.needs_full_prune {
                 self.live_ids_scratch.clear();
