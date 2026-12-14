@@ -47,7 +47,7 @@ pub struct Level {
     /// in its digest: a recording or a save compares the profile's digest
     /// on its own (`Recording::profile`).
     pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
-    /// Native combat modes available to worlds built in this level
+    /// Built-in and profile combat modes available to worlds built in this level
     /// (`with_combat_modes`).
     pub(super) combat_modes: combat_api::CombatModeRegistry,
     /// Explicit stage plugins for worlds built in this level
@@ -182,8 +182,8 @@ impl Level {
     }
 
     /// This level with the mods of the profile it was built with. Every
-    /// world built in it starts with the hooks `mods` makes and any native
-    /// combat modes the profile provides.
+    /// world built in it starts with the hooks `mods` makes and any combat
+    /// modes the profile provides.
     pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
         let base_modes = match &self.mods {
             Some(old) => self.combat_modes.without_entries_from(&old.combat_modes()),
@@ -213,7 +213,7 @@ impl Level {
         }
     }
 
-    /// Native combat modes available to worlds built in this level.
+    /// Built-in and profile combat modes available to worlds built in this level.
     pub fn combat_modes(&self) -> &combat_api::CombatModeRegistry {
         &self.combat_modes
     }
@@ -244,7 +244,7 @@ impl Level {
         }
     }
 
-    /// Whether this level and `other` hold the same native combat mode list.
+    /// Whether this level and `other` have the same combat mode list.
     pub fn same_combat_modes(&self, other: &Level) -> bool {
         self.combat_modes.same_as(&other.combat_modes)
     }

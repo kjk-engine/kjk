@@ -1487,7 +1487,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         if let (Some(campaign), Some(mut ui)) =
             (campaign, app.get_resource_mut::<crate::ui_view::Ui>())
         {
-            ui.combat_modes = level.combat_modes().clone();
+            ui.combat_modes = level.combat_modes().builtin_only();
             crate::runtime::set_campaign_with_profile(&mut ui, campaign, view_profile.as_deref());
         }
         let player = matches!(driver, Driver::Player(_));

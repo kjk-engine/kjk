@@ -450,6 +450,12 @@ pub fn combat_options_view_with_modes(
     let mut modes = Vec::new();
     let mut mod_settings = Vec::new();
     for entry in combat_modes.entries() {
+        if !entry
+            .mod_index_u16()
+            .is_some_and(sim::hooks::is_builtin_index)
+        {
+            continue;
+        }
         let desc = entry.description();
         let mod_id = desc.id.to_ascii_lowercase();
         if desc.switchable {
