@@ -10466,7 +10466,7 @@ fn program_image(bytes: &[u8]) -> Result<(original_find::Image<'_>, bool), Strin
     }
 }
 
-const PREPASS_READERS: [(&str, &str); 17] = [
+const PREPASS_READERS: [(&str, &str); 18] = [
     (
         "detail_normals.rs",
         "The main pass's shading normal target exists only in a view that already has the normal prepass, so it declares nothing. `detail_normals::main_pass` reads the normal prepass texture only when `KJK_PASS_TIMES` times the main opaque pass, to start the pass's timer after the prepass. The target takes its size from the view's main texture.",
@@ -10530,6 +10530,10 @@ const PREPASS_READERS: [(&str, &str); 17] = [
     (
         "rain_fall.wesl",
         "A raindrop reads the depth and the normals round it for the light of the surfaces near it, only when the view has those prepasses (`DEPTH_PREPASS`, `NORMAL_PREPASS`). It declares nothing. While rain falls, `rain_splashes::mark` declares both on the camera that draws it.",
+    ),
+    (
+        "grass.wesl",
+        "The Ultra grass's contact shadows read the depth, only when the view has a depth prepass (`DEPTH_PREPASS`). It declares nothing, and without that prepass the grass has no contact shadows.",
     ),
     (
         "frame_gen/render.rs",
