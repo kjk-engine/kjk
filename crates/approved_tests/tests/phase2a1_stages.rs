@@ -240,9 +240,7 @@ fn built_schedule_matches_stages() {
                 Some(group) => {
                     stepping_groups.insert(group);
                 }
-                None => wrong.push(format!(
-                    "system {at} ({id}) is not in a stepping set"
-                )),
+                None => wrong.push(format!("system {at} ({id}) is not in a stepping set")),
             }
         }
         if expect_zero_dt {
