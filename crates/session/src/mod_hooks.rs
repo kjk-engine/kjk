@@ -1568,7 +1568,7 @@ impl ModHooks for ProfileMods {
     fn combat_modes(&self) -> combat_api::CombatModeRegistry {
         #[cfg(feature = "wasm-mods")]
         {
-            use sim::hooks::wasm::{EXPORT_COMBAT_TICK, EXPORT_ON_MODE_CHANGE};
+            use sim::hooks::wasm::{EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_ON_MODE_CHANGE};
             let mut builder = combat_api::CombatModeRegistry::builder();
             for module in &self.modules {
                 let tick_priority = module
@@ -1581,10 +1581,24 @@ impl ModHooks for ProfileMods {
                     .iter()
                     .find(|(export, _)| export == EXPORT_ON_MODE_CHANGE)
                     .map(|(_, priority)| *priority);
-                if tick_priority.is_none() && mode_change_priority.is_none() {
+                let action_priority = module
+                    .hooks
+                    .iter()
+                    .find(|(export, _)| export == EXPORT_ACTION)
+                    .map(|(_, priority)| *priority);
+                let mod_index = module.load_index;
+                let spec = self
+                    .sim_modes
+                    .iter()
+                    .find(|spec| u32::from(spec.mod_index) == mod_index);
+                let replaces_items_combat =
+                    spec.is_some_and(|spec| spec.caps.contains(ModeCaps::ITEMS_COMBAT));
+                if tick_priority.is_none()
+                    && mode_change_priority.is_none()
+                    && !(action_priority.is_some() && replaces_items_combat)
+                {
                     continue;
                 }
-                let mod_index = module.load_index;
                 let id = self
                     .mod_ids
                     .get(&mod_index)
@@ -1596,21 +1610,35 @@ impl ModHooks for ProfileMods {
                     .find(|record| record.id == id)
                     .map_or_else(String::new, |record| record.version.clone());
                 let mut description = combat_api::ModeDescription::new(id, version);
-                if let Some(spec) = self
-                    .sim_modes
-                    .iter()
-                    .find(|spec| u32::from(spec.mod_index) == mod_index)
-                {
+                if let Some(spec) = spec {
                     description = description
                         .with_caps(spec.caps)
                         .with_ground_nav(spec.ground_nav)
                         .with_switchable(spec.switchable);
                 }
+                for comp in self
+                    .components
+                    .iter()
+                    .filter(|comp| comp.mod_index == mod_index)
+                {
+                    let lifetime = self
+                        .component_lifetimes
+                        .get(&(mod_index, comp.local_index))
+                        .copied()
+                        .unwrap_or(ComponentLifetime::Entity);
+                    description = description.with_component(combat_api::ModeComponentSpec {
+                        component_id: comp.component_id.clone(),
+                        local_index: comp.local_index,
+                        size: comp.size,
+                        sync: comp.sync,
+                        lifetime,
+                    });
+                }
                 let priority = match (tick_priority, mode_change_priority) {
                     (Some(a), Some(b)) => a.min(b),
                     (Some(a), None) => a,
                     (None, Some(b)) => b,
-                    (None, None) => 0,
+                    (None, None) => action_priority.unwrap_or(0),
                 };
                 let key = HookKey {
                     priority,
@@ -1620,14 +1648,18 @@ impl ModHooks for ProfileMods {
                 let compiled = std::sync::Arc::clone(&module.compiled);
                 let has_combat_tick = tick_priority.is_some();
                 let has_mode_change = mode_change_priority.is_some();
+                let has_action = action_priority.is_some();
                 let _ = builder.register(key, move || match compiled.guest() {
-                    Ok(guest) => Box::new(wasm_host::WasmCombatMode::new(
-                        wasm_host::GuestHandle::new(guest),
-                        mod_index,
-                        description.clone(),
-                        has_combat_tick,
-                        has_mode_change,
-                    )),
+                    Ok(guest) => Box::new(
+                        wasm_host::WasmCombatMode::new(
+                            wasm_host::GuestHandle::new(guest),
+                            mod_index,
+                            description.clone(),
+                            has_combat_tick,
+                            has_mode_change,
+                        )
+                        .with_action(has_action),
+                    ),
                     Err(fault) => {
                         eprintln!("{fault}. The mod's combat mode is left out of this world.");
                         Box::new(wasm_host::WasmCombatMode::disabled(description.clone()))

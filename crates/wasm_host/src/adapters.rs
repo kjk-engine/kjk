@@ -697,6 +697,102 @@ impl SaberMove for WasmSaberMove {
     }
 }
 
+fn invoke_mod_action(
+    handle: &GuestHandle,
+    mod_index: u32,
+    ctx: &ActionCtx,
+    payload: &[u8],
+    comp_rows: &[CompRowRef<'_>],
+    out: &mut EffectCmds,
+    comp_writes: &mut Vec<CompWrite>,
+    host: Option<&mut dyn SimV7Host>,
+) -> bool {
+    const CTX: usize = size_of::<ActionCtx>();
+    let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+    let ctx = ActionCtx {
+        payload_len: slice.len() as u16,
+        ..*ctx
+    };
+    let payload_padded = align4(slice.len());
+    let base_in_len = CTX + payload_padded;
+    let base_out_len = out.size();
+    let result = handle.with(|guest| {
+        let v4 = guest.abi_version() >= 4;
+        let v5 = guest.abi_version() >= 5;
+        let v7 = guest.abi_version() >= 7;
+        let (comp_count, comp_bytes) = if !v5 || comp_rows.is_empty() {
+            (0, 0)
+        } else {
+            let comp_budget = IO_BYTES
+                .saturating_sub(base_in_len + base_out_len + 512 + NOTICE_TRAILER_RESERVE + 16)
+                .min(1024);
+            pack_comp_rows(comp_rows, comp_budget)
+        };
+        let in_len = if comp_count > 0 {
+            base_in_len + comp_bytes
+        } else {
+            CTX + slice.len()
+        };
+        let out_avail = IO_BYTES.saturating_sub(output_offset(in_len));
+        let trailer_cap = if v5 {
+            512 + NOTICE_TRAILER_RESERVE
+        } else if v4 {
+            NOTICE_TRAILER_RESERVE
+        } else {
+            0
+        };
+        let output_len = out_avail.min(base_out_len + trailer_cap).max(base_out_len);
+        let write_fn = |input: &mut [u8], output: &mut [u8]| {
+            ctx.put(&mut input[..CTX]);
+            input[CTX..CTX + slice.len()].copy_from_slice(slice);
+            if comp_count > 0 {
+                write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
+            }
+            out.put(&mut output[..base_out_len]);
+        };
+        let read_fn = |output: &[u8]| {
+            let written = EffectCmds::take(&output[..base_out_len]);
+            if !written.valid() {
+                return Err(format!(
+                    "`{}` wrote a list longer than its limit",
+                    HOOK_EXPORTS[hook::ACTION]
+                ));
+            }
+            let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
+                parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            Ok((written, parsed_writes, parsed_notices))
+        };
+        if v7 && let Some(v7_host) = host {
+            guest.call_at_v7(
+                hook::ACTION,
+                mod_index,
+                v7_host,
+                in_len,
+                output_len,
+                write_fn,
+                read_fn,
+            )
+        } else {
+            guest.call_at(hook::ACTION, in_len, output_len, write_fn, read_fn)
+        }
+    });
+    match result {
+        Ok((written, parsed_writes, parsed_notices)) => {
+            *out = written.settled();
+            comp_writes.extend(parsed_writes);
+            handle.record_notices(parsed_notices);
+            true
+        }
+        Err(fault) => {
+            handle.report(fault);
+            false
+        }
+    }
+}
+
 impl WasmModAction {
     fn invoke_action(
         &self,
@@ -707,87 +803,16 @@ impl WasmModAction {
         comp_writes: &mut Vec<CompWrite>,
         host: Option<&mut dyn SimV7Host>,
     ) {
-        const CTX: usize = size_of::<ActionCtx>();
-        let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
-        let ctx = ActionCtx {
-            payload_len: slice.len() as u16,
-            ..*ctx
-        };
-        let payload_padded = align4(slice.len());
-        let base_in_len = CTX + payload_padded;
-        let base_out_len = out.size();
-        let mod_index = self.mod_index;
-        let result = self.handle.with(|guest| {
-            let v4 = guest.abi_version() >= 4;
-            let v5 = guest.abi_version() >= 5;
-            let v7 = guest.abi_version() >= 7;
-            let (comp_count, comp_bytes) = if !v5 || comp_rows.is_empty() {
-                (0, 0)
-            } else {
-                let comp_budget = IO_BYTES
-                    .saturating_sub(base_in_len + base_out_len + 512 + NOTICE_TRAILER_RESERVE + 16)
-                    .min(1024);
-                pack_comp_rows(comp_rows, comp_budget)
-            };
-            let in_len = if comp_count > 0 {
-                base_in_len + comp_bytes
-            } else {
-                CTX + slice.len()
-            };
-            let out_avail = IO_BYTES.saturating_sub(output_offset(in_len));
-            let trailer_cap = if v5 {
-                512 + NOTICE_TRAILER_RESERVE
-            } else if v4 {
-                NOTICE_TRAILER_RESERVE
-            } else {
-                0
-            };
-            let output_len = out_avail.min(base_out_len + trailer_cap).max(base_out_len);
-            let write_fn = |input: &mut [u8], output: &mut [u8]| {
-                ctx.put(&mut input[..CTX]);
-                input[CTX..CTX + slice.len()].copy_from_slice(slice);
-                if comp_count > 0 {
-                    write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
-                }
-                out.put(&mut output[..base_out_len]);
-            };
-            let read_fn = |output: &[u8]| {
-                let written = EffectCmds::take(&output[..base_out_len]);
-                if !written.valid() {
-                    return Err(format!(
-                        "`{}` wrote a list longer than its limit",
-                        HOOK_EXPORTS[hook::ACTION]
-                    ));
-                }
-                let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
-                    parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
-                } else {
-                    (Vec::new(), Vec::new())
-                };
-                Ok((written, parsed_writes, parsed_notices))
-            };
-            if v7 && let Some(v7_host) = host {
-                guest.call_at_v7(
-                    hook::ACTION,
-                    mod_index,
-                    v7_host,
-                    in_len,
-                    output_len,
-                    write_fn,
-                    read_fn,
-                )
-            } else {
-                guest.call_at(hook::ACTION, in_len, output_len, write_fn, read_fn)
-            }
-        });
-        match result {
-            Ok((written, parsed_writes, parsed_notices)) => {
-                *out = written.settled();
-                comp_writes.extend(parsed_writes);
-                self.handle.record_notices(parsed_notices);
-            }
-            Err(fault) => self.handle.report(fault),
-        }
+        let _ = invoke_mod_action(
+            &self.handle,
+            self.mod_index,
+            ctx,
+            payload,
+            comp_rows,
+            out,
+            comp_writes,
+            host,
+        );
     }
 }
 
@@ -978,6 +1003,11 @@ impl SimV7Host for CombatWorldSimV7Bridge<'_> {
     }
 }
 
+/// Input tag for fixed 14-byte `use_consumable` payloads sent to `kjk_on_action`.
+const WASM_USE_CONSUMABLE_TAG: u16 = 14;
+/// Flag bit marking a consumable used from the inventory screen.
+const WASM_USE_CONSUMABLE_FREE: u8 = 1 << 0;
+
 /// A [`combat_api::CombatMode`] adapter wrapping a WASM Sim ABI v7 module.
 ///
 /// Each call translates the simulation's [`combat_api::CombatWorld`] into the
@@ -989,6 +1019,7 @@ pub struct WasmCombatMode {
     description: combat_api::ModeDescription,
     has_combat_tick: bool,
     has_mode_change: bool,
+    has_action: bool,
 }
 
 impl WasmCombatMode {
@@ -1001,13 +1032,21 @@ impl WasmCombatMode {
         has_combat_tick: bool,
         has_mode_change: bool,
     ) -> Self {
+        let has_action = handle.with(|guest| guest.has_hook(HOOK_EXPORTS[hook::ACTION]));
         Self {
             handle: Some(handle),
             mod_index,
             description,
             has_combat_tick,
             has_mode_change,
+            has_action,
         }
+    }
+
+    /// Sets whether this mode forwards combat item use to `kjk_on_action`.
+    pub fn with_action(mut self, has_action: bool) -> Self {
+        self.has_action = has_action;
+        self
     }
 
     /// Creates a disabled placeholder mode when guest instantiation fails.
@@ -1018,6 +1057,7 @@ impl WasmCombatMode {
             description,
             has_combat_tick: false,
             has_mode_change: false,
+            has_action: false,
         }
     }
 }
@@ -1042,6 +1082,79 @@ impl combat_api::CombatMode for WasmCombatMode {
         if let Err(fault) = result {
             handle.report(fault);
         }
+    }
+
+    fn on_use_item(
+        &mut self,
+        ctx: &ActionCtx,
+        item: combat_api::UseItemRequest,
+        world: &mut dyn combat_api::CombatWorld,
+    ) -> bool {
+        if !self.has_action {
+            return false;
+        }
+        let Some(handle) = &self.handle else {
+            return false;
+        };
+        let mut payload = [0u8; 14];
+        payload[0] = item.kind;
+        payload[1] = WASM_USE_CONSUMABLE_FREE;
+        payload[2..6].copy_from_slice(&item.target.to_le_bytes());
+        payload[6..10].copy_from_slice(&item.item_id.to_le_bytes());
+        payload[10..14].copy_from_slice(&item.actor.to_le_bytes());
+        let action_ctx = ActionCtx {
+            tag: WASM_USE_CONSUMABLE_TAG,
+            payload_len: payload.len() as u16,
+            ..*ctx
+        };
+        let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+        for comp in &self.description.components {
+            for &eid in &[ctx.actor, ctx.target] {
+                if eid == mod_abi::NO_ID || (eid == ctx.target && ctx.target == ctx.actor) {
+                    continue;
+                }
+                if let Ok(Some(bytes)) = world.read_component_bytes(eid, comp.local_index) {
+                    owned_rows.push((eid, comp.local_index, bytes.to_vec()));
+                }
+            }
+        }
+        let comp_rows: Vec<CompRowRef<'_>> = owned_rows
+            .iter()
+            .map(|(entity, comp_index, bytes)| CompRowRef {
+                entity: *entity,
+                comp_index: *comp_index,
+                bytes: bytes.as_slice(),
+            })
+            .collect();
+        let mut out = EffectCmds::default();
+        let mut comp_writes = Vec::new();
+        let handled = {
+            let mut bridge = CombatWorldSimV7Bridge {
+                world,
+                mod_index: self.mod_index,
+            };
+            invoke_mod_action(
+                handle,
+                self.mod_index,
+                &action_ctx,
+                &payload,
+                &comp_rows,
+                &mut out,
+                &mut comp_writes,
+                Some(&mut bridge),
+            )
+        };
+        for write in &comp_writes {
+            match write {
+                CompWrite::Set { comp_index, bytes } => {
+                    let _ = world.write_component_bytes(ctx.actor, *comp_index, bytes);
+                }
+                CompWrite::Remove { comp_index } => {
+                    let _ = world.remove_component(ctx.actor, *comp_index);
+                }
+            }
+        }
+        handled
     }
 
     fn on_mode_change(
