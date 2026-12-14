@@ -584,31 +584,41 @@ The relief, the sheen and the back were measured the same way (2026-12-13, again
 
 ### Fronds and leaves that sway on their own, 2026-12-14
 
-Built on the branch `remaster/flora-sway`. A plant drawn as a real mesh used to sway as one rigid piece. Its whole shape slid sideways with the wind, at its top by up to the wind's strength times the grass's quad size, so a fern or a broad-leaved plant slid about on the ground. Each frond and each leaf now moves on its own, and the plant stays rooted.
+Built on the branch `remaster/flora-sway`. A plant drawn as a real mesh used to sway as one rigid piece. Its whole shape slid sideways with the wind, so a fern or a broad-leaved plant slid about on the ground. Each frond and each leaf now moves on its own, and the plant stays rooted.
 
-The engine finds the fronds when the kind is built. A connected part of the mesh is one frond. Two corners belong to one part when they are corners of one triangle or the same point of the OBJ file. Fronds that only touch, as at a fern's root, stay apart. A part whose lowest point stands higher than 12% of the plant's height floats, such as a calathea's leaf blade, which Poly Haven's mesh keeps apart from its stem. A floating part joins the part nearest to it, so the blade moves with its stem. A frond's root is its lowest point. Each vertex then keeps four numbers: a number from 0 to 1 that all the frond's vertices share, how far along the frond it is (its distance from the root against the frond's farthest point), how much it flutters, and the frond's length. A vertex flutters more toward the tip and the further it lies from the frond's middle line. The middle line runs through the mean point of each eighth of the frond's length. The root does not flutter.
+The engine finds the fronds when the kind is built. A connected part of the mesh is one frond. Two corners belong to one part when they are corners of one triangle or the same point of the OBJ file. Fronds that only touch, as at a fern's root, stay apart. A part whose lowest point stands higher than 12% of the plant's height floats, such as a calathea's leaf blade, which Poly Haven's mesh keeps apart from its stem. A floating part joins the part nearest to it, and it becomes a stiff blade on that part's stalk. A frond's root is its lowest point. Each vertex keeps the frond's own number from 0 to 1, how far along the frond it is, how much it flutters, and the frond's root. A vertex of a blade also keeps the point of its stalk. A vertex flutters more toward the tip and the further it lies from the frond's middle line. The middle line runs through the mean point of each eighth of the frond's length.
 
-In the wind, each frond moves in three ways at once, and every move grows with the square of how far along the frond the vertex is, so a frond bends more toward its tip than at its base. It swings downwind with the gusts and back. It swings a little across the wind, at 0.71 times the speed. It bobs up and down, at 1.37 times the speed. Each frond's phase comes from its own number and the plant's own dice, so no two fronds and no two plants move together. Its leaflets flutter up and down, and a little across, at a faster speed, in a ripple that runs across the plant. The whole plant still leans with the gusts as before, by a share of the old lean. Every move is a smooth function of the vertex's place on its frond, so the mesh does not tear. A frond keeps 35% of its motion in a still area and takes all of it in a wind of strength 1, and 1.65 times it in a wind of strength 2. Like the old sway, the motion eases out between 12 and 15 metres from the camera. The depth prepass, the motion prepass and the main pass all compute it with one function, from the same inputs.
+The first version of this sway was rejected after a review of films. It made the leaflets shiver at about 2.4 times a second all the time. It pumped whole fronds up and down, because each vertex was pushed straight up and down and a shared gust lifted every frond at once. Every frond and leaflet moved together, and a frond's inner part moved almost as much as its tip. Broad leaves bent and rippled like rubber.
 
-Six settings tune it. They sit in a table named `sway` on the kind, for example `sway = { bend = 0.2 }`, or at the top of the file for every kind, as the shading's do. Only kinds drawn as a real mesh read them. Cards, blades and pieces that lie on the ground keep their old motion.
+In the current version, each frond turns by small angles about its own root. The turn grows with how far along the frond the vertex is, so the root and the plant's crown stay still, the frond keeps its length, and most of the travel is in its outer half. A frond turns in three ways at once:
+- It swings from side to side about the upright, with its own phase, amount and speed.
+- It dips a little at its tip in a gust.
+- It leans a little downwind in a gust, together with the rest of the plant.
 
-- `lean` (default 0.25, from 0 to 2) sets how far the whole plant leans with the gusts, as a share of the lean every plant had before. At 1 the plant leans as before.
-- `bend` (default 0.12, from 0 to 0.6) sets how far a frond's tip swings, as a share of the frond's length. One frond swings up to half more or less than this, as `spread` sets.
-- `speed` (default 0.45, from 0 to 4) sets how many times a second a frond swings back and forth.
-- `spread` (default 1, from 0 to 1) sets how much one frond differs from the next. At 1 a frond's amount differs by up to 50% either way, and its speed by up to 30%. At 0 every frond swings by the same amount at the same speed, with its own phase still.
-- `flutter` (default 0.025, from 0 to 0.2) sets how far a leaflet flutters, as a share of the plant's height.
-- `flutter_speed` (default 2.2, from 0 to 12) sets how many times a second a leaflet flutters. Each frond's leaflets flutter up to 15% faster or slower.
+The gusts come from two slow waves that never line up, so they come and go unevenly, and plants a few metres apart take them at different moments. A frond's tip follows its root 0.35 seconds later, so a bend runs along the frond. A blade follows its stalk's point, which moves with its stem, and rocks about it as one stiff piece, a little behind the stem. Leaflets flutter only slightly, and only while a gust blows. A frond keeps 35% of its motion in a still area, takes all of it in a wind of strength 1, and at most 1.3 times it in a stronger wind. Like the old sway, the motion eases out between 12 and 15 metres from the camera. The depth prepass, the motion prepass and the main pass all compute it with one function, from the same inputs.
 
-The cost. Each vertex of a plant's shape grows from 48 to 64 bytes, and each kind from 144 to 176 bytes. Finding the fronds takes a few milliseconds per mesh when the flora is prepared in the background. The vertex shader computes about five sines more for each vertex of a mesh plant, in the prepass and in the main pass. Nothing is computed per frame on the CPU. A perf server measurement on the MacBook Pro (2026-12-14, 402dxn, the flora file `401dxn.shading.toml`, 6 rounds of 120 frames per view) found no cost above the noise. remaster/main without the frond sway (commit 4e55fa262) is "before".
+Seven settings tune it. They sit in a table named `sway` on the kind, for example `sway = { bend = 0.2 }`, or at the top of the file for every kind, as the shading's do. Only kinds drawn as a real mesh that does not lie on the ground read them. Cards, blades and pieces that lie on the ground keep their old motion.
 
-| View | Before, mean (1% low) | With fronds, mean (1% low) | GPU busy median, before and with |
+- `lean` (default 0.04, from 0 to 0.5) sets how far the whole plant tilts downwind in a full gust, in radians.
+- `bend` (default 0.12, from 0 to 0.5) sets how far a frond turns from side to side at its tip, in radians.
+- `droop` (default 0.06, from 0 to 0.5) sets how far a frond dips at its tip in a full gust, in radians.
+- `speed` (default 0.35, from 0 to 4) sets how many times a second a frond sways from side to side.
+- `spread` (default 1, from 0 to 1) sets how much one frond differs from the next. At 1, a frond's amount differs by up to 50% either way, and its speed by up to 30%. At 0, every frond sways by the same amount at the same speed, with its own phase still.
+- `flutter` (default 0.004, from 0 to 0.05) sets how far a leaflet's edge flutters in a full gust, as a share of the plant's height.
+- `flutter_speed` (default 1.6, from 0 to 12) sets how many times a second a leaflet flutters.
+
+The films of the fix are in `kjk-support/dxun-grass/sway-films`: `side-close-bright.mp4` and `side-bank-bright.mp4` put the old motion and the new one side by side. A second reviewer measured them frame by frame and found none of the old faults and no new one. At the bank spot, a calathea blade keeps its shape within 2.4 pixels on average while it rocks by 9 degrees. On the close fern, the frond's tip travels 1.6 times as far as its inner part.
+
+The cost. Each vertex of a plant's shape grows from 48 to 96 bytes, and each kind from 144 to 176 bytes. Finding the fronds takes a few milliseconds per mesh when the flora is prepared in the background. The vertex shader turns each vertex of a mesh plant in the depth prepass and in the main pass. Nothing is computed per frame on the CPU. A perf server measurement on the MacBook Pro (2026-12-14, area 402dxn, the profile `flora-mods` with the flora file `401dxn.shading.toml`, 6 rounds of 120 frames per view) compared remaster/main without the frond sway (commit 118982b2b, "before") with the frond sway. The screenshots show the flora in both. The test bed's flora is very heavy on this machine: the three views in the fern bank already take more than 200 ms a frame before the sway.
+
+| View | Before, mean fps (1% low) | With fronds, mean fps (1% low) | Mean frame, before and with |
 |---|---|---|---|
-| fern-bank-third | 265 fps (120) | 250 fps (100) | 3.30 and 3.31 ms |
-| fern-bank-eye | 199 fps (68) | 208 fps (78) | 3.82 and 3.77 ms |
-| jungle-trail | 182 fps (72) | 181 fps (72) | 3.99 and 4.13 ms |
-| wide | 270 fps (102) | 268 fps (99) | 3.03 and 3.05 ms |
+| fern-bank-third | 3.7 (2.2) | 3.5 (2.6) | 264 and 283 ms |
+| fern-bank-eye | 4.9 (3.6) | 4.3 (3.3) | 203 and 228 ms |
+| jungle-trail | 3.8 (2.9) | 3.4 (2.6) | 263 and 290 ms |
+| wide | 23.6 (13.7) | 22.6 (13.3) | 41 and 43 ms |
 
-fern-bank-third's lower mean comes from one slow round: its rounds' differences run from −0.43 to +1.65 ms a frame, and its median frame differs by −0.006 ms. The GPU's mean busy time differs by −0.06 to +0.03 ms on the four views.
+The frond sway costs 8% to 11% of the frame in the three fern bank views and 3% in the wide view. Its rounds all cost more in the fern bank views, by 1 to 52 ms a frame. The main pass takes 15 to 20 ms more and the depth prepass 7 to 10 ms more. Most of that is likely the larger vertex: the plants have very many vertices, and each one is now read with twice the bytes.
 
 ## Sources
 
