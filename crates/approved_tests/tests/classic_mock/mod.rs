@@ -229,7 +229,7 @@ impl MockSimHost {
             reserved: ActionCtx::encode_caller(caller_seat, self.paused),
         };
         self.caller_actor = Some(actor);
-        guest.0.on_action_v7(&ctx, payload, self, None);
+        guest.0.on_action_v7(&ctx, payload, self);
         self.caller_actor = None;
     }
 
@@ -268,7 +268,7 @@ impl MockSimHost {
             pad2: 0,
             conversations: self.conversations,
         };
-        guest.0.tick_v7(&ctx, self, None);
+        guest.0.tick_v7(&ctx, self);
     }
 
     sent_cmds! {

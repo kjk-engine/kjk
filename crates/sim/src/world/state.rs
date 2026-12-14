@@ -1229,9 +1229,8 @@ fn populate_resources(
         &snapshot.link_crossings,
     ));
     world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
-    world.insert_resource(sim_world::PendingFeedback::default());
     world.insert_resource(sim_world::ClassicStepView::default());
-    world.insert_resource(sim_world::ClassicScriptQueue::default());
+    world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
@@ -1283,7 +1282,6 @@ fn populate_resources(
     world.insert_resource(scene_strikes);
     world.insert_resource(sim_world::Casts::default());
     scripts.told_ai_styles = Some(snapshot.ai_styles.clone());
-    world.insert_resource(sim_world::NextEffectId(scripts.state.next_effect));
     world.insert_resource(scripts);
     world.insert_resource(scripts::Opened::default());
     world.insert_resource(scripts::Blocked::default());

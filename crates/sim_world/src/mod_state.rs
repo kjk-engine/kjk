@@ -69,7 +69,7 @@ pub struct ModWeaponSets(pub BTreeMap<u32, u8>);
 /// Runtime typed settings table for all mounted modes and mods.
 #[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModSettings {
-    values: BTreeMap<(u32, String), SimSettingValue>,
+    values: BTreeMap<u32, BTreeMap<String, SimSettingValue>>,
     mod_ids: BTreeMap<String, u32>,
 }
 
@@ -86,7 +86,9 @@ impl ModSettings {
         for spec in defaults {
             self.mod_ids.insert(spec.mod_id.clone(), spec.mod_index);
             self.values
-                .entry((spec.mod_index, spec.key.clone()))
+                .entry(spec.mod_index)
+                .or_default()
+                .entry(spec.key.clone())
                 .or_insert_with(|| spec.default.clone());
         }
     }
@@ -98,18 +100,22 @@ impl ModSettings {
         }
     }
 
-    /// Reads the typed value for `(mod_index, key)`.
+    /// Reads the typed value for `(mod_index, key)` without allocating.
     #[inline]
     pub fn get(&self, mod_index: u32, key: &str) -> Option<&SimSettingValue> {
-        self.values.get(&(mod_index, key.to_string()))
+        self.values.get(&mod_index)?.get(key)
     }
 
     /// Sets a typed setting value for `(mod_index, key)`.
     pub fn set(&mut self, mod_index: u32, key: impl Into<String>, value: SimSettingValue) {
-        self.values.insert((mod_index, key.into()), value);
+        self.values
+            .entry(mod_index)
+            .or_default()
+            .insert(key.into(), value);
     }
 
     /// Reads a setting value by `(mod_id, key)`.
+    #[inline]
     pub fn get_by_mod_id(&self, mod_id: &str, key: &str) -> Option<&SimSettingValue> {
         let &mod_index = self.mod_ids.get(mod_id)?;
         self.get(mod_index, key)
@@ -125,11 +131,16 @@ impl ModSettings {
     }
 
     /// All stored `(mod_index, key) -> value` entries in deterministic order.
-    pub fn entries(&self) -> &BTreeMap<(u32, String), SimSettingValue> {
-        &self.values
+    pub fn entries(&self) -> impl Iterator<Item = ((u32, &str), &SimSettingValue)> {
+        self.values.iter().flat_map(|(&mod_index, table)| {
+            table
+                .iter()
+                .map(move |(key, value)| ((mod_index, key.as_str()), value))
+        })
     }
 
     /// Returns the registered `mod_id` string for `mod_index`, if known.
+    #[inline]
     pub fn mod_id_for(&self, mod_index: u32) -> Option<&str> {
         self.mod_ids
             .iter()

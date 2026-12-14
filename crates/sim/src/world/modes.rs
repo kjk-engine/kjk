@@ -696,6 +696,10 @@ pub(super) fn paused_actions(world: &mut World) {
                 .or(leader_own);
             (before, after)
         };
+        // Keep the mirrored `PartyLeader` resource in sync with `scripts.state.party`
+        // because zero-dt paused steps do not run `scene::hold`.
+        let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
+        world.resource_mut::<sim_world::PartyLeader>().0 = lent;
         // Hand the first seat's view directly to the new leader so the camera
         // does not snap while paused (in a zero-dt step `scripts::apply` does
         // not run).
@@ -1150,13 +1154,7 @@ pub(super) fn pre_combat_reset(
     }
 }
 
-/// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
-/// live WASM `Action::Mod` and `kjk_combat_tick` hooks, and prepares
-/// [`sim_world::ClassicStepView`] for built-in ECS combat mode plugins.
-/// Refreshes `sim_world::MoveComponents` right afterwards so `CombatSabers`
-/// reads any rows `ModCombat` changed.
-pub(super) fn mod_combat(world: &mut World) {
-    super::sim_v7::run_mod_combat_stage(world);
+fn refresh_move_components(world: &mut World) {
     let has_hooks = !world
         .resource::<sim_world::SaberMoveHooks>()
         .mod_indices
@@ -1171,8 +1169,28 @@ pub(super) fn mod_combat(world: &mut World) {
     }
 }
 
-/// Drains deferred script-coupled commands and pending feedback emitted by
-/// built-in ECS combat mode plugins at the end of `Stage::ModCombat`.
+/// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
+/// live WASM `Action::Mod` and `kjk_combat_tick` hooks, and prepares
+/// [`sim_world::ClassicStepView`] for built-in ECS combat mode plugins.
+/// Refreshes `sim_world::MoveComponents` right afterwards when no combat stage
+/// plugin runs in `StageFlushSet(Stage::ModCombat)`.
+pub(super) fn mod_combat(world: &mut World) {
+    super::sim_v7::run_mod_combat_stage(world);
+    let has_flush = world
+        .resource::<super::Static>()
+        .0
+        .stage_plugins()
+        .iter()
+        .any(|plugin| plugin.needs_mod_combat_flush());
+    if !has_flush {
+        refresh_move_components(world);
+    }
+}
+
+/// Finishes `Stage::ModCombat` after built-in ECS combat mode plugins run:
+/// refreshes `sim_world::MoveComponents` so `CombatSabers` reads any component
+/// rows changed by plugins, and clears `ClassicStepView`.
 pub(super) fn flush_classic_scripts(world: &mut World) {
-    super::sim_v7::flush_classic_scripts(world);
+    refresh_move_components(world);
+    world.resource_mut::<sim_world::ClassicStepView>().clear();
 }

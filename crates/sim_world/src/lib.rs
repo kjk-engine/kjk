@@ -36,7 +36,7 @@ pub mod world;
 
 pub use bulk::Bulk;
 pub use classic_bridge::{
-    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView,
+    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicSimOps, ClassicStepView,
     ClassicUseItem,
 };
 pub use combat::{
