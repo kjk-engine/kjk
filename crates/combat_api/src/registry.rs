@@ -155,7 +155,41 @@ impl CombatModeRegistry {
             || Arc::ptr_eq(&self.entries, &other.entries)
     }
 
-    /// Returns a registry holding every mode in `self` plus any mode in `other`
+    /// Returns whether any registered mode uses the built-in index range.
+    #[inline]
+    pub fn has_builtin_modes(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.mod_index_u16().is_some_and(crate::is_builtin_index))
+    }
+
+    /// Returns a registry with only the built-in modes from `self`.
+    pub fn builtin_only(&self) -> Self {
+        let mut builder = Self::builder();
+        for entry in self.entries.iter() {
+            if entry.mod_index_u16().is_some_and(crate::is_builtin_index) {
+                let _ = builder.register_entry(entry.clone());
+            }
+        }
+        builder.build()
+    }
+
+    /// Returns a registry with every mode in `self` whose `mod_index` is not
+    /// present in `other`.
+    pub fn without_entries_from(&self, other: &Self) -> Self {
+        if self.is_empty() || other.is_empty() {
+            return self.clone();
+        }
+        let mut builder = Self::builder();
+        for entry in self.entries.iter() {
+            if other.by_mod_index(entry.mod_index()).is_none() {
+                let _ = builder.register_entry(entry.clone());
+            }
+        }
+        builder.build()
+    }
+
+    /// Returns a registry containing every mode in `self` plus any mode in `other`
     /// whose [`HookKey`] is not already present.
     pub fn merged_with(&self, other: &Self) -> Self {
         if other.is_empty() {

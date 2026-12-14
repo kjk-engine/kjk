@@ -181,13 +181,8 @@ impl Level {
     /// combat modes the profile provides.
     pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
         let base_modes = match &self.mods {
-            Some(old)
-                if !self.combat_modes.is_empty()
-                    && old.combat_modes().same_as(&self.combat_modes) =>
-            {
-                combat_api::CombatModeRegistry::new()
-            }
-            _ => self.combat_modes,
+            Some(old) => self.combat_modes.without_entries_from(&old.combat_modes()),
+            None => self.combat_modes,
         };
         let combat_modes = match &mods {
             Some(next) => base_modes.merged_with(&next.combat_modes()),
@@ -200,8 +195,13 @@ impl Level {
         }
     }
 
-    /// This level with the native combat modes in `combat_modes`.
+    /// This level with the combat modes in `combat_modes` plus any WASM combat
+    /// modes from `self.mods`.
     pub fn with_combat_modes(self, combat_modes: combat_api::CombatModeRegistry) -> Level {
+        let combat_modes = match &self.mods {
+            Some(mods) => combat_modes.merged_with(&mods.combat_modes()),
+            None => combat_modes,
+        };
         Level {
             combat_modes,
             ..self
