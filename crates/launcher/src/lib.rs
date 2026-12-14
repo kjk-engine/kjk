@@ -2034,11 +2034,20 @@ fn launch(
 
 /// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
 pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    let mut plugins: Vec<std::sync::Arc<dyn sim::StagePlugin>> =
-        vec![std::sync::Arc::new(combat_action::CombatActionPlugin)];
     #[cfg(feature = "combat-rtwp")]
-    plugins.push(std::sync::Arc::new(combat_rtwp::ClassicCombatPlugin));
-    std::sync::Arc::from(plugins)
+    {
+        std::sync::Arc::from([
+            std::sync::Arc::new(combat_action::CombatActionPlugin)
+                as std::sync::Arc<dyn sim::StagePlugin>,
+            std::sync::Arc::new(combat_rtwp::ClassicCombatPlugin)
+                as std::sync::Arc<dyn sim::StagePlugin>,
+        ])
+    }
+    #[cfg(not(feature = "combat-rtwp"))]
+    {
+        std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
+            as std::sync::Arc<dyn sim::StagePlugin>])
+    }
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.

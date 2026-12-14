@@ -1703,13 +1703,10 @@ impl<'a> EcsHost<'a> {
         if !self.snap.actors.contains_key(&entity_id) {
             return None;
         }
-        Some(
-            self.step_view
-                .script_heads
-                .get(&entity_id)
-                .copied()
-                .unwrap_or_default(),
-        )
+        Some(match self.step_view.script_heads.get(&entity_id) {
+            Some(&head) => head,
+            None => ScriptQueueHead::default(),
+        })
     }
 
     pub(crate) fn read_component_bytes(
