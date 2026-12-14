@@ -35,7 +35,8 @@ pub mod world;
 
 pub use bulk::Bulk;
 pub use classic_bridge::{
-    ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView, ClassicUseItem,
+    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView,
+    ClassicUseItem,
 };
 pub use combat::{
     Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
@@ -72,7 +73,9 @@ pub use notice::{ModNotice, ModNoticeSink, Notice, Notices};
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use party::{PartyState, ReadyCheck};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
-pub use stages::{Phase, Stage, StageCoreSet, StageFlushSet, StagePlugin, StagePluginSet, StageSet};
+pub use stages::{
+    Phase, Stage, StageCoreSet, StageFlushSet, StagePlugin, StagePluginSet, StageSet,
+};
 pub use stances::InstanceNames;
 pub use step::{
     Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
@@ -83,10 +86,10 @@ pub use world::{
     BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,
     LEADER_SEAT, PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike,
     SceneStrikes, SeatActions, SeatInputs, ShootableMines, Sides, SpellAt, SpellCast, SpellsAt,
-    Targets, acting_body, attackable, bashable_objects, body, body_with, bulk_of, faction_of,
-    in_party, keyed_by, object_bodies, object_bulk, object_middle, personal_space_of,
-    placeable_bodies, played, sheet_of, shootable_mine_bodies_with_rules, shot_targets, side_of,
-    trap_shootable, trap_shot_box, trap_shot_box_with_rules,
+    Targets, acting_body, attackable, bashable_objects, body, body_of, body_with, bulk_of,
+    faction_of, in_party, keyed_by, object_bodies, object_bulk, object_middle, personal_space_of,
+    placeable_bodies, played, seat_of, sheet_of, shootable_mine_bodies_with_rules, shot_targets,
+    side_of, trap_shootable, trap_shot_box, trap_shot_box_with_rules,
 };
 
 pub(crate) fn write_fixed<T>(

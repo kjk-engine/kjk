@@ -542,9 +542,7 @@ pub fn decode_deferred_events_blob(bytes: &[u8]) -> Result<Vec<DeferredModEvent>
     Ok(events)
 }
 
-pub fn decode_deferred_events(
-    input: &mut Reader,
-) -> Result<Vec<DeferredModEvent>, DecodeError> {
+pub fn decode_deferred_events(input: &mut Reader) -> Result<Vec<DeferredModEvent>, DecodeError> {
     let count = usize::try_from(input.u32()?).expect("u32 fits usize");
     if count > 4096 {
         return Err(input.invalid("deferred event count", input.at()));

@@ -258,7 +258,6 @@ pub fn split_sections_for_parts(
     (headers_blob, per_entity)
 }
 
-
 pub fn encode_size(size: ComponentSize, out: &mut Writer) {
     match size {
         ComponentSize::Fixed(n) => {

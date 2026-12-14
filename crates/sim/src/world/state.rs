@@ -303,10 +303,6 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
-        let native_combat_modes = sim_v7::CombatModes::from_registry(
-            level.combat_modes(),
-            world.resource::<super::RuleBookRes>().0.as_ref(),
-        );
         let saber_move_hooks = sim_world::SaberMoveHooks {
             hooks: hooks.saber_move.clone(),
             input_ranges: hooks.input_ranges.clone(),
@@ -314,7 +310,6 @@ impl SimWorld {
         world.insert_resource(saber_move_hooks);
         world.insert_resource(sim_world::MoveComponents::default());
         world.insert_resource(hooks);
-        world.insert_resource(native_combat_modes);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
         world.insert_resource(sim_v7::ModFacingGoals::from_snapshot(
@@ -460,13 +455,10 @@ impl SimWorld {
             .set_specs(kv_specs);
     }
 
-    /// Replaces the world's native combat mode instances from `registry`,
-    /// outside any step, and merges their declared metadata into the world's
-    /// hooks, component tables, active modes, and settings defaults.
+    /// Merges the combat mode descriptions from `registry` into the world's
+    /// hooks, component tables, active modes, and settings defaults outside
+    /// any step.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
-        let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
-        self.world
-            .insert_resource(sim_v7::CombatModes::from_registry(registry, rules.as_ref()));
         let (sim_modes, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
             let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
             hooks.merge_combat_modes(registry);
@@ -742,14 +734,6 @@ impl SimWorld {
             // A fresh `from_snapshot` with `level` would build its schedule
             // from these plugins, so the restored world must too.
             self.schedule = build_schedule(&level.stage_plugins());
-        }
-        if !same_combat_modes {
-            let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
-            self.world
-                .insert_resource(sim_v7::CombatModes::from_registry(
-                    level.combat_modes(),
-                    rules.as_ref(),
-                ));
         }
         if !same_mods {
             let mut hooks = level
@@ -1551,13 +1535,27 @@ struct RunningStages;
 struct ActionCombatStages;
 
 pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Schedule {
-    use sim_world::StageSet;
+    use sim_world::{StageCoreSet, StageFlushSet, StagePluginSet, StageSet};
 
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
 
     for pair in Stage::ALL.windows(2) {
         schedule.configure_sets(StageSet(pair[0]).before(StageSet(pair[1])));
+    }
+
+    for stage in [
+        Stage::ModModeSwitch,
+        Stage::ModPausedActions,
+        Stage::ModCombat,
+    ] {
+        schedule.configure_sets(StageCoreSet(stage).before(StagePluginSet(stage)));
+    }
+    let needs_mod_combat_flush = plugins.iter().any(|plugin| plugin.needs_mod_combat_flush());
+    if needs_mod_combat_flush {
+        schedule.configure_sets(
+            StagePluginSet(Stage::ModCombat).before(StageFlushSet(Stage::ModCombat)),
+        );
     }
 
     schedule.configure_sets(RunningStages.run_if(party::running));
@@ -1600,8 +1598,9 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
 
     schedule.add_systems((
         staged(party::breaks, Stage::SessionBreaks),
-        staged(modes::mode_switch, Stage::ModModeSwitch),
-        staged(modes::paused_actions, Stage::ModPausedActions),
+        staged(modes::mode_switch, Stage::ModModeSwitch).in_set(StageCoreSet(Stage::ModModeSwitch)),
+        staged(modes::paused_actions, Stage::ModPausedActions)
+            .in_set(StageCoreSet(Stage::ModPausedActions)),
         staged(drivers::assign, Stage::InputDrivers),
         staged(minigame::steer, Stage::InputMinigame),
         staged(scene::hold, Stage::InputSceneHold),
@@ -1619,8 +1618,14 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(remote::flight::fly, Stage::MoveRemoteFlight),
         staged(remote::kit::kit, Stage::MoveRemoteKit),
         staged(modes::pre_combat_reset, Stage::PreCombatReset),
-        staged(modes::mod_combat, Stage::ModCombat),
+        staged(modes::mod_combat, Stage::ModCombat).in_set(StageCoreSet(Stage::ModCombat)),
     ));
+    if needs_mod_combat_flush {
+        schedule.add_systems(
+            staged(modes::flush_classic_scripts, Stage::ModCombat)
+                .in_set(StageFlushSet(Stage::ModCombat)),
+        );
+    }
     schedule.add_systems(staged(sabers::sabers, Stage::CombatSabers));
     schedule.add_systems(staged(strikes::strikes, Stage::CombatStrikes));
     schedule.add_systems(staged(grapples::grapples, Stage::CombatGrapples));

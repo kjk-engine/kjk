@@ -21,10 +21,9 @@
 //! existed.
 
 pub use combat_api::{
-    BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatMode, CombatModeRegistry,
-    CombatModeRegistryBuilder, CombatWorld, CombatWorldExt, ComponentRow, ModeAnimDriver, ModeCaps,
-    ModeComponentSpec, ModeDescription, ModeHudSlot, ModeSettingKind, ModeSettingSpec,
-    RegisteredMode, is_builtin_index,
+    BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatModeRegistry, CombatModeRegistryBuilder,
+    ComponentRow, ModeAnimDriver, ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot,
+    ModeSettingKind, ModeSettingSpec, RegisteredMode, is_builtin_index,
 };
 pub use sim_core::hooks::*;
 
@@ -63,6 +62,8 @@ pub struct Hooks {
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
     pub motion: HookList<dyn MotionHook>,
+    pub combat_tick: HookList<dyn CombatTickHook>,
+    pub mode_change: HookList<dyn ModeChangeHook>,
     /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
     /// namespaces and runtime setting lookups (PR 5.2).
     pub mod_ids: std::collections::BTreeMap<u32, String>,

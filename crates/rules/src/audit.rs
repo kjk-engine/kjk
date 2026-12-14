@@ -75,7 +75,7 @@ pub const FIREWALLS: [Firewall; 7] = [
     },
     Firewall {
         manifest: "crates/combat_api/Cargo.toml",
-        allowed: &["sim_core", "rules", "mod_abi"],
+        allowed: &["sim_core", "rules"],
     },
     Firewall {
         manifest: "crates/combat_rules/Cargo.toml",
@@ -103,6 +103,20 @@ pub const FIREWALLS: [Firewall; 7] = [
             "bevy_ecs",
             "collision",
             "combat_rules",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
+    },
+    Firewall {
+        manifest: "crates/combat_rtwp/Cargo.toml",
+        allowed: &[
+            "bevy_ecs",
+            "collision",
+            "combat_api",
+            "combat_rules",
+            "combat_rtwp_types",
+            "mod_abi",
             "rules",
             "sim_core",
             "sim_world",

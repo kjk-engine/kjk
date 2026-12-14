@@ -808,3 +808,48 @@ pub fn shootable_mine_bodies_with_rules<'a>(
     out.sort_by_key(|body| body.entity);
     out
 }
+
+/// The single body controlled by `seat`: for the leader's seat, the companion
+/// leading the party (`lent`) when present in `avatars`, otherwise the body
+/// carrying `Avatar(seat)`; for any other seat, the body carrying
+/// `Avatar(seat)`.
+#[inline]
+pub fn body_of(
+    seat: Seat,
+    avatars: impl IntoIterator<Item = (SimId, Option<Seat>)>,
+    lent: Option<SimId>,
+) -> Option<SimId> {
+    let mut own = None;
+    let mut lent_present = false;
+    for (id, avatar) in avatars {
+        if lent == Some(id) {
+            lent_present = true;
+        }
+        if avatar == Some(seat) && own.is_none() {
+            own = Some(id);
+        }
+    }
+    if seat == LEADER_SEAT && lent_present {
+        lent
+    } else {
+        own
+    }
+}
+
+/// The unique seat controlling `body`, if any (the inverse of [`body_of`]).
+#[inline]
+pub fn seat_of(
+    body: SimId,
+    avatars: impl IntoIterator<Item = (SimId, Option<Seat>)> + Clone,
+    lent: Option<SimId>,
+) -> Option<Seat> {
+    let candidate = if lent == Some(body) {
+        Some(LEADER_SEAT)
+    } else {
+        avatars
+            .clone()
+            .into_iter()
+            .find_map(|(id, avatar)| (id == body).then_some(avatar)?)
+    }?;
+    (body_of(candidate, avatars, lent) == Some(body)).then_some(candidate)
+}

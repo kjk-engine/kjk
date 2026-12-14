@@ -128,6 +128,13 @@ impl ModSettings {
     pub fn entries(&self) -> &BTreeMap<(u32, String), SimSettingValue> {
         &self.values
     }
+
+    /// Returns the registered `mod_id` string for `mod_index`, if known.
+    pub fn mod_id_for(&self, mod_index: u32) -> Option<&str> {
+        self.mod_ids
+            .iter()
+            .find_map(|(id, &idx)| (idx == mod_index).then_some(id.as_str()))
+    }
 }
 
 /// Buffered structured combat log entries emitted by modes and mods.

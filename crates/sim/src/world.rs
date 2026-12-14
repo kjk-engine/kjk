@@ -355,8 +355,6 @@ struct Tabled(Vec<crate::pazaak::Match>);
 #[derive(Resource, Default)]
 pub(crate) struct Personas(pub std::sync::Arc<Vec<crate::persona::Persona>>);
 
-
-
 #[derive(Resource)]
 struct Static(Level);
 

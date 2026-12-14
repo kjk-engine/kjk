@@ -377,6 +377,10 @@ pub(super) fn transition(
     // 11. Clean up each deactivated mod's own state.
     for mod_idx in &deactivated {
         super::sim_v7::cleanup_deactivated_mod(world, *mod_idx);
+        world
+            .resource_mut::<ActiveSimModes>()
+            .transitions
+            .retain(|t| !(t.mod_index == *mod_idx && t.is_active));
     }
 
     // 12. Drop any pending Classic split cast so switching modes before the
@@ -390,6 +394,16 @@ pub(super) fn transition(
 
     // 13. Tell the mods about the change.
     if !transitions.is_empty() {
+        {
+            let mut modes = world.resource_mut::<ActiveSimModes>();
+            for &(mod_index, is_active, is_initial) in &transitions {
+                modes.transitions.push(sim_world::ModeTransition {
+                    mod_index,
+                    is_active,
+                    is_initial,
+                });
+            }
+        }
         super::sim_v7::dispatch_mode_changes(world, &transitions, now, tick, paused);
     }
 
@@ -402,6 +416,8 @@ pub(super) fn transition(
 /// zero-time step. A client's predicted step takes no switch: the host's
 /// snapshot brings it.
 pub(super) fn mode_switch(world: &mut World) {
+    world.resource_mut::<ActiveSimModes>().transitions.clear();
+    world.resource_mut::<sim_world::ClassicStepView>().clear();
     let clock_reason = world.resource::<Clock>().reason;
     let now = world.resource::<Clock>().time_ms;
     let tick = world.resource::<Clock>().tick;
@@ -455,6 +471,16 @@ pub(super) fn mode_switch(world: &mut World) {
         }
     }
     if !initial_transitions.is_empty() {
+        {
+            let mut modes = world.resource_mut::<ActiveSimModes>();
+            for &(mod_index, is_active, is_initial) in &initial_transitions {
+                modes.transitions.push(sim_world::ModeTransition {
+                    mod_index,
+                    is_active,
+                    is_initial,
+                });
+            }
+        }
         super::sim_v7::dispatch_mode_changes(world, &initial_transitions, now, tick, paused);
     }
 
@@ -463,26 +489,30 @@ pub(super) fn mode_switch(world: &mut World) {
 
     if lost {
         // Whole party is dead: refuse requests and do not queue pending switches.
+        super::sim_v7::stage_builtin_mode_transitions(world, now);
         return;
     }
 
     if blocked {
         // Store incoming valid requests as pending: a new request replaces the
         // pending one; a request for the already-active state cancels pending.
-        let mut modes = world.resource_mut::<ActiveSimModes>();
-        for (mod_index, active) in actions {
-            if !specs
-                .iter()
-                .any(|spec| spec.mod_index == mod_index && spec.switchable)
-            {
-                continue;
-            }
-            if modes.is_mode_active(mod_index) == active {
-                modes.pending = None;
-            } else {
-                modes.pending = Some(PendingModeSwitch { mod_index, active });
+        {
+            let mut modes = world.resource_mut::<ActiveSimModes>();
+            for (mod_index, active) in actions {
+                if !specs
+                    .iter()
+                    .any(|spec| spec.mod_index == mod_index && spec.switchable)
+                {
+                    continue;
+                }
+                if modes.is_mode_active(mod_index) == active {
+                    modes.pending = None;
+                } else {
+                    modes.pending = Some(PendingModeSwitch { mod_index, active });
+                }
             }
         }
+        super::sim_v7::stage_builtin_mode_transitions(world, now);
         return;
     }
 
@@ -517,6 +547,7 @@ pub(super) fn mode_switch(world: &mut World) {
             transition(world, &specs, mod_index, active, now, tick, paused);
         }
     }
+    super::sim_v7::stage_builtin_mode_transitions(world, now);
 }
 
 /// Ends `fighter`'s combat moves under way when combat actions change hands
@@ -578,6 +609,7 @@ pub(crate) fn end_combat_moves(fighter: &mut crate::combat::Fighter) {
 /// companion without an existing `PlayerSheet` inserts the updated sheet
 /// directly without introducing a deferred-command sync point.
 pub(super) fn paused_actions(world: &mut World) {
+    world.resource_mut::<sim_world::ClassicStepView>().clear();
     let actions = world.resource::<Inputs>().0.actions().to_vec();
     if actions.is_empty() {
         return;
@@ -1120,8 +1152,14 @@ pub(super) fn pre_combat_reset(
 }
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
-/// live `Action::Mod` inputs and invokes `kjk_combat_tick` for active mods
-/// replacing `"combat.action"`.
+/// live WASM `Action::Mod` and `kjk_combat_tick` hooks, and prepares
+/// [`sim_world::ClassicStepView`] for built-in ECS combat mode plugins.
 pub(super) fn mod_combat(world: &mut World) {
     super::sim_v7::run_mod_combat_stage(world);
+}
+
+/// Drains deferred script-coupled commands and pending feedback emitted by
+/// built-in ECS combat mode plugins at the end of `Stage::ModCombat`.
+pub(super) fn flush_classic_scripts(world: &mut World) {
+    super::sim_v7::flush_classic_scripts(world);
 }
