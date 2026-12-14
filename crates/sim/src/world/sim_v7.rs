@@ -106,9 +106,9 @@ pub(crate) struct NativeCombatModes {
 }
 
 impl NativeCombatModes {
-    pub(crate) fn from_registry(registry: &CombatModeRegistry) -> Self {
+    pub(crate) fn from_registry(registry: &CombatModeRegistry, book: &rules::RuleBook) -> Self {
         Self {
-            entries: registry.instantiate(),
+            entries: registry.instantiate_with_rules(book),
         }
     }
 

@@ -803,8 +803,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                 let profile = kjk_game::profile::LoadedProfile::from_file(Path::new(&path))
                     .map_err(|error| format!("--hybrid: {path}: {error}"))?;
                 Installer::open_with_profile(discovery, game, Arc::new(anims), true, Some(&profile))?
+                    .with_combat_modes(crate::builtin_combat_modes())
             } else {
                 Installer::new(discovery, game, Arc::new(anims))?
+                    .with_combat_modes(crate::builtin_combat_modes())
             };
             let kept = kept_base_items(installer.base_resolver()?)?;
             let build = options

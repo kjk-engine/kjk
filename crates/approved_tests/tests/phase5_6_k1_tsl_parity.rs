@@ -1564,16 +1564,17 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         };
 
     let (level, start): (Level, Snapshot) = sim::timing::crowd(6, true, 0);
-    let mut wa = SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&mods))))
-        .expect("wa");
-    let mut wb = SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&mods))))
-        .expect("wb");
+    let level = level
+        .with_mods(Some(Arc::clone(&mods)))
+        .with_combat_modes(classic_registry());
+    let mut wa = SimWorld::from_snapshot(&start, level.clone()).expect("wa");
+    let mut wb = SimWorld::from_snapshot(&start, level.clone()).expect("wb");
     let (mut ta, mut tb) = (start.tick, start.tick);
     let (mut la, mut lb) = (start.clone(), start.clone());
 
     // Live switch into RTwP mid-fight and verify twin runs stay bit-identical.
     let on = Action::SetModMode {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         active: true,
     };
     step_one(&mut wa, &mut ta, &mut la, Some(on.clone()));
@@ -1596,8 +1597,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         step_one(&mut wa, &mut ta, &mut la, None);
     }
     let saved = la.clone();
-    let mut restored =
-        SimWorld::from_snapshot(&saved, level.clone().with_mods(Some(mods))).expect("restored");
+    let mut restored = SimWorld::from_snapshot(&saved, level.clone()).expect("restored");
     let mut tr = saved.tick;
     let mut lr = saved;
     for _ in 0..150 {
@@ -1617,7 +1617,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         &mut ta,
         &mut la,
         Some(Action::SetModMode {
-            mod_index: 0,
+            mod_index: MOD_INDEX,
             active: false,
         }),
     );

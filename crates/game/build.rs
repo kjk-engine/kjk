@@ -8,15 +8,18 @@ fn main() {
     // rebuild the game. A tree dirty only there is stamped `-dirty` here
     // once the game next builds; the binary's own stamp
     // (`launcher/build.rs`) watches every crate but the editor's.
+    let watch_rtwp_types = std::env::var_os("CARGO_FEATURE_COMBAT_RTWP").is_some();
     let sources: Vec<std::path::PathBuf> = std::fs::read_dir("..")
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str();
             !matches!(
-                entry.file_name().to_str(),
-                Some("launcher" | "approved_tests" | "edit" | "save_editor")
-            )
+                name,
+                Some("launcher" | "approved_tests" | "edit" | "save_editor" | "combat_rtwp")
+            ) && (watch_rtwp_types || name != Some("combat_rtwp_types"))
         })
         .map(|entry| entry.path())
         .collect();

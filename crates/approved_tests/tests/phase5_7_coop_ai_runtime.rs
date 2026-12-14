@@ -1187,6 +1187,17 @@ mod classic_soak {
     };
 
     const RTWP_ID: &str = combat_rtwp::MOD_ID;
+    const RTWP_INDEX: u16 = combat_rtwp::MOD_INDEX;
+
+    fn classic_modes() -> sim::CombatModeRegistry {
+        let mut builder = sim::CombatModeRegistry::builder();
+        builder
+            .register_builtin_with_rules(RTWP_INDEX, |book| {
+                Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+            })
+            .expect("register ClassicMode");
+        builder.build()
+    }
     #[cfg(feature = "wasm")]
     const BLEED_ID: &str = "sith-bleed";
     #[cfg(feature = "wasm")]
@@ -1318,16 +1329,17 @@ mod classic_soak {
         .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices));
         let hooks: Arc<dyn ModHooks> = Arc::new(hooks);
 
-        // Find the bleed component table index dynamically.
-        let bleed_table = components
-            .iter()
-            .position(|c| c.mod_id == BLEED_ID && c.component_id == "bleed")
-            .expect("bleed component registered");
-
         let (level, start) = sim::timing::crowd(6, true, 0);
+        let level = level.with_combat_modes(classic_modes());
         let mut world =
             SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&hooks))))
                 .expect("stacked world");
+        let bleed_table = world
+            .mod_components()
+            .descriptors()
+            .iter()
+            .position(|c| c.mod_id == BLEED_ID && c.component_id == "bleed")
+            .expect("bleed component registered");
         let mut tick = start.tick;
 
         // Pick Seat 0 (PC) and a living hostile target.
@@ -1343,18 +1355,18 @@ mod classic_soak {
             .expect("living hostile")
             .id;
 
-        // Turn on Classic KOTOR RTwP mode (mod_index 0).
+        // Turn on Classic KOTOR RTwP mode.
         let mut on = TickInput::default();
         on.act(
             Seat(0),
             Action::SetModMode {
-                mod_index: 0,
+                mod_index: RTWP_INDEX,
                 active: true,
             },
         );
         tick += 1;
         let snap = step_at(&mut world, tick, &on);
-        assert!(snap.active_sim_modes.contains(&0));
+        assert!(snap.active_sim_modes.contains(&RTWP_INDEX));
 
         // 1. Attach `[components.bleed]` via `sith-bleed`'s `kjk_on_damage` hook
         //    (simulating the Force Bleed impact script hit) and verify that a
@@ -1416,7 +1428,7 @@ mod classic_soak {
         q.act(
             Seat(0),
             Action::Mod {
-                mod_index: 0,
+                mod_index: RTWP_INDEX,
                 tag: 1, // queue_push
                 payload: attack_payload(foe.0),
             },
@@ -1596,16 +1608,19 @@ mod classic_soak {
             .with_state_metadata(kv, Vec::new())
             .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
         );
-        let hud_sync_table = components
-            .iter()
-            .position(|c| c.mod_id == RTWP_ID && c.component_id == "rtwp_hud_sync")
-            .expect("rtwp_hud_sync table");
-
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
         let (base_level, mut start) = sim::timing::crowd(6, true, 0);
         start.seats_held = 2;
-        let level = base_level.with_mods(Some(Arc::clone(&hooks)));
+        let level = base_level
+            .with_mods(Some(Arc::clone(&hooks)))
+            .with_combat_modes(classic_modes());
         let mut host_world = SimWorld::from_snapshot(&start, level.clone()).expect("host world");
+        let hud_sync_table = host_world
+            .mod_components()
+            .descriptors()
+            .iter()
+            .position(|c| c.mod_id == RTWP_ID && c.component_id == "rtwp_hud_sync")
+            .expect("rtwp_hud_sync table");
         let mut mirror_world =
             SimWorld::from_snapshot(&start, level.clone()).expect("guest mirror world");
 
@@ -1729,7 +1744,7 @@ mod classic_soak {
         let init_in = acts(&[(
             Seat(0),
             Action::SetModMode {
-                mod_index: 0,
+                mod_index: RTWP_INDEX,
                 active: true,
             },
         )]);
@@ -1743,7 +1758,7 @@ mod classic_soak {
             &init_in,
             &mut held_events,
         );
-        assert!(last_snap.active_sim_modes.contains(&0));
+        assert!(last_snap.active_sim_modes.contains(&RTWP_INDEX));
 
         // 2. Host pauses -> Replicate pause with `server.hold()` (Message::Hold) ->
         //    Guest queues zero-dt attack while paused -> Guest's Resume ends it!
@@ -1781,7 +1796,7 @@ mod classic_soak {
             (
                 Seat(0),
                 Action::Mod {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     tag: 1,
                     payload: attack_payload(foe.0),
                 },
@@ -1789,7 +1804,7 @@ mod classic_soak {
             (
                 Seat(1),
                 Action::Mod {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     tag: 1,
                     payload: attack_payload(foe.0),
                 },
@@ -1917,7 +1932,7 @@ mod classic_soak {
             &acts(&[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     active: false,
                 },
             )]),
@@ -1951,14 +1966,14 @@ mod classic_soak {
             &acts(&[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: RTWP_INDEX,
                     active: true,
                 },
             )]),
             &mut held_events,
         );
         assert!(
-            last_snap.active_sim_modes.contains(&0),
+            last_snap.active_sim_modes.contains(&RTWP_INDEX),
             "switched back to Classic KOTOR RTwP mid-combat"
         );
         for _ in 0..30 {

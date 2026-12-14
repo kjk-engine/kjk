@@ -2462,6 +2462,7 @@ assets = true
             made: None,
             profile: Some(loaded),
             bake: None,
+            combat_modes: sim::CombatModeRegistry::new(),
         };
         let err = match kjk_game::play::load(&discovery, &options) {
             Ok(_) => {

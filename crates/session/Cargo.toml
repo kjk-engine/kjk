@@ -16,7 +16,6 @@ level_data.workspace = true
 script_ncs.workspace = true
 sim.workspace = true
 combat_api.workspace = true
-combat_rtwp.workspace = true
 rules.workspace = true
 store.workspace = true
 miniz_oxide.workspace = true

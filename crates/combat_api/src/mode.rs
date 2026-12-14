@@ -156,7 +156,7 @@ impl ModeSettingSpec {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ModeDescription {
-    /// Stable mode identifier, such as `"kjk.kotor.classic_rtwp"`.
+    /// Stable mode identifier, used for component sections and settings.
     pub id: String,
     /// Mode version string, such as `"0.2.0"`.
     pub version: String,

@@ -301,6 +301,33 @@ impl Hooks {
                 continue;
             };
             let desc = entry.description();
+            // If a legacy manifest-only profile stub with the same mode id
+            // exists at a different index without its own hooks, supersede it
+            // so the built-in native mode owns that id cleanly.
+            let stale_indices: Vec<u32> = self
+                .mod_ids
+                .iter()
+                .filter(|(idx, id)| {
+                    let idx = **idx;
+                    idx != mod_index_u32
+                        && id.eq_ignore_ascii_case(&desc.id)
+                        && !self.combat_tick.keys().any(|k| k.mod_index == idx)
+                        && !self.mode_change.keys().any(|k| k.mod_index == idx)
+                        && !self.action.keys().any(|k| k.mod_index == idx)
+                })
+                .map(|(&idx, _)| idx)
+                .collect();
+            for stale in stale_indices {
+                self.mod_ids.remove(&stale);
+                self.sim_modes
+                    .retain(|spec| u32::from(spec.mod_index) != stale);
+                self.components.retain(|c| c.mod_index != stale);
+                self.component_lifetimes.retain(|&(idx, _), _| idx != stale);
+                self.pause_actions
+                    .retain(|&(idx, _)| u32::from(idx) != stale);
+                self.mod_settings.retain(|s| s.mod_index != stale);
+                modes_changed = true;
+            }
             self.mod_ids
                 .entry(mod_index_u32)
                 .or_insert_with(|| desc.id.clone());

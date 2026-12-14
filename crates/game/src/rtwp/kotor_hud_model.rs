@@ -108,33 +108,89 @@ struct ExactItem {
     template: Option<String>,
 }
 
-/// Per-mod `[client].hud_slots` layouts extracted from the loaded profile.
+/// Per-mod `[client].hud_slots` layouts extracted from built-in combat modes
+/// and the loaded profile.
 #[derive(Resource, Clone, Debug, Default)]
-pub struct KotorHudLayouts(pub BTreeMap<String, Vec<HudSlotKind>>);
+pub struct KotorHudLayouts {
+    pub profile: BTreeMap<String, Vec<HudSlotKind>>,
+    pub builtin: BTreeMap<String, (Vec<HudSlotKind>, Vec<HudSlotKind>)>,
+}
+
+fn hud_slot_from_mode(slot: sim::hooks::ModeHudSlot) -> HudSlotKind {
+    match slot {
+        sim::hooks::ModeHudSlot::ForcePowers => HudSlotKind::ForcePowers,
+        sim::hooks::ModeHudSlot::Medpacs => HudSlotKind::Medpacs,
+        sim::hooks::ModeHudSlot::Stims => HudSlotKind::Stims,
+        sim::hooks::ModeHudSlot::Shields => HudSlotKind::Shields,
+        sim::hooks::ModeHudSlot::StimsAndShields => HudSlotKind::StimsAndShields,
+        sim::hooks::ModeHudSlot::Grenades => HudSlotKind::Grenades,
+        sim::hooks::ModeHudSlot::Mines => HudSlotKind::Mines,
+        sim::hooks::ModeHudSlot::GrenadesAndMines => HudSlotKind::GrenadesAndMines,
+        sim::hooks::ModeHudSlot::Forms => HudSlotKind::Forms,
+    }
+}
 
 impl KotorHudLayouts {
     pub fn of_profile(profile: Option<&crate::profile::LoadedProfile>) -> Self {
-        let Some(loaded) = profile else {
-            return Self::default();
-        };
-        let mut map = BTreeMap::new();
-        for solved in &loaded.solved_mods {
-            if !solved.manifest.client_hud_slots.is_empty() {
-                map.insert(
-                    solved.manifest.id.to_ascii_lowercase(),
-                    solved.manifest.client_hud_slots.clone(),
+        Self::of(profile, &sim::CombatModeRegistry::new())
+    }
+
+    pub fn of(
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Self {
+        let mut builtin = BTreeMap::new();
+        for entry in combat_modes.entries() {
+            let desc = entry.description();
+            if !desc.hud_slots_k1.is_empty() || !desc.hud_slots_tsl.is_empty() {
+                builtin.insert(
+                    desc.id.to_ascii_lowercase(),
+                    (
+                        desc.hud_slots_k1
+                            .iter()
+                            .copied()
+                            .map(hud_slot_from_mode)
+                            .collect(),
+                        desc.hud_slots_tsl
+                            .iter()
+                            .copied()
+                            .map(hud_slot_from_mode)
+                            .collect(),
+                    ),
                 );
             }
         }
-        Self(map)
+        let mut map = BTreeMap::new();
+        if let Some(loaded) = profile {
+            for solved in &loaded.solved_mods {
+                if !solved.manifest.client_hud_slots.is_empty() {
+                    map.insert(
+                        solved.manifest.id.to_ascii_lowercase(),
+                        solved.manifest.client_hud_slots.clone(),
+                    );
+                }
+            }
+        }
+        Self {
+            profile: map,
+            builtin,
+        }
     }
 
     pub fn for_mod(&self, hud_mod: Option<&str>, tsl: bool) -> Vec<HudSlotKind> {
-        if let Some(mod_id) = hud_mod
-            && let Some(layout) = self.0.get(&mod_id.to_ascii_lowercase())
-            && !layout.is_empty()
-        {
-            return layout.clone();
+        if let Some(mod_id) = hud_mod {
+            let key = mod_id.to_ascii_lowercase();
+            if let Some((k1, tsl_slots)) = self.builtin.get(&key) {
+                let chosen = if tsl { tsl_slots } else { k1 };
+                if !chosen.is_empty() {
+                    return chosen.clone();
+                }
+            }
+            if let Some(layout) = self.profile.get(&key)
+                && !layout.is_empty()
+            {
+                return layout.clone();
+            }
         }
         KotorHudModel::default_layout(tsl)
     }

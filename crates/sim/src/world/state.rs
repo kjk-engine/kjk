@@ -301,7 +301,10 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
-        let native_combat_modes = sim_v7::NativeCombatModes::from_registry(level.combat_modes());
+        let native_combat_modes = sim_v7::NativeCombatModes::from_registry(
+            level.combat_modes(),
+            world.resource::<super::RuleBookRes>().0.as_ref(),
+        );
         world.insert_resource(hooks);
         world.insert_resource(native_combat_modes);
         world.insert_resource(mod_settings);
@@ -396,6 +399,14 @@ impl SimWorld {
 
     /// Replaces the world's runtime [`rules::RuleBook`].
     pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
+        let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
+        if !combat_modes.is_empty() {
+            self.world
+                .insert_resource(sim_v7::NativeCombatModes::from_registry(
+                    &combat_modes,
+                    rules.as_ref(),
+                ));
+        }
         self.world.insert_resource(super::RuleBookRes(rules));
     }
 
@@ -436,8 +447,12 @@ impl SimWorld {
     /// outside any step, and merges their declared metadata into the world's
     /// hooks, component tables, active modes, and settings defaults.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
+        let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
         self.world
-            .insert_resource(sim_v7::NativeCombatModes::from_registry(registry));
+            .insert_resource(sim_v7::NativeCombatModes::from_registry(
+                registry,
+                rules.as_ref(),
+            ));
         let (sim_modes, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
             let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
             hooks.merge_combat_modes(registry);
@@ -707,9 +722,11 @@ impl SimWorld {
             *self.world.resource_mut::<Static>() = Static(level.clone());
         }
         if !same_combat_modes {
+            let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
             self.world
                 .insert_resource(sim_v7::NativeCombatModes::from_registry(
                     level.combat_modes(),
+                    rules.as_ref(),
                 ));
         }
         if !same_mods {

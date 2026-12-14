@@ -96,7 +96,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "launcher",
             "--no-default-features",
             "--features",
-            "wasm-mods",
+            "wasm-mods,combat-rtwp",
         ]);
     checked(instrumented, "the instrumented build")?;
 

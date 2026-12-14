@@ -940,7 +940,14 @@ mod wasm_tests {
             .with_state_metadata(kv, Vec::new())
             .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
         );
-        let level = weapon_swap_level("k1", Some(compiled));
+        let classic_modes = {
+            let mut b = sim::CombatModeRegistry::builder();
+            let _ = b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+                Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+            });
+            b.build()
+        };
+        let level = weapon_swap_level("k1", Some(compiled)).with_combat_modes(classic_modes);
 
         let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("sim world");
         let pc = seat_body_in(&world.snapshot(), Seat(0));
@@ -967,7 +974,7 @@ mod wasm_tests {
         world.set_script_state(state);
 
         // Enable Classic mode.
-        step_at(&mut world, 1, &set_mode(0, true));
+        step_at(&mut world, 1, &set_mode(combat_rtwp::MOD_INDEX, true));
         assert!(world.active_sim_modes().replaced(ModeCaps::ITEMS_COMBAT));
 
         // Pause the world!
@@ -977,12 +984,16 @@ mod wasm_tests {
         // Turn off free_item_per_round so Action::UseItem queues a round slot
         // while paused (verifiable in the EXACT same paused step!), and turn off
         // enemy-sighted autopause so unpausing lets the round run to completion.
-        world
-            .mod_settings_mut()
-            .set(0, "free_item_per_round", SimSettingValue::Bool(false));
-        world
-            .mod_settings_mut()
-            .set(0, "autopause_enemy_sighted", SimSettingValue::Bool(false));
+        world.mod_settings_mut().set(
+            u32::from(combat_rtwp::MOD_INDEX),
+            "free_item_per_round",
+            SimSettingValue::Bool(false),
+        );
+        world.mod_settings_mut().set(
+            u32::from(combat_rtwp::MOD_INDEX),
+            "autopause_enemy_sighted",
+            SimSettingValue::Bool(false),
+        );
 
         // Send Action::UseItem for the Advanced Medpac (adv_id) while paused!
         step_at(
@@ -1005,7 +1016,7 @@ mod wasm_tests {
         // Check `rtwp_actor` row on `pc` immediately after the paused step!
         let table_idx = world
             .mod_components()
-            .index_of(0, 0)
+            .index_of(u32::from(combat_rtwp::MOD_INDEX), 0)
             .expect("rtwp_actor table");
         let actor_row = world
             .mod_components()

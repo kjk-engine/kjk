@@ -1801,8 +1801,9 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
             .init_resource::<LookTurn>()
-            .init_resource::<crate::rtwp::kotor_hud_model::KotorHudModel>()
             .init_resource::<ClassicSelection>();
+        #[cfg(feature = "combat-rtwp")]
+        app.init_resource::<crate::rtwp::kotor_hud_model::KotorHudModel>();
         add_drawn_targets(app);
         app
             // Photo mode takes the wheel that cycles the targets.
@@ -1872,12 +1873,29 @@ fn target(
         Local<Option<f32>>,
         MessageWriter<crate::pad::Rumble>,
     ),
-    (mod_cursor, modes, active_rules, mut classic_target, mut hud_model, mut heard, mut selection): (
+    #[cfg(feature = "combat-rtwp")] (
+        mod_cursor,
+        modes,
+        active_rules,
+        mut classic_target,
+        mut hud_model,
+        mut heard,
+        mut selection,
+    ): (
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
         ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
+        Option<ResMut<crate::ui_sounds::Heard>>,
+        ResMut<ClassicSelection>,
+    ),
+    #[cfg(not(feature = "combat-rtwp"))]
+    (mod_cursor, modes, active_rules, mut classic_target, mut heard, mut selection): (
+        Option<Res<crate::view_mods::ModCursor>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<crate::profile::ActiveRules>>,
+        Option<ResMut<crate::combat_modes::ClassicTarget>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -1995,7 +2013,10 @@ fn target(
     let (Some(presented), Some(swap), Some(look), Some((me, ps))) =
         (&presented, &swap, looking, me)
     else {
-        hud_model.target_active = false;
+        #[cfg(feature = "combat-rtwp")]
+        {
+            hud_model.target_active = false;
+        }
         targeted.hold = Hold::default();
         targeted.object = None;
         targeted.choices.clear();
@@ -2477,7 +2498,10 @@ fn target(
     });
     let (Some(index), Some((kind, name, hp, choices, hostile)), Some(to)) = (object, shown, at)
     else {
-        hud_model.target_active = false;
+        #[cfg(feature = "combat-rtwp")]
+        {
+            hud_model.target_active = false;
+        }
         targeted.choices.clear();
         targeted.stop();
         ui.vm.target = None;
@@ -2730,6 +2754,7 @@ fn target(
         .flatten();
     let bashable_object =
         kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
+    #[cfg(feature = "combat-rtwp")]
     let actions = if kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
@@ -2884,6 +2909,60 @@ fn target(
             })
             .collect()
     };
+    #[cfg(not(feature = "combat-rtwp"))]
+    let actions = {
+        let _ = bashable_object;
+        let assets = ui.assets.as_ref();
+        let say = |strref: u32| {
+            assets
+                .and_then(|assets| assets.text(Source::Campaign, strref))
+                .unwrap_or(Vec::new())
+        };
+        let party = Fill::party(snapshot);
+        let item_name = |strref: u32| said(&say(strref), party);
+        let spike_name = spike.as_ref().and_then(|(_, template)| {
+            let name = snapshot.goods.facts(catalog?, template)?.name;
+            (name != u32::MAX).then(|| item_name(name))
+        });
+        menu.iter()
+            .map(|&at| {
+                let choice = choices[at];
+                let mut label = match choice {
+                    Choice::Open => say(lines::OPEN),
+                    Choice::Use => say(lines::USE),
+                    Choice::Close => say(lines::CLOSE),
+                    Choice::Talk => say(lines::DIALOG),
+                    Choice::Bash => say(lines::BASH),
+                    Choice::Unlock { .. } => say(lines::SECURITY),
+                    Choice::Revive => say(lines::TREAT_INJURY),
+                    Choice::Disarm => say(lines::DISARM_MINE),
+                    Choice::Recover => say(lines::RECOVER_MINE),
+                    Choice::Mine { kit: None } => say(lines::SET_MINE),
+                    Choice::Mine { kit: Some(kit) } => {
+                        kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+                    }
+                    Choice::Item { .. } => {
+                        item_name(look(choice).map_or(u32::MAX, |(.., name)| *name))
+                    }
+                };
+                if let (Choice::Unlock { spike: Some(_) }, Some(spike)) = (choice, &spike_name) {
+                    label.extend_from_slice(b": ");
+                    label.extend_from_slice(spike);
+                }
+                TargetAction {
+                    icon: look(choice)
+                        .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
+                    label,
+                    ..TargetAction::default()
+                }
+            })
+            .collect()
+    };
+    #[cfg(feature = "combat-rtwp")]
+    let (classic_columns, selected_target_col) =
+        (hud_model.target_active, hud_model.selected_target_col);
+    #[cfg(not(feature = "combat-rtwp"))]
+    let (classic_columns, selected_target_col) = (false, 0usize);
     ui.vm.target = Some(TargetView {
         name: shown_name(&name, Fill::party(snapshot)),
         hostile,
@@ -2895,8 +2974,8 @@ fn target(
         actions,
         // The column of the chosen choice. A choice that no column lists,
         // such as the default action, leaves every column unhighlighted.
-        selected: match hud_model.target_active {
-            true => hud_model.selected_target_col,
+        selected: match classic_columns {
+            true => selected_target_col,
             false => (menu.iter())
                 .position(|&at| at == targeted.selected)
                 .unwrap_or(usize::MAX),
@@ -2907,7 +2986,7 @@ fn target(
         reticle: None,
         arrow: None,
         cycle,
-        classic_columns: hud_model.target_active,
+        classic_columns,
     });
     targeted.choices = choices;
     let distance = ((to[0] - feet[0]).powi(2) + (to[1] - feet[1]).powi(2)).sqrt();

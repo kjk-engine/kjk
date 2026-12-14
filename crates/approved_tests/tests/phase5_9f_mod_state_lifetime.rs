@@ -849,19 +849,28 @@ mod wasm_tests {
             .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
         );
 
-        let level_a = area_level("area_a", false, true, Some(compiled.clone()));
-        let level_b = area_level("area_b", false, true, Some(compiled));
+        let classic_modes = {
+            let mut b = sim::CombatModeRegistry::builder();
+            let _ = b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+                Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+            });
+            b.build()
+        };
+        let level_a = area_level("area_a", false, true, Some(compiled.clone()))
+            .with_combat_modes(classic_modes.clone());
+        let level_b =
+            area_level("area_b", false, true, Some(compiled)).with_combat_modes(classic_modes);
         let mut world = SimWorld::new(WorldConfig::one_seat(), level_a).expect("world A");
         let pc = seat_body_in(&world.snapshot(), Seat(0));
 
         // Turn Classic mode ON (keep autopause_enemy_sighted = true).
-        step_at(&mut world, 1, &set_mode(0, true));
+        step_at(&mut world, 1, &set_mode(combat_rtwp::MOD_INDEX, true));
         // Seed `rtwp_party` with an active 10-second enemy-seen window AND 5-second
         // door delay (representing having just spotted an enemy and opened a door
         // right before crossing an area transition!).
         let party_table = world
             .mod_components()
-            .index_of(0, 2)
+            .index_of(u32::from(combat_rtwp::MOD_INDEX), 2)
             .expect("rtwp_party table");
         let now_ms = world.snapshot().time_ms;
         let mut mem = vec![0u8; 48];

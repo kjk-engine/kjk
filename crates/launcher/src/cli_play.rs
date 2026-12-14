@@ -239,12 +239,18 @@ const CLASSIC_SOLDIER: u8 = 0;
 /// (`ui.kotor_hud`), and the Combat Mode option must choose that mode when
 /// the session starts (`classic_chosen`).
 fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool {
-    let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of(profile) else {
+    let modes = crate::builtin_combat_modes();
+    let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(profile, &modes)
+    else {
         return false;
     };
     classic_chosen(
         kjk_game::settings::Settings::load().values_shown(),
-        kjk_game::combat_modes::combat_options_view(profile, kjk_game::combat_modes::ja_missing()),
+        kjk_game::combat_modes::combat_options_view_with_modes(
+            profile,
+            &modes,
+            kjk_game::combat_modes::ja_missing(),
+        ),
         &mode,
     )
 }
@@ -498,6 +504,7 @@ pub(crate) fn run(
             .or(kit.then_some(persona::Made::Kit)),
         profile,
         bake,
+        combat_modes: crate::builtin_combat_modes(),
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),

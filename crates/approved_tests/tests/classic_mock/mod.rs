@@ -36,6 +36,17 @@ pub use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, Tic
 pub use vfs::Game;
 
 pub const MOD_ID: &str = combat_rtwp::MOD_ID;
+pub const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
+
+/// Builds a [`sim::CombatModeRegistry`] containing the built-in Classic KOTOR
+/// combat mode at its reserved index (`combat_rtwp::MOD_INDEX`).
+pub fn classic_registry() -> sim::CombatModeRegistry {
+    let mut builder = sim::CombatModeRegistry::builder();
+    let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+    });
+    builder.build()
+}
 
 pub const K1: u8 = 0;
 pub const TSL: u8 = 1;

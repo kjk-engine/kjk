@@ -31,6 +31,15 @@ use ui::screens::hud;
 use ui::vm::ViewModel;
 
 const MOD_ID: &str = combat_rtwp::MOD_ID;
+const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
+
+fn classic_registry() -> sim::CombatModeRegistry {
+    let mut builder = sim::CombatModeRegistry::builder();
+    let _ = builder.register_builtin_with_rules(MOD_INDEX, |book| {
+        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+    });
+    builder.build()
+}
 
 /// The mod's package files.
 const MOD_FILES: [&str; 6] = [
@@ -104,7 +113,15 @@ impl Run {
     /// The crowd fight of `sim::timing::crowd`: 4 players who cannot die
     /// and 2 hostile Jedi, with the mod loaded when `mods` is given.
     fn crowd(level: &Level, start: &Snapshot, mods: Option<Arc<dyn ModHooks>>) -> Run {
-        let world = SimWorld::from_snapshot(start, level.clone().with_mods(mods)).expect("world");
+        let level = if mods.is_some() {
+            level
+                .clone()
+                .with_mods(mods)
+                .with_combat_modes(classic_registry())
+        } else {
+            level.clone()
+        };
+        let world = SimWorld::from_snapshot(start, level).expect("world");
         Run {
             world,
             tick: start.tick,
@@ -152,14 +169,14 @@ impl Run {
 
 fn switch(active: bool) -> Action {
     Action::SetModMode {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         active,
     }
 }
 
 fn mod_action(tag: u16, payload: Vec<u8>) -> Action {
     Action::Mod {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         tag,
         payload,
     }
@@ -999,7 +1016,7 @@ fn live_switch_between_game_combat_and_classic_combat() {
     };
 
     let switched = run.act(switch(true)).clone();
-    assert_eq!(switched.active_sim_modes, vec![0]);
+    assert_eq!(switched.active_sim_modes, vec![MOD_INDEX]);
     assert_eq!(hit_points(&switched), hit_points(&fighting));
     assert_eq!(run.rows(COMP_ACTOR), 6);
     assert_eq!(run.rows(COMP_HUD), 6);
@@ -1136,7 +1153,8 @@ fn approach_run(root: &Path, soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) 
     data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
     let level = Level::arena()
         .with_module(data)
-        .with_mods(Some(profile(root)));
+        .with_mods(Some(profile(root)))
+        .with_combat_modes(classic_registry());
     let config = sim::WorldConfig {
         sheet: Sheet::dev_jedi(),
         ..sim::WorldConfig::one_seat()
@@ -1193,7 +1211,10 @@ fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
         position: [door_pos[0] - 1.5, door_pos[1], door_pos[2]],
         yaw: 0.0,
     };
-    let level = ground.with_module(data).with_mods(Some(profile(root)));
+    let level = ground
+        .with_module(data)
+        .with_mods(Some(profile(root)))
+        .with_combat_modes(classic_registry());
     let config = sim::WorldConfig {
         sheet: sim::combat::sheet::Sheet::dev_jedi(),
         ..sim::WorldConfig::one_seat()

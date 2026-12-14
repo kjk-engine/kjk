@@ -577,11 +577,19 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
         .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
     );
 
+    let classic_modes = {
+        let mut b = sim::CombatModeRegistry::builder();
+        let _ = b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+        });
+        b.build()
+    };
     let level = coop_party_level(
         &[(0, [2.0, 0.0, 0.0]), (1, [4.0, 0.0, 0.0])],
         &[[10.0, 0.0, 0.0]],
         Some(hooks),
-    );
+    )
+    .with_combat_modes(classic_modes);
     let mut world = SimWorld::new_with_rules(
         WorldConfig {
             seats: 2,
@@ -604,7 +612,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(1),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: true,
                 },
             )],
@@ -625,13 +633,13 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: true,
                 },
             )],
         ),
     );
-    assert!(s2.active_sim_modes.contains(&0));
+    assert!(s2.active_sim_modes.contains(&combat_rtwp::MOD_INDEX));
     let guest_body = seat_body_in(&s2, Seat(1)).expect("guest body");
     let free_comp = if guest_body == comps[0].1 {
         comps[1].1
@@ -653,7 +661,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
         p.extend_from_slice(&target.to_le_bytes());
         p.extend_from_slice(&actor.to_le_bytes());
         Action::Mod {
-            mod_index: 0,
+            mod_index: combat_rtwp::MOD_INDEX,
             tag: 5,
             payload: p,
         }
@@ -712,14 +720,14 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(1),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: false,
                 },
             )],
         ),
     );
     assert!(
-        still_on.active_sim_modes.contains(&0),
+        still_on.active_sim_modes.contains(&combat_rtwp::MOD_INDEX),
         "guest F7 must not turn Classic mode off"
     );
 
@@ -733,7 +741,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: false,
                 },
             )],

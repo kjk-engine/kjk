@@ -228,7 +228,8 @@ pub fn on_floor(
         .with_nav(nav)
         .with_scripts(library)
         .with_arena(rules())
-        .with_mods(base.mods().cloned()))
+        .with_mods(base.mods().cloned())
+        .with_combat_modes(base.combat_modes().clone()))
 }
 
 /// The foes F3 calls in, by name and K1 template, in F4's order.

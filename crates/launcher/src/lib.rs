@@ -1075,6 +1075,7 @@ pub fn verify_profile_handlers(
             made: None,
             profile: Some(std::sync::Arc::clone(profile)),
             bake: None,
+            combat_modes: builtin_combat_modes(),
         };
         play::load(discovery, &options).map(|_| ())
     });
@@ -1666,6 +1667,22 @@ fn launch(
     })
 }
 
+/// Built-in native combat modes compiled into this build of `kjk`.
+pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
+    #[cfg(feature = "combat-rtwp")]
+    {
+        let mut builder = sim::CombatModeRegistry::builder();
+        let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+        });
+        builder.build()
+    }
+    #[cfg(not(feature = "combat-rtwp"))]
+    {
+        sim::CombatModeRegistry::new()
+    }
+}
+
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
     play_with_context(script, headless, size, scene, None, None)
 }
@@ -1703,6 +1720,7 @@ fn play_with_context(
         sound: false,
         profile,
         bake,
+        combat_modes: builtin_combat_modes(),
     };
     let exit = runtime::run(options);
     if setup::finished() && !headless {

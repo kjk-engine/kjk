@@ -1419,13 +1419,18 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             mod_inputs,
             view_profile,
         } = setup;
+        let mut mod_inputs = mod_inputs;
+        mod_inputs.merge_combat_modes(level.combat_modes());
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         app.insert_resource(LiveRules(Arc::clone(&rulebook)));
-        app.insert_resource(crate::combat_modes::CombatModeIds::of_profile(
+        app.insert_resource(crate::combat_modes::CombatModeIds::of(
             view_profile.as_deref(),
+            level.combat_modes(),
         ));
-        app.insert_resource(crate::rtwp::kotor_hud_model::KotorHudLayouts::of_profile(
+        #[cfg(feature = "combat-rtwp")]
+        app.insert_resource(crate::rtwp::kotor_hud_model::KotorHudLayouts::of(
             view_profile.as_deref(),
+            level.combat_modes(),
         ));
         app.insert_resource(crate::profile::ActiveRules(Arc::clone(&rulebook)));
         if let Some(mut ui) = app.get_resource_mut::<crate::ui_view::Ui>() {
@@ -1483,6 +1488,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         if let (Some(campaign), Some(mut ui)) =
             (campaign, app.get_resource_mut::<crate::ui_view::Ui>())
         {
+            ui.combat_modes = level.combat_modes().clone();
             crate::runtime::set_campaign_with_profile(&mut ui, campaign, view_profile.as_deref());
         }
         let player = matches!(driver, Driver::Player(_));
@@ -1553,10 +1559,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
         }
         // Synchronize persisted `[settings.<key>]` options into `SimWorld::mod_settings_mut()`
         // so ABI v7 `read_mod_setting` sees configured Options values immediately.
-        let mod_setting_defaults = view_profile
-            .as_deref()
-            .map(|p| p.mod_settings.clone())
-            .unwrap_or_else(Vec::new);
+        let mod_setting_defaults = world.hooks().mod_settings.clone();
         let last_mod_settings = if recording.is_none() && !mod_setting_defaults.is_empty() {
             let values = app
                 .get_resource::<crate::settings::Settings>()

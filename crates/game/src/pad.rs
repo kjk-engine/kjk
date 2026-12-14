@@ -2893,6 +2893,7 @@ fn on_screen_keyboard(
 /// Left/Right selects the column, D-pad Up/Down cycles the column's entries,
 /// A or keyboard `R` confirms) while `input.kotor_controls` is provided and no
 /// screen, dialogue, movie, or photo mode holds input (`Part 4.4`).
+#[cfg(feature = "combat-rtwp")]
 #[allow(clippy::too_many_arguments)]
 fn navigate_kotor_hud(
     presses: Res<PadPresses>,
@@ -2997,9 +2998,10 @@ impl Plugin for PadPlugin {
                     pad_names,
                     connected,
                     heard,
-                    navigate_kotor_hud.after(crate::ui_view::Stepped),
                 ),
             );
+        #[cfg(feature = "combat-rtwp")]
+        app.add_systems(Update, navigate_kotor_hud.after(crate::ui_view::Stepped));
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

@@ -184,6 +184,7 @@ fn main() -> ExitCode {
                 tool_window: Some(NAME),
                 profile: None,
                 bake: None,
+                combat_modes: sim::CombatModeRegistry::new(),
             });
         }
         _ => {
@@ -215,6 +216,7 @@ fn main() -> ExitCode {
             tool_window: Some(STUDIO_WINDOW),
             profile: None,
             bake: None,
+            combat_modes: sim::CombatModeRegistry::new(),
         });
     }
     let new_map = cli
@@ -250,6 +252,7 @@ fn main() -> ExitCode {
         tool_window: Some(STUDIO_WINDOW),
         profile: None,
         bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
     })
 }
 

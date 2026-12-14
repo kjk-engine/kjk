@@ -200,6 +200,7 @@ pub mod report_perf;
 pub mod reticle_view;
 pub mod rt_direct;
 pub mod rt_gi;
+#[cfg(feature = "combat-rtwp")]
 pub mod rtwp;
 mod rulebook_text;
 pub mod scripted_input;
@@ -385,6 +386,7 @@ fn net_play_options<'a>(
         made: None,
         profile: None,
         bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
     }
 }
 
@@ -436,6 +438,8 @@ pub struct HostSpec<'a> {
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
     /// Overrides whether the host allows client-only mods (`None` defaults to
     /// `false` on duel and other player-against-player stages and `true` in
     /// co-op).
@@ -519,6 +523,7 @@ pub fn host_session(
         made: spec.made.map(persona::Made::Desc),
         profile: spec.profile.clone(),
         bake: spec.bake.clone(),
+        combat_modes: spec.combat_modes.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -740,6 +745,8 @@ pub struct JoinSpec<'a> {
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -821,6 +828,7 @@ pub fn join_session(
         sim_blades: spec.sim_blades,
         profile: spec.profile,
         bake: spec.bake,
+        combat_modes: spec.combat_modes,
         ..net_play_options(
             &stage,
             arrive.as_deref(),

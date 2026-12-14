@@ -7,7 +7,7 @@ use sim_core::hooks::HookKey;
 
 use crate::{CombatMode, ModeDescription};
 
-type ModeFactory = Arc<dyn Fn() -> Box<dyn CombatMode> + Send + Sync>;
+type ModeFactory = Arc<dyn Fn(&rules::RuleBook) -> Box<dyn CombatMode> + Send + Sync>;
 
 /// One native combat mode registered under a deterministic [`HookKey`].
 #[derive(Clone)]
@@ -42,9 +42,14 @@ impl RegisteredMode {
         &self.description
     }
 
-    /// Creates a fresh per-world instance of this mode.
+    /// Creates a fresh per-world instance of this mode using default rules.
     pub fn instantiate(&self) -> Box<dyn CombatMode> {
-        (self.factory)()
+        self.instantiate_with_rules(&rules::DEFAULTS)
+    }
+
+    /// Creates a fresh per-world instance of this mode configured from `book`.
+    pub fn instantiate_with_rules(&self, book: &rules::RuleBook) -> Box<dyn CombatMode> {
+        (self.factory)(book)
     }
 }
 
@@ -110,11 +115,20 @@ impl CombatModeRegistry {
     }
 
     /// Creates a fresh per-world set of combat mode instances in ascending
-    /// [`HookKey`] order.
+    /// [`HookKey`] order using default rules.
     pub fn instantiate(&self) -> Vec<(HookKey, Box<dyn CombatMode>)> {
+        self.instantiate_with_rules(&rules::DEFAULTS)
+    }
+
+    /// Creates a fresh per-world set of combat mode instances in ascending
+    /// [`HookKey`] order configured from `book`.
+    pub fn instantiate_with_rules(
+        &self,
+        book: &rules::RuleBook,
+    ) -> Vec<(HookKey, Box<dyn CombatMode>)> {
         self.entries
             .iter()
-            .map(|entry| (entry.key, entry.instantiate()))
+            .map(|entry| (entry.key, entry.instantiate_with_rules(book)))
             .collect()
     }
 
@@ -178,7 +192,20 @@ impl CombatModeRegistryBuilder {
     where
         F: Fn() -> Box<dyn CombatMode> + Send + Sync + 'static,
     {
-        let description = factory().description();
+        self.register_with_rules(key, move |_| factory())
+    }
+
+    /// Registers a native combat mode factory at `key` that reads each world's
+    /// [`rules::RuleBook`] when instantiated.
+    ///
+    /// Calls `factory` once with [`rules::DEFAULTS`] to capture its
+    /// [`ModeDescription`]. Refuses a duplicate `key` and returns it as
+    /// `Err(key)`.
+    pub fn register_with_rules<F>(&mut self, key: HookKey, factory: F) -> Result<&mut Self, HookKey>
+    where
+        F: Fn(&rules::RuleBook) -> Box<dyn CombatMode> + Send + Sync + 'static,
+    {
+        let description = factory(&rules::DEFAULTS).description();
         let entry = RegisteredMode {
             key,
             description,
@@ -195,13 +222,29 @@ impl CombatModeRegistryBuilder {
     where
         F: Fn() -> Box<dyn CombatMode> + Send + Sync + 'static,
     {
+        self.register_builtin_with_rules(mod_index, move |_| factory())
+    }
+
+    /// Registers a built-in native combat mode at its reserved `mod_index`
+    /// (`0xFF00..=0xFFFE`) that reads each world's [`rules::RuleBook`] when
+    /// instantiated.
+    ///
+    /// Panics if `mod_index` is outside the reserved built-in range.
+    pub fn register_builtin_with_rules<F>(
+        &mut self,
+        mod_index: u16,
+        factory: F,
+    ) -> Result<&mut Self, HookKey>
+    where
+        F: Fn(&rules::RuleBook) -> Box<dyn CombatMode> + Send + Sync + 'static,
+    {
         assert!(
             crate::is_builtin_index(mod_index),
             "built-in combat mode index {mod_index:#06x} must lie in {:#06x}..={:#06x}",
             crate::BUILTIN_INDEX_BASE,
             crate::BUILTIN_INDEX_MAX
         );
-        self.register(
+        self.register_with_rules(
             HookKey {
                 priority: 0,
                 mod_index: u32::from(mod_index),
