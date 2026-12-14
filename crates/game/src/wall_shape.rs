@@ -28,6 +28,8 @@ use bevy::math::{Mat4, Vec3};
 const FADE_M: f32 = 1.0;
 /// Corners closer than this, in metres, are the same corner.
 const WELD_M: f32 = 0.005;
+/// How much the beds rise per metre along the game's X and Y.
+const DIP: [f32; 2] = [0.07, 0.035];
 /// The most times a triangle is halved, so a huge one cannot make
 /// millions of pieces.
 const MOST_SPLITS: u32 = 10;
@@ -168,8 +170,11 @@ impl AreaShape {
         // and a half times `layer` high: the height is warped by a slow
         // noise of the height itself, which never turns it back. Their
         // lines wander a little across the wall, as real beds do.
+        // The beds dip by about 4.5 degrees, so their lips do not all run
+        // level with a camera at their height.
+        let z = p.z + DIP[0] * p.x + DIP[1] * p.y;
         let wander = 0.8 * (fbm(p / (2.5 * s.size) + Vec3::splat(17.3), 3) - 0.5);
-        let bed = p.z / s.layer + 0.5 * (value(Vec3::new(p.z / (1.7 * s.layer), 3.7, 9.1)) - 0.5) + wander;
+        let bed = z / s.layer + 0.5 * (value(Vec3::new(z / (1.7 * s.layer), 3.7, 9.1)) - 0.5) + wander;
         let k = bed.floor();
         let t = bed - k;
         // Each layer recedes towards its top, and the next one stands out
