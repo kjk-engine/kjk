@@ -10,14 +10,75 @@ use sim_world::motion::HALF_WIDTH;
 use sim_world::saber::duel::{self as duel_math, may_start_special_with_rules};
 use sim_world::saber::{Move, Style};
 
+pub use crate::sabers::duel_rules::{side_switch_ms, side_switch_ms_with_rules};
 pub use sim_world::combat::pace::{
-    ActiveEscape, Approach, Arms, BACKING_MS, Breaker, Charge, Danger, Dice, Ending, Escape,
-    FENCER, Fallback, Keys, LEAD_MS, LIEUTENANT, Pace, RANK, Reach, Reaction, SPECIAL_KEEP, Sight,
-    Skip, Special, SpecialWhy, THINK_MS, TIP, TURN_RATE, Tier, Told, WALK_WITHIN, Way, elite,
-    found_tier, guard_delay_ms, guard_delay_ms_with_rules, guard_is_down, guard_is_down_with_rules,
-    hit_lock_ms, hit_lock_ms_with_rules, is_boss_tag, is_skilled_tag, lifted_tier, side_switch_ms,
-    side_switch_ms_with_rules, tier, tip_with_rules, veteran, veteran_with_rules,
+    ActiveEscape, Arms, Charge, Danger, Dice, Escape, FENCER, Keys, Pace, RANK, Reaction, Sight,
+    Skip, Special, SpecialWhy, THINK_MS, TIP, Tier, Told, WALK_WITHIN, Way, elite, found_tier,
+    guard_delay_ms, guard_delay_ms_with_rules, guard_is_down, guard_is_down_with_rules,
+    hit_lock_ms, hit_lock_ms_with_rules, is_boss_tag, is_skilled_tag, lifted_tier, tier, veteran,
+    veteran_with_rules,
 };
+
+/// Rank number of a lieutenant, one above a fencer: up to it, a parrying
+/// creature does not close in.
+pub const LIEUTENANT: u8 = 4;
+
+/// How long (ms) a target moves away before a creature runs after it.
+pub const BACKING_MS: u64 = ::rules::ai::duelling::BACKING_MS;
+
+/// [`TIP`] reading a live [`::rules::RuleBook`].
+#[inline]
+pub fn tip_with_rules(book: &::rules::RuleBook) -> f32 {
+    let blades = &book.ai.blades;
+    blades.blade_length + blades.tip_widths * HALF_WIDTH + blades.tip_margin
+}
+
+/// What breaks a block that has been held for long.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breaker {
+    Kick,
+    Push,
+    Special,
+}
+
+/// How a fighter can get at a target that stands off the walkable floor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// The target stands on the floor.
+    Floor,
+    /// Its weapon reaches the target from the floor.
+    Blade,
+    /// A plain jump puts it on the target's perch.
+    Jump,
+    /// A Force jump puts it there.
+    ForceJump,
+    /// It cannot get at the target.
+    Not,
+}
+
+/// What a fighter that cannot get at its target does instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fallback {
+    Push,
+    Ranged,
+    Hide,
+}
+
+/// What ends a charge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ending {
+    Lunge,
+    RunningSwing,
+}
+
+/// How a creature with a melee weapon closes on a target with a blaster.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approach {
+    /// A walk with its guard up, standing while bolts come.
+    WalkGuarded,
+    Run,
+    Charge,
+}
 
 /// A key held all the way.
 const FULL: i8 = i8::MAX;
@@ -706,6 +767,9 @@ fn roll(dice: &mut Dice, [low, high]: [i64; 2]) -> i64 {
 
 #[allow(dead_code)]
 pub(crate) trait PaceActionExt {
+    fn windup_until(&self) -> u64;
+    fn charging(&self) -> bool;
+    fn charge_late(&self, now: u64) -> bool;
     fn decide(
         &mut self,
         sight: &Sight,
@@ -913,6 +977,28 @@ trait PacePriv {
 }
 
 impl PaceActionExt for Pace {
+    /// Returns the end timestamp of a charge windup, or 0 when not winding up.
+    #[inline]
+    fn windup_until(&self) -> u64 {
+        if self.charge == Charge::Windup {
+            self.charge_until
+        } else {
+            0
+        }
+    }
+
+    /// Returns true while the charge run or its ending attack is under way.
+    #[inline]
+    fn charging(&self) -> bool {
+        matches!(self.charge, Charge::Run | Charge::Strike | Charge::Swing)
+    }
+
+    /// Returns true when the charge run or its ending has gone past its limit.
+    #[inline]
+    fn charge_late(&self, now: u64) -> bool {
+        self.charge > Charge::Windup && now >= self.charge_until
+    }
+
     /// The first half of a think: weigh Aggression, maybe start circling,
     /// and pick the way to go.
     fn decide(
@@ -2484,12 +2570,6 @@ fn kicks_reach(sight: &Sight, book: &rules::RuleBook) -> bool {
 }
 
 /// The foe is touching, or in view within reach of the blade's tip.
-#[allow(dead_code)]
-pub(crate) fn within_reach(sight: &Sight) -> bool {
-    within_reach_with_rules(sight, &rules::DEFAULTS)
-}
-
-/// [`within_reach`] reading a live [`rules::RuleBook`].
 pub(crate) fn within_reach_with_rules(sight: &Sight, book: &rules::RuleBook) -> bool {
     sight.gap <= 0.0 || (sight.gap <= book.ai.blades.striking.in_view && sight.in_view)
 }

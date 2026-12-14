@@ -246,10 +246,12 @@ impl Turn {
         ..Turn::KEYED
     };
 
+    #[inline]
     pub fn step(&mut self, now: u64, from: [i16; 3], to: [i16; 3]) {
         self.step_with_rules(now, from, to, &::rules::DEFAULTS);
     }
 
+    #[inline]
     pub fn step_with_rules(
         &mut self,
         now: u64,
@@ -352,40 +354,6 @@ pub fn in_front_with_rules(origin: Vec3, yaw: f32, from: Vec3, book: &::rules::R
     way[2] = 0.0;
     math::normalize(&mut way);
     math::dot(way, forward) > book.duel.block.cone
-}
-
-/// Returns the base perfect block window in milliseconds for the active difficulty.
-#[inline]
-pub fn window() -> u64 {
-    window_with_rules(&::rules::DEFAULTS)
-}
-
-/// [`window`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn window_with_rules(book: &::rules::RuleBook) -> u64 {
-    let w = &book.duel.perfect.window_ms;
-    w[book.duel.difficulty.level.min(w.len() - 1)]
-}
-
-/// What holding the block button requires of a fighter in the weapon step.
-#[derive(Debug, Clone, Copy)]
-pub struct Hold {
-    pub blade: bool,
-    pub meter: i32,
-    pub on_ground: bool,
-    pub busy: bool,
-}
-
-/// Returns true when a held block button is active under default rules.
-#[inline]
-pub fn can_hold(hold: &Hold) -> bool {
-    can_hold_with_rules(hold, &::rules::DEFAULTS)
-}
-
-/// [`can_hold`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn can_hold_with_rules(hold: &Hold, book: &::rules::RuleBook) -> bool {
-    hold.blade && hold.meter >= book.duel.meters.least && hold.on_ground && !hold.busy
 }
 
 /// Returns true when a block remains active while running under default rules.
@@ -561,18 +529,6 @@ pub fn aimed(swing: Option<AimSide>, turned: Option<AimSide>) -> bool {
     swing.is_none() || swing == turned
 }
 
-/// Returns the targeted-block perfect window in milliseconds.
-#[inline]
-pub fn aim_window_ms(normal_ms: u64) -> u64 {
-    aim_window_ms_with_rules(normal_ms, &::rules::DEFAULTS)
-}
-
-/// [`aim_window_ms`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn aim_window_ms_with_rules(normal_ms: u64, book: &::rules::RuleBook) -> u64 {
-    normal_ms * book.duel.targeted.window_percent / 100
-}
-
 /// Returns the reticle threat range in JA units.
 #[inline]
 pub fn threat_range() -> f32 {
@@ -690,12 +646,6 @@ pub fn block_chance_with_rules(
     damage::margin_with_rules(attack, defence, book)
 }
 
-/// Returns remaining Force points in percent of `pool`.
-#[inline]
-pub fn force(f: &Fighter, pool: u16) -> i32 {
-    (f.fp / i32::from(pool.max(1))).max(0)
-}
-
 /// Returns current duel Stamina points on `f`.
 #[inline]
 pub fn meter(f: &Fighter) -> i32 {
@@ -760,7 +710,7 @@ pub fn started_with_rules(
     if next.pure_attack() {
         spend(f, book.duel.costs.swing, cap);
     } else if charged_kick(next) && !charged_kick(current) {
-        kicked_with_rules(f, cap, book);
+        spend(f, book.duel.kicks.uses, cap);
     }
 }
 
@@ -776,34 +726,6 @@ pub fn can_kick_with_rules(points: i32, book: &::rules::RuleBook) -> bool {
     points >= book.duel.kicks.uses
 }
 
-/// Returns the Stamina required for a bare-handed kick.
-#[inline]
-pub fn bare_kick_uses(special: bool, book: &::rules::RuleBook) -> i32 {
-    match special {
-        true => book.duel.kicks.special_uses,
-        false => book.duel.kicks.bare_uses,
-    }
-}
-
-/// Returns true when `points` is enough for a bare-handed kick.
-#[inline]
-pub fn can_bare_kick_with_rules(points: i32, special: bool, book: &::rules::RuleBook) -> bool {
-    points >= bare_kick_uses(special, book)
-}
-
-/// Deducts Stamina for starting a bare-handed kick.
-#[inline]
-pub fn bare_kicked_with_rules(f: &mut Fighter, special: bool, cap: u8, book: &::rules::RuleBook) {
-    spend(f, bare_kick_uses(special, book), cap);
-}
-
-/// Deducts Stamina for starting a bare-handed punch.
-#[inline]
-pub fn punched_with_rules(f: &mut Fighter, style: usize, cap: u8, book: &::rules::RuleBook) {
-    let cost = book.duel.costs.punch[style.min(2)];
-    spend(f, cost, cap);
-}
-
 /// Returns true when `points` is enough to attempt a grapple.
 #[inline]
 pub fn can_grab(points: i32) -> bool {
@@ -814,61 +736,4 @@ pub fn can_grab(points: i32) -> bool {
 #[inline]
 pub fn can_grab_with_rules(points: i32, book: &::rules::RuleBook) -> bool {
     points >= book.duel.grab.miss_uses
-}
-
-/// Deducts Stamina when attempting a grapple.
-#[inline]
-pub fn grabbed(f: &mut Fighter, cap: u8) {
-    grabbed_with_rules(f, cap, &::rules::DEFAULTS);
-}
-
-/// [`grabbed`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn grabbed_with_rules(f: &mut Fighter, cap: u8, book: &::rules::RuleBook) {
-    spend(f, book.duel.grab.miss_uses, cap);
-}
-
-/// Deducts additional Stamina when a grapple connects.
-#[inline]
-pub fn grab_held_with_rules(f: &mut Fighter, cap: u8, book: &::rules::RuleBook) {
-    spend(f, book.duel.grab.hold_uses, cap);
-}
-
-/// Deducts Stamina when starting a weapon kick.
-#[inline]
-pub fn kicked(f: &mut Fighter, cap: u8) {
-    kicked_with_rules(f, cap, &::rules::DEFAULTS);
-}
-
-/// [`kicked`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn kicked_with_rules(f: &mut Fighter, cap: u8, book: &::rules::RuleBook) {
-    spend(f, book.duel.kicks.uses, cap);
-}
-
-/// Deducts Stamina when a creature enters a parry or knockaway move.
-#[inline]
-pub fn creature_blocked(f: &mut Fighter, style: Option<Style>, current: Move, next: Move, cap: u8) {
-    creature_blocked_with_rules(f, style, current, next, cap, &::rules::DEFAULTS);
-}
-
-/// [`creature_blocked`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn creature_blocked_with_rules(
-    f: &mut Fighter,
-    style: Option<Style>,
-    current: Move,
-    next: Move,
-    cap: u8,
-    book: &::rules::RuleBook,
-) {
-    if next == current {
-        return;
-    }
-    let two_blades = matches!(style, Some(Style::Dual | Style::Staff));
-    if next.knockaway() && two_blades {
-        spend(f, book.duel.costs.pair_knockaway, cap);
-    } else if next.knockaway() || next.parry() {
-        spend(f, book.duel.costs.parry, cap);
-    }
 }

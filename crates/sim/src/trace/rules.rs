@@ -1,7 +1,6 @@
-//! `m5`: the blade wielder's pacing equivalence trace.
+//! `m5`: the blade wielder pacing equivalence trace.
 //!
-//! `m4` (real-time saber rules) lives in `launcher::trace_m4` so `sim` does
-//! not depend on `combat_action`.
+//! The `m4` saber rules trace lives in `launcher::trace_m4`.
 
 use super::movement::Gen;
 use super::record::{Record, Trace};
@@ -291,6 +290,11 @@ fn duel(
     if let Some(roam) = script.roam {
         pace.rise_due = now + roam;
     }
+    let stage_plugins = crate::default_stage_plugins();
+    let action_mind = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind())
+        .ok_or_else(|| "no ActionMind stage plugin registered".to_string())?;
     let mut first_gap = None;
     let mut kept: Option<(u64, u8)> = None;
     for k in 0..thinks {
@@ -314,11 +318,6 @@ fn duel(
             let bit = (f.signum() + 1) * 3 + (r.signum() + 1);
             mask & (1 << bit) != 0
         };
-        let stage_plugins = crate::default_stage_plugins();
-        let action_mind = stage_plugins
-            .iter()
-            .find_map(|plugin| plugin.action_mind())
-            .ok_or_else(|| "no ActionMind stage plugin registered".to_string())?;
         let mut dice = Dice::new(now, id);
         let mut r = Record::new(first + k, "think");
         r.i("now", now).i("id", id.0).i("mask", mask & 0x1ff);

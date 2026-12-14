@@ -23,12 +23,6 @@ pub fn push_capped<T>(buf: &mut Vec<T>, item: T, cap: usize) {
     buf.push(item);
 }
 
-/// Appends one combat exchange record to `buf` within [`MAX_BUFFERED_MOD_RECORDS`].
-#[inline]
-pub fn push_capped_exchange(buf: &mut Vec<ModCombatExchangeEntry>, entry: ModCombatExchangeEntry) {
-    push_capped(buf, entry, MAX_BUFFERED_MOD_RECORDS);
-}
-
 /// Snapshot representation of a mod-requested tactical pause.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModPause {

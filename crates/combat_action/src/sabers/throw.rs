@@ -1,7 +1,4 @@
-//! Real-time saber throw flight rules (`combat.sabers`).
-//!
-//! Shared throw state types (`Flight`, `Thrown`) and query helpers (`is_throw`,
-//! `level`) remain in [`sim_world::saber::throw`].
+//! Real-time saber throw flight, bounce, and return rules for `combat.sabers`.
 
 use rules::saber_throw::{back, down, hits, out};
 use sim_world::input::{Command, buttons};

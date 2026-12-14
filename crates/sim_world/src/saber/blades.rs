@@ -382,10 +382,3 @@ pub fn bolt_boxes_with_rules(
         (point.map(|v| v - reach), point.map(|v| v + reach))
     })
 }
-
-/// Returns the unit vector from `a` to `b`, or `None` when both points coincide.
-#[inline]
-pub fn toward(a: Vec3, b: Vec3) -> Option<Vec3> {
-    let mut d = math::sub(b, a);
-    (math::normalize(&mut d) > 0.0).then_some(d)
-}

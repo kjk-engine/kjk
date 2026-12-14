@@ -10,9 +10,7 @@ use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::combat::rounds::{self, Table as RoundsTable};
 use crate::combat::sheet::{Delivery, Sheet};
-use crate::math::Vec3;
 use crate::motion::MotionState;
-use crate::object::Object;
 
 /// One movement goal: destination (units), arrival radius (units), and pace.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,14 +29,8 @@ pub const MAX_MOD_NAV_GOALS: usize = 256;
 /// Hard cap on active arrival-facing goals stored in snapshots.
 pub const MAX_MOD_FACING_GOALS: usize = MAX_MOD_NAV_GOALS;
 
-/// Hard cap on active `ForceLeap` arcs stored in snapshots.
-pub const MAX_FORCE_LEAPS: usize = 64;
-
 /// Bit flag on [`CombatExchange::flags`] marking a deflected blaster bolt.
 pub const EXCHANGE_FLAG_DEFLECTED: u16 = 1 << 3;
-
-/// Bit flag on [`CombatExchange::flags`] marking a reflected blaster bolt.
-pub const EXCHANGE_FLAG_REFLECTED: u16 = 1 << 4;
 
 /// Semantic kind of a paired combat choreography exchange replicated to views.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -333,6 +325,7 @@ impl ActiveCombatExchanges {
 
     /// Appends `exchange`, superseding any older outgoing exchange by the same
     /// attacker, and returns its assigned identifier.
+    #[inline]
     pub fn push(&mut self, mut exchange: CombatExchange) -> u32 {
         let highest = self.entries.iter().map(|e| e.exchange_id).max();
         exchange.exchange_id = highest.unwrap_or(0).wrapping_add(1).max(1);
@@ -595,103 +588,6 @@ impl ModFacingGoals {
                 .collect(),
         )
     }
-}
-
-/// Active deterministic `ForceLeap` ballistic arc tracked by the authority.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ForceLeapArc {
-    pub actor: SimId,
-    pub target: SimId,
-    pub start_origin: Vec3,
-    pub land_origin: Vec3,
-    pub start_ms: u64,
-    pub duration_ms: u32,
-    pub apex_units: f32,
-    pub yaw_deg: f32,
-    pub defender_grip: WeaponGripStyle,
-    pub mod_index: u16,
-}
-
-impl ForceLeapArc {
-    pub fn encode(&self, out: &mut Writer) {
-        out.u32(self.actor.0);
-        out.u32(self.target.0);
-        for value in self.start_origin.into_iter().chain(self.land_origin) {
-            out.f32(value);
-        }
-        out.u64(self.start_ms);
-        out.u32(self.duration_ms);
-        out.f32(self.apex_units);
-        out.f32(self.yaw_deg);
-        out.u8(self.defender_grip as u8);
-        out.u16(self.mod_index);
-    }
-
-    pub fn decode(input: &mut ByteReader<'_>) -> Result<Self, DecodeError> {
-        let actor = SimId(input.u32()?);
-        let target = SimId(input.u32()?);
-        let start_origin = [input.f32()?, input.f32()?, input.f32()?];
-        let land_origin = [input.f32()?, input.f32()?, input.f32()?];
-        let start_ms = input.u64()?;
-        let duration_ms = input.u32()?;
-        let apex_units = input.f32()?;
-        let yaw_deg = input.f32()?;
-        let grip_at = input.at();
-        let defender_grip = WeaponGripStyle::from_u8(input.u8()?)
-            .ok_or_else(|| input.invalid("force leap defender grip", grip_at))?;
-        let mod_index = input.u16()?;
-        Ok(Self {
-            actor,
-            target,
-            start_origin,
-            land_origin,
-            start_ms,
-            duration_ms,
-            apex_units,
-            yaw_deg,
-            defender_grip,
-            mod_index,
-        })
-    }
-
-    pub fn encode_list(list: &[Self], out: &mut Writer) {
-        let count = list.len().min(MAX_FORCE_LEAPS);
-        out.u16(count as u16);
-        for arc in &list[..count] {
-            arc.encode(out);
-        }
-    }
-
-    pub fn decode_list(input: &mut ByteReader<'_>) -> Result<Vec<Self>, DecodeError> {
-        let at = input.at();
-        let count = usize::from(input.u16()?);
-        if count > MAX_FORCE_LEAPS {
-            return Err(input.invalid("force leaps count", at));
-        }
-        (0..count).map(|_| Self::decode(input)).collect()
-    }
-}
-
-/// Active `ForceLeap` arcs keyed by actor `SimId.0`.
-#[derive(Resource, Debug, Clone, Default)]
-pub struct ActiveForceLeaps(pub BTreeMap<u32, ForceLeapArc>);
-
-impl ActiveForceLeaps {
-    pub fn from_snapshot(arcs: &[ForceLeapArc]) -> Self {
-        Self(arcs.iter().map(|arc| (arc.actor.0, *arc)).collect())
-    }
-
-    pub fn to_snapshot(&self) -> Vec<ForceLeapArc> {
-        self.0.values().copied().collect()
-    }
-}
-
-/// Whether `object` uses a non-humanoid creature model.
-#[inline]
-pub fn creature_model(object: Option<&Object>) -> bool {
-    object
-        .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
 }
 
 /// Converts a raw ABI entity identifier into `Option<SimId>`.

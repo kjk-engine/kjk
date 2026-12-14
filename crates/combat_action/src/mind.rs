@@ -7,13 +7,14 @@ pub mod pace_probes;
 mod perch;
 pub mod troop;
 
-use bevy_ecs::prelude::Schedule;
 use collision::UNIT;
 use sim_core::SimId;
 use sim_world::combat::Fighter;
 use sim_world::combat::Missile;
 use sim_world::combat::ai::{self, Mind};
-use sim_world::combat::pace::{Arms, Dice, Keys, Pace, Reaction, Sight, Tier, Way};
+use sim_world::combat::pace::{Arms, Dice, Keys, Pace, Sight, Way};
+#[cfg(feature = "probes")]
+use sim_world::combat::pace::{Reaction, Tier};
 use sim_world::combat::weapons;
 use sim_world::input::{Command, buttons, holds};
 use sim_world::math::{self, Vec3};
@@ -25,10 +26,6 @@ use sim_world::walk;
 
 use self::pace::PaceActionExt as _;
 use self::troop::TroopActionExt as _;
-
-/// Registers no standalone schedule systems because real-time pacing runs
-/// inside `sim::world::minds::think` through [`ActionMind`].
-pub(crate) fn register(_schedule: &mut Schedule) {}
 
 /// Concrete [`ActionMind`] implementation for real-time combat.
 pub struct ActionMindDriver;
@@ -53,7 +50,7 @@ impl ActionMind for ActionMindDriver {
         me: SimId,
         ps: &MotionState,
         own: &OwnMind,
-        target: &TargetView,
+        target: &TargetView<'_>,
         blow_reach: Option<f32>,
         ranged_set: bool,
         now: u64,
@@ -76,7 +73,7 @@ impl ActionMind for ActionMindDriver {
         &self,
         mind: &mut Mind,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         spot: Vec3,
         now: u64,
         msec: u32,
@@ -92,7 +89,7 @@ impl ActionMind for ActionMindDriver {
         mind: &mut Mind,
         ps: &MotionState,
         own: &OwnMind,
-        target: &TargetView,
+        target: &TargetView<'_>,
         spot: Vec3,
         now: u64,
         msec: u32,
@@ -107,7 +104,7 @@ impl ActionMind for ActionMindDriver {
         &self,
         mind: &mut Mind,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         now: u64,
         msec: u32,
         nav: &dyn MindNav,
@@ -128,7 +125,7 @@ impl ActionMind for ActionMindDriver {
         mind: &mut Mind,
         me: SimId,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         gun: GunSpec,
         now: u64,
         msec: u32,
@@ -146,7 +143,7 @@ impl ActionMind for ActionMindDriver {
         me: SimId,
         ps: &MotionState,
         own: &OwnMind,
-        target: &TargetView,
+        target: &TargetView<'_>,
         aloft: PerchPlan,
         now: u64,
         msec: u32,
@@ -171,11 +168,10 @@ impl ActionMind for ActionMindDriver {
     fn within_reach(
         &self,
         ps: &MotionState,
-        _own: &OwnMind,
-        target: &TargetView,
+        target_ps: &MotionState,
         book: &rules::RuleBook,
     ) -> bool {
-        target_in_reach(ps, target, book)
+        target_in_reach(ps, target_ps, book)
     }
 
     #[inline]
@@ -184,7 +180,7 @@ impl ActionMind for ActionMindDriver {
         out_of_reach: bool,
         ps: &MotionState,
         own: &OwnMind,
-        target: Option<&TargetView>,
+        target_ps: Option<&MotionState>,
         now: u64,
         power_at: u64,
         book: &rules::RuleBook,
@@ -192,7 +188,7 @@ impl ActionMind for ActionMindDriver {
         pace::power_allowed(
             out_of_reach,
             own.swinging,
-            target.is_some_and(|entry| target_in_reach(ps, entry, book)),
+            target_ps.is_some_and(|target_ps| target_in_reach(ps, target_ps, book)),
             now,
             power_at,
         )
@@ -217,7 +213,7 @@ impl ActionMind for ActionMindDriver {
         ps: &MotionState,
         command: &mut Command,
         me: SimId,
-        target: Option<&TargetView>,
+        target: Option<&TargetView<'_>>,
         saber_foe: Option<f32>,
         cap: u8,
         now: u64,
@@ -234,6 +230,7 @@ impl ActionMind for ActionMindDriver {
         mind.fence(fighter, ps, command);
     }
 
+    #[cfg(feature = "probes")]
     #[inline]
     fn pace_decide(
         &self,
@@ -247,6 +244,7 @@ impl ActionMind for ActionMindDriver {
         pace_state.decide_with_rules(sight, now, dice, clear, book)
     }
 
+    #[cfg(feature = "probes")]
     #[inline]
     fn pace_finish(
         &self,
@@ -266,6 +264,7 @@ impl ActionMind for ActionMindDriver {
         )
     }
 
+    #[cfg(feature = "probes")]
     #[inline]
     fn bolt_headed_at(
         &self,
@@ -278,11 +277,13 @@ impl ActionMind for ActionMindDriver {
         pace::bolt_headed_at_with_rules(missiles.iter(), shooter, now, at, book)
     }
 
+    #[cfg(feature = "probes")]
     #[inline]
     fn chain_limit(&self, tier: Tier, pressing: bool, book: &rules::RuleBook) -> u8 {
         pace::chain_limit_with_rules(tier, pressing, book)
     }
 
+    #[cfg(feature = "probes")]
     #[inline]
     fn shot_clear(
         &self,
@@ -297,12 +298,13 @@ impl ActionMind for ActionMindDriver {
         shot_clear(nav, (origin, eye_height), chest, (blaster, pair), book)
     }
 
+    #[cfg(feature = "probes")]
     #[inline]
     fn spot_for(
         &self,
         nav: &dyn MindNav,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         clear: &dyn Fn(Vec3) -> bool,
         others: &[Vec3],
         book: &rules::RuleBook,
@@ -351,7 +353,7 @@ fn mark_charge(
 /// A creature's saber under the Advanced rules after its mind has chosen.
 struct Duelling<'a> {
     me: SimId,
-    target: Option<&'a TargetView>,
+    target: Option<&'a TargetView<'a>>,
     saber_foe: Option<f32>,
     cap: u8,
     now: u64,
@@ -465,7 +467,7 @@ fn shoot(
     mind: &mut Mind,
     me: SimId,
     ps: &MotionState,
-    target: &TargetView,
+    target: &TargetView<'_>,
     gun: GunSpec,
     (now, msec): (u64, u32),
     nav: &dyn MindNav,
@@ -593,7 +595,7 @@ struct SpotChecks<'a> {
 fn spot_for(
     nav: &dyn MindNav,
     ps: &MotionState,
-    target: &TargetView,
+    target: &TargetView<'_>,
     checks: SpotChecks<'_>,
     book: &rules::RuleBook,
 ) -> Option<Vec3> {
@@ -612,7 +614,7 @@ fn spot_for(
         .filter(|at| math::flat_distance(*at, target.ps.origin) >= book.ai.gunners.spots.avoid)
         .filter(open)
         .collect();
-    let covered = |at: &Vec3| !nav.sees(eye(&target.ps), *at);
+    let covered = |at: &Vec3| !nav.sees(eye(target.ps), *at);
     let routed = |at: &Vec3| nav.has_route(from, *at);
     spots
         .iter()
@@ -657,7 +659,7 @@ fn ring_spots(nav: &dyn MindNav, from: Vec3, within: f32, book: &rules::RuleBook
 /// Finds a hiding spot for a creature at `ps` away from `target`.
 fn hide_spot(
     ps: &MotionState,
-    target: &TargetView,
+    target: &TargetView<'_>,
     nav: &dyn MindNav,
     book: &rules::RuleBook,
 ) -> Option<Vec3> {
@@ -665,7 +667,7 @@ fn hide_spot(
         .into_iter()
         .filter(|at| nav.has_route(ps.origin, *at))
         .collect();
-    let hidden = |at: &Vec3| !nav.sees(eye(&target.ps), [at[0], at[1], at[2] + ps.eye_height]);
+    let hidden = |at: &Vec3| !nav.sees(eye(target.ps), [at[0], at[1], at[2] + ps.eye_height]);
     routable.iter().find(|at| hidden(at)).copied().or_else(|| {
         routable.iter().copied().max_by(|a, b| {
             math::flat_distance(*a, target.ps.origin)
@@ -681,7 +683,7 @@ fn fight(
     me: SimId,
     ps: &MotionState,
     own: &OwnMind,
-    (target, aloft): (&TargetView, PerchPlan),
+    (target, aloft): (&TargetView<'_>, PerchPlan),
     (now, msec): (u64, u32),
     missiles: &[Missile],
     nav: &dyn MindNav,
@@ -727,7 +729,7 @@ fn fight(
             ..ai::looking(ps, pitch, yaw)
         };
     }
-    let face = aim(eye(ps), eye(&target.ps));
+    let face = aim(eye(ps), eye(target.ps));
     let mv = own.saber_move;
     let turn_rate = if mv.attack() || mv.special() {
         tempo.swing_turn_rate
@@ -870,16 +872,16 @@ fn grenade_near<'a>(
         .map(|(_, at)| at)
 }
 
-/// Whether `target` is touching or in view within reach of the blade's tip.
-fn target_in_reach(ps: &MotionState, target: &TargetView, book: &rules::RuleBook) -> bool {
+/// Whether a target at `target_ps` is touching or in view within reach of the blade's tip.
+fn target_in_reach(ps: &MotionState, target_ps: &MotionState, book: &rules::RuleBook) -> bool {
     let lead = math::mad(
-        target.ps.origin,
+        target_ps.origin,
         book.ai.blades.lead_ms / 1000.0,
-        target.ps.velocity,
+        target_ps.velocity,
     );
     let toward = math::sub(lead, ps.origin);
     let gap = math::length(toward) - pace::tip_with_rules(book);
-    let (pitch, yaw) = aim(ps.origin, target.ps.origin);
+    let (pitch, yaw) = aim(ps.origin, target_ps.origin);
     let [across, up] = book.ai.blades.view;
     let in_view = ai::turn(yaw, ps.view[1]).abs() <= across && pitch.abs() <= up;
     gap <= 0.0 || (gap <= book.ai.blades.striking.in_view && in_view)
@@ -889,7 +891,7 @@ fn target_in_reach(ps: &MotionState, target: &TargetView, book: &rules::RuleBook
 fn sight_of(
     ps: &MotionState,
     own: &OwnMind,
-    target: &TargetView,
+    target: &TargetView<'_>,
     missiles: &[Missile],
     now: u64,
     book: &rules::RuleBook,

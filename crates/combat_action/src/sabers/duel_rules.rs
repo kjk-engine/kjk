@@ -2,19 +2,77 @@
 //!
 //! Shared duel state and leaf helpers live in [`sim_world::saber::duel`].
 
+use sim_world::combat::pace::Tier;
 use sim_world::math::{self, Vec3};
 use sim_world::saber::{Duel, Move, Style};
 use sim_world::skeleton;
 
 pub use sim_world::saber::duel::{
-    AimSide, DuelGuard, DuelTook, Hold, LAST_HEALTH, Near, Turn, aim_side, aim_sides,
-    aim_sides_with_rules, aim_window_ms, aim_window_ms_with_rules, aimed, can_hold,
-    can_hold_with_rules, in_front, in_front_with_rules, play_speed, play_speed_with_rules,
+    AimSide, DuelGuard, DuelTook, LAST_HEALTH, Near, Turn, aim_side, aim_sides,
+    aim_sides_with_rules, aimed, in_front, in_front_with_rules, play_speed, play_speed_with_rules,
     runs_blocking, runs_blocking_with_rules, swing_side, swing_side_with_rules, swing_speed,
     swing_speed_with_rules, swinging, threat, threat_range, threat_range_with_rules, unblockable,
-    window, window_with_rules,
 };
 pub use sim_world::saber::{DuelPace as Pace, SaberRules};
+
+/// Returns the base perfect block window in milliseconds for the active difficulty.
+#[inline]
+pub fn window() -> u64 {
+    window_with_rules(&rules::DEFAULTS)
+}
+
+/// [`window`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn window_with_rules(book: &rules::RuleBook) -> u64 {
+    let w = &book.duel.perfect.window_ms;
+    w[book.duel.difficulty.level.min(w.len() - 1)]
+}
+
+/// Requirements checked in the weapon step for a held block button.
+#[derive(Debug, Clone, Copy)]
+pub struct Hold {
+    pub blade: bool,
+    pub meter: i32,
+    pub on_ground: bool,
+    pub busy: bool,
+}
+
+/// Returns true when a held block button is active under default rules.
+#[inline]
+pub fn can_hold(hold: &Hold) -> bool {
+    can_hold_with_rules(hold, &rules::DEFAULTS)
+}
+
+/// [`can_hold`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn can_hold_with_rules(hold: &Hold, book: &rules::RuleBook) -> bool {
+    hold.blade && hold.meter >= book.duel.meters.least && hold.on_ground && !hold.busy
+}
+
+/// Returns the targeted-block perfect window in milliseconds.
+#[inline]
+pub fn aim_window_ms(normal_ms: u64) -> u64 {
+    aim_window_ms_with_rules(normal_ms, &rules::DEFAULTS)
+}
+
+/// [`aim_window_ms`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn aim_window_ms_with_rules(normal_ms: u64, book: &rules::RuleBook) -> u64 {
+    normal_ms * book.duel.targeted.window_percent / 100
+}
+
+/// Returns extra guard delay in milliseconds when a creature of `tier` faces a
+/// follow-up swing from a different side within `switch_window_ms`.
+#[inline]
+pub fn side_switch_ms(tier: Tier) -> u64 {
+    side_switch_ms_with_rules(tier, &rules::DEFAULTS)
+}
+
+/// [`side_switch_ms`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn side_switch_ms_with_rules(tier: Tier, book: &rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.side_switch_ms[tier as usize]
+}
 
 /// A lunge or a spin: what a tired blocker cannot stop.
 pub fn lunge_or_spin(mv: Move) -> bool {

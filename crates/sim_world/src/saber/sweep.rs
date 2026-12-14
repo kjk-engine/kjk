@@ -1,31 +1,15 @@
-//! Active saber sweep data types stored on `Fighter` and shared `yaw_to` helper.
+//! Active saber sweep data types stored on `Fighter`.
 //! Real-time sweep accumulation and delivery logic live in `combat_action::sabers::sweep`.
 
 use sim_core::SimId;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use super::Move;
-use super::blades::normalize_180;
-use crate::math::{Vec3, atan2_deg};
+use crate::math::Vec3;
 use crate::{read_fixed, write_fixed};
 
 /// Most bodies one attack keeps count of.
 pub const CONTACTS: usize = 4;
-
-/// A blade back in a body within this long of leaving it is the same pass (ms).
-pub const PASS_GAP_MS: u64 = rules::sabers::sweep::PASS_GAP_MS;
-
-/// One pass of a move of several swings is worth up to this many blows (thousandths).
-pub const PASS_BLOWS: u32 = rules::sabers::sweep::PASS_BLOWS;
-
-/// A move of several swings reaches up to this many rolls in all (thousandths).
-pub const SEVERAL_BUDGET: u32 = rules::sabers::sweep::SEVERAL_BUDGET;
-
-/// Returns the yaw from `from` to `to` in degrees, in `(-180, 180]`.
-#[inline]
-pub fn yaw_to(from: Vec3, to: Vec3) -> f32 {
-    normalize_180(atan2_deg(to[1] - from[1], to[0] - from[0]))
-}
 
 /// A body an attack is cutting, or has cut.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -1,6 +1,8 @@
 //! The weapon step: what a character's weapon does to its movement and
 //! what movement does to its weapon.
 
+use crate::grapples;
+use crate::sabers::meter;
 use sim_world::combat::fighter::Sheath;
 use sim_world::combat::fighter::keep_out;
 use sim_world::input::{buttons, holds};
@@ -547,9 +549,9 @@ impl Step<'_, '_> {
             if arms.rules.block_points() {
                 let cap = duel::cap_with_rules(arms.kit.level, self.rules);
                 if arms.kit.bare {
-                    duel::bare_kicked_with_rules(arms.fighter, special, cap, self.rules);
+                    meter::bare_kicked_with_rules(arms.fighter, special, cap, self.rules);
                 } else {
-                    duel::kicked_with_rules(arms.fighter, cap, self.rules);
+                    meter::kicked_with_rules(arms.fighter, cap, self.rules);
                 }
             }
         }
@@ -595,7 +597,7 @@ impl Step<'_, '_> {
         let points = i32::from(saber.duel.points);
         let affordable = !arms.rules.block_points()
             || match arms.kit.bare {
-                true => duel::can_bare_kick_with_rules(points, special, self.rules),
+                true => meter::can_bare_kick_with_rules(points, special, self.rules),
                 false => duel::can_kick_with_rules(points, self.rules),
             };
         affordable
@@ -654,7 +656,7 @@ impl Step<'_, '_> {
         let points = i32::from(arms.fighter.saber.duel.points);
         if kick == SaberMove::KICK_RL
             && arms.rules.block_points()
-            && !duel::can_bare_kick_with_rules(points, true, self.rules)
+            && !meter::can_bare_kick_with_rules(points, true, self.rules)
         {
             kick = side_kick(0, right);
         }
@@ -720,7 +722,7 @@ impl Step<'_, '_> {
         }
     }
 
-    /// The grab under either rule set (`world::grapples`): with bare hands
+    /// The grab under either rule set (`combat_action::grapples`): with bare hands
     /// and the grab held (`holds::GRAB`), standing free on the ground with
     /// the weapon timer out (and under the Advanced rules Stamina enough),
     /// the grab plays on the whole body (`BOTH_KYLE_GRAB`), held
@@ -762,9 +764,9 @@ impl Step<'_, '_> {
         // The movement key held now picks the finisher if none is held as
         // the grab reaches (`combat_action::grapples::finisher`).
         arms.fighter.grab_pick =
-            sim_world::combat::grab::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
+            grapples::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
         if arms.rules.block_points() {
-            duel::grabbed_with_rules(
+            meter::grabbed_with_rules(
                 arms.fighter,
                 duel::cap_with_rules(arms.kit.level, self.rules),
                 self.rules,
@@ -908,7 +910,7 @@ impl Step<'_, '_> {
     /// plays: a blaster's held up ready once its timer
     /// is out, left as it is while the timer runs (a shot plays on); fists'
     /// and a stun baton's following the legs once a punch held on it has
-    /// played (`world::strikes`; JA holds its baton ready too, but `Held`
+    /// played (`combat_action::strikes`; JA keeps its baton ready too, but `Held`
     /// does not tell a baton from fists yet).
     fn plain_step(&mut self, arms: &mut Arms) {
         // A blade taken from the hand some other way than a change of

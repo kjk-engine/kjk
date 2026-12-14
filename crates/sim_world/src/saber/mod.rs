@@ -429,6 +429,7 @@ pub struct Blade {
 }
 
 impl Blade {
+    #[inline]
     pub fn of(weapon: &Weapon, sheet: &Sheet) -> Option<Blade> {
         let (saber, double) = match weapon.delivery {
             Delivery::Saber(shape) => (true, shape == SaberShape::Staff),
@@ -699,10 +700,12 @@ impl Kit {
         self.level_with_rules(style, blade, book) + dueling
     }
 
+    #[inline]
     pub fn swing(&self, style: Style, weapon: Weapon, game: Game) -> Weapon {
         self.swing_with_rules(style, weapon, game, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn swing_with_rules(
         &self,
         style: Style,
@@ -735,10 +738,12 @@ impl Kit {
         }
     }
 
+    #[inline]
     pub fn carry(&self, line: Melee, weapon: Weapon, game: Game) -> Weapon {
         self.carry_with_rules(line, weapon, game, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn carry_with_rules(
         &self,
         line: Melee,
@@ -781,10 +786,12 @@ impl Kit {
         usize::from(self.flurry.min(3)).checked_sub(1)
     }
 
+    #[inline]
     pub fn flurry_defence(&self, style: Style, game: Game) -> i8 {
         self.flurry_defence_with_rules(style, game, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn flurry_defence_with_rules(
         &self,
         style: Style,
@@ -801,10 +808,12 @@ impl Kit {
         self.line_defence_with_rules(self.line(style), game, book)
     }
 
+    #[inline]
     pub fn line_defence(&self, line: Melee, game: Game) -> i8 {
         self.line_defence_with_rules(line, game, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn line_defence_with_rules(&self, line: Melee, game: Game, book: &::rules::RuleBook) -> i8 {
         if line == Melee::Flurry {
             combat_rules::combat_feats::flurry_defence_penalty_with_rules(self.flurry, game, book)
@@ -829,6 +838,7 @@ impl Kit {
         self.paced_with_rules(style, cadence_ms, &::rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn paced_with_rules(&self, style: Style, cadence_ms: u32, book: &::rules::RuleBook) -> u32 {
         match style {
             Style::Fast => match self.flurry_rank() {
@@ -878,6 +888,7 @@ impl Kit {
         }
     }
 
+    #[inline]
     pub fn line_speed(&self, line: Melee) -> u16 {
         self.line_speed_with_rules(line, &::rules::DEFAULTS)
     }
@@ -890,6 +901,7 @@ impl Kit {
         }
     }
 
+    #[inline]
     pub fn whole_ms(style: Option<Style>) -> u32 {
         Self::whole_ms_with_rules(style, &::rules::DEFAULTS)
     }
@@ -906,6 +918,7 @@ impl Kit {
         }
     }
 
+    #[inline]
     fn sped_with_rules(cadence_ms: u32, speed: u16, book: &::rules::RuleBook) -> u32 {
         if speed == 1000 {
             return cadence_ms;

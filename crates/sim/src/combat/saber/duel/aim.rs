@@ -4,10 +4,8 @@
 use crate::wire::{DecodeError, Reader};
 
 pub use sim_world::saber::duel::{
-    AimSide as Side, Near, Turn, aim_side, aim_sides as sides,
-    aim_sides_with_rules as sides_with_rules, aim_window_ms as window_ms,
-    aim_window_ms_with_rules as window_ms_with_rules, aimed, swing_side, swing_side_with_rules,
-    swinging, threat, threat_range, threat_range_with_rules,
+    AimSide as Side, Near, Turn, aim_side, aim_sides as sides, aimed, swing_side, swinging, threat,
+    threat_range,
 };
 
 pub(crate) trait TurnWire: Sized {

@@ -66,8 +66,16 @@ pub(crate) use sim_world::ground_nav::{ModFacingGoals, ModNavGoals};
 pub use sim_world::mod_state::ModSettings;
 pub(crate) use sim_world::mod_state::{
     MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer, ModCombatLogBuffer,
-    ModFloatingFeedbackBuffer, ModPauseState, ModWeaponSets, push_capped, push_capped_exchange,
+    ModFloatingFeedbackBuffer, ModPauseState, ModWeaponSets, push_capped,
 };
+
+#[inline]
+pub(crate) fn push_capped_exchange(
+    buf: &mut Vec<ModCombatExchangeEntry>,
+    entry: ModCombatExchangeEntry,
+) {
+    push_capped(buf, entry, MAX_BUFFERED_MOD_RECORDS);
+}
 
 /// Deterministic snapshot of one character entity for ABI v7 `"kjk_sim"` queries.
 struct ActorSnap {
