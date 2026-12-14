@@ -145,7 +145,7 @@ pub struct ClassicStepView {
     /// Active built-in `combat.action` mode indices eligible to tick this step.
     pub active_builtin_combat_modes: Vec<u16>,
     /// Per-companion AI style (`scripts.state.party.ai_styles`).
-    pub ai_styles: BTreeMap<u32, u8>,
+    pub ai_styles: BTreeMap<u32, i32>,
     /// Per-actor class career entries (`scripts.state.careers`).
     pub careers: BTreeMap<u32, Vec<(u8, u8)>>,
     /// Per-observer seen entity sets (`scripts.state.perceived`).

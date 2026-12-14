@@ -13,7 +13,7 @@ use crate::combat::Fighter;
 use crate::combat::effects::{self, Modifies};
 use crate::combat::idle::Acting;
 use crate::combat::mind;
-use crate::combat::rounds::{self, RoundsTable};
+use crate::combat::rounds::{self, Table as RoundsTable};
 use crate::input::{Command, buttons};
 use crate::math::{self, Vec3};
 use crate::motion::{self, Anim, Ground, MotionState, motion_flags};

@@ -14,13 +14,11 @@ use bevy_ecs::system::SystemParam;
 use collision::UNIT;
 use mod_abi::sim_v7::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ExtraDamageView,
-    ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, ModeChangeCtx, OnHitView,
-    RoundAnimResult, ScriptQueueHead, SimActorSummary, SimCmdApplyTempRoundMod,
-    SimCmdDealCombatBlow, SimCmdPlayCombatExchange, SimCmdRequestPause, SimCmdSetNavGoal,
-    SimSettingValue, ValidatedSimCmd, WeaponView, actor_flags, blow_flags, cc_flags,
-    combat_ctx_flags, combatant_flags, consumable_flags, consumable_kind, exchange_flags,
-    mode_change_flags, nav_flags, pause_flags, relation, sheet_flags, temp_mod_flags, weapon_flags,
-    weapon_flags_ext,
+    ModeChangeCtx, OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary,
+    SimCmdApplyTempRoundMod, SimCmdDealCombatBlow, SimCmdPlayCombatExchange, SimCmdRequestPause,
+    SimCmdSetNavGoal, WeaponView, actor_flags, blow_flags, cc_flags, combat_ctx_flags,
+    combatant_flags, consumable_flags, consumable_kind, exchange_flags, mode_change_flags,
+    nav_flags, pause_flags, relation, sheet_flags, temp_mod_flags, weapon_flags, weapon_flags_ext,
 };
 use mod_abi::wasm::{
     SIM_ERR_INVALID_CMD, SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN, SIM_ERR_PERMISSION,
@@ -29,6 +27,8 @@ use mod_abi::{ActionCtx, NO_ID};
 use sim_core::SimId;
 use sim_core::hooks::{
     MOD_NOTICE_TAG_COMBAT_LOG, MOD_NOTICE_TAG_FLOATING_FEEDBACK, MOD_NOTICE_TAG_PAUSE_REASON,
+    ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, SimSettingValue, UNTYPED,
+    ValidatedSimCmd,
 };
 use sim_world::classic_bridge::{
     CREATURE_SIZE_MEDIUM, DEFAULT_EXCHANGE_DURATION_MS, MAX_EXCHANGE_DURATION_MS,
@@ -377,7 +377,7 @@ pub(crate) enum DeferredActorMut {
         until: u64,
         changes: Vec<(Modifies, u8, i16)>,
         shield_delta: i16,
-        flags: u32,
+        flags: u16,
         actor_id: u32,
     },
 }
@@ -544,7 +544,7 @@ fn apply_deferred_muts(
                             at: now,
                             third: mod_index,
                         };
-                        effects::add(f, lasting, now);
+                        f.effects.add(lasting, now);
                     }
                     match shield_delta {
                         0 => {}
@@ -630,12 +630,12 @@ pub(crate) struct EcsHost<'a> {
 }
 
 impl<'a> EcsHost<'a> {
-    fn new<'w>(
+    fn new<'r, 'w>(
         now: u64,
         tick: u64,
         paused: bool,
         snap: &'a EcsSnapshot,
-        read: &'a ClassicReadResources<'w>,
+        read: &'a ClassicReadResources<'r>,
         write: &'a mut ClassicWriteResources<'w>,
         use_pazaak_busy: bool,
     ) -> Self {
@@ -924,7 +924,6 @@ impl<'a> EcsHost<'a> {
         if !synthetic {
             if snap.in_party
                 && let Some(entry) = self
-                    .write
                     .step_view
                     .party_consumables
                     .iter_mut()
@@ -1081,25 +1080,17 @@ impl<'a> EcsHost<'a> {
         let main = sheet.main_weapon();
         let off = sheet.weapons[1];
         let queue_len = self
-            .write
             .step_view
             .script_heads
             .get(&entity_id)
             .map_or(0, |head| head.queue_len);
         let npc_ai_style = self
-            .write
             .step_view
             .ai_styles
             .get(&entity_id)
             .copied()
             .unwrap_or(0);
-        let weapon_set_active = self
-            .read
-            .mod_weapon_sets
-            .0
-            .get(&entity_id)
-            .copied()
-            .unwrap_or(0);
+        let weapon_set_active = self.mod_weapon_sets.0.get(&entity_id).copied().unwrap_or(0);
         let max_fp = i32::from(sheet.pool_with_rules(self.book)) * 100;
         Some(SimActorSummary {
             pos_m: snap.pos_m,
@@ -1601,8 +1592,7 @@ impl<'a> EcsHost<'a> {
             return Some(true);
         }
         Some(
-            self.write
-                .step_view
+            self.step_view
                 .perceived_seen
                 .get(&observer)
                 .is_some_and(|seen| seen.contains(&other)),
@@ -1714,8 +1704,7 @@ impl<'a> EcsHost<'a> {
             return None;
         }
         Some(
-            self.write
-                .step_view
+            self.step_view
                 .script_heads
                 .get(&entity_id)
                 .copied()
@@ -1729,7 +1718,6 @@ impl<'a> EcsHost<'a> {
         comp_index: u16,
     ) -> Result<Option<&[u8]>, i32> {
         let Some(table_idx) = self
-            .write
             .components
             .descriptors()
             .iter()
@@ -1747,7 +1735,6 @@ impl<'a> EcsHost<'a> {
         bytes: Option<&[u8]>,
     ) -> Result<(), i32> {
         let Some(table_idx) = self
-            .write
             .components
             .descriptors()
             .iter()
@@ -1768,15 +1755,13 @@ impl<'a> EcsHost<'a> {
         {
             return Err(SIM_ERR_INVALID_CMD);
         }
-        self.write
-            .components
+        self.components
             .set(table_idx, SimId(entity_id), bytes.to_vec());
         Ok(())
     }
 
     pub(crate) fn rng_next_u32(&mut self) -> u32 {
         let ns = self
-            .read
             .mod_settings
             .mod_id_for(self.mod_index)
             .unwrap_or(MOD_ID);
@@ -1806,8 +1791,7 @@ impl<'a> EcsHost<'a> {
             ValidatedSimCmd::PlayCombatExchange(c) => self.exec_play_combat_exchange(c),
             ValidatedSimCmd::StartCastPower(c) => {
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
+                self.script_queue
                     .cmds
                     .push(ClassicScriptCmd::StartCastPower(c));
             }
@@ -1820,17 +1804,13 @@ impl<'a> EcsHost<'a> {
                 }
                 self.queue_consumable_facing(c.actor, c.target);
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
+                self.script_queue
                     .cmds
                     .push(ClassicScriptCmd::UseConsumable(c));
             }
             ValidatedSimCmd::LayMine(c) => {
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::LayMine(c));
+                self.script_queue.cmds.push(ClassicScriptCmd::LayMine(c));
             }
             ValidatedSimCmd::SetNavGoal(c) => self.exec_set_nav_goal(c),
             ValidatedSimCmd::CancelNavGoal(c) => {
@@ -1843,22 +1823,17 @@ impl<'a> EcsHost<'a> {
             }
             ValidatedSimCmd::ForceLeap(c) => {
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::ForceLeap(c));
+                self.script_queue.cmds.push(ClassicScriptCmd::ForceLeap(c));
             }
             ValidatedSimCmd::AdvanceScriptAction(c) => {
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
+                self.script_queue
                     .cmds
                     .push(ClassicScriptCmd::AdvanceScriptAction(c));
             }
             ValidatedSimCmd::FireScriptEvent(c) => {
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
+                self.script_queue
                     .cmds
                     .push(ClassicScriptCmd::FireScriptEvent(c));
             }
@@ -1891,8 +1866,7 @@ impl<'a> EcsHost<'a> {
             }
             ValidatedSimCmd::SwitchWeaponSet(c) => {
                 self.script_queue.mod_index = mod_index;
-                self.write
-                    .script_queue
+                self.script_queue
                     .cmds
                     .push(ClassicScriptCmd::SwitchWeaponSet(c));
             }
@@ -1998,8 +1972,7 @@ impl<'a> EcsHost<'a> {
         }
         self.queue_consumable_facing(actor, target);
         self.script_queue.mod_index = self.mod_index;
-        self.write
-            .script_queue
+        self.script_queue
             .cmds
             .push(ClassicScriptCmd::StartGrenadeThrow {
                 actor,
@@ -2022,15 +1995,12 @@ impl<'a> EcsHost<'a> {
             return Err(SIM_ERR_PAUSED_FORBIDDEN);
         }
         self.script_queue.mod_index = self.mod_index;
-        self.write
-            .script_queue
-            .cmds
-            .push(ClassicScriptCmd::LobGrenade {
-                actor,
-                target,
-                target_pos_m,
-                spell_row,
-            });
+        self.script_queue.cmds.push(ClassicScriptCmd::LobGrenade {
+            actor,
+            target,
+            target_pos_m,
+            spell_row,
+        });
         Ok(())
     }
 
@@ -2099,8 +2069,7 @@ impl<'a> EcsHost<'a> {
         } else {
             0
         };
-        let damage_type = if c.damage_type == mod_abi::sim_v7::UNTYPED
-            || usize::from(c.damage_type) >= DAMAGE_TYPES
+        let damage_type = if c.damage_type == UNTYPED || usize::from(c.damage_type) >= DAMAGE_TYPES
         {
             None
         } else {
@@ -2220,15 +2189,13 @@ impl<'a> EcsHost<'a> {
                     cmd: c,
                 });
         } else {
-            self.write
-                .script_queue
+            self.script_queue
                 .cmds
                 .push(ClassicScriptCmd::ApplyExchangeVisual {
                     mod_index: self.mod_index,
                     cmd: c,
                 });
-            self.write
-                .script_queue
+            self.script_queue
                 .cmds
                 .push(ClassicScriptCmd::PushExchange(replicated));
         }
@@ -2295,8 +2262,7 @@ impl<'a> EcsHost<'a> {
 
     fn exec_apply_temp_round_mod(&mut self, c: SimCmdApplyTempRoundMod) {
         if !self.script_queue.is_empty() {
-            self.write
-                .script_queue
+            self.script_queue
                 .cmds
                 .push(ClassicScriptCmd::ApplyTempRoundMod {
                     mod_index: self.mod_index,

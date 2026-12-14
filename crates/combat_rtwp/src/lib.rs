@@ -332,23 +332,23 @@ impl ClassicMode {
     }
 
     /// Runs one Classic combat step against a [`SimV7Host`] test mock.
-    pub fn tick_v7(
+    pub fn tick_v7<'a>(
         &mut self,
         ctx: &CombatStepCtx,
-        v7: &mut dyn SimV7Host,
-        grenades: Option<&mut dyn GrenadeTestSink>,
+        v7: &'a mut dyn SimV7Host,
+        grenades: Option<&'a mut dyn GrenadeTestSink>,
     ) {
         let mut host = Host::from_v7(v7, grenades, self.rules);
         combat_tick(&mut host, ctx);
     }
 
     /// Runs one Classic input action against a [`SimV7Host`] test mock.
-    pub fn on_action_v7(
+    pub fn on_action_v7<'a>(
         &mut self,
         ctx: &ActionCtx,
         payload: &[u8],
-        v7: &mut dyn SimV7Host,
-        grenades: Option<&mut dyn GrenadeTestSink>,
+        v7: &'a mut dyn SimV7Host,
+        grenades: Option<&'a mut dyn GrenadeTestSink>,
     ) {
         let mut host = Host::from_v7(v7, grenades, self.rules);
         on_action(&mut host, ctx, payload);

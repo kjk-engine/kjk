@@ -64,7 +64,7 @@ pub struct Firewall {
 /// `combat_action` registers into `sim`'s schedule through `sim_world`, so it
 /// may depend only on `bevy_ecs`, `collision`, `combat_rules`, `rules`,
 /// `sim_core`, and `sim_world`, and never on `sim`.
-pub const FIREWALLS: [Firewall; 7] = [
+pub const FIREWALLS: [Firewall; 8] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],

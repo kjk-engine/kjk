@@ -401,6 +401,7 @@ pub(super) fn transition(
                     mod_index,
                     is_active,
                     is_initial,
+                    paused,
                 });
             }
         }
@@ -478,6 +479,7 @@ pub(super) fn mode_switch(world: &mut World) {
                     mod_index,
                     is_active,
                     is_initial,
+                    paused,
                 });
             }
         }

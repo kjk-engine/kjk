@@ -399,14 +399,6 @@ impl SimWorld {
 
     /// Replaces the world's runtime [`rules::RuleBook`].
     pub fn set_rules(&mut self, rules: Arc<rules::RuleBook>) {
-        let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
-        if !combat_modes.is_empty() {
-            self.world
-                .insert_resource(sim_v7::CombatModes::from_registry(
-                    &combat_modes,
-                    rules.as_ref(),
-                ));
-        }
         self.world.insert_resource(super::RuleBookRes(rules));
     }
 

@@ -3,11 +3,11 @@
 
 use mod_abi::sim_v7::{
     CombatSheetView, CombatantEntry, ConsumableEntry, RoundAnimResult, ScriptQueueHead,
-    SimActorSummary, SimSettingValue, ValidatedSimCmd,
+    SimActorSummary,
 };
 use mod_abi::wasm::{SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN};
 use sim_core::ComponentRow;
-use sim_core::hooks::SimV7Host;
+use sim_core::hooks::{SimSettingValue, SimV7Host, ValidatedSimCmd};
 
 use crate::Rules;
 use crate::ecs::{DeferredActorMut, EcsHost};
@@ -244,30 +244,30 @@ impl<'a> Host<'a> {
     pub fn read_row<R: ComponentRow>(&self, entity: u32) -> Option<R> {
         match &self.inner {
             HostInner::Ecs(h) => h
-                .read_component_bytes(entity, R::LOCAL_INDEX)
+                .read_component_bytes(entity, R::INDEX)
                 .ok()
                 .flatten()
-                .and_then(R::decode),
+                .and_then(R::decode_row),
             HostInner::V7 {
                 host, mod_index, ..
             } => host
-                .read_component(*mod_index, entity, R::LOCAL_INDEX)
+                .read_component(*mod_index, entity, R::INDEX)
                 .ok()
                 .flatten()
-                .and_then(|bytes| R::decode(&bytes)),
+                .and_then(|bytes| R::decode_row(&bytes)),
         }
     }
 
     /// Encodes and writes a typed component row on `entity`, returning 0 or a
     /// negative `SIM_ERR_*` code.
     pub fn write_row<R: ComponentRow>(&mut self, entity: u32, row: &R) -> i32 {
-        let mut buf = Vec::with_capacity(R::MAX_LEN);
-        row.encode(&mut buf);
+        let encoded = row.encode_row();
+        let bytes = encoded.as_ref();
         let result = match &mut self.inner {
-            HostInner::Ecs(h) => h.write_component_bytes(entity, R::LOCAL_INDEX, Some(&buf)),
+            HostInner::Ecs(h) => h.write_component_bytes(entity, R::INDEX, Some(bytes)),
             HostInner::V7 {
                 host, mod_index, ..
-            } => host.write_component(*mod_index, entity, R::LOCAL_INDEX, Some(&buf)),
+            } => host.write_component(*mod_index, entity, R::INDEX, Some(bytes)),
         };
         match result {
             Ok(()) => 0,
@@ -279,10 +279,10 @@ impl<'a> Host<'a> {
     /// `SIM_ERR_*` code.
     pub fn remove_row<R: ComponentRow>(&mut self, entity: u32) -> i32 {
         let result = match &mut self.inner {
-            HostInner::Ecs(h) => h.write_component_bytes(entity, R::LOCAL_INDEX, None),
+            HostInner::Ecs(h) => h.write_component_bytes(entity, R::INDEX, None),
             HostInner::V7 {
                 host, mod_index, ..
-            } => host.write_component(*mod_index, entity, R::LOCAL_INDEX, None),
+            } => host.write_component(*mod_index, entity, R::INDEX, None),
         };
         match result {
             Ok(()) => 0,

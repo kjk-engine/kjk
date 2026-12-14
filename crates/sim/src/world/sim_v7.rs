@@ -3761,7 +3761,7 @@ fn populate_classic_step_view(
         let perceived_seen: BTreeMap<u32, BTreeSet<u32>> = state
             .perceived
             .iter()
-            .map(|(&observer, p)| (observer, p.seen.clone()))
+            .map(|(&observer, p)| (observer, p.seen.iter().copied().collect()))
             .collect();
 
         let mut party_items = Vec::new();
