@@ -1756,14 +1756,7 @@ fn next_corner_index_profile(
     (0..corners.len()).find(|&index| !done(index))
 }
 
-/// The command that runs `player` at `corner`, looking level at it.
-pub fn toward(player: &MotionState, corner: Vec3) -> Command {
-    let (_, yaw) = mind::aim(player.origin, corner);
-    Command {
-        forward: 127,
-        ..mind::looking(player, 0.0, yaw)
-    }
-}
+pub use sim_world::walk::{keys_toward, rebased, toward};
 
 /// Whether `player` may move by its keys `forward`, `right` without
 /// walking into a wall or off a drop: JA probes a
@@ -1856,32 +1849,6 @@ pub fn straight_with_rules(level: &Level, from: Vec3, to: Vec3, book: &rules::Ru
             book,
         )
     })
-}
-
-/// The keys (forward, right) that move a character looking along `yaw`
-/// (degrees) toward `dir` (flat), each the share of a full key the way has
-/// along it (`G_UcmdMoveForDir`).
-pub fn keys_toward(yaw: f32, dir: Vec3) -> (i8, i8) {
-    let (ahead, side, _) = math::angle_vectors([0.0, yaw, 0.0]);
-    let mut dir = [dir[0], dir[1], 0.0];
-    if math::normalize(&mut dir) <= f32::EPSILON {
-        return (0, 0);
-    }
-    let key = |axis: Vec3| (math::dot(axis, dir) * 127.0).round().clamp(-127.0, 127.0) as i8;
-    (key(ahead), key(side))
-}
-
-/// The keys that make `command` (a walker's: it looks where it goes) move
-/// `player` the same way while it looks along `yaw` instead.
-pub fn rebased(player: &MotionState, command: &Command, yaw: f32) -> (i8, i8) {
-    let looks = math::short_to_degrees(command.angles[1].wrapping_add(player.view_offset[1]));
-    let (ahead, side, _) = math::angle_vectors([0.0, looks, 0.0]);
-    let way = math::mad(
-        math::scale(ahead, f32::from(command.forward)),
-        f32::from(command.right),
-        side,
-    );
-    keys_toward(yaw, way)
 }
 
 /// How long a walker may go without getting closer to its waypoint

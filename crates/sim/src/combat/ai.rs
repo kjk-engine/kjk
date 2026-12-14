@@ -31,7 +31,7 @@ use crate::combat::pace::{Pace, PaceWire as _};
 use crate::combat::saber::Style;
 use crate::combat::sheet::{Sheet, feats};
 use crate::combat::specials::Special;
-use crate::combat::troop::{Troop, TroopSimExt as _};
+use crate::combat::troop::{Troop, TroopWire as _};
 use crate::input::{Seat, buttons};
 use crate::script::{Menu, Talent};
 use crate::snapshot::SimId;

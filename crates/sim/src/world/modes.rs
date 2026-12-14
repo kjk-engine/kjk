@@ -1354,10 +1354,13 @@ pub(super) fn pre_combat_reset(
 ) {
     spent.0.clear();
     active_exchanges.prune_expired(clock.time_ms);
-    if !saber_move_hooks.mod_indices.is_empty() {
-        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
-    } else {
+    if saber_move_hooks.mod_indices.is_empty() {
         move_components.clear();
+    } else if clock.reason == super::StepReason::Predict {
+        // On every other step `mod_combat` runs next and fills the rows
+        // after the mods' combat stage, so only a predicted step, which
+        // skips that stage, fills them here.
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
     }
 }
 
