@@ -259,12 +259,15 @@ fn listed(choices: &[(&str, &str)]) -> Vec<(String, String)> {
 
 /// The page's rows as `vm` has them now.
 fn lines(vm: &ViewModel) -> Vec<Line> {
-    let mut lines = vec![
-        Line {
+    let mut lines = Vec::new();
+    if !vm.combat.combat_mode_fixed {
+        lines.push(Line {
             name: strings::COMBAT_MODE.into(),
             help: strings::COMBAT_MODE_HELP.into(),
             kind: Kind::Combat,
-        },
+        });
+    }
+    lines.extend([
         Line {
             name: strings::CONTROLS_PRESET.into(),
             help: strings::CONTROLS_PRESET_HELP.into(),
@@ -298,7 +301,7 @@ fn lines(vm: &ViewModel) -> Vec<Line> {
                 default: false,
             },
         },
-    ];
+    ]);
     for group in &vm.combat.mod_settings {
         lines.push(Line {
             name: group.title.clone(),

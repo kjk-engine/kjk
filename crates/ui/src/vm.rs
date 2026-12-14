@@ -1758,6 +1758,9 @@ pub struct CombatOptionsView {
     /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
     /// combat modes are greyed, and the first mod mode is the default.
     pub ja_missing: bool,
+    /// A non-switchable combat mode is permanently active and no switchable
+    /// mode is available, so the Options page hides the Combat Mode row.
+    pub combat_mode_fixed: bool,
     /// Each switchable `[sim]` mode of the active profile, in load order.
     pub modes: Vec<CombatModeView>,
     /// The `[settings.<key>]` options of each mod that declares any.

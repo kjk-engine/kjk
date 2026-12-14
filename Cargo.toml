@@ -25,6 +25,7 @@ sim_core = { path = "crates/sim_core" }
 sim_world = { path = "crates/sim_world" }
 combat_action = { path = "crates/combat_action" }
 combat_api = { path = "crates/combat_api" }
+combat_builtin = { path = "crates/combat_builtin", default-features = false }
 combat_rules = { path = "crates/combat_rules" }
 combat_rtwp = { path = "crates/combat_rtwp" }
 combat_rtwp_types = { path = "crates/combat_rtwp_types" }
