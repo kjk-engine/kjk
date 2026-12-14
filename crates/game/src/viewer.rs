@@ -14,7 +14,7 @@ use asset_odyssey::module::{AreaGrass, AreaWeather, Kind, Missing, ModuleIr, Sou
 use asset_odyssey::texture::TextureIr;
 use asset_odyssey::weather::Fall;
 use bevy::log::warn;
-use bevy::math::Vec3;
+use bevy::math::{Vec2, Vec3};
 use collision_odyssey::Surfaces;
 use fmt_odyssey::ResType;
 use fmt_odyssey::bwm::Walkmesh;
@@ -357,6 +357,9 @@ pub struct LoadedScene {
     pub surroundings: Option<crate::surroundings::Surroundings>,
     /// The area's rain occlusion map, made off the main thread.
     pub rain_map: Option<Arc<crate::rain::RainMap>>,
+    /// The area's ground and its mask (`ground`), when a mod of the profile
+    /// has a ground file for it. Made off the main thread.
+    pub ground: Option<Arc<crate::ground::AreaGround>>,
     /// The area's look file (`look_file::Look`), when a mod of the profile
     /// has one (`area_data`).
     pub look: Option<Arc<crate::look_file::Look>>,
@@ -3600,9 +3603,16 @@ fn place_flora(
     flora: Option<crate::flora::Flora>,
 ) {
     let surfaces = Surfaces::read(&ResolverSource(resolver));
-    // Plants above the hip keep clear of the doors and trigger zones.
-    let gates: Vec<crate::grass_blades::Gate> = area
-        .instances
+    let gates = area_gates(area);
+    drop_twin_tufts(&mut drawn.patches);
+    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
+    drawn.flora = flora.map(crate::flora::Shared::new);
+}
+
+/// The area's doors and trigger zones, which plants above the hip keep
+/// clear of (`grass_blades::Gate`).
+fn area_gates(area: &asset_odyssey::module::AreaIr) -> Vec<crate::grass_blades::Gate> {
+    area.instances
         .iter()
         .filter_map(|i| match i.kind {
             asset_odyssey::module::Kind::Door => Some(crate::grass_blades::Gate::Door(i.position)),
@@ -3616,10 +3626,45 @@ fn place_flora(
             }
             _ => None,
         })
-        .collect();
-    drop_twin_tufts(&mut drawn.patches);
-    crate::grass_blades::place_fields(&mut drawn.patches, area_walk, surfaces.as_ref(), &gates);
-    drawn.flora = flora.map(crate::flora::Shared::new);
+        .collect()
+}
+
+/// The area's ground (`ground`): its file and the mask of its layers over
+/// the walkmesh `area_walk`, with the flora's `plants` (`grass::standing_plants`),
+/// when a mod has a ground file for the area.
+fn area_ground(
+    resolver: &Resolver,
+    area: &asset_odyssey::module::AreaIr,
+    area_data: &crate::area_data::AreaData,
+    area_walk: &[(u32, [[f32; 3]; 3])],
+    plants: &[Vec2],
+) -> Option<Arc<crate::ground::AreaGround>> {
+    let ground = area_data.ground()?;
+    let surfaces = Surfaces::read(&ResolverSource(resolver));
+    let gates = area_gates(area);
+    let mask = crate::ground::GroundMask::build(
+        &ground,
+        area_walk,
+        surfaces.as_ref(),
+        &gates,
+        plants,
+    )?;
+    let surfaces = ground
+        .surfaces()
+        .map_err(|why| bevy::log::warn!("ground: {why}"))
+        .ok()
+        .flatten();
+    let cover = ground
+        .cover()
+        .map_err(|why| bevy::log::warn!("ground: {why}"))
+        .ok()
+        .flatten();
+    Some(Arc::new(crate::ground::AreaGround {
+        ground,
+        mask,
+        surfaces,
+        cover,
+    }))
 }
 
 /// Tufts of one layer this close (metres) on every axis are one plant
@@ -3865,7 +3910,7 @@ pub fn module_scene_with(
             // Builds the room's replacement off the main thread, so the
             // scene's spawn finds it built.
             let _ = crate::replacement::draw_meshes(&area_data, &ir, true);
-            let walk = if grass_setup.shaped() {
+            let walk = if grass_setup.shaped() || area_data.has_ground() {
                 room_walk(&parsed, room)
             } else {
                 Vec::new()
@@ -4423,6 +4468,22 @@ pub fn module_scene_with(
         }
     }
     laps.lap("textures");
+    // The ground reads where the flora's plants stand, so they are chosen
+    // here rather than when the grass is first drawn.
+    let mut plants = Vec::new();
+    if area_data.has_ground()
+        && let Some(drawn) = grass.as_mut()
+        && drawn.flora.is_some()
+    {
+        let ready = drawn
+            .prepared
+            .take()
+            .unwrap_or_else(|| crate::grass::Prepared(Arc::new(crate::grass::prepare(&textures, drawn))));
+        plants = crate::grass::standing_plants(drawn, &ready.0);
+        drawn.prepared = Some(ready);
+    }
+    let ground = area_ground(resolver, area, &area_data, &area_walk, &plants);
+    laps.lap("ground");
     let stored = Stored {
         resolver,
         lightmaps: &stored_lightmaps,
@@ -4478,6 +4539,7 @@ pub fn module_scene_with(
         water_sdf: None,
         surroundings: None,
         rain_map: None,
+        ground,
         look: area_data.look(),
         runoff: None,
         default_envmap: creatures.default_envmap,

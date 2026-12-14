@@ -2222,6 +2222,9 @@ pub(crate) struct Spawner<'t> {
     /// The area's remaster data, whose rooms and models may be replaced
     /// (`replacement`). None draws every model as it is.
     pub(crate) area_data: Option<Arc<crate::area_data::AreaData>>,
+    /// The textures whose room faces the area's ground takes over
+    /// (`ground::Ground::textures`). Empty without a ground file.
+    pub(crate) ground: Vec<String>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2623,6 +2626,7 @@ impl<'t> Spawner<'t> {
             maps: crate::material_maps::AreaMaps::default(),
             look: None,
             area_data: None,
+            ground: Vec::new(),
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2824,8 +2828,9 @@ impl<'t> Spawner<'t> {
                 || crate::replacement::new_lightmaps(&placed.ir, &drawn).is_empty())
             .then_some(drawn)
         });
-        let draw: &[asset_odyssey::model::MeshIr] =
-            replaced.as_deref().map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
+        let draw: &[asset_odyssey::model::MeshIr] = replaced
+            .as_deref()
+            .map_or(&placed.ir.meshes, |meshes| meshes.as_slice());
         let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
             crate::room_flat_light::light(&placed.ir, draw, self.irs)
         } else {
@@ -3390,6 +3395,7 @@ impl<'t> Spawner<'t> {
                         rm_handle.is_some(),
                     ))
                     .pbr_rm(rm_handle)
+                    .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
@@ -4225,6 +4231,9 @@ pub(crate) fn spawn_scene(
             .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
     }
     spawner.in_scene_textures = true;
+    if let Some(ground) = &loaded.ground {
+        spawner.ground = ground.ground.textures.clone();
+    }
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the

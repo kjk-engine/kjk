@@ -1,0 +1,1131 @@
+//! An area's ground: layers of soil, moss and litter that take over the
+//! floor faces drawn with some of KOTOR's textures, placed by rules over
+//! the same measures as the flora (`grass_blades::FieldMap`).
+//!
+//! The ground is read from `ground/<area>.toml` in the latest mod folder
+//! that has one (`area_data`). An area without that file, or a run under
+//! Classic lighting, draws its floors as kjk main draws them.
+//!
+//! When the area loads, the rules are worked out on a grid over the
+//! walkmesh, the mask (`GroundMask`): one weight per layer in each cell.
+//! The room shader reads it under `GROUND_LAYERS`, at each pixel's place
+//! seen from above. A layer can also grow only in shade, which the shader
+//! reads from the room's own lightmap at that pixel (`Layer::shade`).
+//!
+//! The file:
+//!
+//! ```toml
+//! # The KOTOR textures whose floor faces the ground takes over.
+//! textures = ["dxn_grs6", "dxn_dirt2"]
+//! # The side of the mask's cells, in metres.
+//! cell_m = 0.5
+//! # Values defined from the measures, as in a flora file.
+//! vars = ["worn = 1 - smooth(0.4, 1.2, track)"]
+//!
+//! [[layers]]
+//! name = "track"
+//! # A surface blends with the others by height; a cover lies on top.
+//! kind = "surface"
+//! # Its colour in the map view (`GroundView::Masks`).
+//! map = [0.93, 0.9, 0.8]
+//! when = "1.2 * worn"
+//! # Optional: it grows only where the lightmap is darker than this, fully
+//! # under the first value and not at all over the second (0 to 1).
+//! shade = [0.15, 0.3]
+//! # A surface's picture, next to the file: its colour, and its height in
+//! # alpha. Every surface's picture has the same square size.
+//! picture = "402dxn/track.png"
+//! # Its normal's X and Y (OpenGL) in RG, its roughness in B and its
+//! # occlusion in A, the same size as the picture.
+//! pbr = "402dxn/track_pbr.png"
+//! # The metres one repeat of the picture covers.
+//! tile_m = 2.5
+//! ```
+//!
+//! Where the surfaces meet, the one standing higher wins: each surface's
+//! weight plus its height times `blend_depth` (default 0.6), and the
+//! surfaces within `blend_soft` (default 0.15) of the highest are mixed.
+//! Their heights also sink the pixels by parallax, up to `relief_m`
+//! (default 0.04) under the face, within 16 m of the camera. The relief
+//! casts its own shadows away from the main light, as dark as `shadow`
+//! (0.8). Its hollows are darker by `cavity` (0.4) and wet and glossy by
+//! `wet_hollows` (0.5). The colour and the roughness wander by `variation`
+//! (0.12) over tens of metres.
+//!
+//! A cover layer's pieces, such as dead leaves, are drawn from pictures
+//! rendered at a few levels, each showing the pieces that fell first:
+//!
+//! ```toml
+//! picture = "402dxn/leaves_{tile}_{level}.png"
+//! # The normal's X and Y in RG, the height in B, each piece's rank in A.
+//! pbr = "402dxn/leaves_{tile}_{level}_data.png"
+//! levels = [6, 15, 35, 100]
+//! # A second tile is turned 30 degrees and shifted, to hide the repeats.
+//! tiles = ["a", "b"]
+//! tile_m = 1.5
+//! roughness = 0.6
+//! # The height in metres the data's blue stands for at 1.
+//! height_m = 0.08
+//! ```
+//!
+//! A file has at most `MAX_LAYERS` layers. The measure `light` is 1 in the
+//! mask: shade comes from the lightmap in the shader instead. The ground
+//! has one measure of its own, `plants`: the distance in metres to the
+//! nearest plant of the flora above its first layer, up to `PLANTS_FAR_M`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use bevy::asset::{RenderAssetUsages, uuid_handle};
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::prelude::*;
+use bevy::render::render_resource::{
+    Extent3d, ShaderType, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
+};
+use bevy::render::storage::ShaderBuffer;
+use serde::Deserialize;
+
+use crate::flora_rules::{Expr, MEASURES, Names};
+use crate::grass_blades::{FieldMap, Gate};
+
+/// The mask of the loaded area, bound to the floors the ground takes over.
+pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1f9d8a7b54");
+/// The surfaces' pictures of the loaded area (`Surfaces`).
+pub const GROUND_SURFACES: Handle<Image> = uuid_handle!("ad4e6083-9f5b-4cb7-92e8-4a3b1fac9d76");
+/// The cover's colours and data (`Cover`).
+pub const GROUND_COVER: Handle<Image> = uuid_handle!("cf6a82a5-b17d-4ed9-b40a-6c5d31cebf98");
+pub const GROUND_COVER_DATA: Handle<Image> =
+    uuid_handle!("d07b93b6-c28e-4fea-a51b-7d6e42dfc0a9");
+/// The surfaces' normals, roughness and occlusion (`Surfaces::pbr`).
+pub const GROUND_SURFACES_PBR: Handle<Image> =
+    uuid_handle!("be5f7194-a06c-4dc8-a3f9-5b4c20bdae87");
+/// Where the mask lies and how its layers are drawn (`GroundParams`).
+pub const GROUND_PARAMS: Handle<ShaderBuffer> =
+    uuid_handle!("9c3d5f72-8e4a-4ba6-81d7-3f2a0e9b8c65");
+
+/// The share of a cover each of its two tiles shows: a little over half,
+/// so together they cover it all.
+const COVER_TILE_SHARE: f32 = 0.55;
+/// How dark the ground is next to a cover's pieces, under their edges.
+const COVER_CONTACT: f32 = 0.7;
+/// The most layers a ground file may have: one per channel of the mask.
+pub const MAX_LAYERS: usize = 4;
+/// The most cells a side of the mask may have; a bigger area gets bigger
+/// cells.
+const MAX_CELLS: usize = 2048;
+/// A weight is kept from 0 to this in the mask.
+const MAX_WEIGHT: f32 = 2.0;
+/// How far, in cells, the mask reaches past the walkable faces, so the
+/// drawn floor at the walkmesh's edge still finds its weights.
+const MARGIN_CELLS: i32 = 4;
+/// The `plants` measure of a cell with no plant nearer than this.
+const PLANTS_FAR_M: f32 = 16.0;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileToml {
+    textures: Vec<String>,
+    #[serde(default = "default_cell")]
+    cell_m: f32,
+    #[serde(default)]
+    vars: Vec<String>,
+    #[serde(default)]
+    layers: Vec<LayerToml>,
+    #[serde(default = "default_blend_depth")]
+    blend_depth: f32,
+    #[serde(default = "default_blend_soft")]
+    blend_soft: f32,
+    #[serde(default = "default_relief")]
+    relief_m: f32,
+    #[serde(default = "default_shadow")]
+    shadow: f32,
+    #[serde(default = "default_cavity")]
+    cavity: f32,
+    #[serde(default = "default_variation")]
+    variation: f32,
+    #[serde(default = "default_wet_hollows")]
+    wet_hollows: f32,
+}
+
+fn default_shadow() -> f32 {
+    0.8
+}
+
+fn default_cavity() -> f32 {
+    0.4
+}
+
+fn default_variation() -> f32 {
+    0.12
+}
+
+fn default_wet_hollows() -> f32 {
+    0.5
+}
+
+fn default_relief() -> f32 {
+    0.04
+}
+
+fn default_blend_depth() -> f32 {
+    0.6
+}
+
+fn default_blend_soft() -> f32 {
+    0.15
+}
+
+fn default_tile() -> f32 {
+    2.0
+}
+
+fn default_cell() -> f32 {
+    0.5
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LayerToml {
+    name: String,
+    kind: Kind,
+    map: [f32; 3],
+    when: String,
+    shade: Option<[f32; 2]>,
+    picture: Option<String>,
+    pbr: Option<String>,
+    levels: Option<Vec<u32>>,
+    tiles: Option<Vec<String>>,
+    roughness: Option<f32>,
+    height_m: Option<f32>,
+    #[serde(default = "default_tile")]
+    tile_m: f32,
+}
+
+/// How a layer draws: blended with the others by height, or on top of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Surface,
+    Cover,
+}
+
+/// One layer of the ground.
+#[derive(Clone, Debug)]
+pub struct Layer {
+    pub name: String,
+    pub kind: Kind,
+    /// Its colour in the map view.
+    pub map: [f32; 3],
+    /// Its weight at a cell, from the measures and `Ground::vars`.
+    pub when: Expr,
+    /// Grows only where the lightmap is darker: fully under the first
+    /// value, not at all over the second.
+    pub shade: Option<[f32; 2]>,
+    /// A surface's picture: its colour, and its height in alpha.
+    pub picture: Option<PathBuf>,
+    /// Its normal's X and Y (OpenGL) in RG, its roughness in B and its
+    /// occlusion in A. For a cover, its data instead (`Cover::data`).
+    pub pbr: Option<PathBuf>,
+    /// A cover's levels: the percent of its pieces each level's pictures
+    /// show, from the fewest to all of them.
+    pub levels: Vec<u32>,
+    /// A cover's tiles: each a set of pictures laid over the others, turned
+    /// and shifted.
+    pub tiles: Vec<String>,
+    /// A cover's roughness.
+    pub roughness: f32,
+    /// How high a cover's pieces stand over the face at their top, in
+    /// metres: the height its data's blue stands for at 1.
+    pub height_m: f32,
+    /// The metres one repeat of the picture covers.
+    pub tile_m: f32,
+}
+
+/// An area's ground file.
+#[derive(Clone, Debug)]
+pub struct Ground {
+    pub file: PathBuf,
+    /// The KOTOR textures it takes over, in lower case.
+    pub textures: Vec<String>,
+    pub cell_m: f32,
+    /// The values the file defines, in order, each into its slot.
+    vars: Vec<(usize, Expr)>,
+    slots: usize,
+    pub layers: Vec<Layer>,
+    /// How much a surface's height counts against its weight where
+    /// surfaces meet.
+    pub blend_depth: f32,
+    /// How close to the highest surface another one is still mixed in.
+    pub blend_soft: f32,
+    /// How deep the surfaces' relief goes under the face, in metres, seen
+    /// by parallax.
+    pub relief_m: f32,
+    /// How dark the relief's own shadows are, from 0 to 1.
+    pub shadow: f32,
+    /// How much darker the relief's hollows are, from 0 to 1.
+    pub cavity: f32,
+    /// How much the colour and the roughness wander over tens of metres.
+    pub variation: f32,
+    /// How wet and glossy the relief's hollows are, from 0 to 1.
+    pub wet_hollows: f32,
+}
+
+/// The ground file of area `area` under the mod folder `root`.
+pub(crate) fn file_of(root: &Path, area: &str) -> Option<PathBuf> {
+    Some(
+        root.join("ground")
+            .join(format!("{}.toml", area.to_ascii_lowercase())),
+    )
+    .filter(|p| p.is_file())
+}
+
+impl Ground {
+    pub fn read(file: &Path) -> Result<Ground, String> {
+        let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+        Ground::parse(&text, file)
+    }
+
+    fn parse(text: &str, file: &Path) -> Result<Ground, String> {
+        let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
+        if parsed.layers.is_empty() || parsed.layers.len() > MAX_LAYERS {
+            return Err(format!("a ground file has 1 to {MAX_LAYERS} layers"));
+        }
+        if parsed.textures.is_empty() {
+            return Err("`textures` names no texture".into());
+        }
+        if !(0.05..=4.0).contains(&parsed.cell_m) {
+            return Err("`cell_m` is from 0.05 to 4".into());
+        }
+        let mut names = Names::new();
+        let _ = names.define("plants");
+        let mut vars = Vec::new();
+        for var in &parsed.vars {
+            let (name, expr) = var
+                .split_once('=')
+                .ok_or_else(|| format!("`{var}`: a value is `name = expression`"))?;
+            let expr = Expr::parse(expr.trim(), &names)?;
+            vars.push((names.define(name.trim()), expr));
+        }
+        let folder = file.parent().unwrap_or(Path::new("."));
+        let layers = parsed
+            .layers
+            .into_iter()
+            .map(|l| {
+                if !(0.1..=50.0).contains(&l.tile_m) {
+                    return Err(format!("layer `{}`: `tile_m` is from 0.1 to 50", l.name));
+                }
+                Ok(Layer {
+                    picture: l.picture.as_deref().map(|p| folder.join(p)),
+                    pbr: l.pbr.as_deref().map(|p| folder.join(p)),
+                    levels: l.levels.unwrap_or_else(|| vec![100]),
+                    tiles: l.tiles.unwrap_or_else(|| vec![String::new()]),
+                    roughness: l.roughness.unwrap_or(0.6).clamp(0.05, 1.0),
+                    height_m: l.height_m.unwrap_or(0.08).clamp(0.0, 0.3),
+                    tile_m: l.tile_m,
+                    when: Expr::parse(&l.when, &names)
+                        .map_err(|why| format!("layer `{}`: {why}", l.name))?,
+                    name: l.name,
+                    kind: l.kind,
+                    map: l.map,
+                    shade: l.shade,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(Ground {
+            file: file.to_path_buf(),
+            textures: parsed
+                .textures
+                .iter()
+                .map(|t| t.to_ascii_lowercase())
+                .collect(),
+            cell_m: parsed.cell_m,
+            vars,
+            slots: names.len(),
+            layers,
+            blend_depth: parsed.blend_depth,
+            blend_soft: parsed.blend_soft.max(0.001),
+            relief_m: parsed.relief_m.clamp(0.0, 0.3),
+            shadow: parsed.shadow.clamp(0.0, 1.0),
+            cavity: parsed.cavity.clamp(0.0, 1.0),
+            variation: parsed.variation.clamp(0.0, 0.5),
+            wet_hollows: parsed.wet_hollows.clamp(0.0, 1.0),
+        })
+    }
+
+    /// The pictures of the surface layers, one slice per layer in the
+    /// layers' order (a flat grey for a layer without one), or none when no
+    /// surface has a picture.
+    pub fn surfaces(&self) -> Result<Option<Surfaces>, String> {
+        let colour = self.read_pictures(|l| l.picture.as_ref())?;
+        let pbr = self.read_pictures(|l| l.pbr.as_ref())?;
+        let Some(size) = colour.iter().chain(&pbr).flatten().map(|p| p.width()).next() else {
+            return Ok(None);
+        };
+        for (layer, picture) in self.layers.iter().zip(colour.iter().zip(&pbr)) {
+            for p in [picture.0, picture.1].into_iter().flatten() {
+                if p.width() != size || p.height() != size {
+                    return Err(format!(
+                        "layer `{}`: its picture is {} x {}, the others {size} x {size}",
+                        layer.name,
+                        p.width(),
+                        p.height()
+                    ));
+                }
+            }
+        }
+        let mips = size.max(1).ilog2() + 1;
+        Ok(Some(Surfaces {
+            size,
+            mips,
+            layers: self.layers.len() as u32,
+            colour: with_mips(colour, size, mips, [128, 128, 128, 128]),
+            // A flat normal, rough, and nothing occluded.
+            pbr: with_mips(pbr, size, mips, [128, 128, 224, 255]),
+        }))
+    }
+
+    /// The pictures of the first cover layer that has them: each tile's
+    /// levels, `{tile}` and `{level}` in its picture's and its data's names
+    /// standing for the tile's name and the level's percent.
+    pub fn cover(&self) -> Result<Option<Cover>, String> {
+        let Some((index, layer)) = self
+            .layers
+            .iter()
+            .enumerate()
+            .find(|(_, l)| l.kind == Kind::Cover && l.picture.is_some() && l.pbr.is_some())
+        else {
+            return Ok(None);
+        };
+        if layer.levels.is_empty() || layer.levels.len() > 4 || layer.tiles.is_empty() || layer.tiles.len() > 2 {
+            return Err(format!("layer `{}`: a cover has 1 to 4 levels and 1 or 2 tiles", layer.name));
+        }
+        let name = |path: &PathBuf, tile: &str, level: u32| {
+            PathBuf::from(
+                path.to_string_lossy()
+                    .replace("{tile}", tile)
+                    .replace("{level}", &level.to_string()),
+            )
+        };
+        let read = |path: PathBuf| {
+            image::open(&path)
+                .map(|p| p.to_rgba8())
+                .map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let (mut colour, mut data) = (Vec::new(), Vec::new());
+        for tile in &layer.tiles {
+            for &level in &layer.levels {
+                colour.push(Some(read(name(layer.picture.as_ref().unwrap(), tile, level))?));
+                data.push(Some(read(name(layer.pbr.as_ref().unwrap(), tile, level))?));
+            }
+        }
+        let size = colour[0].as_ref().map_or(1, |p| p.width());
+        if colour.iter().chain(&data).flatten().any(|p| p.width() != size || p.height() != size) {
+            return Err(format!("layer `{}`: its pictures are not all {size} x {size}", layer.name));
+        }
+        let mips = size.max(1).ilog2() + 1;
+        let slices = colour.len() as u32;
+        Ok(Some(Cover {
+            layer: index,
+            levels: layer.levels.iter().map(|l| *l as f32 / 100.0).collect(),
+            tiles: layer.tiles.len() as u32,
+            tile_m: layer.tile_m,
+            roughness: layer.roughness,
+            height_m: layer.height_m,
+            colour: TextureArray {
+                size,
+                mips,
+                layers: slices,
+                data: with_mips(colour, size, mips, [0; 4]),
+            },
+            data: TextureArray {
+                size,
+                mips,
+                layers: slices,
+                data: with_mips(data, size, mips, [128, 128, 0, 255]),
+            },
+        }))
+    }
+
+    /// The picture `which` names for each surface layer, if any.
+    fn read_pictures(
+        &self,
+        which: impl Fn(&Layer) -> Option<&PathBuf>,
+    ) -> Result<Vec<Option<image::RgbaImage>>, String> {
+        self.layers
+            .iter()
+            .map(|layer| match (which(layer), layer.kind) {
+                (Some(path), Kind::Surface) => image::open(path)
+                    .map(|p| Some(p.to_rgba8()))
+                    .map_err(|e| format!("{}: {e}", path.display())),
+                _ => Ok(None),
+            })
+            .collect()
+    }
+
+    /// Each layer's weight at `at` (game space) from its measures, in the
+    /// order `MEASURES` names them, then `plants`.
+    fn weights(&self, measures: [f32; MEASURES.len() + 1], at: Vec2) -> [f32; MAX_LAYERS] {
+        let mut slots = vec![0.0; self.slots];
+        slots[..measures.len()].copy_from_slice(&measures);
+        for (slot, expr) in &self.vars {
+            slots[*slot] = expr.eval(&slots, at);
+        }
+        let mut out = [0.0; MAX_LAYERS];
+        for (i, layer) in self.layers.iter().enumerate() {
+            out[i] = layer.when.eval(&slots, at).clamp(0.0, MAX_WEIGHT);
+        }
+        out
+    }
+}
+
+/// The weights of the ground's layers on a grid seen from above: one RGBA
+/// cell per `cell` metres, a layer per channel, from 0 to `MAX_WEIGHT`.
+pub struct GroundMask {
+    /// The corner of the grid with the least X and Y (game space).
+    pub min: Vec2,
+    pub cell: f32,
+    pub width: usize,
+    pub height: usize,
+    pub data: Vec<u8>,
+}
+
+/// The walkable faces of the walkmesh worked out on the mask's grid: each
+/// cell's height and how upright its face is, where a face covers it.
+fn raster(
+    faces: &[(u32, [[f32; 3]; 3])],
+    min: Vec2,
+    cell: f32,
+    width: usize,
+    height: usize,
+) -> Vec<Option<(f32, f32)>> {
+    let mut out = vec![None; width * height];
+    for (material, t) in faces {
+        if *material == crate::grass_blades::DRAWN_WATER {
+            continue;
+        }
+        let e1 = Vec3::from(t[1]) - Vec3::from(t[0]);
+        let e2 = Vec3::from(t[2]) - Vec3::from(t[0]);
+        let n = e1.cross(e2);
+        let up = n.z.abs() / n.length().max(1e-9);
+        if up < 0.2 {
+            continue;
+        }
+        let lo = |i: usize| t[0][i].min(t[1][i]).min(t[2][i]);
+        let hi = |i: usize| t[0][i].max(t[1][i]).max(t[2][i]);
+        let to_cell = |v: f32, m: f32| ((v - m) / cell).floor() as i64;
+        let (x0, x1) = (
+            to_cell(lo(0), min.x).max(0),
+            to_cell(hi(0), min.x).min(width as i64 - 1),
+        );
+        let (y0, y1) = (
+            to_cell(lo(1), min.y).max(0),
+            to_cell(hi(1), min.y).min(height as i64 - 1),
+        );
+        let d =
+            (t[1][1] - t[2][1]) * (t[0][0] - t[2][0]) + (t[2][0] - t[1][0]) * (t[0][1] - t[2][1]);
+        if d.abs() < 1e-9 {
+            continue;
+        }
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                let p = min + (Vec2::new(x as f32, y as f32) + 0.5) * cell;
+                let u = ((t[1][1] - t[2][1]) * (p.x - t[2][0])
+                    + (t[2][0] - t[1][0]) * (p.y - t[2][1]))
+                    / d;
+                let v = ((t[2][1] - t[0][1]) * (p.x - t[2][0])
+                    + (t[0][0] - t[2][0]) * (p.y - t[2][1]))
+                    / d;
+                let w = 1.0 - u - v;
+                if u < -1e-4 || v < -1e-4 || w < -1e-4 {
+                    continue;
+                }
+                let z = u * t[0][2] + v * t[1][2] + w * t[2][2];
+                let slot = &mut out[y as usize * width + x as usize];
+                // Where faces lie over one another, the higher one counts.
+                if slot.is_none_or(|(old, _)| z > old) {
+                    *slot = Some((z, up));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Each cell's distance in metres to the nearest of `points`, up to
+/// `PLANTS_FAR_M`, on a grid of `width` by `height` cells of `cell` metres
+/// from `min`. It is a chamfer distance: within 8% of the true one.
+fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: usize) -> Vec<f32> {
+    let far = PLANTS_FAR_M / cell;
+    let mut d = vec![far; width * height];
+    for p in points {
+        let c = (*p - min) / cell;
+        if c.x >= 0.0 && c.y >= 0.0 && (c.x as usize) < width && (c.y as usize) < height {
+            d[c.y as usize * width + c.x as usize] = 0.0;
+        }
+    }
+    let diagonal = std::f32::consts::SQRT_2;
+    let steps = [(-1i64, 0i64, 1.0), (-1, -1, diagonal), (0, -1, 1.0), (1, -1, diagonal)];
+    let mut pass = |order: &mut dyn Iterator<Item = (usize, usize)>, sign: i64| {
+        for (x, y) in order {
+            let i = y * width + x;
+            for (dx, dy, cost) in steps {
+                let (nx, ny) = (x as i64 + dx * sign, y as i64 + dy * sign);
+                if nx >= 0 && ny >= 0 && nx < width as i64 && ny < height as i64 {
+                    let near = d[ny as usize * width + nx as usize] + cost;
+                    if near < d[i] {
+                        d[i] = near;
+                    }
+                }
+            }
+        }
+    };
+    pass(&mut (0..height).flat_map(|y| (0..width).map(move |x| (x, y))), 1);
+    pass(
+        &mut (0..height).rev().flat_map(|y| (0..width).rev().map(move |x| (x, y))),
+        -1,
+    );
+    d.into_iter().map(|v| (v * cell).min(PLANTS_FAR_M)).collect()
+}
+
+impl GroundMask {
+    /// The mask of `ground` over every room's walkmesh faces (game space,
+    /// with their materials) and the flora's `plants` (game space, seen
+    /// from above), or none when the area has no walkable face.
+    pub fn build(
+        ground: &Ground,
+        faces: &[(u32, [[f32; 3]; 3])],
+        surfaces: Option<&collision_odyssey::Surfaces>,
+        gates: &[Gate],
+        plants: &[Vec2],
+    ) -> Option<GroundMask> {
+        let clock = std::time::Instant::now();
+        let walk: Vec<&(u32, [[f32; 3]; 3])> = faces
+            .iter()
+            .filter(|(m, _)| *m != crate::grass_blades::DRAWN_WATER)
+            .collect();
+        if walk.is_empty() {
+            return None;
+        }
+        let mut lo = Vec2::splat(f32::MAX);
+        let mut hi = Vec2::splat(f32::MIN);
+        for (_, t) in &walk {
+            for c in t {
+                lo = lo.min(Vec2::new(c[0], c[1]));
+                hi = hi.max(Vec2::new(c[0], c[1]));
+            }
+        }
+        let mut cell = ground.cell_m;
+        let margin = MARGIN_CELLS as f32;
+        while ((hi - lo).max_element() / cell + 2.0 * margin) as usize > MAX_CELLS {
+            cell *= 2.0;
+        }
+        let min = lo - Vec2::splat(margin * cell);
+        let width = ((hi.x - lo.x) / cell + 2.0 * margin).ceil() as usize;
+        let height = ((hi.y - lo.y) / cell + 2.0 * margin).ceil() as usize;
+        let covered = raster(faces, min, cell, width, height);
+        let map = FieldMap::new(faces, surfaces, gates);
+        let centre =
+            |i: usize| min + (Vec2::new((i % width) as f32, (i / width) as f32) + 0.5) * cell;
+        let points: Vec<Vec2> = (0..covered.len())
+            .filter(|&i| covered[i].is_some())
+            .map(centre)
+            .collect();
+        let track = map.track(&points);
+        let near_plants = distance_to(plants, min, cell, width, height);
+        let mut weights = vec![[0.0f32; MAX_LAYERS]; width * height];
+        let mut known = vec![false; width * height];
+        for i in 0..covered.len() {
+            let Some((z, up)) = covered[i] else {
+                continue;
+            };
+            let at = centre(i);
+            let f = map.fields_at([at.x, at.y, z], up, &track);
+            // The order of `MEASURES`, then `plants`; light is 1 (the
+            // shader reads shade).
+            let measures = [
+                f.water,
+                f.obstacle,
+                f.path,
+                f.up,
+                1.0,
+                f.walk,
+                f.gate,
+                f.track,
+                near_plants[i],
+            ];
+            weights[i] = ground.weights(measures, at);
+            known[i] = true;
+        }
+        // The cells past the walkmesh's edge take their nearest known
+        // neighbour's weights, so a floor that reaches past it is covered.
+        for _ in 0..MARGIN_CELLS {
+            let before = known.clone();
+            for y in 0..height {
+                for x in 0..width {
+                    let i = y * width + x;
+                    if before[i] {
+                        continue;
+                    }
+                    let near =
+                        [(-1i64, 0i64), (1, 0), (0, -1), (0, 1)]
+                            .iter()
+                            .find_map(|(dx, dy)| {
+                                let (nx, ny) = (x as i64 + dx, y as i64 + dy);
+                                (nx >= 0 && ny >= 0 && nx < width as i64 && ny < height as i64)
+                                    .then(|| ny as usize * width + nx as usize)
+                                    .filter(|&j| before[j])
+                            });
+                    if let Some(j) = near {
+                        weights[i] = weights[j];
+                        known[i] = true;
+                    }
+                }
+            }
+        }
+        let data = weights
+            .iter()
+            .flat_map(|w| w.map(|v| (v / MAX_WEIGHT * 255.0).round() as u8))
+            .collect();
+        bevy::log::info!(
+            "ground: mask of {width} x {height} cells of {cell} m, {} on the walkmesh, {} plants, in {} ms",
+            points.len(),
+            plants.len(),
+            clock.elapsed().as_millis()
+        );
+        Some(GroundMask {
+            min,
+            cell,
+            width,
+            height,
+            data,
+        })
+    }
+
+    fn image(&self) -> Image {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: self.width as u32,
+                height: self.height as u32,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.data = Some(self.data.clone());
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::ClampToEdge,
+            address_mode_v: ImageAddressMode::ClampToEdge,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            ..default()
+        });
+        image
+    }
+}
+
+/// Each picture of `pictures` with its mipmaps, one after the other, and
+/// `blank` in place of a missing one.
+fn with_mips(pictures: Vec<Option<image::RgbaImage>>, size: u32, mips: u32, blank: [u8; 4]) -> Vec<u8> {
+    let mut data = Vec::new();
+    for picture in pictures {
+        let mut level =
+            picture.unwrap_or_else(|| image::RgbaImage::from_pixel(size, size, image::Rgba(blank)));
+        for _ in 0..mips {
+            data.extend_from_slice(level.as_raw());
+            let half = (level.width() / 2).max(1);
+            level = image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
+        }
+    }
+    data
+}
+
+/// The surfaces' pictures as one texture array: each layer's slice with
+/// its mipmaps, layer after layer. Their colours are read as they are
+/// stored, as KOTOR's textures are.
+pub struct Surfaces {
+    pub size: u32,
+    pub mips: u32,
+    pub layers: u32,
+    /// The colour, and the height in alpha.
+    pub colour: Vec<u8>,
+    /// The normal's X and Y (OpenGL) in RG, the roughness in B and the
+    /// occlusion in A.
+    pub pbr: Vec<u8>,
+}
+
+impl Surfaces {
+    fn image(&self, data: &[u8]) -> Image {
+        TextureArray {
+            size: self.size,
+            mips: self.mips,
+            layers: self.layers,
+            data: data.to_vec(),
+        }
+        .image()
+    }
+}
+
+/// Square pictures of one size as a texture array, each with its mipmaps,
+/// one after the other.
+pub struct TextureArray {
+    pub size: u32,
+    pub mips: u32,
+    pub layers: u32,
+    pub data: Vec<u8>,
+}
+
+/// A cover layer's pictures: for each tile, its levels from the fewest
+/// pieces to all of them, in a texture array of colours (with alpha) and
+/// one of data: the normal's X and Y (OpenGL) in RG, the height in B and
+/// each piece's rank in A, the order it fell in from 0 to 1. A level shows
+/// the pieces whose rank is under its share.
+pub struct Cover {
+    /// Which of the ground's layers it is.
+    pub layer: usize,
+    /// Each level's share of the pieces, from 0 to 1.
+    pub levels: Vec<f32>,
+    pub tiles: u32,
+    pub tile_m: f32,
+    pub roughness: f32,
+    pub height_m: f32,
+    pub colour: TextureArray,
+    pub data: TextureArray,
+}
+
+impl TextureArray {
+    fn image(&self) -> Image {
+        let mut image = Image::new_uninit(
+            Extent3d {
+                width: self.size,
+                height: self.size,
+                depth_or_array_layers: self.layers,
+            },
+            TextureDimension::D2,
+            TextureFormat::Rgba8Unorm,
+            RenderAssetUsages::default(),
+        );
+        image.texture_descriptor.mip_level_count = self.mips;
+        image.data = Some(self.data.clone());
+        image.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::D2Array),
+            ..default()
+        });
+        image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+            address_mode_u: ImageAddressMode::Repeat,
+            address_mode_v: ImageAddressMode::Repeat,
+            mag_filter: ImageFilterMode::Linear,
+            min_filter: ImageFilterMode::Linear,
+            mipmap_filter: ImageFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..default()
+        });
+        image
+    }
+}
+
+/// An area's ground as the loader made it: the file, its mask and its
+/// surfaces' pictures.
+pub struct AreaGround {
+    pub ground: Ground,
+    pub mask: GroundMask,
+    pub surfaces: Option<Surfaces>,
+    pub cover: Option<Cover>,
+}
+
+impl AreaGround {
+    fn params(&self, view: GroundView) -> GroundParams {
+        let mut params = GroundParams {
+            bounds: Vec4::new(
+                self.mask.min.x,
+                self.mask.min.y,
+                1.0 / self.mask.cell,
+                self.mask.cell,
+            ),
+            info: Vec4::new(
+                self.mask.width as f32,
+                self.mask.height as f32,
+                view as u32 as f32,
+                self.ground.layers.len() as f32,
+            ),
+            blend: Vec4::new(
+                self.ground.blend_depth,
+                self.ground.blend_soft,
+                if self.surfaces.is_some() { 1.0 } else { 0.0 },
+                self.ground.relief_m,
+            ),
+            cover: self.cover.as_ref().map_or(Vec4::new(-1.0, 0.0, 0.0, 1.0), |c| {
+                Vec4::new(c.layer as f32, c.levels.len() as f32, c.tiles as f32, 1.0 / c.tile_m)
+            }),
+            cover_levels: self.cover.as_ref().map_or(Vec4::ONE, |c| {
+                let mut levels = Vec4::ONE;
+                for (i, l) in c.levels.iter().enumerate() {
+                    levels[i] = *l;
+                }
+                levels
+            }),
+            cover_look: Vec4::new(
+                self.cover.as_ref().map_or(0.6, |c| c.roughness),
+                COVER_TILE_SHARE,
+                COVER_CONTACT,
+                self.cover.as_ref().map_or(0.0, |c| c.height_m),
+            ),
+            look: Vec4::new(
+                self.ground.shadow,
+                self.ground.cavity,
+                self.ground.variation,
+                self.ground.wet_hollows,
+            ),
+            ..GroundParams::default()
+        };
+        for (i, layer) in self.ground.layers.iter().enumerate() {
+            params.colours[i] = Vec4::new(
+                layer.map[0],
+                layer.map[1],
+                layer.map[2],
+                if layer.kind == Kind::Cover { 1.0 } else { 0.0 },
+            );
+            if let Some([a, b]) = layer.shade {
+                params.shade[i] = Vec4::new(a, b, 1.0, 0.0);
+            }
+            params.tiles[i] = 1.0 / layer.tile_m;
+        }
+        params
+    }
+}
+
+/// What `odyssey.wesl` reads of the ground (`GroundParams` there).
+#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
+pub struct GroundParams {
+    /// xy: the mask's corner (game X and Y), z: 1 over the cell's side,
+    /// w: the cell's side in metres.
+    pub bounds: Vec4,
+    /// x, y: the mask's cells across and along, z: the view
+    /// (`GroundView`), w: how many layers there are.
+    pub info: Vec4,
+    /// Each layer's colour in the map view, and in w 1 for a cover layer.
+    pub colours: [Vec4; MAX_LAYERS],
+    /// Each layer's shade: x, y the lightmap's brightness where it grows
+    /// fully and where it stops, z 1 when it grows only in shade.
+    pub shade: [Vec4; MAX_LAYERS],
+    /// One over the metres each layer's picture covers.
+    pub tiles: Vec4,
+    /// x: how much a surface's height counts where surfaces meet, y: how
+    /// close to the highest surface another is still mixed in, z: 1 when
+    /// the surfaces have pictures, w: how deep the relief goes in metres.
+    pub blend: Vec4,
+    /// x: how dark the relief's shadows are, y: how much darker its
+    /// hollows are, z: how much the colour wanders, w: how wet its hollows
+    /// are.
+    pub look: Vec4,
+    /// The cover's pictures: x which layer they are (-1 for none), y how
+    /// many levels, z how many tiles, w one over the metres a tile covers.
+    pub cover: Vec4,
+    /// Each level's share of the cover's pieces.
+    pub cover_levels: Vec4,
+    /// x the cover's roughness, y the share of the cover each tile shows,
+    /// z how dark the cover's shadow on the ground under it is, w how high
+    /// its pieces stand over the face in metres.
+    pub cover_look: Vec4,
+}
+
+/// How the floors the ground takes over are drawn.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u32)]
+pub enum GroundView {
+    /// The ground's layers drawn as they are meant to be.
+    #[default]
+    Off = 0,
+    /// Each cell in the colour of its strongest layer, unlit.
+    Masks = 1,
+    /// The lightmap's brightness under the ground, as a ramp of colours
+    /// from blue (dark) to red (0.5 and over), to set the layers' shade by.
+    Shade = 2,
+    /// KOTOR's own texture, to compare with.
+    Kotor = 3,
+}
+
+impl GroundView {
+    pub fn parse(word: &str) -> Option<GroundView> {
+        match word {
+            "off" => Some(GroundView::Off),
+            "masks" | "map" => Some(GroundView::Masks),
+            "shade" => Some(GroundView::Shade),
+            "kotor" => Some(GroundView::Kotor),
+            _ => None,
+        }
+    }
+}
+
+/// A placeholder for the surfaces' pictures: one grey texel.
+fn empty_surfaces() -> Image {
+    Surfaces {
+        size: 1,
+        mips: 1,
+        layers: 1,
+        colour: Vec::new(),
+        pbr: Vec::new(),
+    }
+    .image(&[128; 4])
+}
+
+/// A placeholder mask: one empty cell.
+pub fn empty_image() -> Image {
+    let mut image = Image::new_uninit(
+        Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::default(),
+    );
+    image.data = Some(vec![0; 4]);
+    image
+}
+
+/// Uploads the loaded area's mask and its params, again when the view
+/// changes.
+fn update_ground(
+    scene: Res<crate::scene::SceneContent>,
+    view: Res<GroundView>,
+    mut images: ResMut<Assets<Image>>,
+    mut buffers: ResMut<Assets<ShaderBuffer>>,
+) {
+    if !(scene.is_changed() || view.is_changed()) {
+        return;
+    }
+    let ground: Option<&Arc<AreaGround>> = scene.0.ground.as_ref();
+    if scene.is_changed() {
+        let image = ground.map_or_else(empty_image, |g| g.mask.image());
+        let _ = images.insert(&GROUND_MASK, image);
+        let cover = ground.and_then(|g| g.cover.as_ref());
+        let _ = images.insert(
+            &GROUND_COVER,
+            cover.map_or_else(empty_surfaces, |c| c.colour.image()),
+        );
+        let _ = images.insert(
+            &GROUND_COVER_DATA,
+            cover.map_or_else(empty_surfaces, |c| c.data.image()),
+        );
+        let surfaces = ground.and_then(|g| g.surfaces.as_ref());
+        let colour = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.colour));
+        let pbr = surfaces.map_or_else(empty_surfaces, |s| s.image(&s.pbr));
+        let _ = images.insert(&GROUND_SURFACES, colour);
+        let _ = images.insert(&GROUND_SURFACES_PBR, pbr);
+    }
+    let params = ground.map_or_else(GroundParams::default, |g| g.params(*view));
+    if let Some(mut buffer) = buffers.get_mut(&GROUND_PARAMS) {
+        crate::shader_data::set(&mut buffer, &params);
+    }
+}
+
+/// The ground's placeholders and its upload.
+pub struct GroundPlugin;
+
+impl Plugin for GroundPlugin {
+    fn build(&self, app: &mut App) {
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_MASK, empty_image());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_SURFACES, empty_surfaces());
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<Image>>()
+            .insert(&GROUND_SURFACES_PBR, empty_surfaces());
+        for handle in [&GROUND_COVER, &GROUND_COVER_DATA] {
+            let _ = app
+                .world_mut()
+                .resource_mut::<Assets<Image>>()
+                .insert(handle, empty_surfaces());
+        }
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &GROUND_PARAMS,
+                crate::shader_data::buffer_of(&GroundParams::default()),
+            );
+        app.init_resource::<GroundView>().add_systems(
+            Update,
+            update_ground.run_if(resource_exists::<crate::scene::SceneContent>),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FILE: &str = r#"
+textures = ["DXN_GRS6"]
+vars = ["worn = 1 - smooth(0.4, 1.2, track)"]
+[[layers]]
+name = "track"
+kind = "surface"
+map = [1, 1, 1]
+when = "1.2 * worn"
+[[layers]]
+name = "leaves"
+kind = "cover"
+map = [1, 0.5, 0]
+when = "0.5"
+shade = [0.1, 0.3]
+"#;
+
+    #[test]
+    fn reads_a_file_and_weighs_its_layers() {
+        let ground = Ground::parse(FILE, Path::new("402dxn.toml")).unwrap();
+        assert_eq!(ground.textures, ["dxn_grs6"]);
+        assert_eq!(ground.layers.len(), 2);
+        assert_eq!(ground.layers[1].kind, Kind::Cover);
+        // On the track's middle line (track 0) the track weighs 1.2.
+        let w = ground.weights([12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 16.0], Vec2::ZERO);
+        assert!(
+            (w[0] - 1.2).abs() < 1e-5 && (w[1] - 0.5).abs() < 1e-5,
+            "{w:?}"
+        );
+    }
+
+    #[test]
+    fn refuses_too_many_layers() {
+        let mut text = String::from("textures = [\"a\"]\n");
+        for i in 0..5 {
+            text += &format!(
+                "[[layers]]\nname = \"l{i}\"\nkind = \"surface\"\nmap = [0, 0, 0]\nwhen = \"1\"\n"
+            );
+        }
+        assert!(Ground::parse(&text, Path::new("x.toml")).is_err());
+    }
+
+    #[test]
+    fn masks_a_square_of_walkmesh() {
+        let ground = Ground::parse(FILE, Path::new("402dxn.toml")).unwrap();
+        let faces = vec![
+            (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
+            (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
+        ];
+        let mask = GroundMask::build(&ground, &faces, None, &[], &[]).unwrap();
+        assert_eq!(mask.cell, 0.5);
+        assert_eq!(mask.width, 8 + 2 * MARGIN_CELLS as usize);
+        // The cover layer's 0.5 is a quarter of MAX_WEIGHT in every cell.
+        let middle = (mask.height / 2 * mask.width + mask.width / 2) * 4;
+        assert_eq!(mask.data[middle + 1], 64);
+    }
+
+    #[test]
+    fn measures_the_distance_to_plants() {
+        let d = distance_to(&[Vec2::new(1.25, 1.25)], Vec2::ZERO, 0.5, 20, 10);
+        assert_eq!(d[2 * 20 + 2], 0.0);
+        assert!((d[2 * 20 + 12] - 5.0).abs() < 0.01);
+        assert!((d[9 * 20 + 9] - 7.0f32.hypot(7.0) * 0.5).abs() < 0.4);
+        let none = distance_to(&[], Vec2::ZERO, 0.5, 4, 4);
+        assert!(none.iter().all(|v| *v == PLANTS_FAR_M));
+    }
+}

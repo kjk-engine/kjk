@@ -395,6 +395,7 @@ pub fn compose(
     let mut probes = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
+    let mut ground = None;
     let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map, mut look, mut runoff) =
         (None, None, None, None, None, None);
     let mut name = body.label.clone();
@@ -446,6 +447,7 @@ pub fn compose(
         water_sdf = module.water_sdf;
         surroundings = module.surroundings;
         rain_map = module.rain_map;
+        ground = module.ground;
         look = module.look;
         runoff = module.runoff;
     }
@@ -507,6 +509,7 @@ pub fn compose(
         water_sdf,
         surroundings,
         rain_map,
+        ground,
         look,
         runoff,
         entry: None,
