@@ -157,11 +157,11 @@ fn desann_and_tavion_styles_unlock_cycle_animate_and_publish_hud() {
     assert!(sim::motion::is_saber_swing_anim(Anim::BOTH_A5_T__B_));
 
     // Verify Desann is heavy for weary parries + hilt wear, while Tavion is heavy for wear only.
-    assert!(sim::combat::saber::duel::heavy(Style::Strong));
-    assert!(sim::combat::saber::duel::heavy(Style::Desann));
-    assert!(!sim::combat::saber::duel::heavy(Style::Tavion));
-    assert!(sim::combat::saber::duel::heavy_wear(Style::Desann));
-    assert!(sim::combat::saber::duel::heavy_wear(Style::Tavion));
+    assert!(combat_action::sabers::duel_rules::heavy(Style::Strong));
+    assert!(combat_action::sabers::duel_rules::heavy(Style::Desann));
+    assert!(!combat_action::sabers::duel_rules::heavy(Style::Tavion));
+    assert!(combat_action::sabers::duel_rules::heavy_wear(Style::Desann));
+    assert!(combat_action::sabers::duel_rules::heavy_wear(Style::Tavion));
 
     // Verify UiDataBus `core.saber.*` population.
     let mut bus = UiDataBus::default();

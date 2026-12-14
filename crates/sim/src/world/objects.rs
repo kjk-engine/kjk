@@ -47,8 +47,6 @@
 
 use bevy_ecs::prelude::*;
 
-use collision::Body;
-
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, StepReason, Streams,
 };
@@ -94,13 +92,6 @@ impl<'a> Regard<'a> {
     ) -> bool {
         self.0.attacks(id, facts, state)
     }
-}
-
-pub(super) fn bodies<'a>(
-    objects: impl Iterator<Item = (&'a Id, &'a Object)>,
-    regard: Regard,
-) -> Vec<Body> {
-    sim_world::object_bodies(objects, regard.0)
 }
 
 /// Whether `ps` aims at `facts`: the line from its eyes along its view, as
