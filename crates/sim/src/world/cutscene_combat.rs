@@ -19,7 +19,7 @@ use sim_core::SimId;
 use sim_world::bolts::{blast, caught_by_blast, lob};
 use sim_world::combat::blows;
 use sim_world::combat::damage::{Source, in_hand_with_rules};
-use sim_world::combat::{Delivery, grenades, items, weapons};
+use sim_world::combat::{Delivery, gear, grenades, items, weapons};
 use sim_world::input::buttons;
 use sim_world::math::{self, scale};
 use sim_world::motion::{self, Anim, SOLE_Z};
@@ -38,11 +38,10 @@ pub(super) fn fire(
     clock: Res<Clock>,
     level: Res<CombatLevel>,
     (sent, scene, rulebook): (Res<TorsoSent>, Res<SceneHeld>, Res<RuleBookRes>),
-    (leader, scene_strikes): (Res<PartyLeader>, Res<SceneStrikes>),
+    scene_strikes: Res<SceneStrikes>,
     (mut next_id, mut spent): (ResMut<NextId>, ResMut<Spent>),
     mut actors: Query<(
         &Id,
-        Option<&Avatar>,
         Option<&Object>,
         Option<&PlayerSheet>,
         &mut Player,
@@ -52,25 +51,25 @@ pub(super) fn fire(
 ) {
     let rulebook = &rulebook.0;
     let authority = clock.reason != StepReason::Predict;
-    let lent = leader.0;
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
-    for (id, avatar, object, sheet, mut player, mut fighting) in actors {
+    for (id, object, sheet, mut player, mut fighting) in actors {
         let fighter = &mut fighting.0;
         if !fighter.alive() {
             continue;
         }
         let sheet = sheet_of(sheet, object);
-        let creature = !played(id.0, avatar, lent);
         let throwing = fighter.last_command.buttons & buttons::GRENADE != 0;
-        let scene_throw = throwing && creature && scene.world;
-        if scene_throw {
-            let usable = sheet.usable(fighter.pack);
+        if scene.world
+            && (throwing || fighter.pack.charging_from.is_some() || fighter.pack.queued.is_some())
+        {
+            let launcher = sheet.gear.has(gear::traits::WRIST_LAUNCHER);
+            let usable = grenades::usable(&sheet.items, launcher);
             if let Some((carried, strength)) = grenades::pull_with_rules(
                 &mut fighter.pack,
                 (&usable, sheet.picks.item(items::Shelf::Grenade)),
                 fighter.weapon_wait_ms,
-                true,
+                throwing,
                 clock.time_ms,
                 rulebook,
             ) {
