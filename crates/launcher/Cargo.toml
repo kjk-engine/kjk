@@ -92,7 +92,6 @@ probes = [
     "checks",
     "combat_action/probes",
     "editor_tools",
-    "combat_action/probes",
     "game/probes",
     "commands/probes",
     "dep:original_hook",
