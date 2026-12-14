@@ -372,17 +372,21 @@ fn saber_move_hook_rewind_time() {
                 eval(actor, factors);
             }),
         };
-        Hooks {
-            saber_move: listed(hook),
-            ..Hooks::default()
-        }
+        let mut hooks = Hooks::default();
+        hooks
+            .saber_move
+            .insert(KEY, hook)
+            .expect("an empty list takes a hook");
+        hooks
     };
     let wasm = || {
         let hook = WasmSaberMove::new(&handle).expect("the guest exports `kjk_eval_move`");
-        Hooks {
-            saber_move: listed(Box::new(hook) as Box<dyn SaberMove>),
-            ..Hooks::default()
-        }
+        let mut hooks = Hooks::default();
+        hooks
+            .saber_move
+            .insert(KEY, Box::new(hook) as Box<dyn SaberMove>)
+            .expect("an empty list takes a hook");
+        hooks
     };
     measure(&Hooked {
         title: "Lightsaber move hook in a lightsaber fight and rewind",
