@@ -40,73 +40,7 @@ use crate::host::Host;
 use crate::rounds::Cx;
 use crate::state::{ActorState, flags};
 
-/// Rule keys read from `rules/rtwp.toml` under `mods.kjk.kotor.classic_rtwp`.
-pub const RULE_KEYS: [&str; 61] = [
-    "round_ms",
-    "stagger_ms",
-    "combat_hold_ms",
-    "enemy_sighted_m",
-    "apr_cap_k1",
-    "apr_cap_tsl",
-    "max_blow_damage",
-    "enemy_sighted_pause_m",
-    "enemy_seen_ms",
-    "door_delay_ms",
-    "door_recheck_ms",
-    "ranged_close_m",
-    "ranged_close_tsl_m",
-    "sneak_range_m",
-    "sneak_facing_deg",
-    "dodge_cap",
-    "crit_confirm_juyo_bonus_tsl",
-    "ignore_pain_share_1",
-    "ignore_pain_share_2",
-    "ignore_pain_share_3",
-    "force_jump_attack_1",
-    "force_jump_attack_2",
-    "force_jump_attack_3",
-    "force_jump_damage_1",
-    "force_jump_damage_2",
-    "force_jump_damage_3",
-    "special_attack_defense_1",
-    "special_attack_defense_2",
-    "special_attack_defense_3",
-    "special_attack_defense_ms",
-    "rapid_shot_defense_1",
-    "rapid_shot_defense_2",
-    "rapid_shot_defense_3",
-    "rapid_shot_attack_1",
-    "rapid_shot_attack_2",
-    "rapid_shot_attack_3",
-    "rapid_shot_property_ease",
-    "dual_strike_attack_1",
-    "dual_strike_attack_2",
-    "dual_strike_attack_3",
-    "strength_offhand_share",
-    "strength_two_hand_share",
-    "sniper_property_attack_tsl",
-    "bbd_reflect_margin",
-    "bbd_force_redirection_bonus_tsl",
-    "attack_effect_cap_k1",
-    "attack_effect_cap_tsl",
-    "damage_effect_cap_k1",
-    "damage_effect_cap_tsl",
-    "misc_damage_crit_mult_k1",
-    "misc_damage_crit_mult_tsl",
-    "helpless_ac_penalty",
-    "power_attack_shield_drain_tsl",
-    "crush_opposition_passive_1",
-    "crush_opposition_passive_2",
-    "inspire_followers_passive_1",
-    "inspire_followers_passive_2",
-    "easy_min_pc_damage_pct",
-    "easy_max_npc_damage_pct",
-    "pc_cha_attack_bonus_tsl",
-    "free_item_cooldown_ms",
-];
-
-/// The Classic combat rule numbers, populated from `data/rules/rtwp.toml`
-/// (with optional legacy `mods.kjk.kotor.classic_rtwp` overrides).
+/// The Classic combat rule numbers, populated from `data/rules/rtwp.toml`.
 #[derive(Clone, Copy, Debug)]
 pub struct Rules {
     pub round_ms: u64,
@@ -210,15 +144,14 @@ impl Default for Rules {
 
 impl Rules {
     /// Reads the Classic rule numbers from `book.rtwp` (and
-    /// `book.targeting.classic.keep_other_m_tsl`), applying any legacy
-    /// `mods.kjk.kotor.classic_rtwp` overrides on top when present.
+    /// `book.targeting.classic.keep_other_m_tsl`).
     pub fn from_rule_book(book: &rules::RuleBook) -> Self {
         let rounds = &book.rtwp.rounds;
         let pauses = &book.rtwp.pauses;
         let rolls = &book.rtwp.rolls;
         let feats = &book.rtwp.feats;
         let party = &book.rtwp.party;
-        let mut out = Rules {
+        Rules {
             round_ms: rounds.round_ms,
             swing_ms: rounds.swing_ms,
             stagger_ms: rounds.stagger_ms,
@@ -305,176 +238,6 @@ impl Rules {
             easy_max_npc_damage_pct: rolls.easy_max_npc_damage_pct,
             pc_cha_attack_bonus_tsl: party.pc_cha_attack_bonus_tsl,
             free_item_cooldown_ms: party.free_item_cooldown_ms,
-        };
-        let mut overrides = [f64::NAN; RULE_KEYS.len()];
-        let mut any = false;
-        for (slot, key) in overrides.iter_mut().zip(RULE_KEYS) {
-            if let Some(value) = book.mod_number(MOD_ID, key) {
-                *slot = value;
-                any = true;
-            }
-        }
-        if any {
-            out.apply_numbers(&overrides);
-        }
-        out
-    }
-
-    /// Builds `Rules` from the rulebook defaults with overrides from an
-    /// ordered slice matching [`RULE_KEYS`].
-    pub fn from_numbers(init: &[f64]) -> Self {
-        let mut out = Self::default();
-        out.apply_numbers(init);
-        out
-    }
-
-    fn apply_numbers(&mut self, init: &[f64]) {
-        let pick = |i: usize, least: f64, most: f64| -> Option<f64> {
-            let n = *init.get(i)?;
-            (n.is_finite() && (least..=most).contains(&n)).then_some(n)
-        };
-        if let Some(n) = pick(0, 500.0, 60_000.0) {
-            self.round_ms = n as u64;
-        }
-        if let Some(n) = pick(1, 0.0, 30_000.0) {
-            self.stagger_ms = n as u64;
-        }
-        if let Some(n) = pick(2, 0.0, 600_000.0) {
-            self.combat_hold_ms = n as u64;
-        }
-        if let Some(n) = pick(3, 0.0, 200.0) {
-            self.sighted_cm = (n * 100.0) as i32;
-        }
-        if let Some(n) = pick(4, 1.0, 6.0) {
-            self.apr_cap[0] = n as u8;
-        }
-        if let Some(n) = pick(5, 1.0, 6.0) {
-            self.apr_cap[1] = n as u8;
-        }
-        if let Some(n) = pick(6, 1.0, 100_000.0) {
-            self.max_blow = n as i32;
-        }
-        if let Some(n) = pick(7, 0.0, 200.0) {
-            self.pause_sight_cm = (n * 100.0) as i32;
-        }
-        if let Some(n) = pick(8, 0.0, 600_000.0) {
-            self.enemy_seen_ms = n as u64;
-        }
-        if let Some(n) = pick(9, 0.0, 60_000.0) {
-            self.door_delay_ms = n as u64;
-        }
-        if let Some(n) = pick(10, 0.0, 60_000.0) {
-            self.door_recheck_ms = n as u64;
-        }
-        if let Some(n) = pick(11, 0.0, 100.0) {
-            self.ranged_close_cm[0] = (n * 100.0) as i32;
-        }
-        if let Some(n) = pick(12, 0.0, 100.0) {
-            self.ranged_close_cm[1] = (n * 100.0) as i32;
-        }
-        if let Some(n) = pick(13, 0.0, 100.0) {
-            self.sneak_range_cm = (n * 100.0) as i32;
-        }
-        if let Some(n) = pick(14, 0.0, 90.0) {
-            self.sneak_facing_deg = n as f32;
-        }
-        if let Some(n) = pick(15, 0.0, 100.0) {
-            self.dodge_cap = n as i32;
-        }
-        if let Some(n) = pick(16, 0.0, 20.0) {
-            self.crit_confirm_juyo_bonus_tsl = n as i32;
-        }
-        for k in 0..3 {
-            if let Some(n) = pick(17 + k, 0.0, 100.0) {
-                self.ignore_pain_share[k] = n as i32;
-            }
-            if let Some(n) = pick(20 + k, 0.0, 20.0) {
-                self.force_jump_attack[k] = n as i32;
-            }
-            if let Some(n) = pick(23 + k, 0.0, 50.0) {
-                self.force_jump_damage[k] = n as i32;
-            }
-            if let Some(n) = pick(26 + k, 0.0, 50.0) {
-                self.special_attack_defense[k] = n as i32;
-            }
-            if let Some(n) = pick(30 + k, 0.0, 50.0) {
-                self.rapid_shot_defense[k] = n as i32;
-            }
-            if let Some(n) = pick(33 + k, 0.0, 50.0) {
-                self.rapid_shot_attack[k] = n as i32;
-            }
-            if let Some(n) = pick(37 + k, 0.0, 20.0) {
-                self.dual_strike_attack[k] = n as i32;
-            }
-        }
-        if let Some(n) = pick(29, 0.0, 60_000.0) {
-            self.special_attack_defense_ms = n as u64;
-        }
-        if let Some(n) = pick(36, 0.0, 10.0) {
-            self.rapid_shot_property_ease = n as i32;
-        }
-        if let Some(n) = pick(40, 0.0, 200.0) {
-            self.strength_offhand_share = n as i32;
-        }
-        if let Some(n) = pick(41, 0.0, 300.0) {
-            self.strength_two_hand_share = n as i32;
-        }
-        if let Some(n) = pick(42, 0.0, 20.0) {
-            self.sniper_property_attack_tsl = n as i32;
-        }
-        if let Some(n) = pick(43, 0.0, 30.0) {
-            self.bbd_reflect_margin = n as i32;
-        }
-        if let Some(n) = pick(44, 0.0, 20.0) {
-            self.bbd_force_redirection_bonus_tsl = n as i32;
-        }
-        if let Some(n) = pick(45, 0.0, 200.0) {
-            self.attack_effect_cap[0] = n as i32;
-        }
-        if let Some(n) = pick(46, 0.0, 200.0) {
-            self.attack_effect_cap[1] = n as i32;
-        }
-        if let Some(n) = pick(47, 0.0, 500.0) {
-            self.damage_effect_cap[0] = n as i32;
-        }
-        if let Some(n) = pick(48, 0.0, 500.0) {
-            self.damage_effect_cap[1] = n as i32;
-        }
-        if let Some(n) = pick(49, 0.0, 1.0) {
-            self.misc_damage_crit_mult[0] = n >= 0.5;
-        }
-        if let Some(n) = pick(50, 0.0, 1.0) {
-            self.misc_damage_crit_mult[1] = n >= 0.5;
-        }
-        if let Some(n) = pick(51, 0.0, 20.0) {
-            self.helpless_ac_penalty = n as i32;
-        }
-        if let Some(n) = pick(52, 0.0, 10.0) {
-            self.power_attack_shield_drain_tsl = n as i32;
-        }
-        if let Some(n) = pick(53, 0.0, 20.0) {
-            self.crush_opposition_passive[0] = n as i32;
-        }
-        if let Some(n) = pick(54, 0.0, 20.0) {
-            self.crush_opposition_passive[1] = n as i32;
-        }
-        if let Some(n) = pick(55, 0.0, 20.0) {
-            self.inspire_followers_passive[0] = n as i32;
-        }
-        if let Some(n) = pick(56, 0.0, 20.0) {
-            self.inspire_followers_passive[1] = n as i32;
-        }
-        if let Some(n) = pick(57, 0.0, 100.0) {
-            self.easy_min_pc_damage_pct = n as u32;
-        }
-        if let Some(n) = pick(58, 0.0, 100.0) {
-            self.easy_max_npc_damage_pct = n as u32;
-        }
-        if let Some(n) = pick(59, 0.0, 1.0) {
-            self.pc_cha_attack_bonus_tsl = n >= 0.5;
-        }
-        if let Some(n) = pick(60, 0.0, 60_000.0) {
-            self.free_item_cooldown_ms = n as u64;
         }
     }
 }
@@ -496,12 +259,6 @@ impl ClassicMode {
     pub fn from_rule_book(book: &rules::RuleBook) -> Self {
         Self {
             rules: Rules::from_rule_book(book),
-        }
-    }
-
-    pub fn from_numbers(numbers: &[f64]) -> Self {
-        Self {
-            rules: Rules::from_numbers(numbers),
         }
     }
 }

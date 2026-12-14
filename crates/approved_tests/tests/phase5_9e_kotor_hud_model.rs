@@ -1086,7 +1086,7 @@ mod hud_model_tests {
             &snapshot,
             (SimId(1), &sheet, &fighter),
             Some(&lib),
-            HudSlotKind::K1_DEFAULT,
+            record::HudSlotKind::K1_DEFAULT,
         );
         assert_eq!(k1_slots.len(), 4);
         assert_eq!(k1_model.bar_slots[1].len(), 2);
@@ -1116,7 +1116,7 @@ mod hud_model_tests {
             &snapshot,
             (SimId(1), &sheet, &fighter),
             Some(&lib),
-            HudSlotKind::TSL_DEFAULT,
+            record::HudSlotKind::TSL_DEFAULT,
         );
         assert_eq!(tsl_slots.len(), 6);
         assert_eq!(tsl_model.bar_slots[4].len(), 2);

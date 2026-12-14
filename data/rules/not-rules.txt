@@ -1362,7 +1362,6 @@ crates/combat_rtwp/src/d20.rs WF_NON_DEFLECTABLE  # bit flag packed in WeaponVie
 crates/combat_rtwp/src/d20.rs WF_RAPID_SHOT_PROP  # bit flag packed in WeaponView::reserved marking the Rapid Shot weapon property
 crates/combat_rtwp/src/d20.rs WF_SNIPER_PROP  # bit flag packed in WeaponView::reserved marking the Sniper weapon property
 crates/combat_rules/src/combat_feats.rs FEAT_ROWS  # lookup table mapping active combat feat families to their feat.2da rows
-crates/combat_rtwp/src/lib.rs RULE_KEYS  # ordered list of legacy mod rule key names for RuleBook::mod_number lookup
 crates/combat_rtwp/src/player_pauses.rs MENU_USED  # wire autopause reason tag for Menu Used
 crates/combat_rtwp/src/player_pauses.rs TARGET_CHANGED  # wire autopause reason tag for Target Changed
 crates/combat_rtwp/src/rounds.rs BLOW_FLAG_FIRST_ATTACK  # bit flag in SimCmdDealCombatBlow::flags marking the first attack of a round
