@@ -88,6 +88,9 @@ impl App {
                 self.chosen
                     .insert(game.env_var().to_string(), folder.display().to_string());
                 self.discovery = locate::discovery_over(&self.chosen);
+                if let Some(window) = &self.importer {
+                    window.model.steps().use_discovery(&self.discovery);
+                }
                 self.load_catalog(game);
                 self.note = None;
             }
@@ -154,6 +157,14 @@ impl App {
                     }
                     other => self.note = Some(format!("{}: {other}", folder.display())),
                 }
+            }
+            if ui
+                .small_button("Import a KOTOR save…")
+                .on_hover_text("Bring a save of the original KOTOR or KOTOR 2 into kjk")
+                .clicked()
+                && self.importer.is_none()
+            {
+                self.importer = Some(crate::ui::import::ImportWindow::new(&self.discovery));
             }
         });
         ui.label(RichText::new(&self.found).small().weak());
