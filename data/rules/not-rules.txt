@@ -129,7 +129,7 @@ crates/sim_world/src/combat/effects.rs LASTING_SLOTS  # buffer size (the snapsho
 crates/sim_world/src/combat/effects.rs MANDALORIAN_COURAGE  # feat.2da row (TSL's MANDALORIAN_COURAGE)
 crates/sim_world/src/combat/effects.rs MIND_TRICK  # TSL executable's state number
 crates/sim_world/src/combat/effects.rs PARALYZED  # TSL executable's state number
-crates/sim/src/combat/effects.rs RESIST_TYPES  # damage type rows (type_rows), no number
+crates/sim_world/src/combat/effects.rs RESIST_TYPES  # damage type rows (type_rows), no number
 crates/sim_world/src/combat/effects.rs SLEEP  # TSL executable's state number
 crates/sim_world/src/combat/effects.rs STUNNED  # TSL executable's state number
 crates/sim_world/src/combat/effects.rs WHIRLWIND  # a hold's state number
