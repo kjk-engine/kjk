@@ -492,7 +492,10 @@ pub fn probes(only: Option<&str>) -> ExitCode {
 }
 
 fn bloom_probes() -> sim::probe::Checks {
+    #[cfg(feature = "combat-action")]
     let mut checks = combat_action::fire::bloom_probes::probes();
+    #[cfg(not(feature = "combat-action"))]
+    let mut checks = Vec::new();
     checks.extend(sim::combat::bloom_probes::probes());
     checks
 }

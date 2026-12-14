@@ -10,10 +10,8 @@ const USAGE: &str = "usage: kjk-save-editor [--help]\n\
 Opens kjk's save editor. It finds kjk's saves and the games' installs by itself.";
 
 fn main() -> eframe::Result {
-    // The sim runs real-time combat through this plugin. Without a chosen
-    // list, building a sim world stops with an error.
-    sim::set_default_stage_plugins([std::sync::Arc::new(combat_action::CombatActionPlugin)
-        as std::sync::Arc<dyn sim::StagePlugin>]);
+    // Register the built-in stage plugins so sim worlds build without an unset plugin error.
+    sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     if std::env::args()
         .skip(1)
         .any(|arg| arg == "--help" || arg == "-h")

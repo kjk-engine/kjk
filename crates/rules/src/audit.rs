@@ -26,6 +26,8 @@ pub const MOD_ABI: &str = "crates/mod_abi/src";
 pub const COMBAT_ACTION: &str = "crates/combat_action/src";
 /// Where the sources of the combat mode contract crate are, below the workspace root.
 pub const COMBAT_API: &str = "crates/combat_api/src";
+/// Where the sources of the built-in combat wiring crate are, below the workspace root.
+pub const COMBAT_BUILTIN: &str = "crates/combat_builtin/src";
 /// Where the sources of the shared combat rules crate are, below the workspace root.
 pub const COMBAT_RULES: &str = "crates/combat_rules/src";
 /// Where the sources of the Classic combat types crate are, below the workspace root.
@@ -64,7 +66,9 @@ pub struct Firewall {
 /// `combat_action` registers into `sim`'s schedule through `sim_world`, so it
 /// may depend only on `bevy_ecs`, `collision`, `combat_rules`, `rules`,
 /// `sim_core`, and `sim_world`, and never on `sim`.
-pub const FIREWALLS: [Firewall; 8] = [
+/// `combat_builtin` lists the built-in combat crates without depending on
+/// `sim`, `game`, or `launcher`.
+pub const FIREWALLS: [Firewall; 9] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -121,6 +125,10 @@ pub const FIREWALLS: [Firewall; 8] = [
             "sim_core",
             "sim_world",
         ],
+    },
+    Firewall {
+        manifest: "crates/combat_builtin/Cargo.toml",
+        allowed: &["combat_action", "combat_api", "combat_rtwp", "sim_world"],
     },
 ];
 
@@ -197,6 +205,7 @@ pub fn literal_constants(root: &Path) -> Vec<Literal> {
         COMBAT_ACTION,
         MOD_ABI,
         COMBAT_API,
+        COMBAT_BUILTIN,
         COMBAT_RULES,
         COMBAT_RTWP_TYPES,
         COMBAT_RTWP,

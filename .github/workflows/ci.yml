@@ -123,16 +123,20 @@ jobs:
       - name: clippy (no probes)
         run: cargo clippy -p launcher --all-targets --no-default-features -- -D warnings
 
-      # The default build (`checks`, `steam`, `wasm-mods`, without `probes`).
+      # The default build (`checks`, `combat-action`, `combat-rtwp`, `editor_tools`,
+      # `steam`, `wasm-mods`, without `probes`).
       - name: clippy (default features)
         run: cargo clippy -p launcher --all-targets -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
-      # (`wasm-mods`), real-time action combat (`combat-action`), Classic
-      # KOTOR combat (`combat-rtwp`), FSR (`fsr`) and the four verbs that kjk
-      # Studio runs (`editor_tools`).
+      # (`wasm-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
+      # FSR (`fsr`), and the four verbs that kjk Studio runs (`editor_tools`).
       - name: clippy (SDK package's kjk)
         run: cargo clippy -p launcher --all-targets --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr -- -D warnings
+
+      # Classic-only build without real-time combat (`combat-action`).
+      - name: check (Classic-only)
+        run: cargo check -p launcher --no-default-features --features combat-rtwp,wasm-mods
 
   # kjk itself (the launcher, which links Bevy), so a change that only
   # breaks the link or the binary is caught; it starts and prints its help.

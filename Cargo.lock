@@ -290,6 +290,7 @@ dependencies = [
  "collision_odyssey",
  "combat_action",
  "combat_api",
+ "combat_builtin",
  "combat_rtwp",
  "combat_rtwp_types",
  "commands",
@@ -2368,6 +2369,16 @@ version = "0.0.0"
 dependencies = [
  "rules",
  "sim_core",
+]
+
+[[package]]
+name = "combat_builtin"
+version = "0.0.0"
+dependencies = [
+ "combat_action",
+ "combat_api",
+ "combat_rtwp",
+ "sim_world",
 ]
 
 [[package]]
@@ -4659,7 +4670,7 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_action",
- "combat_rtwp",
+ "combat_builtin",
  "combat_rtwp_types",
  "commands",
  "console",
@@ -6688,7 +6699,7 @@ version = "0.0.0"
 dependencies = [
  "asset_odyssey",
  "blake3",
- "combat_action",
+ "combat_builtin",
  "edit",
  "eframe",
  "egui 0.37.0",
@@ -7232,7 +7243,7 @@ dependencies = [
  "clap",
  "collision",
  "collision_odyssey",
- "combat_action",
+ "combat_builtin",
  "console",
  "fmt_ja",
  "fmt_odyssey",
