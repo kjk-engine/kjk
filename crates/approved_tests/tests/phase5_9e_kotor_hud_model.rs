@@ -275,6 +275,17 @@ impl ModHooks for StubClassicMode {
         [0xE5; 32]
     }
     fn hooks(&self) -> Hooks {
+        let mut h = Hooks::default();
+        h.mod_ids.insert(0, "kjk.kotor.classic_rtwp".into());
+        h.sim_modes = vec![SimModeSpec {
+            mod_index: 0,
+            caps: self.caps,
+            ground_nav: false,
+            switchable: true,
+        }];
+        h
+    }
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
         struct EmitOne(Arc<Mutex<Vec<ValidatedSimCmd>>>);
         impl sim::hooks::CombatTickHook for EmitOne {
             fn combat_tick(&self, _ctx: &CombatStepCtx, host: &mut dyn SimV7Host) {
@@ -284,25 +295,19 @@ impl ModHooks for StubClassicMode {
                 }
             }
         }
-        let mut h = Hooks::default();
-        h.mod_ids.insert(0, "kjk.kotor.classic_rtwp".into());
-        h.sim_modes = vec![SimModeSpec {
-            mod_index: 0,
-            caps: self.caps,
-            ground_nav: false,
-            switchable: true,
-        }];
-        h.combat_tick
-            .insert(
-                sim::hooks::HookKey {
-                    priority: 0,
-                    mod_index: 0,
-                    entry: 0,
-                },
-                Box::new(EmitOne(self.pending_cmds.clone())),
-            )
-            .expect("insert combat tick");
-        h
+        approved_tests::single_sim_v7_mode_registry(
+            sim::hooks::HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("kjk.kotor.classic_rtwp", "0.1.0")
+                .with_caps(self.caps)
+                .with_ground_nav(false)
+                .with_switchable(true),
+            Some(Arc::new(EmitOne(self.pending_cmds.clone()))),
+            None,
+        )
     }
 }
 

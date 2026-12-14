@@ -90,14 +90,17 @@ const DEFAULT_RANGED_REACH_M: f32 = 20.0;
 /// Maximum `ApplyTempRoundMod` shield pool points.
 const MAX_TEMP_SHIELD_POINTS: u16 = 500;
 
-/// Per-world native combat mode instances instantiated from
+/// Per-world combat mode instances instantiated from
 /// [`super::Level::combat_modes`], sorted by [`sim_core::hooks::HookKey`].
+///
+/// Both built-in native modes and WASM Sim ABI v7 mode adapters run through
+/// this single list.
 #[derive(Resource, Default)]
-pub(crate) struct NativeCombatModes {
+pub(crate) struct CombatModes {
     entries: Vec<(sim_core::hooks::HookKey, Box<dyn CombatMode>)>,
 }
 
-impl NativeCombatModes {
+impl CombatModes {
     pub(crate) fn from_registry(registry: &CombatModeRegistry, book: &rules::RuleBook) -> Self {
         Self {
             entries: registry.instantiate_with_rules(book),
@@ -3970,7 +3973,7 @@ enum MergedEntry<'a, H: ?Sized> {
     Mode(sim_core::hooks::HookKey, &'a mut dyn CombatMode),
 }
 
-/// Visits entries from a `HookList` and `NativeCombatModes` together in
+/// Visits entries from a `HookList` and `CombatModes` together in
 /// ascending [`sim_core::hooks::HookKey`] order so mixed profiles preserve the
 /// exact dispatch order of a single hook list.
 fn for_each_by_key<'a, H: ?Sized + 'a>(
@@ -3999,9 +4002,8 @@ fn for_each_by_key<'a, H: ?Sized + 'a>(
     }
 }
 
-/// Runs `kjk_on_mode_change(ctx_ptr, is_active)` and [`CombatMode::on_mode_change`]
-/// for each `(mod_index, is_active, is_initial)` transition detected during
-/// `Stage::ModModeSwitch`.
+/// Runs [`CombatMode::on_mode_change`] for each `(mod_index, is_active, is_initial)`
+/// transition detected during `Stage::ModModeSwitch`.
 pub(crate) fn dispatch_mode_changes(
     world: &mut World,
     transitions: &[(u16, bool, bool)],
@@ -4009,12 +4011,7 @@ pub(crate) fn dispatch_mode_changes(
     tick: u64,
     paused: bool,
 ) {
-    if transitions.is_empty() {
-        return;
-    }
-    if world.resource::<Hooks>().mode_change.is_empty()
-        && world.resource::<NativeCombatModes>().is_empty()
-    {
+    if transitions.is_empty() || world.resource::<CombatModes>().is_empty() {
         return;
     }
     let actors = ActorSnap::from_world(world, now);
@@ -4033,9 +4030,9 @@ pub(crate) fn dispatch_mode_changes(
     let mut mod_kv = world
         .remove_resource::<crate::kv::ModKvStore>()
         .expect("ModKvStore resource missing");
-    let mut native_modes = world
-        .remove_resource::<NativeCombatModes>()
-        .expect("NativeCombatModes resource missing");
+    let mut combat_modes = world
+        .remove_resource::<CombatModes>()
+        .expect("CombatModes resource missing");
     let cmds = {
         let hooks = world.resource::<Hooks>();
         let scripts = world.resource::<super::scripts::Scripts>();
@@ -4072,24 +4069,16 @@ pub(crate) fn dispatch_mode_changes(
                 game: game_byte,
                 flags,
             };
-            for_each_by_key(
-                hooks.mode_change.keyed(),
-                native_modes.entries_mut(),
-                |entry| match entry {
-                    MergedEntry::Hook(key, hook) if key.mod_index == u32::from(mod_index) => {
-                        hook.on_mode_change(&ctx, is_active, &mut host);
-                    }
-                    MergedEntry::Mode(key, mode) if key.mod_index == u32::from(mod_index) => {
-                        let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
-                        mode.on_mode_change(&ctx, is_active, &mut combat_world);
-                    }
-                    _ => {}
-                },
-            );
+            for (key, mode) in combat_modes.entries_mut() {
+                if key.mod_index == u32::from(mod_index) {
+                    let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
+                    mode.on_mode_change(&ctx, is_active, &mut combat_world);
+                }
+            }
         }
         host.take_cmds()
     };
-    world.insert_resource(native_modes);
+    world.insert_resource(combat_modes);
     world.insert_resource(components);
     world.insert_resource(mod_kv);
     apply_sim_cmds(world, cmds, now, paused);
@@ -4133,8 +4122,8 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
     let tick = clock.tick;
     let dt_ms = clock.msec;
 
-    let has_action_handlers = !world.resource::<Hooks>().action.is_empty()
-        || !world.resource::<NativeCombatModes>().is_empty();
+    let has_action_handlers =
+        !world.resource::<Hooks>().action.is_empty() || !world.resource::<CombatModes>().is_empty();
     let has_mod_actions = has_action_handlers && {
         let items_provider = items_combat_provider(
             world.resource::<Hooks>(),
@@ -4155,9 +4144,9 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
         Vec::new()
     } else {
         let hooks = world.resource::<Hooks>();
-        let native_modes = world.resource::<NativeCombatModes>();
+        let combat_modes = world.resource::<CombatModes>();
         let modes = world.resource::<super::modes::ActiveSimModes>();
-        if hooks.combat_tick.is_empty() && native_modes.is_empty() {
+        if combat_modes.is_empty() {
             Vec::new()
         } else {
             hooks
@@ -4335,9 +4324,9 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
     let mut mod_kv = world
         .remove_resource::<crate::kv::ModKvStore>()
         .expect("ModKvStore resource missing");
-    let mut native_modes = world
-        .remove_resource::<NativeCombatModes>()
-        .expect("NativeCombatModes resource missing");
+    let mut combat_modes = world
+        .remove_resource::<CombatModes>()
+        .expect("CombatModes resource missing");
     let cmds = {
         let hooks = world.resource::<Hooks>();
         let scripts = world.resource::<super::scripts::Scripts>();
@@ -4359,31 +4348,18 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
             &mut mod_kv,
         )
         .with_pazaak_busy(pazaak_busy);
-        for_each_by_key(
-            hooks.combat_tick.keyed(),
-            native_modes.entries_mut(),
-            |entry| match entry {
-                MergedEntry::Hook(key, hook)
-                    if active_combat_mods
-                        .iter()
-                        .any(|&idx| u32::from(idx) == key.mod_index) =>
-                {
-                    hook.combat_tick(&ctx, &mut host);
-                }
-                MergedEntry::Mode(key, mode)
-                    if active_combat_mods
-                        .iter()
-                        .any(|&idx| u32::from(idx) == key.mod_index) =>
-                {
-                    let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
-                    mode.tick(&ctx, &mut combat_world);
-                }
-                _ => {}
-            },
-        );
+        for (key, mode) in combat_modes.entries_mut() {
+            if active_combat_mods
+                .iter()
+                .any(|&idx| u32::from(idx) == key.mod_index)
+            {
+                let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
+                mode.tick(&ctx, &mut combat_world);
+            }
+        }
         host.take_cmds()
     };
-    world.insert_resource(native_modes);
+    world.insert_resource(combat_modes);
     world.insert_resource(components);
     world.insert_resource(mod_kv);
     apply_sim_cmds(world, cmds, now, false);
@@ -4395,8 +4371,7 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
 pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action)], now: u64) {
     let has_matching = {
         let hooks = world.resource::<Hooks>();
-        let has_handlers =
-            !hooks.action.is_empty() || !world.resource::<NativeCombatModes>().is_empty();
+        let has_handlers = !hooks.action.is_empty() || !world.resource::<CombatModes>().is_empty();
         if !has_handlers {
             false
         } else {
@@ -4468,9 +4443,9 @@ fn run_mod_actions_with_v7(
     let mut scripts = world
         .remove_resource::<super::scripts::Scripts>()
         .expect("Scripts resource missing");
-    let mut native_modes = world
-        .remove_resource::<NativeCombatModes>()
-        .expect("NativeCombatModes resource missing");
+    let mut combat_modes = world
+        .remove_resource::<CombatModes>()
+        .expect("CombatModes resource missing");
 
     let (cmds, pending_applied, pending_removed, pending_next_effect) = {
         let hooks = world.resource::<Hooks>();
@@ -4531,7 +4506,7 @@ fn run_mod_actions_with_v7(
                         ),
                     };
                     host.caller_seat = Some(*seat);
-                    for_each_by_key(hooks.action.keyed(), native_modes.entries_mut(), |entry| {
+                    for_each_by_key(hooks.action.keyed(), combat_modes.entries_mut(), |entry| {
                         match entry {
                             MergedEntry::Hook(key, hook)
                                 if key.mod_index == u32::from(*mod_index) =>
@@ -4598,7 +4573,7 @@ fn run_mod_actions_with_v7(
                         target: *target,
                     };
                     host.caller_seat = Some(*seat);
-                    for (key, mode) in native_modes.entries_mut() {
+                    for (key, mode) in combat_modes.entries_mut() {
                         if key.mod_index == u32::from(mod_index) {
                             let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
                             mode.on_use_item(&ctx, request, &mut combat_world);
@@ -4620,7 +4595,7 @@ fn run_mod_actions_with_v7(
             .removed
             .push((who, id, base_applied + rel_after));
     }
-    world.insert_resource(native_modes);
+    world.insert_resource(combat_modes);
     world.insert_resource(scripts);
     world.insert_resource(components);
     world.insert_resource(mod_kv);

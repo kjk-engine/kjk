@@ -303,7 +303,7 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
-        let native_combat_modes = sim_v7::NativeCombatModes::from_registry(
+        let native_combat_modes = sim_v7::CombatModes::from_registry(
             level.combat_modes(),
             world.resource::<super::RuleBookRes>().0.as_ref(),
         );
@@ -405,7 +405,7 @@ impl SimWorld {
         let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
         if !combat_modes.is_empty() {
             self.world
-                .insert_resource(sim_v7::NativeCombatModes::from_registry(
+                .insert_resource(sim_v7::CombatModes::from_registry(
                     &combat_modes,
                     rules.as_ref(),
                 ));
@@ -452,10 +452,7 @@ impl SimWorld {
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
         let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
         self.world
-            .insert_resource(sim_v7::NativeCombatModes::from_registry(
-                registry,
-                rules.as_ref(),
-            ));
+            .insert_resource(sim_v7::CombatModes::from_registry(registry, rules.as_ref()));
         let (sim_modes, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
             let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
             hooks.merge_combat_modes(registry);
@@ -728,7 +725,7 @@ impl SimWorld {
         if !same_combat_modes {
             let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
             self.world
-                .insert_resource(sim_v7::NativeCombatModes::from_registry(
+                .insert_resource(sim_v7::CombatModes::from_registry(
                     level.combat_modes(),
                     rules.as_ref(),
                 ));

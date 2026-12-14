@@ -99,20 +99,27 @@ struct Hooked(Arc<NavMod>);
 
 impl ModHooks for Hooked {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks {
+        Hooks {
             sim_modes: self.0.specs.clone(),
             ..Hooks::default()
-        };
-        let key = HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        };
-        hooks
-            .combat_tick
-            .insert(key, Box::new(Emitter(Arc::clone(&self.0))))
-            .unwrap();
-        hooks
+        }
+    }
+
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        let spec = self.0.specs[0];
+        approved_tests::single_sim_v7_mode_registry(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("test.coop_nav", "0.1.0")
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable),
+            Some(Arc::new(Emitter(Arc::clone(&self.0)))),
+            None,
+        )
     }
 
     fn digest(&self) -> [u8; 32] {
@@ -481,30 +488,34 @@ fn any_seat_resumes() {
                 switchable: false,
             });
             hooks
-                .combat_tick
-                .insert(
-                    HookKey {
-                        priority: 0,
-                        mod_index: 0,
-                        entry: 0,
-                    },
-                    Box::new(|ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
-                        if ctx.tick == 1 {
-                            let _ = host.emit_sim_cmd(
-                                0,
-                                ValidatedSimCmd::RequestPause(SimCmdRequestPause {
-                                    kind: sim_cmd::REQUEST_PAUSE,
-                                    flags: 0,
-                                    reason_tag: 1,
-                                    caller_seat: 0,
-                                    pad: 0,
-                                }),
-                            );
-                        }
-                    }),
-                )
-                .unwrap();
-            hooks
+        }
+        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+            approved_tests::single_sim_v7_mode_registry(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                combat_api::ModeDescription::new("test.auto_pause", "0.1.0")
+                    .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
+                    .with_ground_nav(false)
+                    .with_switchable(false),
+                Some(Arc::new(|ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+                    if ctx.tick == 1 {
+                        let _ = host.emit_sim_cmd(
+                            0,
+                            ValidatedSimCmd::RequestPause(SimCmdRequestPause {
+                                kind: sim_cmd::REQUEST_PAUSE,
+                                flags: 0,
+                                reason_tag: 1,
+                                caller_seat: 0,
+                                pad: 0,
+                            }),
+                        );
+                    }
+                })),
+                None,
+            )
         }
         fn digest(&self) -> [u8; 32] {
             [0x59; 32]
@@ -2020,22 +2031,26 @@ fn sim_v7_door_states_match_collision_slots_on_sparse_module() {
     }
     impl ModHooks for ProbeMods {
         fn hooks(&self) -> Hooks {
-            let mut hooks = Hooks {
+            Hooks {
                 sim_modes: self.specs.clone(),
                 ..Hooks::default()
-            };
-            hooks
-                .combat_tick
-                .insert(
-                    HookKey {
-                        priority: 0,
-                        mod_index: 0,
-                        entry: 0,
-                    },
-                    Box::new(ProbeHook(Arc::clone(&self.state))),
-                )
-                .unwrap();
-            hooks
+            }
+        }
+        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+            let spec = self.specs[0];
+            approved_tests::single_sim_v7_mode_registry(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                combat_api::ModeDescription::new("test.probe_los", "0.1.0")
+                    .with_caps(spec.caps)
+                    .with_ground_nav(spec.ground_nav)
+                    .with_switchable(spec.switchable),
+                Some(Arc::new(ProbeHook(Arc::clone(&self.state)))),
+                None,
+            )
         }
         fn digest(&self) -> [u8; 32] {
             [0x59; 32]

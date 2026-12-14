@@ -1157,6 +1157,7 @@ impl Save {
             .combat_modes()
             .entries()
             .iter()
+            .filter(|m| m.mod_index_u16().is_some_and(combat_api::is_builtin_index))
             .map(|m| m.description().id.as_str())
             .collect();
         let mut diff = SaveModDiff::default();

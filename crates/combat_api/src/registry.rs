@@ -132,11 +132,12 @@ impl CombatModeRegistry {
             .collect()
     }
 
-    /// Returns `(id, version)` pairs for all registered modes in deterministic
-    /// order.
+    /// Returns `(id, version)` pairs for all registered built-in modes in
+    /// deterministic order.
     pub fn mode_versions(&self) -> Vec<(String, String)> {
         self.entries
             .iter()
+            .filter(|entry| entry.mod_index_u16().is_some_and(crate::is_builtin_index))
             .map(|entry| {
                 (
                     entry.description.id.clone(),
