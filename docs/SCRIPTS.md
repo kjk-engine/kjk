@@ -330,9 +330,13 @@ the games' own compiled scripts; nothing of them is in the repo.
   `WORLD-STATE.md`.
 - Names (the whole-game sweep's most reached gaps): a plan reads the
   install's talk table (`dialog.tlk`, `vfs::resolver::TalkTable`, read
-  once a base). `GetModuleName` is the IFO's `Mod_Name` as the game shows
-  it (K1's own text, `end_m01aa`; TSL's talk-table line, `101PER`: TSL's
-  scripts compare it); `GetName` an object's (a creature's first and last
+  once a base). K1's `GetModuleName` is the IFO's `Mod_Name` as the game
+  shows it (K1's own text, `end_m01aa`). TSL's is the module's file name,
+  which TSL's scripts compare (`101per`). TSL's own IFOs mostly read the
+  same as the file name (`101PER`), but a mod's module may reuse another
+  module's IFO, as Edge of Darkness's 091EBO does with 003EBO's. kjk's
+  `GetName` of the module is its `Mod_Name` in both games. `GetName` of
+  anything else is the object's own name (a creature's first and last
   names, another's `LocName` or `LocalizedName`), the area's `Name`, an
   item's; a player's character has none yet. `GetStringByStrRef` reads
   the talk table. The library's digest holds the lines its levels may

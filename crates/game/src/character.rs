@@ -1203,21 +1203,13 @@ fn upgrade_slots(
         .filter_map(|(id, held)| Some((id, goods.facts(catalog, &held.template)?)))
         .collect();
     let mut slots = Vec::new();
-    let recolours =
-        |crystal: &sim::inventory::ItemFacts| catalog.recolour(crystal, facts.base_item).is_some();
     if !facts.slot_kinds.is_empty() {
         // TSL's: each slot of its kind, by its index (the colour crystal's
         // as K1's), the upgrades of its kind and of no higher level the
         // party carries.
         for (at, kind) in facts.slot_kinds.iter().enumerate() {
             if *kind == sim::inventory::COLOUR_SLOT {
-                slots.push(colour_slot(
-                    assets,
-                    catalog,
-                    &carried,
-                    item,
-                    (true, recolours),
-                ));
+                slots.push(colour_slot(assets, catalog, &carried, (item, facts), true));
                 continue;
             }
             let fitted = item
@@ -1244,14 +1236,11 @@ fn upgrade_slots(
         }
         return (!slots.is_empty()).then_some(slots);
     }
-    if catalog.iter().any(recolours) {
-        slots.push(colour_slot(
-            assets,
-            catalog,
-            &carried,
-            item,
-            (false, recolours),
-        ));
+    if catalog
+        .iter()
+        .any(|crystal| catalog.recolour(crystal, facts).is_some())
+    {
+        slots.push(colour_slot(assets, catalog, &carried, (item, facts), false));
     }
     let mut kinds: Vec<u8> = facts.upgrades.iter().map(|upgrade| upgrade.kind).collect();
     kinds.sort();
@@ -1322,19 +1311,24 @@ fn fitting(
 }
 
 /// A lightsaber's colour crystal slot (TSL's when `tsl`): its own crystal,
-/// which stays; the colour crystals the party carries that make a saber of
-/// its hilt.
+/// which stays; the colour crystals in the party's inventory that make another
+/// lightsaber of its hilt (`Catalog::recolour`). The new lightsaber may be
+/// of another kind, as with Edge of Darkness's DupliSaber hilts.
 fn colour_slot(
     assets: &mut GuiAssets,
     catalog: &Catalog,
     carried: &[(u32, &sim::inventory::ItemFacts)],
-    item: &Item,
-    (tsl, recolours): (bool, impl Fn(&sim::inventory::ItemFacts) -> bool),
+    (item, facts): (&Item, &sim::inventory::ItemFacts),
+    tsl: bool,
 ) -> UpgradeSlot {
     let own = catalog.crystal_of(&item.template);
     let choices = carried
         .iter()
-        .filter(|(_, crystal)| recolours(crystal) && !crystal.recolours.contains(&item.template))
+        .filter(|(_, crystal)| {
+            catalog
+                .recolour(crystal, facts)
+                .is_some_and(|made| made != item.template)
+        })
         .map(|(id, crystal)| fitting(assets, *id, crystal, false))
         .collect();
     UpgradeSlot {
