@@ -1,15 +1,12 @@
 //! Lightsabers and melee weapons (shared data types live in [`sim_world::saber`]).
 
 pub mod blades;
-pub mod clash;
 pub mod defence;
 pub mod duel;
 pub mod grace;
-pub mod kick;
 pub mod lock;
 pub mod look;
 pub mod moves;
-pub mod power;
 pub mod styles;
 pub mod sweep;
 pub mod throw;

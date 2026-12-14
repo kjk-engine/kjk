@@ -651,14 +651,7 @@ pub fn track_mode_generation(
 pub(crate) fn reset_mode_client_state(
     mode_gen: Res<ModeGeneration>,
     caps: Res<ActiveModeCapabilities>,
-    #[cfg(feature = "combat-rtwp")]
-    (mut classic_selection, mut hud_model, mut rtwp_state, mut classic_target): (
-        Option<ResMut<crate::target_view::ClassicSelection>>,
-        Option<ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>>,
-        Option<ResMut<crate::rtwp::RtwpHudState>>,
-        ResMut<ClassicTarget>,
-    ),
-    #[cfg(not(feature = "combat-rtwp"))] (mut classic_selection, mut classic_target): (
+    (mut classic_selection, mut classic_target): (
         Option<ResMut<crate::target_view::ClassicSelection>>,
         ResMut<ClassicTarget>,
     ),
@@ -679,15 +672,6 @@ pub(crate) fn reset_mode_client_state(
     }
     if let Some(sel) = classic_selection.as_deref_mut() {
         *sel = Default::default();
-    }
-    #[cfg(feature = "combat-rtwp")]
-    {
-        if let Some(model) = hud_model.as_deref_mut() {
-            *model = Default::default();
-        }
-        if let Some(rtwp) = rtwp_state.as_deref_mut() {
-            rtwp.reset();
-        }
     }
     *classic_target = ClassicTarget::default();
     stealth_latch.reset();
@@ -1673,9 +1657,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 )
                     .chain(),
             );
-        #[cfg(feature = "combat-rtwp")]
-        app.insert_resource(crate::rtwp::kotor_hud_model::KotorHudModel::default())
-            .insert_resource(crate::rtwp::RtwpHudState::default());
         app
     };
 
@@ -1689,15 +1670,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             let mut app = make_app(make_snapshot(vec![0], 0), Seat(0), TEST_MOD);
             app.update();
             // Dirty every Section 1.7 resource.
-            #[cfg(feature = "combat-rtwp")]
-            {
-                let mut model = app
-                    .world_mut()
-                    .resource_mut::<crate::rtwp::kotor_hud_model::KotorHudModel>();
-                model.active = true;
-                model.target_active = true;
-                model.target_entity = 42;
-            }
             app.world_mut().resource_mut::<ClassicTarget>().entity_id = Some(99);
             app.world_mut()
                 .resource_mut::<ClassicTarget>()
@@ -1729,17 +1701,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             app.update();
 
             let gen1 = *app.world().resource::<ModeGeneration>();
-            #[cfg(feature = "combat-rtwp")]
-            let (cols_reset, bar_reset) = {
-                let model = app
-                    .world()
-                    .resource::<crate::rtwp::kotor_hud_model::KotorHudModel>();
-                (
-                    !model.target_active && model.target_entity == 0,
-                    !model.active,
-                )
-            };
-            #[cfg(not(feature = "combat-rtwp"))]
             let (cols_reset, bar_reset) = (true, true);
             let target_reset = *app.world().resource::<ClassicTarget>() == ClassicTarget::default();
             let latch_reset = !app

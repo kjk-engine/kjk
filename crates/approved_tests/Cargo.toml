@@ -74,13 +74,21 @@ wasm-encoder = { version = "=0.263.0", optional = true }
 # (timeline_jolt_ceilings, weapon_holdings), never in CI.
 launcher = { path = "../launcher", optional = true }
 game = { workspace = true, optional = true }
+game_rtwp_hud = { workspace = true, optional = true }
 # The save editor's API: only with `--features editor` (save_edits), run by
 # editor.yml when the editor changes, never by the engine's own suite.
 edit = { workspace = true, features = ["probes"], optional = true }
 save_editor = { workspace = true, features = ["probes"], optional = true }
 
 [features]
-rig = ["dep:launcher", "dep:game", "dep:console", "launcher/probes", "game/probes"]
+rig = [
+    "dep:launcher",
+    "dep:game",
+    "dep:game_rtwp_hud",
+    "dep:console",
+    "launcher/probes",
+    "game/probes",
+]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
 script-mods = ["dep:script_host", "session/script-mods"]

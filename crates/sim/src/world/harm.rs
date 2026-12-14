@@ -844,6 +844,7 @@ pub(super) fn hurt(
     let mut spent = Vec::new();
     let mut broken = Vec::new();
     let mut shield_broken = Vec::new();
+    let stage_plugins = level.0.stage_plugins();
     // Each hit in turn, a damage shield's blow back (`shields`) after the
     // rest.
     let mut next = 0;
@@ -1136,14 +1137,14 @@ pub(super) fn hurt(
         fighting.0.mind.aware_at = fighting.0.mind.aware_at.min(clock.time_ms);
         let saved = assessed.saved;
         let mut assessed = assessed;
-        // A blade turns a beast's attack (`sabers::strike_block`): no
+        // A blade turns a beast's attack (`StagePlugin::strike_block`): no
         // damage, no push, and the attacker hears it was parried.
         if let (true, Some(by), Some(from), Some(weapon)) =
             (strike, attacker, attacker_origin, hit.source.weapon())
             && assessed.outcome != crate::combat::Outcome::Refused
         {
             let rules = scene_held.saber_rules(&talking.0, hit.target, saber_rules.0);
-            let blow = super::sabers::StrikeBlow {
+            let blow = sim_world::StrikeBlow {
                 from,
                 at: hit.point.unwrap_or(from),
                 stronger: who[by].0.modifier(crate::combat::sheet::Ability::Strength)
@@ -1157,16 +1158,18 @@ pub(super) fn hurt(
                     rulebook,
                 ),
             };
-            if super::sabers::strike_block_with_rules(
-                (rules, played),
-                &mut fighting.0,
-                ps,
-                &target_sheet,
-                blow,
-                clock.time_ms,
-                &mut streams.authority,
-                rulebook,
-            ) {
+            if stage_plugins.iter().any(|plugin| {
+                plugin.strike_block(
+                    (rules, played),
+                    &mut fighting.0,
+                    ps,
+                    &target_sheet,
+                    blow,
+                    clock.time_ms,
+                    &mut streams.authority,
+                    rulebook,
+                )
+            }) {
                 assessed.outcome = crate::combat::Outcome::Parried;
                 assessed.damage = 0;
                 assessed.push = None;

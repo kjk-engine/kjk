@@ -14,7 +14,6 @@
   "areas": {
     "combat": [
       "combat/",
-      "world/sabers/",
       "world/strikes/",
       "world/grapples",
       "world/powers",

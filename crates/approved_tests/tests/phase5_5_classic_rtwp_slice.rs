@@ -55,7 +55,7 @@ const TOGGLE_PAUSE: u16 = 6;
 const FROM_SCRIPT: u32 = 1 << 5;
 
 fn ui_data_dir() -> PathBuf {
-    approved_tests::workspace().join("crates/game/src/rtwp/ui_data")
+    approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data")
 }
 
 fn read(path: &Path) -> String {
@@ -755,8 +755,8 @@ fn classic_hud_queue_round_and_banners() {
 #[cfg(feature = "rig")]
 #[test]
 fn classic_hud_cursor_clicks_and_reticle() {
-    use kjk_game::rtwp::rows::HudSync;
-    use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+    use game_rtwp_hud::rows::HudSync;
+    use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
 
     let hostile = 2;
     let entity = |id: u32, side: u32| ViewEntity {

@@ -9,13 +9,13 @@
 //!   K1; 30 m for hostile creatures and hostile placeables and 10 m for all
 //!   other objects in TSL; strict `<`).
 //! - S2: Mouse hover range across the ground (height excluded) using the S1
-//!   ranges, verified both on the host helpers and through `kjk_game::rtwp`.
+//!   ranges, verified both on the host helpers and through `game_rtwp_hud`.
 //! - S3: `Q` and `E` target cycling — hostile creatures only in combat, every
 //!   object in the passive selection list outside combat, using S1 ranges.
 //! - S4: TSL selection clear after 0.5 s of sustained direct movement at or
 //!   above 0.25 m/s out of combat (never in K1 or in combat).
 //! - S5: Mine Sighted range — 30 m in K1 and 10 m in TSL, verified through
-//!   `kjk_game::rtwp` and `combat_rtwp`.
+//!   `game_rtwp_hud` and `combat_rtwp`.
 
 use session::view_rig::{
     Selectable, SelectionFrame, SelectionMemory, classic_select, cycle_classic_targets,
@@ -474,8 +474,8 @@ mod classic_checks {
     #[cfg(feature = "rig")]
     #[test]
     fn classic_hud_hover_and_mine_sighted_ranges_k1_and_tsl() {
-        use kjk_game::rtwp::rows::HudSync;
-        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use game_rtwp_hud::rows::HudSync;
+        use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::{BusValue, UiDataBus};
 

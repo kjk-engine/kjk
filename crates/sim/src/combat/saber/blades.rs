@@ -7,7 +7,7 @@ use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
 pub use sim_world::saber::blades::{
     MELEE_LENGTH, MELEE_STAFF_LENGTH, Posed, SABERS, SHORT_SABER_SHARE, SINGLE, STAFF, Shown, Slot,
-    Stance, Sweep, TRAIL_MS, Trail, bolt_boxes, bolt_boxes_with_rules, fresh, fresh_with_rules,
+    Sweep, TRAIL_MS, Trail, bolt_boxes, bolt_boxes_with_rules, fresh, fresh_with_rules,
     normalize_180, place, placement, placement_with_rules, push_per_speed,
     push_per_speed_with_rules, slots, slots_with_rules, toward,
 };

@@ -3943,8 +3943,7 @@ impl Cast {
     /// The KOTOR clips character `id`'s gait and paired combat exchange drew
     /// over its body last, by name, each with its weight (0 to 1). The
     /// diagnostics report these next to the clip the driver chose.
-    #[cfg(feature = "combat-rtwp")]
-    pub(crate) fn drawn_clips(&self, id: SimId) -> &[(String, f32)] {
+    pub fn drawn_clips(&self, id: SimId) -> &[(String, f32)] {
         match self.members.get(&id) {
             Some(Some(member)) => &member.body.drawn,
             _ => &[],
@@ -3953,8 +3952,7 @@ impl Cast {
 
     /// Snapshot of `id`'s drawn weapon / lightsaber state for `rtwp_debug`
     /// telemetry (`DumpFacts["rtwp"]`).
-    #[cfg(feature = "combat-rtwp")]
-    pub(crate) fn rtwp_weapon_state(&self, id: SimId) -> Option<golden::diag::WeaponState> {
+    pub fn rtwp_weapon_state(&self, id: SimId) -> Option<golden::diag::WeaponState> {
         let drawn = self.holdings.wielded(id)?.drawn();
         Some(golden::diag::WeaponState {
             shown: drawn.shown.clone(),

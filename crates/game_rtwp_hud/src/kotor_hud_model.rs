@@ -18,6 +18,8 @@ use std::sync::Arc;
 
 use bevy::prelude::*;
 use combat_rtwp_types::{ClassicAction, UseConsumable, UseFeat, UsePower};
+pub use kjk_game::hud_api::KotorHudLayouts;
+use kjk_game::hud_api::{LoadedProfile, known_forms};
 use mod_abi::NO_ID;
 use mod_abi::sim_v7::consumable_kind;
 use record::HudSlotKind;
@@ -105,94 +107,6 @@ struct ExactItem {
     template: Option<String>,
 }
 
-/// Per-mod `[client].hud_slots` layouts extracted from built-in combat modes
-/// and the loaded profile.
-#[derive(Resource, Clone, Debug, Default)]
-pub struct KotorHudLayouts {
-    pub profile: BTreeMap<String, Vec<HudSlotKind>>,
-    pub builtin: BTreeMap<String, (Vec<HudSlotKind>, Vec<HudSlotKind>)>,
-}
-
-fn hud_slot_from_mode(slot: sim::hooks::ModeHudSlot) -> HudSlotKind {
-    match slot {
-        sim::hooks::ModeHudSlot::ForcePowers => HudSlotKind::ForcePowers,
-        sim::hooks::ModeHudSlot::Medpacs => HudSlotKind::Medpacs,
-        sim::hooks::ModeHudSlot::Stims => HudSlotKind::Stims,
-        sim::hooks::ModeHudSlot::Shields => HudSlotKind::Shields,
-        sim::hooks::ModeHudSlot::StimsAndShields => HudSlotKind::StimsAndShields,
-        sim::hooks::ModeHudSlot::Grenades => HudSlotKind::Grenades,
-        sim::hooks::ModeHudSlot::Mines => HudSlotKind::Mines,
-        sim::hooks::ModeHudSlot::GrenadesAndMines => HudSlotKind::GrenadesAndMines,
-        sim::hooks::ModeHudSlot::Forms => HudSlotKind::Forms,
-    }
-}
-
-impl KotorHudLayouts {
-    pub fn of_profile(profile: Option<&crate::profile::LoadedProfile>) -> Self {
-        Self::of(profile, &sim::CombatModeRegistry::new())
-    }
-
-    pub fn of(
-        profile: Option<&crate::profile::LoadedProfile>,
-        combat_modes: &sim::CombatModeRegistry,
-    ) -> Self {
-        let mut builtin = BTreeMap::new();
-        for entry in combat_modes.entries() {
-            let desc = entry.description();
-            if !desc.hud_slots_k1.is_empty() || !desc.hud_slots_tsl.is_empty() {
-                builtin.insert(
-                    desc.id.to_ascii_lowercase(),
-                    (
-                        desc.hud_slots_k1
-                            .iter()
-                            .copied()
-                            .map(hud_slot_from_mode)
-                            .collect(),
-                        desc.hud_slots_tsl
-                            .iter()
-                            .copied()
-                            .map(hud_slot_from_mode)
-                            .collect(),
-                    ),
-                );
-            }
-        }
-        let mut map = BTreeMap::new();
-        if let Some(loaded) = profile {
-            for solved in &loaded.solved_mods {
-                if !solved.manifest.client_hud_slots.is_empty() {
-                    map.insert(
-                        solved.manifest.id.to_ascii_lowercase(),
-                        solved.manifest.client_hud_slots.clone(),
-                    );
-                }
-            }
-        }
-        Self {
-            profile: map,
-            builtin,
-        }
-    }
-
-    pub fn for_mod(&self, hud_mod: Option<&str>, tsl: bool) -> Vec<HudSlotKind> {
-        if let Some(mod_id) = hud_mod {
-            let key = mod_id.to_ascii_lowercase();
-            if let Some((k1, tsl_slots)) = self.builtin.get(&key) {
-                let chosen = if tsl { tsl_slots } else { k1 };
-                if !chosen.is_empty() {
-                    return chosen.clone();
-                }
-            }
-            if let Some(layout) = self.profile.get(&key)
-                && !layout.is_empty()
-            {
-                return layout.clone();
-            }
-        }
-        KotorHudModel::default_layout(tsl)
-    }
-}
-
 /// Unified Classic KOTOR HUD action bar and target menu model.
 #[derive(Resource, Clone, Debug, Default)]
 pub struct KotorHudModel {
@@ -212,17 +126,13 @@ impl KotorHudModel {
     /// Default slot layout for K1 (4 slots) or TSL (6 slots) when no manifest
     /// override is supplied.
     pub fn default_layout(tsl: bool) -> Vec<HudSlotKind> {
-        if tsl {
-            HudSlotKind::TSL_DEFAULT.to_vec()
-        } else {
-            HudSlotKind::K1_DEFAULT.to_vec()
-        }
+        KotorHudLayouts::default_layout(tsl)
     }
 
     /// Resolves the active HUD mod's `[client].hud_slots` from `profile`,
     /// falling back to [`Self::default_layout`] when empty or unavailable.
     pub fn layout_from_profile(
-        profile: Option<&crate::profile::LoadedProfile>,
+        profile: Option<&LoadedProfile>,
         hud_mod: Option<&str>,
         tsl: bool,
     ) -> Vec<HudSlotKind> {
@@ -653,7 +563,7 @@ impl KotorHudModel {
                     push_mines(&mut slots[slot_idx], &items, assets.as_deref_mut());
                 }
                 HudSlotKind::Forms => {
-                    for row in crate::form_view::known(sheet) {
+                    for row in known_forms(sheet) {
                         let icon = match assets.as_deref_mut() {
                             Some(a) => {
                                 let Some(icon) = a.cell("spells", usize::from(row), "iconresref")

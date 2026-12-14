@@ -2,7 +2,10 @@
 
 use sim_core::wire::Writer;
 
+use crate::combat::damage;
 use crate::combat::fighter::Fighter;
+use crate::combat::forms;
+use crate::combat::passive::Game;
 use crate::combat::sheet::{Sheet, Weapon, feats};
 use crate::math::{self, Vec3};
 use crate::motion::MotionState;
@@ -10,6 +13,8 @@ use crate::saber::{DuelPace, Move, Quad, Style};
 
 /// A fighter's last hit point (hundredths): at it a saber user blocks no more.
 pub const LAST_HEALTH: i32 = 100;
+/// The block cost factor in thousandths that leaves a block's cost unchanged.
+pub const PLAIN_BLOCK_COST: u32 = 1000;
 
 /// How many flags a duel's encoding packs.
 pub const FLAGS: usize = 8;
@@ -26,6 +31,33 @@ pub enum DuelGuard {
     Held,
     Npc,
     None,
+}
+
+/// What a side plays after a duel exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DuelTook {
+    #[default]
+    Nothing,
+    /// Its swing bounces off, at the listed pace.
+    Bounce(DuelPace),
+    /// An attack bounce from the active style group.
+    AttackBounce,
+    /// A heavy stagger on an attacker.
+    HeavyStagger,
+    /// A stagger on a blocker or on an empty block against a plain swing.
+    Stagger,
+    /// Knocked to the ground on an empty block against a heavy swing.
+    KnockedDown,
+    /// A knockaway parry where the blow came in.
+    Knockaway,
+    /// A knockaway of a tired fighter.
+    KnockedAside,
+    /// A parry where the blow came in.
+    Parry,
+    /// A weary parry when the blocker is spent or the blow is heavy.
+    WearyParry,
+    /// The saber knocked out of the hand.
+    Disarm,
 }
 
 /// A saber's duel meters and timers (`SaberState::duel`).
@@ -618,6 +650,44 @@ pub fn proficient(sheet: &Sheet, weapon: &Weapon) -> bool {
     weapon
         .proficiency
         .is_none_or(|feat| sheet.feats.has(feat) || sheet.feats.has(feats::PROFICIENCY_ALL))
+}
+
+/// Returns the chance in thousandths that `attacker`'s swing with `weapon` hits
+/// `blocker` defending with `blocker_weapon`.
+#[inline]
+pub fn block_chance(
+    attacker: &Sheet,
+    weapon: &Weapon,
+    blocker: &Sheet,
+    blocker_weapon: &Weapon,
+    game: Game,
+) -> i64 {
+    block_chance_with_rules(
+        attacker,
+        weapon,
+        blocker,
+        blocker_weapon,
+        game,
+        &::rules::DEFAULTS,
+    )
+}
+
+/// [`block_chance`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn block_chance_with_rules(
+    attacker: &Sheet,
+    weapon: &Weapon,
+    blocker: &Sheet,
+    blocker_weapon: &Weapon,
+    game: Game,
+    book: &::rules::RuleBook,
+) -> i64 {
+    let defending = forms::defending_with_rules(blocker, true, book);
+    let (attack, mut defence) = damage::odds_with_rules(attacker, weapon, &defending, game, book);
+    if !proficient(blocker, blocker_weapon) {
+        defence -= book.duel.sheet.not_proficient;
+    }
+    damage::margin_with_rules(attack, defence, book)
 }
 
 /// Returns remaining Force points in percent of `pool`.

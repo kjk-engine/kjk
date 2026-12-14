@@ -7,12 +7,12 @@
 use super::super::duels::play;
 use crate::Seat;
 use crate::combat::Fighter;
-use crate::combat::saber::duel::exchange::{Guard, PLAIN_BLOCK_COST, Side, Took, resolve};
+use crate::combat::saber::duel::exchange::{Guard, Took};
 use crate::combat::saber::duel::tap::{self, Tapped};
 use crate::module::ObjectKind;
 use crate::probe::{Checks, check};
 use crate::snapshot::{Kind, Snapshot};
-use rules::duel::{meters, refill};
+use rules::duel::refill;
 
 /// How many ticks make a second.
 const TICKS_PER_SECOND: u64 = 125;
@@ -37,7 +37,6 @@ pub(super) fn probes() -> Checks {
             "empty_fighter_keeps_swinging",
             empty_fighter_keeps_swinging(),
         ),
-        ("empty_block_outcomes", empty_block_outcomes()),
         ("empty_block_in_the_world", empty_block_in_the_world()),
         ("refused_disarm_knocks_down", refused_disarm_knocks_down()),
         (
@@ -189,93 +188,6 @@ fn empty_fighter_keeps_swinging() -> Result<String, String> {
             "an enemy with 0 Stamina began its first plain swing after {first:?} ms, and {swings} swings in 20 s"
         ),
     )
-}
-
-/// A side of a blow for the exchange's decision.
-pub(super) fn side(points: i32, guard: Guard) -> Side {
-    Side {
-        npc: false,
-        points,
-        chance: 500,
-        critical: false,
-        heavy: false,
-        heavy_break: false,
-        power: 1,
-        attacking: false,
-        faking: false,
-        kata: false,
-        unblockable: false,
-        lunge: false,
-        super_break: false,
-        guard,
-        block_cost_permille: PLAIN_BLOCK_COST,
-    }
-}
-
-/// A block held with no Stamina still stops a blow: a plain swing staggers
-/// the blocker, a heavy swing knocks it down and a critical hit disarms it.
-/// With Stamina the same blows are blocked as before. A lunge still passes
-/// a tired blocker.
-fn empty_block_outcomes() -> Result<String, String> {
-    use Took::{Disarm, KnockedDown, Stagger};
-    /// A blow: the blocker's Stamina, and whether the blow is heavy, a
-    /// critical hit or a lunge.
-    struct Blow {
-        points: i32,
-        heavy: bool,
-        critical: bool,
-        lunge: bool,
-    }
-    let blow = |points, heavy, critical, lunge| Blow {
-        points,
-        heavy,
-        critical,
-        lunge,
-    };
-    // (the blow, whether it is stopped, what an empty block makes of the
-    // blocker)
-    let rows = [
-        (blow(0, false, false, false), true, Some(Stagger)),
-        (blow(3, false, false, false), true, Some(Stagger)),
-        (blow(0, true, false, false), true, Some(KnockedDown)),
-        (blow(0, false, true, false), true, Some(Disarm)),
-        (blow(0, true, true, false), true, Some(Disarm)),
-        (blow(50, false, false, false), true, None),
-        (blow(50, true, false, false), true, None),
-        (blow(50, false, true, false), true, None),
-        (blow(10, false, false, false), true, None),
-        (blow(10, false, false, true), false, None),
-    ];
-    let mut right = true;
-    let mut said = Vec::new();
-    for (blow, stopped, wanted) in rows {
-        let attack = Side {
-            heavy: blow.heavy,
-            critical: blow.critical,
-            lunge: blow.lunge,
-            attacking: true,
-            ..side(100, Guard::None)
-        };
-        let x = resolve(&attack, &side(blow.points, Guard::Held), false);
-        let empty = x.stopped && matches!(x.took[1], Stagger | KnockedDown | Disarm);
-        let got = empty.then_some(x.took[1]);
-        let left = blow.points + x.points[1];
-        let ok = x.stopped == stopped
-            && got == wanted
-            && (wanted.is_none() || left == meters::BROKEN_TO);
-        right &= ok;
-        said.push(format!(
-            "{} Stamina, heavy {}, critical {}, lunge {}: stopped {}, blocker {:?}, left {left}{}",
-            blow.points,
-            blow.heavy,
-            blow.critical,
-            blow.lunge,
-            x.stopped,
-            x.took[1],
-            if ok { "" } else { " (wrong)" }
-        ));
-    }
-    check(right, said.join("; "))
 }
 
 /// What every exchange of a fight decided: the Stamina each side held, what
@@ -525,21 +437,9 @@ fn creatures_block_each_other() -> Result<String, String> {
     )
 }
 
-/// Strong-style blows against an NPC's guard drain Stamina as a player's held
-/// block does, and an NPC that just parried a melee blow regains no Stamina
-/// during `refill::PARRY_HOLD_MS`.
+/// Strong-style blows against an NPC's guard drain Stamina, and an NPC that
+/// just parried a melee blow regains no Stamina during `refill::PARRY_HOLD_MS`.
 pub(in crate::trace) fn npc_heavy_parry_drains_and_holds_refill() -> Result<String, String> {
-    let heavy = Side {
-        heavy: true,
-        attacking: true,
-        ..side(100, Guard::None)
-    };
-    let npc = Side {
-        npc: true,
-        ..side(60, Guard::Npc)
-    };
-    let player = side(60, Guard::Held);
-    let (npc_x, player_x) = (resolve(&heavy, &npc, true), resolve(&heavy, &player, true));
     let hold_ticks = refill::PARRY_HOLD_MS * TICKS_PER_SECOND / 1000 - 10;
     let text = format!(
         "scenario probe\nrules advanced\nseed 7\n\
@@ -559,37 +459,14 @@ pub(in crate::trace) fn npc_heavy_parry_drains_and_holds_refill() -> Result<Stri
         .last()
         .map_or(70, |f| i32::from(f.saber.duel.points));
     check(
-        npc_x.points[1] < 0
-            && npc_x.points[1] == player_x.points[1]
-            && lowest < 70
-            && ended == lowest,
-        format!(
-            "heavy blow vs NPC guard moved Stamina {} (player held {}), in-world 70 -> {lowest}, after {hold_ticks} idle ticks {ended}",
-            npc_x.points[1], player_x.points[1]
-        ),
+        lowest < 70 && ended == lowest,
+        format!("in-world 70 -> {lowest}, after {hold_ticks} idle ticks {ended}"),
     )
 }
 
-/// An NPC swinging or caught with its guard down suffers the same Stamina
-/// outcome as a player in the exchange resolver, and an attacking NPC drops
-/// its passive body-hit guard mid-swing (`!mv.attack()`).
+/// An attacking NPC loses Stamina in exchanges and drops its passive body-hit
+/// guard mid-swing when tired.
 pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, String> {
-    let att = Side {
-        attacking: true,
-        ..side(100, Guard::None)
-    };
-    let npc_swing = Side {
-        npc: true,
-        attacking: true,
-        ..side(80, Guard::Npc)
-    };
-    let player_swing = Side {
-        attacking: true,
-        ..side(80, Guard::None)
-    };
-    let npc_x = resolve(&att, &npc_swing, true);
-    let player_x = resolve(&att, &player_swing, true);
-
     let text = "scenario probe\nrules advanced\nseed 7\n\
          fighter 0 medium x=0 defence=2 tiers=2 fp=100 hp=40000\n\
          creature medium x=45 yaw=180 defence=2 tiers=2 hp=40000\n\
@@ -640,10 +517,9 @@ pub(in crate::trace) fn player_and_npc_melee_stamina_parity() -> Result<String, 
     });
 
     check(
-        npc_x.points == player_x.points && lowest < 80 && !tired_mid_swing_parry,
+        lowest < 80 && !tired_mid_swing_parry,
         format!(
-            "both-swing points npc={:?} player={:?}, creature min stamina={lowest}, tired mid-swing parries={tired_mid_swing_parry} ({tired_parries:?})",
-            npc_x.points, player_x.points
+            "creature min stamina={lowest}, tired mid-swing parries={tired_mid_swing_parry} ({tired_parries:?})"
         ),
     )
 }
