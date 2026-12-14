@@ -748,7 +748,7 @@ pub(crate) fn run(
             } => {
                 let discovery = discover();
                 let (table, note) = stage::anims(&discovery);
-                match stage::Stage::named(
+                match stage::Stage::named_with_profile_and_modes(
                     &discovery,
                     &stage,
                     arrive.as_deref(),
@@ -756,6 +756,9 @@ pub(crate) fn run(
                     false,
                     1,
                     1,
+                    None,
+                    None,
+                    &builtin_combat_modes(),
                 ) {
                     Ok(stage) => move_verbs::run(&stage, &note, &moves),
                     Err(error) => {

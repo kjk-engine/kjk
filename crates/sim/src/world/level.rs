@@ -254,6 +254,59 @@ impl Level {
         self.mods.as_ref()
     }
 
+    /// Returns every `[sim]` mode specification on this level from both profile
+    /// mods and built-in combat modes in ascending `mod_index` order.
+    #[inline]
+    pub fn sim_mode_specs(&self) -> Vec<crate::hooks::SimModeSpec> {
+        let mut specs = self
+            .mods
+            .as_ref()
+            .map_or_else(Vec::new, |mods| mods.sim_modes().to_vec());
+        let mut added = false;
+        for entry in self.combat_modes.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            if specs.iter().any(|existing| existing.mod_index == mod_index) {
+                continue;
+            }
+            let desc = entry.description();
+            specs.push(crate::hooks::SimModeSpec {
+                mod_index,
+                caps: desc.caps,
+                ground_nav: desc.ground_nav,
+                switchable: desc.switchable,
+            });
+            added = true;
+        }
+        if added {
+            specs.sort_by_key(|spec| spec.mod_index);
+        }
+        specs
+    }
+
+    /// Returns every `(mod_index, tag)` action pair allowed to pass a tactical
+    /// break from both profile mods and built-in combat modes.
+    #[inline]
+    pub fn pause_actions(&self) -> Vec<(u16, u16)> {
+        let mut actions = self
+            .mods
+            .as_ref()
+            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
+        for entry in self.combat_modes.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            for &tag in &entry.description().pause_action_tags {
+                let pair = (mod_index, tag);
+                if !actions.contains(&pair) {
+                    actions.push(pair);
+                }
+            }
+        }
+        actions
+    }
+
     /// Whether this level and `other` were built with the same mods: both
     /// with none, or both with the one loaded profile (the same
     /// `with_mods` value, not only an equal digest).
