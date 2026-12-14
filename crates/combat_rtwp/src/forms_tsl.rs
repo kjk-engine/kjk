@@ -7,16 +7,7 @@ use mod_abi::sim_v7::{CombatSheetView, weapon_flags, weapon_flags_ext};
 
 use crate::Rules;
 
-pub use combat_rules::forms::{FormProfile, is_force_form, is_saber_form, profile_of};
-
-/// `spells.2da` rows for all 7 Lightsaber Forms and 4 Force Forms.
-#[allow(dead_code)]
-pub mod rows {
-    pub use combat_rules::forms::{
-        ATARU, FORCE_AFFINITY, FORCE_CHANNEL, FORCE_MASTERY, FORCE_POTENCY, JUYO, MAKASHI, NIMAN,
-        SHIEN, SHII_CHO, SORESU,
-    };
-}
+pub use combat_rules::forms::FormProfile;
 
 fn has_main_saber(sheet: &CombatSheetView) -> bool {
     let w = &sheet.weapons[0];

@@ -11,7 +11,6 @@
     "combat/force.rs",
     "combat/grenades.rs",
     "combat/items.rs",
-    "combat/sheet.rs",
     "script/dialogue.rs",
     "script/dialogue/answers.rs",
     "script/dialogue/interrupts.rs",

@@ -27,13 +27,10 @@ pub const CHA: usize = Ability::Charisma as usize;
 /// `feat.2da` rows for passive and active combat feats, re-exported from
 /// [`combat_rules::rows::feats`].
 pub mod rows {
-    #[allow(dead_code)]
-    pub use combat_rules::rows::feats::FORCE_FOCUS;
     pub use combat_rules::rows::feats::{
-        CRITICAL_STRIKE, DEFLECT as WM_DEFLECT, ECHANI_STRIKE, FLURRY_RANKS as FLURRY,
-        FORCE_IMMUNITY_STUN, FORCE_JUMP, IGNORE_PAIN, IMPROVED_TOUGHNESS, INCREASE_COMBAT_DAMAGE,
-        INCREASE_MELEE_DAMAGE, INNER_STRENGTH, JEDI_DEFENSE, POWER_ATTACK, POWER_BLAST,
-        PRECISE_SHOT, RAPID_SHOT, SNIPER_SHOT, UNARMED_SPECIALIST, WOOKIEE_TOUGHNESS,
+        DEFLECT as WM_DEFLECT, ECHANI_STRIKE, FORCE_IMMUNITY_STUN, FORCE_JUMP, IGNORE_PAIN,
+        IMPROVED_TOUGHNESS, INCREASE_COMBAT_DAMAGE, INCREASE_MELEE_DAMAGE, INNER_STRENGTH,
+        JEDI_DEFENSE, PRECISE_SHOT, UNARMED_SPECIALIST, WOOKIEE_TOUGHNESS,
     };
 }
 
@@ -83,13 +80,6 @@ pub fn precise_shot_rank(host: &Host<'_>, entity: u32) -> u8 {
 /// Precise Shot I–V ranged damage bonus (`+1/+2/+4/+6/+8`, `data/rules/feats.toml`).
 pub fn precise_shot_damage(rank: u8) -> i32 {
     combat_feats::precise_shot_damage_by_rank_with_rules(rank, &rules::DEFAULTS) as i32
-}
-
-/// Precise Shot I–V penalty to enemy blaster bolt deflection (`-2/-4/-6/-8/-10`).
-pub fn precise_shot_deflect_penalty(rank: u8) -> i32 {
-    i32::from(
-        combat_rules::deflect::precise_shot_penalty_by_rank_with_rules(rank, &rules::DEFAULTS),
-    )
 }
 
 /// TSL prestige weapon damage bonus: highest rank of Increase Combat Damage
