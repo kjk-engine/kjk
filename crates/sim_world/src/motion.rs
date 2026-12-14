@@ -8,11 +8,14 @@ use sim_core::SimId;
 use sim_core::hooks::MotionOut;
 use sim_core::rng::SimRng;
 
-use crate::combat::fighter::Fighter;
+use crate::combat::fighter::{Fighter, Sheath};
 use crate::hooks::MoveSite;
 use crate::input::Command;
 use crate::math::{self, Vec3, scale};
-use crate::saber::{Duel, Kit, Move as SaberMove, SaberRules, SaberState, Style, TransitionPace};
+use crate::saber::{
+    Block, Blocked, Change, Duel, Getup, Hand, Held, Kit, Move as SaberMove, SaberRules,
+    SaberState, Style, TransitionPace,
+};
 
 pub use anim::{
     Anim, AnimInfo, AnimTable, Animator, Part, Parts, clip_speed, clip_speed_with_rules,
@@ -391,6 +394,160 @@ impl MotionStepCtx<'_> {
         self.set_jump_start(self.ps.origin[2]);
         self.ps.events |= events::JUMP;
     }
+
+    /// Runs weapon housekeeping shared by all combat modes before mode-specific
+    /// weapon steps.
+    ///
+    /// Resets an emptied off hand to hand 0, turns off a lightsaber while held
+    /// in a Force Grip, clears `block_held`, and advances knockdown hand recovery.
+    /// Returns true when the hands are busy with a Force power or knockdown.
+    #[inline]
+    pub fn weapon_housekeeping_pre(&mut self, arms: &mut Arms<'_>) -> bool {
+        if arms.fighter.hand == 1 && arms.kit.held(1) == Held::Nothing {
+            arms.fighter.hand = 0;
+        }
+        let hand = arms.fighter.hand;
+        if arms.fighter.force.gripped_by.is_some()
+            && arms.kit.blade(hand).is_some_and(|blade| blade.saber)
+        {
+            arms.fighter.saber.on = false;
+        }
+        arms.fighter.saber.duel.block_held = false;
+        arms.fighter.force.hand_out(self.time_ms) || self.hand_state(arms)
+    }
+
+    /// Runs shared weapon housekeeping when no [`ActionMotion`] plugin is active.
+    ///
+    /// Finishes `Sheath::Holstering` transitions, decrements `weapon_wait_ms` and
+    /// `shooting.off_ms`, clears knockdown raise transitions, and keeps the torso
+    /// aligned with the legs.
+    #[inline]
+    pub fn weapon_housekeeping_fallback(&mut self, arms: &mut Arms<'_>, hands_busy: bool) {
+        if hands_busy {
+            return;
+        }
+        let hand = arms.fighter.hand;
+        if arms.fighter.sheath == Sheath::Holstering {
+            if matches!(arms.kit.held(hand), Held::Blaster(_)) {
+                self.animator.play(
+                    self.ps,
+                    Parts::UPPER,
+                    Anim::TORSO_DROPWEAP1,
+                    play_flags::OVER_ANY | play_flags::HOLD_FULL,
+                );
+                let drop = self.rules.weapons_in_hand.change.drop_ms;
+                arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
+            } else if arms.kit.blade(hand).is_some() {
+                arms.fighter.saber.on = false;
+            }
+            arms.fighter.sheath = Sheath::Holstered;
+        }
+        if arms.fighter.weapon_wait_ms > 0 {
+            arms.fighter.weapon_wait_ms -= self.ms;
+        }
+        if arms.fighter.shooting.off_ms > 0 {
+            arms.fighter.shooting.off_ms = (arms.fighter.shooting.off_ms - self.ms).max(0);
+        }
+        if arms.fighter.weapon_wait_ms <= 0 && arms.fighter.saber.change == Change::Raising {
+            arms.fighter.saber.change = Change::None;
+        }
+        self.torso_follows_legs();
+    }
+
+    /// Advances knockdown recovery from `Hand::Knockdown` through `Hand::Risen`
+    /// back to `Hand::None`, returning true while the character remains down.
+    fn hand_state(&mut self, arms: &mut Arms<'_>) -> bool {
+        let now = self.time_ms;
+        let saber = &mut arms.fighter.saber;
+        match saber.hand {
+            Hand::Knockdown if saber.hand_until >= now => {
+                saber.current_move = SaberMove::NONE;
+                saber.blocking = Block::No;
+                saber.blocked = Blocked::None;
+                saber.change = Change::None;
+                arms.fighter.weapon_wait_ms = 0;
+            }
+            Hand::Knockdown if saber.getup == Getup::Down => {
+                self.get_up(arms);
+                arms.fighter.saber.quicker = false;
+            }
+            Hand::Knockdown | Hand::Risen if saber.hand_until < now => {
+                saber.hand = Hand::Risen;
+            }
+            _ => {}
+        }
+
+        let saber = &mut arms.fighter.saber;
+        match saber.hand {
+            Hand::None => false,
+            Hand::Risen => {
+                saber.change = Change::Raising;
+                saber.hand = Hand::None;
+                arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.raise_ms;
+                false
+            }
+            Hand::Knockdown => {
+                let thrown = matches!(
+                    self.ps.legs.anim,
+                    Anim::BOTH_KNOCKDOWN2 | Anim::BOTH_PLAYER_PA_3_FLY
+                );
+                let anim = match saber.getup {
+                    Getup::Down if thrown => self.ps.legs.anim,
+                    Getup::Down => Anim::BOTH_KNOCKDOWN1,
+                    Getup::Plain => Anim::BOTH_GETUP1,
+                    Getup::Force => Anim::BOTH_FORCE_GETUP_B1,
+                    Getup::Quick => Anim::BOTH_FORCE_GETUP_B3,
+                };
+                let set = play_flags::OVER_ANY | play_flags::HOLD_FULL;
+                self.animator.play(self.ps, Parts::UPPER, anim, set);
+                self.ps.torso.timer = 1;
+                self.animator.play(self.ps, Parts::LOWER, anim, set);
+                self.ps.legs.timer = 1;
+                true
+            }
+        }
+    }
+
+    /// Selects a getup animation once the knockdown duration has elapsed.
+    fn get_up(&mut self, arms: &mut Arms<'_>) {
+        let now = self.time_ms;
+        let keys = self.raw;
+        let weary = arms.rules.block_points() && arms.keyed && arms.fighter.saber.duel.tired();
+        let knockdown = &self.rules.weapons_in_hand.knockdown;
+        let saber = &mut arms.fighter.saber;
+        let acrobatic = |saber: &mut SaberState, ps: &mut MotionState| {
+            saber.getup = Getup::Quick;
+            saber.hand_until = now + knockdown.force_getup_ms;
+            ps.velocity[2] = knockdown.getup_lift;
+        };
+        if (keys.forward != 0) != (keys.right != 0) {
+            let roll = match (keys.forward, keys.right) {
+                (f, _) if f > 0 => Anim::BOTH_GETUP_BROLL_F,
+                (f, _) if f < 0 => Anim::BOTH_GETUP_BROLL_B,
+                (_, r) if r > 0 => Anim::BOTH_GETUP_BROLL_R,
+                _ => Anim::BOTH_GETUP_BROLL_L,
+            };
+            self.animator.play(
+                self.ps,
+                Parts::WHOLE,
+                roll,
+                play_flags::OVER_ANY | play_flags::HOLD_FULL,
+            );
+            saber.hand = Hand::None;
+        } else if !weary && keys.up != 0 && arms.kit.force_jump > 1 {
+            acrobatic(saber, self.ps);
+        } else if !weary && keys.up != 0 {
+            saber.getup = Getup::Force;
+            saber.hand_until = now + knockdown.force_getup_ms;
+        } else if now - saber.hand_until > knockdown.lie_ms {
+            if saber.quicker {
+                acrobatic(saber, self.ps);
+            } else {
+                saber.getup = Getup::Plain;
+                saber.hand_until = now + knockdown.plain_getup_ms;
+            }
+        }
+    }
 }
 
 /// Real-time weapon and saber motion steps invoked from `sim::motion::Move`.
@@ -404,8 +561,9 @@ pub trait ActionMotion: Send + Sync {
     /// Scales movement speed while a weapon or saber attack is active.
     fn saber_speed(&self, ctx: &MotionStepCtx<'_>, arms: &Arms<'_>, speed: f32) -> f32;
 
-    /// Runs the post-movement weapon, saber, kick, grapple, and turn step.
-    fn weapon_step(&self, ctx: &mut MotionStepCtx<'_>, arms: &mut Arms<'_>);
+    /// Runs the post-movement real-time weapon, saber, kick, grapple, and turn
+    /// step after shared housekeeping has run.
+    fn weapon_step(&self, ctx: &mut MotionStepCtx<'_>, arms: &mut Arms<'_>, hands_busy: bool);
 }
 
 /// Returns the torso ready pose for a one-handed or two-handed blaster.

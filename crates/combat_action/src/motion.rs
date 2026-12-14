@@ -33,8 +33,8 @@ impl ActionMotion for ActionMotionDriver {
     }
 
     #[inline]
-    fn weapon_step(&self, ctx: &mut MotionStepCtx<'_>, arms: &mut Arms<'_>) {
-        Step(ctx).weapon_step(arms);
+    fn weapon_step(&self, ctx: &mut MotionStepCtx<'_>, arms: &mut Arms<'_>, hands_busy: bool) {
+        Step(ctx).weapon_step(arms, hands_busy);
     }
 }
 

@@ -1845,24 +1845,25 @@ impl Move<'_, '_> {
             self.torso_follows_legs();
             return;
         };
+        let mut ctx = sim_world::motion::MotionStepCtx {
+            ps: self.ps,
+            cmd: &mut self.cmd,
+            raw: self.raw,
+            angles_before: self.angles_before,
+            animator: self.animator,
+            collision: self.collision,
+            rules: self.rules,
+            time_ms: self.time_ms,
+            ms: self.ms,
+            seconds: self.seconds,
+            mins: self.mins,
+            maxs: self.maxs,
+        };
+        let hands_busy = ctx.weapon_housekeeping_pre(arms);
         if let Some(action) = arms.action {
-            let mut ctx = sim_world::motion::MotionStepCtx {
-                ps: self.ps,
-                cmd: &mut self.cmd,
-                raw: self.raw,
-                angles_before: self.angles_before,
-                animator: self.animator,
-                collision: self.collision,
-                rules: self.rules,
-                time_ms: self.time_ms,
-                ms: self.ms,
-                seconds: self.seconds,
-                mins: self.mins,
-                maxs: self.maxs,
-            };
-            action.weapon_step(&mut ctx, arms);
+            action.weapon_step(&mut ctx, arms, hands_busy);
         } else {
-            self.torso_follows_legs();
+            ctx.weapon_housekeeping_fallback(arms, hands_busy);
         }
         self.arms = Some(arms);
     }
