@@ -603,7 +603,7 @@ mod wasm_tests {
 #[cfg(feature = "rig")]
 #[test]
 fn mod_cast_merges_with_action_bar_and_cross_modifier_precedence() {
-    use kjk_game::bar_view::{BarUse, merge_bar_use};
+    use kjk_game::hud_api::{BarUse, merge_bar_use};
 
     // Finding 4: merging an action bar slot into a BarUse already carrying a
     // mod cast keeps the mod cast's force power AND combines buttons/holds.

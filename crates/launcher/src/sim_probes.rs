@@ -62,11 +62,14 @@ const GROUPS: &[Group] = &[
     ("phase5 visuals", kjk_game::material::phase5_probes),
     ("phase6 rt", phase6_rt_probes),
     ("visual settings", kjk_game::visual_settings::probes),
-    ("item_keys", kjk_game::pick_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("item_keys", game_action_hud::pick_view::probes),
     ("lock-on", kjk_game::lock_on::probes),
-    ("action_bar", kjk_game::bar_view::probes::probes),
+    #[cfg(feature = "combat-action")]
+    ("action_bar", game_action_hud::bar_view::probes::probes),
     ("reticle nodes", kjk_game::target_view::reticle_node_probes),
-    ("power_wheel", kjk_game::wheel_view::probes::probes),
+    #[cfg(feature = "combat-action")]
+    ("power_wheel", game_action_hud::wheel_view::probes::probes),
     ("bindings", kjk_game::settings::binding_probes),
     ("hide interface", kjk_game::hide_probes),
     ("world beside a menu", kjk_game::world_rest_probes),
@@ -191,7 +194,8 @@ const GROUPS: &[Group] = &[
     ("first person poses", kjk_game::fp_pose_probes::probes),
     ("part blends", kjk_game::aim_pose_probes::blend_probes),
     ("holster key", kjk_game::holster_view::probes),
-    ("pistol grip key", kjk_game::grip_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("pistol grip key", game_action_hud::grip_view::probes),
     ("bolt burns", kjk_game::body_marks::probes),
     ("armour burns", kjk_game::body_marks::armour_probes::probes),
     #[cfg(feature = "combat-action")]

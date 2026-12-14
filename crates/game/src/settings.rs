@@ -3656,7 +3656,7 @@ impl Plugin for SettingsPlugin {
 /// stepped must run before this set. Otherwise the setting can wait until
 /// the end of the frame, where `ui_view` drops it unread.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Applied;
+pub struct Applied;
 
 /// The settings as the screens show them.
 fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {

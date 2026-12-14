@@ -67,13 +67,16 @@ use ui::screens::wheel::{
     ARC_SHOWN, DEAD_IN, DEAD_OUT, RING_SHOWN, Ring, apart, arc_window, ring_slot,
 };
 
-use crate::bar_view::{BarUse, Means, slot_use, with_bar};
-use crate::loot::Outgoing;
-use crate::pad::Actions;
+use kjk_game::hud_api::{
+    ActionWheelState, Actions, ActiveModeCapabilities, BarUse, BarUsed, KeyAction as Key,
+    ModeGeneration, MouseFeel, Outgoing, OwnSeat, PadMap, PadSampled, Picked, PresentedSnapshot,
+    ReplyInput, SceneSwap, Showing, Targeted, Ui, UiStepped, WheelReleased as Released, body_sheet,
+    item_icon, wheel_badges, wheel_turned,
+};
+
+use crate::bar_hud::{Chosen, SHELF_ICONS, Stock, bar_entry};
+use crate::bar_view::{Means, slot_use, with_bar};
 use crate::pick_view::{Kind, Picking};
-use crate::settings::Action as Key;
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-use crate::ui_view::Ui;
 
 /// The clock's speed while the wheel is open in a session of one seat
 /// (rulebook "Power Wheel Speed").
@@ -648,34 +651,28 @@ impl Listed {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Steered;
 
-/// The wheel's use is in `BarUse`, which the commands come after.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Released;
-
 pub struct WheelViewPlugin;
 
 impl Plugin for WheelViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Wheel>()
+            .init_resource::<ActionWheelState>()
             .add_systems(
                 PreUpdate,
                 (
-                    steer
-                        .in_set(Steered)
-                        .after(crate::pad::Sampled)
-                        .before(crate::pick_view::Picked),
-                    let_go.in_set(Released).after(crate::bar_view::Used),
+                    steer.in_set(Steered).after(PadSampled).before(Picked),
+                    let_go.in_set(Released).after(BarUsed),
                 ),
             )
-            .add_systems(Update, show.before(crate::ui_view::Stepped));
+            .add_systems(Update, show.before(UiStepped));
     }
 }
 
-/// The mouse wheel's whole notches this frame (`pick_view::turned`), with
+/// The mouse wheel's whole notches this frame (`wheel_turned`), with
 /// what was left short of a notch before, which `spare` keeps. Down is
 /// on, as on the target's actions.
 fn notches(wheel: &mut MessageReader<MouseWheel>, spare: &mut f32) -> i32 {
-    *spare += crate::pick_view::turned(wheel);
+    *spare += wheel_turned(wheel);
     let notches = spare.trunc();
     *spare -= notches;
     -(notches as i32)
@@ -688,33 +685,54 @@ pub(crate) fn steer(
         Option<Res<AccumulatedMouseMotion>>,
         MessageReader<MouseWheel>,
         Query<&CursorOptions, With<PrimaryWindow>>,
-        Option<Res<crate::settings::MouseFeel>>,
+        Option<Res<MouseFeel>>,
     ),
     (ui, replies, showing): (
         Option<Res<Ui>>,
-        Option<Res<crate::dialogue_view::ReplyInput>>,
-        Option<Res<crate::movie_view::Showing>>,
+        Option<Res<ReplyInput>>,
+        Option<Res<Showing>>,
     ),
     (presented, own, swap): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
-    (picking, targeted, mode_caps): (
+    (picking, targeted, mode_caps, mode_gen): (
         Option<Res<Picking>>,
-        Option<Res<crate::target_view::Targeted>>,
-        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<Targeted>>,
+        Option<Res<ActiveModeCapabilities>>,
+        Option<Res<ModeGeneration>>,
     ),
-    mut wheel: ResMut<Wheel>,
+    (mut wheel, mut wheel_state): (ResMut<Wheel>, Option<ResMut<ActionWheelState>>),
     time: Res<Time<Real>>,
 ) {
     let wheel = &mut *wheel;
+    if mode_gen
+        .as_deref()
+        .is_some_and(|mode_gen| mode_gen.scene_changed || mode_gen.mode_changed)
+    {
+        *wheel = Wheel::default();
+    }
+    if let Some(state) = wheel_state.as_deref_mut() {
+        for command in std::mem::take(&mut state.scripted_commands) {
+            let words: Vec<&str> = command.iter().map(String::as_str).collect();
+            if !wheel.script(&words) {
+                warn!(target: "console", "ui: {words:?} is no power wheel request");
+            }
+        }
+    }
+    let sync = |wheel: &Wheel, state: &mut Option<ResMut<ActionWheelState>>| {
+        if let Some(state) = state.as_deref_mut() {
+            state.open = wheel.open;
+        }
+    };
     if mode_caps
         .as_deref()
         .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::FORCE_CAST))
     {
         scroll.clear();
         *wheel = Wheel::default();
+        sync(wheel, &mut wheel_state);
         return;
     }
     let held = actions
@@ -730,6 +748,7 @@ pub(crate) fn steer(
         wheel.spare = 0.0;
         wheel.scripted.steps = 0;
         wheel.cancelled = false;
+        sync(wheel, &mut wheel_state);
         return;
     }
     let seen = presented.as_ref().zip(own.as_ref()).zip(swap.as_ref());
@@ -737,7 +756,7 @@ pub(crate) fn steer(
     let mut listed = None;
     let body = seen.and_then(|((presented, own), swap)| {
         let snapshot = presented.0.current();
-        let (body, _) = crate::cast::body_sheet(snapshot, own.0, &swap.level)?;
+        let (body, _) = body_sheet(snapshot, own.0, &swap.level)?;
         let alive = body.fighter.as_ref()?.life == Life::Alive;
         listed = with_bar(snapshot, own.0, &swap.level, |means, rules| {
             let library = swap.level.scripts();
@@ -785,8 +804,10 @@ pub(crate) fn steer(
         wheel.spare = 0.0;
     }
     let Some(release) = wheel.frame(&frame) else {
+        sync(wheel, &mut wheel_state);
         return;
     };
+    sync(wheel, &mut wheel_state);
     let (Some(snapshot), Some(((_, own), swap)), Some(listed)) = (snapshot, seen, listed) else {
         return;
     };
@@ -825,7 +846,7 @@ fn let_go(
         .zip(swap.as_ref())
         .and_then(|((presented, own), swap)| {
             let snapshot = presented.0.current();
-            let (body, sheet) = crate::cast::body_sheet(snapshot, own.0, &swap.level)?;
+            let (body, sheet) = body_sheet(snapshot, own.0, &swap.level)?;
             let picked = due.pick.and_then(|(shelf, _)| sheet.picks.item(shelf));
             let ready = body
                 .fighter
@@ -862,12 +883,12 @@ fn entries(
     (means, snapshot): (&Means, &Snapshot),
     library: Option<&sim::script::Library>,
 ) -> (Vec<ui::vm::WheelEntry>, Vec<ui::vm::WheelEntry>) {
-    let chosen: crate::hud::Chosen = Shelf::ALL.map(|shelf| {
+    let chosen: Chosen = Shelf::ALL.map(|shelf| {
         let at = shelf as usize;
         listed.chosen[at].and_then(|chosen| listed.kinds[at].get(chosen).cloned())
     });
     let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
-    let stock = crate::hud::Stock {
+    let stock = Stock {
         chosen: &chosen,
         mine: mine.as_ref(),
         devices: &means.devices,
@@ -884,7 +905,7 @@ fn entries(
             ui::vm::WheelEntry {
                 group: *group,
                 kinds: kinds.min(usize::from(u8::MAX)) as u8,
-                ..crate::hud::bar_entry(ui, *content, means, stock)
+                ..bar_entry(ui, *content, means, stock)
             }
         })
         .collect();
@@ -902,11 +923,11 @@ fn entries(
             .map(|kind| {
                 // An item with no template shows a stock item of its kind.
                 let templates = kind.template.as_deref().into_iter();
-                let stock = crate::hud::SHELF_ICONS[at].iter().copied();
+                let stock = SHELF_ICONS[at].iter().copied();
                 let icon = ui
                     .assets
                     .as_mut()
-                    .and_then(|assets| crate::hud::item_icon(assets, templates.chain(stock)));
+                    .and_then(|assets| item_icon(assets, templates.chain(stock)));
                 ui::vm::WheelEntry {
                     icon: icon.unwrap_or(String::new()),
                     name: crate::pick_view::item_name(ui, kind).unwrap_or(Vec::new()),
@@ -932,7 +953,7 @@ fn show(
     ),
     (actions, pad_map, mut facts): (
         Option<Res<Actions>>,
-        Option<Res<crate::pad::PadMap>>,
+        Option<Res<PadMap>>,
         ResMut<console::DumpFacts>,
     ),
 ) {
@@ -980,7 +1001,7 @@ fn show(
         arc,
         pointer: wheel.pointer.into(),
         stick_in_arc: wheel.by_stick && wheel.in_arc,
-        bumpers: crate::pad::wheel_badges(actions.as_deref(), pad_map.as_deref()),
+        bumpers: wheel_badges(actions.as_deref(), pad_map.as_deref()),
     });
 }
 

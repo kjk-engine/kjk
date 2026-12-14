@@ -814,13 +814,13 @@ fn requests(
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
         Option<ResMut<crate::dialogue_view::Called>>,
         ResMut<crate::pazaak_view::WatchAsked>,
-        ResMut<crate::pick_view::Picking>,
+        ResMut<crate::scripted_input::ScriptedPlayInput>,
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
     (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
-        ResMut<crate::wheel_view::Wheel>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
@@ -908,7 +908,11 @@ fn requests(
                 }
             }
             ["powerwheel", ..] => {
-                if !power_wheel.script(&words) {
+                if let Some(wheel) = power_wheel.as_deref_mut() {
+                    wheel
+                        .scripted_commands
+                        .push(words.iter().map(|word| (*word).to_string()).collect());
+                } else {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
                 }
             }

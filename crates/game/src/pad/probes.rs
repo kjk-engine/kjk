@@ -149,7 +149,10 @@ fn wheel_bumpers() -> Result<String, String> {
     use GamepadButton::South;
     let (mut world, pad) = PadWorld::sampling();
     world.button(pad, RB, true);
-    world.0.insert_resource(crate::wheel_view::Wheel::opened());
+    world.0.insert_resource(crate::hud_api::ActionWheelState {
+        open: true,
+        ..Default::default()
+    });
     world.button(pad, SHIFT, true);
     let stepped = world.actions();
     let step = (
@@ -295,7 +298,10 @@ fn style_on_orbit_chord() -> Result<String, String> {
 /// turns the camera again once it has been back in its middle.
 fn stick_after_wheel() -> Result<String, String> {
     let (mut world, pad) = PadWorld::sampling();
-    world.0.insert_resource(crate::wheel_view::Wheel::opened());
+    world.0.insert_resource(crate::hud_api::ActionWheelState {
+        open: true,
+        ..Default::default()
+    });
     let look = |world: &mut PadWorld, x: f32| {
         world.across(pad, x);
         // Play reads the stick on the frame after it moved.
@@ -305,7 +311,9 @@ fn stick_after_wheel() -> Result<String, String> {
     // A stick's first change is small, so that it does not read as parked.
     look(&mut world, 0.1);
     let open = look(&mut world, 0.9);
-    world.0.insert_resource(crate::wheel_view::Wheel::default());
+    world
+        .0
+        .insert_resource(crate::hud_api::ActionWheelState::default());
     let closed = [0.9, 0.5].map(|x| look(&mut world, x));
     let rested = look(&mut world, 0.0);
     let again = look(&mut world, 0.9);
@@ -326,9 +334,10 @@ fn item_step() -> Result<String, String> {
     use GamepadButton::{DPadLeft, DPadRight, South};
     let (mut world, pad) = PadWorld::sampling();
     let slot = crate::settings::BAR[0];
-    world
-        .0
-        .insert_resource(crate::pick_view::Picking::choosing_medpacs(slot));
+    world.0.insert_resource(crate::hud_api::ActionPickState {
+        holding: true,
+        choosing: Some(slot),
+    });
     world.button(pad, SHIFT, true);
     world.button(pad, South, true);
     world.button(pad, SHIFT, false);

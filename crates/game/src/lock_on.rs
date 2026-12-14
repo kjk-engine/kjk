@@ -657,8 +657,8 @@ pub(crate) struct LockInput<'w, 's> {
     ui: Option<Res<'w, crate::ui_view::Ui>>,
     replies: Option<Res<'w, crate::dialogue_view::ReplyInput>>,
     showing: Option<Res<'w, crate::movie_view::Showing>>,
-    picking: Option<Res<'w, crate::pick_view::Picking>>,
-    power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
+    picking: Option<Res<'w, crate::hud_api::ActionPickState>>,
+    power_wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
     aim: Option<Res<'w, crate::play_view::Aim>>,
     /// Photo mode zooms with the wheel, so the wheel steps no lock then.
     photo: Option<Res<'w, crate::photo_mode::PhotoMode>>,
@@ -695,7 +695,7 @@ fn steer(
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
 ) {
     let dt_ms = input.time.delta_secs() * 1000.0;
-    let wheel = crate::pick_view::turned(&mut input.wheel);
+    let wheel = crate::hud_api::wheel_turned(&mut input.wheel);
     lock.aim = None;
     lock.point = None;
     lock.orbit = None;
@@ -710,7 +710,7 @@ fn steer(
         .as_deref()
         .is_some_and(|replies| replies.active)
         || input.showing.as_deref().is_some_and(|showing| showing.0);
-    let busy = crate::pick_view::busy(
+    let busy = crate::hud_api::input_busy(
         input.ui.as_deref(),
         input.replies.as_deref(),
         input.showing.as_deref(),
@@ -881,7 +881,7 @@ fn steer(
     let wheel_free = !input
         .picking
         .as_deref()
-        .is_some_and(|picking| picking.holding())
+        .is_some_and(|picking| picking.holding)
         && !input.power_wheel.as_deref().is_some_and(|wheel| wheel.open)
         && !actions
             .is_some_and(|actions| actions.held(Action::Orbit) || actions.held(Action::FreeLook))
@@ -1107,7 +1107,7 @@ impl Plugin for LockOnPlugin {
             PreUpdate,
             steer
                 .after(crate::pad::Sampled)
-                .after(crate::pick_view::Picked)
+                .after(crate::hud_api::Picked)
                 .before(crate::camera_tune::Steered),
         );
     }

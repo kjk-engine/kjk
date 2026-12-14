@@ -56,14 +56,14 @@ impl Plugin for LeaderViewPlugin {
 
 /// What may take a play key (the leader's, the holster's) from play: a
 /// screen, a conversation, a movie.
-pub(crate) type Busy<'w> = (
+pub type Busy<'w> = (
     Option<Res<'w, Ui>>,
     Option<Res<'w, crate::dialogue_view::ReplyInput>>,
     Option<Res<'w, crate::movie_view::Showing>>,
 );
 
 /// Whether one of `Busy` is up.
-pub(crate) fn busy((ui, replies, showing): Busy) -> bool {
+pub fn busy((ui, replies, showing): Busy) -> bool {
     ui.is_some_and(|ui| ui.stack.is_open())
         || replies.is_some_and(|replies| replies.active)
         || showing.is_some_and(|showing| showing.0)

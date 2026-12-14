@@ -586,7 +586,7 @@ pub(crate) struct CameraInput<'w, 's> {
     motion: Option<Res<'w, bevy::input::mouse::AccumulatedMouseMotion>>,
     wheel: MessageReader<'w, 's, bevy::input::mouse::MouseWheel>,
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
-    power_wheel: Option<Res<'w, crate::wheel_view::Wheel>>,
+    power_wheel: Option<Res<'w, crate::hud_api::ActionWheelState>>,
     cursors: Query<'w, 's, &'static bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
     autopilot: Option<Res<'w, crate::target_view::Autopilot>>,
     lock: Option<Res<'w, crate::lock_on::LockOn>>,
@@ -627,7 +627,7 @@ fn going(actions: &crate::pad::Actions) -> Option<f32> {
 /// (`Orbit::hand`).
 pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<Orbit>) {
     use crate::settings::Action;
-    let wheel = crate::pick_view::turned(&mut input.wheel);
+    let wheel = crate::hud_api::wheel_turned(&mut input.wheel);
     orbit.hand = Vec2::ZERO;
     orbit.turned = Vec2::ZERO;
     if let Some(to) = orbit.scripted {
@@ -933,7 +933,7 @@ impl Plugin for CameraTunePlugin {
                 steer
                     .in_set(Steered)
                     .after(crate::pad::Sampled)
-                    .after(crate::pick_view::Picked),
+                    .after(crate::hud_api::Picked),
             )
             .add_systems(Update, orbit_fact)
             .add_systems(

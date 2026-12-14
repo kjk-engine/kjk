@@ -6,6 +6,7 @@
 
 // === game_action_hud ===
 
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
 
 pub use crate::battle_music::{Body, bodies_and_blows, hostility};
@@ -13,24 +14,43 @@ pub use crate::blaster_view::{BlasterShots, Held as HeldBlasterFx, feat_row as b
 pub use crate::cast::{
     BodyHeads, BodyHeights, BodyRoots, Guns, HEAD_M, body_sheet, me, sheet, weapon, worn_sheet,
 };
+pub use crate::character::described_row;
 pub use crate::combat_fx::{FightDrawn, gun_muzzle};
 pub use crate::combat_modes::{ActiveModeCapabilities, ModeGeneration};
 pub use crate::dangly::SWAY;
+pub use crate::dialogue_view::ReplyInput;
+pub use crate::discover;
 pub use crate::first_person::{Eyes, FLASH_SCALE};
-pub use crate::hud::{Gauges, gauges};
+pub use crate::fp_hands::{pistol_grip, set_pistol_grip};
+pub use crate::hud::{Gauges, gauges, item_icon};
+pub use crate::leader_view::{Busy, busy as leader_busy};
 pub use crate::lifecycle_view::SceneCamera;
+pub use crate::loot::{Outgoing, words};
+pub use crate::movie_view::Showing;
+pub use crate::pad::{
+    Actions, Bits, ModActions, PadMap, Prompts, Sampled as PadSampled, Taken, bit as pad_bit,
+    gate_keys, open_keys, step as pad_step, wheel_badges,
+};
 pub use crate::photo_mode::off as photo_mode_off;
 pub use crate::play_view::{CameraTaken, Drawn as PlayViewDrawn};
+pub use crate::rulebook_text::game_bytes;
 pub use crate::scene::game_to_bevy;
-pub use crate::settings::DuelOptions;
+pub use crate::scripted_input::ScriptedPlayInput;
+pub use crate::settings::{
+    Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, KeyMap, ModKeyMap,
+    MouseFeel, PAD_BAR,
+};
 pub use crate::shell::{
     Bodies as ShellBodies, PUSH_M as SHELL_PUSH_M, ShellMaterial, ShellMeshes, ShellParams,
     follow as follow_shells,
 };
 pub use crate::shots::OwnFire;
-pub use crate::sim_host::{OwnSeat, PresentedDoors, PresentedSnapshot, SceneSwap, view_ms};
+pub use crate::sim_host::{
+    Controls, InHand, Look, OwnSeat, PresentedDoors, PresentedSnapshot, SceneSwap, player_command,
+    view_ms,
+};
 pub use crate::target_view::Targeted;
-pub use crate::ui_view::{Floated as UiFloated, Stepped as UiStepped, Ui};
+pub use crate::ui_view::{Floated as UiFloated, Stepped as UiStepped, Ui, UiIntents};
 
 /// Runs when `hud::show` updates the HUD view-model and 3D HUD bars.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -40,7 +60,111 @@ pub struct HudShown;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TargetUpdated;
 
+/// Runs when `scripted_input::apply_scripted_play` applies scripted play keys
+/// and `LookTurn` easing inside [`Picked`].
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ScriptedPlayApplied;
+
+/// Runs when item keys and scripted play keys are settled in `Actions`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Picked;
+
+/// Runs when the real-time action bar has written [`BarUse`].
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BarUsed;
+
+/// Runs when `wheel_view::let_go` has queued power-wheel actions.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct WheelReleased;
+
 /// The real-time duel stamina bar for the player's own HUD, written by
 /// `game_action_hud::duel_view` before [`HudShown`] and read by `hud::show`.
 #[derive(Resource, Debug, Default, Clone)]
 pub struct ActionDuelBar(pub Option<ui::vm::DuelBars>);
+
+/// What the real-time action bar asks of this frame's commands.
+#[derive(Resource, Debug, Default, Clone, PartialEq)]
+pub struct BarUse {
+    /// The power the force button uses (`Command::force`, a `spells.2da` row),
+    /// while a slot with that power is held.
+    pub force: Option<u16>,
+    /// The button bits the slot in use holds down (`sim::input::buttons`).
+    pub buttons: u16,
+    /// The hold bits the slot in use holds down (`sim::holds`).
+    pub holds: u16,
+    /// The actions the slot in use sends this frame.
+    pub actions: Vec<sim::action::Action>,
+    /// The slot in use, from 0, whether or not the character can use what
+    /// it holds now. The HUD shows it pressed.
+    pub held: Option<usize>,
+    /// A mine is being laid; movement keys stay clear until released.
+    pub still: bool,
+}
+
+/// Merges `added` into `into` without dropping a previously set force power,
+/// buttons, or holds.
+pub fn merge_bar_use(into: &mut BarUse, added: BarUse, slot: Option<usize>, still: bool) {
+    if let Some(slot) = slot {
+        into.held = Some(slot);
+    }
+    into.still = still || into.still || added.still;
+    if into.force.is_none() {
+        into.force = added.force;
+    }
+    into.buttons |= added.buttons;
+    into.holds |= added.holds;
+}
+
+/// Public power-wheel state shared between `game_action_hud::wheel_view` and
+/// `game` (`camera_tune`, `pad`, `sim_host`, `target_view`, `ui_view`).
+#[derive(Resource, Debug, Default)]
+pub struct ActionWheelState {
+    pub open: bool,
+    pub scripted_commands: Vec<Vec<String>>,
+}
+
+/// The clock's speed while the power wheel is `open` in a session of `seats`
+/// seats (`rules::controls::bar::WHEEL_SLOW` in solo play, 1.0 otherwise).
+#[inline]
+pub fn wheel_time_scale(open: bool, seats: u8) -> f32 {
+    if open && seats == 1 {
+        rules::controls::bar::WHEEL_SLOW
+    } else {
+        1.0
+    }
+}
+
+/// Public item-picker state shared between `game_action_hud::pick_view` and
+/// `game` (`pad`, `target_view`).
+#[derive(Resource, Debug, Default)]
+pub struct ActionPickState {
+    pub holding: bool,
+    pub choosing: Option<crate::settings::Action>,
+}
+
+/// A trackpad's pixels to a wheel's notch.
+const NOTCH_PIXELS: f32 = 40.0;
+
+/// How far the mouse wheel turned this frame, in notches up.
+#[inline]
+pub fn wheel_turned(wheel: &mut MessageReader<MouseWheel>) -> f32 {
+    wheel
+        .read()
+        .map(|event| match event.unit {
+            MouseScrollUnit::Line => event.y,
+            MouseScrollUnit::Pixel => event.y / NOTCH_PIXELS,
+        })
+        .sum()
+}
+
+/// Whether a screen, a conversation, or a movie currently takes the keys.
+#[inline]
+pub fn input_busy(
+    ui: Option<&Ui>,
+    replies: Option<&ReplyInput>,
+    showing: Option<&Showing>,
+) -> bool {
+    ui.is_some_and(|ui| ui.stack.is_open())
+        || replies.is_some_and(|replies| replies.active)
+        || showing.is_some_and(|showing| showing.0)
+}

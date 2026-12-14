@@ -16,6 +16,7 @@ fmt_odyssey.workspace = true
 game.workspace = true
 rules.workspace = true
 serde_json.workspace = true
+session.workspace = true
 sim.workspace = true
 ui.workspace = true
 vfs.workspace = true

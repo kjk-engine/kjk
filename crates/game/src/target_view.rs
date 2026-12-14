@@ -1848,8 +1848,8 @@ fn target(
     (mut wheel, actions, picking, power_wheel, pad_map): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
-        Option<Res<crate::pick_view::Picking>>,
-        Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::hud_api::ActionPickState>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
@@ -1939,7 +1939,7 @@ fn target(
         actions.held(crate::settings::Action::Orbit)
             || actions.held(crate::settings::Action::FreeLook)
     });
-    let taken = picking.is_some_and(|picking| picking.holding())
+    let taken = picking.is_some_and(|picking| picking.holding)
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
     let turned = if orbiting || taken || locked.is_some() || kotor_rig {
         0.0
