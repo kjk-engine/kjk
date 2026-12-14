@@ -1,13 +1,22 @@
 //! The probes of `strikes` (`kjk sim probes`).
 
+use collision::UNIT;
+
 use super::super::covert::probes::Armed;
+use super::super::{Fighting, Id, Player, PlayerSheet, StepReason};
 use super::*;
-use crate::combat::Sheath;
 use crate::combat::damage::ROUND_MS;
 use crate::combat::saber::Move as SaberMove;
-use crate::combat::sheet::damage_types;
+use crate::combat::sheet::{Delivery, damage_types};
+use crate::combat::{Sheath, Weapon};
+use crate::input::buttons;
+use crate::math::{self, Vec3};
+use crate::module::Strike;
+use crate::motion::{self, Anim, AnimTable};
+use crate::snapshot::SimId;
 use crate::world::COMBAT_MS;
 use rules::creatures::beasts;
+use sim_world::combat::strikes::{blow_cadence_ms, in_front, met_round, nearest, punch};
 
 const CADENCE_MS: i32 = ROUND_MS as i32;
 

@@ -137,6 +137,7 @@ fn set_mode_input(mod_index: u16, active: bool) -> TickInput {
 }
 
 fn make_world(seats: u8, start_classic: bool) -> (SimWorld, Snapshot) {
+    approved_tests::init_stage_plugins();
     let config = WorldConfig {
         seats,
         ..WorldConfig::one_seat()

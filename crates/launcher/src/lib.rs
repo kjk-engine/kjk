@@ -1231,10 +1231,11 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 }
 
 /// Parses and dispatches a `kjk` command line through the same command match as
-/// [`run`] without process-wide startup side effects, for tests verifying that
+/// [`run`], for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
     init_build_stamp();
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1255,6 +1256,7 @@ pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,

@@ -91,19 +91,7 @@ pub fn view_of_with_rules(
     })
 }
 
-pub use sim_world::motion::react;
-
-/// `react` on both parts, started over when it already plays: a grab's
-/// clips (`world::grapples`), each its own from the start.
-pub fn react_anew(ps: &mut MotionState, anims: &AnimTable, anim: Anim) {
-    let animator = Animator {
-        table: anims,
-        sent_legs: ps.legs.anim,
-        sent_torso: ps.torso.anim,
-    };
-    let set = play_flags::OVER_ANY | play_flags::HOLD_FULL | play_flags::ANEW;
-    animator.play(ps, Parts::WHOLE, anim, set);
-}
+pub use sim_world::motion::{react, react_anew};
 
 pub use sim_world::motion::begin_torso;
 

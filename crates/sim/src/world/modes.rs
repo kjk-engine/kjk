@@ -408,7 +408,7 @@ fn combat_action_provider(modes: &ActiveSimModes, specs: &[SimModeSpec]) -> Opti
 /// Runs one mode switch transaction in exact deterministic order:
 /// 1. Validate request (switchable spec, party not wiped, unblocked, state changes).
 /// 2. Record new active modes, refresh capabilities, raise `epoch`.
-/// 3. Finish all grapples (`grapples::finish_all`, setting `Fighter::finisher` on dead victims).
+/// 3. Run stage plugin mode-switch cleanup (`StagePlugin::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
 /// 4. Stop all real-time Force effects, purge deferred Grip code, restore gripped gravity/speed/CARRIED.
 /// 5. Cancel all Force leaps (`ground_nav::cancel_all_force_leaps`).
 /// 6. Break off all item uses (`items::break_off`) and clear `Pack::queued`.
@@ -487,9 +487,8 @@ pub(super) fn transition(
         )
     };
 
-    // 3. Finish every grapple (stores pending finisher on dead-marked victims)
-    //    and run any registered stage plugin mode-switch cleanup.
-    super::grapples::finish_all(world);
+    // 3. Run every registered stage plugin's mode-switch cleanup (finishes
+    //    active grapples and stores pending finishers on dead-marked victims).
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
     for plugin in stage_plugins.iter() {
         plugin.on_mode_switch_cleanup(world);
