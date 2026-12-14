@@ -10,6 +10,8 @@ pub mod moves;
 pub mod rules;
 pub mod styles;
 pub mod sweep;
+#[cfg(feature = "probes")]
+pub mod tap;
 pub mod throw;
 
 use bevy_ecs::prelude::*;
@@ -21,7 +23,7 @@ use crate::combat::picks::Melee;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Sheet, Weapon, feats};
 use crate::math::Vec3;
 
-pub use duel::{AimSide, Duel, DuelGuard, LAST_HEALTH, Turn, aim_side};
+pub use duel::{AimSide, Duel, DuelGuard, DuelTook, LAST_HEALTH, Turn, aim_side};
 pub use lock::Lock;
 pub use moves::{Block, Hold, Move, MoveData, Quad};
 pub use rules::{DuelPace, Rules, SaberRules};
@@ -955,6 +957,21 @@ pub struct StrikeBlow {
     pub stronger: i32,
     pub critical: bool,
     pub chance: i64,
+}
+
+/// Returns whether a fighter's held block is parrying an ordinary blow.
+#[inline]
+pub fn parries_held(f: &crate::combat::Fighter) -> bool {
+    f.saber.duel.block_held && f.saber.current_move.parry()
+}
+
+/// Returns whether `torso` is `base` or its counterpart in another style group.
+#[inline]
+pub fn attack_anim(torso: crate::motion::Anim, base: crate::motion::Anim) -> bool {
+    let delta = i32::from(base.index()) - i32::from(crate::motion::Anim::BOTH_A1_T__B_.index());
+    Style::ALL
+        .into_iter()
+        .any(|style| torso == style.anim_base().offset(delta))
 }
 
 /// Returns `(block, place)` for a new saber-lock animation.

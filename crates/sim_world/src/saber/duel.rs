@@ -28,6 +28,33 @@ pub enum DuelGuard {
     None,
 }
 
+/// What a side plays after a duel exchange.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DuelTook {
+    #[default]
+    Nothing,
+    /// Its swing bounces off, at the listed pace.
+    Bounce(DuelPace),
+    /// An attack bounce from the active style group.
+    AttackBounce,
+    /// A heavy stagger on an attacker.
+    HeavyStagger,
+    /// A stagger on a blocker or on an empty block against a plain swing.
+    Stagger,
+    /// Knocked to the ground on an empty block against a heavy swing.
+    KnockedDown,
+    /// A knockaway parry where the blow came in.
+    Knockaway,
+    /// A knockaway of a tired fighter.
+    KnockedAside,
+    /// A parry where the blow came in.
+    Parry,
+    /// A weary parry when the blocker is spent or the blow is heavy.
+    WearyParry,
+    /// The saber knocked out of the hand.
+    Disarm,
+}
+
 /// A saber's duel meters and timers (`SaberState::duel`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Duel {
