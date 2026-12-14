@@ -59,9 +59,16 @@ impl CombatModeRegistry {
         CombatModeRegistryBuilder::default()
     }
 
-    /// Whether no combat modes or built-in combat packages are registered.
+    /// Whether no combat modes are registered (`self.len() == 0`).
     #[inline]
     pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Whether neither combat mode entries nor recorded built-in package
+    /// versions are present.
+    #[inline]
+    fn is_blank(&self) -> bool {
         self.entries.is_empty() && self.extra_versions.is_empty()
     }
 
@@ -129,6 +136,13 @@ impl CombatModeRegistry {
     /// any built-in combat package version is recorded.
     #[inline]
     pub fn has_builtin_modes(&self) -> bool {
+        self.has_versions()
+    }
+
+    /// Returns whether `mode_versions()` is non-empty (at least one built-in
+    /// mode or recorded built-in combat package version).
+    #[inline]
+    pub fn has_versions(&self) -> bool {
         !self.extra_versions.is_empty()
             || self
                 .entries
@@ -154,7 +168,7 @@ impl CombatModeRegistry {
     /// Returns a registry with every mode in `self` whose `mod_index` is not
     /// present in `other`.
     pub fn without_entries_from(&self, other: &Self) -> Self {
-        if self.is_empty() || other.is_empty() {
+        if self.is_blank() || other.is_blank() {
             return self.clone();
         }
         let mut builder = Self::builder();
@@ -178,10 +192,10 @@ impl CombatModeRegistry {
     /// Returns a registry containing every mode in `self` plus any mode in `other`
     /// whose [`HookKey`] is not already present.
     pub fn merged_with(&self, other: &Self) -> Self {
-        if other.is_empty() {
+        if other.is_blank() {
             return self.clone();
         }
-        if self.is_empty() {
+        if self.is_blank() {
             return other.clone();
         }
         let mut builder = Self::builder();
@@ -201,7 +215,10 @@ impl CombatModeRegistry {
 
 impl fmt::Debug for CombatModeRegistry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_list().entries(self.entries.iter()).finish()
+        f.debug_struct("CombatModeRegistry")
+            .field("entries", &self.entries)
+            .field("extra_versions", &self.extra_versions)
+            .finish()
     }
 }
 

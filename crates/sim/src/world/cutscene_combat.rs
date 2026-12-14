@@ -4,44 +4,60 @@
 //! Melee cutscene fights and `CutsceneAttack` melee blows already execute
 //! through `minds::think` and `script::run_due_with_rules`. This module adds
 //! the two remaining pieces that a Classic-only build needs:
-//! - [`fire`] spawns scripted `CutsceneAttack` blaster bolts and cutscene
-//!   thrown grenades during `Stage::CombatFire` (while `scene::Held::world`
-//!   enables `modes::combat_action_live`).
-//! - [`fly`] advances lobbed grenades (`Bolt` with `lob.is_some()`) and
-//!   scripted cutscene blaster bolts (`bolt.scripted`) during
-//!   `Stage::CombatBolts`, resolving `sim_world::bolts::lob` blasts and
-//!   `SceneStrikes::take_landed` hits with the same formulas as
-//!   `combat_action`.
+//! - [`fire`] handles grenade throws, wrist-launcher shots, scripted
+//!   `CutsceneAttack` blaster shots, and non-passive blaster fire during held
+//!   conversations in `Stage::CombatFire`, sharing `sim_world::bolts` helpers
+//!   with `combat_action`.
+//! - [`fly`] advances lobbed grenades (`Bolt` with `lob.is_some()`), scripted
+//!   cutscene blaster bolts (`bolt.scripted`), and held-cutscene blaster bolts
+//!   in `Stage::CombatBolts`, calling the same shared `sim_world::bolts`
+//!   helpers as `combat_action`.
 
 use bevy_ecs::prelude::{Commands, Entity, Query, Res, ResMut};
 use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
-use sim_world::bolts::{blast, caught_by_blast, lob};
+use sim_core::rng::SimRng;
+use sim_world::bolts::{
+    GrenadeThrow, bolt_hit, bolt_source, disabled_shooter, scripted_hit, step_lob, throw_grenade,
+};
 use sim_world::combat::blows;
-use sim_world::combat::damage::{Source, in_hand_with_rules};
-use sim_world::combat::{Delivery, gear, grenades, items, weapons};
-use sim_world::input::buttons;
+use sim_world::combat::damage::{Source, fighter_in_hand_with_rules as in_hand_with_rules};
+use sim_world::combat::{Delivery, effects, gear, grenades, items, weapons};
+use sim_world::input::{buttons, holds};
 use sim_world::math::{self, scale};
-use sim_world::motion::{self, Anim, SOLE_Z};
+use sim_world::motion;
+use sim_world::muzzle::{eye, hand_muzzle};
 use sim_world::{
-    Avatar, BODY, BashableRegard, Bolt, Casts, Clock, CombatLevel, FactionReputation, Fighting,
-    Hit, Hits, Id, Missile, NextId, Object, ObjectKind, PartyLeader, Player, PlayerSheet, Reached,
-    Regard, RuleBookRes, SABER, SHOT, SceneHeld, SceneStrikes, Sides, SpellCast, Spent, StepReason,
-    Targets, TorsoSent, hand_muzzle, in_party, muzzle, object_bodies, object_bulk, object_middle,
-    played, sheet_of, shot_targets,
+    Avatar, BODY, BashableRegard, Battering, Bolt, Casts, Clock, CombatLevel, FactionReputation,
+    Fighting, Hit, Hits, Id, Missile, NextId, Object, ObjectKind, PartyLeader, Player, PlayerSheet,
+    Reached, Regard, RuleBookRes, SABER, SHOT, SceneHeld, SceneStrikes, Sides, Spent, StepReason,
+    Targets, TorsoSent, in_party, object_bodies, object_bulk, played, sheet_of, shot_targets,
 };
 
-/// Spawns scripted `CutsceneAttack` blaster bolts and cutscene thrown grenades
-/// when real-time combat is not registered (`Stage::CombatFire`).
+/// Spawns cutscene grenades, wrist-launcher shots, scripted `CutsceneAttack`
+/// blaster bolts, and held-cutscene blaster shots when real-time combat is not
+/// registered (`Stage::CombatFire`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn fire(
     clock: Res<Clock>,
     level: Res<CombatLevel>,
     (sent, scene, rulebook): (Res<TorsoSent>, Res<SceneHeld>, Res<RuleBookRes>),
-    scene_strikes: Res<SceneStrikes>,
-    (mut next_id, mut spent): (ResMut<NextId>, ResMut<Spent>),
+    (reputation, regard_factions, scene_strikes): (
+        Res<FactionReputation>,
+        Res<BashableRegard>,
+        Res<SceneStrikes>,
+    ),
+    (mut next_id, mut spent, mut hits, mut battering): (
+        ResMut<NextId>,
+        ResMut<Spent>,
+        ResMut<Hits>,
+        ResMut<Battering>,
+    ),
+    objects: Query<&Object>,
+    placed: Query<(&Id, &Object)>,
     mut actors: Query<(
         &Id,
+        Option<&Avatar>,
         Option<&Object>,
         Option<&PlayerSheet>,
         &mut Player,
@@ -51,131 +67,238 @@ pub(super) fn fire(
 ) {
     let rulebook = &rulebook.0;
     let authority = clock.reason != StepReason::Predict;
+    let states = level.door_states(objects.iter());
+    let shots = Sides::of_actors(
+        level.repute.as_ref(),
+        &reputation.0,
+        actors
+            .iter()
+            .map(|(id, avatar, object, sheet, _, fighting)| {
+                (id.0, avatar, object, sheet, fighting)
+            }),
+    );
+    let targets = Targets::of(
+        level.friendly_fire,
+        actors
+            .iter()
+            .map(|(id, avatar, object, _, player, fighting)| {
+                (
+                    id.0,
+                    &player.0,
+                    object_bulk(object),
+                    fighting.0.alive(),
+                    in_party(avatar, &fighting.0),
+                )
+            }),
+    );
+    let regard = Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
+    let bashable = object_bodies(
+        placed
+            .iter()
+            .filter(|(_, object)| object.kind == ObjectKind::Placeable),
+        regard,
+    );
     let mut actors: Vec<_> = actors.iter_mut().collect();
-    actors.sort_by_key(|(id, ..)| id.0);
-    for (id, object, sheet, mut player, mut fighting) in actors {
+    actors.sort_by_key(|(id, avatar, ..)| (avatar.is_none(), avatar.map(|a| a.0), id.0));
+    for (id, avatar, object, sheet, mut player, mut fighting) in actors {
         let fighter = &mut fighting.0;
-        if !fighter.alive() {
+        if disabled_shooter(fighter, clock.time_ms) {
             continue;
         }
-        let sheet = sheet_of(sheet, object);
-        let throwing = fighter.last_command.buttons & buttons::GRENADE != 0;
-        if scene.world
-            && (throwing || fighter.pack.charging_from.is_some() || fighter.pack.queued.is_some())
+        let base = sheet_of(sheet, object);
+        let sheet = effects::sheet_now_with_rules(base, fighter, clock.time_ms, rulebook);
+        let throwing = fighter.alive() && fighter.last_command.buttons & buttons::GRENADE != 0;
+        let scene_throw = scene.world && fighter.pack.queued.is_some();
+        let launcher = sheet.gear.has(gear::traits::WRIST_LAUNCHER);
+        let usable = grenades::usable(&sheet.items, launcher);
+        let readied = fighter.pack.readied == items::Readied::On;
+        if readied
+            && fighter.pack.charging_from.is_none()
+            && fighter
+                .pack
+                .next(&usable, |u| u == items::Use::Grenade)
+                .is_none()
         {
-            let launcher = sheet.gear.has(gear::traits::WRIST_LAUNCHER);
-            let usable = grenades::usable(&sheet.items, launcher);
-            if let Some((carried, strength)) = grenades::pull_with_rules(
-                &mut fighter.pack,
-                (&usable, sheet.picks.item(items::Shelf::Grenade)),
-                fighter.weapon_wait_ms,
-                throwing,
-                clock.time_ms,
-                rulebook,
-            ) {
-                if authority {
-                    spent.0.push((id.0, carried.row));
-                }
-                let throw_rules = &rulebook.grenades.throw;
-                let fuse_ms_rule = rulebook.grenades.flight.fuse_ms;
-                fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + throw_rules.refire_ms;
-                fighter.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
-                fighter.covert.attacked(clock.time_ms);
-                fighter.force.tricked = 0;
-                motion::react(&mut player.0, &level.anims, Anim::BOTH_ATTACK3, true);
-                let ps = &player.0;
-                let (forward, ..) = math::angle_vectors(ps.view);
-                let base = muzzle(ps, throw_rules.muzzle);
-                fighter.pack.last.0 = carried.row;
-                let mut velocity = scale(forward, throw_rules.speed * strength);
-                velocity[2] += throw_rules.lift;
-                let drop = base[2] - (ps.origin[2] + SOLE_Z) - throw_rules.half_size;
-                let flight = grenades::lob_seconds_with_rules(velocity[2], drop, rulebook);
-                let fuse_ms = ((flight * 1000.0) as u64).min(fuse_ms_rule);
-                commands.spawn((
-                    Id(SimId(next_id.0)),
-                    Bolt(Missile {
-                        owner: id.0,
-                        weapon: sheet.main_weapon(),
-                        cadence_ms: 0,
-                        share: 1000,
-                        base,
-                        from_ms: clock.time_ms,
-                        velocity: velocity.map(f32::round_ties_even),
-                        half_size: throw_rules.half_size,
-                        blockable: false,
-                        until_ms: clock.time_ms + fuse_ms,
-                        lob: Some(grenades::Lob {
-                            row: carried.row,
-                            resting: false,
-                        }),
-                        held: None,
-                        scripted: true,
-                        power: false,
-                    }),
-                ));
-                next_id.0 += 1;
-                continue;
-            }
+            items::stow_grenade(fighter, items::Readied::Off, false);
         }
-        if !scene_strikes.is_scripted_shooter(id.0)
+        let firing_launcher =
+            launcher && fighter.alive() && fighter.last_command.holds & holds::LAUNCHER != 0;
+        let shot = grenades::pull_with_rules(
+            &mut fighter.pack,
+            (&usable, sheet.picks.item(items::Shelf::Grenade)),
+            fighter.weapon_wait_ms,
+            throwing,
+            clock.time_ms,
+            rulebook,
+        )
+        .map(|(carried, strength)| (carried, strength, scene_throw))
+        .or_else(|| {
+            if !firing_launcher || fighter.weapon_wait_ms > 0 {
+                return None;
+            }
+            let (at, carried) =
+                fighter
+                    .pack
+                    .keyed(&sheet, items::Shelf::Launcher, clock.time_ms)?;
+            fighter.pack.spend(at, carried.row, clock.time_ms);
+            Some((carried, 1.0, false))
+        });
+        if let Some((carried, strength, scene_throw)) = shot {
+            let missile = throw_grenade(
+                &level,
+                states.as_deref(),
+                &shots,
+                &targets,
+                id.0,
+                &sheet,
+                &mut player.0,
+                fighter,
+                GrenadeThrow {
+                    carried,
+                    strength,
+                    launcher,
+                    scene_throw,
+                    readied,
+                    now: clock.time_ms,
+                    authority,
+                },
+                &mut spent.0,
+                rulebook,
+            );
+            commands.spawn((Id(SimId(next_id.0)), Bolt(missile)));
+            next_id.0 += 1;
+            continue;
+        }
+        let scripted = scene_strikes.is_scripted_shooter(id.0);
+        if (!scripted && !scene.world)
+            || !fighter.alive()
             || fighter.last_command.buttons & buttons::ATTACK == 0
             || fighter.weapon_away(clock.time_ms)
         {
             continue;
         }
+        if !scripted && fighter.weapon_wait_ms > 0 {
+            continue;
+        }
         let pair = sheet.pistol_pair();
         let hand = if pair {
-            fighter.last_command.weapon.min(1)
+            if scripted {
+                fighter.last_command.weapon.min(1)
+            } else {
+                let next = u8::from(fighter.shooting.next_off);
+                fighter.shooting.next_off = !fighter.shooting.next_off;
+                next
+            }
         } else {
             fighter.hand
         };
-        let weapon = in_hand_with_rules(&sheet, hand, rulebook);
+        let weapon = in_hand_with_rules(&sheet, fighter, hand, rulebook);
         let Delivery::Blaster(blaster) = weapon.delivery else {
             continue;
         };
         let spec = weapons::primary_with_rules(blaster, rulebook);
+        let refire_ms = (spec.refire_ms as f32
+            * fighter.force.refire_with_rules(clock.time_ms, rulebook))
+            as u32;
+        let cadence_ms = if scripted {
+            clock.msec
+        } else {
+            weapons::pace_ms_with_rules(blaster, rulebook).max(refire_ms)
+        };
+        if !scripted {
+            fighter.weapon_wait_ms = cadence_ms as i32;
+        }
         fighter.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
         fighter.covert.attacked(clock.time_ms);
         fighter.force.tricked = 0;
         let anim = motion::gun_shot(weapon.one_handed());
         let shown = sent.0.get(&id.0).copied().unwrap_or(player.0.torso.anim);
         motion::begin_torso(&mut player.0, &level.anims, anim, shown);
-        let Some(speed) = spec.speed else {
-            // Instant disruptor scripted blow timing is handled in the script stage.
-            continue;
-        };
         let hand_of = if pair { hand } else { 0 };
-        let origin = hand_muzzle(&player.0, spec.muzzle, hand_of);
-        let (direction, ..) = math::angle_vectors(player.0.view);
-        let velocity = scale(direction, speed).map(f32::round_ties_even);
+        let muzzle = hand_muzzle(&player.0, spec.muzzle, hand_of);
+        let eye_at = eye(&player.0);
         let share = (1000 / u16::from(spec.shards.max(1))).max(1);
-        commands.spawn((
-            Id(SimId(next_id.0)),
-            Bolt(Missile {
-                owner: id.0,
-                weapon,
-                cadence_ms: clock.msec,
-                share,
-                base: origin,
-                from_ms: clock.time_ms,
-                velocity,
-                half_size: spec.half_size,
-                blockable: spec.blockable,
-                until_ms: clock.time_ms + rulebook.weapons.flight.life_ms,
-                lob: None,
-                held: None,
-                scripted: true,
-                power: false,
-            }),
-        ));
-        next_id.0 += 1;
+        let bodies = shots.met(id.0, targets.met_by(id.0));
+        let solid_targets = shot_targets(
+            &bodies,
+            None,
+            (&targets, &shots),
+            id.0,
+            (avatar.is_some(), scripted),
+            &bashable,
+            &[],
+        );
+        for shard in 0..spec.shards {
+            let mut view = player.0.view;
+            if spec.spread > 0.0 && (shard > 0 || spec.shards == 1) {
+                let mut spread = SimRng::new(clock.tick, u64::from(id.0.0) << 8 | u64::from(shard));
+                view[0] += spread.range(-spec.spread, spec.spread);
+                view[1] += spread.range(-spec.spread, spec.spread);
+            }
+            let (direction, ..) = math::angle_vectors(view);
+            match spec.speed {
+                None => {
+                    if scripted {
+                        // Instant disruptor scripted blow timing is handled in the script stage.
+                        continue;
+                    }
+                    let end = math::mad(eye_at, rulebook.weapons.disruptor.range, direction);
+                    let trace = level.with(states.as_deref(), |world| {
+                        Bodies::new(world, &solid_targets)
+                            .skipping(id.0.0 | BODY)
+                            .shot(scale(eye_at, UNIT), scale(end, UNIT), &Extents::POINT, SHOT)
+                    });
+                    let source = Source::Weapon {
+                        weapon,
+                        cadence_ms,
+                        share,
+                        area: false,
+                        second: None,
+                        sure: false,
+                    };
+                    if let Some(target) = trace.entity.filter(|entity| entity & BODY != 0) {
+                        hits.0.push(Hit {
+                            attacker: id.0,
+                            target: SimId(target & !BODY),
+                            source,
+                            point: Some(scale(trace.end, 1.0 / UNIT)),
+                            direction: Some(direction),
+                        });
+                    } else {
+                        battering.shot(trace.entity, id.0, source);
+                    }
+                }
+                Some(speed) => {
+                    let velocity = scale(direction, speed).map(f32::round_ties_even);
+                    commands.spawn((
+                        Id(SimId(next_id.0)),
+                        Bolt(Missile {
+                            owner: id.0,
+                            weapon,
+                            cadence_ms,
+                            share,
+                            base: muzzle,
+                            from_ms: clock.time_ms,
+                            velocity,
+                            half_size: spec.half_size,
+                            blockable: spec.blockable,
+                            until_ms: clock.time_ms + rulebook.weapons.flight.life_ms,
+                            lob: None,
+                            held: None,
+                            scripted,
+                            power: false,
+                        }),
+                    ));
+                    next_id.0 += 1;
+                }
+            }
+        }
     }
 }
 
-/// Advances lobbed grenades (`bolt.lob.is_some()`) and scripted cutscene
-/// blaster bolts (`bolt.scripted`) when real-time combat is not registered
-/// (`Stage::CombatBolts`).
+/// Advances lobbed grenades (`bolt.lob.is_some()`), scripted cutscene blaster
+/// bolts (`bolt.scripted`), and held-cutscene blaster bolts when real-time
+/// combat is not registered (`Stage::CombatBolts`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn fly(
     clock: Res<Clock>,
@@ -186,7 +309,12 @@ pub(super) fn fly(
         Res<FactionReputation>,
         Res<BashableRegard>,
     ),
-    (mut hits, mut scene_strikes, mut casts): (ResMut<Hits>, ResMut<SceneStrikes>, ResMut<Casts>),
+    (mut hits, mut scene_strikes, mut casts, mut battering): (
+        ResMut<Hits>,
+        ResMut<SceneStrikes>,
+        ResMut<Casts>,
+        ResMut<Battering>,
+    ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
     mut actors: Query<(
@@ -256,53 +384,26 @@ pub(super) fn fly(
     for (entity, _, mut bolt) in bolts {
         let bolt = &mut bolt.0;
         if bolt.lob.is_some() {
-            let burst = lob(
+            let met_bodies = shots.met(bolt.owner, targets.met_by(bolt.owner));
+            if step_lob(
                 &level,
                 states.as_deref(),
                 bolt,
-                &shots.met(bolt.owner, targets.met_by(bolt.owner)),
-                now,
-                clock.msec,
+                &met_bodies,
+                placed.iter(),
+                regard,
+                &chests,
+                (now, clock.msec, authority),
+                &mut casts.0,
+                &mut hits.0,
                 rulebook,
-            );
-            if let Some((at, struck)) = burst {
-                let row = bolt.lob.map(|lob| lob.row);
-                let scripted = row.filter(|row| level.has_impact_spell(*row));
-                let bashed: Vec<Reached> = object_bodies(placed.iter(), regard)
-                    .iter()
-                    .map(|body| Reached::point(SimId(body.entity & !BODY), object_middle(body)))
-                    .collect();
-                let states = states.as_deref();
-                match scripted {
-                    Some(row) if authority => {
-                        casts.0.push(SpellCast {
-                            caster: bolt.owner,
-                            row,
-                            target: struck.filter(|_| grenades::homing(row)),
-                            at: scale(at, UNIT),
-                            caught: caught_by_blast(&level, states, &chests, at, rulebook)
-                                .into_iter()
-                                .map(|(id, _)| id)
-                                .collect(),
-                            from_item: true,
-                        });
-                        blast(&level, states, &bashed, bolt, at, &mut hits.0, rulebook);
-                    }
-                    Some(_) => {}
-                    None => {
-                        let caught: Vec<Reached> = chests.iter().chain(&bashed).copied().collect();
-                        blast(&level, states, &caught, bolt, at, &mut hits.0, rulebook);
-                    }
-                }
+            ) {
                 commands.entity(entity).despawn();
             }
             continue;
         }
         if now >= bolt.until_ms {
             commands.entity(entity).despawn();
-            continue;
-        }
-        if !bolt.scripted {
             continue;
         }
         let from = bolt.at(now - u64::from(clock.msec));
@@ -319,7 +420,7 @@ pub(super) fn fly(
             None,
             (&targets, &shots),
             bolt.owner,
-            (player, true),
+            (player, bolt.scripted),
             &bashable,
             &[],
         );
@@ -338,29 +439,25 @@ pub(super) fn fly(
             met = trace(from);
         }
         let at = scale(met.end, 1.0 / UNIT);
-        let body = met.entity.filter(|entity| entity & (BODY | SABER) == BODY);
-        if let Some(entity_hit) = body.filter(|_| authority) {
-            let target = SimId(entity_hit & !BODY);
-            if let Some(strike) = scene_strikes.take_landed(bolt.owner, target) {
-                let mut direction = bolt.velocity;
-                math::normalize(&mut direction);
-                if let Some(at_target) = find(target) {
-                    blows::struck(&mut actors[at_target].5.0, strike.answer, now);
+        if bolt.scripted {
+            let body = met.entity.filter(|entity| entity & (BODY | SABER) == BODY);
+            if let Some(entity_hit) = body.filter(|_| authority)
+                && let Some((hit, row)) =
+                    scripted_hit(&mut scene_strikes, bolt, SimId(entity_hit & !BODY), at)
+            {
+                if let Some(at_target) = find(hit.target) {
+                    blows::struck(&mut actors[at_target].5.0, row, now);
                 }
-                hits.0.push(Hit {
-                    attacker: bolt.owner,
-                    target,
-                    source: Source::Script {
-                        damage: strike.amount,
-                        damage_type: None,
-                        cast: false,
-                        shot: Some(bolt.weapon.delivery),
-                        staged: true,
-                    },
-                    point: Some(at),
-                    direction: Some(direction),
-                });
+                hits.0.push(hit);
             }
+            commands.entity(entity).despawn();
+            continue;
+        }
+        if let Some(entity_hit) = met.entity.filter(|entity| entity & BODY != 0) {
+            let target = SimId(entity_hit & !(BODY | SABER));
+            hits.0.push(bolt_hit(bolt, target, at));
+        } else {
+            battering.shot(met.entity, bolt.owner, bolt_source(bolt));
         }
         commands.entity(entity).despawn();
     }

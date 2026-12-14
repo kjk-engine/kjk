@@ -738,8 +738,7 @@ impl Step<'_, '_> {
     /// Lights the blade at once, with no draw flourish and no wait: a hilt
     /// already in hand whose swing begins on this step.
     pub(super) fn ignite(&mut self, arms: &mut Arms) {
-        arms.fighter.saber.on = true;
-        self.ps.events |= events::SABER_ON;
+        self.0.ignite_blade(arms);
     }
 
     /// Throws the saber when alternate asks or the power button with the

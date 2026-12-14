@@ -20,10 +20,20 @@ pub const ACTION_MODE_ID: &str = "combat-action";
 #[cfg(feature = "combat-action")]
 pub const ACTION_MODE_VERSION: &str = "1.0.0";
 
+/// Built-in marker identifier recorded in co-op credentials and replays when
+/// Classic mode is built without real-time combat (`combat-action` off), so a
+/// default build refuses a fixed-Classic recording or peer cleanly.
+#[cfg(all(not(feature = "combat-action"), feature = "combat-rtwp"))]
+pub const CLASSIC_FIXED_MODE_ID: &str = "combat-rtwp-fixed";
+
+/// Built-in marker version recorded alongside [`CLASSIC_FIXED_MODE_ID`].
+#[cfg(all(not(feature = "combat-action"), feature = "combat-rtwp"))]
+pub const CLASSIC_FIXED_MODE_VERSION: &str = "1.0.0";
+
 /// Returns the cached list of built-in stage plugins compiled into this build.
 ///
-/// Every call returns a clone of the same [`Arc`], so `Level::same_stage_plugins`
-/// treats repeated registrations as identical.
+/// Every call returns a clone of the same [`Arc`], avoiding repeated plugin
+/// allocations across world builds.
 pub fn stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
     static PLUGINS: OnceLock<Arc<[Arc<dyn StagePlugin>]>> = OnceLock::new();
     Arc::clone(PLUGINS.get_or_init(|| {
@@ -41,7 +51,9 @@ pub fn stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
 /// this build.
 ///
 /// When `combat-action` is off, the Classic mode is registered with
-/// `switchable = false` so the simulation treats it as permanently active.
+/// `switchable = false` so the simulation treats it as permanently active, and
+/// [`CLASSIC_FIXED_MODE_ID`] is recorded alongside it for replay and co-op
+/// handshake checks.
 pub fn combat_modes() -> CombatModeRegistry {
     static MODES: OnceLock<CombatModeRegistry> = OnceLock::new();
     MODES
@@ -51,6 +63,10 @@ pub fn combat_modes() -> CombatModeRegistry {
             #[cfg(feature = "combat-action")]
             {
                 builder.record_builtin_version(ACTION_MODE_ID, ACTION_MODE_VERSION);
+            }
+            #[cfg(all(not(feature = "combat-action"), feature = "combat-rtwp"))]
+            {
+                builder.record_builtin_version(CLASSIC_FIXED_MODE_ID, CLASSIC_FIXED_MODE_VERSION);
             }
             #[cfg(feature = "combat-rtwp")]
             {

@@ -21,8 +21,12 @@ fn main() {
             !matches!(
                 name,
                 Some("approved_tests" | "edit" | "save_editor" | "studio_core" | "studio")
-            ) && (has_combat_action || name != Some("combat_action"))
-                && (has_combat_rtwp || name != Some("combat_rtwp"))
+            ) && (has_combat_action || !matches!(name, Some("combat_action" | "game_action_hud")))
+                && (has_combat_rtwp
+                    || !matches!(
+                        name,
+                        Some("combat_rtwp" | "combat_rtwp_types" | "game_rtwp_hud")
+                    ))
         })
         .map(|entry| entry.path())
         .collect();

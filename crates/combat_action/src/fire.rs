@@ -10,7 +10,7 @@ pub mod specials;
 use sim_world::combat::weapons;
 
 use bevy_ecs::prelude::*;
-use collision::{Bodies, CollisionWorld, Contents, Extents, UNIT};
+use collision::{Bodies, Contents, Extents, UNIT};
 use sim_core::SimId;
 use sim_core::rng::SimRng;
 use sim_world::combat::damage::{
@@ -23,10 +23,10 @@ use sim_world::combat::{
 use sim_world::input::{buttons, holds};
 use sim_world::level::CombatLevel;
 use sim_world::math::{self, scale};
-use sim_world::motion::{self, Anim, SOLE_Z};
-use sim_world::muzzle::{aim, crosshair, eye, hand_muzzle, muzzle, shot_muzzle};
+use sim_world::motion;
+use sim_world::muzzle::{aim, crosshair, eye, hand_muzzle, shot_muzzle};
 use sim_world::object::{Object, ObjectKind};
-use sim_world::saber::{Blades, Block, Change, Hand};
+use sim_world::saber::{Blades, Block, Hand};
 use sim_world::stages::{Stage, StageSet};
 use sim_world::step::{
     Avatar, BODY, Clock, Heals, Id, NextId, Placed, RuleBookRes, ShotTraps, Spent, StepReason,
@@ -43,16 +43,8 @@ pub(crate) fn register(schedule: &mut Schedule) {
     schedule.add_systems(fire.in_set(StageSet(Stage::CombatFire)));
 }
 
-/// Speed (units per second) of a wrist-launched dart or rocket over `distance`,
-/// read from `book`.
-#[inline]
-pub fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
-    let metres = (distance * UNIT).max(1.0);
-    let launched = &book.grenades.launched;
-    (launched.speed_per_log * collision::trig::ln(metres) + launched.speed_base)
-        * launched.homing_times
-        / UNIT
-}
+pub use sim_world::bolts::homing_speed_with_rules;
+use sim_world::bolts::{GrenadeThrow, disabled_shooter, throw_grenade};
 
 /// Advances blaster raise-to-aim state for `msec` while the player's aim input
 /// is active. Creatures never aim.
@@ -167,18 +159,7 @@ pub fn fire(
             continue;
         }
         let fighter = &mut fighting.0;
-        let force = &fighter.force;
-        let stopped =
-            force.gripped_by.is_some() || force.stunned(clock.time_ms) || fighter.saber.floored();
-        if stopped || force.hand_out(clock.time_ms) || fighter.saber.change != Change::None {
-            let held = fighter.last_command.buttons;
-            fighter.shooting.interrupt();
-            fighter.shooting.alt_held = fighter.last_command.holds & holds::FEAT != 0;
-            fighter.pack.hold(held);
-            fighter.pack.charging_from = None;
-            if stopped {
-                items::break_off(fighter, clock.time_ms);
-            }
+        if disabled_shooter(fighter, clock.time_ms) {
             continue;
         }
         let base = sheet_of(sheet, object);
@@ -278,80 +259,29 @@ pub fn fire(
             Some((carried, 1.0, false))
         });
         if let Some((carried, strength, scene_throw)) = shot {
-            if authority {
-                spent.0.push((id.0, carried.row));
-            }
-            if readied {
-                items::stow_grenade(fighter, items::Readied::Off, false);
-            }
-            let throw_rules = &rulebook.grenades.throw;
-            let fuse_ms_rule = rulebook.grenades.flight.fuse_ms;
-            fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + throw_rules.refire_ms;
-            fighter.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
-            fighter.covert.attacked(clock.time_ms);
-            fighter.force.tricked = 0;
-            motion::react(&mut player.0, &level.anims, Anim::BOTH_ATTACK3, true);
-            let ps = &player.0;
-            let (forward, ..) = math::angle_vectors(ps.view);
-            let base = muzzle(ps, throw_rules.muzzle);
-            let row = if launcher {
-                grenades::launched(carried.row)
-            } else {
-                carried.row
-            };
-            fighter.pack.last.0 = row;
-            let homing = grenades::homing(row);
-            let (velocity, fuse_ms) = if homing {
-                let launch_reach = rulebook.grenades.launched.reach_m / UNIT;
-                let end = math::mad(base, launch_reach, forward);
-                let bodies = shots.met(id.0, targets.met_by(id.0));
-                let met = level.with(states.as_deref(), |world| {
-                    Bodies::new(world, &bodies).skipping(id.0.0 | BODY).trace(
-                        scale(base, UNIT),
-                        scale(end, UNIT),
-                        &Extents::POINT,
-                        SHOT,
-                    )
-                });
-                let speed = homing_speed_with_rules(launch_reach * met.fraction, rulebook);
-                let reach_ms = (launch_reach / speed * 1000.0) as u64;
-                (scale(forward, speed), reach_ms)
-            } else {
-                let mut velocity = scale(forward, throw_rules.speed * strength);
-                velocity[2] += throw_rules.lift;
-                let fuse_ms = if scene_throw {
-                    let drop = base[2] - (ps.origin[2] + SOLE_Z) - throw_rules.half_size;
-                    let flight = grenades::lob_seconds_with_rules(velocity[2], drop, rulebook);
-                    ((flight * 1000.0) as u64).min(fuse_ms_rule)
-                } else {
-                    fuse_ms_rule
-                };
-                (velocity, fuse_ms)
-            };
-            commands.spawn((
-                Id(SimId(next_id.0)),
-                Bolt(Missile {
-                    owner: id.0,
-                    weapon: sheet.main_weapon(),
-                    cadence_ms: 0,
-                    share: 1000,
-                    base,
-                    from_ms: clock.time_ms,
-                    velocity: velocity.map(f32::round_ties_even),
-                    half_size: throw_rules.half_size,
-                    blockable: false,
-                    until_ms: clock.time_ms + fuse_ms,
-                    lob: Some(grenades::Lob {
-                        row,
-                        resting: false,
-                    }),
-                    held: None,
-                    scripted: scene_throw && !homing,
-                    power: false,
-                }),
-            ));
+            let missile = throw_grenade(
+                &level,
+                states.as_deref(),
+                &shots,
+                &targets,
+                id.0,
+                &sheet,
+                &mut player.0,
+                fighter,
+                GrenadeThrow {
+                    carried,
+                    strength,
+                    launcher,
+                    scene_throw,
+                    readied,
+                    now: clock.time_ms,
+                    authority,
+                },
+                &mut spent.0,
+                rulebook,
+            );
+            commands.spawn((Id(SimId(next_id.0)), Bolt(missile)));
             next_id.0 += 1;
-            fighter.shooting.lower();
             continue;
         }
         let weapon = held_with_rules(&sheet, fighter, rulebook);

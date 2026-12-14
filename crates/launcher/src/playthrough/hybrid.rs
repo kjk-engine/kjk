@@ -163,7 +163,7 @@ impl Hybrid {
         }
         #[cfg(feature = "combat-rtwp")]
         mod_index(world).map(|_| ()).ok_or_else(|| {
-            "--hybrid: no switchable mode provides KOTOR's HUD (\"ui.kotor_hud\")".to_string()
+            "--hybrid: no combat mode provides KOTOR's HUD (\"ui.kotor_hud\")".to_string()
         })
     }
 

@@ -238,10 +238,10 @@ const MADE_CLASSES: [&str; 6] = [
 /// starts as.
 const CLASSIC_SOLDIER: u8 = 0;
 
-/// Whether a run of `profile` starts in the Classic combat mode. The
-/// profile must have a switchable mode that provides KOTOR's HUD
-/// (`ui.kotor_hud`), and the Combat Mode option must choose that mode when
-/// the session starts (`classic_chosen`).
+/// Whether a run of `profile` starts in the Classic combat mode. A
+/// non-switchable built-in mode providing KOTOR's HUD (`ui.kotor_hud`) always
+/// starts in Classic mode; otherwise a switchable mode providing KOTOR's HUD
+/// must be present and chosen by the Combat Mode option (`classic_chosen`).
 fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool {
     let modes = crate::builtin_combat_modes();
     if modes.entries().iter().any(|entry| {
@@ -399,15 +399,37 @@ pub(crate) fn run(
             };
             mode
         } else if requested.eq_ignore_ascii_case("ja") {
-            if saber_rules.is_none() {
-                kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::Ja);
+            #[cfg(not(feature = "combat-action"))]
+            {
+                eprintln!(
+                    "--combat-mode ja: this build was compiled without real-time combat (`combat-action`)"
+                );
+                return ExitCode::from(2);
             }
-            "ja".to_string()
+            #[cfg(feature = "combat-action")]
+            {
+                if saber_rules.is_none() {
+                    kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::Ja);
+                }
+                "ja".to_string()
+            }
         } else if requested.eq_ignore_ascii_case("advanced") {
-            if saber_rules.is_none() {
-                kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::DuelAdvanced);
+            #[cfg(not(feature = "combat-action"))]
+            {
+                eprintln!(
+                    "--combat-mode advanced: this build was compiled without real-time combat (`combat-action`)"
+                );
+                return ExitCode::from(2);
             }
-            "advanced".to_string()
+            #[cfg(feature = "combat-action")]
+            {
+                if saber_rules.is_none() {
+                    kjk_game::settings::hold_saber_rules(
+                        sim::combat::saber::SaberRules::DuelAdvanced,
+                    );
+                }
+                "advanced".to_string()
+            }
         } else {
             requested
         };

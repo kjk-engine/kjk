@@ -53,7 +53,8 @@ impl CombatModeIds {
         Self::of(profile, &sim::CombatModeRegistry::new())
     }
 
-    /// The switchable modes of `profile` and built-in `combat_modes`.
+    /// The switchable modes of `profile` and every built-in mode in
+    /// `combat_modes` (including non-switchable built-in modes).
     /// Built-in modes take precedence when a profile contains a legacy stub
     /// with the same mode id.
     pub fn of(
@@ -99,8 +100,8 @@ impl CombatModeIds {
         Self::hud_mode_of_with_modes(profile, &sim::CombatModeRegistry::new())
     }
 
-    /// The id of the first switchable mode in `combat_modes` or `profile` that
-    /// provides KOTOR's HUD (`ui.kotor_hud`).
+    /// The id of the first mode in `combat_modes` (switchable or fixed) or
+    /// switchable mode in `profile` that provides KOTOR's HUD (`ui.kotor_hud`).
     pub fn hud_mode_of_with_modes(
         profile: Option<&crate::profile::LoadedProfile>,
         combat_modes: &sim::CombatModeRegistry,
@@ -156,7 +157,8 @@ pub struct ActiveModeCapabilities {
 impl ActiveModeCapabilities {
     /// The capabilities of the mods of `specs` that are active, while the
     /// snapshot lists the switchable modes `on`. A mod that is not
-    /// switchable is always active. `ids` names the switchable modes.
+    /// switchable is always active. `ids` maps sim mod indices to mod ids for
+    /// switchable modes and built-in modes.
     pub fn of(specs: &[SimModeSpec], on: &[u16], ids: &CombatModeIds) -> Self {
         let mut active = Self::default();
         for spec in specs {
@@ -176,7 +178,7 @@ impl ActiveModeCapabilities {
         self.caps.contains(caps)
     }
 
-    /// The id of the switchable mode that is on and provides `caps`.
+    /// The id of the active mode (switchable or built-in) that provides `caps`.
     pub fn provider(&self, caps: ModeCaps) -> Option<&str> {
         (self.providers.iter())
             .find(|(_, of)| of.contains(caps))
@@ -510,8 +512,15 @@ pub fn combat_options_view_with_modes(
             }
         }
     }
+    let action_combat_missing = fixed_combat
+        || (combat_modes.has_versions()
+            && !combat_modes
+                .mode_versions()
+                .iter()
+                .any(|(id, _)| id == "combat-action"));
     ui::vm::CombatOptionsView {
         ja_missing,
+        action_combat_missing,
         combat_mode_fixed: fixed_combat && modes.is_empty(),
         modes,
         mod_settings,
@@ -825,10 +834,11 @@ pub(crate) fn reset_mode_client_state(
     }
 }
 
-/// Reads which switchable modes are on and publishes them on the UI data
-/// bus, in `ActiveCombatModes` and in `ActiveModeCapabilities`. The bus
-/// says whether an active mode provides KOTOR's HUD and KOTOR's controls,
-/// and which mod provides the HUD (`ui::bus::UiDataBus::populate_mode_parts`).
+/// Reads which switchable and built-in modes are active and publishes them on
+/// the UI data bus, in `ActiveCombatModes` and in `ActiveModeCapabilities`.
+/// The bus says whether an active mode provides KOTOR's HUD and KOTOR's
+/// controls, and which mod provides the HUD
+/// (`ui::bus::UiDataBus::populate_mode_parts`).
 fn publish_modes(
     presented: Option<Res<PresentedSnapshot>>,
     inputs: Option<Res<crate::settings::ActiveModInputs>>,
