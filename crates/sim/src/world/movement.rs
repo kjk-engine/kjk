@@ -362,10 +362,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mut mod_components, modes): (
+    (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
+        Res<sim_world::SaberMoveHooks>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
     ),
@@ -1272,6 +1273,10 @@ pub(super) fn move_actors(
                     || (duels && mine_other.party && their_side.party)
             })
         };
+        let stage_plugins = level.0.stage_plugins();
+        let action_motion = stage_plugins
+            .iter()
+            .find_map(|plugin| plugin.action_motion());
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
             kit: &kit,
@@ -1287,13 +1292,14 @@ pub(super) fn move_actors(
             targeted,
             id: id.0,
             moves: crate::hooks::MoveSite {
-                hooks: &hooks.saber_move,
+                hooks: &saber_move_hooks.hooks,
                 styles: level.0.styles(),
                 unlocks: level.0.style_unlocks(),
-                input_ranges: &hooks.input_ranges,
-                components: Some(&mod_components),
+                input_ranges: &saber_move_hooks.input_ranges,
+                components: Some(&*mod_components),
             },
             motion_out,
+            action: action_motion,
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.

@@ -216,7 +216,7 @@ crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (
 crates/sim_world/src/combat/pace.rs ALL  # every stage of a charge in wire order, a list (an enum's values)
 crates/sim/src/combat/pace.rs BACK  # an index into Pace::holds
 crates/sim/src/combat/pace.rs CENTRE  # an index into Pace::holds
-crates/sim/src/combat/pace.rs FENCER  # the game's rank number of a fencer
+crates/sim_world/src/combat/pace.rs FENCER  # the game's rank number of a fencer
 crates/sim/src/combat/pace.rs FORWARD  # an index into Pace::holds
 crates/sim/src/combat/pace.rs LEFT  # an index into Pace::holds
 crates/sim/src/combat/pace.rs LIEUTENANT  # the game's rank number of a lieutenant
@@ -229,9 +229,9 @@ crates/sim/src/combat/rounds.rs CLASSES  # table width: combatanimations.2da's c
 crates/sim/src/combat/rounds.rs CREATURE  # weapon class number: a creature model's
 crates/sim/src/combat/rounds.rs HALF_ROUND_MS  # derived (half of the round)
 crates/sim/src/combat/rounds.rs UNARMED  # weapon class number: bare hands
-crates/sim/src/combat/saber/blades.rs SABERS  # the skeleton data's saber names (the host loads them by these)
-crates/sim/src/combat/saber/blades.rs SINGLE  # an index into SABERS
-crates/sim/src/combat/saber/blades.rs STAFF  # an index into SABERS
+crates/sim_world/src/saber/blades.rs SABERS  # the skeleton data's saber names (the host loads them by these)
+crates/sim_world/src/saber/blades.rs SINGLE  # an index into SABERS
+crates/sim_world/src/saber/blades.rs STAFF  # an index into SABERS
 crates/sim_world/src/saber/rules.rs ALL  # every saber rules value in number order, a list (an enum's values)
 crates/sim_world/src/saber/grace.rs HELD  # a buffer size: the held hits' slots, in the snapshot
 crates/sim/src/combat/saber/lock.rs ENDS  # a table of the five ends of a new lock block, in list order (an enum's values)
@@ -516,7 +516,7 @@ crates/sim_world/src/motion.rs SABER_ON  # bit flag: a step's events
 crates/sim_world/src/motion.rs STEP  # bit flag: a step's events
 crates/sim/src/motion/mod.rs TOUCH_LIMIT  # a buffer's size: the most entities one step records as touched
 crates/sim_world/src/motion.rs USE_SPENT  # bit flag: motion_flags
-crates/sim/src/motion/saber.rs FROM_QUADRANT  # a table of moves: what a creature swings from each quadrant (game facts)
+crates/combat_action/src/motion/saber.rs FROM_QUADRANT  # a table of moves: what a creature swings from each quadrant (game facts)
 crates/sim/src/motion/slide.rs CLEAR  # the slide's slack along a plane; no playtester feels it
 crates/sim/src/motion/slide.rs PLANE_LIMIT  # the slide's bookkeeping: planes one sweep turns along
 crates/sim/src/motion/slide.rs PUSH_OFF  # a hair off a plane so the next trace does not graze it; no playtester feels it

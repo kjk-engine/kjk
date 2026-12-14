@@ -10107,6 +10107,7 @@ fn dir_index_follows_links() {
 /// The stance sets' sim rules on the made-up skeleton (`kjk sim probes --only "stance sets"`).
 #[test]
 fn stance_sets_sim() {
+    approved_tests::init_stage_plugins();
     let failed: Vec<String> = sim::trace::stance_probes::probes()
         .into_iter()
         .filter_map(|(name, found)| found.err().map(|why| format!("{name}: {why}")))

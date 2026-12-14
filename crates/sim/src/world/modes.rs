@@ -1347,11 +1347,24 @@ fn seat_body(rows: &[PausedRow], seat: Seat) -> Option<SimId> {
 /// replaces it, and expires finished replicated combat exchanges.
 pub(super) fn pre_combat_reset(
     clock: Res<Clock>,
+    saber_move_hooks: Res<sim_world::SaberMoveHooks>,
+    mod_components: Res<crate::components::ModComponentTables>,
+    mut move_components: ResMut<sim_world::MoveComponents>,
     mut spent: ResMut<super::scripts::Spent>,
     mut active_exchanges: ResMut<super::ground_nav::ActiveCombatExchanges>,
 ) {
     spent.0.clear();
     active_exchanges.prune_expired(clock.time_ms);
+    if !saber_move_hooks.hooks.is_empty() {
+        let mod_indices: std::collections::BTreeSet<u32> = saber_move_hooks
+            .hooks
+            .keys()
+            .map(|key| key.mod_index)
+            .collect();
+        mod_components.fill_move_components(&mod_indices, &mut move_components);
+    } else {
+        move_components.clear();
+    }
 }
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches

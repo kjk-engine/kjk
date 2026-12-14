@@ -65,3 +65,14 @@ impl Grapple {
         })
     }
 }
+
+/// Returns the grapple finisher selected by movement keys, or `None` without a key.
+#[inline]
+pub fn keyed_finisher(forward: i8, right: i8) -> Option<u8> {
+    match (forward.signum(), right.signum()) {
+        (0, 0) => None,
+        (-1, 0) => Some(3),
+        (_, 0) => Some(1),
+        _ => Some(2),
+    }
+}

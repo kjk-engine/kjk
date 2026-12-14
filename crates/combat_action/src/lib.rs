@@ -33,4 +33,8 @@ impl StagePlugin for CombatActionPlugin {
         strikes::on_mode_switch_cleanup(world);
         grapples::on_mode_switch_cleanup(world);
     }
+
+    fn action_motion(&self) -> Option<&dyn sim_world::ActionMotion> {
+        Some(&motion::ActionMotionDriver)
+    }
 }

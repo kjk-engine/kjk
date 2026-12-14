@@ -205,6 +205,12 @@ pub struct Keys {
     pub kick: bool,
 }
 
+/// Rank number of a fencer in Jedi Academy blade pacing.
+pub const FENCER: u8 = 3;
+
+/// Blade pacing rank configured in the rulebook.
+pub const RANK: u8 = ::rules::ai::blades::RANK;
+
 /// A blade wielder's pacing timers and aggression.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Pace {

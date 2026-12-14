@@ -1,101 +1,24 @@
 //! The blade's step: what one movement step does with a lightsaber or a
 //! melee weapon in hand.
-//!
-//! Each step the blade settles its style and the style button, waits out a
-//! knockdown, a roll, a lock or a kick, lights or puts away, throws, reacts
-//! to whatever the server said it blocked or bounced off, starts a change
-//! of weapons or a kata, and then picks the next move of its chain: the
-//! keys' swing (with the specials the keys and the body's state call for),
-//! a creature's own choice, or the move the table chains to. Setting a move
-//! picks the style's animation, the parts it plays on and its speed.
-//!
-//! The draws (the synced rolls a creature's choices and the chain tests
-//! make) come from the arms' stream, in a fixed order the sim's bits
-//! depend on.
 
 use collision::Contents;
 
-use super::anim::{
+use sim_world::combat::fighter::keep_out;
+use sim_world::input::{buttons, holds};
+use sim_world::math::{self, Vec3};
+use sim_world::motion::anim::{
     Parts, is_flip, is_jump, is_kata, is_kick, is_knockdown, is_leap, is_lit_stance, is_run,
-    is_slope_stance, is_special_move, is_spin, play_flags, roll_playing, single_transition,
-    standing,
+    is_slope_stance, is_special_move, is_spin, play_flags, roll_playing, standing,
 };
-use super::weapon::{Arms, Other, keep_out};
-use super::{Anim, Ground, Move, events, motion_flags};
-use crate::combat::pace;
-use crate::combat::saber::duel::{self, meter};
-use crate::combat::saber::moves::{self as table, Quad};
-use crate::combat::saber::{
-    Blade, Blocked, Change, Hold, Kit, Move as SaberMove, Style, Thrown, TransitionPace, power,
-    throw,
-};
-use crate::input::{buttons, holds};
-use crate::math::{self, Vec3};
+use sim_world::motion::{Anim, Arms, Ground, Other, events, motion_flags};
+use sim_world::saber::duel;
+use sim_world::saber::moves::{self as table, Quad};
+use sim_world::saber::{Blade, Blocked, Change, Hold, Move as SaberMove, Style, Thrown, throw};
+
+use super::Step;
 
 use Anim::*;
 use SaberMove::*;
-
-pub(crate) fn play_speed_with_rules(
-    style: Option<Style>,
-    anim: Anim,
-    rules: &rules::RuleBook,
-) -> f32 {
-    if !single_transition(anim) {
-        return 1.0;
-    }
-    match style.map(Style::spec) {
-        Some(spec) => match spec.transition_pace {
-            TransitionPace::Fast => rules.saber_moves.styles.fast_transitions,
-            TransitionPace::Strong => rules.saber_moves.styles.strong_transitions,
-            TransitionPace::Normal => 1.0,
-        },
-        None => 1.0,
-    }
-}
-
-/// How fast a move plays: its own pace, Flurry's (`flurry_speed`) and,
-/// under the Advanced rules (when `duel` is given), the pace those rules
-/// add.
-#[cfg(feature = "probes")]
-pub(crate) fn move_speed(
-    duel: Option<&duel::Duel>,
-    kit: &Kit,
-    style: Option<Style>,
-    anim: Anim,
-    next: SaberMove,
-    now: u64,
-) -> f32 {
-    move_speed_with_rules(duel, kit, style, anim, next, now, &rules::DEFAULTS)
-}
-
-pub(crate) fn move_speed_with_rules(
-    duel: Option<&duel::Duel>,
-    kit: &Kit,
-    style: Option<Style>,
-    anim: Anim,
-    next: SaberMove,
-    now: u64,
-    rules: &rules::RuleBook,
-) -> f32 {
-    play_speed_with_rules(style, anim, rules)
-        * flurry_speed(kit, style, next, rules)
-        * duel.map_or(1.0, |d| {
-            duel::play_speed_with_rules(d, style, next, now, rules)
-        })
-}
-
-/// How much faster Flurry plays `next` in `style` (`Kit::attack_speed`):
-/// the moves that wind up a swing and the moves between swings. The swing
-/// itself keeps its pace, so its blade cuts as it always does, and blocks,
-/// parries, bounces and locks keep theirs, so a defender's windows are as
-/// they were.
-fn flurry_speed(kit: &Kit, style: Option<Style>, next: SaberMove, rules: &rules::RuleBook) -> f32 {
-    let swinging = next.start() || next.transition() || next.ret();
-    match style {
-        Some(style) if swinging => f32::from(kit.attack_speed_with_rules(style, rules)) / 1000.0,
-        _ => 1.0,
-    }
-}
 
 /// The style's animation of a move: the table's, moved to the style's
 /// group where the style has its own.
@@ -210,7 +133,7 @@ pub(super) enum Way {
     Left,
 }
 
-impl Move<'_, '_> {
+impl Step<'_, '_> {
     // --- Small helpers ------------------------------------------------------
 
     pub(super) fn attack_held(&self) -> bool {
@@ -258,9 +181,9 @@ impl Move<'_, '_> {
     /// fighter under the Advanced rules, in Stamina: `percent` of its
     /// maximum (`standing::special_cost`).
     fn stamina_cost(&self, arms: &Arms, percent: u16) -> i32 {
-        duel::standing::special_cost(
+        duel::special_cost(
             i32::from(percent),
-            duel::standing::cap_with_rules(arms.kit.level, self.rules),
+            duel::cap_with_rules(arms.kit.level, self.rules),
         )
     }
 
@@ -269,8 +192,8 @@ impl Move<'_, '_> {
     /// Academy's rules from its pool. When not, the no-power event.
     fn affords(&mut self, arms: &Arms, percent: u16) -> bool {
         let enough = if arms.rules.block_points() {
-            duel::standing::may_start_special_with_rules(
-                meter::meter(arms.fighter),
+            duel::may_start_special_with_rules(
+                duel::meter(arms.fighter),
                 self.stamina_cost(arms, percent),
                 self.rules,
             )
@@ -287,8 +210,8 @@ impl Move<'_, '_> {
 
     fn pay(&self, arms: &mut Arms, percent: u16) {
         if arms.rules.block_points() {
-            let cap = duel::standing::cap_with_rules(arms.kit.level, self.rules);
-            meter::spend(arms.fighter, self.stamina_cost(arms, percent), cap);
+            let cap = duel::cap_with_rules(arms.kit.level, self.rules);
+            duel::spend(arms.fighter, self.stamina_cost(arms, percent), cap);
         } else if let Some(cost) = arms.kit.cost_with_rules(percent, self.rules) {
             arms.fighter.fp = (arms.fighter.fp - cost).max(0);
         }
@@ -362,7 +285,8 @@ impl Move<'_, '_> {
         let (ahead, _, _) = self.flat_view();
         self.ps.velocity = math::scale(ahead, forward);
         self.ps.velocity[2] = up;
-        self.set_jump_start(self.ps.origin[2]);
+        let z = self.0.ps.origin[2];
+        self.set_jump_start(z);
         self.ps.events |= events::JUMP;
         self.cmd.up = 0;
     }
@@ -407,7 +331,7 @@ impl Move<'_, '_> {
             arms.fighter.saber.current_move = NONE;
             return;
         }
-        if power::final_break(self.ps.torso.anim) && self.ps.torso.timer > 0 {
+        if sim_world::saber::final_break(self.ps.torso.anim) && self.ps.torso.timer > 0 {
             return;
         }
         if is_kick(self.ps.legs.anim) || is_kick(self.ps.torso.anim) {
@@ -458,10 +382,11 @@ impl Move<'_, '_> {
                 let anim = if forward_gait(legs) {
                     legs
                 } else {
-                    Self::blade_stance(&arms.fighter.saber, pair)
+                    sim_world::motion::blade_stance(&arms.fighter.saber, pair)
                 };
-                self.animator
-                    .play(self.ps, Parts::UPPER, anim, play_flags::WHEN_FREE);
+                self.0
+                    .animator
+                    .play(self.0.ps, Parts::UPPER, anim, play_flags::WHEN_FREE);
             }
             Change::None => {}
         }
@@ -509,7 +434,7 @@ impl Move<'_, '_> {
     /// (`duel::can_hold`), its blade drawn for it; attack pressed with it
     /// aims the block, the press opening the perfect window (`duel::window`
     /// as long as the blocker's Reflex save makes it,
-    /// `duel::standing::window_ms`), and never swings. The window stays
+    /// `duel::window_ms`), and never swings. The window stays
     /// open for its full length after attack is let go, until the block
     /// ends. A new press opens a new full window. Held
     /// while running, without walk or attack, it blocks only with the
@@ -537,7 +462,7 @@ impl Move<'_, '_> {
             || self.cmd.buttons & others != 0;
         let hold = duel::Hold {
             blade: saber.thrown.is_none(),
-            meter: meter::meter(fighter),
+            meter: duel::meter(fighter),
             on_ground: self.on_ground(),
             busy,
         };
@@ -562,19 +487,19 @@ impl Move<'_, '_> {
         // press costs nothing.
         let over = !valid || pressed || (now >= state.perfect_until && !attack);
         if state.perfect_until != 0 && over {
-            let cap = duel::standing::cap_with_rules(arms.kit.level, self.rules);
-            meter::spend(arms.fighter, self.rules.duel.perfect.miss_cost, cap);
+            let cap = duel::cap_with_rules(arms.kit.level, self.rules);
+            duel::spend(arms.fighter, self.rules.duel.perfect.miss_cost, cap);
             arms.fighter.saber.duel.perfect_until = 0;
         }
         let state = &mut arms.fighter.saber.duel;
         if pressed {
-            let mut window = duel::standing::window_ms_with_rules(
+            let mut window = duel::standing_window_ms_with_rules(
                 duel::window_with_rules(self.rules),
                 arms.kit.reflex,
                 self.rules,
             );
             if arms.targeted {
-                window = duel::aim::window_ms_with_rules(window, self.rules);
+                window = duel::aim_window_ms_with_rules(window, self.rules);
             }
             state.perfect_until = now + window;
             state.aimed_at = now;
@@ -745,8 +670,8 @@ impl Move<'_, '_> {
                 && !saber.second_off
                 && (self.attack_held() || !guiding_torso(self.ps.torso.anim));
             if !fighting_on {
-                self.animator.play(
-                    self.ps,
+                self.0.animator.play(
+                    self.0.ps,
                     Parts::UPPER,
                     BOTH_SABERPULL,
                     play_flags::OVER_ANY | play_flags::HOLD_FULL,
@@ -830,7 +755,7 @@ impl Move<'_, '_> {
             return false;
         };
         let fighter = &*arms.fighter;
-        let power = throw::by_power(&self.cmd) && self.cmd.force == known.row;
+        let power = throw::by_power(self.cmd) && self.cmd.force == known.row;
         let alternate = self.alternate_held()
             && if arms.rules.duel_kicks() {
                 blade.saber && !self.attack_held()
@@ -880,11 +805,11 @@ impl Move<'_, '_> {
     }
 
     /// Whether `arms` has the Stamina to start a kick. Under the duel modes
-    /// it needs `kicks::USES` (`meter::can_kick`). Under JA's rules a kick
+    /// it needs `kicks::USES` (`duel::can_kick`). Under JA's rules a kick
     /// needs none.
     fn kick_affordable(&self, arms: &Arms) -> bool {
         !arms.rules.block_points()
-            || meter::can_kick_with_rules(i32::from(arms.fighter.saber.duel.points), self.rules)
+            || duel::can_kick_with_rules(i32::from(arms.fighter.saber.duel.points), self.rules)
     }
 
     /// Bare-handed air kick: uses `duel.kicks.bare_air_above` so a normal
@@ -1130,8 +1055,8 @@ impl Move<'_, '_> {
         if both_legs && self.ps.torso.anim == table_anim {
             // Only the table's animation, not the style's (a kept quirk,
             // COMMON.md).
-            self.animator.play(
-                self.ps,
+            self.0.animator.play(
+                self.0.ps,
                 Parts::LOWER,
                 table_anim,
                 play_flags::OVER_ANY | play_flags::HOLD_FULL,
@@ -1524,7 +1449,7 @@ impl Move<'_, '_> {
             return true;
         }
         matches!(style, Some(Style::Fast | Style::Tavion))
-            && pace::RANK >= pace::FENCER
+            && sim_world::combat::pace::RANK >= sim_world::combat::pace::FENCER
             && Self::roll(arms, 0, 1) != 0
     }
 
@@ -1659,7 +1584,7 @@ impl Move<'_, '_> {
         }
 
         let pair = arms.kit.forced_style(arms.fighter.hand) == Some(Style::Dual);
-        let stance = Self::blade_stance(&arms.fighter.saber, pair);
+        let stance = sim_world::motion::blade_stance(&arms.fighter.saber, pair);
         let legs = self.ps.legs.anim;
         if is_lit_stance(anim) || anim == BOTH_STAND1 {
             let still_legs = standing(legs)
@@ -1694,8 +1619,15 @@ impl Move<'_, '_> {
             .rules
             .block_points()
             .then_some(&arms.fighter.saber.duel);
-        let speed =
-            move_speed_with_rules(duel, arms.kit, style, anim, next, self.time_ms, self.rules);
+        let speed = sim_world::motion::move_speed_with_rules(
+            duel,
+            arms.kit,
+            style,
+            anim,
+            next,
+            self.time_ms,
+            self.rules,
+        );
         // A mod style or a move hook stretches the swing: the start that
         // winds it up and the attack itself (`hooks::MoveSite`). A move at
         // speed `s` is held for `2 - s` of its frames (`move_hold_ms`), so
@@ -1716,7 +1648,7 @@ impl Move<'_, '_> {
             Some(moves) => 2.0 - moves.swing_time_permille as f32 / 1000.0 * (2.0 - speed),
             None => speed,
         };
-        self.animator.play_at(self.ps, parts, anim, set, speed);
+        self.0.animator.play_at(self.0.ps, parts, anim, set, speed);
         if parts != Parts::LOWER
             && matches!(self.ps.legs.anim, BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT)
             && self.ps.legs.timer > self.ps.torso.timer
@@ -1740,10 +1672,10 @@ impl Move<'_, '_> {
             arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(self.ps.torso.timer);
         }
         if arms.rules.block_points() {
-            let cap = duel::standing::cap_with_rules(arms.kit.level, self.rules);
-            meter::started_with_rules(arms.fighter, current, next, cap, self.rules);
+            let cap = duel::cap_with_rules(arms.kit.level, self.rules);
+            duel::started_with_rules(arms.fighter, current, next, cap, self.rules);
             if !arms.keyed {
-                meter::creature_blocked_with_rules(
+                duel::creature_blocked_with_rules(
                     arms.fighter,
                     style,
                     current,
@@ -1757,7 +1689,7 @@ impl Move<'_, '_> {
                 state.fake = false;
             }
             if next.attack() || next.idle() {
-                state.pace = duel::Pace::Own;
+                state.pace = sim_world::saber::DuelPace::Own;
             }
         }
         let saber = &mut arms.fighter.saber;

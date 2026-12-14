@@ -78,6 +78,14 @@ pub struct Id(pub SimId);
 #[derive(Component)]
 pub struct Avatar(pub Seat);
 
+/// A seat's own character while the seat plays another body.
+#[derive(Component)]
+pub struct Benched(pub Seat);
+
+/// Disabling component for a benched character currently out of the area.
+#[derive(Component)]
+pub struct Away;
+
 /// Where a module object stands (metres).
 #[derive(Component)]
 pub struct Placed(pub [f32; 3]);

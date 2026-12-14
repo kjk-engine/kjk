@@ -67,7 +67,6 @@ use crate::script::effects::Hold;
 #[cfg(feature = "probes")]
 pub mod destroy_probes;
 pub mod falls;
-mod feat_styles;
 #[cfg(feature = "probes")]
 pub mod feats;
 #[cfg(feature = "probes")]
@@ -449,20 +448,7 @@ pub(super) struct Driven(pub Vec<SimId>);
 
 use sim_world::TorsoSent;
 
-/// A seat's own character while the seat plays another (`switch`: the
-/// creature `SwitchPlayerCharacter` named): no `Avatar`, out of the party,
-/// still the snapshot's avatar (`Kind::Avatar`). A world restored from a
-/// snapshot benches an avatar whose seat drives a creature.
-#[derive(Component)]
-struct Benched(Seat);
-
-/// A benched character out of the area too, where its game takes it out
-/// (`switch::leaves_area`: TSL's executable deletes the player's creature
-/// then). A disabling component (`SimWorld::from_snapshot`): no query finds
-/// it but one that names it, so nothing moves, meets, sees or hits it, and
-/// the view does not draw it (`Snapshot::away`).
-#[derive(Component)]
-struct Away;
+use sim_world::{Away, Benched};
 
 #[derive(Component)]
 struct Wanderer {
@@ -1478,6 +1464,37 @@ impl SimWorld {
             input.iter().map(|(seat, command)| (seat, *command)),
             input.views(),
         );
+        let mut needs_instance_names = false;
+        {
+            let mut actions = self.world.resource_mut::<sim_world::SeatActions>();
+            actions.0.clear();
+            for &(seat, ref action) in input.actions() {
+                match *action {
+                    Action::PickStance { whom, set } => {
+                        if set == 0 {
+                            needs_instance_names = true;
+                        }
+                        actions
+                            .0
+                            .push((seat, sim_world::CombatAction::PickStance { whom, set }));
+                    }
+                    Action::Feat { hand, line } => {
+                        actions
+                            .0
+                            .push((seat, sim_world::CombatAction::Feat { hand, line }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if needs_instance_names {
+            let names = self
+                .world
+                .resource::<Module>()
+                .instances
+                .to_instance_names();
+            *self.world.resource_mut::<sim_world::InstanceNames>() = names;
+        }
         let tracked = !self
             .world
             .resource::<crate::components::ModComponentTables>()
