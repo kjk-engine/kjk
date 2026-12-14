@@ -14,11 +14,11 @@ use super::duels::play;
 use crate::Seat;
 use crate::combat::Missile;
 use crate::combat::pace::{
-    Approach, Arms, BACKING_MS, Breaker, Charge, Dice, Ending, Keys, Pace as Pacing, Reaction,
-    Sight, Special, TIP, Tier, WALK_WITHIN, Way, ai_may_special, aimed_at, approach_gun,
-    bolt_headed_at, bolt_incoming, breaker, chain_limit, ending, found_tier, guard_delay_ms,
-    guard_is_down, hit_lock_ms, holds_for_bolts, is_boss_tag, may_charge, moving_away,
-    power_allowed, react, specials, tier, walks,
+    Approach, Arms, BACKING_MS, Breaker, Charge, Dice, Ending, Keys, Pace as Pacing,
+    PaceSimExt as _, PaceWire as _, Reaction, Sight, Special, TIP, Tier, WALK_WITHIN, Way,
+    ai_may_special, aimed_at, approach_gun, bolt_headed_at, bolt_incoming, breaker, chain_limit,
+    ending, found_tier, guard_delay_ms, guard_is_down, hit_lock_ms, holds_for_bolts, is_boss_tag,
+    may_charge, moving_away, power_allowed, react, specials, tier, walks,
 };
 use crate::combat::saber::duel::exchange;
 use crate::combat::saber::duel::standing::{cap, may_start_special, special_cost};

@@ -19,7 +19,7 @@ use bevy_ecs::prelude::*;
 use super::{Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet};
 use super::{Inputs, Static, containers, in_party, party, sheet_of};
 use crate::action::Action;
-use crate::combat::fighter::{Fighter, Revive};
+use crate::combat::fighter::{Fighter, FighterSimExt as _, Revive};
 use crate::combat::sheet::{races, skills};
 use crate::input::{Seat, TickInput, buttons};
 use crate::math::{self, scale};

@@ -12,14 +12,19 @@ pub mod location;
 pub mod math;
 pub mod motion;
 pub mod muzzle;
+pub mod object;
 pub mod saber;
 pub mod skeleton;
 pub mod stages;
 pub mod stances;
 pub mod step;
+pub mod walk;
 
 pub use bulk::Bulk;
-pub use combat::{Bash, Battering, Bolt, Hit, Hits, Missile, PlayerSheet, Sheet, Struck, Weapon};
+pub use combat::{
+    Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
+    Weapon,
+};
 pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use location::{Location, locate, locate_with_rules};
 pub use motion::{MotionState, Player};
@@ -27,9 +32,44 @@ pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
+pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, Style};
 pub use stages::{Phase, Stage, StagePlugin, StageSet};
 pub use step::{
     Avatar, BODY, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps, StepReason,
     Streams, humanoid_space, humanoid_space_with_rules,
 };
+
+pub(crate) fn write_fixed<T>(
+    out: &mut sim_core::wire::Writer,
+    value: Option<&T>,
+    blank: &T,
+    write: fn(&T, &mut sim_core::wire::Writer),
+) {
+    match value {
+        Some(value) => {
+            out.u8(1);
+            write(value, out);
+        }
+        None => {
+            out.u8(0);
+            write(blank, out);
+        }
+    }
+}
+
+pub(crate) fn read_fixed<T: PartialEq>(
+    input: &mut sim_core::wire::ByteReader<'_>,
+    blank: &T,
+    read: fn(&mut sim_core::wire::ByteReader<'_>) -> Result<T, sim_core::wire::DecodeError>,
+    what: &'static str,
+) -> Result<Option<T>, sim_core::wire::DecodeError> {
+    let at = input.at();
+    let flag = input.u8()?;
+    let value = read(input)?;
+    match flag {
+        0 if value == *blank => Ok(None),
+        1 => Ok(Some(value)),
+        _ => Err(input.invalid(what, at)),
+    }
+}

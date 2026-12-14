@@ -3,6 +3,7 @@
 use super::super::SimWorld;
 use super::super::drivers::probes::{party_world, poke, run, scripts_of};
 use crate::combat::Fighter;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::input::Seat;
 use crate::motion::MotionState;
 use crate::probe::{Checks, check};

@@ -11,8 +11,8 @@
 //! breaks free (`Step::break_free`).
 
 use crate::combat::sheet::{Ability, Sheet, feats};
-use crate::snapshot::SimId;
-use crate::wire::{DecodeError, Reader, Writer};
+
+pub use sim_world::combat::grab::Grapple;
 
 /// Fortitude save DC for a bare-handed grab: `10 + level / 2 + STR modifier +
 /// Unarmed Specialist ranks`.
@@ -45,73 +45,6 @@ pub fn grab_resisted_with_rules(
     };
     let save = i64::from(target.save(0)) - i64::from(penalty);
     d20 + save >= i64::from(grab_save_dc(attacker))
-}
-
-/// One side of a grapple: who holds or is held, which finisher plays
-/// (1 to 3), whether this is the grabber, when (sim ms) the finisher began,
-/// how many of its blows have landed, whether a blow would have killed the
-/// victim (its death waits for the finisher to let it go), whether the
-/// victim has been thrown and flies (the third finisher's end), and whether
-/// this grab uses the full finisher damage cap (vs. healthy clinch).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Grapple {
-    pub partner: SimId,
-    pub finisher: u8,
-    pub grabber: bool,
-    pub since: u64,
-    pub blows: u8,
-    pub dead: bool,
-    pub flying: bool,
-    pub finisher_cap: bool,
-}
-
-impl Grapple {
-    /// The blank a fighter in no grapple writes in its place.
-    pub(crate) const BLANK: Grapple = Grapple {
-        partner: SimId(0),
-        finisher: 0,
-        grabber: false,
-        since: 0,
-        blows: 0,
-        dead: false,
-        flying: false,
-        finisher_cap: false,
-    };
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u32(self.partner.0);
-        out.u8(self.finisher);
-        out.u8(u8::from(self.grabber)
-            | u8::from(self.dead) << 1
-            | u8::from(self.flying) << 2
-            | u8::from(self.finisher_cap) << 3);
-        out.u64(self.since);
-        out.u8(self.blows);
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Grapple, DecodeError> {
-        let partner = SimId(input.u32()?);
-        let at = input.at();
-        let finisher = input.u8()?;
-        if finisher > 3 {
-            return Err(input.invalid("grapple finisher", at));
-        }
-        let at = input.at();
-        let flags = input.u8()?;
-        if flags > 0b1111 {
-            return Err(input.invalid("grapple flags", at));
-        }
-        Ok(Grapple {
-            partner,
-            finisher,
-            grabber: flags & 1 != 0,
-            dead: flags & 2 != 0,
-            flying: flags & 4 != 0,
-            finisher_cap: flags & 8 != 0,
-            since: input.u64()?,
-            blows: input.u8()?,
-        })
-    }
 }
 
 #[cfg(feature = "probes")]

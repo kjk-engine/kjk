@@ -38,6 +38,8 @@ pub mod items;
 pub mod journal;
 pub mod levelling;
 mod locks;
+
+use crate::module::ObjectDataSimExt as _;
 mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).

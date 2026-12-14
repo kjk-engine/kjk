@@ -29,6 +29,7 @@ use sim::module::{Body, ModuleData, ObjectData, ObjectKind, Placement, Spot as M
 use sim::motion::{self, Anim, AnimTable, Ground, MotionState, motion_flags};
 use sim::script::actions::{Action as ScriptAction, Target as ScriptTarget};
 use sim::script::{Library, MoveRates, Talents};
+use sim::walk::WalkerExt as _;
 use sim::walk::{LinkPhase, Walker, WithLinks};
 use sim::{
     Command, Level, LocomotionMode, Recorder, Recording, Seat, SimId, SimWorld, Snapshot,

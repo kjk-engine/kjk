@@ -42,7 +42,7 @@ pub use sim_world::combat::damage::{
     Second, Source, Taken, WHOLE_CADENCE_MS, whole_cadence_ms,
 };
 
-use crate::combat::fighter::{Event, Fighter, Life, Location, Outcome};
+use crate::combat::fighter::{Event, Fighter, FighterSimExt as _, Life, Location, Outcome};
 use crate::combat::forms;
 use crate::combat::gear::{Caps, Roll, immunity};
 use crate::combat::grenades;

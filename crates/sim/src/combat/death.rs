@@ -21,11 +21,7 @@ use crate::combat::idle::Acting;
 use crate::motion::Anim;
 use crate::rng::SimRng;
 
-/// The dying clip a death in place plays (`Acting::animation`):
-/// `animations.2da` row 80, `die`, as the views number the engine's clips
-/// (10 000 and the row). The views hold its last frame: the body lies as
-/// it ends.
-pub const DIE: u16 = 10_080;
+pub use sim_world::combat::idle::DIE;
 
 /// Whether a death by `source` is one KOTOR stages (`scene`: the blow
 /// falls in a scene, `scene::Held::scene`). An explosion's is not, by the

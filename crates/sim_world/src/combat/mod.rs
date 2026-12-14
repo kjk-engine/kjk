@@ -1,21 +1,34 @@
 //! Shared combat data types and deterministic leaf helpers below `sim`.
 
+pub mod ai;
 pub mod bar;
 pub mod damage;
+pub mod effects;
+pub mod fighter;
+pub mod force;
 pub mod gear;
+pub mod gesture;
+pub mod grab;
 pub mod grenades;
 pub mod hits;
+pub mod idle;
 pub mod items;
 pub mod missiles;
+pub mod pace;
 pub mod passive;
 pub mod picks;
 pub mod sheet;
 pub mod specials;
 pub mod spells;
+pub mod troop;
 
 pub use damage::{
     Assessed, Blow, FriendlyFire, Outcome, PreResolved, Relation, Resolved, Second, Source, Taken,
     Visual,
+};
+pub use fighter::{
+    Covert, EVENTS, Event, Fallen, Fighter, Fighting, Fists, HELD, Life, Look, Revive, Sheath,
+    Unarmed,
 };
 pub use hits::{Bash, Battering, Hit, Hits, Struck};
 pub use missiles::{Bolt, Held, Missile};

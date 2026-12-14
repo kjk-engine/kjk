@@ -21,7 +21,9 @@ use super::movement::{Gen, blocked_all};
 use super::record::{Record, Trace};
 use super::scenario::{Scenario, float, int, pairs};
 use crate::SimRng;
-use crate::combat::pace::{self, Arms as FoeArms, Dice, Keys, Pace, Sight, Tier};
+use crate::combat::pace::{
+    self, Arms as FoeArms, Dice, Keys, Pace, PaceSimExt as _, PaceWire as _, Sight, Tier,
+};
 use crate::combat::saber::throw::{Flight, Thrown};
 use crate::combat::saber::{
     Block, Change, Getup, Hand, Lock, Move, SaberState, Style, clash, defence, kick, lock, look,

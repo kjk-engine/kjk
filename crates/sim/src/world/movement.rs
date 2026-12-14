@@ -2,6 +2,7 @@
 //! moved (`move_actors`).
 
 use super::*;
+use crate::walk::WalkerExt as _;
 
 /// A player held in a conversation stands still and does nothing else:
 /// its command keeps where it looks, its selections and its answer, its

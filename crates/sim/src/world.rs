@@ -490,20 +490,7 @@ struct Lifetime {
 #[derive(Resource, Default)]
 struct Leaving(Vec<Departing>);
 
-/// An object of the area: its number among its instances, what changes
-/// about it, and its facts at hand (none for one made from a template the
-/// level lacks).
-#[derive(Component)]
-struct Object {
-    kind: ObjectKind,
-    index: u32,
-    state: ObjectState,
-    facts: Option<Arc<ObjectData>>,
-}
-
-/// A character's fight: players and creatures.
-#[derive(Component)]
-struct Fighting(Fighter);
+pub(crate) use sim_world::{Fighting, Object};
 
 /// What an on-hit property (`gear::Struck`) does to `fighter`, struck by
 /// `by` at `now`: holds as C11 holds the Force's (fear's ends on damage),

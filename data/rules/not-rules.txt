@@ -96,7 +96,7 @@ crates/sim/src/action.rs USE  # a player action's wire tag
 crates/sim/src/action.rs USE_ITEM  # a player action's wire tag
 crates/sim/src/action.rs WATCH  # a player action's wire tag
 crates/sim/src/action.rs SUB_SCREEN  # a player action's wire tag
-crates/sim/src/combat/ai.rs TASKS  # the tasks' wire order
+crates/sim_world/src/combat/ai.rs TASKS  # the tasks' wire order
 crates/sim_world/src/combat/bar.rs ALL  # table width: the FeatLine enum's variants
 crates/sim_world/src/combat/bar.rs DEVICE  # a device slot's wire tag
 crates/sim_world/src/combat/bar.rs EMPTY  # an empty slot's wire tag
@@ -106,53 +106,53 @@ crates/sim_world/src/combat/bar.rs MINE  # format bit index: preserves Contents:
 crates/sim/src/combat/bar.rs SHELVES  # table width: the Shelf enum's variants, in the wheel's order
 crates/sim_world/src/combat/bar.rs SLOTS  # the action bar's layout: its number of slots
 crates/sim_world/src/combat/damage.rs WHOLE_CADENCE_MS  # derived: the round over the pace
-crates/sim/src/combat/death.rs DIE  # animations.2da row 80 as the views number clips
+crates/sim_world/src/combat/idle.rs DIE  # animations.2da row 80 as the views number clips
 crates/sim/src/combat/death.rs BACK  # JA's back get-up and its first frame's head direction, measured on _humanoid
 crates/sim/src/combat/death.rs FRONT  # JA's front get-up and its first frame's head direction, measured on _humanoid
 crates/sim/src/combat/death.rs LYING  # where JA's deaths leave the body, measured on _humanoid
-crates/sim/src/combat/effects.rs ALL  # enum order for the wire encoding
-crates/sim/src/combat/effects.rs ALL_SAVES  # save index (all three), an id
-crates/sim/src/combat/effects.rs CHOKE  # a hold's state number
-crates/sim/src/combat/effects.rs CONFUSED  # TSL executable's state number
-crates/sim/src/combat/effects.rs CRUSH  # TSL executable's state number
-crates/sim/src/combat/effects.rs DAZED  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/effects.rs DROID_CONFUSED  # TSL executable's state number
-crates/sim/src/combat/effects.rs DROID_CONFUSION  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/effects.rs DROID_SCRAMBLE  # TSL executable's state number
-crates/sim/src/combat/effects.rs DROID_STUN  # TSL executable's state number
-crates/sim/src/combat/effects.rs ENTANGLE  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/effects.rs FORCE_SIGHT_VIDEO  # videoeffects.2da row
-crates/sim/src/combat/effects.rs FRIGHTENED  # TSL executable's state number
-crates/sim/src/combat/effects.rs HORRIFIED  # TSL executable's state number
-crates/sim/src/combat/effects.rs KNOCKDOWN  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/effects.rs LASTING_SLOTS  # buffer size (the snapshot's lasting-effect slots)
-crates/sim/src/combat/effects.rs MANDALORIAN_COURAGE  # feat.2da row (TSL's MANDALORIAN_COURAGE)
-crates/sim/src/combat/effects.rs MIND_TRICK  # TSL executable's state number
-crates/sim/src/combat/effects.rs PARALYZED  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs ALL  # enum order for the wire encoding
+crates/sim_world/src/combat/effects.rs ALL_SAVES  # save index (all three), an id
+crates/sim_world/src/combat/effects.rs CHOKE  # a hold's state number
+crates/sim_world/src/combat/effects.rs CONFUSED  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs CRUSH  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs DAZED  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/effects.rs DROID_CONFUSED  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs DROID_CONFUSION  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/effects.rs DROID_SCRAMBLE  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs DROID_STUN  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs ENTANGLE  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/effects.rs FORCE_SIGHT_VIDEO  # videoeffects.2da row
+crates/sim_world/src/combat/effects.rs FRIGHTENED  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs HORRIFIED  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs KNOCKDOWN  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/effects.rs LASTING_SLOTS  # buffer size (the snapshot's lasting-effect slots)
+crates/sim_world/src/combat/effects.rs MANDALORIAN_COURAGE  # feat.2da row (TSL's MANDALORIAN_COURAGE)
+crates/sim_world/src/combat/effects.rs MIND_TRICK  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs PARALYZED  # TSL executable's state number
 crates/sim/src/combat/effects.rs RESIST_TYPES  # damage type rows (type_rows), no number
-crates/sim/src/combat/effects.rs SLEEP  # TSL executable's state number
-crates/sim/src/combat/effects.rs STUNNED  # TSL executable's state number
-crates/sim/src/combat/effects.rs WHIRLWIND  # a hold's state number
+crates/sim_world/src/combat/effects.rs SLEEP  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs STUNNED  # TSL executable's state number
+crates/sim_world/src/combat/effects.rs WHIRLWIND  # a hold's state number
 crates/sim_world/src/location.rs ALL  # every Location, a list
-crates/sim/src/combat/fighter.rs COUNTS  # a snapshot field's width: the plain punches a punch chain's two bits count
-crates/sim/src/combat/fighter.rs EVENTS  # a snapshot ring's size
-crates/sim/src/combat/fighter.rs FINISHERS  # a table's size: the three finisher clips KOTOR 2 has for each unarmed style (`duel::fists::FINISHER_HIT_MS`)
-crates/sim/src/combat/fighter.rs STYLES  # a table's size: the three styles bare hands punch in (`Melee::fist_style`)
-crates/sim/src/combat/force.rs FEAR  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/fighter.rs COUNTS  # a snapshot field's width: the plain punches a punch chain's two bits count
+crates/sim_world/src/combat/fighter.rs EVENTS  # a snapshot ring's size
+crates/sim_world/src/combat/fighter.rs FINISHERS  # a table's size: the three finisher clips KOTOR 2 has for each unarmed style (`duel::fists::FINISHER_HIT_MS`)
+crates/sim_world/src/combat/fighter.rs STYLES  # a table's size: the three styles bare hands punch in (`Melee::fist_style`)
+crates/sim_world/src/combat/force.rs FEAR  # IMMUNITY_TYPE_* script constant
 crates/sim/src/combat/force.rs GESTURES  # enum order for the wire encoding
-crates/sim/src/combat/force.rs MIND_SPELLS  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/force.rs PARALYSIS  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/force.rs POISON  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/force.rs STREAMS  # storage size of a fighter's slice streams (snapshot layout)
+crates/sim_world/src/combat/force.rs MIND_SPELLS  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/force.rs PARALYSIS  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/force.rs POISON  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/force.rs STREAMS  # storage size of a fighter's slice streams (snapshot layout)
 crates/sim/src/combat/force.rs POWERS  # enum order for the wire encoding
 crates/sim/src/combat/force.rs PULL  # Command::force's id for JA's pull, beyond spells.2da's rows
-crates/sim/src/combat/force.rs SLEEP  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/force.rs STUN  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/force.rs TRAP  # IMMUNITY_TYPE_* script constant
-crates/sim/src/combat/gesture.rs LYING  # ANIMATION_LOOPING_* script constants: the loops a body lies in
-crates/sim/src/combat/gesture.rs LYING_ROWS  # animations.2da rows of the loops a body lies in
-crates/sim/src/combat/gesture.rs SITTING  # ANIMATION_LOOPING_* script constants: the loops a body sits in
-crates/sim/src/combat/gesture.rs SITTING_ROWS  # animations.2da rows of the loops a body sits in
+crates/sim_world/src/combat/force.rs SLEEP  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/force.rs STUN  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/force.rs TRAP  # IMMUNITY_TYPE_* script constant
+crates/sim_world/src/combat/gesture.rs LYING  # ANIMATION_LOOPING_* script constants: the loops a body lies in
+crates/sim_world/src/combat/gesture.rs LYING_ROWS  # animations.2da rows of the loops a body lies in
+crates/sim_world/src/combat/gesture.rs SITTING  # ANIMATION_LOOPING_* script constants: the loops a body sits in
+crates/sim_world/src/combat/gesture.rs SITTING_ROWS  # animations.2da rows of the loops a body sits in
 crates/combat_rules/src/forms.rs AFFINITY  # spells.2da row (a Form)
 crates/combat_rules/src/forms.rs ATARU  # spells.2da row (a Form)
 crates/combat_rules/src/forms.rs FOCUS  # spells.2da row (a Form)
@@ -201,9 +201,9 @@ crates/sim_world/src/combat/gear.rs VERSUS  # a snapshot array's size
 crates/sim_world/src/combat/gear.rs WALK_ONLY  # a bit flag
 crates/sim_world/src/combat/gear.rs WRIST_LAUNCHER  # a bit flag
 crates/sim/src/combat/gear.rs WILL  # a save's index
-crates/sim/src/combat/idle.rs FIRE_AND_FORGET  # the first fire-and-forget ANIMATION_* constant
+crates/sim_world/src/combat/idle.rs FIRE_AND_FORGET  # the first fire-and-forget ANIMATION_* constant
 crates/sim/src/combat/idle.rs IDLES  # a list of JA animations
-crates/sim/src/combat/idle.rs LOOPED_ROWS  # numbering: where looping animations.2da rows are numbered from
+crates/sim_world/src/combat/idle.rs LOOPED_ROWS  # numbering: where looping animations.2da rows are numbered from
 crates/sim_world/src/combat/items.rs ACTIVATE  # a script constant's number (ANIMATION_FIREFORGET_ACTIVATE)
 crates/sim_world/src/combat/items.rs ALL  # table width: the Shelf enum's variants
 crates/sim_world/src/combat/items.rs COLD  # a damageflags bit
@@ -213,7 +213,7 @@ crates/sim_world/src/combat/items.rs INJECT  # a script constant's number (ANIMA
 crates/sim/src/combat/items.rs REDRAW_BIT  # a bit flag in the snapshot's readied-grenade byte
 crates/sim_world/src/muzzle.rs AIM_STEP  # Command::aim's wire step
 crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (input axes)
-crates/sim/src/combat/pace.rs ALL  # every stage of a charge in wire order, a list (an enum's values)
+crates/sim_world/src/combat/pace.rs ALL  # every stage of a charge in wire order, a list (an enum's values)
 crates/sim/src/combat/pace.rs BACK  # an index into Pace::holds
 crates/sim/src/combat/pace.rs CENTRE  # an index into Pace::holds
 crates/sim/src/combat/pace.rs FENCER  # the game's rank number of a fencer
@@ -233,16 +233,16 @@ crates/sim/src/combat/saber/blades.rs SABERS  # the skeleton data's saber names 
 crates/sim/src/combat/saber/blades.rs SINGLE  # an index into SABERS
 crates/sim/src/combat/saber/blades.rs STAFF  # an index into SABERS
 crates/sim_world/src/saber/rules.rs ALL  # every saber rules value in number order, a list (an enum's values)
-crates/sim/src/combat/saber/grace.rs HELD  # a buffer size: the held hits' slots, in the snapshot
+crates/sim_world/src/saber/grace.rs HELD  # a buffer size: the held hits' slots, in the snapshot
 crates/sim/src/combat/saber/lock.rs ENDS  # a table of the five ends of a new lock block, in list order (an enum's values)
 crates/sim/src/combat/saber/lock.rs KINDS  # a table of the lock kinds (an enum's values)
 crates/sim/src/combat/saber/lock.rs NEVER_PLAYED  # a table of animation ids
 crates/sim/src/combat/saber/lock.rs PAIRS  # a table of the class pairs in the new locks' block order (the animation list's layout)
 crates/sim/src/combat/saber/lock.rs RISING  # a table of animation ids: the locks whose frame climbs to win (game facts)
 crates/sim/src/combat/saber/lock.rs SWING_RULES  # a table of the four swing rules that pick a lock (game facts: animations and kinds)
-crates/sim/src/combat/saber/look.rs PITCH  # an axis index
-crates/sim/src/combat/saber/look.rs ROLL  # an axis index
-crates/sim/src/combat/saber/look.rs YAW  # an axis index
+crates/sim_world/src/saber/look.rs PITCH  # an axis index
+crates/sim_world/src/saber/look.rs ROLL  # an axis index
+crates/sim_world/src/saber/look.rs YAW  # an axis index
 crates/sim_world/src/saber/duel.rs PART_MS  # the length of a part of the camera turn, which is one step at the sim's rate (rate::TICK_HZ)
 crates/sim/src/combat/saber/duel/exchange.rs NO_ODDS  # the blank a side whose swing no rule weighs carries, not a chance the game plays by
 crates/sim/src/combat/saber/duel/exchange.rs PLAIN_BLOCK_COST  # a unit: the factor of 1000 thousandths that leaves a block's cost as it is
@@ -253,7 +253,7 @@ crates/sim_world/src/saber/moves.rs BROKEN_PARRY_AT  # the quadrants of the brok
 crates/sim_world/src/saber/moves.rs GUARDS  # the five guard quadrants, in move order (the table's enumeration)
 crates/sim_world/src/saber/moves.rs RING  # the seven ring quadrants (an enum's values)
 crates/sim_world/src/saber/moves.rs SWINGS  # the seven swings' quadrants, in move order (the table's enumeration)
-crates/sim/src/combat/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
+crates/sim_world/src/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
 crates/sim_world/src/saber/throw.rs FLIGHTS  # a table of the flights (an enum's values, wire order)
 crates/combat_rules/src/rows.rs ALL  # every Ability, a list
 crates/combat_rules/src/rows.rs ASSASSIN_PROTOCOLS  # feat.2da row(s)
@@ -486,8 +486,8 @@ crates/sim/src/minigame/mod.rs RUN_SPAN  # an id block's span size
 crates/sim/src/minigame/rules.rs ALL  # the hooks' table
 crates/sim/src/minigame/rules.rs ENEMIES  # bit flag: a bullet's targets
 crates/sim/src/minigame/rules.rs PLAYER  # bit flag: a bullet's targets
-crates/sim/src/module.rs ALL  # every ObjectKind, an enum's list
-crates/sim/src/module.rs QUARTER_TURN  # geometry: from a model's turn to the way its +Y points
+crates/sim_world/src/object.rs ALL  # every ObjectKind, an enum's list
+crates/sim_world/src/object.rs QUARTER_TURN  # geometry: from a model's turn to the way its +Y points
 crates/sim_world/src/motion/anim.rs ANEW  # bit flag: how an animation is set
 crates/sim_world/src/motion/anim.rs HOLD_FULL  # bit flag: how an animation is set
 crates/sim_world/src/motion/anim.rs HOLD_MOVE  # bit flag: how an animation is set
@@ -575,7 +575,7 @@ crates/sim/src/script/dialogue/fixes.rs ENTRY_SUCCESS  # an entry's index in dan
 crates/sim/src/script/dialogue/fixes.rs PERSUADE_STRREF  # talk-table strref that identifies dan14_cutscene.dlg's persuade reply
 crates/sim/src/script/dialogue/fixes.rs REPLY_PERSUADE  # a reply's index in dan14_cutscene.dlg
 crates/sim/src/script/dialogue/fixes.rs REPLY_SILENT  # a reply's index in dan14_cutscene.dlg
-crates/sim/src/script/effects.rs ALL  # enum order for the wire encoding
+crates/sim_world/src/combat/force.rs ALL  # enum order for the wire encoding
 crates/sim/src/script/effects.rs GUARD  # animation code space offset, an id
 crates/sim/src/script/effects.rs HURT  # animation code space offset, an id
 crates/sim/src/script/effects.rs MOST  # buffer size (weapondischarge.2da's shot columns)
@@ -701,29 +701,29 @@ crates/sim_world/src/skeleton/data.rs LOOK_BONES  # bone names
 crates/sim_world/src/skeleton/data.rs MAX_BONES  # buffer size: a pose on the stack
 crates/sim_world/src/skeleton/matrix.rs ROOT  # Ghoul2's root matrix: pure math
 crates/sim_world/src/skeleton/mod.rs MAX_PUSH  # JA's Ghoul2 placement clamp for traced models, no rule a playtest tunes
-crates/sim/src/snapshot.rs ACTIVATE  # script constant: ANIMATION_PLACEABLE_* base
+crates/sim_world/src/object.rs ACTIVATE  # script constant: ANIMATION_PLACEABLE_* base
 crates/sim/src/snapshot.rs ALL  # every bit or variant, a list
-crates/sim/src/snapshot.rs ANIMLOOP  # snapshot field value
-crates/sim/src/snapshot.rs ANIMLOOPS  # script constant: the animloops' count
-crates/sim/src/snapshot.rs AS_PLACED  # snapshot field value
+crates/sim_world/src/object.rs ANIMLOOP  # snapshot field value
+crates/sim_world/src/object.rs ANIMLOOPS  # script constant: the animloops' count
+crates/sim_world/src/object.rs AS_PLACED  # snapshot field value
 crates/sim/src/snapshot.rs BAO_DUR  # talk-table strref
 crates/sim/src/snapshot.rs BASE_ITEMS  # baseitems.2da rows
 crates/sim/src/snapshot.rs CANNOT_EQUIP  # talk-table strref
-crates/sim/src/snapshot.rs CLOSED  # snapshot field value
-crates/sim/src/snapshot.rs DEAD  # snapshot field value
-crates/sim/src/snapshot.rs DEFAULT  # snapshot field value
-crates/sim/src/snapshot.rs DISABLED  # bit flag
+crates/sim_world/src/object.rs CLOSED  # snapshot field value
+crates/sim_world/src/object.rs DEAD  # snapshot field value
+crates/sim_world/src/object.rs DEFAULT  # snapshot field value
+crates/sim_world/src/object.rs DISABLED  # bit flag
 crates/sim/src/snapshot.rs KEPT_MS  # transport: how long a status waits for every view
-crates/sim/src/snapshot.rs LOCKED  # snapshot field value
-crates/sim/src/snapshot.rs OFF  # snapshot field value
-crates/sim/src/snapshot.rs ON  # snapshot field value
-crates/sim/src/snapshot.rs OPEN  # snapshot field value
-crates/sim/src/snapshot.rs PARTY_SEES  # bit flag
-crates/sim/src/snapshot.rs PLACED  # snapshot field value
-crates/sim/src/snapshot.rs PLAYING  # snapshot field value
-crates/sim/src/snapshot.rs STOPPED  # snapshot field value
-crates/sim/src/snapshot.rs TRANSITIONS  # script constants: each ANIMATION_PLACEABLE_* transition and its model clip's name
-crates/sim/src/snapshot.rs UNLOCKED  # snapshot field value
+crates/sim_world/src/object.rs LOCKED  # snapshot field value
+crates/sim_world/src/object.rs OFF  # snapshot field value
+crates/sim_world/src/object.rs ON  # snapshot field value
+crates/sim_world/src/object.rs OPEN  # snapshot field value
+crates/sim_world/src/object.rs PARTY_SEES  # bit flag
+crates/sim_world/src/object.rs PLACED  # snapshot field value
+crates/sim_world/src/object.rs PLAYING  # snapshot field value
+crates/sim_world/src/object.rs STOPPED  # snapshot field value
+crates/sim_world/src/object.rs TRANSITIONS  # script constants: each ANIMATION_PLACEABLE_* transition and its model clip's name
+crates/sim_world/src/object.rs UNLOCKED  # snapshot field value
 crates/sim/src/snapshot.rs VERSION  # format version
 crates/sim/src/spawner.rs FRACTIONAL  # fractionalcr.2da's shipped rows, for a level without the table
 crates/sim/src/spawner.rs FURTHEST  # a guard on the party challenge's search, past any challenge
@@ -740,7 +740,7 @@ crates/sim/src/traps.rs SET  # KOTOR's animation id
 crates/sim/src/timing.rs WARM_UP_SECONDS  # a measure: the sim time a step-time run steps untimed before its timed steps
 crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual waits for every view
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
-crates/sim/src/module.rs NOMOVE  # creaturespeed.2da row: NOMOVE
+crates/sim_world/src/object.rs NOMOVE  # creaturespeed.2da row: NOMOVE
 crates/sim/src/world.rs ARENA  # the placeholder world's wanderers (no module), a test bed
 crates/sim_world/src/step.rs BODY  # a bit flag on entity numbers
 crates/sim/src/world.rs LIFE_MS  # the placeholder world's wanderers (no module), a test bed
@@ -821,7 +821,7 @@ crates/sim/src/notice.rs ENDING_MOVIES  # TSL's ending movies' names (the execut
 crates/sim/src/world/remote/kit.rs HEALED_VISUAL  # a visualeffects.2da row
 crates/sim/src/world/remote/kit.rs REVIVED_VISUAL  # a visualeffects.2da row
 crates/sim/src/reconcile.rs SNAP_M  # kjk's own save migration: how far a body off the mesh is moved to the nearest walkable point, not a game number
-crates/sim/src/combat/effects.rs INVISIBLE_NORMAL  # nwscript's INVISIBILITY_TYPE_NORMAL constant
+crates/sim_world/src/combat/effects.rs INVISIBLE_NORMAL  # nwscript's INVISIBILITY_TYPE_NORMAL constant
 crates/sim/src/notice.rs SWOOP_UPGRADE  # a screen notice's wire tag
 crates/sim/src/script/actions.rs GET_LOW  # nwscript's ANIMATION_LOOPING_GET_LOW constant
 crates/sim/src/script/engine.rs INVISIBILITY_TYPES  # nwscript's INVISIBILITY_TYPE_* constants' names
@@ -1300,7 +1300,7 @@ crates/sim/src/world/ground_nav.rs GROUND_NAV_MOVE_EPS  # floating-point zero th
 crates/sim/src/world/ground_nav.rs GROUND_NAV_TURN_DEG_S  # smooth yaw turn speed in ground_nav mode (degrees/s)
 crates/sim/src/world/ground_nav.rs MAX_FORCE_LEAPS  # hard cap on ForceLeap arcs in the air and in Snapshot::force_leaps, a memory bound
 crates/sim/src/world/ground_nav.rs MAX_MOD_NAV_GOALS  # hard cap on active mod nav goals persisted in Snapshot::mod_nav_goals, a memory bound
-crates/sim/src/walk.rs MAX_LINK_CROSSINGS  # hard cap on active navigation link crossings persisted in Snapshot::link_crossings, a memory bound
+crates/sim_world/src/walk.rs MAX_LINK_CROSSINGS  # hard cap on active navigation link crossings persisted in Snapshot::link_crossings, a memory bound
 crates/sim/src/world/ground_nav.rs MAX_REPLICATED_EXCHANGES  # hard cap on active replicated CombatExchange entries in Snapshot
 crates/sim/src/world/ground_nav.rs WAIST_Z  # the height of the thin ray that tests a step for a body the level already holds, a test point
 crates/sim/src/world/ground_nav.rs WALL_END_PROBES  # how many spots along a wall the search for its end looks at, a search resolution

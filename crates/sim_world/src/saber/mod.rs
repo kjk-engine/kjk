@@ -1,10 +1,14 @@
 //! Lightsaber and melee data types shared below `sim`.
 
+pub mod blades;
 pub mod duel;
+pub mod grace;
 pub mod lock;
+pub mod look;
 pub mod moves;
 pub mod rules;
 pub mod styles;
+pub mod sweep;
 pub mod throw;
 
 use bevy_ecs::prelude::*;

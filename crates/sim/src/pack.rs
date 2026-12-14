@@ -13,7 +13,7 @@ use fmt_odyssey::ncs::Ncs;
 use crate::combat::Sheet;
 use crate::combat::sheet::{Guards, SheetSimExt as _, decode_weapon, encode_weapon};
 use crate::inventory::{Armour, Catalog, Held, ItemFacts, ItemSpell};
-use crate::module::{Bulk, ObjectData, ObjectKind, Opens, Senses, Strike};
+use crate::module::{Bulk, ObjectData, ObjectKind, Opens, Senses, Strike, StrikeWire as _};
 use crate::wire::{DecodeError, Reader, Versions, Writer, read_fixed, write_fixed};
 
 const MAGIC: &[u8; 4] = b"KJKT";

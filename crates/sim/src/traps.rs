@@ -87,41 +87,7 @@ pub fn laid_kit(
     })
 }
 
-/// A `traps.2da` row.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct TrapRow {
-    pub label: String,
-    /// `trapscript`: what springing it runs where the trap names none.
-    pub script: String,
-    /// `setdc`, `detectdcmod`, `disarmdcmod`.
-    pub set_dc: u8,
-    pub detect_mod: u8,
-    pub disarm_mod: u8,
-    /// `trapname` (a strref).
-    pub name: u32,
-    /// `resref`: the kit recovering it gives (empty for none).
-    pub kit: String,
-    /// `model` and `explosionsound`, lowercase.
-    pub model: String,
-    pub sound: String,
-}
-
-/// A trap's facts: its `traps.2da` row and its template's trap fields.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct Trap {
-    pub row: u8,
-    pub detectable: bool,
-    pub disarmable: bool,
-    /// KOTOR's "flagged" trap: seen by every creature without a roll (no
-    /// K1 template sets it; scripts and later games may).
-    pub flagged: bool,
-    pub one_shot: bool,
-    pub detect_dc: u8,
-    pub disarm_dc: u8,
-    /// `KeyName`, lowercase; empty for none.
-    pub key: String,
-    pub auto_remove_key: bool,
-}
+pub use sim_world::object::{Trap, TrapRow};
 
 /// How a disarm or recover went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

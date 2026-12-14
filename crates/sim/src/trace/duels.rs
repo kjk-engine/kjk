@@ -64,6 +64,7 @@ use super::record::{Record, Trace};
 use super::scenario::{Scenario, float, int, pairs};
 use crate::combat::Fighter;
 use crate::combat::damage::FriendlyFire;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::mind;
 use crate::combat::saber::throw::Flight;
 use crate::combat::saber::{Move, SaberRules, Style, Thrown};

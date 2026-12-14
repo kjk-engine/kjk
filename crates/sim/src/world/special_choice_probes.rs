@@ -30,6 +30,7 @@ use super::{Bolt, Fighting, Id, SimWorld};
 use crate::combat::Missile;
 use crate::combat::Sheet;
 use crate::combat::grenades::Lob;
+use crate::combat::pace::PaceSimExt as _;
 use crate::combat::saber::{Move, SaberRules};
 use crate::combat::sheet::{Delivery, SaberShape, factions};
 use crate::input::{Command, Seat, TickInput};
