@@ -63,9 +63,7 @@ impl CombatModeIds {
         let mut ids = BTreeMap::new();
         for entry in combat_modes.entries() {
             let desc = entry.description();
-            if desc.switchable
-                && let Some(index) = entry.mod_index_u16()
-            {
+            if let Some(index) = entry.mod_index_u16() {
                 ids.insert(index, desc.id.to_ascii_lowercase());
             }
         }
@@ -107,10 +105,11 @@ impl CombatModeIds {
         profile: Option<&crate::profile::LoadedProfile>,
         combat_modes: &sim::CombatModeRegistry,
     ) -> Option<String> {
-        if let Some(entry) = combat_modes.entries().iter().find(|entry| {
-            let desc = entry.description();
-            desc.switchable && desc.caps.contains(ModeCaps::KOTOR_HUD)
-        }) {
+        if let Some(entry) = combat_modes
+            .entries()
+            .iter()
+            .find(|entry| entry.description().caps.contains(ModeCaps::KOTOR_HUD))
+        {
             return Some(entry.description().id.to_ascii_lowercase());
         }
         let loaded = profile?;
@@ -449,7 +448,14 @@ pub fn combat_options_view_with_modes(
 ) -> ui::vm::CombatOptionsView {
     let mut modes = Vec::new();
     let mut mod_settings = Vec::new();
+    let mut fixed_combat = false;
     for entry in combat_modes.entries() {
+        if !entry
+            .mod_index_u16()
+            .is_some_and(sim::hooks::is_builtin_index)
+        {
+            continue;
+        }
         let desc = entry.description();
         let mod_id = desc.id.to_ascii_lowercase();
         if desc.switchable {
@@ -461,6 +467,8 @@ pub fn combat_options_view_with_modes(
                     desc.title.clone()
                 },
             });
+        } else if desc.caps.contains(ModeCaps::COMBAT_ACTION) {
+            fixed_combat = true;
         }
         let settings = mode_setting_views(&desc.settings);
         if !settings.is_empty() {
@@ -504,6 +512,7 @@ pub fn combat_options_view_with_modes(
     }
     ui::vm::CombatOptionsView {
         ja_missing,
+        combat_mode_fixed: fixed_combat && modes.is_empty(),
         modes,
         mod_settings,
     }
@@ -710,7 +719,13 @@ fn publish_modes(
             let on = &presented.0.current().active_sim_modes;
             let specs = &inputs.0.sim_modes;
             let now = (ids.0.iter())
-                .filter(|(index, _)| session::combat_mode::mode_active(**index, specs, on))
+                .filter(|(index, _)| {
+                    specs.iter().any(|spec| {
+                        spec.mod_index == **index
+                            && (!spec.switchable
+                                || session::combat_mode::mode_active(**index, specs, on))
+                    })
+                })
                 .map(|(_, id)| id.clone())
                 .collect();
             (now, ActiveModeCapabilities::of(specs, on, &ids))
@@ -926,7 +941,7 @@ fn send_mode_switches(
         }
     }
 
-    if ids.0.is_empty() {
+    if ids.0.is_empty() || !inputs.0.sim_modes.iter().any(|spec| spec.switchable) {
         return;
     }
     // Only the host (seat 0) may switch the combat mode. A guest pressing F7

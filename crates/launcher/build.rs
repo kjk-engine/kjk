@@ -9,15 +9,20 @@ use std::path::{Path, PathBuf};
 /// on Windows, builds in the icon (`kjk.rc`); with Steam, puts Steam's
 /// library beside the binary.
 fn main() {
+    let has_combat_action = std::env::var_os("CARGO_FEATURE_COMBAT_ACTION").is_some();
+    let has_combat_rtwp = std::env::var_os("CARGO_FEATURE_COMBAT_RTWP").is_some();
     let sources: Vec<PathBuf> = std::fs::read_dir("..")
         .into_iter()
         .flatten()
         .flatten()
         .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_str();
             !matches!(
-                entry.file_name().to_str(),
+                name,
                 Some("approved_tests" | "edit" | "save_editor" | "studio_core" | "studio")
-            )
+            ) && (has_combat_action || name != Some("combat_action"))
+                && (has_combat_rtwp || name != Some("combat_rtwp"))
         })
         .map(|entry| entry.path())
         .collect();

@@ -25,7 +25,7 @@ saves.workspace = true
 serde_json.workspace = true
 session.workspace = true
 sim.workspace = true
-combat_action.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp"] }
 store.workspace = true
 vfs.workspace = true
 eframe = { workspace = true, optional = true }

@@ -244,6 +244,12 @@ const CLASSIC_SOLDIER: u8 = 0;
 /// the session starts (`classic_chosen`).
 fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool {
     let modes = crate::builtin_combat_modes();
+    if modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        !desc.switchable && desc.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD)
+    }) {
+        return true;
+    }
     let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(profile, &modes)
     else {
         return false;

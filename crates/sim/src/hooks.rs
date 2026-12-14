@@ -317,7 +317,7 @@ pub trait ModHooks: Send + Sync {
         &[]
     }
 
-    /// Native combat modes provided by this profile.
+    /// Combat modes provided by this profile.
     fn combat_modes(&self) -> CombatModeRegistry {
         CombatModeRegistry::new()
     }

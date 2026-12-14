@@ -263,6 +263,14 @@ pub trait StagePlugin: Send + Sync {
         false
     }
 
+    /// Returns true when this plugin supplies the real-time combat stages
+    /// (`CombatFire`, `CombatSabers`, `CombatStrikes`, `CombatGrapples`,
+    /// `CombatBolts`). When no plugin returns true, `sim` registers its
+    /// lightweight cutscene combat and Classic grenade fallback systems.
+    fn provides_action_combat(&self) -> bool {
+        false
+    }
+
     /// Computes predicted client-side blade sweep cuts for contact sparks.
     #[allow(clippy::too_many_arguments)]
     fn seen_cuts(

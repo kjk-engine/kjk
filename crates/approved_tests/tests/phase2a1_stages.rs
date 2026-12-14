@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sim::{Phase, Stage, StagePlugin, scheduled_systems_with, stage_order_with};
 
-fn default_plugins() -> Vec<Arc<dyn StagePlugin>> {
-    vec![Arc::new(combat_action::CombatActionPlugin)]
+fn action_only_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
+    Arc::from([Arc::new(combat_action::CombatActionPlugin) as Arc<dyn StagePlugin>])
 }
 
 /// One pinned stage: its ID, its phase, the system's name as `bevy_ecs`
@@ -177,11 +177,33 @@ const SYNCS_AFTER: [&str; 5] = [
     "story.apply",
 ];
 
-/// The stages of the built tick schedule run in the order of `Stage::ALL`.
+/// The stages of the built tick schedule run in the order of `Stage::ALL`,
+/// both with built-in plugins and without real-time combat plugins.
 #[test]
 fn stage_order_matches_table() {
-    assert_eq!(stage_order_with(&default_plugins()), Stage::ALL.to_vec());
+    assert_eq!(
+        stage_order_with(&action_only_plugins()),
+        Stage::ALL.to_vec()
+    );
     assert!(Stage::ALL.is_sorted(), "Stage's order is the tick's order");
+
+    let classic_plugin: Arc<[Arc<dyn StagePlugin>]> =
+        Arc::from([Arc::new(combat_rtwp::ClassicCombatPlugin) as Arc<dyn StagePlugin>]);
+    for classic_only in [stage_order_with(&[]), stage_order_with(&classic_plugin)] {
+        assert!(
+            classic_only.is_sorted(),
+            "Classic-only schedule preserves Stage::ALL order"
+        );
+        assert!(
+            classic_only.contains(&Stage::CombatFire) && classic_only.contains(&Stage::CombatBolts),
+            "Classic-only schedule keeps cutscene fire and bolt fallback stages"
+        );
+        assert!(
+            !classic_only.contains(&Stage::PreStances)
+                && !classic_only.contains(&Stage::PreFeatStyles),
+            "Classic-only schedule omits real-time stance and feat-style stages"
+        );
+    }
 }
 
 /// Each stage's ID, phase and authority flag are the pinned ones, and each ID
@@ -210,7 +232,7 @@ fn stages_are_pinned() {
 /// where queued commands are applied are the pinned ones.
 #[test]
 fn built_schedule_matches_stages() {
-    let systems = scheduled_systems_with(&default_plugins());
+    let systems = scheduled_systems_with(&action_only_plugins());
     assert_eq!(systems.len(), PINNED.len());
     let mut wrong = Vec::new();
     let mut running_groups = BTreeSet::new();
@@ -340,6 +362,78 @@ fn built_schedule_matches_stages() {
         })
         .collect();
     assert_eq!(syncs, SYNCS_AFTER);
+
+    // Without real-time combat plugins (Classic-only build), fallback cutscene
+    // fire and bolt systems fill `combat.fire` and `combat.bolts`, keeping the
+    // relative stage order and command-flush points intact.
+    let classic_systems = scheduled_systems_with(&[]);
+    let mut classic_wrong = Vec::new();
+    let mut seen_fire = false;
+    let mut seen_bolts = false;
+    for (at, system) in classic_systems.iter().enumerate() {
+        let Some(&stage) = system.stages.first() else {
+            classic_wrong.push(format!(
+                "classic system {at} ({}) has no stage",
+                system.name
+            ));
+            continue;
+        };
+        let id = stage.id();
+        let expect_running = at > 0 && !ZERO_DT.contains(&id);
+        let expect_stepping = ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id);
+        let expect_zero_dt = ZERO_DT_ONLY.contains(&id);
+        let expect_combat_action = COMBAT_ACTION.contains(&id) && id != "combat.bolts";
+        if id == "combat.fire" {
+            seen_fire = true;
+            if !system.name.ends_with("::cutscene_combat::fire") {
+                classic_wrong.push(format!(
+                    "classic combat.fire has unexpected system {}",
+                    system.name
+                ));
+            }
+        }
+        if id == "combat.bolts" {
+            seen_bolts = true;
+            if !system.name.ends_with("::cutscene_combat::fly") {
+                classic_wrong.push(format!(
+                    "classic combat.bolts has unexpected system {}",
+                    system.name
+                ));
+            }
+        }
+        if system.stages.len() != 1
+            || system.on_authority != stage.authority_only()
+            || system.while_running != expect_running
+            || system.while_stepping != expect_stepping
+            || system.while_zero_dt != expect_zero_dt
+            || system.while_combat_action != expect_combat_action
+        {
+            classic_wrong.push(format!(
+                "classic system {at} ({}, {:?}) conditions mismatch",
+                system.name, system.stages
+            ));
+        }
+    }
+    assert!(
+        seen_fire,
+        "classic schedule must register cutscene_combat::fire"
+    );
+    assert!(
+        seen_bolts,
+        "classic schedule must register cutscene_combat::fly"
+    );
+    assert!(
+        classic_wrong.is_empty(),
+        "classic schedule differs from expectations: {classic_wrong:#?}"
+    );
+    let classic_syncs: Vec<&str> = classic_systems
+        .iter()
+        .flat_map(|system| {
+            let id = system.stages.first().map_or("", |stage| stage.id());
+            std::iter::repeat_n(id, system.syncs_after)
+        })
+        .collect();
+    assert_eq!(classic_syncs, SYNCS_AFTER);
 }
 
 /// Adding `ClassicCombatPlugin` inserts its three ECS systems into

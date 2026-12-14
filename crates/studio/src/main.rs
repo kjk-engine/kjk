@@ -139,10 +139,8 @@ fn attach_console() {
 }
 
 fn main() -> ExitCode {
-    // The sim runs real-time combat through this plugin. Without a chosen
-    // list, building a sim world stops with an error.
-    sim::set_default_stage_plugins([std::sync::Arc::new(combat_action::CombatActionPlugin)
-        as std::sync::Arc<dyn sim::StagePlugin>]);
+    // Register the built-in stage plugins so sim worlds build without an unset plugin error.
+    sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     // The game reads this stamp for crash reports and run manifests (`build.rs`).
     kjk_game::set_build_stamp(kjk_game::BuildStamp {
         version: env!("KJK_VERSION"),
