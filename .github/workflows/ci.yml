@@ -119,10 +119,13 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --exclude save_editor --exclude studio --all-targets --all-features -- -D warnings
 
-      # The game without the verbs that check and measure and the layers'
-      # probes (the `probes` feature, on by default).
+      # The game without `checks`, `probes`, or any optional feature.
       - name: clippy (no probes)
         run: cargo clippy -p launcher --all-targets --no-default-features -- -D warnings
+
+      # The default build (`checks`, `steam`, `wasm-mods`, without `probes`).
+      - name: clippy (default features)
+        run: cargo clippy -p launcher --all-targets -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
       # (`wasm-mods`), FSR (`fsr`) and the four verbs that kjk Studio runs

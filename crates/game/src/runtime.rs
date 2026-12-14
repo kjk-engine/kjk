@@ -898,7 +898,7 @@ pub const KEPT_RUNS: usize = 10;
 /// Where every run's folder is made: under the working folder, or in a
 /// player's build the user's own folder's `logs`.
 pub fn runs() -> PathBuf {
-    if cfg!(feature = "probes") {
+    if cfg!(feature = "checks") {
         return artifacts().join("runs");
     }
     crate::settings::folder().map_or_else(|| artifacts().join("runs"), |folder| folder.join("logs"))
@@ -930,7 +930,7 @@ pub fn create_run_folder() -> std::io::Result<PathBuf> {
         std::process::id()
     );
     let runs = runs();
-    if !cfg!(feature = "probes") {
+    if !cfg!(feature = "checks") {
         prune_runs(&runs, KEPT_RUNS - 1);
     }
     let folder = runs.join(name);

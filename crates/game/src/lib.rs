@@ -183,7 +183,7 @@ mod menu_figure;
 pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
-#[cfg(feature = "probes")]
+#[cfg(feature = "checks")]
 pub mod minigame_bot;
 mod minigame_view;
 pub mod mod_hooks;
@@ -954,10 +954,10 @@ fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
 }
 
 /// What a variable nothing sets is. The Steam Workshop items are the
-/// player's build's (`cargo xtask dist`, without `probes`): a build with the
-/// verbs that check plays the game folders alone, as the approved tests do,
-/// so a chain's or sweep's answer does not depend on what a machine is
-/// subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
+/// player's build's (`cargo xtask dist`, without `checks` or `probes`): a
+/// build with the verbs that check plays the game folders alone, as the
+/// approved tests do, so a chain's or sweep's answer does not depend on what
+/// a machine is subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
 fn default_var(name: &str) -> Option<String> {
-    (cfg!(feature = "probes") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
+    (cfg!(feature = "checks") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
 }

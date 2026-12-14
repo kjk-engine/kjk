@@ -42,7 +42,7 @@ pub struct PlayerRun(pub bool);
 impl PlayerRun {
     /// A probe's run plays a player's with `KJK_PLAYER_RUN=1`.
     pub fn of(headless: bool, script: &str, tool_window: bool) -> Self {
-        let forced = cfg!(feature = "probes")
+        let forced = cfg!(feature = "checks")
             && std::env::var("KJK_PLAYER_RUN").is_ok_and(|value| value == "1");
         Self(forced || !headless && !tool_window && script.trim().is_empty())
     }

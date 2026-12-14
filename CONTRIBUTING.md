@@ -98,7 +98,11 @@ CI runs the plain `cargo test --release -p approved_tests`.
 A change to what the verbs share with play also gets
 `cargo clippy -q -p launcher --all-targets --no-default-features -- -D warnings`.
 `cargo test --release -p approved_tests --features rig` adds the skeleton
-jolt ceilings, which need the game installs. Write files with LF endings.
+jolt ceilings, which need the game installs. The launcher's default build
+enables `checks` (`kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`)
+without `probes`; pass `--features probes` (or run `cargo probes …` /
+`cargo kjk-probes`) for `kjk sim probes`, `kjk gui probes` and the other
+probe verbs. Write files with LF endings.
 
 ## Tests, probes and the sim hash
 

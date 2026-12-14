@@ -4,8 +4,10 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.98.1, with rustfmt
 and clippy). rustup installs it on the first `cargo` call in the repo.
 
 ```bash
-cargo build -p launcher      # first build compiles Bevy: ~5 min cold
-cargo run -p launcher        # opens the kjk window
+cargo build -p launcher                  # default build (checks, no probes; ~5 min cold)
+cargo run -p launcher                    # opens the kjk window
+cargo kjk-probes                         # release build with `probes` (`kjk sim probes`, `kjk gui probes`, …)
+cargo probes sim probes --only "…"       # builds and runs a probe verb with `--features probes`
 ```
 
 The log's first `kjk_game` line names the render backend, adapter and
@@ -20,7 +22,13 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
 - `crates/launcher` (package `launcher`, library and binary `kjk`): the
   command line, the verbs that check and measure, the playthroughs and
   chain, the probes. It builds on `game`; nothing in `game` names it.
-  `launcher`'s `probes` feature (on by default) turns on `game/probes`.
+  `launcher`'s default features enable `checks` (`kjk chain` and
+  `kjk playthrough`, alongside unconditional `kjk golden`, `kjk report
+  replay`, `kjk module` and `kjk play`) without compiling the layers'
+  probe code. The opt-in `probes` feature (`--features probes`, or the
+  `cargo probes` / `cargo kjk-probes` aliases in `.cargo/config.toml`)
+  turns on `game/probes`, the layers' probes, and the remaining checking
+  verbs (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
 
 Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
@@ -96,6 +104,24 @@ reverted it afterwards.
   nor `launcher` depends on `studio`, but `crates/game/build.rs` watches
   `crates/studio` and reran in 0.35 s, which rebuilt `game` (32.87 s),
   the `launcher` library (4.88 s), and the `kjk` binary (2.67 s).
+
+Measured on 2026-12-14 on Google Colab (12-core NVIDIA L4 GPU VM, mold linker)
+at `8d512500a` after moving the commit stamp into `launcher` and splitting
+`checks` (default) from `probes` (opt-in):
+
+- **Baseline (`probes` default, before moving the commit stamp):** a one-line
+  edit in `studio` took 23.05 s (`game` 17.73 s, `launcher` lib 7.03 s,
+  `kjk` bin 1.14 s); a one-line edit in `sim` took 37.18 s (`sim` 10.49 s,
+  `game` 20.04 s, `launcher` lib 8.10 s, `kjk` bin 1.16 s).
+- **After moving the commit stamp, with `probes` still on:** `studio` edit
+  dropped to 0.65 s (0 crates rebuilt); `sim` edit stayed 37.30 s (`sim`
+  10.77 s, `game` 20.39 s, `launcher` lib 7.89 s, `kjk` bin 1.10 s).
+- **After splitting `checks` (default) from `probes` (opt-in):** `studio` edit
+  took 0.63 s (0 crates rebuilt); `sim` edit dropped to 26.32 s (`sim`
+  6.07 s, `game` 17.55 s, `launcher` lib 2.76 s, `kjk` bin 1.11 s), within
+  0.07 s of `--no-default-features --features steam,wasm-mods` (26.25 s) while
+  keeping `kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`,
+  `kjk module`, and `kjk play` in the default binary.
 
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made

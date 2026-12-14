@@ -4244,7 +4244,7 @@ fn advance(
                         // A minigame's bot (`race`, `turrets`; the probes'),
                         // else a creature.
                         let level = authority.world.level();
-                        #[cfg(feature = "probes")]
+                        #[cfg(feature = "checks")]
                         let steered = crate::minigame_bot::drive(
                             tag,
                             command,
@@ -4261,7 +4261,7 @@ fn advance(
                             &crate::minigame_bot::area_foes(&authority.last),
                         )
                         .unwrap_or_else(|| aimed(command, &authority.last, level, tag));
-                        #[cfg(not(feature = "probes"))]
+                        #[cfg(not(feature = "checks"))]
                         let steered = aimed(command, &authority.last, level, tag);
                         steered
                     }

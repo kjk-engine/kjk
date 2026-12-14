@@ -121,10 +121,14 @@ dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
 # AMD FSR 3.1 upscaling as an anti-aliasing choice (`temporal`), on every
 # system and every graphics card that has the storage textures it needs.
 fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
+# Headless playthrough minigame driver (`minigame_bot`), enabled by
+# `launcher`'s default `checks` feature without pulling in layer probes.
+checks = []
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on.
 probes = [
+    "checks",
     "collision/probes",
     "collision_odyssey/probes",
     "net/probes",

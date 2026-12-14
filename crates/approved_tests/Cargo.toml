@@ -77,7 +77,7 @@ edit = { workspace = true, features = ["probes"], optional = true }
 save_editor = { workspace = true, features = ["probes"], optional = true }
 
 [features]
-rig = ["dep:launcher", "dep:game", "dep:console"]
+rig = ["dep:launcher", "dep:game", "dep:console", "launcher/probes", "game/probes"]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
 script-mods = ["dep:script_host", "session/script-mods"]

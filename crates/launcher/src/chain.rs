@@ -1047,6 +1047,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
     );
     // The routes' story checks (`KJK_SCENE_CHECK`, with `--no-cache`: a cached
     // route played none), as one report.
+    #[cfg(feature = "probes")]
     if std::env::var_os("KJK_SCENE_CHECK").is_some() {
         let checks: Vec<PathBuf> = done
             .keys()
@@ -1067,6 +1068,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         ) {
             eprintln!("story check: {error}");
         }
+    }
+    #[cfg(not(feature = "probes"))]
+    if std::env::var_os("KJK_SCENE_CHECK").is_some() {
+        eprintln!("story check: KJK_SCENE_CHECK requires --features probes");
     }
     let names: Vec<&str> = done.keys().map(|index| routes[*index].name.as_str()).collect();
     let (coop_facts, coop_ok) = if options.coop {

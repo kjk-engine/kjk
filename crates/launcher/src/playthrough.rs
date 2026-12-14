@@ -124,6 +124,65 @@ use vfs::{Discovery, Game};
 
 use crate::lifecycle::Installer;
 use crate::minigame_bot::{PRESS_MS, pressed};
+
+#[cfg(feature = "probes")]
+use crate::scene_check::StoryCheck;
+
+#[cfg(not(feature = "probes"))]
+struct StoryCheck;
+
+#[cfg(not(feature = "probes"))]
+impl StoryCheck {
+    fn asked(_installer: &Installer, _game: Game, _module: String) -> Option<Self> {
+        if std::env::var_os("KJK_SCENE_CHECK").is_some() {
+            eprintln!("story check: KJK_SCENE_CHECK requires --features probes");
+        }
+        None
+    }
+
+    fn step(&mut self, _world: &sim::SimWorld, _snapshot: &Snapshot, _msec: u32) {}
+
+    fn leave(&mut self, _world: &sim::SimWorld) {}
+
+    fn finish(self, _world: &sim::SimWorld) -> String {
+        String::new()
+    }
+}
+
+/// Whether a conversation with one of `party` waits in a creature's
+/// `actions`, behind what it does first (Bastila's surrender on the Unknown
+/// World: her fake cast, then her talk).
+fn talk_coming(actions: &BTreeMap<u32, Vec<sim::script::actions::Queued>>, party: &[u32]) -> bool {
+    talk_behind(actions, party).is_some()
+}
+
+/// How few actions a creature does first before a conversation with one of
+/// `party` its `actions` hold; none queued, none. Fewer than before is a
+/// `talk` coming nearer: Mandalore's shuttle scene, its start deferred half a
+/// second behind his jump to the shuttle, when his heartbeat's patrol of the
+/// camp comes in that half second, waits for the whole patrol.
+fn talk_behind(
+    actions: &BTreeMap<u32, Vec<sim::script::actions::Queued>>,
+    party: &[u32],
+) -> Option<usize> {
+    actions
+        .values()
+        .filter_map(|queue| {
+            queue.iter().position(|queued| {
+                matches!(
+                    queued.action,
+                    sim::script::actions::Action::Converse { with, .. } if party.contains(&with.0)
+                )
+            })
+        })
+        .min()
+}
+
+/// Whether a conversation queued behind `is` actions is nearer than when it
+/// was behind `was`.
+fn nearer(was: Option<usize>, is: Option<usize>) -> bool {
+    is.zip(was).is_some_and(|(is, was)| is < was)
+}
 mod route;
 pub mod build;
 mod hybrid;
@@ -136,7 +195,9 @@ mod diagnose;
 use diagnose::*;
 mod chase;
 use chase::*;
+#[cfg(feature = "probes")]
 mod checks;
+#[cfg(feature = "probes")]
 pub use checks::*;
 mod gear;
 use gear::*;
@@ -931,7 +992,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             // The companions a remade run has dressed, by tag.
             let mut dressed: BTreeSet<String> = BTreeSet::new();
             let fights_game = sim::combat::passive::Game::named(&options.game);
-            let mut story = crate::scene_check::StoryCheck::asked(&installer, game, options.module.clone());
+            let mut story = StoryCheck::asked(&installer, game, options.module.clone());
             let mut names = crate::transcript::speakers(&last, world.level());
             // The transcript, written out module by module (each with its
             // own conversations), and how many of the report's lines it has.
@@ -4616,6 +4677,7 @@ fn click(goal: &Goal, data: &ObjectData, state: sim::ObjectState) -> Option<sim:
 /// (no headway for half a stall's time, or getting round one), so its
 /// sidesteps and skipped corners run (a kiting gunner's fresh plan every
 /// second kept the player pressed into a corner of Hrakert's corridors).
+#[cfg(feature = "probes")]
 fn replans(
     chase_once: &dyn Fn(sim::combat::Sheet, f32, Prepare<'_>) -> Chased,
 ) -> sim::probe::Checks {
@@ -4712,7 +4774,7 @@ fn step_world(
     (recorder, motion, story): (
         &mut sim::Recorder,
         &mut crate::motion::Motion,
-        &mut Option<crate::scene_check::StoryCheck>,
+        &mut Option<StoryCheck>,
     ),
     (host_cmd, guest_cmd, acts): (Command, Command, Vec<(Seat, Action)>),
     (watch, last): (&mut chaos::Watch, &Snapshot),
@@ -4766,7 +4828,7 @@ fn step_on(
     (recorder, motion, story): (
         &mut sim::Recorder,
         &mut crate::motion::Motion,
-        &mut Option<crate::scene_check::StoryCheck>,
+        &mut Option<StoryCheck>,
     ),
     (mut input, watch, last): (TickInput, &mut chaos::Watch, &Snapshot),
 ) -> Snapshot {
