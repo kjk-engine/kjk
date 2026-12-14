@@ -5463,11 +5463,11 @@ impl Cast {
         let rules = newest.map_or(SaberRules::Ja, |newest| newest.saber_rules);
         let states = newest.and_then(|newest| level.states_in(newest));
         let prev_rig_mode = self.odyssey_anim.mode();
-        let sim_modes = level.mods().map(|mods| mods.sim_modes()).unwrap_or(&[]);
+        let sim_modes = level.sim_mode_specs();
         let rig_mode = match newest {
             Some(newest) => self
                 .odyssey_anim
-                .sync_mode_from_snapshot(newest, sim_modes, ms),
+                .sync_mode_from_snapshot(newest, &sim_modes, ms),
             None => prev_rig_mode,
         };
         if rig_mode != prev_rig_mode {

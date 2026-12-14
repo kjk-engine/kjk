@@ -982,6 +982,61 @@ pub fn restore_player_gender(
 /// the fit found gone. Under MDA in a level with sets, a fighter the fit left
 /// in no set takes its table row's set. Under JA's rules, or in a level
 /// without sets, no stance upkeep runs, so the world is the saved one.
+fn fit_sim_modes(
+    snapshot: &mut Snapshot,
+    saved_mods: &[SavedModRecord],
+    diff: &SaveModDiff,
+    level: &Level,
+) {
+    let has_non_builtin = snapshot
+        .active_sim_modes
+        .iter()
+        .copied()
+        .chain(snapshot.pending_mode_switch.map(|p| p.mod_index))
+        .any(|idx| !combat_api::is_builtin_index(idx));
+    if !has_non_builtin {
+        return;
+    }
+    let hooks = level.mods().map(|mods| mods.hooks());
+    let switchable_indices: BTreeSet<u16> = hooks
+        .as_ref()
+        .map_or(&[][..], |h| h.sim_modes.as_slice())
+        .iter()
+        .filter(|spec| spec.switchable)
+        .map(|spec| spec.mod_index)
+        .collect();
+    let added_indices: BTreeSet<u16> = if diff.added.is_empty() {
+        BTreeSet::new()
+    } else if let Some(hooks) = hooks.as_ref() {
+        let added_ids: BTreeSet<&str> = diff.added.iter().map(String::as_str).collect();
+        hooks
+            .mod_ids
+            .iter()
+            .filter(|(_, id)| added_ids.contains(id.as_str()))
+            .filter_map(|(&idx, _)| u16::try_from(idx).ok())
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    let was_saved_builtin = |idx: u16| {
+        saved_mods
+            .get(usize::from(idx))
+            .is_some_and(|saved| level.combat_modes().by_id(&saved.id).is_some())
+    };
+    let keep = |idx: u16| {
+        combat_api::is_builtin_index(idx)
+            || (switchable_indices.contains(&idx)
+                && !added_indices.contains(&idx)
+                && !was_saved_builtin(idx))
+    };
+    snapshot.active_sim_modes.retain(|&idx| keep(idx));
+    if let Some(pending) = snapshot.pending_mode_switch
+        && !keep(pending.mod_index)
+    {
+        snapshot.pending_mode_switch = None;
+    }
+}
+
 fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     let mut descriptors = level
         .mods()
@@ -1260,8 +1315,8 @@ impl Save {
     /// [`ColdCx`] in `sim_mod_index` order BEFORE `fit_components()`, strips
     /// removed component sections, and keeps removed mods' `authority_kv`
     /// dormant on disk.
-    /// Verifies that every active built-in combat mode recorded in the save's
-    /// snapshot (`active_sim_modes`) is registered on `level`.
+    /// Verifies that every active or pending built-in combat mode recorded in
+    /// the save's snapshot is registered on `level`.
     pub fn check_combat_modes(&self, level: &Level) -> Result<(), String> {
         let mut missing = Vec::new();
         for &mod_index in &self.snapshot.active_sim_modes {
@@ -1270,9 +1325,21 @@ impl Save {
                     .combat_modes()
                     .by_mod_index(u32::from(mod_index))
                     .is_none()
+                && !missing.contains(&mod_index)
             {
                 missing.push(mod_index);
             }
+        }
+        if let Some(pending) = self.snapshot.pending_mode_switch
+            && pending.active
+            && combat_api::is_builtin_index(pending.mod_index)
+            && level
+                .combat_modes()
+                .by_mod_index(u32::from(pending.mod_index))
+                .is_none()
+            && !missing.contains(&pending.mod_index)
+        {
+            missing.push(pending.mod_index);
         }
         if missing.is_empty() {
             return Ok(());
@@ -1423,6 +1490,7 @@ impl Save {
             level,
         );
         let components_gone = fit_components(&mut snapshot, level);
+        fit_sim_modes(&mut snapshot, &self.mods, &diff, level);
         // The companions' kept templates the level lacks, as an install adds
         // them (`install::with_party_templates`).
         let level = crate::install::with_party_templates(level.clone(), &self.script.party);

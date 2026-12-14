@@ -4346,7 +4346,7 @@ fn advance(
                 // seats no client drives.
                 let mut input = authority
                     .solo
-                    .commands_for(tick, crate::solo::Break::of(&authority.last));
+                    .commands_for(tick, &crate::solo::Break::of(&authority.last));
                 // Never the first seat: while its player is away, the main
                 // character waits for them, or for the host to take it.
                 for (seat, command) in pilot_input.iter().flat_map(TickInput::iter) {

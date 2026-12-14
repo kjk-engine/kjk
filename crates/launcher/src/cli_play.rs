@@ -392,9 +392,16 @@ pub(crate) fn run(
                 return ExitCode::from(2);
             };
             mode
-        } else if requested.eq_ignore_ascii_case("ja") || requested.eq_ignore_ascii_case("advanced")
-        {
-            requested.to_ascii_lowercase()
+        } else if requested.eq_ignore_ascii_case("ja") {
+            if saber_rules.is_none() {
+                kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::Ja);
+            }
+            "ja".to_string()
+        } else if requested.eq_ignore_ascii_case("advanced") {
+            if saber_rules.is_none() {
+                kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::DuelAdvanced);
+            }
+            "advanced".to_string()
         } else {
             requested
         };

@@ -446,7 +446,7 @@ Trask was 1.0 m from the player (breadcrumbs.txt). The screenshot shows the frie
 Two uncommitted changes on this branch moved both elements up. An older error in the name block's height adds to the second change.
 
 1. **The reticle.**
-   - `crates/game/src/rtwp/cursor_pick.rs` line 64 sets `ACTOR_RETICLE_Z_M` to 1.6. The committed value, from commit 89b7bf164, was 1.1.
+   - `mods/kotor-classic-rtwp/view_wasm/src/cursor_pick.rs` line 64 sets `ACTOR_RETICLE_Z_M` to 1.6. The committed value, from commit 89b7bf164, was 1.1.
    - `update_reticle` adds this height to `entity.pos` (lines 101-103, 119-123 and 157-158). `entity.pos` is the box origin, 0.61 m above the soles. The reticle centre is therefore 2.21 m above the soles.
    - The comment at lines 60-63 says the height is measured from the feet. So the change assumed that `pos` is at the feet.
    - With the old value of 1.1, the centre was 1.71 m above the soles. That is close to the original's 1.63 m (see below). R1 is therefore a regression caused by this change.
@@ -662,9 +662,9 @@ The game is K1 on the Endar Spire (end_m01aa). The Classic mode was on, and the 
   - `build_classic_bar` always builds six slots (lines 1053 and 1147-1164). Slot 0 lists the self Force powers. Slots 1 to 4 list the medpacs, stims, shields and grenades in the leader's inventory (lines 1089-1116). Slot 5 lists KOTOR 2's Forms. Slot 4, the grenades, is what the owner sees.
   - `crates/ui/src/hud_layer.rs` lines 504-507 skip only kjk's extra slots (`bar_extra`) in Classic mode. All six slots of the layout stay.
 - **The mod's own bindings never show.**
-  - The Classic K1 layout patch (`crates/game/src/rtwp/ui_data/k1_mipc28x6.toml` lines 74-104) binds `BTN_ACTION0..3` and `LBL_ACTION#` to the mod's `action_slot#` icons.
+  - The Classic K1 layout patch (`mods/kotor-classic-rtwp-k1/ui/mipc28x6.toml` lines 74-104) binds `BTN_ACTION0..3` and `LBL_ACTION#` to the mod's `action_slot#` icons.
   - However, `hud.rs` lines 2697-2714 use `classic_bar` whenever it is not empty, and in Classic mode it is never empty.
-  - The mod's static lists (`crates/game/src/rtwp/controls.rs` lines 100-205) therefore never show.
+  - The mod's static lists (`mods/kotor-classic-rtwp/view_wasm/src/controls.rs` lines 100-205) therefore never show.
   - The patch also does not hide slots 4 and 5.
 - **A text error.** The K1 package's description says the HUD shows a 3-slot action bar (`mods/kotor-classic-rtwp-k1/mod.toml` line 19). `hud_vm.rs` lines 158-159 use 4 slots for K1, which is the original's number.
 
@@ -877,11 +877,11 @@ These changes belong in the engine, in `crates/game/src/view_mods.rs` and `crate
 None of these were reported. Each is a place where kjk's targeting or HUD differs from the original.
 
 - kjk never draws the arrows (`friendlyarrow` and `hostilearrow`) that the original draws at the screen's edge for a selected target off the screen. The source is `UpdateIndicator`. No file in `crates` or `mods` uses those textures.
-- kjk's reticle is a fixed 64 by 64 label (`crates/game/src/rtwp/ui_data/k1_mipc28x6.toml` lines 134-143). The original's reticle is 64 pixels within 5 m. At 30 m it shrinks to 16 pixels for a creature or 32 pixels for other objects.
+- kjk's reticle is a fixed 64 by 64 label (`mods/kotor-classic-rtwp-k1/ui/mipc28x6.toml` lines 134-143). The original's reticle is 64 pixels within 5 m. At 30 m it shrinks to 16 pixels for a creature or 32 pixels for other objects.
 - Out of combat, kjk does not select a target by itself. When the player has no target, the original's `DoPassiveSelection` selects the nearest visible object in front of the player every frame.
 - kjk's first hostile column puts Attack first, then the known feat lines (`target_view.rs` lines 682-726). The original lists the feats first and Attack last (`sw_c_creature_target_actions.cpp` lines 119-122). The original shows the remembered entry, or else the first entry. I did not check what the remembered entry starts as, so I cannot say which icon the original shows first.
 - For a melee weapon, kjk lists four feat lines, including Shield Breaker (`target_view.rs` lines 703-708). The original's `GetCombatFeatsSkills` checks three feat chains for each weapon type (`sw_c_creature_action_menu.cpp` lines 345-357).
-- The Classic mod's static column lists (`crates/game/src/rtwp/controls.rs` lines 44-97) name fixed powers and a grenade. They do not depend on what the character knows or has in the inventory. The original always builds its lists from the character's feats, powers and inventory. I did not check when kjk falls back to these static lists.
+- The Classic mod's static column lists (`mods/kotor-classic-rtwp/view_wasm/src/controls.rs` lines 44-97) name fixed powers and a grenade. They do not depend on what the character knows or has in the inventory. The original always builds its lists from the character's feats, powers and inventory. I did not check when kjk falls back to these static lists.
 - kjk's doors and placeables get their reticle at fixed heights of 1.15 m and 0.85 m. The original uses each object's own reticle function, which reads the model's `lookathook` node or the object's own point.
 - The original draws a door's hover reticle in red when two door fields at 0x110 and 0x114 are set (`hud_update_sticky_target.cpp` lines 254-264). The decompilation does not name the fields. kjk sets the hostile pick flag only from a fighter's faction (`view_mods.rs` lines 1421-1452), so it draws every door's reticle as friendly.
 
@@ -959,7 +959,7 @@ The owner wrote "there is something about the door/footlocker ui tooltip that se
 
 **What we think the problem is.**
 - kjk draws LBL_NAME and LBL_NAMEBG at their layout size of 200 by 26 layout pixels.
-  - The K1 Classic mod's layout, crates/game/src/rtwp/ui_data/k1_mipc28x6.toml, does not change these two controls.
+  - The K1 Classic mod's layout, mods/kotor-classic-rtwp-k1/ui/mipc28x6.toml, does not change these two controls.
   - `target_state` sets only their text and tint (hud.rs:1351-1359).
   - No other code resizes them.
 - At this window size, one layout pixel is about 2.86 screen pixels. 26 layout pixels are therefore about 74 screen pixels, which matches the bar in the screenshot. The font of the label, dialogfont10x10, is much shorter than the bar.
@@ -1125,7 +1125,7 @@ Each claim about the original names a confidence level.
 
 The exact dice rolls of these fights cannot be recovered from the reports.
 - `kjk report replay` replays with `RuleBook::defaults()` and loads no mod (`crates/launcher/src/report_verbs.rs` lines 282–340, with the rule book at line 337). The Classic mod resolves every blow, so the replay drifts away from the recorded run at tick 60.
-- The Classic mod writes a blow to the combat log only when it hits, unless the full log is switched on (`crates/combat_rtwp/src/rounds.rs` lines 427–441). The misses are therefore in no log.
+- The Classic mod writes a blow to the combat log only when it hits, unless the full log is switched on (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 427–441). The misses are therefore in no log.
 - Either of two changes would make the rolls of a future report recoverable. The replay could load the profile's mods. Or the bug report could include the Classic combat log with the full log switched on.
 
 ### R2. "Miss" in the picture of a bug report
@@ -1146,7 +1146,7 @@ The report's data agree that the player was not fighting.
 #### What we think the problem is
 
 The word comes from the Classic mod's floating feedback. The mod floats "Miss" over the target of every missed blow, whoever attacked.
-- The mod's `deal` function sends `feedback_kind::MISS` over the target of every miss (`crates/combat_rtwp/src/rounds.rs` lines 411–425). It does not look at who attacked.
+- The mod's `deal` function sends `feedback_kind::MISS` over the target of every miss (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 411–425). It does not look at who attacked.
 - The engine turns that feedback into the fixed English word "Miss" in white (`crates/session/src/combat_mode.rs` line 237).
 - The view floats the word over the target for 1,500 ms of game time (`crates/game/src/floaty_view.rs` line 45 and line 163). The view does not check who attacked either.
 
@@ -1188,13 +1188,13 @@ At tick 1626 the original would show nothing, because neither duelist is the pla
 
 The fix belongs in the engine's view, not in the Classic mod. In co-op, each seat controls a different character, so only the view knows whose misses the viewer should see.
 - `crates/game/src/floaty_view.rs` should float "miss" from the fighters' events. It should use the rule that `Damages::follow` already uses for damage numbers. An event floats "miss" when all of these are true:
-  - Its result is Miss, Dodged or Parried. The original counts an attack as a hit only for results 1, 2 and 3, so it floats "miss" for every other melee result (`sws_creature_signal_melee.cpp` line 18). The Classic mod reports a melee non-hit as Miss, Dodged or Parried (`crates/combat_rtwp/src/rounds.rs` lines 406–425).
+  - Its result is Miss, Dodged or Parried. The original counts an attack as a hit only for results 1, 2 and 3, so it floats "miss" for every other melee result (`sws_creature_signal_melee.cpp` line 18). The Classic mod reports a melee non-hit as Miss, Dodged or Parried (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 406–425).
   - Its attacker (`by`) is the viewer's own character.
   - Its delivery is a blade, a stun baton or a fist, not a bolt.
   - The blow was resolved by the Classic mod (`PreResolved`). The action combat records a lightsaber block as `Outcome::Parried`, and that block must not float "miss".
   - The player has not switched off floating numbers. `floaty_view.rs` already checks this option for damage numbers (line 201).
 - The sim already records every blow from the mod as a fighter event, misses included. `damage::apply` records the attacker, the result and the delivery of each blow (`crates/sim/src/combat/damage.rs` lines 1303–1314), and `harm.rs` line 1295 calls it for every blow. A blow from the mod reaches it as a `PreResolved` blow, and the mod's results 4, 8 and 9 become Parried, Miss and Dodged (`crates/sim/src/world/sim_v7.rs` lines 1592–1646).
-- The Classic mod should stop sending the miss float (`crates/combat_rtwp/src/rounds.rs` lines 416–417). The other option is that the view ignores `feedback_kind::MISS` from mods. Without one of these, the player's own misses would float twice.
+- The Classic mod should stop sending the miss float (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 416–417). The other option is that the view ignores `feedback_kind::MISS` from mods. Without one of these, the player's own misses would float twice.
 - The word should come from the TLK (strref 1373) instead of the fixed "Miss" in `crates/session/src/combat_mode.rs` line 237. A German or French install then shows its own word. The English install shows "miss".
 - The mod also floats "Dodged", "Parried", "Immune" and "Deflected". K1's `AddFloatyText` has no such words. These words change no gameplay. If the team wants to keep them as a kjk extra, they should sit behind an option that the Classic profile leaves off.
 
@@ -1241,7 +1241,7 @@ The player uses kjk's default `--class soldier` sheet (`crates/launcher/src/cli_
 
 The player's attack against a trooper works out as follows.
 - The attack bonus is +14. That is 1 for base attack, 3 for Strength 16, and 10 for a melee attack against a target that wields a ranged weapon.
-- kjk can add 2 more for flanking. This happens when a party member targets the same trooper within 3.5 m of it (`crates/combat_rtwp/src/d20.rs` lines 161–163; `crates/sim/src/world/sim_v7.rs` lines 796–810). The original has no flanking bonus. Against a defence of 6, this extra +2 changes nothing.
+- kjk can add 2 more for flanking. This happens when a party member targets the same trooper within 3.5 m of it (`mods/kotor-classic-rtwp/wasm/src/d20.rs` lines 161–163; `crates/sim/src/world/sim_v7.rs` lines 796–810). The original has no flanking bonus. Against a defence of 6, this extra +2 changes nothing.
 - Against a defence of 6, the player hits with every roll except a natural 1. That is a 95% chance per swing.
 - A hit deals 1d6 + 3, which is 4 to 9 points and 6.5 on average. A critical hit deals 8 to 18 points.
 - `end_sith3` dies to the first hit.
@@ -1249,7 +1249,7 @@ The player's attack against a trooper works out as follows.
 
 The player makes one swing per 3-second round, and Trask shoots at the same troopers. Killing both troopers in under 9 seconds is therefore the expected result.
 
-kjk does one thing that makes the fight a little faster than a strict 3-second round. When the target of a round dies, kjk ends the round at once and starts the next one 250 ms later (`crates/combat_rtwp/src/rounds.rs` lines 199–211). The two attack cries are 2.1 s apart, which fits this. I did not find out whether the original also ends a round early when its target dies (see the table below).
+kjk does one thing that makes the fight a little faster than a strict 3-second round. When the target of a round dies, kjk ends the round at once and starts the next one 250 ms later (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 199–211). The two attack cries are 2.1 s apart, which fits this. I did not find out whether the original also ends a round early when its target dies (see the table below).
 
 The troopers attack the player at −8. That is 1 for base attack, −4 for Dexterity 3, and −5 for the blaster's penalty. Beyond close range they hit the player only on a natural 20, and each hit deals 1 point of damage. R16 covers this side of the fight.
 
@@ -1287,7 +1287,7 @@ The table compares every dice rule I audited. "Same" means the two games compute
 - `sws_combat_round.cpp` is `matching/src/a/sws_combat_round.cpp`.
 - `sws_creature_signal_melee.cpp` is `matching/src/pilot4/a/sws_creature_signal_melee.cpp`.
 - `sws_creature_s9.cpp` is `matching/src/a/sws_creature_s9.cpp`.
-- `d20.rs`, `feats.rs` and `rounds.rs` are in `crates/combat_rtwp/src/`.
+- `d20.rs`, `feats.rs` and `rounds.rs` are in `mods/kotor-classic-rtwp/wasm/src/`.
 - `sheet.rs` is `crates/sim/src/combat/sheet.rs`.
 - `passive.rs` is `crates/sim/src/combat/passive.rs`.
 
@@ -1332,7 +1332,7 @@ The table compares every dice rule I audited. "Same" means the two games compute
 
 #### How kjk should do it
 
-The kill speed needs no change. The dice fixes below belong in the Classic mod, in `crates/combat_rtwp/src/d20.rs` and `feats.rs`, because the mod resolves Classic combat.
+The kill speed needs no change. The dice fixes below belong in the Classic mod, in `mods/kotor-classic-rtwp/wasm/src/d20.rs` and `feats.rs`, because the mod resolves Classic combat.
 - Remove the K1 flanking bonus (`d20.rs` lines 161–163). Keep the TSL Dual Strike line (lines 164–166) for TSL. Whether TSL has a general flanking bonus is outside this audit.
 - Split `CLOSE_CM` (line 62) into two constants. Ranged sneak attack keeps 10 m, which matches the 10.0 in `ResolveSneakAttack`. The +10 close-range bonus for ranged attacks uses 5 m, measured in 3D like the original.
 - Fix the other rows marked "Differs" in the table. Each one is a local change in `d20.rs` or `feats.rs`.
@@ -1392,11 +1392,11 @@ This table shows each shot's chance to hit the player.
 
 kjk adds no extra defence in Classic mode.
 - The Classic mod reads the sheet's defence (`read_combat_sheet`, `crates/sim/src/world/sim_v7.rs` lines 698–889). That defence is 10 + Dexterity (capped by armour) + the sheet's defence + Dueling.
-- `dev_soldier` has Jedi Defense, but kjk's bolt deflection needs a lightsaber (`crates/combat_rtwp/src/d20.rs` lines 512–531). With a short sword, Jedi Defense does nothing.
+- `dev_soldier` has Jedi Defense, but kjk's bolt deflection needs a lightsaber (`mods/kotor-classic-rtwp/wasm/src/d20.rs` lines 512–531). With a short sword, Jedi Defense does nothing.
 - The rule for helpless defenders is the same as the original's (`d20.rs` lines 177–184).
 - kjk has no penalty for range and no penalty for shooting into melee. The original has neither.
 
-**The two "Miss" words over the player come from kjk only.** The cause is the same as in R2. The Classic mod floats "Miss" over the target of every missed blow (`crates/combat_rtwp/src/rounds.rs` lines 411–425), and here the target was the player. The original floats nothing when an enemy misses the player. kjk therefore shows every enemy miss as a word over the player's head. That makes a normal Endar Spire fight look broken.
+**The two "Miss" words over the player come from kjk only.** The cause is the same as in R2. The Classic mod floats "Miss" over the target of every missed blow (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 411–425), and here the target was the player. The original floats nothing when an enemy misses the player. kjk therefore shows every enemy miss as a word over the player's head. That makes a normal Endar Spire fight look broken.
 
 The exact rolls cannot be recovered (see "Sources and limits").
 
@@ -1416,7 +1416,7 @@ So in the original, the same soldiers would miss the player just as often. Betwe
 #### How kjk should do it
 
 - Apply the floating-text fix from R2 in `crates/game/src/floaty_view.rs`. Enemy misses then float nothing.
-- Apply the 5 m close range from R10 in the Classic mod (`crates/combat_rtwp/src/d20.rs` lines 62 and 158–160).
+- Apply the 5 m close range from R10 in the Classic mod (`mods/kotor-classic-rtwp/wasm/src/d20.rs` lines 62 and 158–160).
 - Optionally, count the defender's Dexterity and dodge bonus only against attackers the defender has seen, with the rule for hidden attackers given above. This needs two changes. The engine must add a "has seen the attacker" bit to the combat sheet view it builds (`read_combat_sheet`). The mod must then use that bit in `defense_against`. The effect on gameplay is small.
 - Keep everything else. The misses are correct.
 
@@ -1761,7 +1761,7 @@ In the Classic mode, a blaster shot is drawn from the Classic mode's record of t
   - It is called for the player's own shots (line 787).
   - It is called for shots that `shots::shots` finds in the snapshots (lines 811-812). `shots::shots` finds a shot when a creature's shot counter changes, or when its upper body starts an attack animation (`crates/game/src/shots.rs` 67-140). That only happens when the engine's firing step fires.
 - In the Classic mode outside a scene, the engine's firing step does not run (`crates/sim/src/world/modes.rs` 153-157 and 220-229).
-  - Instead, the Classic mode works out the whole round itself and sends one exchange command for the round (`crates/combat_rtwp/src/rounds.rs` 997-1004).
+  - Instead, the Classic mode works out the whole round itself and sends one exchange command for the round (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` 997-1004).
   - kjk records it as a `BlasterFire` or `BlasterDeflect` exchange (`crates/sim/src/world/sim_v7.rs` 1733-1772, and `crates/sim/src/world/ground_nav.rs` 394-411).
 - The view draws these exchanges in `combat_fx.rs` 1021-1132.
   - When the shot's time comes, it adds the shot straight to the list of muzzle flashes (lines 1072-1093). It does not call `flash`.
@@ -1854,7 +1854,7 @@ The game was paused when the report was made, at tick 12948. The player was 5.09
 We think a Sith shot at the player while the player was running, and kjk then drew the player's hit reaction over the run at full strength. The body kept moving across the ground in that still pose.
 
 - In K1's animations.2da, g2d1 is row 124. It is the damage clip (the hit reaction) for a character with one melee weapon. Its columns mark it as stationary, fire-and-forget and not looping.
-- The Classic mod sends a combat exchange on every attack round (`crates/combat_rtwp/src/rounds.rs` lines 966 to 1004). Each exchange lasts 1500 ms (`crates/combat_rtwp/src/cmd.rs` lines 77 to 97). When a Sith shoots the player, the player is the defender.
+- The Classic mod sends a combat exchange on every attack round (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 966 to 1004). Each exchange lasts 1500 ms (`mods/kotor-classic-rtwp/wasm/src/cmd.rs` lines 77 to 97). When a Sith shoots the player, the player is the defender.
 - For a blaster attack, the OdysseyNative driver picks the defender clip g{stance}d1 (here g2d1), then cdamages, pauseinj or pause1. If the defender parries, it picks g{stance}g1 instead (`crates/session/src/odyssey_anim.rs` lines 1101 to 1127). Nothing in that choice checks whether the defender is moving.
 - The driver puts the exchange first, before the base clip (`resolve_actor_clip`, `odyssey_anim.rs` lines 1694 to 1732). So while the exchange lasts, the player's chosen clip is g2d1, not run.
 - `paired_clip` returns the exchange clip (`crates/game/src/cast.rs` lines 5040 to 5052). `place` then lays it over the gait at full strength, with no fade in and no fade out (`cast.rs` lines 6418 to 6426). The run clip underneath is covered completely.
@@ -2032,23 +2032,23 @@ The evidence is in this report and in the owner's other reports from the same pa
 
 The mod raises the Enemy Sighted pause in a way that fires again and again during a fight.
 
-- The mod checks each hostile character on its own. The first time a hostile character is within 20 m of any party member and in line of sight, the mod sets that character's SIGHTED flag and raises the pause (`crates/combat_rtwp/src/rounds.rs` lines 138 to 145, `crates/combat_rtwp/src/ai_bridge.rs` lines 143 to 175).
-- The 20 m distance is the `sighted_cm` rule, whose default is 2000 cm (`crates/combat_rtwp/src/lib.rs` line 54).
+- The mod checks each hostile character on its own. The first time a hostile character is within 20 m of any party member and in line of sight, the mod sets that character's SIGHTED flag and raises the pause (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 138 to 145, `mods/kotor-classic-rtwp/wasm/src/ai_bridge.rs` lines 143 to 175).
+- The 20 m distance is the `sighted_cm` rule, whose default is 2000 cm (`mods/kotor-classic-rtwp/wasm/src/lib.rs` line 54).
 - Nothing in that check looks at whether the party is already fighting. So every Sith in a group raises its own pause as it comes within 20 m.
 - The first pause, at tick 21311, was most likely raised by another Sith of the same group. We cannot tell which one from the report.
 - The owner's later report 061846 (kjk-report-20261210-061846, tick 21931) describes the same fault in words: "enemy sighted keep triggering while in combat, it should only trigger out of combat".
 
-The frozen pose comes from the same fault as R9. While the player ran, a Sith fired at the player. Each Sith attack round makes the player the defender in a combat exchange that lasts 1.5 s (`crates/combat_rtwp/src/rounds.rs` lines 966 to 1004, `crates/combat_rtwp/src/cmd.rs` lines 77 to 97). kjk draws the defender clip g2d1 at full strength over the run (`crates/game/src/cast.rs` lines 5040 to 5052 and 6418 to 6426). The R9 section explains this in full.
+The frozen pose comes from the same fault as R9. While the player ran, a Sith fired at the player. Each Sith attack round makes the player the defender in a combat exchange that lasts 1.5 s (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 966 to 1004, `mods/kotor-classic-rtwp/wasm/src/cmd.rs` lines 77 to 97). kjk draws the defender clip g2d1 at full strength over the run (`crates/game/src/cast.rs` lines 5040 to 5052 and 6418 to 6426). The R9 section explains this in full.
 
 The mod's approach code did its job in this case.
 
-- When the target is farther away than the weapon's reach plus 25 cm, or out of sight, `attack_round` orders a run to the target with `cmd::chase` (`crates/combat_rtwp/src/rounds.rs` lines 865 to 902).
+- When the target is farther away than the weapon's reach plus 25 cm, or out of sight, `attack_round` orders a run to the target with `cmd::chase` (`mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 865 to 902).
 - A melee weapon reaches 2.0 m in kjk (`crates/sim/src/world/sim_v7.rs` lines 83 to 86 and 1310 to 1327). So the run stops at 1.8 m, which is 0.9 times the reach (`rounds.rs` line 894).
 - `attack_round` runs on every step once the character is not in a round and the time has reached `next_round_ms` (`rounds.rs` lines 196 to 217).
 
 Two other paths in the approach code could also leave a character standing. The report does not show either of them, but it cannot rule them out.
 
-- While the mod's NAV flag is set, `attack_round` orders no new run (`rounds.rs` line 872). `follow_nav` clears the flag once the character has moved and stopped, or after 10 steps in which the character never started moving (`crates/combat_rtwp/src/queue.rs` lines 101 to 122). If something else removed the walk goal, the character would stand for up to 10 steps before the mod orders a new run.
+- While the mod's NAV flag is set, `attack_round` orders no new run (`rounds.rs` line 872). `follow_nav` clears the flag once the character has moved and stopped, or after 10 steps in which the character never started moving (`mods/kotor-classic-rtwp/wasm/src/queue.rs` lines 101 to 122). If something else removed the walk goal, the character would stand for up to 10 steps before the mod orders a new run.
 - A walk goal set by a script takes precedence over the mod's goal (`crates/sim/src/world/minds.rs` lines 726 to 780). The save does not show whether the cutscene before this fight (the tags end_cut2_* belong to it) left a goal behind. A replay of `flight-1.kjkf` from this report, with a trace of the player's walk goal, would settle it.
 
 #### 3. How the original game does it
@@ -2153,7 +2153,7 @@ These came up during the research. Nobody reported them, and each one needs its 
 - **Attack and reaction clips with no fade.** The original fades a one-shot clip in over its transition time and out over half that time (`Gob::Animate`, `src/units/0677/f91ea45a7d-anim_hierarchy.cpp` lines 396 to 680). kjk lays exchange clips at full strength with no fade (`cast.rs` lines 6418 to 6426).
 - **Injured threshold and opt-out.** kjk uses below 25% of maximum hit points, and the original uses below 20% (`CSWSCreature::GetIsInjured`, `matching/src/a/sws_creature.cpp` lines 234 to 244). kjk ignores the DisableInjuredAnim column, which K1 sets for the three Darth Malak appearances. This is part of the R17 fix.
 - **Two run thresholds.** The OdysseyNative driver counts a character as running from 2.4 m/s (`crates/session/src/odyssey_anim.rs` line 45). The gait switches to its run clip above 2.2 m/s (`crates/game/src/gait.rs` lines 88 and 96). Between 2.2 and 2.4 m/s the two disagree. The original's player runs above 0.6 times the run rate of its appearance (`CSWCCreature::DriveAnimationUpdate`, `src/units/1476/56e80822a0-creature_anim.cpp` lines 434 to 526).
-- **Melee attack distances.** In kjk every melee weapon has a reach of 2.0 m. A kjk character attacks from up to 2.25 m and stops its run at 1.8 m (`crates/sim/src/world/sim_v7.rs` lines 83 to 86, `crates/combat_rtwp/src/rounds.rs` lines 869 and 894). The original stops at 2.1 m and attacks from up to 2.6 m against a creature with a ranged weapon. Against a creature with a melee weapon it stops at 1.5 m and attacks from up to 2.0 m. These numbers are for human-sized creatures (see R14).
+- **Melee attack distances.** In kjk every melee weapon has a reach of 2.0 m. A kjk character attacks from up to 2.25 m and stops its run at 1.8 m (`crates/sim/src/world/sim_v7.rs` lines 83 to 86, `mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 869 and 894). The original stops at 2.1 m and attacks from up to 2.6 m against a creature with a ranged weapon. Against a creature with a melee weapon it stops at 1.5 m and attacks from up to 2.0 m. These numbers are for human-sized creatures (see R14).
 - **Ranged attack distances.** kjk runs a ranged attacker to 0.9 times its weapon's range (`rounds.rs` line 894). The original stops at the full range, or earlier as soon as the attacker has line of sight within the range plus 0.1 m. kjk uses 20 m for a ranged weapon with no range in baseitems.2da, and the original uses 30 m (`crates/sim/src/world/sim_v7.rs` line 86, `CSWSCreature::MaxAttackRange` in `matching/src/pilot4/a/sws_creature_max_attack_range.cpp` lines 13 to 15).
 - **Enemy Sighted range.** kjk measures 20 m from any party member. The original measures 30 m from the player's creature (`DoPassiveSelection`, `src/units/1414/8c28d7f93b-selection.cpp` line 392). This is part of the combined fix in R15, which adds a new 30 m rule for the pause and leaves `sighted_cm` at 20 m.
 - **Rooms one frame late after every distant cut.** The R4 problem happens on every camera cut of more than a few metres, not only on this line. Without a late shader compile it lasts one frame. The original has the same one-frame delay, as R4 explains.
@@ -2173,7 +2173,7 @@ At that moment the game was paused, and the banner read "PAUSED".
 The player character had 12 hit points, had a short sword drawn, and the engine counted the player as in combat.
 The screenshot shows about five Sith soldiers in the corridor ahead, bodies on the floor, and "Miss Miss" floating over the target.
 The settings file has no Classic mode keys, so every Classic autopause setting was at its default.
-With those defaults, the Enemy Sighted, Party Down and Mine Sighted pauses are on, and the other four kjk pauses are off (`crates/combat_rtwp/src/autopause.rs` lines 89-100).
+With those defaults, the Enemy Sighted, Party Down and Mine Sighted pauses are on, and the other four kjk pauses are off (`mods/kotor-classic-rtwp/wasm/src/autopause.rs` lines 89-100).
 
 ##### How often the pause fired in this session
 
@@ -2199,11 +2199,11 @@ I could not count the pauses from the recording. The command `kjk report replay 
 #### 2. What we think the problem is
 
 kjk checks Enemy Sighted once for every hostile character, not once for the party.
-The check is in `crates/combat_rtwp/src/rounds.rs` lines 138-145, and it runs for every combatant in every tick (`crates/combat_rtwp/src/lib.rs` lines 166-181).
-Each hostile character has its own SIGHTED flag (`crates/combat_rtwp/src/state.rs` lines 42-44).
+The check is in `mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 138-145, and it runs for every combatant in every tick (`mods/kotor-classic-rtwp/wasm/src/lib.rs` lines 166-181).
+Each hostile character has its own SIGHTED flag (`mods/kotor-classic-rtwp/wasm/src/state.rs` lines 42-44).
 When a hostile character without that flag is spotted, kjk sets the flag and requests the Enemy Sighted pause.
-A hostile character counts as spotted when any living, standing party member is within 20 m of it and the hostile character has line of sight to that member (`rounds.rs` lines 598-602, `crates/combat_rtwp/src/ai_bridge.rs` lines 143-175).
-The 20 m comes from `enemy_sighted_m = 20` in `data/rules/rtwp.toml` lines 15-17, read into `sighted_cm` at `lib.rs` line 88.
+A hostile character counts as spotted when any living, standing party member is within 20 m of it and the hostile character has line of sight to that member (`rounds.rs` lines 598-602, `mods/kotor-classic-rtwp/wasm/src/ai_bridge.rs` lines 143-175).
+The 20 m comes from `enemy_sighted_m = 20` in `mods/kotor-classic-rtwp/rules/rtwp.toml` lines 15-17, read into `sighted_cm` at `lib.rs` line 88.
 
 The check never looks at whether the party or the player is already fighting.
 kjk has the party's combat state at hand in `cx.in_combat` (`lib.rs` line 160), but trigger 1 does not use it.
@@ -2212,7 +2212,7 @@ Reinforcements pause it again.
 This matches the owner's report and the two reports that name Enemy Sighted.
 
 The mod's own text describes this behaviour on purpose.
-The setting's description in `crates/combat_rtwp/src/lib.rs` lines 230-234 says the pause fires "when a hostile character first comes within sight of the party".
+The setting's description in `mods/kotor-classic-rtwp/mod.toml` lines 230-234 says the pause fires "when a hostile character first comes within sight of the party".
 The design spec in `docs/rtwp-cleanroom-spec.md` line 386 says it "fires once per newly spotted hostile group/creature".
 The approved test `all_seven_autopause_triggers_and_view_banners` in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 runs its Enemy Sighted case with the party in combat (line 1417) and expects the pause. So the test locks the bug in.
 
@@ -2306,8 +2306,8 @@ The original's option text (strref 42446) says "Game will pause each time a new 
 
 This is the one combined fix for the Enemy Sighted pause. It also covers R14, whose section points here.
 
-1. Remove the per-hostile Enemy Sighted check in `crates/combat_rtwp/src/rounds.rs` lines 138-145, the SIGHTED seeding in `switch_on` (`lib.rs` lines 232-234), and the SIGHTED flag itself. Nothing else reads that flag. Line 668 of `rounds.rs` reads the `sighted_cm` distance, not the flag, so `sighted_cm` stays as it is.
-2. Run one party check per tick in `kjk_combat_tick`, after the loop over combatants and before `pause.emit()` (`crates/combat_rtwp/src/lib.rs` lines 166-182). Skip the check while the game is paused and while a conversation or cutscene runs, because the original only runs it while normal input is active.
+1. Remove the per-hostile Enemy Sighted check in `mods/kotor-classic-rtwp/wasm/src/rounds.rs` lines 138-145, the SIGHTED seeding in `switch_on` (`lib.rs` lines 232-234), and the SIGHTED flag itself. Nothing else reads that flag. Line 668 of `rounds.rs` reads the `sighted_cm` distance, not the flag, so `sighted_cm` stays as it is.
+2. Run one party check per tick in `kjk_combat_tick`, after the loop over combatants and before `pause.emit()` (`mods/kotor-classic-rtwp/wasm/src/lib.rs` lines 166-182). Skip the check while the game is paused and while a conversation or cutscene runs, because the original only runs it while normal input is active.
 3. Look from the player-controlled character. That is the living party member with the PARTY and PLAYER_CONTROLLED flags (`crates/sim/src/world/sim_v7.rs` lines 569-577). In single-player this is the party leader. An enemy counts as in view when it is a living, hostile, non-stealthed character less than 30 m from that character, with line of sight from that character. The search in `ai_bridge.rs` lines 143-175 already skips dead, downed and stealthed characters, but it searches from the hostile's side. The new check should search from the player character's side. Use a new 30 m rule for this pause.
 4. Keep one party memory. It is an "enemy seen" flag and an "enemy seen until" time. Each tick, first decide whether to pause, then update the memory. The game pauses with reason 1 when all of these are true:
    - An enemy is in view.
@@ -2318,7 +2318,7 @@ This is the one combined fix for the Enemy Sighted pause. It also covers R14, wh
    Then, if an enemy is in view, set the flag and set the time to now plus 10 000 ms. If no enemy is in view and the time has passed, clear the flag.
 5. When any party member's IN_COMBAT bit turns off, set the "enemy seen until" time to now. The flag then clears on the first tick with no enemy in view.
 6. When a conversation starts, clear the flag. The time stays as it is. An enemy still in view after the conversation then pauses the game once, if the character is out of combat.
-7. Store the flag and the time in a small party component that survives a save, a load and a co-op snapshot. The actor rows use a fixed encoding (`crates/combat_rtwp/src/state.rs` lines 200-225 and 348-372), so a new party component is the cleanest place. When the mode turns on, set the flag if an enemy is already in view, so that turning the mode on during a fight does not pause the game.
+7. Store the flag and the time in a small party component that survives a save, a load and a co-op snapshot. The actor rows use a fixed encoding (`mods/kotor-classic-rtwp/wasm/src/state.rs` lines 200-225 and 348-372), so a new party component is the cleanest place. When the mode turns on, set the flag if an enemy is already in view, so that turning the mode on during a fight does not pause the game.
 8. Co-op is not settled by the original, which is single-player. The suggested rule is that any player-controlled character's sight counts, that the party shares the one memory, and that the in-combat test uses the character who sees the enemy.
 9. Fix the Enemy Sighted case in `crates/approved_tests/tests/phase5_6_k1_tsl_parity.rs` lines 1399-1419 so that it runs out of combat. Add one table-driven approved test in `crates/approved_tests/tests/` with these cases:
    - The player character is out of combat and an enemy comes into view within 30 m. The game pauses once with reason 1.
@@ -2330,7 +2330,7 @@ This is the one combined fix for the Enemy Sighted pause. It also covers R14, wh
    - A conversation starts while an enemy is in view, and it ends with the enemy still in view. The game pauses once.
    - Only a companion can see the enemy, or a wall blocks the player character's line of sight. The game does not pause.
    - An enemy is in view at 25 m. The game pauses. An enemy at 31 m does not cause a pause.
-10. Fix the setting's description in `crates/combat_rtwp/src/lib.rs` lines 230-234 and the spec in `docs/rtwp-cleanroom-spec.md` line 386. A suggested description is: "The game pauses when the party leader first sees an enemy while out of combat. It does not pause again for a new enemy until no enemy has been in view for 10 seconds or the fight has ended."
+10. Fix the setting's description in `mods/kotor-classic-rtwp/mod.toml` lines 230-234 and the spec in `docs/rtwp-cleanroom-spec.md` line 386. A suggested description is: "The game pauses when the party leader first sees an enemy while out of combat. It does not pause again for a new enemy until no enemy has been in view for 10 seconds or the fight has ended."
 11. The 5-second door delay can come in a later change. Without it, an enemy behind a door can pause the game while the door is still opening.
 
 #### Every automatic pause in the original game
@@ -2343,7 +2343,7 @@ The banner texts come from `CSWGuiInGamePause::SetPauseReason` (`matching/src/l/
 | Pause | Original default | Original condition | kjk condition | Match |
 |---|---|---|---|---|
 | Enemy Sighted (reason 1, option bit 12) | On | The player character sees a hostile, living creature within 30 m with a clear line of sight. The player character must not be in combat mode, and no enemy may have been in view in the last 10 seconds. A door action delays the pause by 1 second. The banner reads "ENEMY SIGHTED!" (strref 48212). Source is `src/units/1414/8c28d7f93b-selection.cpp` lines 462-519. | Each hostile character pauses the game once, the first time any standing party member is within 20 m of it and in its line of sight. There is no combat check. Source is `rounds.rs` lines 138-145. | No. This is the reported bug. |
-| Mine Sighted (reason 11, option bit 13) | On in K1, Off in TSL | The player character sees a hostile mine with a clear line of sight within 30 m in K1, or within 10 m in TSL (because a mine is never marked as a hostile creature or hostile placeable). The client only knows about a trap after the server sends it, and the mine flag is set for traps with a mine model (`matching/src/m/sw_c_message_trigger_add.cpp` lines 9-38). The player character must not be in combat mode, and no mine may have been in view in the last 10 seconds. Source is `selection.cpp` lines 477-485 and 511-519. I did not check the server's rule for when it sends a trap. | The view checks the game's Mine Sighted range across the ground (30 m in K1, 10 m in TSL) and reports each detected mine once, and `sighted::mine_sighted` also enforces the 30 m (K1) / 10 m (TSL) range (`targeting.classic.keep_other_m` / `targeting.classic.keep_other_m_tsl`). Source is `crates/game/src/rtwp/cursor_pick.rs`, `controls.rs`, and `crates/combat_rtwp/src/sighted.rs`. | Range matches K1 (30 m) and TSL (10 m). |
+| Mine Sighted (reason 11, option bit 13) | On in K1, Off in TSL | The player character sees a hostile mine with a clear line of sight within 30 m in K1, or within 10 m in TSL (because a mine is never marked as a hostile creature or hostile placeable). The client only knows about a trap after the server sends it, and the mine flag is set for traps with a mine model (`matching/src/m/sw_c_message_trigger_add.cpp` lines 9-38). The player character must not be in combat mode, and no mine may have been in view in the last 10 seconds. Source is `selection.cpp` lines 477-485 and 511-519. I did not check the server's rule for when it sends a trap. | The view checks the game's Mine Sighted range across the ground (30 m in K1, 10 m in TSL) and reports each detected mine once, and `sighted::mine_sighted` also enforces the 30 m (K1) / 10 m (TSL) range (`targeting.classic.keep_other_m` / `targeting.classic.keep_other_m_tsl`). Source is `mods/kotor-classic-rtwp/view_wasm/src/cursor_pick.rs`, `controls.rs`, and `mods/kotor-classic-rtwp/wasm/src/sighted.rs`. | Range matches K1 (30 m) and TSL (10 m). |
 | Party Member Down (reason 9, option bit 14) | On | A death effect is applied to a party member, and at least one party member is still not knocked out. A second Party Member Down pause within 2 seconds is skipped. The banner reads "Party Member Down" (strref 42397). Source is `CSWSEffectListHandler::OnApplyDeath`, `src/units/1767/d301e1ec60-claude_effects_g3_death.cpp` lines 356-374, and the 2-second rule in `client_exo_app_internal.cpp` lines 844-877. | A party member who becomes downed or dead pauses the game once. kjk does not check whether anyone is still standing, and it has no 2-second rule. The banner reads "PAUSED". Source is `rounds.rs` lines 87-94. | Partly. kjk also pauses when the whole party falls, and it pauses twice for two members who fall 1 second apart. |
 | End of Combat Round (reason 5, option bit 11) | Off | A combat round of the player character ends normally while that character's combat-mode bit is set and the game is not already paused by combat. Companions' rounds do not count. The banner reads "End of Combat Round" (strref 42432). Source is `CSWSCombatRound::EndCombatRound`, `src/units/1670/39f7b8c395-claude_combat_attack_round.cpp` lines 461-486. | A round of a player-controlled party member ends while the party is in combat or the character's combat timer is running. The banner reads "PAUSED". Source is `rounds.rs` lines 591-595. | Yes for the condition. The banner text differs. |
 | Menu Used (reason 7, option bit 15) | Off | The player scrolls the target action menu or the personal action menu up or down. There is no combat check. The banner reads "Menu Used" (strref 42482). Source is `src/units/1725/2fdfbfa706-claude_stale_bodies_client.cpp` lines 195-235. | kjk has no such pause. | No. |
@@ -2355,7 +2355,7 @@ The original has a banner text for reason 10, "Action added to queue." (strref 4
 
 #### Other differences
 
-- (not reported) kjk's Enemy Sighted banner uses strref 48385, which adds the line "Left-click the default action to engage" (`crates/ui/src/rtwp/hud_vm.rs` lines 61-68). The PC original uses strref 48212. I found no use of 48385 in the decompiled PC code.
+- (not reported) kjk's Enemy Sighted banner uses strref 48385, which adds the line "Left-click the default action to engage" (`mods/kotor-classic-rtwp/view_wasm/src/hud_vm.rs` lines 61-68). The PC original uses strref 48212. I found no use of 48385 in the decompiled PC code.
 - (not reported) kjk shows the plain "PAUSED" banner (strref 1508) for every reason other than Enemy Sighted and Mine Sighted (`hud_vm.rs` lines 222-233). The original shows "End of Combat Round", "Party Member Down", "Menu Used" and "Target Changed" for those reasons.
 - (not reported) The view may lose a pause reason. `show_banner` clears the reason on any frame that is not paused (`hud_vm.rs` lines 176-218). If the reason notice arrives one frame before the paused frame, the banner reads "PAUSED". I have not confirmed this. It could explain the plain banner at tick 21931.
 - (not reported) kjk does not log which automatic pause fired. The log only says "calls: break by player 1" (`crates/game/src/party_calls.rs` lines 299-308). A reason in that line would make reports like this one easy to read.
