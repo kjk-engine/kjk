@@ -39,6 +39,7 @@ pub enum System {
     Lights,
     Replacements,
     Ground,
+    Walls,
 }
 
 impl System {
@@ -50,6 +51,7 @@ impl System {
             System::Lights => "lights",
             System::Replacements => "replacements",
             System::Ground => "ground",
+            System::Walls => "walls",
         }
     }
 }
@@ -102,6 +104,7 @@ pub struct AreaData {
     lights: LightsPart,
     replacements: ReplacementsPart,
     ground: GroundPart,
+    walls: WallsPart,
 }
 
 impl AreaData {
@@ -116,6 +119,7 @@ impl AreaData {
             lights: LightsPart::read(&mods, &area),
             replacements: ReplacementsPart::read(&mods, &area),
             ground: GroundPart::read(&mods, &area),
+            walls: WallsPart::read(&mods, &area),
             area,
             mods,
         };
@@ -141,6 +145,7 @@ impl AreaData {
         renew(&mut self.lights, &self.mods, &self.area, &mut changed);
         renew(&mut self.replacements, &self.mods, &self.area, &mut changed);
         renew(&mut self.ground, &self.mods, &self.area, &mut changed);
+        renew(&mut self.walls, &self.mods, &self.area, &mut changed);
         changed.sort();
         Changed(changed)
     }
@@ -211,6 +216,29 @@ impl AreaData {
             })
             .inspect_err(|why| bevy::log::warn!("ground: {}: {why}", file.display()))
             .ok()
+    }
+
+    /// The rock walls (`surface_walls`): the first rock of the latest mod's
+    /// material file, with its pictures, or none when no mod has one. A file
+    /// that does not read is logged, and the walls draw as before.
+    pub fn walls(&self) -> Option<Arc<crate::surface_walls::AreaWalls>> {
+        let file = self.walls.file.as_ref()?;
+        crate::surface_walls::Materials::read(file)
+            .and_then(|m| crate::surface_walls::AreaWalls::load(&m))
+            .inspect(|w| {
+                if let Some(w) = w {
+                    bevy::log::info!(
+                        "walls: rock `{}` from {} on {:?}",
+                        w.rock.name,
+                        file.display(),
+                        w.rock.textures
+                    );
+                }
+            })
+            .inspect_err(|why| bevy::log::warn!("walls: {}: {why}", file.display()))
+            .ok()
+            .flatten()
+            .map(Arc::new)
     }
 
     /// The file that replaces room (`is_room`) or model `name`
@@ -357,6 +385,46 @@ impl Part for GroundPart {
             std::fs::read(file).ok().hash(&mut hasher);
         }
         GroundPart {
+            file,
+            print: hasher.finish(),
+        }
+    }
+
+    fn print(&self) -> u64 {
+        self.print
+    }
+}
+
+/// The material file of the rock walls (`surface/materials.toml`,
+/// `surface_walls`), game-wide, with the pictures it names.
+#[derive(Clone, Default)]
+struct WallsPart {
+    file: Option<PathBuf>,
+    print: u64,
+}
+
+impl Part for WallsPart {
+    const SYSTEM: System = System::Walls;
+
+    fn read(mods: &[ModSource], _area: &str) -> WallsPart {
+        let file = mods.iter().rev().find_map(|source| {
+            let ModSource::Dir(root) = source else {
+                return None;
+            };
+            crate::surface_walls::file_of(root)
+        });
+        let mut hasher = DefaultHasher::new();
+        if let Some(file) = &file {
+            file.hash(&mut hasher);
+            std::fs::read(file).ok().hash(&mut hasher);
+            if let Ok(m) = crate::surface_walls::Materials::read(file) {
+                for rock in &m.rocks {
+                    stamp_path(&rock.picture, &mut hasher);
+                    stamp_path(&rock.pbr, &mut hasher);
+                }
+            }
+        }
+        WallsPart {
             file,
             print: hasher.finish(),
         }

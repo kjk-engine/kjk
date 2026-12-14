@@ -360,6 +360,10 @@ pub struct LoadedScene {
     /// The area's ground and its mask (`ground`), when a mod of the profile
     /// has a ground file for it. Made off the main thread.
     pub ground: Option<Arc<crate::ground::AreaGround>>,
+    /// The rock that takes over the area's cliff faces (`surface_walls`),
+    /// when a mod of the profile has a material file. Read off the main
+    /// thread.
+    pub walls: Option<Arc<crate::surface_walls::AreaWalls>>,
     /// The area's look file (`look_file::Look`), when a mod of the profile
     /// has one (`area_data`).
     pub look: Option<Arc<crate::look_file::Look>>,
@@ -4505,6 +4509,7 @@ pub fn module_scene_with(
         drawn.prepared = Some(ready);
     }
     let ground = area_ground(resolver, area, &area_data, &area_walk, &plants);
+    let walls = area_data.walls();
     laps.lap("ground");
     let stored = Stored {
         resolver,
@@ -4562,6 +4567,7 @@ pub fn module_scene_with(
         surroundings: None,
         rain_map: None,
         ground,
+        walls,
         look: area_data.look(),
         runoff: None,
         beams: None,

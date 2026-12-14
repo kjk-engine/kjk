@@ -396,6 +396,7 @@ pub fn compose(
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
     let mut ground = None;
+    let mut walls = None;
     let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map, mut look, mut runoff) =
         (None, None, None, None, None, None);
     let mut beams = None;
@@ -449,6 +450,7 @@ pub fn compose(
         surroundings = module.surroundings;
         rain_map = module.rain_map;
         ground = module.ground;
+        walls = module.walls;
         look = module.look;
         runoff = module.runoff;
         beams = module.beams;
@@ -512,6 +514,7 @@ pub fn compose(
         surroundings,
         rain_map,
         ground,
+        walls,
         look,
         runoff,
         beams,

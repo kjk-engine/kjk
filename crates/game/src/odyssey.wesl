@@ -502,6 +502,10 @@ fn fog_colour_now() -> vec3<f32> {
 // look: x how dark the relief's own shadows are, y how much darker its
 // hollows are, z how much the colour wanders over tens of metres, w how
 // wet and glossy its hollows are.
+// wall (`surface_walls.rs`): x 1 when the faces are rock walls, whose
+// first surface is projected from the world's three axes in place of the
+// mask's layers, y how sharply the three projections part, z how much
+// their heights decide where one gives way to another.
 struct GroundParams {
     bounds: vec4<f32>,
     info: vec4<f32>,
@@ -513,6 +517,7 @@ struct GroundParams {
     cover: vec4<f32>,
     cover_levels: vec4<f32>,
     cover_look: vec4<f32>,
+    wall: vec4<f32>,
 }
 // Where the view ray met the ground's relief (`ground_parallax`): game X
 // and Y, its height in metres over the face (under it for the surfaces'
@@ -526,6 +531,8 @@ var<private> ground_hit_along: vec2<f32>;
 var<private> ground_hit_face: vec3<f32>;
 // The cover's share at the pixel.
 var<private> ground_hit_share: f32;
+// A rock wall's shading normal in Bevy space (`wall_surface`).
+var<private> wall_hit_normal: vec3<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(39) var ground_mask: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(40) var ground_sampler: sampler;
 @group(constants::MATERIAL_BIND_GROUP) @binding(41) var<storage, read> ground: GroundParams;
@@ -666,6 +673,63 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
     out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
+}
+// A rock wall's surface at `world` (`surface_walls.rs`): the first
+// surface's picture projected along the world's three axes, each seen
+// straight on, so the face's own UVs never stretch it. The projections
+// part by the face's slope, sharpened by `wall.y`, and where two meet the
+// one whose rock stands higher there wins (`wall.z`). Each projection's
+// UVs are turned so its normal map points the way the face does.
+fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
+    let t = ground.tiles.x;
+    let p = world * t;
+    let sharp = exp2(bias);
+    let dx = dpdx(p) * sharp;
+    let dy = dpdy(p) * sharp;
+    let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
+    let uv_x = vec2<f32>(-s.x * p.z, -p.y);
+    let uv_y = vec2<f32>(p.x, s.y * p.z);
+    let uv_z = vec2<f32>(s.z * p.x, -p.y);
+    let gx = array<vec2<f32>, 2>(vec2<f32>(-s.x * dx.z, -dx.y), vec2<f32>(-s.x * dy.z, -dy.y));
+    let gy = array<vec2<f32>, 2>(vec2<f32>(dx.x, s.y * dx.z), vec2<f32>(dy.x, s.y * dy.z));
+    let gz = array<vec2<f32>, 2>(vec2<f32>(s.z * dx.x, -dx.y), vec2<f32>(s.z * dy.x, -dy.y));
+    let cx = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv_x, 0, gx[0], gx[1]);
+    let cy = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv_y, 0, gy[0], gy[1]);
+    let cz = textureSampleGrad(ground_surfaces, ground_surface_sampler, uv_z, 0, gz[0], gz[1]);
+    let px = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv_x, 0, gx[0], gx[1]);
+    let py = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv_y, 0, gy[0], gy[1]);
+    let pz = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv_z, 0, gz[0], gz[1]);
+    var w = pow(abs(face), vec3<f32>(ground.wall.y));
+    w *= exp2(ground.wall.z * vec3<f32>(cx.a, cy.a, cz.a));
+    w /= max(w.x + w.y + w.z, 1.0e-5);
+    var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
+    out.colour = cx.rgb * w.x + cy.rgb * w.y + cz.rgb * w.z;
+    out.roughness = px.b * w.x + py.b * w.y + pz.b * w.z;
+    out.occlusion = px.a * w.x + py.a * w.y + pz.a * w.z;
+    // Each normal map's tilt, carried into Bevy space by its projection,
+    // added to the face's own normal.
+    let nx = wall_tangent_normal(px);
+    let ny = wall_tangent_normal(py);
+    let nz = wall_tangent_normal(pz);
+    let bent_x = vec3<f32>(s.x * nx.z, nx.y, -s.x * nx.x) - vec3<f32>(s.x, 0.0, 0.0) * nx.z;
+    let bent_y = vec3<f32>(ny.x, s.y * ny.z, -s.y * ny.y) - vec3<f32>(0.0, s.y, 0.0) * ny.z;
+    let bent_z = vec3<f32>(s.z * nz.x, nz.y, s.z * nz.z) - vec3<f32>(0.0, 0.0, s.z) * nz.z;
+    wall_hit_normal = normalize(face + bent_x * w.x + bent_y * w.y + bent_z * w.z);
+    // Over tens of metres the colour and the roughness wander, so the
+    // repeats do not line up far away.
+    let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
+    let wander = ground_wander(flat) * 2.0 - 1.0;
+    let drift = ground_wander(flat * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
+    out.colour *= 1.0 + ground.look.z * wander;
+    out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
+    out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
+    return out;
+}
+// A normal map's texel (X and Y, OpenGL, in RG) as a normal in its
+// picture's own frame: X along U, Y up the picture, Z out of it.
+fn wall_tangent_normal(pbr: vec4<f32>) -> vec3<f32> {
+    let xy = pbr.rg * 2.0 - 1.0;
+    return vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
 }
 // The piece of the cover's tile `tile` at `game` where `share` of its
 // pieces lie. Its level is the first that holds that share. A piece of it
@@ -6257,7 +6321,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
-        ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
+        if ground.wall.x > 0.5 {
+            ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face);
+        } else {
+            ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
+        }
         texel = vec4<f32>(ground_px.colour, 1.0);
     }
 }
@@ -6530,7 +6598,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 @if(GROUND_LAYERS) {
     if ground_on && pbr_on && raw_has_normal {
-        shade_normal = ground_shading_normal(geom_normal, ground_px.normal);
+        if ground.wall.x > 0.5 {
+            shade_normal = wall_hit_normal;
+        } else {
+            shade_normal = ground_shading_normal(geom_normal, ground_px.normal);
+        }
     }
 }
     let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
@@ -7681,7 +7753,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // The ground's relief shades its main light: the sun where it
     // reaches, else the baked light's main direction, else the sky
     // straight above, a little to the side.
-    if ground_on && pbr_on && raw_has_normal {
+    // (A rock wall has no floor relief to march: `wall_surface`.)
+    if ground_on && pbr_on && raw_has_normal && ground.wall.x < 0.5 {
         var ground_light = vec3<f32>(0.25, 0.94, 0.22);
         if dir_str > 0.12 {
             ground_light = dom_dir;

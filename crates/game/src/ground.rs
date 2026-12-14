@@ -727,7 +727,7 @@ impl GroundMask {
 
 /// Each picture of `pictures` with its mipmaps, one after the other, and
 /// `blank` in place of a missing one.
-fn with_mips(pictures: Vec<Option<image::RgbaImage>>, size: u32, mips: u32, blank: [u8; 4]) -> Vec<u8> {
+pub(crate) fn with_mips(pictures: Vec<Option<image::RgbaImage>>, size: u32, mips: u32, blank: [u8; 4]) -> Vec<u8> {
     let mut data = Vec::new();
     for picture in pictures {
         let mut level =
@@ -756,7 +756,7 @@ pub struct Surfaces {
 }
 
 impl Surfaces {
-    fn image(&self, data: &[u8]) -> Image {
+    pub(crate) fn image(&self, data: &[u8]) -> Image {
         TextureArray {
             size: self.size,
             mips: self.mips,
@@ -928,6 +928,11 @@ pub struct GroundParams {
     /// z how dark the cover's shadow on the ground under it is, w how high
     /// its pieces stand over the face in metres.
     pub cover_look: Vec4,
+    /// Rock walls (`surface_walls`): x 1 when the faces are rock walls,
+    /// whose first surface is projected from the world's three axes, y how
+    /// sharply the projections part, z how much their heights decide where
+    /// one gives way to another. All 0 on floors.
+    pub wall: Vec4,
 }
 
 /// How the floors the ground takes over are drawn.
@@ -959,7 +964,7 @@ impl GroundView {
 }
 
 /// A placeholder for the surfaces' pictures: one grey texel.
-fn empty_surfaces() -> Image {
+pub(crate) fn empty_surfaces() -> Image {
     Surfaces {
         size: 1,
         mips: 1,

@@ -258,6 +258,7 @@ pub(super) fn proving_ground_scene(
         surroundings: None,
         rain_map: None,
         ground: None,
+        walls: None,
         look: None,
         runoff: None,
         beams: None,

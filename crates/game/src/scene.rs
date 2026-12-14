@@ -2228,6 +2228,9 @@ pub(crate) struct Spawner<'t> {
     /// The textures whose room faces the area's ground takes over
     /// (`ground::Ground::textures`). Empty without a ground file.
     pub(crate) ground: Vec<String>,
+    /// The textures whose room faces the rock walls take over
+    /// (`surface_walls::Rock::textures`). Empty without a rock.
+    pub(crate) walls: Vec<String>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2631,6 +2634,7 @@ impl<'t> Spawner<'t> {
             look: None,
             area_data: None,
             ground: Vec::new(),
+            walls: Vec::new(),
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -3410,6 +3414,7 @@ impl<'t> Spawner<'t> {
                     ))
                     .pbr_rm(rm_handle)
                     .ground(is_room && texture.is_some_and(|t| self.ground.iter().any(|g| g == t)))
+                    .wall(is_room && texture.is_some_and(|t| self.walls.iter().any(|g| g == t)))
                     .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
@@ -4247,6 +4252,9 @@ pub(crate) fn spawn_scene(
     spawner.in_scene_textures = true;
     if let Some(ground) = &loaded.ground {
         spawner.ground = ground.ground.textures.clone();
+    }
+    if let Some(walls) = &loaded.walls {
+        spawner.walls = walls.rock.textures.clone();
     }
     spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);

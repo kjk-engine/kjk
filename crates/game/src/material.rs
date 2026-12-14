@@ -1208,6 +1208,7 @@ impl Plugin for OdysseyMaterialPlugin {
             );
         crate::dangly::init_sway(app);
         app.add_plugins(crate::ground::GroundPlugin);
+        app.add_plugins(crate::surface_walls::SurfaceWallsPlugin);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
             .add_systems(Last, upload_animated)
@@ -1712,6 +1713,9 @@ pub struct OdysseyMaterial {
     /// A floor face of a texture the area's ground takes over
     /// (`ground`, `GroundBound`), drawn under Enhanced lighting only.
     pub ground: bool,
+    /// With `ground`: a rock wall face (`surface_walls`), drawn by the
+    /// ground's path with the rock's params and pictures.
+    pub wall: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -2206,11 +2210,24 @@ impl OdysseyMaterial {
     }
 
     fn ground_bound(&self) -> Option<GroundBound> {
+        let (params, surfaces, surfaces_pbr) = if self.wall {
+            (
+                crate::surface_walls::WALL_PARAMS,
+                crate::surface_walls::WALL_SURFACES,
+                crate::surface_walls::WALL_SURFACES_PBR,
+            )
+        } else {
+            (
+                crate::ground::GROUND_PARAMS,
+                crate::ground::GROUND_SURFACES,
+                crate::ground::GROUND_SURFACES_PBR,
+            )
+        };
         self.ground.then_some(GroundBound {
             mask: crate::ground::GROUND_MASK,
-            params: crate::ground::GROUND_PARAMS,
-            surfaces: crate::ground::GROUND_SURFACES,
-            surfaces_pbr: crate::ground::GROUND_SURFACES_PBR,
+            params,
+            surfaces,
+            surfaces_pbr,
             cover: crate::ground::GROUND_COVER,
             cover_data: crate::ground::GROUND_COVER_DATA,
         })
@@ -2612,6 +2629,14 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Draws it as a rock wall face (`surface_walls`) through the ground's
+    /// path, or as before.
+    pub fn wall(mut self, wall: bool) -> OdysseyMaterial {
+        self.wall = wall;
+        self.ground |= wall;
+        self
+    }
+
     /// Draws it with its area's weather (`WeatherBound`), or as before with
     /// none.
     pub fn weather(mut self, weather: Option<WeatherParams>) -> OdysseyMaterial {
@@ -2748,6 +2773,7 @@ impl OdysseyMaterial {
             maps: None,
             weather: None,
             ground: false,
+            wall: false,
             slot_tint: false,
             surface,
             culled: false,
@@ -2850,6 +2876,7 @@ impl OdysseyMaterial {
         self.maps = None;
         self.weather = None;
         self.ground = false;
+        self.wall = false;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2913,6 +2940,7 @@ impl OdysseyMaterial {
         self.maps = None;
         self.weather = None;
         self.ground = false;
+        self.wall = false;
         self.motion_only = true;
         self
     }
