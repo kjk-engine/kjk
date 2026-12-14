@@ -10,20 +10,18 @@
 //! or an NPC who does not guard, beside the same blows against a guard.
 
 use super::super::duels::play;
-use super::stamina::side;
 use crate::Seat;
 use crate::combat::Outcome;
 use crate::combat::saber::duel;
-use crate::combat::saber::duel::exchange::{Exchange, Guard, Side, Took, resolve};
+use crate::combat::saber::duel::exchange::{Guard, Took};
 use crate::combat::saber::duel::tap::{self, Tapped};
 use crate::probe::{Checks, check};
 use crate::snapshot::{SimId, Snapshot};
-use rules::duel::{block, meters};
+use rules::duel::block;
 
 pub(super) fn probes() -> Checks {
     let mut all: Checks = STRUCK.iter().map(|row| (row.name, struck(row))).collect();
     all.push(("idle_blade_starts_no_lock", idle_blade_starts_no_lock()));
-    all.push(("idle_guard_decisions", idle_guard_decisions()));
     all
 }
 
@@ -313,122 +311,4 @@ fn idle_blade_starts_no_lock() -> Result<String, String> {
             "over {LOCK_SEEDS} seeds: blows that met the idle blade {met}, stopped {stopped}; fights with a saber lock {locked}; parries recorded {parries}"
         ),
     )
-}
-
-/// What a decision is read for: whether no parry is recorded, whether a
-/// lock is forced, whether the blow is stopped, what each side took and
-/// each side's Stamina moved.
-type Decided = (bool, bool, bool, [Took; 2], [i32; 2]);
-
-fn decided(x: Exchange) -> Decided {
-    (x.passed, x.forced_lock, x.stopped, x.took, x.points)
-}
-
-/// An attacking side with Stamina to spare, changed by `more`.
-pub(super) fn attack(more: fn(&mut Side)) -> Side {
-    let mut side = Side {
-        attacking: true,
-        ..side(100, Guard::None)
-    };
-    more(&mut side);
-    side
-}
-
-/// The decision for a blow against a fighter who does not guard, beside the
-/// same blow against a guard, which must not change.
-fn idle_guard_decisions() -> Result<String, String> {
-    let plain = attack(|_| {});
-    let fake = attack(|s| s.faking = true);
-    let unblockable = attack(|s| s.unblockable = true);
-    let lunge = attack(|s| s.lunge = true);
-    let idle = side(100, Guard::None);
-    let npc = Side { npc: true, ..idle };
-    let swinging = Side {
-        attacking: true,
-        ..idle
-    };
-    let wound_up = Side {
-        unblockable: true,
-        ..idle
-    };
-    let held = side(100, Guard::Held);
-    let tired = side(meters::TIRED, Guard::Held);
-    let (unblocked, knocked) = (-block::UNBLOCKED, -block::UNBLOCKABLE);
-    let nothing = [Took::Nothing; 2];
-    let aside = [Took::Nothing, Took::KnockedAside];
-    let parried = [Took::Bounce(duel::Pace::Parried), Took::Parry];
-    let passed = |points| (true, false, false, nothing, [0, points]);
-    let rows: [(&str, Side, Side, Decided); 11] = [
-        ("plain at a player", plain, idle, passed(unblocked)),
-        (
-            "plain at a player in an unblockable move",
-            plain,
-            wound_up,
-            (
-                true,
-                false,
-                false,
-                [Took::HeavyStagger, Took::Nothing],
-                [0, unblocked],
-            ),
-        ),
-        ("plain at an NPC", plain, npc, passed(unblocked)),
-        ("fake at a player", fake, idle, passed(unblocked)),
-        ("fake at an NPC", fake, npc, passed(unblocked)),
-        (
-            "unblockable at a player",
-            unblockable,
-            idle,
-            (true, false, false, aside, [0, knocked]),
-        ),
-        (
-            "unblockable at a swinging player",
-            unblockable,
-            swinging,
-            (false, false, false, aside, [0, knocked]),
-        ),
-        (
-            "plain at a held block",
-            plain,
-            held,
-            (false, false, true, parried, [-block::BLOCKED, -block::HELD]),
-        ),
-        (
-            "fake at a held block",
-            fake,
-            held,
-            (false, true, false, nothing, [0, 0]),
-        ),
-        (
-            "unblockable at a held block",
-            unblockable,
-            held,
-            (false, false, false, aside, [0, knocked]),
-        ),
-        (
-            "lunge past a tired held block",
-            lunge,
-            tired,
-            (
-                false,
-                false,
-                false,
-                [Took::AttackBounce, Took::Stagger],
-                [-block::BLOCKED, unblocked],
-            ),
-        ),
-    ];
-    let mut right = true;
-    let mut said = Vec::new();
-    for (name, a, d, want) in rows {
-        let got = decided(resolve(&a, &d, true));
-        right &= got == want;
-        let wrong = if got == want {
-            String::new()
-        } else {
-            format!(", expected {want:?}")
-        };
-        said.push(format!("{name}: {got:?}{wrong}"));
-    }
-    check(right, said.join("; "))
 }

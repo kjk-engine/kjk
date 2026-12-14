@@ -61,7 +61,7 @@ fn combat_mode(mod_index: u16, switchable: bool) -> SimModeSpec {
 }
 
 fn arena_level() -> Level {
-    Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Full)
+    approved_tests::arena().with_friendly_fire(sim::combat::FriendlyFire::Full)
 }
 
 fn arena_two_fighters() -> (SimWorld, SimId, SimId) {
@@ -324,7 +324,7 @@ fn mode_change_fires_only_on_transitions_and_cleans_up_on_deactivate() {
     // Snapshot restore at tick > 0 must NOT spuriously re-fire mode_change(true).
     let mid_snap = world.snapshot();
     world
-        .restore_from(&mid_snap, &Level::arena())
+        .restore_from(&mid_snap, &approved_tests::arena())
         .expect("restore");
     step_at(&mut world, 8, &idle);
     assert_eq!(transitions.lock().unwrap().len(), 1);
@@ -563,7 +563,7 @@ fn sim_v7_queries_rng_first_party_hash_and_component_isolation() {
     let expected_tick2_rng = report.lock().unwrap().rng_vals[1];
     let replayed_rng = Arc::new(Mutex::new(0u32));
     let rep_rng = Arc::clone(&replayed_rng);
-    let mut restored = SimWorld::from_snapshot(&s1_mod, Level::arena()).expect("restore");
+    let mut restored = SimWorld::from_snapshot(&s1_mod, approved_tests::arena()).expect("restore");
     let mut hooks2 = Hooks {
         sim_modes: vec![combat_mode(0, false)],
         ..Hooks::default()
@@ -618,7 +618,7 @@ fn sim_cmds_combat_blow_exchange_temp_mod_queue_events_and_autopause() {
     world
         .restore_from(
             &init_snap,
-            &Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Full),
+            &approved_tests::arena().with_friendly_fire(sim::combat::FriendlyFire::Full),
         )
         .expect("reposition");
 
@@ -1283,7 +1283,8 @@ fn determinism_and_snapshot_roundtrip_parity() {
                 world
                     .restore_from(
                         &last,
-                        &Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Full),
+                        &approved_tests::arena()
+                            .with_friendly_fire(sim::combat::FriendlyFire::Full),
                     )
                     .expect("restore");
             }

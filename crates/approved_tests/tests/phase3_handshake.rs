@@ -12,7 +12,7 @@ use fmt_odyssey::{ResType, is_sim_restype};
 use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
 use net::wire::{COOKIE_LEN, Handshake, PROOF_LEN, Reader};
 use record::{ModManifest, ModSimImpact, SolvedMod, classify_mod_sim_impact, sim_mod_index_map};
-use sim::{Level, Recorder, Recording, SimWorld, WorldConfig};
+use sim::{Recorder, Recording, SimWorld, WorldConfig};
 use vfs::fingerprint::{Fingerprint, fingerprint};
 use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
 use vfs::{DirIndex, Game, WorkshopFolder};
@@ -456,7 +456,7 @@ tsl_patch = true
 
 #[test]
 fn prof_v1_recording_reports_clear_message_and_replays_under_decode_converting() {
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 1,
@@ -625,7 +625,7 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
     use net::{NetTime, Peer};
     use sim::{TickInput, TickRate};
 
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 9,
@@ -780,9 +780,9 @@ fn host_duel_policy_defaults_false_and_skips_mounting_own_view_mods() {
     assert!(!kjk_game::default_allow_client_mods(&duel.level));
     assert!(!kjk_game::default_allow_client_mods(&ring.level));
     assert!(kjk_game::default_allow_client_mods(&course.level));
-    assert!(kjk_game::default_allow_client_mods(&Level::arena()));
+    assert!(kjk_game::default_allow_client_mods(&approved_tests::arena()));
     assert!(kjk_game::default_allow_client_mods(
-        &Level::arena().with_friendly_fire(sim::combat::FriendlyFire::Area),
+        &approved_tests::arena().with_friendly_fire(sim::combat::FriendlyFire::Area),
     ));
 
     // Refusal text helper lists the guest's own client-only mods.

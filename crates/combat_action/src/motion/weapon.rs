@@ -121,7 +121,8 @@ impl Step<'_, '_> {
             // top of the hop comes as both legs stretch out. A split kick
             // with a weapon stays on the ground, as Jedi Academy's does.
             if legs.anim == BOTH_A7_KICK_RL && bare && self.ps.ground.is_some() {
-                let pct = sim_world::saber::split_pct(self.animator.table, legs.timer, self.rules);
+                let pct =
+                    crate::sabers::kick::split_pct(self.animator.table, legs.timer, self.rules);
                 let start = self.rules.duel.kicks.split_window_pct[0];
                 let hop_at = (start * 3 / 4).max(1);
                 if pct >= hop_at && pct < start {
@@ -404,7 +405,7 @@ impl Step<'_, '_> {
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,
             );
-            sim_world::combat::fighter::raise_weapon_pair(
+            sim_world::combat::weapons::pair_raise(
                 arms.fighter,
                 self.rules.weapons_in_hand.change.raise_ms,
             );
@@ -607,8 +608,8 @@ impl Step<'_, '_> {
     /// Whether a kick may start now: on its feet (or in the air with bare
     /// hands), not kicking, locked or down, its weapon timer out (unless it
     /// is the `spin` kick out of a punch), and, under the Advanced rules,
-    /// with Stamina enough for it (`duel::can_kick`, or
-    /// `duel::can_bare_kick` with a `special` kick's own).
+    /// with Stamina enough for it (`duel::can_kick_with_rules`, or
+    /// `duel::can_bare_kick_with_rules` with a `special` kick's own).
     fn kick_can_start(&self, arms: &Arms, special: bool, spin: bool, airborne: bool) -> bool {
         let saber = &arms.fighter.saber;
         let points = i32::from(saber.duel.points);
@@ -708,8 +709,8 @@ impl Step<'_, '_> {
 
     /// Whether a kick now is the spin kick out of a punch: the hands
     /// empty, a punch begun (`Fighter::punched_at`), and now between its
-    /// blow and `kicks::SPIN_WINDOW_MS` past its end, as its style plays it
-    /// (`strikes::punch_timing_of`).
+    /// blow and the rule book's `duel.kicks.spin_window_ms` past its end, as
+    /// its style plays it (`strikes::punch_timing_of`).
     pub(super) fn spin_combo(&self, arms: &Arms) -> bool {
         let fighter = &*arms.fighter;
         if fighter.punched_at == 0 || arms.kit.blade(fighter.hand).is_some() {
@@ -719,7 +720,7 @@ impl Step<'_, '_> {
         let chain = fighter.saber.chain ^ 1;
         let table = self.animator.table;
         let (length, hit) =
-            sim_world::combat::blows::punch_timing_of(fighter.fists, chain, table, self.rules);
+            sim_world::combat::strikes::punch_timing_of(fighter.fists, chain, table, self.rules);
         let hit = i64::from(hit);
         let end = i64::from(length) + i64::from(self.rules.duel.kicks.spin_window_ms);
         let since = self.time_ms as i64 - fighter.punched_at as i64;
@@ -779,7 +780,7 @@ impl Step<'_, '_> {
         self.ps.velocity[1] = 0.0;
         arms.fighter.weapon_wait_ms = self.ps.torso.timer;
         // The movement key held now picks the finisher if none is held as
-        // the grab reaches (`world::grapples::finisher`).
+        // the grab reaches (`combat_action::grapples::finisher`).
         arms.fighter.grab_pick =
             sim_world::combat::grab::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
         if arms.rules.block_points() {
@@ -810,7 +811,7 @@ impl Step<'_, '_> {
     pub(super) fn power_throw(&self, arms: &Arms) -> bool {
         arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
             && arms.kit.throw.is_some_and(|known| {
-                sim_world::saber::throw::by_power(self.cmd) && self.cmd.force == known.row
+                crate::sabers::throw::by_power(self.cmd) && self.cmd.force == known.row
             })
     }
 

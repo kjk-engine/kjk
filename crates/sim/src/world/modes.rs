@@ -408,7 +408,7 @@ fn combat_action_provider(modes: &ActiveSimModes, specs: &[SimModeSpec]) -> Opti
 /// Runs one mode switch transaction in exact deterministic order:
 /// 1. Validate request (switchable spec, party not wiped, unblocked, state changes).
 /// 2. Record new active modes, refresh capabilities, raise `epoch`.
-/// 3. Finish all grapples (`grapples::finish_all`, setting `Fighter::finisher` on dead victims).
+/// 3. Run stage plugin mode-switch cleanup (`StagePlugin::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
 /// 4. Stop all real-time Force effects, purge deferred Grip code, restore gripped gravity/speed/CARRIED.
 /// 5. Cancel all Force leaps (`ground_nav::cancel_all_force_leaps`).
 /// 6. Break off all item uses (`items::break_off`) and clear `Pack::queued`.
@@ -487,9 +487,8 @@ pub(super) fn transition(
         )
     };
 
-    // 3. Finish every grapple (stores pending finisher on dead-marked victims)
-    //    and run any registered stage plugin mode-switch cleanup.
-    super::grapples::finish_all(world);
+    // 3. Run every registered stage plugin's mode-switch cleanup (finishes
+    //    active grapples and stores pending finishers on dead-marked victims).
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
     for plugin in stage_plugins.iter() {
         plugin.on_mode_switch_cleanup(world);
@@ -1355,13 +1354,8 @@ pub(super) fn pre_combat_reset(
 ) {
     spent.0.clear();
     active_exchanges.prune_expired(clock.time_ms);
-    if !saber_move_hooks.hooks.is_empty() {
-        let mod_indices: std::collections::BTreeSet<u32> = saber_move_hooks
-            .hooks
-            .keys()
-            .map(|key| key.mod_index)
-            .collect();
-        mod_components.fill_move_components(&mod_indices, &mut move_components);
+    if !saber_move_hooks.mod_indices.is_empty() {
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
     } else {
         move_components.clear();
     }
@@ -1369,7 +1363,20 @@ pub(super) fn pre_combat_reset(
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
 /// live `Action::Mod` inputs and invokes `kjk_combat_tick` for active mods
-/// replacing `"combat.action"`.
+/// replacing `"combat.action"`. Refreshes `sim_world::MoveComponents` right
+/// afterwards so `CombatSabers` reads any rows `ModCombat` changed.
 pub(super) fn mod_combat(world: &mut World) {
     super::sim_v7::run_mod_combat_stage(world);
+    let has_hooks = !world
+        .resource::<sim_world::SaberMoveHooks>()
+        .mod_indices
+        .is_empty();
+    if has_hooks {
+        let mut move_components =
+            std::mem::take(&mut *world.resource_mut::<sim_world::MoveComponents>());
+        let saber_move_hooks = world.resource::<sim_world::SaberMoveHooks>();
+        let mod_components = world.resource::<crate::components::ModComponentTables>();
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
+        *world.resource_mut::<sim_world::MoveComponents>() = move_components;
+    }
 }

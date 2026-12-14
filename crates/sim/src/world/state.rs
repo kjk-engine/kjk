@@ -307,12 +307,7 @@ impl SimWorld {
             level.combat_modes(),
             world.resource::<super::RuleBookRes>().0.as_ref(),
         );
-        let saber_move_hooks = sim_world::SaberMoveHooks {
-            hooks: hooks.saber_move.clone(),
-            input_ranges: hooks.input_ranges.clone(),
-        };
-        world.insert_resource(saber_move_hooks);
-        world.insert_resource(sim_world::MoveComponents::default());
+        install_saber_move_hooks(&mut world, &hooks);
         world.insert_resource(hooks);
         world.insert_resource(native_combat_modes);
         world.insert_resource(mod_settings);
@@ -435,13 +430,7 @@ impl SimWorld {
         self.world
             .resource_mut::<modes::ActiveSimModes>()
             .refresh(&hooks.sim_modes);
-        let saber_move_hooks = sim_world::SaberMoveHooks {
-            hooks: hooks.saber_move.clone(),
-            input_ranges: hooks.input_ranges.clone(),
-        };
-        self.world.insert_resource(saber_move_hooks);
-        self.world
-            .insert_resource(sim_world::MoveComponents::default());
+        install_saber_move_hooks(&mut self.world, &hooks);
         self.world.insert_resource(hooks);
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
@@ -723,10 +712,12 @@ impl SimWorld {
         let current = &self.world.resource::<Static>().0;
         let same_mods = current.same_mods(level);
         let same_combat_modes = current.same_combat_modes(level);
+        let same_stage_plugins = current.same_stage_plugins(level);
         let same_level = current.id() == level.id()
             && Arc::ptr_eq(&current.placed, &level.placed)
             && same_mods
-            && same_combat_modes;
+            && same_combat_modes
+            && same_stage_plugins;
         let preserve_faces = same_level
             && Arc::ptr_eq(
                 self.world.resource::<Module>().instances.made_shared(),
@@ -735,6 +726,11 @@ impl SimWorld {
         if !same_level {
             *self.world.resource_mut::<sim_world::CombatLevel>() = combat_level(level);
             *self.world.resource_mut::<Static>() = Static(level.clone());
+        }
+        if !same_stage_plugins {
+            // A fresh `from_snapshot` with `level` would build its schedule
+            // from these plugins, so the restored world must too.
+            self.schedule = build_schedule(&level.stage_plugins());
         }
         if !same_combat_modes {
             let rules = Arc::clone(&self.world.resource::<super::RuleBookRes>().0);
@@ -754,6 +750,7 @@ impl SimWorld {
             let kv_specs = hooks.kv_specs.clone();
             let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
             mod_settings.register_mod_ids(&hooks.mod_ids);
+            install_saber_move_hooks(&mut self.world, &hooks);
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
             self.world.insert_resource(mod_settings);
             {
@@ -1131,6 +1128,22 @@ impl SimWorld {
     }
 }
 
+/// Copies the saber-move hooks of `hooks` into the world and empties the
+/// copied mod rows, so the saber code reads the hooks of the mods now
+/// loaded. A new world, `set_hooks` and a restore onto a level with other
+/// mods all call it.
+fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
+    let mut mod_indices: Vec<u32> = hooks.saber_move.keys().map(|key| key.mod_index).collect();
+    mod_indices.sort_unstable();
+    mod_indices.dedup();
+    world.insert_resource(sim_world::SaberMoveHooks {
+        hooks: hooks.saber_move.clone(),
+        input_ranges: hooks.input_ranges.clone(),
+        mod_indices,
+    });
+    world.insert_resource(sim_world::MoveComponents::default());
+}
+
 fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, InstallError> {
     let past = (snapshot.seats_held > MAX_SEATS)
         .then(|| Seat(snapshot.seats_held - 1))
@@ -1259,7 +1272,7 @@ fn populate_resources(
     }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
-    world.insert_resource(sabers::Blades::default());
+    world.insert_resource(sim_world::Blades::default());
     let mut scripts = scripts::Scripts::default();
     scripts
         .state
@@ -1533,16 +1546,6 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RunningStages;
 
-/// Parent set for the 3 stages that run in normal and zero-time steps
-/// (`party::stepping`): `ModModeSwitch`, `InputDrivers`, and `ModMirror`.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct SteppingStages;
-
-/// Parent set for the stage that runs only in zero-time steps
-/// (`party::zero_dt`): `ModPausedActions`.
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct ZeroDtStages;
-
 /// Parent set for the 5-stage real-time combat block
 /// (`modes::combat_action_live`): `CombatFire`, `CombatSabers`,
 /// `CombatStrikes`, `CombatGrapples`, and `CombatBolts`.
@@ -1560,18 +1563,21 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
     }
 
     schedule.configure_sets(RunningStages.run_if(party::running));
-    schedule.configure_sets(SteppingStages.run_if(party::stepping));
-    schedule.configure_sets(ZeroDtStages.run_if(party::zero_dt));
     schedule.configure_sets(ActionCombatStages.run_if(modes::combat_action_live));
 
     for stage in Stage::ALL {
         match stage {
             Stage::SessionBreaks => {}
+            // Each of these stages checks its condition right before it runs.
+            // A system earlier in the tick can pause the party, for example a
+            // combat mode's auto-pause in `ModCombat`, and then `ModMirror`
+            // must see the new state. A shared parent set would reuse the
+            // answer from `ModModeSwitch` instead.
             Stage::ModModeSwitch | Stage::InputDrivers | Stage::ModMirror => {
-                schedule.configure_sets(StageSet(stage).in_set(SteppingStages));
+                schedule.configure_sets(StageSet(stage).run_if(party::stepping));
             }
             Stage::ModPausedActions => {
-                schedule.configure_sets(StageSet(stage).in_set(ZeroDtStages));
+                schedule.configure_sets(StageSet(stage).run_if(party::zero_dt));
             }
             _ => {
                 schedule.configure_sets(StageSet(stage).in_set(RunningStages));
@@ -1617,9 +1623,6 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(modes::pre_combat_reset, Stage::PreCombatReset),
         staged(modes::mod_combat, Stage::ModCombat),
     ));
-    schedule.add_systems(staged(sabers::sabers, Stage::CombatSabers));
-    schedule.add_systems(staged(strikes::strikes, Stage::CombatStrikes));
-    schedule.add_systems(staged(grapples::grapples, Stage::CombatGrapples));
     schedule.add_systems((
         staged(hurt, Stage::HitHurt),
         staged(objects::objects, Stage::HitObjects),

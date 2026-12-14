@@ -106,6 +106,8 @@ mod saber_styles_probes;
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod trace_m4;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.
@@ -1229,10 +1231,11 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 }
 
 /// Parses and dispatches a `kjk` command line through the same command match as
-/// [`run`] without process-wide startup side effects, for tests verifying that
+/// [`run`], for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
     init_build_stamp();
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1253,6 +1256,7 @@ pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     let play_res = play::bodies("", "").and_then(|bodies| {
         let options = play::Options {
             aim: None,
@@ -2074,6 +2078,15 @@ fn play_with_context(
     };
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
+    #[cfg(feature = "combat-rtwp")]
+    let plugins: Option<runtime::AddPlugins> =
+        matches!(&scene, runtime::Scene::Empty | runtime::Scene::Launch(_)).then(|| {
+            Box::new(|app: &mut bevy::prelude::App| {
+                app.add_plugins(game_rtwp_hud::RtwpPlugin);
+            }) as runtime::AddPlugins
+        });
+    #[cfg(not(feature = "combat-rtwp"))]
+    let plugins: Option<runtime::AddPlugins> = None;
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),
@@ -2081,7 +2094,7 @@ fn play_with_context(
         size,
         games: Box::new(|| games_manifest(&discover())),
         scene,
-        plugins: None,
+        plugins,
         asks_before_closing: false,
         tool_window: None,
         sound: false,

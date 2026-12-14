@@ -663,8 +663,8 @@ pub fn found_tier(
     )
 }
 
-/// How long a creature of `tier` takes to raise its guard against a swing
-/// that began (ms).
+/// Returns how long a creature of `tier` waits to raise its guard against a
+/// swing that began, in milliseconds.
 #[inline]
 pub fn guard_delay_ms(tier: Tier, rng: &mut SimRng) -> u64 {
     guard_delay_ms_with_rules(tier, rng, &::rules::DEFAULTS)
@@ -686,7 +686,7 @@ pub fn guard_delay_ms_with_rules(tier: Tier, rng: &mut SimRng, book: &::rules::R
     low + u64::from(rng.below((high - low + 1) as u32))
 }
 
-/// How long a creature of `tier` cannot block after it is hit (ms).
+/// Returns how long a creature of `tier` cannot block after taking a hit (ms).
 #[inline]
 pub fn hit_lock_ms(tier: Tier) -> u64 {
     hit_lock_ms_with_rules(tier, &::rules::DEFAULTS)
@@ -698,7 +698,8 @@ pub fn hit_lock_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
     book.ai.duelling.tiers.hit_lock_ms[tier as usize]
 }
 
-/// Extra guard delay (ms) added when a creature of `tier` switches block sides.
+/// Returns extra guard delay in milliseconds when a creature of `tier` faces a
+/// follow-up swing from a different side within `switch_window_ms`.
 #[inline]
 pub fn side_switch_ms(tier: Tier) -> u64 {
     side_switch_ms_with_rules(tier, &::rules::DEFAULTS)
@@ -710,7 +711,7 @@ pub fn side_switch_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
     book.ai.duelling.tiers.side_switch_ms[tier as usize]
 }
 
-/// Whether a creature's guard is down due to hit lockout or swing reaction delay.
+/// Returns true when a creature's guard is down due to hit lockout or swing reaction delay.
 #[inline]
 pub fn guard_is_down(tier: Tier, hit_ms: Option<u64>, swing: Option<(u64, u64)>) -> bool {
     guard_is_down_with_rules(tier, hit_ms, swing, &::rules::DEFAULTS)

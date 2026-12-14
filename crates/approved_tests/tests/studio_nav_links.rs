@@ -2838,7 +2838,7 @@ fn nav_links_coop_rollback_save_and_replay() {
         },
     };
     let host_peer = Peer::Local(0);
-    let arena = Level::arena();
+    let arena = approved_tests::arena();
     let mut host_sim = SimWorld::new(WorldConfig::one_seat(), arena.clone()).expect("arena");
     let mut server = Server::new(
         ServerConfig {

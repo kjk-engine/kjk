@@ -50,7 +50,7 @@ const TOGGLE_PAUSE: u16 = 6;
 const FROM_SCRIPT: u32 = 1 << 5;
 
 fn ui_data_dir() -> PathBuf {
-    approved_tests::workspace().join("crates/game/src/rtwp/ui_data")
+    approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data")
 }
 
 fn read(path: &Path) -> String {
@@ -750,8 +750,8 @@ fn classic_hud_queue_round_and_banners() {
 #[cfg(feature = "rig")]
 #[test]
 fn classic_hud_cursor_clicks_and_reticle() {
-    use kjk_game::rtwp::rows::HudSync;
-    use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+    use game_rtwp_hud::rows::HudSync;
+    use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
 
     let hostile = 2;
     let entity = |id: u32, side: u32| ViewEntity {
@@ -1057,7 +1057,7 @@ fn approach_run(soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) {
     use sim::combat::sheet::{Sheet, factions};
     use sim::module::{ObjectData, Placement, Repute, Spot};
 
-    let ground = sim::determinism::proving_ground();
+    let ground = approved_tests::proving_ground();
     let mut data = (**ground.module().expect("the proving ground's module")).clone();
     data.entry = Spot {
         position: [-15.0, -10.0, 0.0],
@@ -1070,7 +1070,7 @@ fn approach_run(soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) {
         .map(|&spot| Placement::Own(ObjectData::creature("sith", "sith", spot, soldier)))
         .collect();
     data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
-    let level = Level::arena()
+    let level = approved_tests::arena()
         .with_module(data)
         .with_combat_modes(classic_registry());
     let config = sim::WorldConfig {
@@ -1097,7 +1097,7 @@ fn approach_run(soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) {
 /// door, clears the queue, and never fires Enemy Sighted or Target Defeated.
 #[test]
 fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
-    let ground = sim::determinism::proving_ground();
+    let ground = approved_tests::proving_ground();
     let mut data = (**ground.module().expect("proving ground module")).clone();
     // Configure the proving ground's real door (index 0, with collision brush)
     // as locked and bashable with 15 HP and 0 hardness so a Jedi breaks it in

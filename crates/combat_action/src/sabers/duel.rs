@@ -1,43 +1,26 @@
-//! The duel modes in the blades' step (`saber::duel`, `docs/SABER-RULES.md`):
-//! read only when the session plays one of them (`Step::rules`).
-//!
-//! - **Upkeep** (each tick, before the sweeps): every character's
-//!   Stamina refills (`duel::meter::refill`), and every blade wielder has
-//!   the unblockable warning, a worn
-//!   hilt breaking once its swing ends, and what blows that landed on the
-//!   step before give their strikers (`duel::meter::rewarded`). A player's
-//!   held block becomes a perfect block when the player presses attack
-//!   soon after the blow (`duel_late_perfect`).
-//! - **Exchanges**: a blow meeting a blade, or a body that blocks it from
-//!   the front (a player holding block, a creature that can), is decided
-//!   once a swing a body (`duel_turned`, the swing's verdict): a lock by
-//!   the setting's chance, else `duel::exchange::resolve`, whose costs,
-//!   moves and disarms are applied here.
-//! - **Thrown sabers, kicks and locks** by the duel's rules, and bolts
-//!   (`bolt_block`).
-//!
-//! Every roll is the server's stream, in id order.
+//! The duel modes in the blades' step (`combat.sabers`).
 
-use super::Hit;
+use sim_core::rng::SimRng;
+use sim_world::Hit;
+use sim_world::combat::damage::{Outcome, Source};
+use sim_world::combat::pace;
+use sim_world::combat::sheet::flags;
+use sim_world::math::{self, Vec3};
+use sim_world::motion;
+use sim_world::muzzle as mind;
+use sim_world::saber::duel::{AimSide, aim_sides_with_rules, aimed, swing_side_with_rules};
+use sim_world::saber::{Blocked, Change, Move, Style, Thrown, moves};
+
+use super::clash::{self, roll_between};
+use super::defence;
+use super::duel_rules::{self as duel, Pace};
+use super::exchange::{self, Guard, Kicked, Side, Took};
+use super::kick;
+use super::meter;
+use super::power;
+use super::standing;
+use super::sweep::SwingActionExt as _;
 use super::{Man, Step};
-use crate::combat::damage::Source;
-use crate::combat::fighter::Outcome;
-use crate::combat::saber::clash::{self, roll_between};
-use crate::combat::saber::defence;
-#[cfg(feature = "probes")]
-use crate::combat::saber::defence::BoltFate;
-use crate::combat::saber::duel::exchange::{self, Guard, Kicked, Side, Took};
-use crate::combat::saber::duel::{self, Pace, aim, meter};
-use crate::combat::saber::{Blocked, Change, Move, Style, Thrown, kick, moves, power};
-use crate::combat::sheet::flags;
-#[cfg(feature = "probes")]
-use crate::combat::{Fighter, Sheet};
-use crate::combat::{mind, pace};
-use crate::math::{self, Vec3};
-use crate::motion;
-#[cfg(feature = "probes")]
-use crate::motion::MotionState;
-use crate::rng::SimRng;
 
 /// The heavy staggers a fighter is thrown into, one at random.
 const STAGGERS: [Move; 6] = [
@@ -93,7 +76,7 @@ impl Man {
 
     /// The most block points its level lets it hold (`standing::cap_with_rules`).
     fn cap(&self, book: &rules::RuleBook) -> u8 {
-        duel::standing::cap_with_rules(self.sheet.level, book)
+        standing::cap_with_rules(self.sheet.level, book)
     }
 
     fn running(&self) -> bool {
@@ -171,13 +154,13 @@ impl Step<'_> {
             let mv = saber.current_move;
             let unarmed_busy = man.f.grapple.is_some()
                 || man.f.unarmed.kick_charge_ms > 0
-                || crate::motion::anim::is_kick(man.ps.legs.anim)
-                || crate::motion::anim::is_kick(man.ps.torso.anim)
-                || crate::motion::is_grapple(man.ps.torso.anim)
+                || motion::anim::is_kick(man.ps.legs.anim)
+                || motion::anim::is_kick(man.ps.torso.anim)
+                || motion::is_grapple(man.ps.torso.anim)
                 || (man.ps.torso.timer > 0
                     && matches!(
                         man.ps.torso.anim,
-                        crate::motion::Anim::BOTH_MELEE1 | crate::motion::Anim::BOTH_MELEE2
+                        motion::Anim::BOTH_MELEE1 | motion::Anim::BOTH_MELEE2
                     ));
             let rest = meter::Rest {
                 player: man.keyed,
@@ -377,7 +360,7 @@ impl Step<'_> {
                 } else {
                     book.duel.block.cone
                 };
-                crate::combat::saber::defence::blade_arc_check(
+                defence::blade_arc_check(
                     man.ps.origin,
                     man.ps.view[1],
                     threshold,
@@ -418,8 +401,8 @@ impl Step<'_> {
         }
         let (me, them) = (&self.men[d], &self.men[a]);
         let (swing, turned) =
-            aim::sides_with_rules(&me.ps, &me.f.saber.turn, &them.ps, mv, self.book);
-        aim::aimed(swing, turned)
+            aim_sides_with_rules(&me.ps, &me.f.saber.turn, &them.ps, mv, self.book);
+        aimed(swing, turned)
     }
 
     /// A creature's guard is not up yet: it was hit less than its tier's
@@ -457,7 +440,7 @@ impl Step<'_> {
             })
             .and_then(|event| event.at)
             .and_then(|at| {
-                use crate::skeleton::Met;
+                use sim_world::skeleton::Met;
                 let point = at.map(|v| v as f32);
                 match duel::parry_met_with_rules(
                     man.ps.origin,
@@ -467,9 +450,9 @@ impl Step<'_> {
                     false,
                     book,
                 ) {
-                    Met::Left | Met::LowLeft => Some(aim::Side::Left),
-                    Met::Right | Met::LowRight => Some(aim::Side::Right),
-                    Met::Centre => Some(aim::Side::Above),
+                    Met::Left | Met::LowLeft => Some(AimSide::Left),
+                    Met::Right | Met::LowRight => Some(AimSide::Right),
+                    Met::Centre => Some(AimSide::Above),
                     Met::Behind => None,
                 }
             });
@@ -481,7 +464,7 @@ impl Step<'_> {
             let mut rng = SimRng::new(began, u64::from(man.id.0));
             let mut delay = pace::guard_delay_ms_with_rules(tier, &mut rng, book);
             let incoming_side =
-                aim::swing_side_with_rules(mv, self.men[a].ps.view[1], man.ps.view[1], book);
+                swing_side_with_rules(mv, self.men[a].ps.view[1], man.ps.view[1], book);
             if let (Some(prev), Some(next)) = (last_parry_side, incoming_side)
                 && prev != next
             {
@@ -589,11 +572,10 @@ impl Step<'_> {
     /// is (`damage::confirming`). Both draws are made only here, under the
     /// Advanced rules.
     fn duel_odds(&mut self, a: usize, d: usize) -> (i64, bool) {
-        use crate::combat::damage;
-        use crate::world::in_hand_with_rules;
+        use sim_world::combat::damage::{self, fighter_in_hand_with_rules as in_hand_with_rules};
         let book = self.book;
         let (att, def) = (&self.men[a], &self.men[d]);
-        let game = self.level.game();
+        let game = self.level.game;
         let weapon = att.kit.swing_with_rules(
             att.style(),
             in_hand_with_rules(&att.sheet, &att.f, att.f.hand, book),
@@ -601,10 +583,10 @@ impl Step<'_> {
             book,
         );
         let blocking = in_hand_with_rules(&def.sheet, &def.f, def.f.hand, book);
-        let chance = duel::standing::block_chance_with_rules(
+        let chance = standing::block_chance_with_rules(
             &att.sheet, &weapon, &def.sheet, &blocking, game, book,
         );
-        let defending = crate::combat::forms::defending_with_rules(
+        let defending = sim_world::combat::forms::defending_with_rules(
             &def.sheet,
             def.f.target == Some(att.id),
             book,
@@ -654,7 +636,7 @@ impl Step<'_> {
             step.men[d].record(ida, Outcome::Parried, tick, wa, at);
         };
         for man in [a, d] {
-            self.men[man].f.combat_until = self.now + crate::world::COMBAT_MS;
+            self.men[man].f.combat_until = self.now + sim_world::combat::COMBAT_MS;
         }
         // The attacker's swing against the blocker, drawn once for this
         // exchange and read by both `duel_side` calls. Nothing is drawn for
@@ -697,7 +679,7 @@ impl Step<'_> {
             self.men[d].f.saber.duel.late_swing = upgradeable.then_some(swung);
         }
         #[cfg(feature = "probes")]
-        duel::tap::tell(duel::tap::Tapped::Exchange {
+        sim_world::saber::tap::tell(sim_world::saber::tap::Tapped::Exchange {
             tick,
             a: ida,
             d: idd,
@@ -1198,70 +1180,8 @@ impl Step<'_> {
     }
 }
 
-/// A bolt that met `fighter` at `at` under the Advanced rules, as
-/// `sabers::bolt_block` under JA's: a lit lightsaber in hand and the Jedi
-/// Defense feat turn it when its shooter lies within the feat's arc
-/// (`shots::in_arc`) and it has the Stamina the block takes, a player also
-/// holding block. A bolt from outside the arc, to a fighter without the
-/// feat or to one with too little Stamina, hits; one on a blade not blocking is
-/// turned wildly for `bolts::WILD`. The shooter's way is its place, else the
-/// bolt's own way reversed. Where it goes (`shots::aim`): toward the crosshair (block
-/// alone), back at the shooter's head (block and attack), a creature's at
-/// the shooter's chest (strayed further by `world::bolts`, `creature_fate`). Its pose by the meter left (`bolts::BANDS`). The
-/// shooter's Precise Shot takes `penalty` off the deflection bonus that
-/// lowers the cost.
-#[cfg(feature = "probes")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn bolt_block(
-    player: bool,
-    fighter: &mut Fighter,
-    ps: &MotionState,
-    sheet: &Sheet,
-    bolt: &crate::combat::Missile,
-    at: Vec3,
-    on_blade: bool,
-    shot: (Option<Vec3>, i8),
-    step: (u64, u64),
-    rng: &mut SimRng,
-) -> Option<BoltFate> {
-    bolt_block_with_rules(
-        player,
-        fighter,
-        ps,
-        sheet,
-        bolt,
-        at,
-        on_blade,
-        shot,
-        step,
-        rng,
-        &rules::DEFAULTS,
-    )
-}
-
-/// [`bolt_block`] reading a live [`rules::RuleBook`].
-#[cfg(feature = "probes")]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn bolt_block_with_rules(
-    player: bool,
-    fighter: &mut Fighter,
-    ps: &MotionState,
-    sheet: &Sheet,
-    bolt: &crate::combat::Missile,
-    at: Vec3,
-    on_blade: bool,
-    shot: (Option<Vec3>, i8),
-    step: (u64, u64),
-    rng: &mut SimRng,
-    book: &rules::RuleBook,
-) -> Option<BoltFate> {
-    sim_world::saber::defence::duel_bolt_block_with_rules(
-        player, fighter, ps, sheet, bolt, at, on_blade, shot, step, rng, book,
-    )
-}
-
-/// How long a fighter knocked down by a kick guards against the next kicks
-/// under a duel mode (ms): an NPC's guard, or a player's.
+/// Returns how long a fighter knocked down by a kick guards against further
+/// kicks under a duel mode, in milliseconds.
 fn kick_guard_ms(npc: bool, book: &rules::RuleBook) -> u64 {
     if npc {
         book.duel.kicks.creature_guard_ms

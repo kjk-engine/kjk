@@ -31,13 +31,21 @@ pub fn set_default_stage_plugins(plugins: impl Into<Arc<[Arc<dyn StagePlugin>]>>
     let _ = DEFAULT_STAGE_PLUGINS.set(plugins.into());
 }
 
-/// Returns the process default stage plugins, or an empty slice when none are
-/// registered.
+/// Returns the process default stage plugins.
+///
+/// # Panics
+///
+/// Panics when no default was set. A world built without its plugins would
+/// silently run without real-time combat, so every program that builds a
+/// world must choose. The launcher sets the default at startup. Tests use
+/// `approved_tests::init_stage_plugins` or give the level its plugins with
+/// `Level::with_stage_plugins`. A build without real-time combat sets an
+/// empty list.
 pub fn default_stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
-    DEFAULT_STAGE_PLUGINS
-        .get()
-        .map(Arc::clone)
-        .unwrap_or_else(|| Arc::from([]))
+    DEFAULT_STAGE_PLUGINS.get().map(Arc::clone).expect(
+        "no stage plugins were chosen: call sim::set_default_stage_plugins at startup, \
+         or build the level with Level::with_stage_plugins",
+    )
 }
 
 /// Labels `system` with its stage set. `build_schedule()` attaches stage

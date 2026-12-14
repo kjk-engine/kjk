@@ -23,6 +23,7 @@ pub mod picks;
 pub mod sheet;
 pub mod specials;
 pub mod spells;
+pub mod strikes;
 pub mod troop;
 pub mod weapons;
 

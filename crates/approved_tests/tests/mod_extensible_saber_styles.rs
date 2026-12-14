@@ -157,11 +157,11 @@ fn desann_and_tavion_styles_unlock_cycle_animate_and_publish_hud() {
     assert!(sim::motion::is_saber_swing_anim(Anim::BOTH_A5_T__B_));
 
     // Verify Desann is heavy for weary parries + hilt wear, while Tavion is heavy for wear only.
-    assert!(sim::combat::saber::duel::heavy(Style::Strong));
-    assert!(sim::combat::saber::duel::heavy(Style::Desann));
-    assert!(!sim::combat::saber::duel::heavy(Style::Tavion));
-    assert!(sim::combat::saber::duel::heavy_wear(Style::Desann));
-    assert!(sim::combat::saber::duel::heavy_wear(Style::Tavion));
+    assert!(combat_action::sabers::duel_rules::heavy(Style::Strong));
+    assert!(combat_action::sabers::duel_rules::heavy(Style::Desann));
+    assert!(!combat_action::sabers::duel_rules::heavy(Style::Tavion));
+    assert!(combat_action::sabers::duel_rules::heavy_wear(Style::Desann));
+    assert!(combat_action::sabers::duel_rules::heavy_wear(Style::Tavion));
 
     // Verify UiDataBus `core.saber.*` population.
     let mut bus = UiDataBus::default();
@@ -380,7 +380,7 @@ fn move_actors_cycles_desann_and_tavion_in_live_world() {
     use sim::buttons;
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
     use sim::hooks::{HookKey, MoveMod};
-    use sim::{Command, Level, Seat, SimWorld, StepReason, TickInput, WorldConfig};
+    use sim::{Command, Seat, SimWorld, StepReason, TickInput, WorldConfig};
 
     const DESANN_FEAT: u16 = 300;
     const TAVION_FEAT: u16 = 301;
@@ -418,7 +418,7 @@ fn move_actors_cycles_desann_and_tavion_in_live_world() {
         },
     ]);
 
-    let level = Level::arena().with_styles(&mod_styles);
+    let level = approved_tests::arena().with_styles(&mod_styles);
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("arena builds");
 
     // Equip a single lightsaber + Desann/Tavion feats on seat 0 via snapshot restore.

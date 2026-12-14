@@ -959,7 +959,7 @@ pub fn run(scenario: &Scenario, trace: &mut Trace) -> Result<u64, String> {
 }
 
 /// The generator's draws (its own stream, not the sim's).
-pub(super) struct Gen(SimRng);
+pub struct Gen(SimRng);
 
 impl Gen {
     pub fn new(seed: u64, salt: u64) -> Gen {

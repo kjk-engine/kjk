@@ -19,7 +19,7 @@ use sim_world::input::{Command, buttons, holds};
 use sim_world::math::{self, Vec3};
 use sim_world::mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView, replan_for};
 use sim_world::motion::{HALF_WIDTH, MotionState};
-use sim_world::muzzle::eye;
+use sim_world::muzzle::{aim, eye};
 use sim_world::saber::duel;
 use sim_world::walk;
 
@@ -434,7 +434,7 @@ fn shot_clear(
     if spec.speed.is_none() {
         return true;
     }
-    let (pitch, yaw) = ai::aim(eye_pos, chest);
+    let (pitch, yaw) = aim(eye_pos, chest);
     let (forward, right, up) = math::angle_vectors([pitch, yaw, 0.0]);
     let [f, r_base, u] = spec.muzzle;
     let dist = math::length(math::sub(chest, eye_pos));
@@ -561,7 +561,7 @@ fn shoot(
             0.0,
             math::short_to_degrees(step.angles[1].wrapping_add(ps.view_offset[1])),
         ),
-        _ => ai::aim(eye_pos, chest),
+        _ => aim(eye_pos, chest),
     };
     let (pitch, yaw) = ai::turned(ps, (pitch, yaw), book.ai.tempo.gun_turn_rate, msec);
     let (forward, right) = step.map_or((0, 0), |step| walk::rebased(ps, &step, yaw));
@@ -727,7 +727,7 @@ fn fight(
             ..ai::looking(ps, pitch, yaw)
         };
     }
-    let face = ai::aim(eye(ps), eye(&target.ps));
+    let face = aim(eye(ps), eye(&target.ps));
     let mv = own.saber_move;
     let turn_rate = if mv.attack() || mv.special() {
         tempo.swing_turn_rate
@@ -879,7 +879,7 @@ fn target_in_reach(ps: &MotionState, target: &TargetView, book: &rules::RuleBook
     );
     let toward = math::sub(lead, ps.origin);
     let gap = math::length(toward) - pace::tip_with_rules(book);
-    let (pitch, yaw) = ai::aim(ps.origin, target.ps.origin);
+    let (pitch, yaw) = aim(ps.origin, target.ps.origin);
     let [across, up] = book.ai.blades.view;
     let in_view = ai::turn(yaw, ps.view[1]).abs() <= across && pitch.abs() <= up;
     gap <= 0.0 || (gap <= book.ai.blades.striking.in_view && in_view)
@@ -907,7 +907,7 @@ fn sight_of(
     let toward = math::sub(lead, ps.origin);
     let gap = math::length(toward) - pace::tip_with_rules(book);
     let toward = unit(toward);
-    let (pitch, yaw) = ai::aim(ps.origin, target.ps.origin);
+    let (pitch, yaw) = aim(ps.origin, target.ps.origin);
     let [across, up] = book.ai.blades.view;
     let in_view = ai::turn(yaw, ps.view[1]).abs() <= across && pitch.abs() <= up;
     let me_to_it = unit(math::sub(target.ps.origin, ps.origin));

@@ -23,11 +23,31 @@ pub fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Registers the built-in stage plugins for approved tests that build worlds
-/// with `Level::arena()` or `Level::new(...)`.
+/// The built-in stage plugins, the same list the launcher registers.
+pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
+    static PLUGINS: std::sync::OnceLock<std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]>> =
+        std::sync::OnceLock::new();
+    std::sync::Arc::clone(PLUGINS.get_or_init(|| {
+        std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
+            as std::sync::Arc<dyn sim::StagePlugin>])
+    }))
+}
+
+/// Sets the built-in stage plugins as the process default, for tests and
+/// tools that build worlds through code that doesn't take a level from
+/// [`arena`] or [`proving_ground`].
 pub fn init_stage_plugins() {
-    sim::set_default_stage_plugins([std::sync::Arc::new(combat_action::CombatActionPlugin)
-        as std::sync::Arc<dyn sim::StagePlugin>]);
+    sim::set_default_stage_plugins(stage_plugins());
+}
+
+/// `sim::Level::arena()` with the built-in stage plugins.
+pub fn arena() -> sim::Level {
+    sim::Level::arena().with_stage_plugins(stage_plugins())
+}
+
+/// `sim::determinism::proving_ground()` with the built-in stage plugins.
+pub fn proving_ground() -> sim::Level {
+    sim::determinism::proving_ground().with_stage_plugins(stage_plugins())
 }
 
 /// `KEY=VALUE` lines of the workspace's `.env` (as kjk reads it); empty
@@ -440,7 +460,7 @@ pub fn module_source(
 #[cfg(feature = "rig")]
 type MockProjector = Box<dyn Fn([f32; 3]) -> Option<mod_abi::view::ViewScreenPoint>>;
 
-/// Configurable mock implementation of [`kjk_game::rtwp::ClassicFrameHost`] for
+/// Configurable mock implementation of [`game_rtwp_hud::ClassicFrameHost`] for
 /// approved tests that exercise the native Classic HUD cursor, reticles and
 /// gamepad controls.
 #[cfg(feature = "rig")]
@@ -470,7 +490,7 @@ impl MockClassicHost {
 }
 
 #[cfg(feature = "rig")]
-impl kjk_game::rtwp::ClassicFrameHost for MockClassicHost {
+impl game_rtwp_hud::ClassicFrameHost for MockClassicHost {
     fn entity(&self, id: u32) -> Option<mod_abi::view::ViewEntity> {
         self.entities.iter().find(|e| e.id == id).copied()
     }

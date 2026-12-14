@@ -630,6 +630,10 @@ pub(super) fn move_actors(
             .unwrap_or(crate::snapshot::ObjectState::GONE)
     };
     bumped.0.clear();
+    let stage_plugins = level.0.stage_plugins();
+    let action_motion = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_motion());
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
@@ -1273,10 +1277,6 @@ pub(super) fn move_actors(
                     || (duels && mine_other.party && their_side.party)
             })
         };
-        let stage_plugins = level.0.stage_plugins();
-        let action_motion = stage_plugins
-            .iter()
-            .find_map(|plugin| plugin.action_motion());
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
             kit: &kit,
@@ -2197,15 +2197,7 @@ pub(crate) struct Inside<'b> {
 
 /// A body's round seen from above (units): its box's middle, and half its
 /// width, as a body moving round across meets it (`collision::Bodies`).
-pub(super) fn round_of(body: &Body) -> ([f32; 2], f32) {
-    (
-        [
-            (body.min[0] + body.max[0]) * 0.5 / UNIT,
-            (body.min[1] + body.max[1]) * 0.5 / UNIT,
-        ],
-        (body.max[0] - body.min[0]) * 0.5 / UNIT,
-    )
-}
+pub(super) use sim_world::round_of;
 
 /// Whether a creature no seat moves opens the doors it runs into: only
 /// while it walks a route (KOTOR's open the doors their path goes

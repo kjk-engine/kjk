@@ -1,13 +1,22 @@
 //! The probes of `strikes` (`kjk sim probes`).
 
+use collision::UNIT;
+
 use super::super::covert::probes::Armed;
+use super::super::{Fighting, Id, Player, PlayerSheet, StepReason};
 use super::*;
-use crate::combat::Sheath;
 use crate::combat::damage::ROUND_MS;
 use crate::combat::saber::Move as SaberMove;
-use crate::combat::sheet::damage_types;
+use crate::combat::sheet::{Delivery, damage_types};
+use crate::combat::{Sheath, Weapon};
+use crate::input::buttons;
+use crate::math::{self, Vec3};
+use crate::module::Strike;
+use crate::motion::{self, Anim, AnimTable};
+use crate::snapshot::SimId;
 use crate::world::COMBAT_MS;
 use rules::creatures::beasts;
+use sim_world::combat::strikes::{blow_cadence_ms, in_front, met_round, nearest, punch};
 
 const CADENCE_MS: i32 = ROUND_MS as i32;
 
@@ -490,8 +499,8 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
 fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
     use crate::combat::saber::SaberRules;
     use crate::combat::{Fighter, Sheet};
-    use crate::world::sabers::{StrikeBlow, strike_block};
     use rules::duel::block;
+    use sim_world::StrikeBlow;
 
     let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
     let sheet = Sheet::dev_jedi();
@@ -506,6 +515,7 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
     };
     // The most Stamina the Jedi's level allows.
     let full = crate::combat::saber::duel::standing::cap(sheet.level);
+    let stage_plugins = crate::default_stage_plugins();
     // Whether it was turned and the Stamina it took, for a fighter with
     // `points` of Stamina, block held or not.
     let turned = |rules: SaberRules, (held, points): (bool, u8), blow: StrikeBlow| {
@@ -516,15 +526,18 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
         fighter.saber.duel.points = points;
         let mut rng = crate::rng::SimRng::new(7, 0);
         let player = rules.duel();
-        let turned = strike_block(
-            (rules, player),
-            &mut fighter,
-            &ps,
-            &sheet,
-            blow,
-            1000,
-            &mut rng,
-        );
+        let turned = stage_plugins.iter().any(|plugin| {
+            plugin.strike_block(
+                (rules, player),
+                &mut fighter,
+                &ps,
+                &sheet,
+                blow,
+                1000,
+                &mut rng,
+                &rules::DEFAULTS,
+            )
+        });
         (
             turned,
             i32::from(points) - i32::from(fighter.saber.duel.points),

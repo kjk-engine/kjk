@@ -68,7 +68,7 @@ fn build_jetpack_world(host: &Host, sim_bytes: &[u8], seats: u8) -> (SimWorld, L
     let mut mod_feat_rows = BTreeMap::new();
     mod_feat_rows.insert(0u32, vec![Some(JETPACK_FEAT_ROW)]);
 
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 99,
@@ -608,7 +608,7 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
             )
             .expect("insert hook");
         let mut world =
-            SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("create world");
+            SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("create world");
         world.set_hooks(Hooks {
             damage: damage_hooks,
             ..Hooks::default()
@@ -859,7 +859,7 @@ fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
             ),
         )
         .unwrap();
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("world");
+    let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("world");
     world.set_hooks(neg_hooks);
     let input = tick_input_for(1, Command::default());
     let mut snap = world.snapshot();
@@ -897,7 +897,8 @@ fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
             ),
         )
         .unwrap();
-    let mut world2 = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("world2");
+    let mut world2 =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("world2");
     world2.set_hooks(anim_hooks);
     let walk = tick_input_for(
         1,
@@ -1089,7 +1090,7 @@ fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
         }
     }
 
-    let level = Level::arena().with_mods(Some(Arc::new(TestProfile)));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(TestProfile)));
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 7,

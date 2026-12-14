@@ -111,18 +111,6 @@ impl Mind {
     }
 }
 
-/// The pitch and yaw (degrees; pitch positive looking down) that look from
-/// `from` at `to`.
-#[inline]
-pub fn aim(from: Vec3, to: Vec3) -> (f32, f32) {
-    let d = crate::math::sub(to, from);
-    let flat = crate::math::flat_length(d);
-    (
-        crate::math::atan2_deg(-d[2], flat),
-        crate::math::atan2_deg(d[1], d[0]),
-    )
-}
-
 /// `a` − `b` in degrees, in (−180, 180].
 #[inline]
 pub fn turn(a: f32, b: f32) -> f32 {

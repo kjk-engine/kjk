@@ -3,7 +3,7 @@
 //! Real Icons, Detailed Combat Log & Gamepad Controls.
 //!
 //! Exercises `combat_rtwp`, `ui::rtwp` and (with `--features rig`)
-//! `kjk_game::rtwp` via both a deterministic `SimV7Host` harness (exact
+//! `game_rtwp_hud` via both a deterministic `SimV7Host` harness (exact
 //! table-driven d20/feat/form/BBD/sneak/APR/autopause checks) and live
 //! `SimWorld` / Classic HUD integration tests.
 
@@ -1329,9 +1329,9 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
     // mine hover sighting, and the 16-mine deduplication ring.
     #[cfg(feature = "rig")]
     {
-        use kjk_game::rtwp::controls::{BIT_CANCEL, BIT_TARGET_NEXT};
-        use kjk_game::rtwp::rows::HudSync;
-        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use game_rtwp_hud::controls::{BIT_CANCEL, BIT_TARGET_NEXT};
+        use game_rtwp_hud::rows::HudSync;
+        use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::{BusValue, UiDataBus};
 

@@ -11,7 +11,7 @@ use sim_world::input::{Command, buttons};
 use sim_world::math::{self, Vec3};
 use sim_world::mind::{MindNav, OwnMind, PerchPlan as Plan, TargetView};
 use sim_world::motion::{Ground, MotionState};
-use sim_world::muzzle::eye;
+use sim_world::muzzle::{aim, eye};
 use sim_world::step::BODY;
 use sim_world::walk;
 
@@ -146,7 +146,7 @@ fn perch_plan(
 
 /// A command that only faces `target`.
 fn face(ps: &MotionState, target: &TargetView, msec: u32, book: &rules::RuleBook) -> Command {
-    let at = ai::aim(eye(ps), eye(&target.ps));
+    let at = aim(eye(ps), eye(&target.ps));
     let (pitch, yaw) = ai::turned(ps, at, book.ai.tempo.turn_rate, msec);
     ai::looking(ps, pitch, yaw)
 }
@@ -261,7 +261,7 @@ pub(super) fn push(
         route_to(mind, ps, spot, (now, msec), nav, book)
     };
     command.angles[0] = face(ps, target, msec, book).angles[0];
-    let at = ai::aim(eye(ps), eye(&target.ps));
+    let at = aim(eye(ps), eye(&target.ps));
     let facing = book.minds.powers.throw_facing;
     let aligned =
         ai::turn(at.1, ps.view[1]).abs() <= facing && ai::turn(at.0, ps.view[0]).abs() <= facing;

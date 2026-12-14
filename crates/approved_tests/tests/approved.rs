@@ -4447,7 +4447,7 @@ fn conversation(discovery: &vfs::Discovery, module: &str, seconds: u64) -> Vec<S
         sheet: sim::combat::Sheet::dev_soldier(),
         guests: sim::Guests::Avatars,
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan.commit(&mut world).expect("the module installs");
     let rate = sim::TickRate::default();
     let (mut reply, mut answered) = (0, std::collections::BTreeSet::new());
@@ -5013,6 +5013,7 @@ fn stealth_spot() {
 /// all the same; two runs end the same. The sim alone.
 #[test]
 fn beast_strikes() {
+    approved_tests::init_stage_plugins();
     probed("strike", &sim::strikes::probes(), 8);
 }
 
@@ -5027,6 +5028,7 @@ fn beast_strikes() {
 /// runs end the same. The sim alone.
 #[test]
 fn fight_through_a_hold() {
+    approved_tests::init_stage_plugins();
     probed("hold", &sim::strikes::hold_probes(), 3);
 }
 
@@ -5037,6 +5039,7 @@ fn fight_through_a_hold() {
 /// the snapshot; two runs end the same. The sim alone.
 #[test]
 fn fists_brawl() {
+    approved_tests::init_stage_plugins();
     probed("fists", &sim::strikes::fist_probes(), 7);
 }
 
@@ -5049,6 +5052,7 @@ fn fists_brawl() {
 /// alone.
 #[test]
 fn baton_swings() {
+    approved_tests::init_stage_plugins();
     probed("baton", &sim::strikes::baton_probes(), 7);
 }
 
@@ -5060,6 +5064,7 @@ fn baton_swings() {
 /// The sim alone. (proposed and approved 2026-11-12)
 #[test]
 fn blows_on_a_bystander() {
+    approved_tests::init_stage_plugins();
     probed("bystander", &sim::strikes::bystander_probes(), 3);
 }
 
@@ -5073,6 +5078,7 @@ fn blows_on_a_bystander() {
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
+    approved_tests::init_stage_plugins();
     probed("sheath", &sim::strikes::sheath_probes(), 12);
 }
 
@@ -5278,7 +5284,10 @@ fn armour_bars_powers() {
 /// 2026-11-17, awaiting approval).
 #[test]
 fn duel_rules() {
-    probed("duel rules", &sim::trace::duel_probes::probes(), 71);
+    approved_tests::init_stage_plugins();
+    let mut checks = sim::trace::duel_probes::probes();
+    checks.extend(combat_action::sabers::probes::duel_probes());
+    probed("duel rules", &checks, 71);
 }
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
@@ -6159,6 +6168,7 @@ fn power_registry() {
 /// `--features rig`. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn saber_styles() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("saber_styles skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6186,7 +6196,7 @@ fn saves_round_trip() {
     let root = std::env::temp_dir().join(format!("kjk-saves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
 
-    let level = sim::determinism::proving_ground();
+    let level = approved_tests::proving_ground();
     let mut world = sim::SimWorld::new(Setup::pinned().world, level.clone()).expect("a world");
     walk(&mut world, 300);
     let first = save(&root, &mut world, None);
@@ -6222,7 +6232,7 @@ fn saves_round_trip() {
         wanderers: 0,
         ..Setup::pinned().world
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan().commit(&mut world).expect("it installs");
     let mut talking = None;
     for _ in 0..70 * sim::TICK_HZ {
@@ -6546,6 +6556,7 @@ fn force_deflection_turns_bolts() {
 /// (proposed 2026-11-17, awaiting the owner's approval).
 #[test]
 fn kick_balance() {
+    approved_tests::init_stage_plugins();
     probed("kick", &sim::trace::duel_probes::kick_probes(), 4);
 }
 
@@ -6554,6 +6565,7 @@ fn kick_balance() {
 /// (changed 2026-11-19, awaiting approval).
 #[test]
 fn unmanned_party_fights() {
+    approved_tests::init_stage_plugins();
     probed("party fights", &sim::party_fights_probes::probes(), 7);
 }
 
@@ -8609,8 +8621,8 @@ fn hold_and_resume() {
 #[test]
 fn restore_from_matches_from_snapshot() {
     let setup = sim::determinism::Setup::pinned();
-    let arena = sim::Level::arena();
-    let proving = sim::determinism::proving_ground();
+    let arena = approved_tests::arena();
+    let proving = approved_tests::proving_ground();
     let mut live = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
 
     let step_firing = |world: &mut sim::SimWorld, count: u64| {
@@ -10116,6 +10128,7 @@ fn stance_sets_sim() {
     approved_tests::init_stage_plugins();
     let failed: Vec<String> = sim::trace::stance_probes::probes()
         .into_iter()
+        .chain(combat_action::sabers::probes::stance_probes())
         .filter_map(|(name, found)| found.err().map(|why| format!("{name}: {why}")))
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -11088,7 +11101,7 @@ object GetFirstPC();
     let catalog = script_ncs::Catalog::parse(catalog_src).expect("catalog");
     let library = sim::script::Library::new(catalog, scripts, sim::script::Talents::default())
         .with_lent_icons(icon_map, canonical);
-    let level = sim::determinism::proving_ground().with_scripts(library);
+    let level = approved_tests::proving_ground().with_scripts(library);
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("sim world");
     let mut tick = 0u64;
     let mut step_once = |world: &mut sim::SimWorld| {
@@ -12170,6 +12183,7 @@ fn door_zero_open_ms_does_not_block() {
 
 #[test]
 fn dual_wield_baton_hits() {
+    approved_tests::init_stage_plugins();
     probed(
         "dual wield baton hits",
         &sim::strikes::dual_wield_baton_probes(),
@@ -12380,7 +12394,7 @@ fn streams_survive_a_snapshot() {
     ];
 
     let setup = Setup::pinned();
-    let arena = sim::Level::arena();
+    let arena = approved_tests::arena();
     let base = sim::SimWorld::new(setup.world, arena.clone())
         .expect("an arena world")
         .snapshot();
@@ -13241,11 +13255,12 @@ fn borrowed_clip_rigid_mesh_compatibility() {
 /// directional side-switch guard delay.
 #[test]
 fn saber_combat_overhaul() {
+    approved_tests::init_stage_plugins();
+    use combat_action::sabers::clash::{self, Fencer};
+    use combat_action::sabers::defence;
+    use combat_action::sabers::duel_rules::blade_in_front;
+    use combat_action::sabers::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
     use sim::combat::pace::{self, Tier};
-    use sim::combat::saber::clash::{self, Fencer};
-    use sim::combat::saber::defence;
-    use sim::combat::saber::duel::blade_in_front;
-    use sim::combat::saber::duel::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
     use sim::combat::saber::{Blocked, Kit, Move, SaberState, Style};
     use sim::motion::MotionState;
     use sim::rng::SimRng;

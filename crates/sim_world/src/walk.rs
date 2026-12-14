@@ -39,7 +39,7 @@ pub fn floor_to_origin(floor_m: Vec3) -> Vec3 {
 /// The command that runs `player` at `corner`, looking level at it.
 #[inline]
 pub fn toward(player: &MotionState, corner: Vec3) -> Command {
-    let (_, yaw) = ai::aim(player.origin, corner);
+    let (_, yaw) = crate::muzzle::aim(player.origin, corner);
     Command {
         forward: 127,
         ..ai::looking(player, 0.0, yaw)
