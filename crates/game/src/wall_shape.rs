@@ -113,6 +113,31 @@ impl Triangles {
         }
         nearest
     }
+
+    /// Whether `p` lies above the nearest triangle within `FADE_M` (on the
+    /// side its upward normal points to). False when none is that close.
+    fn above(&self, p: Vec3) -> bool {
+        let c = cell_key(p);
+        let mut best = (FADE_M, false);
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let Some(triangles) = self.cells.get(&[c[0] + x, c[1] + y, c[2] + z]) else {
+                        continue;
+                    };
+                    for t in triangles {
+                        let d = triangle_distance(p, t);
+                        if d < best.0 {
+                            let n = (t[1] - t[0]).cross(t[2] - t[0]);
+                            let up = if n.z < 0.0 { -n } else { n };
+                            best = (d, (p - t[0]).dot(up) >= 0.0);
+                        }
+                    }
+                }
+            }
+        }
+        best.1
+    }
 }
 
 fn weld_key(p: Vec3) -> [i32; 3] {
@@ -202,7 +227,9 @@ impl AreaShape {
     fn soil_out(&self, p: Vec3) -> f32 {
         let h = self.soil_height(p);
         let d = self.floor.nearest(p);
-        if d >= h {
+        // The wall under the floor stays where it is: pushed out, it would
+        // come up through a floor that slopes away from the wall.
+        if d >= h || !self.floor.above(p) {
             return 0.0;
         }
         let t = 1.0 - d / h;
@@ -591,6 +618,28 @@ mod tests {
         }
         assert!(a.positions.iter().any(|p| p[2].abs() < 1e-5 && p[0] > 0.05), "no soil at the foot");
         assert!(a.positions.iter().any(|p| p[0] < -0.05), "the wall did not move");
+    }
+
+    #[test]
+    fn the_soil_does_not_come_up_through_a_sloping_floor() {
+        // The wall goes 1 m below a floor that falls away from it, 20 cm
+        // over its first metre.
+        let w = wall(vec![[0.0, 0.0, -1.0], [0.0, 4.0, -1.0], [0.0, 4.0, 3.0], [0.0, 0.0, 3.0]], vec![0, 1, 2, 0, 2, 3], "dxn_clif3");
+        let floor = wall(vec![[0.0, -1.0, 0.0], [3.0, -1.0, -0.6], [3.0, 5.0, -0.6], [0.0, 5.0, 0.0]], vec![0, 2, 1, 0, 3, 2], "dxn_grnd");
+        let shape = Shape { depth: 1.0, size: 3.0, layer: 0.9, step: 0.2 };
+        let area = AreaShape::build(
+            shape,
+            &["dxn_clif3".into()],
+            &["dxn_grnd".into()],
+            [&w, &floor].into_iter().map(|part| RoomMesh { part, to_game: Mat4::IDENTITY }),
+        );
+        let shaped = area.shaped(&w, Mat4::IDENTITY);
+        for p in &shaped.positions {
+            let floor_z = -0.2 * p[0].max(0.0);
+            if p[0] > 1e-4 {
+                assert!(p[2] >= floor_z - 1e-4, "{p:?} came up through the floor");
+            }
+        }
     }
 
     #[test]
