@@ -63,7 +63,7 @@ pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
 pub use mod_state::{
     DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
     ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPause, ModPauseState, ModSettings,
-    ModWeaponSets, NextEffectId, PendingFeedback, SeatsHeld, push_capped, push_capped_exchange,
+    ModWeaponSets, SeatsHeld, push_capped, push_capped_exchange,
 };
 pub use modes::{ActiveSimModes, LocomotionMode, ModeTransition, PendingModeSwitch, SimModeSpec};
 pub use motion::{ActionMotion, Arms, MotionHit, MotionState, MotionStepCtx, Other, Player};

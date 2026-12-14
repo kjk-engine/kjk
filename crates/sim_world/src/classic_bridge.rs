@@ -120,12 +120,11 @@ pub enum ClassicInputAction {
     UseItem(ClassicUseItem),
 }
 
-/// Minimal per-step routing metadata populated by `sim` right before extracted
-/// ECS combat mode systems execute.
+/// Per-step routing state populated by `sim` before native ECS combat mode
+/// systems run.
 ///
-/// Script-backed queries (AI styles, careers, perception, NWScript queues,
-/// conversations, and consumables) are read lazily from `&World` through
-/// [`ClassicSimOps`] instead of being cloned here each tick.
+/// Contains the step's active built-in combat modes, door-use flag, Pazaak
+/// exclusions, and staged input actions.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ClassicStepView {
     /// Whether `sim` populated this view for the current stage.
@@ -189,19 +188,16 @@ pub type HostBodyPair = (Option<SimId>, Option<SimId>);
 /// Predicate reporting whether a holder entity ID belongs to the active party.
 pub type PartyMemberPredicate<'a> = &'a dyn Fn(u32) -> bool;
 
-/// Looks up the raw script-inventory stack count for an item ID accessible to an actor.
-pub type ConsumableStackFn = fn(&World, u32, bool, u32, PartyMemberPredicate<'_>) -> Option<u16>;
+/// Returns `(is_talking, script_queue_len, npc_ai_style)` for one actor.
+pub type ActorSummaryInfoFn = fn(&World, u32, u8, HostBodyPair) -> (bool, u8, i32);
+
+/// Returns how many grenade deductions on `item_id` can succeed in one call:
+/// `None` when absent, `Some(None)` when unlimited, `Some(Some(n))` when finite.
+pub type GrenadeDeductionLimitFn = fn(&World, u32, u16) -> Option<Option<u16>>;
 
 /// Searches script-inventory consumables lazily without building a full list.
-pub type FindConsumableFn = fn(
-    &World,
-    u32,
-    u8,
-    bool,
-    u32,
-    &BTreeMap<(u32, u32), u16>,
-    PartyMemberPredicate<'_>,
-) -> (bool, Option<ConsumableEntry>);
+pub type FindConsumableFn =
+    fn(&World, u32, u8, bool, u32, PartyMemberPredicate<'_>) -> (bool, Option<ConsumableEntry>);
 
 /// Executes one script-coupled command immediately against `&mut World`.
 pub type ExecScriptCmdFn = fn(&mut World, &BTreeMap<u32, Entity>, u32, u64, ClassicScriptCmd);
@@ -211,8 +207,8 @@ pub type ExecScriptCmdFn = fn(&mut World, &BTreeMap<u32, Entity>, u32, u64, Clas
 /// emission order without depending on `sim`.
 #[derive(Resource, Clone, Copy)]
 pub struct ClassicSimOps {
-    /// Reads `scripts.state.party.ai_styles` for `entity_id`.
-    pub ai_style: fn(&World, u32) -> Option<i32>,
+    /// Reads `(is_talking, script_queue_len, npc_ai_style)` for one actor in a single lookup.
+    pub actor_summary_info: ActorSummaryInfoFn,
     /// Reads up to three `(class_row, level)` entries from `scripts.state.careers`
     /// for `entity_id`, returning `None` when no career entry exists.
     pub careers: fn(&World, u32) -> Option<CareerClasses>,
@@ -220,14 +216,10 @@ pub struct ClassicSimOps {
     pub is_perceived: fn(&World, u32, u32) -> bool,
     /// Builds the front NWScript action queue entry for `entity_id`.
     pub script_queue_head: fn(&World, u32) -> ScriptQueueHead,
-    /// Returns true when `entity_id` (with `driver_seat` and `host_bodies`) is in a conversation.
-    pub is_talking: fn(&World, u32, u8, HostBodyPair) -> bool,
-    /// Returns `scripts.state.pc_level()`.
-    pub pc_level: fn(&World) -> i32,
-    /// Returns `(scripts.state.party.solo, scripts.state.party.restrict)`.
-    pub party_flags: fn(&World) -> (bool, bool),
-    /// Looks up the raw script-inventory stack count for `item_id` accessible to `actor`.
-    pub consumable_stack: ConsumableStackFn,
+    /// Returns `(party.solo, party.restrict, pc_level)` from `Scripts`.
+    pub party_info: fn(&World) -> (bool, bool, i32),
+    /// Reports how many grenade deductions on `item_id` can succeed in one call.
+    pub grenade_deduction_limit: GrenadeDeductionLimitFn,
     /// Searches script-inventory consumables lazily without building a full list.
     /// Returns `(any_script_entry_for_kind, matching_entry)`.
     pub find_consumable: FindConsumableFn,

@@ -262,24 +262,27 @@ pub(crate) fn trigger_consumable(
     st: &mut ActorState,
 ) -> i32 {
     if item.kind == consumable_kind::GRENADE {
-        let status = cmd::start_grenade_throw(
+        return match cmd::start_grenade_throw(
             host,
             actor,
             target,
             item.item_id,
             item.spell_row,
             GRENADE_RELEASE_MS as u16,
-        );
-        if status == 0 {
-            let target_pos_m = host.summary(target).map_or([0.0; 3], |s| s.pos_m);
-            st.pending_grenade = Some(PendingGrenade {
-                due_ms: now + GRENADE_RELEASE_MS,
-                target,
-                spell_row: item.spell_row,
-                at_bits: target_pos_m.map(f32::to_bits),
-            });
-        }
-        return status;
+        ) {
+            crate::host::GrenadeThrowStatus::Started => {
+                let target_pos_m = host.summary(target).map_or([0.0; 3], |s| s.pos_m);
+                st.pending_grenade = Some(PendingGrenade {
+                    due_ms: now + GRENADE_RELEASE_MS,
+                    target,
+                    spell_row: item.spell_row,
+                    at_bits: target_pos_m.map(f32::to_bits),
+                });
+                0
+            }
+            crate::host::GrenadeThrowStatus::Exhausted => 0,
+            crate::host::GrenadeThrowStatus::Refused(code) => code,
+        };
     }
     cmd::use_item(host, actor, target, item.item_id, item.spell_row)
 }

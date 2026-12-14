@@ -184,12 +184,3 @@ impl Feedback {
     /// Duration in milliseconds that KOTOR displays floating feedback.
     pub const SHOWN_MS: u64 = rules::engine::shown::FEEDBACK_MS;
 }
-
-/// Floating feedback entries emitted by extracted combat systems this tick and
-/// appended to `Progressed::feedback` by `sim`.
-#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
-pub struct PendingFeedback(pub Vec<Feedback>);
-
-/// Monotonic effect identifier counter mirrored with `scripts.state.next_effect`.
-#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NextEffectId(pub u32);

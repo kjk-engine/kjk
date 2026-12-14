@@ -490,7 +490,7 @@ pub(super) fn mode_switch(world: &mut World) {
 
     if lost {
         // Whole party is dead: refuse requests and do not queue pending switches.
-        super::sim_v7::stage_builtin_mode_transitions(world, now);
+        super::sim_v7::stage_builtin_mode_transitions(world);
         return;
     }
 
@@ -513,7 +513,7 @@ pub(super) fn mode_switch(world: &mut World) {
                 }
             }
         }
-        super::sim_v7::stage_builtin_mode_transitions(world, now);
+        super::sim_v7::stage_builtin_mode_transitions(world);
         return;
     }
 
@@ -548,7 +548,7 @@ pub(super) fn mode_switch(world: &mut World) {
             transition(world, &specs, mod_index, active, now, tick, paused);
         }
     }
-    super::sim_v7::stage_builtin_mode_transitions(world, now);
+    super::sim_v7::stage_builtin_mode_transitions(world);
 }
 
 /// Ends `fighter`'s combat moves under way when combat actions change hands
@@ -1190,7 +1190,7 @@ pub(super) fn mod_combat(world: &mut World) {
 /// Finishes `Stage::ModCombat` after built-in ECS combat mode plugins run:
 /// refreshes `sim_world::MoveComponents` so `CombatSabers` reads any component
 /// rows changed by plugins, and clears `ClassicStepView`.
-pub(super) fn flush_classic_scripts(world: &mut World) {
+pub(super) fn finish_mod_combat(world: &mut World) {
     refresh_move_components(world);
     world.resource_mut::<sim_world::ClassicStepView>().clear();
 }

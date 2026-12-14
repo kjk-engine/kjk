@@ -27,6 +27,17 @@ enum HostInner<'a> {
     },
 }
 
+/// Outcome of requesting a Classic grenade throw from the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GrenadeThrowStatus {
+    /// Throw accepted and finite deduction reserved; stage `pending_grenade`.
+    Started,
+    /// Unpaused call, but the grenade item is already exhausted in this call.
+    Exhausted,
+    /// Host rejected the command (for example while paused).
+    Refused(i32),
+}
+
 pub struct Host<'a> {
     #[cfg(feature = "mock-host")]
     inner: HostInner<'a>,
@@ -456,14 +467,14 @@ impl<'a> Host<'a> {
 
     /// Consumes a grenade item and starts its throw animation without spawning
     /// the ballistic projectile yet.
-    pub fn start_grenade_throw(
+    pub(crate) fn start_grenade_throw(
         &mut self,
         actor: u32,
         target: u32,
         item_id: u32,
         spell_row: u16,
         release_ms: u16,
-    ) -> i32 {
+    ) -> GrenadeThrowStatus {
         #[cfg(feature = "mock-host")]
         let paused = match &self.inner {
             HostInner::Ecs(h) => h.is_paused(),
@@ -472,14 +483,14 @@ impl<'a> Host<'a> {
         #[cfg(not(feature = "mock-host"))]
         let paused = self.inner.is_paused();
         if paused {
-            return SIM_ERR_PAUSED_FORBIDDEN;
+            return GrenadeThrowStatus::Refused(SIM_ERR_PAUSED_FORBIDDEN);
         }
         #[cfg(feature = "mock-host")]
-        let result = match &mut self.inner {
+        match &mut self.inner {
             HostInner::Ecs(h) => {
                 h.start_grenade_throw(actor, target, item_id, spell_row, release_ms)
             }
-            HostInner::V7 { host, mod_index } => host.emit_sim_cmd(
+            HostInner::V7 { host, mod_index } => match host.emit_sim_cmd(
                 *mod_index,
                 ValidatedSimCmd::UseConsumable(mod_abi::sim_v7::SimCmdUseConsumable {
                     kind: mod_abi::sim_v7::sim_cmd::USE_CONSUMABLE,
@@ -490,16 +501,14 @@ impl<'a> Host<'a> {
                     spell_row,
                     pad: 0,
                 }),
-            ),
-        };
-        #[cfg(not(feature = "mock-host"))]
-        let result = self
-            .inner
-            .start_grenade_throw(actor, target, item_id, spell_row, release_ms);
-        match result {
-            Ok(()) => 0,
-            Err(code) => code,
+            ) {
+                Ok(()) => GrenadeThrowStatus::Started,
+                Err(code) => GrenadeThrowStatus::Refused(code),
+            },
         }
+        #[cfg(not(feature = "mock-host"))]
+        self.inner
+            .start_grenade_throw(actor, target, item_id, spell_row, release_ms)
     }
 
     /// Spawns a ballistic thrown grenade projectile from `actor` toward

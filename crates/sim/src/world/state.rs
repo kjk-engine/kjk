@@ -1622,7 +1622,7 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
     ));
     if needs_mod_combat_flush {
         schedule.add_systems(
-            staged(modes::flush_classic_scripts, Stage::ModCombat)
+            staged(modes::finish_mod_combat, Stage::ModCombat)
                 .in_set(StageFlushSet(Stage::ModCombat)),
         );
     }

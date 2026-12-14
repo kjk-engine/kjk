@@ -205,11 +205,15 @@ impl Stage {
 pub struct StageSet(pub Stage);
 
 /// Ordering label for `sim`'s own core system inside a shared [`Stage`].
+///
+/// WASM hooks run here, before native [`StagePlugin`] systems in the same stage.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StageCoreSet(pub Stage);
 
-/// Ordering label for external [`StagePlugin`] systems inside a shared [`Stage`],
-/// running after [`StageCoreSet`].
+/// Ordering label for native [`StagePlugin`] systems inside a shared [`Stage`].
+///
+/// Runs after [`StageCoreSet`], so WASM hooks run before native stage plugins
+/// in the same stage.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct StagePluginSet(pub Stage);
 

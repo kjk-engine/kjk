@@ -313,28 +313,27 @@ pub fn description() -> ModeDescription {
 /// [`SimV7Host`] mock.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClassicMode {
+    #[cfg(feature = "mock-host")]
     rules: Rules,
 }
 
 impl ClassicMode {
-    pub const fn new(rules: Rules) -> Self {
-        Self { rules }
+    pub const fn new(_rules: Rules) -> Self {
+        Self {
+            #[cfg(feature = "mock-host")]
+            rules: _rules,
+        }
     }
 
-    pub fn from_rule_book(book: &rules::RuleBook) -> Self {
+    pub fn from_rule_book(_book: &rules::RuleBook) -> Self {
         Self {
-            rules: Rules::from_rule_book(book),
+            #[cfg(feature = "mock-host")]
+            rules: Rules::from_rule_book(_book),
         }
     }
 
     pub fn description(&self) -> ModeDescription {
         description()
-    }
-
-    /// Returns the Classic combat rule values stored in this mode bundle.
-    #[inline]
-    pub const fn rules(&self) -> &Rules {
-        &self.rules
     }
 
     /// Runs one Classic combat step against a [`SimV7Host`] test mock.

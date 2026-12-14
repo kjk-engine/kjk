@@ -141,14 +141,14 @@ pub fn use_item(host: &mut Host<'_>, actor: u32, target: u32, item_id: u32, spel
 
 /// Consumes a grenade item and starts its throw animation without spawning
 /// its ballistic projectile yet.
-pub fn start_grenade_throw(
+pub(crate) fn start_grenade_throw(
     host: &mut Host<'_>,
     actor: u32,
     target: u32,
     item_id: u32,
     spell_row: u16,
     release_ms: u16,
-) -> i32 {
+) -> crate::host::GrenadeThrowStatus {
     host.start_grenade_throw(actor, target, item_id, spell_row, release_ms)
 }
 
