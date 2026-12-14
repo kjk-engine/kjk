@@ -85,10 +85,14 @@ libc.workspace = true
 
 # The `dlss` feature's Bevy (`bevy/dlss` is `bevy_internal/dlss`).
 [target.'cfg(any(windows, target_os = "linux"))'.dependencies]
-# Raw Vulkan init (`RawVulkanInitSettings`) for `KJK_VULKAN_EXTRA_EXTS`,
-# gated behind `dlss` so non-DLSS builds keep wgpu's normal backend selection
-# and `WGPU_BACKEND=dx12` / DX12 fallback.
-bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"], optional = true }
+# Raw Vulkan init (`RawVulkanInitSettings`) in every Windows and Linux build:
+# low latency mode's device extensions (`src/latency/`) and
+# `KJK_VULKAN_EXTRA_EXTS`. kjk's `bevy_render` copy still honours
+# `WGPU_BACKEND=dx12` and falls back to DX12 when Vulkan has no usable card.
+bevy_render = { version = "0.20.1", default-features = false, features = ["raw_vulkan_init"] }
+# Low latency mode's raw Vulkan calls (`VK_NV_low_latency2`, `VK_AMD_anti_lag`),
+# the version wgpu-hal 30 uses.
+ash = { version = "0.38", default-features = false, features = ["std"] }
 bevy_internal = { version = "0.20.1", default-features = false, features = ["dlss"], optional = true }
 # Direct access to `DlssSuperResolutionExposure::Manual` and `bias` (reactive
 # mask) for `PreNeuralInputs` (`dlss_pass.rs`), matching Bevy 0.20.1's version.
@@ -124,7 +128,7 @@ relay = ["net/relay"]
 # Linux, an RTX card. Building it needs NVIDIA's SDK (`DLSS_SDK`, docs/BUILD.md).
 # Bevy's `dlss` through `bevy_internal`, on those two systems alone: on a Mac
 # the feature builds nothing (`build.rs`), so `--all-features` builds there.
-dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
+dlss = ["dep:bevy_internal", "dep:dlss_wgpu"]
 # AMD FSR 3.1 upscaling as an anti-aliasing choice (`temporal`), on every
 # system and every graphics card that has the storage textures it needs.
 fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]

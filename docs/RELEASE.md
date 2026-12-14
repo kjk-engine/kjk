@@ -117,17 +117,17 @@ crates of the feature (`dlss_wgpu`, `ash`, ...). NVIDIA's library must keep
 its own signature: nothing re-signs or strips it (`dist` signs only the
 macOS app, which has no DLSS). The macOS package is as before.
 
-What a DLSS build changes for every player, card or not: enabling the `dlss`
-feature turns on Bevy's `raw_vulkan_init`, so Bevy makes the renderer through a
-Vulkan instance alone (to add NVIDIA's extensions) and ignores `WGPU_BACKEND`
-while a Vulkan driver loads. Non-DLSS builds do not enable `raw_vulkan_init`, so
-wgpu picks among Vulkan and DX12 and honours `WGPU_BACKEND` (including DX12
-fallback when Vulkan has no usable adapter). In a DLSS build, when no Vulkan
-instance can be made at all (no Vulkan driver), Bevy falls back to wgpu's own
-choice; if a Vulkan driver loads but exposes no usable adapter, a DLSS build
-stops with "GPU not found" rather than falling back to DX12. Without an RTX
-card, or a driver without DLSS, the DLSS choices are hidden and a saved one
-plays as TAA (`temporal::choose`).
+Every Windows and Linux build, with DLSS or without, makes the renderer
+through Bevy's `raw_vulkan_init`. It needs this to turn on the Vulkan
+extensions of low latency mode (`docs/LOW-LATENCY.md`) and of DLSS. kjk's
+copy of `bevy_render` makes the raw Vulkan instance only when the allowed
+backends include Vulkan, so `WGPU_BACKEND=dx12` still picks DX12. When no
+Vulkan instance can be made at all, because there is no Vulkan driver, Bevy
+falls back to wgpu's own choice. When a Vulkan driver loads but offers no
+usable adapter, kjk's copy makes the renderer again through wgpu's own
+choice among every allowed backend, which is DX12 on Windows. Without an
+RTX card, or with a driver without DLSS, the DLSS choices are hidden and a
+saved one plays as TAA (`temporal::choose`).
 
 NVIDIA's licence, as it bears on kjk (the NVIDIA RTX SDKs licence and its
 supplement, v. 14 March 2024, in the SDK's `LICENSE.txt`): the SDK's

@@ -70,6 +70,9 @@ struct PresentFrameOut {
     texture: wgpu::Texture,
     interpolated: bool,
     frame_id: u64,
+    /// The main world's frame number (`latency`), for low latency mode's
+    /// markers and timing.
+    latency_frame: u64,
 }
 
 struct PresentJob {
@@ -1000,6 +1003,7 @@ impl FgPresenterInner {
                 texture: self.slots[slot_idx].composed[0].clone(),
                 interpolated: true,
                 frame_id,
+                latency_frame: crate::latency::render_frame(),
             });
         }
 
@@ -1027,6 +1031,7 @@ impl FgPresenterInner {
                 texture: self.slots[slot_idx].composed[1].clone(),
                 interpolated: false,
                 frame_id,
+                latency_frame: crate::latency::render_frame(),
             });
         }
 
@@ -1280,7 +1285,9 @@ fn presenter_loop(
                 status.record_present_interval_ms(now.duration_since(prev).as_secs_f64() * 1000.0);
             }
             last_present = Some(now);
+            crate::latency::presenter_present_start(frame.latency_frame, frame.interpolated);
             queue.present(surface_tex);
+            crate::latency::presenter_present_end(frame.latency_frame, frame.interpolated);
         }
         let _ = job.done.send(PresentOutcome { needs_reconfigure });
     }

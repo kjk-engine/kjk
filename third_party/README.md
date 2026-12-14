@@ -120,7 +120,20 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
      working, and leaves Bevy's normal direct swapchain path untouched when no
      presenter is active.
-4. `bevy_render/src/settings.rs`: keeps wgpu's `VALIDATION_INDIRECT_CALL`
+   - Adds the `RenderLatencyHooks` trait and the `PrimaryWindowLatencyHooks`
+     resource for kjk's low latency mode (`crates/game/src/latency/`). The
+     render thread calls the hooks when it starts and ends a frame's
+     commands, before and after it presents the primary window, and before
+     and after it configures the primary window's surface. kjk uses these
+     calls to time each frame and to send NVIDIA's latency markers.
+4. `bevy_render/src/renderer/mod.rs`: the raw Vulkan instance is made only
+   when the allowed backends include Vulkan, so `WGPU_BACKEND=dx12` still
+   picks DX12. When a Vulkan driver loads but offers no usable adapter, the
+   renderer is made again through wgpu's own choice among every allowed
+   backend, which is DX12 on Windows. Upstream Bevy stops with "GPU not
+   found" in that case. The adapter choice moved into `select_adapter` so
+   that both tries use it.
+5. `bevy_render/src/settings.rs`: keeps wgpu's `VALIDATION_INDIRECT_CALL`
    flag only on Windows. Bevy keeps the flag whenever the backends include
    DX12, and `Backends::all()` names DX12 on every system. So the flag stayed
    on for Metal and for Vulkan on Linux, where it adds a pre-pass to every
@@ -137,6 +150,8 @@ The `view/window/frame_gen.rs` seam is maintained as a small isolated
 submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
 only where DX12 can run.
+The `renderer/mod.rs` patch can be removed once upstream Bevy's raw Vulkan
+init falls back to the other backends by itself.
 
 ## wgpu-core 30.0.1
 
@@ -206,7 +221,25 @@ perf server.
 The fourth can be removed once upstream `wgpu-core` stops allocating and
 walking a full tracker for every command buffer.
 
-kjk also works around a fault of `wgpu-hal` 30, which is not vendored.
+## wgpu-hal 30.0.1
+
+The copy is `wgpu-hal` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
+`LICENSE.APACHE` and `LICENSE.MIT` from upstream). Its `[[example]]`
+sections are removed from `Cargo.toml`, because the examples are not copied.
+
+1. `src/vulkan/swapchain/native.rs` and `src/vulkan/mod.rs`: a Vulkan surface
+   can ask for NVIDIA's low latency mode. `Surface::set_latency_mode(true)`
+   makes every later swapchain of that surface carry a
+   `VkSwapchainLatencyCreateInfoNV` with `latencyModeEnable` set. The
+   `VK_NV_low_latency2` extension needs this at swapchain creation, and
+   upstream wgpu-hal offers no way to add it. kjk calls the function only
+   when the device has the extension. A surface made through DXGI returns
+   `false` and is not changed.
+
+The change can be removed once upstream `wgpu-hal` lets an application
+extend the swapchain's create info.
+
+kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer
 to Metal as it is. Metal reads four columns of three numbers, while wgpu
 writes three rows of four. So `matrix_bytes` in

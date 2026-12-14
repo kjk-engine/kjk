@@ -131,6 +131,7 @@ mod ja_footsteps;
 pub mod kotor_hud_model;
 pub mod lamps;
 mod landing_fx;
+pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
 pub mod level_data;
