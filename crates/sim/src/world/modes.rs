@@ -487,8 +487,13 @@ pub(super) fn transition(
         )
     };
 
-    // 3. Finish every grapple (stores pending finisher on dead-marked victims).
+    // 3. Finish every grapple (stores pending finisher on dead-marked victims)
+    //    and run any registered stage plugin mode-switch cleanup.
     super::grapples::finish_all(world);
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    for plugin in stage_plugins.iter() {
+        plugin.on_mode_switch_cleanup(world);
+    }
 
     // 4. End every real-time Force effect, purge Grip deferred code, restore
     //    gripped gravity & run speed, clear CARRIED, and stop Force jump lift.
@@ -939,11 +944,9 @@ pub(super) fn paused_actions(world: &mut World) {
     }
 
     // 3. Mod actions whose input declares `pause_policy = "run_zero_dt"`,
-    //    plus combat `Action::UseItem` translated into `use_consumable` while
-    //    `items.combat` is replaced (Phase E, Part 4.3).
-    let mut mod_actions = actions;
-    super::sim_v7::translate_combat_use_items(world, &mut mod_actions);
-    super::sim_v7::run_paused_mod_actions(world, &mod_actions, now);
+    //    plus combat `Action::UseItem` forwarded to the active mode replacing
+    //    `items.combat` (Phase E, Part 4.3).
+    super::sim_v7::run_paused_mod_actions(world, &actions, now);
 }
 
 /// One entity as `paused_actions` snapshots it before mutating the world.
@@ -1344,11 +1347,24 @@ fn seat_body(rows: &[PausedRow], seat: Seat) -> Option<SimId> {
 /// replaces it, and expires finished replicated combat exchanges.
 pub(super) fn pre_combat_reset(
     clock: Res<Clock>,
+    saber_move_hooks: Res<sim_world::SaberMoveHooks>,
+    mod_components: Res<crate::components::ModComponentTables>,
+    mut move_components: ResMut<sim_world::MoveComponents>,
     mut spent: ResMut<super::scripts::Spent>,
     mut active_exchanges: ResMut<super::ground_nav::ActiveCombatExchanges>,
 ) {
     spent.0.clear();
     active_exchanges.prune_expired(clock.time_ms);
+    if !saber_move_hooks.hooks.is_empty() {
+        let mod_indices: std::collections::BTreeSet<u32> = saber_move_hooks
+            .hooks
+            .keys()
+            .map(|key| key.mod_index)
+            .collect();
+        mod_components.fill_move_components(&mod_indices, &mut move_components);
+    } else {
+        move_components.clear();
+    }
 }
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches

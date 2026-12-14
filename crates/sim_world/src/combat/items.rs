@@ -123,6 +123,7 @@ pub fn use_of(row: u16) -> Option<Use> {
     use_of_with_rules(row, &rules::DEFAULTS)
 }
 
+#[inline]
 pub fn use_of_with_rules(row: u16, book: &rules::RuleBook) -> Option<Use> {
     use crate::combat::sheet::damage_types as t;
     const ELECTRICAL: u16 = 128;
@@ -590,5 +591,295 @@ impl Pack {
             Use::Stim(stim) => Some(stim),
             _ => None,
         }
+    }
+}
+
+/// Applies drained abilities and active stims from `pack` onto `sheet` at `now`.
+#[inline]
+pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
+    for (score, lost) in sheet.abilities.iter_mut().zip(pack.drained(now)) {
+        *score = score.saturating_sub(lost).max(1);
+    }
+    match pack.stim() {
+        Some(Stim::Ability(ability, amount)) => {
+            if let Some(score) = sheet.abilities.get_mut(usize::from(ability)) {
+                *score = score.saturating_add(amount);
+            }
+        }
+        Some(Stim::Battle { bonus, .. }) => sheet.attack = sheet.attack.saturating_add(bonus as i8),
+        None => {}
+    }
+    sheet
+}
+
+/// Extra weapon damage bonus from an active battle stim in `pack`.
+#[inline]
+pub fn stim_damage(pack: &Pack) -> i8 {
+    match pack.stim() {
+        Some(Stim::Battle { bonus, .. }) => bonus as i8,
+        _ => 0,
+    }
+}
+
+/// Outcome of one item-use step (`press_with_rules`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pressed {
+    /// Squad stim heal points to share among nearby allies.
+    pub squad: Option<u8>,
+    /// True when a new item use started this step.
+    pub used: bool,
+    /// `spells.2da` row whose impact script must be cast on the user.
+    pub cast: Option<u16>,
+    /// Item row spent from inventory this step.
+    pub spent: Option<u16>,
+}
+
+fn use_ms_with_rules(sheet: &Sheet, row: u16, book: &rules::RuleBook) -> u64 {
+    match use_of_with_rules(row, book) {
+        Some(Use::Heal { .. }) => {
+            let skill = if sheet.race == races::DROID {
+                skills::REPAIR
+            } else {
+                skills::TREAT_INJURY
+            };
+            heal_ms_with_rules(
+                sheet.skill_with_rules(skill, book).clamp(0, 255) as u8,
+                book,
+            )
+        }
+        _ => book.items.using.use_ms,
+    }
+}
+
+/// Runs one step of item button presses and in-progress item uses on `fighter`.
+pub fn press(
+    fighter: &mut crate::combat::Fighter,
+    sheet: &Sheet,
+    held: u16,
+    (now, step_ms): (u64, u64),
+    authority: bool,
+    scripted: impl Fn(u16) -> bool,
+) -> Pressed {
+    press_with_rules(
+        fighter,
+        sheet,
+        held,
+        (now, step_ms),
+        authority,
+        scripted,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`press`] reading a live [`rules::RuleBook`].
+pub fn press_with_rules(
+    fighter: &mut crate::combat::Fighter,
+    sheet: &Sheet,
+    held: u16,
+    (now, _step_ms): (u64, u64),
+    authority: bool,
+    scripted: impl Fn(u16) -> bool,
+    book: &rules::RuleBook,
+) -> Pressed {
+    use crate::input::buttons;
+    let alive = fighter.alive();
+    let items = buttons::MEDPAC | buttons::SHIELD | buttons::STIM;
+    let pressed = held & items & !fighter.pack.held;
+    fighter.pack.held = held & items;
+    if let Some((row, until)) = fighter.pack.using {
+        let impact = injected(row, book).then(|| {
+            if fighter.pack.last.0 == row {
+                fighter.pack.last.1 + book.items.using.impact_ms
+            } else {
+                until
+            }
+        });
+        let lands_now = impact.is_some_and(|at| at <= now && !fighter.pack.landed);
+        if !alive {
+            break_off(fighter, now);
+        } else if lands_now || (impact.is_none() && until <= now) {
+            if until <= now {
+                fighter.pack.using = None;
+                fighter.pack.landed = false;
+            } else {
+                fighter.pack.landed = true;
+            }
+            let ordered = std::mem::take(&mut fighter.pack.ordered);
+            let landed = land_with_rules(fighter, sheet, row, now, authority, scripted(row), book);
+            return Pressed {
+                spent: ordered.then_some(row),
+                ..landed
+            };
+        } else if until <= now {
+            fighter.pack.using = None;
+            fighter.pack.landed = false;
+        }
+        return Pressed::default();
+    }
+    let pack = &mut fighter.pack;
+    if let Some((row, kind)) = (pack.queued)
+        .and_then(|row| Some((row, use_of_with_rules(row, book)?)))
+        .filter(|(_, kind)| alive && !kind.thrown())
+    {
+        pack.queued = None;
+        fighter.pack.ordered = true;
+        return Pressed {
+            spent: None,
+            ..begin_with_rules(fighter, sheet, (row, kind), now, book)
+        };
+    }
+    let found = (pressed & buttons::MEDPAC != 0)
+        .then(|| pack.keyed(sheet, Shelf::Medpac, now))
+        .flatten()
+        .or_else(|| {
+            (pressed & buttons::SHIELD != 0 && pack.shield.is_none())
+                .then(|| pack.keyed(sheet, Shelf::Shield, now))
+                .flatten()
+        })
+        .or_else(|| {
+            (pressed & buttons::STIM != 0 && pack.stim.is_none())
+                .then(|| pack.keyed(sheet, Shelf::Stim, now))
+                .flatten()
+        });
+    let Some((at, carried)) = found.filter(|_| alive) else {
+        return Pressed::default();
+    };
+    pack.spend(at, carried.row, now);
+    begin_with_rules(fighter, sheet, (carried.row, carried.kind()), now, book)
+}
+
+fn begin_with_rules(
+    fighter: &mut crate::combat::Fighter,
+    sheet: &Sheet,
+    (row, kind): (u16, Use),
+    now: u64,
+    book: &rules::RuleBook,
+) -> Pressed {
+    if kind.thrown() {
+        return Pressed::default();
+    }
+    let ms = if kind.clip() == clips::INJECT {
+        use_ms_with_rules(sheet, row, book).max(book.items.using.impact_ms)
+    } else {
+        use_ms_with_rules(sheet, row, book)
+    };
+    fighter.pack.using = Some((row, now + ms));
+    fighter.pack.landed = false;
+    fighter.pack.last = (row, now);
+    fighter.acting = Some(crate::combat::idle::Acting {
+        animation: kind.clip(),
+        since: now,
+        ms: ms as u32,
+        origin: crate::combat::idle::ActingOrigin::Combat,
+    });
+    Pressed {
+        used: true,
+        spent: Some(row),
+        ..Pressed::default()
+    }
+}
+
+/// Cancels any item use in progress on `fighter` at `now`.
+#[inline]
+pub fn break_off(fighter: &mut crate::combat::Fighter, now: u64) {
+    fighter.pack.ordered = false;
+    fighter.pack.landed = false;
+    if fighter.pack.using.take().is_none() {
+        return;
+    }
+    if fighter.acting.is_some_and(|acting| {
+        acting.playing(now) && [clips::INJECT, clips::ACTIVATE].contains(&acting.animation)
+    }) {
+        fighter.acting = None;
+    }
+}
+
+fn land_with_rules(
+    fighter: &mut crate::combat::Fighter,
+    sheet: &Sheet,
+    row: u16,
+    now: u64,
+    authority: bool,
+    scripted: bool,
+    book: &rules::RuleBook,
+) -> Pressed {
+    match use_of_with_rules(row, book) {
+        Some(Use::Grenade | Use::Launcher) => Pressed::default(),
+        _ if scripted => Pressed {
+            cast: Some(row),
+            ..Pressed::default()
+        },
+        None | Some(Use::Activated) => Pressed::default(),
+        Some(Use::Heal {
+            points,
+            per_rank,
+            droid,
+        }) => {
+            if authority {
+                let max_hp = i32::from(sheet.max_hp) * 100;
+                let healed = healing(sheet, points, per_rank, droid) * 100;
+                fighter.hp = (fighter.hp + healed).min(max_hp).max(fighter.hp);
+            }
+            Pressed::default()
+        }
+        Some(Use::Antidote) => {
+            crate::combat::effects::remove(fighter, Some(crate::combat::effects::POISON_ID), now);
+            Pressed::default()
+        }
+        Some(Use::Squad { points }) => {
+            let squad_points = if sheet.flags & crate::combat::sheet::flags::TSL != 0 {
+                book.items.squad_stim.points_tsl
+            } else {
+                points
+            };
+            Pressed {
+                squad: authority.then_some(squad_points),
+                ..Pressed::default()
+            }
+        }
+        Some(Use::Shield { points, types }) => {
+            drop_shield(fighter, now);
+            fighter.pack.shield = Some(Shielded::item(
+                row,
+                types,
+                points,
+                now + book.items.shields.ms,
+            ));
+            Pressed::default()
+        }
+        Some(Use::Stim(stim)) => {
+            fighter.pack.stim = Some(Stimmed {
+                row,
+                until: now + book.items.stims.ms,
+            });
+            fighter.pack.vitality = match stim {
+                Stim::Battle { vitality, .. } => i32::from(vitality) * 100,
+                Stim::Ability(..) => 0,
+            };
+            Pressed::default()
+        }
+    }
+}
+
+/// Removes the active energy shield on `fighter` and its linked lasting visual.
+#[inline]
+pub fn drop_shield(fighter: &mut crate::combat::Fighter, now: u64) {
+    if let Some(shield) = fighter.pack.shield.take()
+        && shield.id != NO_EFFECT
+    {
+        crate::combat::effects::remove(fighter, Some(shield.id), now);
+    }
+}
+
+/// Puts away a readied grenade on `fighter`, redrawing the holstered weapon
+/// unless `keep_holstered` is true.
+#[inline]
+pub fn stow_grenade(fighter: &mut crate::combat::Fighter, to: Readied, keep_holstered: bool) {
+    if fighter.pack.readied == Readied::On {
+        fighter.pack.charging_from = None;
+    }
+    fighter.pack.readied = to;
+    if std::mem::take(&mut fighter.pack.redraw) && !keep_holstered {
+        fighter.sheath = crate::combat::Sheath::Drawn;
     }
 }

@@ -184,7 +184,7 @@ fn c17_shared_power_attack_extra_shield_drain() {
 
 #[test]
 fn c2_spawn_player_level_stored_in_snapshot_and_used_for_scaling_and_xp() {
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut world = SimWorld::new(WorldConfig::one_seat(), base.clone()).expect("world");
     let mut snap = world.snapshot();
     let avatar = snap
@@ -228,7 +228,7 @@ fn c2_spawn_player_level_stored_in_snapshot_and_used_for_scaling_and_xp() {
 
 #[test]
 fn c19_c20_classic_preresolved_blow_triggers_on_hits_and_assassin_protocol() {
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut module = (**base.module().expect("module")).clone();
     module.game = "tsl".to_string();
     module.repute = sim::module::Repute::at_war([
@@ -499,10 +499,10 @@ fn prework_4_5_12_medpacs_grenades_and_kill_xp() {
 }
 
 // ============================================================================
-// Classic Mod WASM Tests (`--features wasm,script-mods`)
+// Native Classic Mode Combat Rule Tests
 // ============================================================================
 
-mod classic_wasm_tests {
+mod classic_mode_tests {
     use super::classic_mock::*;
     use mod_abi::sim_v7::{actor_flags, weapon_flags, weapon_flags_ext};
 

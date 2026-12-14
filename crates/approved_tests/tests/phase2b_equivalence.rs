@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use replay_corpus::{ConvertedOutcome, checkpoints_dir, converted_verdict, judge_converted};
 use sim::determinism::{RECORD_EVERY, Run, Setup, pilot};
-use sim::{CheckpointPoint, Level, Recorder, Recording, Snapshot, SnapshotHash, StepReason};
+use sim::{CheckpointPoint, Recorder, Recording, Snapshot, SnapshotHash, StepReason};
 
 #[test]
 fn phase2b_converting_reader_reads_current_version_and_plays_converted() {
+    approved_tests::init_stage_plugins();
     let setup = Setup::pinned();
     let mut run = Run::new(&setup);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut recorder = Recorder::new(
         setup.rate.hz(),
         run.last.clone(),
@@ -185,7 +186,7 @@ fn phase2b_converted_verdict_handles_same_diverged_and_missing() {
 
 #[test]
 fn announcement_v6_decodes_component_digests_under_converting_reader() {
-    let ground = sim::determinism::proving_ground();
+    let ground = approved_tests::proving_ground();
     let mut world =
         sim::SimWorld::new(sim::WorldConfig::one_seat(), ground.clone()).expect("proving ground");
     let snap = world.snapshot();

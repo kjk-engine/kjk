@@ -1,7 +1,7 @@
-//! The mock host and the built Classic mod that the Classic mode's
+//! The mock host and native Classic mode that the Classic mode's
 //! approved tests share (`phase5_6_k1_tsl_parity` and
-//! `phase5_8_parity_combat`). The host answers the module's imports from a
-//! table of characters, and records every command the module sends.
+//! `phase5_8_parity_combat`). The host answers the mode's world queries from a
+//! table of characters, and records every command the mode sends.
 
 #![allow(dead_code, unused_imports)]
 
@@ -522,6 +522,44 @@ impl CombatWorld for MockSimHost {
 
     fn emit(&mut self, cmd: ValidatedSimCmd) -> Result<(), i32> {
         self.emit_sim_cmd(0, cmd)
+    }
+
+    fn start_grenade_throw(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        _release_ms: u16,
+    ) -> Result<(), i32> {
+        if self.paused {
+            return Err(mod_abi::wasm::SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        self.cmds.push(ValidatedSimCmd::UseConsumable(
+            mod_abi::sim_v7::SimCmdUseConsumable {
+                kind: mod_abi::sim_v7::sim_cmd::USE_CONSUMABLE,
+                flags: 0,
+                actor,
+                target,
+                item_id,
+                spell_row,
+                pad: 0,
+            },
+        ));
+        Ok(())
+    }
+
+    fn lob_grenade(
+        &mut self,
+        _actor: u32,
+        _target: u32,
+        _target_pos_m: [f32; 3],
+        _spell_row: u16,
+    ) -> Result<(), i32> {
+        if self.paused {
+            return Err(mod_abi::wasm::SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        Ok(())
     }
 }
 

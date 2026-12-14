@@ -19,6 +19,14 @@ pub const AIM_STEP: f32 = 0.5;
 /// be taken for a raised gun's muzzle (`shot_muzzle`): 0.8 m.
 pub const SIGHTS_REACH: f32 = 32.0;
 
+/// Pitch and yaw in degrees from `from` toward `to`.
+#[inline]
+pub fn aim(from: Vec3, to: Vec3) -> (f32, f32) {
+    let d = math::sub(to, from);
+    let flat = math::flat_length(d);
+    (math::atan2_deg(-d[2], flat), math::atan2_deg(d[1], d[0]))
+}
+
 /// Where a character's eye is (units).
 #[inline]
 pub fn eye(player: &MotionState) -> Vec3 {

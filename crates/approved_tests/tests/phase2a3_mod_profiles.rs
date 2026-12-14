@@ -161,7 +161,8 @@ impl ModHooks for Profiled {
 
 /// The arena, built with the profile of digest `digest`, or without one.
 fn arena(digest: Option<u8>) -> Level {
-    Level::arena().with_mods(digest.map(|byte| Arc::new(Profiled([byte; 32])) as Arc<dyn ModHooks>))
+    approved_tests::arena()
+        .with_mods(digest.map(|byte| Arc::new(Profiled([byte; 32])) as Arc<dyn ModHooks>))
 }
 
 /// One player in the arena.
@@ -233,8 +234,7 @@ const REPLAYS: [(Option<u8>, Option<u8>, Option<&str>); 5] = [
 /// changed 2026-12-06, awaiting approval)
 #[test]
 fn recordings_name_their_profile() {
-    let other_data =
-        sim::determinism::proving_ground().with_mods(Some(Arc::new(Profiled([2; 32]))));
+    let other_data = approved_tests::proving_ground().with_mods(Some(Arc::new(Profiled([2; 32]))));
     let made = recorded(Some(1));
     assert!(made.level.check(&other_data).is_err(), "the data differ");
     let why = made.check_level(&other_data);
@@ -243,7 +243,7 @@ fn recordings_name_their_profile() {
             .is_err_and(|why| why.contains("made with the mod profile 0101")),
         "a level of other data and another profile: {why:?}"
     );
-    let ground = sim::determinism::proving_ground();
+    let ground = approved_tests::proving_ground();
     let placed = ground.clone().with_mods(Some(Arc::new(Profiled([1; 32]))));
     let placed_made = recorded_in(
         &placed,
@@ -389,7 +389,7 @@ fn marks(world: &SimWorld) -> Vec<u32> {
 fn hooks_follow_the_levels_mods() {
     let first: Arc<dyn ModHooks> = Arc::new(Marked(1));
     let second: Arc<dyn ModHooks> = Arc::new(Marked(2));
-    let level = |mods: Option<&Arc<dyn ModHooks>>| Level::arena().with_mods(mods.cloned());
+    let level = |mods: Option<&Arc<dyn ModHooks>>| approved_tests::arena().with_mods(mods.cloned());
     let (bare, modded, again, other) = (
         level(None),
         level(Some(&first)),
@@ -445,7 +445,7 @@ fn replays_play_by_the_profiles_rules() {
             ..Command::default()
         },
     );
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let recording = recorded_in(&level, Arc::clone(&profiled), &input);
     let defaults = Arc::new(RuleBook::defaults());
     let replay = |rules: &Arc<RuleBook>| {
@@ -462,7 +462,7 @@ fn replays_play_by_the_profiles_rules() {
     let mut world = SimWorld::new_with_rules(config(), level.clone(), Arc::clone(&profiled))
         .expect("the arena");
     world
-        .install(sim::determinism::proving_ground(), None)
+        .install(approved_tests::proving_ground(), None)
         .expect("the proving ground");
     assert_eq!(
         world.rules().movement.ground.base_speed,
@@ -484,7 +484,7 @@ fn save_world_with_rules_applies_the_rule_book() {
     );
     book.apply_toml(&custom).expect("custom rules");
     let profiled = Arc::new(book);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let rate = TickRate::default();
     let mut input = TickInput::default();
     input.insert(

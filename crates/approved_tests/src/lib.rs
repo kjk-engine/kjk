@@ -23,6 +23,33 @@ pub fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
+/// The built-in stage plugins, the same list the launcher registers.
+pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
+    static PLUGINS: std::sync::OnceLock<std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]>> =
+        std::sync::OnceLock::new();
+    std::sync::Arc::clone(PLUGINS.get_or_init(|| {
+        std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
+            as std::sync::Arc<dyn sim::StagePlugin>])
+    }))
+}
+
+/// Sets the built-in stage plugins as the process default, for tests and
+/// tools that build worlds through code that doesn't take a level from
+/// [`arena`] or [`proving_ground`].
+pub fn init_stage_plugins() {
+    sim::set_default_stage_plugins(stage_plugins());
+}
+
+/// `sim::Level::arena()` with the built-in stage plugins.
+pub fn arena() -> sim::Level {
+    sim::Level::arena().with_stage_plugins(stage_plugins())
+}
+
+/// `sim::determinism::proving_ground()` with the built-in stage plugins.
+pub fn proving_ground() -> sim::Level {
+    sim::determinism::proving_ground().with_stage_plugins(stage_plugins())
+}
+
 /// `KEY=VALUE` lines of the workspace's `.env` (as kjk reads it); empty
 /// when there is none.
 fn dotenv() -> HashMap<String, String> {
@@ -487,4 +514,211 @@ impl game_rtwp_hud::ClassicFrameHost for MockClassicHost {
     fn has_los(&self, _a: [f32; 3], _b: [f32; 3]) -> bool {
         self.los
     }
+}
+
+/// Bridges a [`combat_api::CombatWorld`] into [`sim::hooks::SimV7Host`] for
+/// test combat modes that assert against the Sim ABI v7 trait.
+struct TestCombatWorldSimV7Bridge<'a> {
+    world: &'a mut dyn combat_api::CombatWorld,
+    mod_index: u32,
+}
+
+impl sim::hooks::SimV7Host for TestCombatWorldSimV7Bridge<'_> {
+    fn is_paused(&self) -> bool {
+        self.world.is_paused()
+    }
+
+    fn list_active_combatants(&self, out: &mut Vec<mod_abi::sim_v7::CombatantEntry>) {
+        out.clear();
+        out.extend_from_slice(self.world.combatants());
+    }
+
+    fn read_actor_summary(&self, entity_id: u32) -> Option<mod_abi::sim_v7::SimActorSummary> {
+        self.world.actor_summary(entity_id)
+    }
+
+    fn read_combat_sheet(&self, entity_id: u32) -> Option<mod_abi::sim_v7::CombatSheetView> {
+        self.world.combat_sheet(entity_id)
+    }
+
+    fn has_feat(&self, entity_id: u32, feat_row: u16) -> Option<bool> {
+        self.world.has_feat(entity_id, feat_row)
+    }
+
+    fn has_power(&self, entity_id: u32, spell_row: u16) -> Option<bool> {
+        self.world.has_power(entity_id, spell_row)
+    }
+
+    fn query_inventory_consumables(
+        &self,
+        entity_id: u32,
+        kind_filter: u8,
+        out: &mut Vec<mod_abi::sim_v7::ConsumableEntry>,
+    ) {
+        self.world.consumables(entity_id, kind_filter, out);
+    }
+
+    fn check_relation(&self, a: u32, b: u32) -> Option<i32> {
+        self.world.relation(a, b)
+    }
+
+    fn has_los(&self, a: u32, b: u32) -> Option<bool> {
+        self.world.has_los(a, b)
+    }
+
+    fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
+        self.world.has_seen(observer, other)
+    }
+
+    fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
+        self.world.distance_m(a, b)
+    }
+
+    fn query_round_anim(
+        &self,
+        attacker: u32,
+        target: u32,
+        feat_row: u16,
+        answer: u8,
+        variant_seed: u8,
+    ) -> Option<mod_abi::sim_v7::RoundAnimResult> {
+        self.world
+            .round_anim(attacker, target, feat_row, answer, variant_seed)
+    }
+
+    fn read_script_queue_head(&self, entity_id: u32) -> Option<mod_abi::sim_v7::ScriptQueueHead> {
+        self.world.script_queue_head(entity_id)
+    }
+
+    fn read_component(
+        &self,
+        mod_index: u32,
+        entity_id: u32,
+        comp_index: u16,
+    ) -> Result<Option<Vec<u8>>, i32> {
+        if mod_index != self.mod_index {
+            return Err(mod_abi::wasm::SIM_ERR_PERMISSION);
+        }
+        self.world
+            .read_component_bytes(entity_id, comp_index)
+            .map(|opt| opt.map(<[u8]>::to_vec))
+    }
+
+    fn write_component(
+        &mut self,
+        mod_index: u32,
+        entity_id: u32,
+        comp_index: u16,
+        bytes: Option<&[u8]>,
+    ) -> Result<(), i32> {
+        if mod_index != self.mod_index {
+            return Err(mod_abi::wasm::SIM_ERR_PERMISSION);
+        }
+        match bytes {
+            Some(bytes) => self
+                .world
+                .write_component_bytes(entity_id, comp_index, bytes),
+            None => self.world.remove_component(entity_id, comp_index),
+        }
+    }
+
+    fn rng_next_u32(&mut self, _mod_index: u32) -> u32 {
+        self.world.rng_next_u32()
+    }
+
+    fn read_mod_setting(&self, _mod_index: u32, key: &str) -> Option<sim::hooks::SimSettingValue> {
+        self.world.setting(key).cloned()
+    }
+
+    fn may_command(&self, actor: u32) -> bool {
+        self.world.may_command(actor)
+    }
+
+    fn emit_sim_cmd(
+        &mut self,
+        _mod_index: u32,
+        cmd: sim::hooks::ValidatedSimCmd,
+    ) -> Result<(), i32> {
+        self.world.emit(cmd)
+    }
+}
+
+/// Test [`combat_api::CombatMode`] adapter forwarding `tick` and `on_mode_change`
+/// to Sim ABI v7 hook callbacks.
+pub struct SimV7ModeAdapter {
+    mod_index: u32,
+    description: combat_api::ModeDescription,
+    tick: Option<std::sync::Arc<dyn sim::hooks::CombatTickHook>>,
+    mode_change: Option<std::sync::Arc<dyn sim::hooks::ModeChangeHook>>,
+}
+
+impl SimV7ModeAdapter {
+    pub fn new(
+        mod_index: u32,
+        description: combat_api::ModeDescription,
+        tick: Option<std::sync::Arc<dyn sim::hooks::CombatTickHook>>,
+        mode_change: Option<std::sync::Arc<dyn sim::hooks::ModeChangeHook>>,
+    ) -> Self {
+        Self {
+            mod_index,
+            description,
+            tick,
+            mode_change,
+        }
+    }
+}
+
+impl combat_api::CombatMode for SimV7ModeAdapter {
+    fn description(&self) -> combat_api::ModeDescription {
+        self.description.clone()
+    }
+
+    fn tick(
+        &mut self,
+        ctx: &mod_abi::sim_v7::CombatStepCtx,
+        world: &mut dyn combat_api::CombatWorld,
+    ) {
+        if let Some(tick) = &self.tick {
+            let mut bridge = TestCombatWorldSimV7Bridge {
+                world,
+                mod_index: self.mod_index,
+            };
+            tick.combat_tick(ctx, &mut bridge);
+        }
+    }
+
+    fn on_mode_change(
+        &mut self,
+        ctx: &mod_abi::sim_v7::ModeChangeCtx,
+        is_active: bool,
+        world: &mut dyn combat_api::CombatWorld,
+    ) {
+        if let Some(mode_change) = &self.mode_change {
+            let mut bridge = TestCombatWorldSimV7Bridge {
+                world,
+                mod_index: self.mod_index,
+            };
+            mode_change.on_mode_change(ctx, is_active, &mut bridge);
+        }
+    }
+}
+
+/// Builds a [`combat_api::CombatModeRegistry`] with one [`SimV7ModeAdapter`] at `key`.
+pub fn single_sim_v7_mode_registry(
+    key: sim::hooks::HookKey,
+    description: combat_api::ModeDescription,
+    tick: Option<std::sync::Arc<dyn sim::hooks::CombatTickHook>>,
+    mode_change: Option<std::sync::Arc<dyn sim::hooks::ModeChangeHook>>,
+) -> combat_api::CombatModeRegistry {
+    let mut builder = combat_api::CombatModeRegistry::builder();
+    let mod_index = key.mod_index;
+    let _ = builder.register(key, move || {
+        Box::new(SimV7ModeAdapter::new(
+            mod_index,
+            description.clone(),
+            tick.clone(),
+            mode_change.clone(),
+        ))
+    });
+    builder.build()
 }

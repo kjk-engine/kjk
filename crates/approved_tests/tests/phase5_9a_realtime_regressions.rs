@@ -160,7 +160,7 @@ fn the_container_screen_keeps_the_real_time_pointer() {
 #[test]
 fn a_scripted_attack_on_a_door_ends_when_the_door_opens() {
     use sim::module::ObjectKind;
-    let level = sim::determinism::proving_ground();
+    let level = approved_tests::proving_ground();
     let gate = (level.placed().iter())
         .find(|object| object.tag == "gate")
         .cloned()

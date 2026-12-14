@@ -1381,6 +1381,7 @@ fn init_build_stamp() {
 /// Parses the command line and runs what it asks for.
 pub fn run() -> ExitCode {
     init_build_stamp();
+    sim::set_default_stage_plugins(builtin_stage_plugins());
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
@@ -2025,6 +2026,12 @@ fn launch(
             bake,
         )
     })
+}
+
+/// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
+pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
+    std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
+        as std::sync::Arc<dyn sim::StagePlugin>])
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.

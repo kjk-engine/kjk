@@ -10,12 +10,8 @@
 use bevy_ecs::prelude::*;
 use bevy_ecs::query::Allow;
 
-use super::{
-    Avatar, Away, Benched, Fighting, Id, Inputs, LEADER_SEAT, Leaving, Level, Module, Object,
-    Rules, SimWorld, Static, in_party,
-};
+use super::{Avatar, Away, Benched, Fighting, Leaving, Level, Module, Object, SimWorld};
 use crate::Instances;
-use crate::action::Action;
 use crate::combat::Fighter;
 use crate::combat::saber::SaberRules;
 use crate::skeleton::StanceSets;
@@ -152,64 +148,6 @@ fn named<'a>(instances: &'a Instances, seat: bool, object_index: Option<u32>) ->
         (true, _) => SEAT,
         (false, Some(index)) => object(instances, index),
         (false, None) => NOBODY,
-    }
-}
-
-/// The seats' picks of a stance set (`Action::PickStance`). A pick is
-/// taken only under MDA in a level with sets, and only for a set from 0 to
-/// the number of sets. A seat picks for its own character, and the first
-/// seat also for any party member. A taken pick is queued, and set 0
-/// queues the fighter's table row's set. The saber step makes the queued
-/// set the fighter's once its weapon timer has run out. Every other pick
-/// is dropped without an effect.
-#[allow(clippy::type_complexity)]
-pub(super) fn picks(
-    inputs: Res<Inputs>,
-    rules: Res<Rules>,
-    level: Res<Static>,
-    module: Res<Module>,
-    mut fighters: Query<(
-        &Id,
-        Option<&Avatar>,
-        Option<&Benched>,
-        Option<&Object>,
-        &mut Fighting,
-    )>,
-) {
-    let Some(sets) = playing(rules.0, &level.0) else {
-        return;
-    };
-    for (seat, action) in inputs.0.actions() {
-        let Action::PickStance { whom, set } = *action else {
-            continue;
-        };
-        if usize::from(set) > sets.len() {
-            continue;
-        }
-        let Some((_, avatar, benched, object, mut fighting)) =
-            fighters.iter_mut().find(|(id, ..)| id.0 == whom)
-        else {
-            continue;
-        };
-        let own = avatar
-            .map(|avatar| avatar.0)
-            .or(benched.map(|benched| benched.0));
-        let allowed = own == Some(*seat) || (*seat == LEADER_SEAT && in_party(avatar, &fighting.0));
-        if !allowed {
-            continue;
-        }
-        let picked = match set {
-            0 => {
-                let (template, tag, player) = named(
-                    &module.instances,
-                    own.is_some(),
-                    object.map(|object| object.index),
-                );
-                sets.row_for(template, tag, player)
-            }
-            set => set,
-        };
-        fighting.0.stance_queued = Some(picked);
     }
 }
 

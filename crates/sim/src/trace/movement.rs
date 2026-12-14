@@ -350,6 +350,10 @@ impl Rig {
             },
             Some(fight) => {
                 let is_hostile = |_: u32| true;
+                let stage_plugins = crate::default_stage_plugins();
+                let action_motion = stage_plugins
+                    .iter()
+                    .find_map(|plugin| plugin.action_motion());
                 let mut arms = Arms {
                     fighter: &mut fight.fighter,
                     kit: &fight.kit,
@@ -366,6 +370,7 @@ impl Rig {
                     id: crate::snapshot::SimId(0),
                     moves: crate::hooks::MoveSite::none(),
                     motion_out: None,
+                    action: action_motion,
                 };
                 match stepped {
                     None => motion::move_body(

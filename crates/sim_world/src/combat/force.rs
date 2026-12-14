@@ -4,8 +4,58 @@ use sim_core::SimId;
 
 use super::check;
 use super::effects::state;
-use super::sheet::feats;
+use super::sheet::{Sheet, feats};
 use super::spells::*;
+
+/// Force Deflection and Force Redirection: TSL's Force bolt deflection helpers.
+pub mod deflection {
+    use super::Sheet;
+
+    /// What Force Redirection adds to the deflection bonus of every weapon
+    /// `sheet` uses: nothing without it.
+    #[inline]
+    pub fn bonus(sheet: &Sheet) -> i8 {
+        bonus_with_rules(sheet, &rules::DEFAULTS)
+    }
+
+    /// [`bonus`] reading a live [`rules::RuleBook`].
+    #[inline]
+    pub fn bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
+        combat_rules::deflect::force_redirection_bonus_with_rules(&sheet.powers, book)
+    }
+
+    /// The bolt level `sheet` turns bolts at without a lightsaber, with
+    /// the deflection bonus `deflect` (`bonus` included); 0 when it knows
+    /// neither power. Force Deflection never reaches the level that sends a
+    /// bolt back at its shooter.
+    #[inline]
+    pub fn bolt_level(sheet: &Sheet, deflect: i8) -> u8 {
+        bolt_level_with_rules(sheet, deflect, &rules::DEFAULTS)
+    }
+
+    /// [`bolt_level`] reading a live [`rules::RuleBook`].
+    #[inline]
+    pub fn bolt_level_with_rules(sheet: &Sheet, deflect: i8, book: &rules::RuleBook) -> u8 {
+        combat_rules::deflect::force_bolt_level_with_rules(&sheet.powers, deflect, book)
+    }
+
+    /// Like `bolt_level`, rolling any remainder with `rng`.
+    #[inline]
+    pub fn bolt_level_roll(sheet: &Sheet, deflect: i8, rng: &mut sim_core::rng::SimRng) -> u8 {
+        bolt_level_roll_with_rules(sheet, deflect, rng, &rules::DEFAULTS)
+    }
+
+    /// [`bolt_level_roll`] reading a live [`rules::RuleBook`].
+    #[inline]
+    pub fn bolt_level_roll_with_rules(
+        sheet: &Sheet,
+        deflect: i8,
+        rng: &mut sim_core::rng::SimRng,
+        book: &rules::RuleBook,
+    ) -> u8 {
+        combat_rules::deflect::force_bolt_level_roll_with_rules(&sheet.powers, deflect, rng, book)
+    }
+}
 
 /// `IMMUNITY_TYPE_*` values shared by Force crowd control and lasting effects.
 pub mod immunity {

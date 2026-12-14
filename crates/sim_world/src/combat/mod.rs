@@ -2,11 +2,13 @@
 
 pub mod ai;
 pub mod bar;
+pub mod bloom;
 pub mod blows;
 pub mod damage;
 pub mod effects;
 pub mod fighter;
 pub mod force;
+pub mod forms;
 pub mod gear;
 pub mod gesture;
 pub mod grab;
@@ -22,6 +24,7 @@ pub mod sheet;
 pub mod specials;
 pub mod spells;
 pub mod troop;
+pub mod weapons;
 
 pub use damage::{
     Assessed, Blow, FriendlyFire, Outcome, PreResolved, Relation, Resolved, Second, Source, Taken,

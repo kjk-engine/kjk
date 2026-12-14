@@ -11,7 +11,7 @@ use record::{
 };
 use sim::hooks::{HookKey, Hooks, ModHooks};
 use sim::{
-    ColdCx, DeferredModEvent, EventSubscription, KvNamespaceSpec, KvSync, KvValue, Level, SimWorld,
+    ColdCx, DeferredModEvent, EventSubscription, KvNamespaceSpec, KvSync, KvValue, SimWorld,
     StepReason, TickInput, WorldConfig,
 };
 use vfs::Game;
@@ -284,7 +284,7 @@ fn lossless_mod_event_bus_bounded_waves_deferral_and_rollback() {
     let mods = Arc::new(EventTestMods {
         log: Arc::clone(&log),
     });
-    let level = Level::arena().with_mods(Some(mods));
+    let level = approved_tests::arena().with_mods(Some(mods));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
 
     // Seed initial event `chain.1` before tick 1.

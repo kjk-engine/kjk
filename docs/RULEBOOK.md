@@ -3535,25 +3535,25 @@ aims at. It explodes on the first thing it hits.
 
 A wrist launcher aims at the first thing along the character's aim within 28 meters. This is the long range of KOTOR 2's powers and items.
 
-<sub>Source: TSL's spells.2da range L, ranges.2da row 4. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's spells.2da range L, ranges.2da row 4. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 <a id="grenades-launched-speed-per-log"></a>**Speed by Distance** = **3 m/s** · `grenades.launched.speed_per_log`
 
 A launched shot flies faster at farther targets. Its speed in meters per second is 3 times the natural logarithm of the distance in meters, plus 2.
 
-<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 <a id="grenades-launched-speed-base"></a>**Base Speed** = **2 m/s** · `grenades.launched.speed_base`
 
 A launched shot flies 2 meters per second faster than the Speed by Distance rule alone allows.
 
-<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 <a id="grenades-launched-homing-times"></a>**Homing Speed** = **×2** · `grenades.launched.homing_times`
 
 A launched grenade, rocket or dart flies at 2 times the speed that the rules above work out.
 
-<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `sim::combat::grenades::homing_speed`.</sub>
+<sub>Source: TSL's executable, CSWCObject::CalculateProjectileTimeToTarget. Code: `combat_action::fire::homing_speed_with_rules`.</sub>
 
 ## <a id="sabers"></a>Lightsabers and Melee Weapons
 

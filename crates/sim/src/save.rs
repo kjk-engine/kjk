@@ -1019,9 +1019,13 @@ fn fit_sim_modes(
         BTreeSet::new()
     };
     let was_saved_builtin = |idx: u16| {
-        saved_mods
-            .get(usize::from(idx))
-            .is_some_and(|saved| level.combat_modes().by_id(&saved.id).is_some())
+        saved_mods.get(usize::from(idx)).is_some_and(|saved| {
+            level.combat_modes().by_id(&saved.id).is_some_and(|entry| {
+                entry
+                    .mod_index_u16()
+                    .is_some_and(combat_api::is_builtin_index)
+            })
+        })
     };
     let keep = |idx: u16| {
         combat_api::is_builtin_index(idx)
@@ -1212,6 +1216,7 @@ impl Save {
             .combat_modes()
             .entries()
             .iter()
+            .filter(|m| m.mod_index_u16().is_some_and(combat_api::is_builtin_index))
             .map(|m| m.description().id.as_str())
             .collect();
         let mut diff = SaveModDiff::default();

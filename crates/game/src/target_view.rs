@@ -2549,7 +2549,7 @@ fn target(
     // plays KOTOR's `Action_Menu_Use` (`gui_actuse`, `guisounds.2da` row
     // 6), as KOTOR's click in the world does. The default action is the
     // object's first choice: open a door or container, use a placeable,
-    // talk, or disarm a mine. The Classic mod's view module attacks a
+    // talk, or disarm a mine. The native Classic HUD attacks a
     // hostile creature.
     let default_action = view_cursor_active && default_action && object == Some(index);
     if default_action && let Some(heard) = heard.as_deref_mut() {

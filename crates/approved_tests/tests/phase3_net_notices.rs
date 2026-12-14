@@ -52,7 +52,7 @@ fn broadcast_mod_notice_reaches_every_seat_without_commands() {
             guests: Guests::Avatars,
             ..WorldConfig::one_seat()
         },
-        Level::arena(),
+        approved_tests::arena(),
     )
     .unwrap();
 
@@ -145,7 +145,7 @@ mod p0_1_tests {
         seats: u8,
         link_config: LinkConfig,
     ) -> (SimWorld, Level, Server, Client, Peer, Peer, Seat, u64) {
-        let level = Level::arena();
+        let level = approved_tests::arena();
         let mut world = SimWorld::new(
             WorldConfig {
                 seed: 7,
@@ -495,7 +495,7 @@ mod p0_1_tests {
         server.stepped(NetTime(now_us), &TickInput::default(), &snap1);
 
         // Start a real module install (transitions epoch 0 -> 1) before the guest polls events.
-        let ground = sim::determinism::proving_ground();
+        let ground = approved_tests::proving_ground();
         server.installing(InstallRequest {
             game: "kjk".into(),
             module: sim::determinism::GROUND.into(),
@@ -755,8 +755,8 @@ mod p0_1_tests {
         };
         net.set_link(host_peer, guest_peer, conditions);
 
-        let start_level = Level::arena();
-        let ground = sim::determinism::proving_ground();
+        let start_level = approved_tests::arena();
+        let ground = approved_tests::proving_ground();
         let mut world = SimWorld::new(
             WorldConfig {
                 seed: 17,
@@ -1155,7 +1155,7 @@ fn mod_notices_deliver_over_reliable_stream_under_sustained_load() {
     use sim::notice::ModNotice;
     use sim::{Level, SimWorld, TickInput, TickRate, WorldConfig};
 
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 42,

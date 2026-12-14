@@ -71,6 +71,7 @@ impl SeatInputs {
     }
 
     /// Inserts or updates a seat's command in canonical seat order.
+    #[inline]
     pub fn insert(&mut self, seat: Seat, command: Command) {
         match self.commands.binary_search_by_key(&seat, |(s, _)| *s) {
             Ok(at) => self.commands[at].1 = command,
@@ -97,6 +98,23 @@ impl SeatInputs {
             .map_or(0, |at| self.views[at].1)
     }
 }
+
+/// Action-bar combat actions consumed by extracted pre-motion combat stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatAction {
+    PickStance {
+        whom: SimId,
+        set: u8,
+    },
+    Feat {
+        hand: u8,
+        line: crate::combat::bar::FeatLine,
+    },
+}
+
+/// Per-tick combat actions from seats, synced from `Inputs` at step start.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct SeatActions(pub Vec<(Seat, CombatAction)>);
 
 /// Thin conversation-participant view synced from `Talking` in `scene::hold`,
 /// so combat stages below `sim` can test scene participation without depending
@@ -181,17 +199,27 @@ pub struct SceneStrike {
     pub landed: bool,
 }
 
-/// Pending scripted strikes visible to `combat.bolts`. Indices removed during
-/// `combat.bolts` are recorded in `removed` (in removal order) so `sim`
+/// Pending scripted strikes and passive cutscene-attack intents visible to
+/// extracted combat stages (`combat.fire`, `combat.bolts`). Indices removed
+/// during `combat.bolts` are recorded in `removed` (in removal order) so `sim`
 /// replays the exact same removals onto `scripts.state.strikes` before scripts
 /// run.
 #[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
 pub struct SceneStrikes {
     pub entries: Vec<SceneStrike>,
     pub removed: Vec<usize>,
+    /// Entity IDs whose `scripts.state.intents` entry has `passive == true`.
+    pub passive_intents: BTreeSet<SimId>,
 }
 
 impl SceneStrikes {
+    /// Whether `id` is executing a passive cutscene attack or has a waiting
+    /// scripted strike.
+    #[inline]
+    pub fn is_scripted_shooter(&self, id: SimId) -> bool {
+        self.passive_intents.contains(&id) || self.entries.iter().any(|strike| strike.by == id)
+    }
+
     /// Removes the first landed strike matching `(by, target)` and returns it,
     /// recording its index for replay onto `scripts.state.strikes`.
     pub fn take_landed(&mut self, by: SimId, target: SimId) -> Option<SceneStrike> {
@@ -221,6 +249,19 @@ pub struct SpellCast {
 /// `sim::world::scripts` in canonical stage order.
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct Casts(pub Vec<SpellCast>);
+
+/// One spell-cast-at notification emitted by powers or thrown sabers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpellAt {
+    pub caster: SimId,
+    pub target: SimId,
+    pub row: u16,
+    pub harmful: bool,
+}
+
+/// Authority-only spell-cast-at notifications consumed by `StoryScripts`.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct SpellsAt(pub Vec<SpellAt>);
 
 /// The body of character `id` standing as `player` is (metres): what shots,
 /// blades and uses meet.

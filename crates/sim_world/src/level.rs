@@ -15,6 +15,7 @@ use collision::{CollisionWorld, Contents, Extents, UNIT};
 
 use crate::combat::damage::FriendlyFire;
 use crate::combat::passive::Game;
+use crate::math::{Vec3, scale};
 use crate::motion::AnimTable;
 use crate::object::{Object, ObjectData, ObjectKind, ObjectState, Repute, TrapRow};
 use crate::saber::styles::{Bound, StyleUnlocks};
@@ -33,6 +34,8 @@ pub struct CombatLevel {
     pub styles: Arc<[Bound]>,
     pub style_unlocks: Arc<StyleUnlocks>,
     pub impact_spells: Arc<BTreeSet<u16>>,
+    pub force_items: Arc<[(u8, u8)]>,
+    pub force_costs: Arc<[u16]>,
 }
 
 impl CombatLevel {
@@ -82,6 +85,35 @@ impl CombatLevel {
     #[inline]
     pub fn has_impact_spell(&self, row: u16) -> bool {
         self.impact_spells.contains(&row)
+    }
+
+    /// Returns true when equipped item masks `worn` bar casting spell `row`.
+    #[inline]
+    pub fn power_barred(&self, row: u16, worn: u8) -> bool {
+        self.force_items
+            .get(usize::from(row))
+            .is_some_and(|&(forbid, require)| worn & forbid != 0 || worn & require != require)
+    }
+
+    /// Returns the base Force point cost for spell `row`, if present.
+    #[inline]
+    pub fn force_cost(&self, row: u16) -> Option<u16> {
+        self.force_costs.get(usize::from(row)).copied()
+    }
+
+    /// Traces a point ray in metres through solid geometry with `states`.
+    #[inline]
+    pub fn line(&self, states: Option<&[u8]>, from: Vec3, to: Vec3) -> collision::Trace {
+        self.with(states, |world| {
+            world.trace(from, to, &Extents::POINT, Contents::SOLID)
+        })
+    }
+
+    /// Returns true when the line between `from` and `to` (JA units) is unobstructed.
+    #[inline]
+    pub fn sees(&self, states: Option<&[u8]>, from: Vec3, to: Vec3) -> bool {
+        let trace = self.line(states, scale(from, UNIT), scale(to, UNIT));
+        !trace.all_solid && !trace.start_solid && trace.fraction >= 1.0
     }
 
     /// A trap's middle on this level's floor (metres): `trap_centre`, lifted

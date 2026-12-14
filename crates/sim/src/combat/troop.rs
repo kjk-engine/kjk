@@ -16,7 +16,7 @@ use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 /// How near its enemy a spot it moves to may be (units).
 pub const AVOID: f32 = rules::ai::gunners::spots::AVOID;
 
-pub use sim_world::combat::troop::Troop;
+pub use sim_world::combat::troop::{Troop, spread, spread_with_rules};
 
 /// How a creature's gun is fired (JA's medium difficulty):
 /// the gap between shots (ms), and for a burst weapon the shots in a
@@ -42,19 +42,6 @@ pub fn spacing_with_rules(blaster: Blaster, book: &rules::RuleBook) -> (u64, Opt
 /// damage (C2), at `ai.gunners.damage_share`.
 fn paced_with_rules(every_ms: u64, book: &rules::RuleBook) -> u32 {
     (every_ms * book.ai.gunners.damage_share / 1000) as u32
-}
-
-/// A shot's spread at `aim`, degrees each way on pitch and yaw
-/// (`BLASTER_NPC_SPREAD` and the aim's share), no less than
-/// `ai.gunners.spread.floor`.
-pub fn spread(aim: i8) -> f32 {
-    spread_with_rules(aim, &rules::DEFAULTS)
-}
-
-/// [`spread`] reading a live [`rules::RuleBook`].
-pub fn spread_with_rules(aim: i8, book: &rules::RuleBook) -> f32 {
-    let s = &book.ai.gunners.spread;
-    (s.base + f32::from(s.par - aim) * s.per_aim).max(s.floor)
 }
 
 #[allow(dead_code)]

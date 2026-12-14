@@ -26,12 +26,12 @@ pub const THINK_MS: u64 = rules::ai::tempo::THINK_MS;
 /// How fast a fencer turns to face its foe.
 pub const TURN_RATE: f32 = rules::ai::tempo::TURN_RATE;
 /// The game's rank number of a fencer.
-pub const FENCER: u8 = 3;
+pub use sim_world::combat::pace::FENCER;
 /// The game's rank number of a lieutenant, one above a fencer: up to it, a
 /// parrying creature does not close in.
 pub const LIEUTENANT: u8 = 4;
 /// The rank every blade wielder fences at.
-pub const RANK: u8 = rules::ai::blades::RANK;
+pub use sim_world::combat::pace::RANK;
 /// How far out a blade's tip is, centre to centre (units), summed left to
 /// right.
 pub const TIP: f32 = rules::ai::blades::BLADE_LENGTH

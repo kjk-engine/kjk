@@ -27,11 +27,11 @@ use collision::{Bodies, Body, BoxWorld, CollisionWorld, Contents, Extents, Solid
 use crate::action::{Action, Verb};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
 use crate::combat::fighter::Location;
-use crate::combat::saber::{Change, Kit, Move as SaberMove, Style};
+use crate::combat::saber::{Kit, Move as SaberMove, Style};
 use crate::combat::sheet::{Delivery, flags};
 use crate::combat::{
-    Fighter, Missile, Sheath, Sheet, death, effects, force, grenades, items, location, mind, pair,
-    specials, weapons,
+    Fighter, Sheath, Sheet, death, effects, force, grenades, items, location, mind, specials,
+    weapons,
 };
 use crate::combat::{gear, idle};
 use crate::input::{Command, Seat, TickInput, buttons};
@@ -67,7 +67,6 @@ use crate::script::effects::Hold;
 #[cfg(feature = "probes")]
 pub mod destroy_probes;
 pub mod falls;
-mod feat_styles;
 #[cfg(feature = "probes")]
 pub mod feats;
 #[cfg(feature = "probes")]
@@ -187,14 +186,12 @@ pub(crate) mod traps;
 
 // The world's own parts, each a file of its own so parallel changes meet
 // less, their names taken here as they were before the split.
-mod bolts;
 #[cfg(feature = "probes")]
 pub mod cantina_probes;
 #[cfg(feature = "probes")]
 pub mod doorway_probes;
 #[cfg(feature = "probes")]
 pub mod facing_probes;
-mod firing;
 pub mod grapples;
 pub mod ground_nav;
 mod harm;
@@ -225,11 +222,15 @@ pub(crate) use movement::*;
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
 pub use sim_v7::ModSettings;
-pub use stages::{Phase, Stage};
+pub use sim_world::SHOT;
+pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
+pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]
-pub use stages::{ScheduledSystem, scheduled_systems, stage_order};
-use {bolts::*, harm::*, state::*};
-pub use {firing::*, interaction::*, level::*};
+pub use stages::{
+    ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
+};
+use {harm::*, state::*};
+pub use {interaction::*, level::*};
 
 use crate::instance::Instances;
 use crate::snapshot::{
@@ -313,8 +314,7 @@ const USE_SLACK_M: f32 = rules::interaction::using::SLACK_M;
 /// one that acted is spent (`motion_flags::USE_SPENT`).
 const USE_EVERY_MS: u64 = rules::interaction::using::EVERY_MS;
 
-#[derive(Resource)]
-struct NextId(u32);
+use sim_world::NextId;
 
 #[derive(Resource)]
 struct NextCell(u32);
@@ -445,27 +445,9 @@ pub struct WorkedOut {
 #[derive(Resource, Default)]
 pub(super) struct Driven(pub Vec<SimId>);
 
-/// Each character's torso animation as its move began this step: a shot
-/// that starts the one it showed then starts it over, though the move
-/// changed it meanwhile (JA's game entity's `torsoAnim`, the one last
-/// sent). Not state.
-#[derive(Resource, Default)]
-struct TorsoSent(std::collections::BTreeMap<SimId, motion::Anim>);
+use sim_world::TorsoSent;
 
-/// A seat's own character while the seat plays another (`switch`: the
-/// creature `SwitchPlayerCharacter` named): no `Avatar`, out of the party,
-/// still the snapshot's avatar (`Kind::Avatar`). A world restored from a
-/// snapshot benches an avatar whose seat drives a creature.
-#[derive(Component)]
-struct Benched(Seat);
-
-/// A benched character out of the area too, where its game takes it out
-/// (`switch::leaves_area`: TSL's executable deletes the player's creature
-/// then). A disabling component (`SimWorld::from_snapshot`): no query finds
-/// it but one that names it, so nothing moves, meets, sees or hits it, and
-/// the view does not draw it (`Snapshot::away`).
-#[derive(Component)]
-struct Away;
+use sim_world::{Away, Benched};
 
 #[derive(Component)]
 struct Wanderer {
@@ -607,10 +589,81 @@ fn thrown(
     ];
 }
 
-/// The step's heals from others (a squad stim's): who, and hundredths of
-/// an HP; empty between steps.
-#[derive(Resource, Default)]
-struct Heals(Vec<(SimId, i32)>);
+use sim_world::Heals;
+#[cfg(feature = "probes")]
+use sim_world::Sides;
+use sim_world::Targets;
+use sim_world::combat::damage::{
+    fighter_in_hand_with_rules as in_hand_with_rules, held_with_rules,
+};
+
+fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
+    held_with_rules(sheet, fighter, &rules::DEFAULTS)
+}
+
+fn in_hand(sheet: &Sheet, fighter: &Fighter, hand: u8) -> crate::combat::Weapon {
+    in_hand_with_rules(sheet, fighter, hand, &rules::DEFAULTS)
+}
+
+#[cfg(feature = "probes")]
+fn sides_of<'a>(
+    level: &Level,
+    scripts: &scripts::Scripts,
+    actors: impl Iterator<
+        Item = (
+            SimId,
+            Option<&'a Avatar>,
+            Option<&'a Object>,
+            Option<&'a PlayerSheet>,
+            &'a Fighting,
+        ),
+    >,
+) -> Sides {
+    Sides::of_actors(
+        level.module.as_deref().map(|module| &module.repute),
+        &scripts.state.reputation,
+        actors,
+    )
+}
+
+#[cfg(feature = "probes")]
+pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
+    let level = world.resource::<Static>().0.clone();
+    let mut actors = world.query::<(
+        &Id,
+        Option<&Avatar>,
+        Option<&Object>,
+        Option<&PlayerSheet>,
+        &Player,
+        &Fighting,
+    )>();
+    let scripts = world.resource::<scripts::Scripts>();
+    let sides = sides_of(
+        &level,
+        scripts,
+        (actors.iter(world)).map(|(id, avatar, object, sheet, _, fighting)| {
+            (id.0, avatar, object, sheet, fighting)
+        }),
+    );
+    let targets = Targets::of(
+        level.friendly_fire,
+        (actors.iter(world)).map(|(id, avatar, object, _, player, fighting)| {
+            (
+                id.0,
+                &player.0,
+                object_bulk(object),
+                fighting.0.alive(),
+                in_party(avatar, &fighting.0),
+            )
+        }),
+    );
+    let mut stopped: Vec<u32> = (sides.met(shooter, targets.met_by(shooter)).iter())
+        .map(|body| body.entity & !BODY)
+        .filter(|&entity| entity != shooter.0)
+        .collect();
+    stopped.sort();
+    stopped
+}
 
 pub use sim_world::{body, bulk_of, personal_space_of};
 pub(crate) use sim_world::{body_with, object_bulk};
@@ -1410,6 +1463,37 @@ impl SimWorld {
             input.iter().map(|(seat, command)| (seat, *command)),
             input.views(),
         );
+        let mut needs_instance_names = false;
+        {
+            let mut actions = self.world.resource_mut::<sim_world::SeatActions>();
+            actions.0.clear();
+            for &(seat, ref action) in input.actions() {
+                match *action {
+                    Action::PickStance { whom, set } => {
+                        if set == 0 {
+                            needs_instance_names = true;
+                        }
+                        actions
+                            .0
+                            .push((seat, sim_world::CombatAction::PickStance { whom, set }));
+                    }
+                    Action::Feat { hand, line } => {
+                        actions
+                            .0
+                            .push((seat, sim_world::CombatAction::Feat { hand, line }));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if needs_instance_names {
+            let names = self
+                .world
+                .resource::<Module>()
+                .instances
+                .to_instance_names();
+            *self.world.resource_mut::<sim_world::InstanceNames>() = names;
+        }
         let tracked = !self
             .world
             .resource::<crate::components::ModComponentTables>()
@@ -1677,7 +1761,7 @@ fn slowed_to_aim_with_rules(
     book: &rules::RuleBook,
 ) -> Command {
     let aims = sheet
-        .is_some_and(|sheet| firing::aims_with_rules(&command, fighter, sheet, false, now, book));
+        .is_some_and(|sheet| weapons::aims_with_rules(&command, fighter, sheet, false, now, book));
     if fighter.shooting.slowed() || aims {
         command.walk_with_rules(book);
         command.up = command.up.min(0);

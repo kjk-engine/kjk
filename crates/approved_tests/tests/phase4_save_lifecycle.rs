@@ -10,7 +10,7 @@ use sim::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, Hooks, ModHo
 use sim::kv::{KvSection, validate_profile_quotas};
 use sim::{
     ColdCx, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue, LEGACY_SCHEMA_VERSION,
-    Level, Save, SaveLoadError, SaveLoadPolicy, SaveUpgradeHook, SavedModRecord, SimId, SimWorld,
+    Save, SaveLoadError, SaveLoadPolicy, SaveUpgradeHook, SavedModRecord, SimId, SimWorld,
     TickRate, WorldConfig, canon_f32,
 };
 
@@ -218,7 +218,7 @@ fn cold_cx_atomic_savepoint_rollback() {
         mod_records: vec![mod_record("mod_a", "1.0.0", 1)],
         upgrades: Arc::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(mods));
+    let level = approved_tests::arena().with_mods(Some(mods));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("world");
     let player_id = world.snapshot().entities[0].id;
 
@@ -288,7 +288,7 @@ fn snapshot_authority_hash_and_net_isolation() {
         mod_records: vec![mod_record("mod_a", "1.0.0", 1)],
         upgrades: Arc::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(mods));
+    let level = approved_tests::arena().with_mods(Some(mods));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
     let player_id = world.snapshot().entities[0].id;
 
@@ -389,7 +389,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
         ],
         upgrades: Arc::new(Vec::new()),
     });
-    let level_v2 = Level::arena().with_mods(Some(mods_v2.clone()));
+    let level_v2 = approved_tests::arena().with_mods(Some(mods_v2.clone()));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level_v2.clone()).expect("world");
     let player_id = world.snapshot().entities[0].id;
     world
@@ -441,7 +441,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
         ],
         upgrades: Arc::new(Vec::new()),
     });
-    let level_patch = Level::arena().with_mods(Some(mods_patch_rollback));
+    let level_patch = approved_tests::arena().with_mods(Some(mods_patch_rollback));
     assert!(
         decoded_save
             .world_with_policy(
@@ -465,7 +465,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
         ],
         upgrades: Arc::new(Vec::new()),
     });
-    let level_downgrade = Level::arena().with_mods(Some(mods_downgrade));
+    let level_downgrade = approved_tests::arena().with_mods(Some(mods_downgrade));
     assert!(matches!(
         decoded_save.world_with_policy(
             &level_downgrade,
@@ -502,7 +502,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
         mod_records: vec![mod_record("mod_a", "1.2.1", 2)],
         upgrades: Arc::new(Vec::new()),
     });
-    let level_only_a = Level::arena().with_mods(Some(mods_only_a));
+    let level_only_a = approved_tests::arena().with_mods(Some(mods_only_a));
     assert!(matches!(
         decoded_save.world_with_policy(
             &level_only_a,
@@ -617,7 +617,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
             ),
         ]),
     });
-    let level_upgrade = Level::arena().with_mods(Some(mods_upgrade));
+    let level_upgrade = approved_tests::arena().with_mods(Some(mods_upgrade));
     let upgraded_world = legacy_save
         .world_with_policy(
             &level_upgrade,
@@ -668,7 +668,7 @@ fn mandatory_pre_strip_backup_and_abort_on_failure() {
         mod_records: vec![mod_record("mod_x", "1.0.0", 1)],
         upgrades: Arc::new(Vec::new()),
     });
-    let level_with_x = Level::arena().with_mods(Some(mods));
+    let level_with_x = approved_tests::arena().with_mods(Some(mods));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level_with_x.clone()).unwrap();
     let player_id = world.snapshot().entities[0].id;
     world
@@ -704,7 +704,7 @@ fn mandatory_pre_strip_backup_and_abort_on_failure() {
         .expect("write save");
 
     let rules = Arc::new(rules::RuleBook::defaults());
-    let vanilla_level = Level::arena();
+    let vanilla_level = approved_tests::arena();
 
     // 1. If backup destination cannot be created (e.g., blocked by a regular file),
     //    load_for_level MUST abort and never load or strip!

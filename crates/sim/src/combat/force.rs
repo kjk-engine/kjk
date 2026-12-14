@@ -277,50 +277,9 @@ pub fn on_own_side(power: Power) -> bool {
 /// comes from in front, whatever the character holds. Only Force
 /// Redirection lets the bolt go back at its shooter, and it adds to every
 /// deflection roll the character makes. Here a character who knows one
-/// turns bolts without a lit lightsaber (`world::sabers::bolt_block`).
-pub mod deflection {
-    use crate::combat::Sheet;
-
-    /// What Force Redirection adds to the deflection bonus of every weapon
-    /// `sheet` holds: nothing without it.
-    pub fn bonus(sheet: &Sheet) -> i8 {
-        bonus_with_rules(sheet, &rules::DEFAULTS)
-    }
-
-    /// [`bonus`] reading a live [`rules::RuleBook`].
-    pub fn bonus_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i8 {
-        combat_rules::deflect::force_redirection_bonus_with_rules(&sheet.powers, book)
-    }
-
-    /// The bolt level `sheet` turns bolts at without a lightsaber, with
-    /// the deflection bonus `deflect` (its weapon's, `bonus` included); 0
-    /// when it knows neither power. Force Deflection never reaches the
-    /// level that sends a bolt back at its shooter.
-    pub fn bolt_level(sheet: &Sheet, deflect: i8) -> u8 {
-        bolt_level_with_rules(sheet, deflect, &rules::DEFAULTS)
-    }
-
-    /// [`bolt_level`] reading a live [`rules::RuleBook`].
-    pub fn bolt_level_with_rules(sheet: &Sheet, deflect: i8, book: &rules::RuleBook) -> u8 {
-        combat_rules::deflect::force_bolt_level_with_rules(&sheet.powers, deflect, book)
-    }
-
-    /// Like `bolt_level`, rolling any remainder out of
-    /// `sabers::bolts::DEFLECT_PER_LEVEL` with `rng`.
-    pub fn bolt_level_roll(sheet: &Sheet, deflect: i8, rng: &mut crate::rng::SimRng) -> u8 {
-        bolt_level_roll_with_rules(sheet, deflect, rng, &rules::DEFAULTS)
-    }
-
-    /// [`bolt_level_roll`] reading a live [`rules::RuleBook`].
-    pub fn bolt_level_roll_with_rules(
-        sheet: &Sheet,
-        deflect: i8,
-        rng: &mut crate::rng::SimRng,
-        book: &rules::RuleBook,
-    ) -> u8 {
-        combat_rules::deflect::force_bolt_level_roll_with_rules(&sheet.powers, deflect, rng, book)
-    }
-}
+/// Force Deflection and Force Redirection (`docs/COMBAT.md`), re-exported from
+/// [`sim_world::combat::force::deflection`].
+pub use sim_world::combat::force::deflection;
 
 /// KOTOR's Force power DC for `caster` (the engine's `GetSpellSaveDC`):
 /// base (`force.rolls.dc_base`, or `force.rolls.scream_dc_base_tsl` for TSL
