@@ -180,6 +180,32 @@ pub enum ClassicScriptCmd {
     FireScriptEvent(SimCmdFireScriptEvent),
 }
 
+/// Three `(class_row, level)` slots for an actor's career.
+pub type CareerClasses = ([u8; 3], [u8; 3]);
+
+/// Pair of `(seat_0_body, acting_body)` used for conversation participation checks.
+pub type HostBodyPair = (Option<SimId>, Option<SimId>);
+
+/// Predicate reporting whether a holder entity ID belongs to the active party.
+pub type PartyMemberPredicate<'a> = &'a dyn Fn(u32) -> bool;
+
+/// Looks up the raw script-inventory stack count for an item ID accessible to an actor.
+pub type ConsumableStackFn = fn(&World, u32, bool, u32, PartyMemberPredicate<'_>) -> Option<u16>;
+
+/// Searches script-inventory consumables lazily without building a full list.
+pub type FindConsumableFn = fn(
+    &World,
+    u32,
+    u8,
+    bool,
+    u32,
+    &BTreeMap<(u32, u32), u16>,
+    PartyMemberPredicate<'_>,
+) -> (bool, Option<ConsumableEntry>);
+
+/// Executes one script-coupled command immediately against `&mut World`.
+pub type ExecScriptCmdFn = fn(&mut World, &BTreeMap<u32, Entity>, u32, u64, ClassicScriptCmd);
+
 /// Function-pointer table registered by `sim` so extracted ECS combat modes can
 /// query script-backed state lazily and execute script-coupled commands in exact
 /// emission order without depending on `sim`.
@@ -189,32 +215,24 @@ pub struct ClassicSimOps {
     pub ai_style: fn(&World, u32) -> Option<i32>,
     /// Reads up to three `(class_row, level)` entries from `scripts.state.careers`
     /// for `entity_id`, returning `None` when no career entry exists.
-    pub careers: fn(&World, u32) -> Option<([u8; 3], [u8; 3])>,
+    pub careers: fn(&World, u32) -> Option<CareerClasses>,
     /// Returns true when `observer` currently perceives `other`.
     pub is_perceived: fn(&World, u32, u32) -> bool,
     /// Builds the front NWScript action queue entry for `entity_id`.
     pub script_queue_head: fn(&World, u32) -> ScriptQueueHead,
     /// Returns true when `entity_id` (with `driver_seat` and `host_bodies`) is in a conversation.
-    pub is_talking: fn(&World, u32, u8, (Option<SimId>, Option<SimId>)) -> bool,
+    pub is_talking: fn(&World, u32, u8, HostBodyPair) -> bool,
     /// Returns `scripts.state.pc_level()`.
     pub pc_level: fn(&World) -> i32,
     /// Returns `(scripts.state.party.solo, scripts.state.party.restrict)`.
     pub party_flags: fn(&World) -> (bool, bool),
     /// Looks up the raw script-inventory stack count for `item_id` accessible to `actor`.
-    pub consumable_stack: fn(&World, u32, bool, u32, &dyn Fn(u32) -> bool) -> Option<u16>,
+    pub consumable_stack: ConsumableStackFn,
     /// Searches script-inventory consumables lazily without building a full list.
     /// Returns `(any_script_entry_for_kind, matching_entry)`.
-    pub find_consumable: fn(
-        &World,
-        u32,
-        u8,
-        bool,
-        u32,
-        &BTreeMap<(u32, u32), u16>,
-        &dyn Fn(u32) -> bool,
-    ) -> (bool, Option<ConsumableEntry>),
+    pub find_consumable: FindConsumableFn,
     /// Executes one script-coupled command immediately against `&mut World`.
-    pub exec_script_cmd: fn(&mut World, &BTreeMap<u32, Entity>, u32, u64, ClassicScriptCmd),
+    pub exec_script_cmd: ExecScriptCmdFn,
     /// Reads and advances `scripts.state.next_effect` by `count`, returning the first ID.
     pub alloc_effect_ids: fn(&mut World, u32) -> u32,
     /// Appends floating strref feedback entries into `Progressed::feedback`.
