@@ -27,6 +27,11 @@ use ui::vm::ViewModel;
 const MOD_ID: &str = combat_rtwp::MOD_ID;
 const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
 
+fn crowd(count: u32, fight: bool, row: u16) -> (Level, Snapshot) {
+    approved_tests::init_stage_plugins();
+    sim::timing::crowd(count, fight, row)
+}
+
 fn classic_registry() -> sim::CombatModeRegistry {
     let mut builder = sim::CombatModeRegistry::builder();
     let _ = builder.register_builtin_with_rules(MOD_INDEX, |book| {
@@ -457,7 +462,7 @@ fn manifest_package_and_no_change_while_off() {
     }
 
     // While the mode is off, nothing differs from a game without the mode.
-    let (level, start) = sim::timing::crowd(6, true, 0);
+    let (level, start) = crowd(6, true, 0);
     let mut plain = Run::crowd(&level, &start, false);
     let mut modded = Run::crowd(&level, &start, true);
     for _ in 0..300 {
@@ -474,7 +479,7 @@ fn manifest_package_and_no_change_while_off() {
 /// only the queues: no time passes and no character moves.
 #[test]
 fn paused_queue_edits_take_no_time() {
-    let (level, mut start) = sim::timing::crowd(7, true, 0);
+    let (level, mut start) = crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
     if let Some(ent) = start.entities.iter_mut().find(|e| e.id == companion) {
@@ -540,7 +545,7 @@ fn paused_queue_edits_take_no_time() {
 /// goes on exactly as the one it was saved from.
 #[test]
 fn rounds_roll_d20_and_replay_deterministically() {
-    let (level, start) = sim::timing::crowd(6, true, 0);
+    let (level, start) = crowd(6, true, 0);
     let mut a = Run::crowd(&level, &start, true);
     let mut b = Run::crowd(&level, &start, true);
     let switched = a.act(switch(true)).clone();
@@ -618,7 +623,7 @@ fn rounds_roll_d20_and_replay_deterministically() {
 /// character that the script names, in rounds that come from its script.
 #[test]
 fn script_queue_drives_hostile_rounds() {
-    let (level, mut start) = sim::timing::crowd(7, true, 0);
+    let (level, mut start) = crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
     if let Some(ent) = start.entities.iter_mut().find(|e| e.id == companion) {
@@ -889,7 +894,7 @@ fn classic_hud_cursor_clicks_and_reticle() {
 /// the mode is off and when it is on.
 #[test]
 fn engine_pause_and_retired_toggle_pause_tag() {
-    let (level, start) = sim::timing::crowd(6, true, 0);
+    let (level, start) = crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, true);
 
     // Retired tag 6 does nothing when mode is off.
@@ -926,7 +931,7 @@ fn engine_pause_and_retired_toggle_pause_tag() {
 /// the module removes its rows and the game's own combat goes on.
 #[test]
 fn live_switch_between_game_combat_and_classic_combat() {
-    let (level, start) = sim::timing::crowd(6, true, 0);
+    let (level, start) = crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, true);
     let fighting = loop {
         let snapshot = run.idle(1).clone();
