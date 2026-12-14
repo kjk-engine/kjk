@@ -433,8 +433,9 @@ struct Kind {
     // w the share of the floor's colour it takes at its base.
     reach: vec4<f32>,
     // Its shading (`flora::Shading`), when `KIND_SHADED`: x occlusion, y
-    // round, z through, w tips; and `vary.x` how much one plant's colour
-    // differs from the next.
+    // round, z through, w tips; and `vary` x how much one plant's colour
+    // differs from the next, y how far its contact shadow's march looks
+    // (metres), z how dark that shadow is at most.
     shading: vec4<f32>,
     vary: vec4<f32>,
     // Its leaves (`flora::Shading`): x relief, y sheen, z back; and its
@@ -1148,7 +1149,9 @@ fn vertex(attributes: Attributes) -> Varyings {
 // the camera) the march looks toward the light, in how many steps, and how
 // deep a caster in front of the ray is taken to be. The ground's are 0.36,
 // 0.32, 6 and 0.14: so short a march finds almost no other blade or rock
-// from a blade, which needs about 1.5 m.
+// from a blade, which needs about 1.5 m. A shaded kind sets its own reach
+// and darkness (`flora::Shading::shadow_reach` and `shadow`); its steps and
+// its casters' depth grow with its reach, so a longer march is as fine.
 const CONTACT_DARK: f32 = 0.7;
 const CONTACT_REACH: f32 = 1.5;
 const CONTACT_STEPS: u32 = 12u;
@@ -1171,8 +1174,9 @@ fn ign_noise(pixel_xy: vec2<f32>) -> f32 {
 /// ground's march (`screen_contact_shadow`), started from the blade
 /// itself. The blade's own quad, on the plane through `world_pos` square
 /// to `plane_normal`, is in that depth too, and a depth on it is not taken
-/// for something in the way.
-fn grass_contact(world_pos: vec3<f32>, plane_normal: vec3<f32>, light_dir: vec3<f32>, pixel_xy: vec2<f32>) -> f32 {
+/// for something in the way. `reach` is how far the march looks (metres)
+/// and `dark` how dark the shadow is at most.
+fn grass_contact(world_pos: vec3<f32>, plane_normal: vec3<f32>, light_dir: vec3<f32>, pixel_xy: vec2<f32>, reach: f32, dark: f32) -> f32 {
     let cam_vec = view.world_position - world_pos;
     let cam_dist_sq = dot(cam_vec, cam_vec);
     if cam_dist_sq > 484.0 {
@@ -1181,12 +1185,13 @@ fn grass_contact(world_pos: vec3<f32>, plane_normal: vec3<f32>, light_dir: vec3<
     let cam_dist = sqrt(cam_dist_sq);
     let dist_fade = 1.0 - smoothstep(12.0, 22.0, cam_dist);
     let origin = world_pos + light_dir * (0.015 + cam_dist * 0.0012);
-    let max_len = CONTACT_REACH + min(cam_dist * 0.012, 0.33);
-    let steps = CONTACT_STEPS;
+    let max_len = reach + min(cam_dist * 0.012, 0.33);
+    let longer = reach / CONTACT_REACH;
+    let steps = clamp(u32(round(f32(CONTACT_STEPS) * longer)), CONTACT_STEPS / 2u, CONTACT_STEPS * 3u);
     let step_len = max_len / f32(steps);
     let jitter = ign_noise(pixel_xy);
     let min_thick = 0.012 + cam_dist * 0.0015;
-    let max_thick = CONTACT_THICK + cam_dist * 0.012;
+    let max_thick = CONTACT_THICK * max(longer, 1.0) + cam_dist * 0.012;
     let own_gap = 0.02 + cam_dist * 0.002;
     let vp_origin = view.main_pass_viewport.xy;
     let vp_size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
@@ -1233,7 +1238,7 @@ fn grass_contact(world_pos: vec3<f32>, plane_normal: vec3<f32>, light_dir: vec3<
             break;
         }
     }
-    return 1.0 - occluded * CONTACT_DARK * dist_fade;
+    return 1.0 - occluded * dark * dist_fade;
 }
 
 /// The light the grass's contact shadows follow, and how much of them it
@@ -1714,7 +1719,16 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
 }
 @if(GRASS_CONTACT && DEPTH_PREPASS) {
     let light = grass_contact_light();
-    let shadow = grass_contact(in.world_position, plane_normal, light.xyz, in.position.xy);
+    var reach = CONTACT_REACH;
+    var dark = CONTACT_DARK;
+@if(GRASS_SHAPED) {
+    let shadow_kind = shape_list.kinds[in.kind & 31u];
+    if (shadow_kind.info.y & KIND_SHADED) != 0u && (in.kind & ON_GROUND) == 0u {
+        reach = shadow_kind.vary.y;
+        dark = shadow_kind.vary.z;
+    }
+}
+    let shadow = grass_contact(in.world_position, plane_normal, light.xyz, in.position.xy, reach, dark);
     colour = colour * mix(1.0, shadow, light.w);
 }
 @if(GRASS_CONTACT) {

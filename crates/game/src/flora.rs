@@ -230,6 +230,13 @@ pub struct Shading {
     /// tint, multiplied in.
     pub back_bright: f32,
     pub back_tint: [f32; 3],
+    /// How far (metres) a point of the plant looks toward the light for
+    /// another plant, a rock or the ground in front of it in the picture,
+    /// whose shadow it then takes: 1.5 for grass, longer for big leaves
+    /// that shade each other from further away.
+    pub shadow_reach: f32,
+    /// How dark that shadow is at most, from 0 (none) to 1 (black).
+    pub shadow: f32,
 }
 
 impl Default for Shading {
@@ -245,6 +252,8 @@ impl Default for Shading {
             back: 0.4,
             back_bright: 1.15,
             back_tint: [1.0; 3],
+            shadow_reach: 1.5,
+            shadow: 0.7,
         }
     }
 }
@@ -264,6 +273,8 @@ struct ShadingToml {
     back: Option<f32>,
     back_bright: Option<f32>,
     back_tint: Option<[f32; 3]>,
+    shadow_reach: Option<f32>,
+    shadow: Option<f32>,
 }
 
 impl ShadingToml {
@@ -283,6 +294,8 @@ impl ShadingToml {
                 .back_tint
                 .unwrap_or(under.back_tint)
                 .map(|c| c.clamp(0.0, 4.0)),
+            shadow_reach: self.shadow_reach.unwrap_or(under.shadow_reach).clamp(0.1, 6.0),
+            shadow: self.shadow.unwrap_or(under.shadow).clamp(0.0, 1.0),
         }
     }
 }

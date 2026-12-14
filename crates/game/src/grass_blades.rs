@@ -1634,7 +1634,7 @@ impl Shapes {
                 shading.through,
                 shading.tips,
             ]);
-            put(&[shading.vary, 0.0, 0.0, 0.0]);
+            put(&[shading.vary, shading.shadow_reach, shading.shadow, 0.0]);
             put(&[shading.relief, shading.sheen, shading.back, 0.0]);
             put(&[
                 shading.back_tint[0],
