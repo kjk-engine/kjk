@@ -735,6 +735,14 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
     out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.85 * foot);
     out.roughness = mix(out.roughness, 0.85, foot);
     out.occlusion *= mix(1.0, 0.7, foot);
+    // Soil up the wall: it gathers on the faces that look up, in clumps,
+    // more in the hollows than on the bumps, and rain leaves faint stains
+    // of it in its streaks. Moss grows on it.
+    let ledge = smoothstep(0.3, 0.7, shaded.y) * mix(0.5, 1.0, 1.0 - height);
+    let patches = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.1 + vec2<f32>(world.y * 0.6, 8.7)));
+    let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
+    out.colour = mix(out.colour, WALL_FOOT_SOIL, 0.7 * dirt);
+    out.roughness = mix(out.roughness, 0.8, dirt);
     // Moss on ledges and on faces that look up, in clumps a few metres
     // across, filling the rock's hollows before it covers its bumps.
     var normal = shaded;
@@ -744,7 +752,7 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, co
         let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
         let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
         let moss = wall_layer(world, dx, dy, s, slope, i32(ground.wall_wet.w), ground.tiles.z, 1.0, 1.0, 5.0);
-        let want = ground.wall_wet.z * (up * clumps + 0.5 * foot * clumps);
+        let want = ground.wall_wet.z * (up * clumps + 0.5 * foot * clumps + 0.6 * dirt);
         let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
         out.colour = mix(out.colour, moss.colour, share);
         out.roughness = mix(out.roughness, moss.roughness, share);
