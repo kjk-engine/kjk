@@ -133,7 +133,6 @@ fn weapon_attack(
     }
 }
 
-
 /// What `blow` is worth against `target`, drawing its dice from `rng` (the
 /// `authority` stream); nothing changes yet.
 pub fn assess(

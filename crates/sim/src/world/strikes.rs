@@ -3,12 +3,14 @@
 //! The `Stage::CombatStrikes` system lives in `combat_action::strikes`.
 
 pub(super) use sim_world::combat::strikes::punch_reach_with_rules;
+pub(crate) use sim_world::combat::strikes::strike_reach_with_rules;
 pub use sim_world::combat::strikes::{
     BatonSwing, baton_swing, finisher_timing, player_punch_apart_m, player_punch_reach_m,
 };
 #[cfg(feature = "probes")]
-pub(super) use sim_world::combat::strikes::{beast_in_arc_with_rules, strike_reach};
-pub(crate) use sim_world::combat::strikes::{punch_timing_of, strike_reach_with_rules};
+pub(super) use sim_world::combat::strikes::{
+    beast_in_arc_with_rules, punch_timing_of, strike_reach,
+};
 pub(crate) use sim_world::{humanoid_space, humanoid_space_with_rules};
 
 #[cfg(feature = "probes")]

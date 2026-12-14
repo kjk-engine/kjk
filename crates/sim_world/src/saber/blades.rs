@@ -356,6 +356,7 @@ pub fn slots(kit: &Kit, saber: &SaberState, hand: u8) -> [Option<Slot>; 2] {
 }
 
 /// [`slots`] reading a live [`rules::RuleBook`].
+#[inline]
 pub fn slots_with_rules(
     kit: &Kit,
     saber: &SaberState,
@@ -513,6 +514,7 @@ pub fn bolt_boxes(blade: &Blade) -> impl Iterator<Item = (Vec3, Vec3)> {
 }
 
 /// [`bolt_boxes`] reading a live [`rules::RuleBook`].
+#[inline]
 pub fn bolt_boxes_with_rules(
     blade: &Blade,
     book: &::rules::RuleBook,

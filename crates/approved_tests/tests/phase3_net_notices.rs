@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use sim::action::Action;
 use sim::hooks::Hooks;
 use sim::notice::Notice;
-use sim::{Command, Guests, Level, Seat, SimWorld, StepReason, TickInput, WorldConfig, step};
+use sim::{Command, Guests, Seat, SimWorld, StepReason, TickInput, WorldConfig, step};
 
 struct BroadcastNoticeHook {
     pending: Arc<Mutex<Vec<sim_core::hooks::PendingModNotice>>>,
