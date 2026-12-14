@@ -655,6 +655,7 @@ impl Plugin for UiViewPlugin {
                 step,
                 draw,
                 sync_switch,
+                sync_campaign_mod_inputs,
                 rest_screens,
                 rest_scene,
                 shift_scene,
@@ -2137,6 +2138,30 @@ fn sync_switch(
         composite.tint = active.tint;
     } else {
         composite.progress = -1.0;
+    }
+}
+
+/// Rebuilds built-in combat mode input bindings when the UI campaign changes.
+/// K1 screens then omit TSL-only default bindings such as weapon swap.
+fn sync_campaign_mod_inputs(
+    ui: Res<Ui>,
+    mut mod_inputs: Option<ResMut<crate::settings::ActiveModInputs>>,
+    mut last_campaign: Local<Option<vfs::Game>>,
+) {
+    if ui.combat_modes.is_empty() {
+        return;
+    }
+    let Some(campaign) = ui.vm.session.campaign else {
+        return;
+    };
+    if *last_campaign == Some(campaign) {
+        return;
+    }
+    *last_campaign = Some(campaign);
+    if let Some(mod_inputs) = mod_inputs.as_mut() {
+        mod_inputs
+            .0
+            .merge_combat_modes(&ui.combat_modes, campaign == vfs::Game::Kotor2);
     }
 }
 
