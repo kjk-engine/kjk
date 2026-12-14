@@ -1714,7 +1714,8 @@ fn mod_mirror(
         } else {
             u64::from(rule.every_ms).div_ceil(dt_ms).max(1)
         };
-        tables.mirror_staggered(
+        crate::components::mirror_staggered(
+            &mut tables,
             from_idx,
             to_idx,
             rule.mod_index,

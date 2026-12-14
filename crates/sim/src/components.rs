@@ -1,14 +1,680 @@
-//! Synced and authority-only mod components, re-exported from [`sim_world::components`],
-//! plus `EntityPart` delta helpers.
+//! Synced and authority-only mod components, wire codecs, section helpers,
+//! staggered mirroring, and `EntityPart` delta helpers.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use sim_core::SimId;
-use sim_core::hooks::ComponentSize;
-use sim_core::wire::{ByteReader as Reader, Writer};
+use sim_core::hooks::{
+    ComponentDescriptor, ComponentSize, ComponentSync, MAX_FIXED_COMPONENT_BYTES,
+    MAX_VAR_COMPONENT_BYTES,
+};
+use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
 pub use sim_world::components::*;
+
+/// A component section whose stored 8-byte BLAKE3 digest did not match its rows
+/// (or whose row framing was damaged).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CorruptSection {
+    pub mod_id: String,
+    pub component_id: String,
+}
+
+/// Canonical encoding of zero component sections (`0u16`). Shared via `Arc` so
+/// unmodded ticks do zero allocation and hit the `Arc::ptr_eq` same-blob fast path.
+pub fn empty_sections_bytes() -> Arc<[u8]> {
+    static EMPTY: OnceLock<Arc<[u8]>> = OnceLock::new();
+    EMPTY
+        .get_or_init(|| Arc::from(0u16.to_le_bytes().as_slice()))
+        .clone()
+}
+
+/// Canonical empty per-entity mod component payload (`&[]`). Shared via `Arc` so
+/// entities without mod components (and all unmodded worlds) do zero allocation.
+pub fn empty_entity_mods() -> Arc<[u8]> {
+    static EMPTY: OnceLock<Arc<[u8]>> = OnceLock::new();
+    EMPTY.get_or_init(|| Arc::from(&[][..])).clone()
+}
+
+/// Compact metadata for one component section stored in `Parts::mod_components`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PartsSectionHeader {
+    pub mod_id: String,
+    pub component_id: String,
+    pub size: ComponentSize,
+    pub digest: [u8; 8],
+}
+
+pub fn encode_parts_headers(headers: &[PartsSectionHeader]) -> Arc<[u8]> {
+    if headers.is_empty() {
+        return empty_sections_bytes();
+    }
+    let mut out = Writer::default();
+    out.u16(u16::try_from(headers.len()).expect("fewer than 2^16 component sections"));
+    for h in headers {
+        out.string(&h.mod_id);
+        out.string(&h.component_id);
+        encode_size(h.size, &mut out);
+        out.bytes(&h.digest);
+    }
+    Arc::from(out.0)
+}
+
+pub fn decode_parts_headers(bytes: &[u8]) -> Result<Vec<PartsSectionHeader>, DecodeError> {
+    let mut input = Reader::new("mod_components_headers", bytes);
+    let count = usize::from(input.u16()?);
+    let mut out = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        let mod_id = input.string()?;
+        let component_id = input.string()?;
+        let size = decode_size(&mut input)?;
+        let digest = input.array::<8>()?;
+        out.push(PartsSectionHeader {
+            mod_id,
+            component_id,
+            size,
+            digest,
+        });
+    }
+    input.finish()?;
+    Ok(out)
+}
+
+/// Returns true when a `Parts::mod_components` header blob declares at least one section.
+pub fn has_mod_sections(headers_blob: &[u8]) -> bool {
+    headers_blob.len() >= 2 && u16::from_le_bytes([headers_blob[0], headers_blob[1]]) > 0
+}
+
+/// Returns true when two `Parts::mod_components` header blobs declare the exact
+/// same ordered list of `(mod_id, component_id, size)` (ignoring row digests).
+pub fn same_section_layout(a: &[u8], b: &[u8]) -> bool {
+    if a == b {
+        return true;
+    }
+    let (Ok(ha), Ok(hb)) = (decode_parts_headers(a), decode_parts_headers(b)) else {
+        return false;
+    };
+    ha.len() == hb.len()
+        && ha.iter().zip(&hb).all(|(x, y)| {
+            x.mod_id == y.mod_id && x.component_id == y.component_id && x.size == y.size
+        })
+}
+
+/// Iterates `(section_idx, payload)` entries stored in one `EntityPart::mods` blob.
+#[allow(clippy::result_unit_err)]
+pub fn iter_entity_mods(bytes: &[u8]) -> Result<Vec<(u16, &[u8])>, ()> {
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() < 2 {
+        return Err(());
+    }
+    let count = usize::from(u16::from_le_bytes([bytes[0], bytes[1]]));
+    let mut pos = 2usize;
+    let mut out = Vec::with_capacity(count.min(16));
+    let mut prev_sec: Option<u16> = None;
+    for _ in 0..count {
+        if pos + 4 > bytes.len() {
+            return Err(());
+        }
+        let sec_idx = u16::from_le_bytes([bytes[pos], bytes[pos + 1]]);
+        let len = usize::from(u16::from_le_bytes([bytes[pos + 2], bytes[pos + 3]]));
+        pos += 4;
+        if prev_sec.is_some_and(|p| p >= sec_idx) || pos + len > bytes.len() {
+            return Err(());
+        }
+        prev_sec = Some(sec_idx);
+        out.push((sec_idx, &bytes[pos..pos + len]));
+        pos += len;
+    }
+    if pos != bytes.len() {
+        return Err(());
+    }
+    Ok(out)
+}
+
+/// Splits snapshot `all_peers` `sections` into:
+/// - a compact `Parts::mod_components` header+digest blob (no row bytes), and
+/// - one per-entity `EntityPart::mods` blob aligned 1:1 with `entity_ids`
+///   (entities without rows share `empty_entity_mods()` with zero allocation).
+pub fn split_sections_for_parts(
+    sections: &[ComponentSection],
+    entity_ids: &[SimId],
+) -> (Arc<[u8]>, Vec<Arc<[u8]>>) {
+    if sections.is_empty() {
+        return (
+            empty_sections_bytes(),
+            vec![empty_entity_mods(); entity_ids.len()],
+        );
+    }
+    let headers: Vec<PartsSectionHeader> = sections
+        .iter()
+        .map(|s| PartsSectionHeader {
+            mod_id: s.mod_id.clone(),
+            component_id: s.component_id.clone(),
+            size: s.size,
+            digest: section_digest(s.size, &s.rows),
+        })
+        .collect();
+    let headers_blob = encode_parts_headers(&headers);
+
+    let mut cursors = vec![0usize; sections.len()];
+    let mut per_entity = Vec::with_capacity(entity_ids.len());
+    let mut scratch: Vec<(u16, &[u8])> = Vec::with_capacity(sections.len().min(8));
+    let mut buf = Vec::new();
+    for &eid in entity_ids {
+        scratch.clear();
+        for (s_idx, section) in sections.iter().enumerate() {
+            let c = &mut cursors[s_idx];
+            while *c < section.rows.len() && section.rows[*c].0 < eid {
+                *c += 1;
+            }
+            if *c < section.rows.len() && section.rows[*c].0 == eid {
+                scratch.push((s_idx as u16, section.rows[*c].1.as_slice()));
+                *c += 1;
+            }
+        }
+        if scratch.is_empty() {
+            per_entity.push(empty_entity_mods());
+        } else {
+            buf.clear();
+            buf.extend_from_slice(&(scratch.len() as u16).to_le_bytes());
+            for &(s_idx, payload) in &scratch {
+                buf.extend_from_slice(&s_idx.to_le_bytes());
+                buf.extend_from_slice(&(payload.len() as u16).to_le_bytes());
+                buf.extend_from_slice(payload);
+            }
+            per_entity.push(Arc::from(buf.as_slice()));
+        }
+    }
+    (headers_blob, per_entity)
+}
+
+pub fn decode_size(input: &mut Reader) -> Result<ComponentSize, DecodeError> {
+    let at = input.at();
+    let tag = input.u8()?;
+    let n = input.u16()?;
+    let n_usize = usize::from(n);
+    match tag {
+        0 if (1..=MAX_FIXED_COMPONENT_BYTES).contains(&n_usize) => Ok(ComponentSize::Fixed(n)),
+        1 if (1..=MAX_VAR_COMPONENT_BYTES).contains(&n_usize) => Ok(ComponentSize::Variable(n)),
+        _ => Err(input.invalid("component size", at)),
+    }
+}
+
+/// Encodes `sections` into `out`: `u16` section count, then each section's
+/// `(mod_id, component_id, size, digest[8], row_count, rows)`.
+pub fn encode_sections(sections: &[ComponentSection], out: &mut Writer) {
+    out.u16(u16::try_from(sections.len()).expect("fewer than 2^16 component sections"));
+    for section in sections {
+        out.string(&section.mod_id);
+        out.string(&section.component_id);
+        encode_size(section.size, out);
+        let rows_bytes = encode_rows(section.size, &section.rows);
+        let digest = blake3::hash(&rows_bytes);
+        out.bytes(&digest.as_bytes()[..8]);
+        out.bytes(&rows_bytes);
+    }
+}
+
+/// Encodes `sections` into a shared `Arc<[u8]>`, returning the static `[0, 0]`
+/// buffer without allocating when `sections` is empty.
+pub fn encode_sections_arc(sections: &[ComponentSection]) -> Arc<[u8]> {
+    if sections.is_empty() {
+        return empty_sections_bytes();
+    }
+    let mut out = Writer::default();
+    encode_sections(sections, &mut out);
+    Arc::from(out.0)
+}
+
+fn decode_section_rows(
+    input: &mut Reader,
+    size: ComponentSize,
+) -> Result<Vec<(SimId, Vec<u8>)>, DecodeError> {
+    let row_count = usize::try_from(input.u32()?).expect("u32 fits usize");
+    let mut rows = Vec::with_capacity(row_count.min(256));
+    let mut prev: Option<SimId> = None;
+    for _ in 0..row_count {
+        let at = input.at();
+        let id = SimId(input.u32()?);
+        if prev.is_some_and(|last| last >= id) {
+            return Err(input.invalid("component row order", at));
+        }
+        prev = Some(id);
+        let len = match size {
+            ComponentSize::Fixed(n) => usize::from(n),
+            ComponentSize::Variable(max) => {
+                let len = usize::from(input.u16()?);
+                if len > usize::from(max) {
+                    return Err(input.invalid("component row length", at));
+                }
+                len
+            }
+        };
+        let bytes = input.take(len)?.to_vec();
+        rows.push((id, bytes));
+    }
+    Ok(rows)
+}
+
+/// Decodes a self-delimiting list of `ComponentSection`s, validating size,
+/// ascending `SimId` order, and each section's 8-byte BLAKE3 digest.
+pub fn decode_sections(input: &mut Reader) -> Result<Vec<ComponentSection>, DecodeError> {
+    let count = usize::from(input.u16()?);
+    let mut sections = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        let mod_id = input.string()?;
+        let component_id = input.string()?;
+        let size = decode_size(input)?;
+        let digest_at = input.at();
+        let stored_digest = input.array::<8>()?;
+        let rows = decode_section_rows(input, size)?;
+        if section_digest(size, &rows) != stored_digest {
+            return Err(input.invalid("component section digest", digest_at));
+        }
+        sections.push(ComponentSection {
+            mod_id,
+            component_id,
+            size,
+            rows,
+        });
+    }
+    Ok(sections)
+}
+
+/// Decodes a standalone encoded sections blob (such as `Parts::mod_components`).
+pub fn decode_sections_blob(bytes: &[u8]) -> Result<Vec<ComponentSection>, DecodeError> {
+    let mut input = Reader::new("mod_components", bytes);
+    let sections = decode_sections(&mut input)?;
+    input.finish()?;
+    Ok(sections)
+}
+
+/// Checks every section's 8-byte BLAKE3 digest in a raw `mod_components` blob
+/// and returns every section whose rows do not match its digest (or whose row
+/// encoding was damaged).
+pub fn verify_sections_blob(bytes: &[u8]) -> Vec<CorruptSection> {
+    let mut bad = Vec::new();
+    let mut input = Reader::new("mod_components", bytes);
+    let Ok(count) = input.u16() else {
+        return bad;
+    };
+    for _ in 0..usize::from(count) {
+        let Ok(mod_id) = input.string() else {
+            break;
+        };
+        let Ok(component_id) = input.string() else {
+            break;
+        };
+        let Ok(size) = decode_size(&mut input) else {
+            bad.push(CorruptSection {
+                mod_id,
+                component_id,
+            });
+            break;
+        };
+        let Ok(stored_digest) = input.array::<8>() else {
+            bad.push(CorruptSection {
+                mod_id,
+                component_id,
+            });
+            break;
+        };
+        let rows_start = input.at();
+        if decode_section_rows(&mut input, size).is_err() {
+            bad.push(CorruptSection {
+                mod_id,
+                component_id,
+            });
+            break;
+        }
+        let rows_end = input.at();
+        let actual = blake3::hash(&bytes[rows_start..rows_end]);
+        if actual.as_bytes()[..8] != stored_digest {
+            bad.push(CorruptSection {
+                mod_id,
+                component_id,
+            });
+        }
+    }
+    bad
+}
+
+/// Returns each mod's total encoded byte length inside a raw `mod_components`
+/// blob (used for per-mod bandwidth reporting and server frame-size warnings).
+pub fn mod_section_byte_sizes(bytes: &[u8]) -> BTreeMap<String, usize> {
+    let mut sizes = BTreeMap::new();
+    let mut input = Reader::new("mod_components", bytes);
+    let Ok(count) = input.u16() else {
+        return sizes;
+    };
+    for _ in 0..usize::from(count) {
+        let start = input.at();
+        let Ok(mod_id) = input.string() else {
+            break;
+        };
+        if input.string().is_err() {
+            break;
+        }
+        let Ok(size) = decode_size(&mut input) else {
+            break;
+        };
+        if input.array::<8>().is_err() {
+            break;
+        }
+        if decode_section_rows(&mut input, size).is_err() {
+            break;
+        }
+        let end = input.at();
+        *sizes.entry(mod_id).or_insert(0) += end.saturating_sub(start);
+    }
+    sizes
+}
+
+/// Estimates changed component bytes per mod between two encoded `mod_components`
+/// blobs (`base` and `now`). Sections whose 8-byte BLAKE3 digest did not change
+/// contribute zero bytes; changed sections count only added, modified, or removed
+/// rows so unchanged mods never trigger frame-budget warnings.
+pub fn mod_changed_section_bytes(base: &[u8], now: &[u8]) -> BTreeMap<String, usize> {
+    if base == now {
+        return BTreeMap::new();
+    }
+    let Ok(base_sections) = decode_sections_blob(base) else {
+        return mod_section_byte_sizes(now);
+    };
+    let Ok(now_sections) = decode_sections_blob(now) else {
+        return BTreeMap::new();
+    };
+    let mut base_by_key: BTreeMap<(&str, &str), &ComponentSection> = BTreeMap::new();
+    for s in &base_sections {
+        base_by_key.insert((s.mod_id.as_str(), s.component_id.as_str()), s);
+    }
+    let row_wire_bytes = |size: ComponentSize, len: usize| -> usize {
+        4 + match size {
+            ComponentSize::Fixed(_) => len,
+            ComponentSize::Variable(_) => 2 + len,
+        }
+    };
+    let mut changed: BTreeMap<String, usize> = BTreeMap::new();
+    let mut seen_keys = std::collections::BTreeSet::new();
+    for ns in &now_sections {
+        let key = (ns.mod_id.as_str(), ns.component_id.as_str());
+        seen_keys.insert(key);
+        let Some(bs) = base_by_key.get(&key) else {
+            let mut w = Writer::default();
+            encode_sections(std::slice::from_ref(ns), &mut w);
+            // Subtract the 2-byte outer section count header.
+            let bytes = w.0.len().saturating_sub(2);
+            if bytes > 0 {
+                *changed.entry(ns.mod_id.clone()).or_insert(0) += bytes;
+            }
+            continue;
+        };
+        if ns.size == bs.size && ns.rows == bs.rows {
+            continue;
+        }
+        let mut bi = 0usize;
+        let mut ni = 0usize;
+        let mut diff_bytes = 0usize;
+        while bi < bs.rows.len() && ni < ns.rows.len() {
+            let (bid, bbytes) = &bs.rows[bi];
+            let (nid, nbytes) = &ns.rows[ni];
+            match bid.cmp(nid) {
+                std::cmp::Ordering::Equal => {
+                    if bbytes != nbytes {
+                        diff_bytes += row_wire_bytes(ns.size, nbytes.len());
+                    }
+                    bi += 1;
+                    ni += 1;
+                }
+                std::cmp::Ordering::Less => {
+                    diff_bytes += 4;
+                    bi += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    diff_bytes += row_wire_bytes(ns.size, nbytes.len());
+                    ni += 1;
+                }
+            }
+        }
+        while bi < bs.rows.len() {
+            diff_bytes += 4;
+            bi += 1;
+        }
+        while ni < ns.rows.len() {
+            diff_bytes += row_wire_bytes(ns.size, ns.rows[ni].1.len());
+            ni += 1;
+        }
+        if diff_bytes > 0 {
+            *changed.entry(ns.mod_id.clone()).or_insert(0) += diff_bytes;
+        }
+    }
+    for bs in &base_sections {
+        let key = (bs.mod_id.as_str(), bs.component_id.as_str());
+        if !seen_keys.contains(&key) && !bs.rows.is_empty() {
+            *changed.entry(bs.mod_id.clone()).or_insert(0) += bs.rows.len() * 4;
+        }
+    }
+    changed
+}
+
+/// Removes sections from `sections` that no longer match `descriptors` (missing
+/// mod/component, changed size, or changed sync rule) and appends human-readable
+/// warnings naming the mod and component to `gone`.
+pub fn fit_sections(
+    sections: &mut Vec<ComponentSection>,
+    sync: ComponentSync,
+    descriptors: &[ComponentDescriptor],
+    gone: &mut Vec<String>,
+) {
+    sections.retain(|section| {
+        let matched = descriptors.iter().find(|d| {
+            d.mod_id == section.mod_id && d.component_id == section.component_id
+        });
+        match matched {
+            Some(d) if d.size == section.size && d.sync == sync => true,
+            Some(d) if d.size != section.size => {
+                let msg = format!(
+                    "mod {:?} component {:?} changed size and was cleared from the save",
+                    section.mod_id, section.component_id
+                );
+                if !gone.contains(&msg) {
+                    gone.push(msg);
+                }
+                false
+            }
+            Some(_) => {
+                let msg = format!(
+                    "mod {:?} component {:?} changed sync mode and was cleared from the save",
+                    section.mod_id, section.component_id
+                );
+                if !gone.contains(&msg) {
+                    gone.push(msg);
+                }
+                false
+            }
+            None => {
+                let msg = format!(
+                    "mod {:?} component {:?} is absent from the current profile and was cleared from the save",
+                    section.mod_id, section.component_id
+                );
+                if !gone.contains(&msg) {
+                    gone.push(msg);
+                }
+                false
+            }
+        }
+    });
+}
+
+/// Extracts rows matching `take` out of `sections`, removing them in place and
+/// dropping sections that become empty.
+pub fn take_from_sections(
+    sections: &mut Vec<ComponentSection>,
+    take: impl Fn(SimId) -> bool,
+) -> Vec<ComponentSection> {
+    let mut extracted = Vec::new();
+    for section in sections.iter_mut() {
+        let mut taken_rows = Vec::new();
+        let mut kept_rows = Vec::with_capacity(section.rows.len());
+        for (id, bytes) in section.rows.drain(..) {
+            if take(id) {
+                taken_rows.push((id, bytes));
+            } else {
+                kept_rows.push((id, bytes));
+            }
+        }
+        section.rows = kept_rows;
+        if !taken_rows.is_empty() {
+            extracted.push(ComponentSection {
+                mod_id: section.mod_id.clone(),
+                component_id: section.component_id.clone(),
+                size: section.size,
+                rows: taken_rows,
+            });
+        }
+    }
+    sections.retain(|s| !s.rows.is_empty());
+    extracted
+}
+
+/// Merges `more` sections into `into`, combining sections with the same
+/// `(mod_id, component_id, size)` while maintaining strictly ascending `SimId`
+/// row order.
+pub fn merge_sections(into: &mut Vec<ComponentSection>, more: Vec<ComponentSection>) {
+    for section in more {
+        if section.rows.is_empty() {
+            continue;
+        }
+        if let Some(existing) = into.iter_mut().find(|s| {
+            s.mod_id == section.mod_id
+                && s.component_id == section.component_id
+                && s.size == section.size
+        }) {
+            for (id, bytes) in section.rows {
+                match existing.rows.binary_search_by_key(&id, |(eid, _)| *eid) {
+                    Ok(pos) => existing.rows[pos].1 = bytes,
+                    Err(pos) => existing.rows.insert(pos, (id, bytes)),
+                }
+            }
+        } else {
+            into.push(section);
+        }
+    }
+}
+
+/// Keeps only rows whose entity satisfies `keep` and drops empty sections.
+pub fn retain_section_entities(sections: &mut Vec<ComponentSection>, keep: impl Fn(SimId) -> bool) {
+    for section in sections.iter_mut() {
+        section.rows.retain(|(id, _)| keep(*id));
+    }
+    sections.retain(|s| !s.rows.is_empty());
+}
+
+/// Mirrors rows from `from_table` (`AuthorityOnly`) into `to_table`
+/// (`AllPeers`) for entities whose deterministic staggered phase matches
+/// `tick` (`(tick + phase) % period_ticks == 0`). Used by `Stage::ModMirror`.
+pub fn mirror_staggered(
+    tables: &mut ModComponentTables,
+    from_table: usize,
+    to_table: usize,
+    mod_index: u32,
+    to_local: u16,
+    tick: u64,
+    period_ticks: u64,
+) {
+    if from_table == to_table {
+        return;
+    }
+    let k = period_ticks.max(1);
+    let phase_of = |entity: SimId| -> u64 {
+        let mut x =
+            (u64::from(mod_index) << 32) ^ (u64::from(to_local) << 16) ^ u64::from(entity.0);
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        x ^= x >> 31;
+        x % k
+    };
+    let due = |entity: SimId| -> bool { k == 1 || (tick.wrapping_add(phase_of(entity))) % k == 0 };
+
+    // Collect updates and removals before mutating `tables`.
+    let mut updates: Vec<(SimId, Vec<u8>)> = Vec::new();
+    let mut removals: Vec<SimId> = Vec::new();
+    {
+        let (Some(src), Some(dst)) = (tables.table_rows(from_table), tables.table_rows(to_table))
+        else {
+            return;
+        };
+        let (mut si, mut di) = (0usize, 0usize);
+        while si < src.len() || di < dst.len() {
+            match (src.get(si), dst.get(di)) {
+                (Some((sid, sbytes)), Some((did, dbytes))) if sid == did => {
+                    if due(*sid) && sbytes != dbytes {
+                        updates.push((*sid, sbytes.clone()));
+                    }
+                    si += 1;
+                    di += 1;
+                }
+                (Some((sid, sbytes)), Some((did, _))) if sid < did => {
+                    if due(*sid) {
+                        updates.push((*sid, sbytes.clone()));
+                    }
+                    si += 1;
+                }
+                (Some((sid, sbytes)), None) => {
+                    if due(*sid) {
+                        updates.push((*sid, sbytes.clone()));
+                    }
+                    si += 1;
+                }
+                (Some(_), Some((did, _))) | (None, Some((did, _))) => {
+                    if due(*did) {
+                        removals.push(*did);
+                    }
+                    di += 1;
+                }
+                (None, None) => break,
+            }
+        }
+    }
+    for (id, bytes) in updates {
+        tables.set_slice(to_table, id, &bytes);
+    }
+    for id in removals {
+        tables.remove(to_table, id);
+    }
+}
+
+/// Computes a canonical 64-bit BLAKE3 digest over `entity`'s rows in `sections`
+/// belonging to any mod in `mod_ids`. Matches
+/// [`ModComponentTables::hash_entity_all_peers`] byte-for-byte.
+pub fn hash_entity_sections(
+    sections: &[ComponentSection],
+    entity: SimId,
+    mod_ids: &[String],
+) -> u64 {
+    if mod_ids.is_empty() || sections.is_empty() {
+        return 0;
+    }
+    let mut rows: Vec<(&str, &str, &[u8])> = Vec::new();
+    for section in sections {
+        if !mod_ids.iter().any(|id| id == &section.mod_id) {
+            continue;
+        }
+        if let Ok(pos) = section.rows.binary_search_by_key(&entity, |(id, _)| *id) {
+            rows.push((
+                section.mod_id.as_str(),
+                section.component_id.as_str(),
+                section.rows[pos].1.as_slice(),
+            ));
+        }
+    }
+    hash_canonical_entity_rows(&mut rows)
+}
 
 type SectionRowTable<'a> = Vec<Vec<(SimId, &'a [u8])>>;
 

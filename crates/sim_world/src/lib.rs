@@ -45,18 +45,17 @@ pub use combat::{
 };
 pub use components::ModComponentTables;
 pub use ground_nav::{
-    ActiveCombatExchanges, ActiveForceLeaps, CombatExchange, CombatExchangeKind,
-    EXCHANGE_FLAG_DEFLECTED, EXCHANGE_FLAG_REFLECTED, FacingGoalEntry, ForceLeapArc, Goal,
-    MAX_FORCE_LEAPS, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
-    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind,
-    creature_model, opt_sim_id, walks_or_runs_motion,
+    ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED,
+    FacingGoalEntry, Goal, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
+    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind, opt_sim_id,
+    walks_or_runs_motion,
 };
 pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
 pub use hooks::{
     ComponentRowReader, MoveComponents, MoveSite, SaberMoveHooks, SharedSaberMoves, mod_inputs_for,
 };
 pub use input::{Command, SEATS, Seat, buttons, holds};
-pub use kv::{DeferredModEvents, ModKvStore};
+pub use kv::ModKvStore;
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
 pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
