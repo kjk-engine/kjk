@@ -967,7 +967,10 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             if options.hybrid {
                 hybrid::Hybrid::check(&world)?;
             }
-            let mut watch = chaos::Watch::new(options.droids, options.hybrid);
+            let classic_driver = options.hybrid
+                || (cfg!(all(not(feature = "combat-action"), feature = "combat-rtwp"))
+                    && hybrid::mod_index(&world).is_some());
+            let mut watch = chaos::Watch::new(options.droids, classic_driver);
             let mut last = world.snapshot();
             let mut coop = options
                 .coop
@@ -2892,7 +2895,7 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
                                     // round over.
                                     Goal::Bash(_)
                                         if hybrid::mod_index(&world).is_some_and(|index| {
-                                            last.active_sim_modes.contains(&index)
+                                            hybrid::is_active(&world, &last, index)
                                         }) && data.as_deref().is_some_and(|d| {
                                                 sim::target::bashable(d, &object_of(&here, index))
                                             }) =>

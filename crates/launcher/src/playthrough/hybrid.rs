@@ -187,7 +187,13 @@ impl Hybrid {
             return;
         };
         self.mod_index = Some(index);
-        let active = last.active_sim_modes.contains(&index);
+        let switchable = world
+            .hooks()
+            .sim_modes
+            .iter()
+            .find(|spec| spec.mod_index == index)
+            .is_some_and(|spec| spec.switchable);
+        let active = is_active(world, last, index);
         if self.asked == Some(active) {
             self.asked = None;
         }
@@ -204,15 +210,20 @@ impl Hybrid {
             self.fight_began = now;
             self.switched_mid_fight = false;
             self.clicked = None;
-            // Odd fights classic, even fights action.
-            let classic = self.fights % 2 == 1;
-            if classic {
-                self.fights_classic += 1;
+            if switchable {
+                // Odd fights classic, even fights action.
+                let classic = self.fights % 2 == 1;
+                if classic {
+                    self.fights_classic += 1;
+                } else {
+                    self.fights_action += 1;
+                }
+                self.ask(input, index, active, classic);
             } else {
-                self.fights_action += 1;
+                self.fights_classic += 1;
             }
-            self.ask(input, index, active, classic);
-        } else if last.in_combat
+        } else if switchable
+            && last.in_combat
             && !self.switched_mid_fight
             && self.fights.is_multiple_of(MID_FIGHT_EVERY)
             && now >= self.fight_began + MID_FIGHT_MS
@@ -468,13 +479,19 @@ impl Hybrid {
     }
 }
 
-/// The sim mod index of the switchable mode that provides KOTOR's HUD
+/// The sim mod index of the mode that provides KOTOR's HUD
 /// (`ui.kotor_hud`), such as the Classic mode, among `world`'s sim mods.
 /// The harness queues that mode's round actions.
 pub(super) fn mod_index(world: &sim::SimWorld) -> Option<u16> {
     (world.hooks().sim_modes.iter())
-        .find(|spec| spec.switchable && spec.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD))
+        .find(|spec| spec.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD))
         .map(|spec| spec.mod_index)
+}
+
+/// Returns whether the combat mode `index` is active in `world` and `last`,
+/// counting non-switchable modes as always active.
+pub(super) fn is_active(world: &sim::SimWorld, last: &Snapshot, index: u16) -> bool {
+    session::combat_mode::mode_active(index, &world.hooks().sim_modes, &last.active_sim_modes)
 }
 
 #[cfg(feature = "combat-rtwp")]
