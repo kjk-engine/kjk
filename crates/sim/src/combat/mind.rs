@@ -69,44 +69,17 @@ pub fn look_at(target: &MotionState, attack: Attack) -> Vec3 {
     }
 }
 
-pub use sim_world::combat::ai::{aim, turn};
+pub use sim_world::combat::ai::{aim, blow_from_with_rules, dice, looking, turn, turned};
 
 /// A number in [−1, 1] from `time_ms`'s window and `id`: the aim's wander.
 fn wander(time_ms: u64, id: SimId, salt: u64) -> f32 {
     hash(time_ms / AIM_EVERY_MS, id, salt)
 }
 
-/// A number in [0, 1) from a window's number, `id` and `salt`: a mind's
-/// dice.
-pub fn dice(window: u64, id: SimId, salt: u64) -> f32 {
-    ((hash(window, id, salt) + 1.0) * 0.5).min(0.999_999)
-}
-
-/// The pitch and yaw (degrees) a view at `player`'s turns to in `msec` on
-/// its way to `pitch`, `yaw`, at `rate` degrees a second (JA's NPCs turn
-/// toward their goal angles; pitch at yaw's rate).
-pub fn turned(player: &MotionState, (pitch, yaw): (f32, f32), rate: f32, msec: u32) -> (f32, f32) {
-    let most = rate * msec as f32 / 1000.0;
-    let toward = |from: f32, to: f32| from + turn(to, from).clamp(-most, most);
-    (toward(player.view[0], pitch), toward(player.view[1], yaw))
-}
-
 /// A number in [−1, 1] from a window's number, `id` and `salt`
 /// (`rng::hashed`).
 fn hash(window: u64, id: SimId, salt: u64) -> f32 {
     crate::rng::hashed(window, id.0, salt) * 2.0 - 1.0
-}
-
-/// The command that turns `player`'s view to `pitch`, `yaw` (the view is
-/// the command's angles plus the deltas the sim keeps).
-pub fn looking(player: &MotionState, pitch: f32, yaw: f32) -> Command {
-    let short = |degrees: f32, axis: usize| {
-        math::degrees_to_short(degrees).wrapping_sub(player.view_offset[axis])
-    };
-    Command {
-        angles: [short(pitch, 0), short(yaw, 1), player.command_angles[2]],
-        ..Command::default()
-    }
 }
 
 /// How a creature attacks its target.
@@ -126,11 +99,6 @@ pub enum Attack {
 /// comes before it attacks (`ai.hands.blow_share` of it).
 pub fn blow_from(reach: f32) -> f32 {
     blow_from_with_rules(reach, &rules::DEFAULTS)
-}
-
-/// [`blow_from`] reading a live [`rules::RuleBook`].
-pub fn blow_from_with_rules(reach: f32, book: &rules::RuleBook) -> f32 {
-    reach * book.ai.hands.blow_share
 }
 
 /// What a creature does this tick about `target` (looked at `at`, units:

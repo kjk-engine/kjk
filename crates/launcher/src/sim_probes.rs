@@ -172,7 +172,7 @@ const GROUPS: &[Group] = &[
     ("grab", sim::combat::grab::grab_probes),
     ("grapples", sim::trace::grapple_probes::probes),
     ("grapple contacts", kjk_game::grapple_view::probes),
-    ("duelling", sim::trace::duelling_probes::probes),
+    ("duelling", duelling_probes),
     ("targeted", sim::trace::duelling_probes::targeted::probes),
     ("deflection", sim::trace::deflection_probes::probes),
     ("saber falls", sim::trace::saber_fall_probes::probes),
@@ -484,5 +484,11 @@ pub fn probes(only: Option<&str>) -> ExitCode {
 fn bloom_probes() -> sim::probe::Checks {
     let mut checks = combat_action::fire::bloom_probes::probes();
     checks.extend(sim::combat::bloom_probes::probes());
+    checks
+}
+
+fn duelling_probes() -> sim::probe::Checks {
+    let mut checks = combat_action::mind::pace_probes::probes();
+    checks.extend(sim::trace::duelling_probes::probes());
     checks
 }

@@ -37,4 +37,8 @@ impl StagePlugin for CombatActionPlugin {
     fn action_motion(&self) -> Option<&dyn sim_world::ActionMotion> {
         Some(&motion::ActionMotionDriver)
     }
+
+    fn action_mind(&self) -> Option<&dyn sim_world::ActionMind> {
+        Some(&mind::ActionMindDriver)
+    }
 }
