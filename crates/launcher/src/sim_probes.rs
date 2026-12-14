@@ -264,8 +264,8 @@ const GROUPS: &[Group] = &[
     ("sheath", sim::strikes::sheath_probes),
     ("blade taken", sim::strikes::blade_taken_probes),
     ("bystander", sim::strikes::bystander_probes),
-    ("fists", sim::strikes::fist_probes),
-    ("baton", sim::strikes::baton_probes),
+    ("fists", fist_probes),
+    ("baton", baton_probes),
     ("minds", sim::minds_probes),
     ("battle ring", sim::battle_ring_probes),
     ("pace", sim::pace_probes::probes),
@@ -516,5 +516,19 @@ fn duelling_probes() -> sim::probe::Checks {
 fn stance_sets_probes() -> sim::probe::Checks {
     let mut checks = sim::trace::stance_probes::probes();
     checks.extend(combat_action::sabers::probes::stance_probes());
+    checks
+}
+
+fn fist_probes() -> sim::probe::Checks {
+    let mut checks = sim::strikes::fist_probes();
+    let at = checks.len().saturating_sub(1);
+    checks.insert(at, combat_action::strikes::doorway_punch_probe());
+    checks
+}
+
+fn baton_probes() -> sim::probe::Checks {
+    let mut checks = sim::strikes::baton_probes();
+    let at = checks.len().min(3);
+    checks.insert(at, combat_action::strikes::baton_cadence_probe());
     checks
 }

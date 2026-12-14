@@ -5040,7 +5040,10 @@ fn fight_through_a_hold() {
 #[test]
 fn fists_brawl() {
     approved_tests::init_stage_plugins();
-    probed("fists", &sim::strikes::fist_probes(), 7);
+    let mut checks = sim::strikes::fist_probes();
+    let at = checks.len().saturating_sub(1);
+    checks.insert(at, combat_action::strikes::doorway_punch_probe());
+    probed("fists", &checks, 8);
 }
 
 /// Baton swings (proposed 2026-11-18): on the proving ground a player
@@ -5053,7 +5056,10 @@ fn fists_brawl() {
 #[test]
 fn baton_swings() {
     approved_tests::init_stage_plugins();
-    probed("baton", &sim::strikes::baton_probes(), 7);
+    let mut checks = sim::strikes::baton_probes();
+    let at = checks.len().min(3);
+    checks.insert(at, combat_action::strikes::baton_cadence_probe());
+    probed("baton", &checks, 7);
 }
 
 /// The player's blows on a creature that is not its foe (issue #341): on
