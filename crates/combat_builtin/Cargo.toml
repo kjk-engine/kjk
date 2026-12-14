@@ -20,6 +20,7 @@ combat_rtwp = { workspace = true, optional = true }
 default = ["combat-action", "combat-rtwp"]
 combat-action = ["dep:combat_action"]
 combat-rtwp = ["dep:combat_rtwp"]
+probes = ["combat_action?/probes"]
 
 [lints]
 workspace = true

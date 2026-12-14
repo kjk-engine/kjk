@@ -229,8 +229,10 @@ impl ActionMind for ActionMindDriver {
         };
         mind.fence(fighter, ps, command);
     }
+}
 
-    #[cfg(feature = "probes")]
+#[cfg(feature = "probes")]
+impl sim_world::mind::ActionMindProbes for ActionMindDriver {
     #[inline]
     fn pace_decide(
         &self,
@@ -244,7 +246,6 @@ impl ActionMind for ActionMindDriver {
         pace_state.decide_with_rules(sight, now, dice, clear, book)
     }
 
-    #[cfg(feature = "probes")]
     #[inline]
     fn pace_finish(
         &self,
@@ -264,7 +265,6 @@ impl ActionMind for ActionMindDriver {
         )
     }
 
-    #[cfg(feature = "probes")]
     #[inline]
     fn bolt_headed_at(
         &self,
@@ -277,13 +277,11 @@ impl ActionMind for ActionMindDriver {
         pace::bolt_headed_at_with_rules(missiles.iter(), shooter, now, at, book)
     }
 
-    #[cfg(feature = "probes")]
     #[inline]
     fn chain_limit(&self, tier: Tier, pressing: bool, book: &rules::RuleBook) -> u8 {
         pace::chain_limit_with_rules(tier, pressing, book)
     }
 
-    #[cfg(feature = "probes")]
     #[inline]
     fn shot_clear(
         &self,
@@ -298,7 +296,6 @@ impl ActionMind for ActionMindDriver {
         shot_clear(nav, (origin, eye_height), chest, (blaster, pair), book)
     }
 
-    #[cfg(feature = "probes")]
     #[inline]
     fn spot_for(
         &self,

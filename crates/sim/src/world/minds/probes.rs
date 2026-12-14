@@ -748,6 +748,10 @@ fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
         .iter()
         .find_map(|plugin| plugin.action_mind())
         .ok_or("no ActionMind stage plugin registered")?;
+    let action_mind_probes = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let doors = |_: u32| crate::snapshot::ObjectState::default();
     let nav = super::LevelMindNav {
         level: &level,
@@ -758,7 +762,7 @@ fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
     let target_view = target_entry.target_view();
 
     let eye_sees = level.sees(None, eye, chest);
-    let muzzle_clear = action_mind.shot_clear(
+    let muzzle_clear = action_mind_probes.shot_clear(
         &nav,
         ps.origin,
         ps.eye_height,
@@ -800,7 +804,7 @@ fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
     let Some(spot) = gunner_mind.troop.spot else {
         return Err("shoot did not choose a repositioning spot when muzzle was blocked".into());
     };
-    let spot_clear = action_mind.shot_clear(
+    let spot_clear = action_mind_probes.shot_clear(
         &nav,
         spot,
         ps.eye_height,
@@ -944,8 +948,8 @@ fn gunner_spot_fallback_when_target_near_doorway() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or("no ActionMind stage plugin registered")?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let doors = |_: u32| crate::snapshot::ObjectState::default();
     let nav = super::LevelMindNav {
         level: &level,

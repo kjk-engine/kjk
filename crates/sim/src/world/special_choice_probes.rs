@@ -520,13 +520,13 @@ fn stage(world: &mut SimWorld, case: &Case, (fighter, target): (SimId, SimId)) {
 /// rules. The pace alone is driven, with the sight a think would give it
 /// (`duelling_probes::duel_sight`). Under the Jedi Academy rules each think
 /// shows a new swing of its own, as a chain does.
-fn specials_at(duel: bool, away: f32, around: f32) -> usize {
+fn specials_at(duel: bool, away: f32, around: f32) -> Result<usize, String> {
     use crate::combat::pace::{Dice, Keys, Pace, Tier, Told, Way};
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .expect("ActionMind stage plugin registered");
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pace::default();
     let mut started = 0;
     for look in 0..300u64 {
@@ -578,7 +578,7 @@ fn specials_at(duel: bool, away: f32, around: f32) -> usize {
             pace.special = 0;
         }
     }
-    started
+    Ok(started)
 }
 
 /// A Boss starts special moves at a target that stands still, and none at a
@@ -589,13 +589,13 @@ fn no_special_at_a_leaving_target() -> Result<String, String> {
         .into_iter()
         .map(|duel| {
             let counts = [
-                specials_at(duel, 0.0, 0.0),
-                specials_at(duel, run, 0.0),
-                specials_at(duel, 0.0, run),
+                specials_at(duel, 0.0, 0.0)?,
+                specials_at(duel, run, 0.0)?,
+                specials_at(duel, 0.0, run)?,
             ];
-            (duel, counts)
+            Ok((duel, counts))
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     let right = got
         .iter()
         .all(|(_, [still, away, around])| *still > 0 && *away == 0 && *around == 0);
@@ -615,8 +615,8 @@ fn boss_breaks_block_on_slow_drift() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or("no ActionMind stage plugin registered")?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let slow_back = 1.0 / collision::UNIT;
     let fast_back = 2.0 / collision::UNIT;
     let run = |away: f32| -> Option<SpecialWhy> {
@@ -677,8 +677,8 @@ fn target_switch_clears_special_miss() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or("no ActionMind stage plugin registered")?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pace::default();
     let mut sight = crate::trace::duelling_probes::duel_sight(60.0);
     sight.tier = Tier::Boss;
