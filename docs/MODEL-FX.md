@@ -179,7 +179,19 @@ lightning and how to see them).
   later, as the executables remove it). Each look loops its
   clip; a change plays its way there once first: to on `off2on`, to off
   `on2off`, to open `close2open`, to closed `open2close` (from open only),
-  to dead `die`, back to default the way it came; none to a loop. A look
+  to dead `die`, back to default the way it came; none to a loop. The
+  loop a change starts plays from its first key once the way there has
+  played, as the executable starts every new animation. Its time is
+  counted from the sim snapshot the change came in. A look the placeable
+  already had when the scene was built, after a load too, starts its loop
+  at its first key from the first snapshot the view sees, as the
+  executable starts the loop of every placeable it adds to an area. Only
+  a placeable placed where no sim runs (`kjk module`) loops on the
+  animations' clock, which `anim` holds, as the rooms' loops do.
+  Korriban's last Star Map depends on this (issue 1167). Its script closes the map 60 s after it
+  opens, which is when its 46.67 s reveal (`animloop06`) ends. Its
+  `on2off` does not key the reveal's parts, so a reveal cut short stays
+  on the closed map. A look
   its model has no clip for is not taken up (the executable drops it);
   where the scene is built `default` stands in. A blow while it is closed
   plays `damage` once. Each change sounds as the executable's do

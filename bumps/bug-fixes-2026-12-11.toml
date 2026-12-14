@@ -1,0 +1,8 @@
+# The sim's hash moves on purpose: why.
+sim = "A traps.2da row with a kit resref is a mine kit, so TSL's rows 14 to 26 can be laid. A lay sets the deadliest kit that its layer's best check can set. The party sees a trap of its own faction or of a friendly one, and the party may disarm only a hostile trap. Every lay sends the module its item lost event."
+
+[formats]
+snapshot = "a trap the party sees carries whether it is hostile to the party (`trap::HOSTILE`)."
+
+[migrations]
+snapshot = "old saves read no trap as hostile. The first step sets `trap::HOSTILE` again on each seen trap that is hostile to the party."

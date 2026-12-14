@@ -87,6 +87,15 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
             .and_then(|key| shown.get(key as usize))
             .map(|global| global.name.clone());
     } else {
+        ui.label(
+            RichText::new(
+                "Changing a journal entry only changes what the journal shows. \
+                 It does not move the story forward or start a cutscene or conversation. \
+                 The story, its cutscenes and its conversations depend on the flags under Flags (advanced).",
+            )
+            .small()
+            .color(AMBER),
+        );
         let words = words(&app.search);
         let shown: Vec<u32> = (catalog.quests.iter())
             .filter(|quest| quest.entry.matches(&words))

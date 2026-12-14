@@ -126,6 +126,10 @@ impl Armour {
     };
 }
 
+/// The bit every lightsaber sets in `ItemFacts::force_item`: base item
+/// `itemtype` 39 (double-bladed), 40 (short) and 41 (regular).
+pub const SABER_FORCE_ITEM: u8 = 1 << 6;
+
 /// What an item template is, as the sim uses it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ItemFacts {
@@ -189,7 +193,9 @@ pub struct ItemFacts {
     /// (`Item::fitted`).
     pub parts: Vec<String>,
     /// A colour crystal: the lightsabers of its colour, one for each kind
-    /// of hilt (`upcrystals.2da`: short, long, double), by template.
+    /// of hilt, by template, in `upcrystals.2da`'s column order (short,
+    /// long, double; `ItemFacts::hilt`). A column the row leaves blank is
+    /// an empty string, so each template keeps its column's place.
     pub recolours: Vec<String>,
     /// Its Security bonus (a security spike's `ThievesTools` property);
     /// 0 for none.
@@ -353,6 +359,32 @@ impl ItemFacts {
     /// is worn in a slot only while worn (a droid's shield).
     pub fn ready(&self, worn: bool) -> bool {
         worn || self.slots == 0
+    }
+
+    /// For a lightsaber, the place in a colour crystal's `recolours` (the
+    /// `upcrystals.2da` column) of the lightsaber it makes of this one: 0
+    /// for a short lightsaber, 1 for a regular one, 2 for a double-bladed
+    /// one. `None` for an item that is no lightsaber.
+    ///
+    /// Both games pick the column by the hilt's base item `itemtype`: 40
+    /// for short, 41 for regular and 39 for double-bladed. Those three are
+    /// the item types that set `SABER_FORCE_ITEM`. The base item rows of
+    /// the three kinds differ in `weaponwield` and `weaponsize`, which is
+    /// how this tells them apart: a double-bladed lightsaber is held with
+    /// both hands (`build::DOUBLE`), and a short one is small
+    /// (`build::SMALL`).
+    pub fn hilt(&self) -> Option<usize> {
+        use crate::combat::sheet::build;
+        let saber = self
+            .bare
+            .filter(|_| self.force_item & SABER_FORCE_ITEM != 0)?;
+        Some(if saber.build & build::DOUBLE != 0 {
+            2
+        } else if saber.build & build::SMALL != 0 {
+            0
+        } else {
+            1
+        })
     }
 
     /// It with `more` properties in force besides its own: its weapon,
@@ -626,16 +658,35 @@ impl Catalog {
             .find(|crystal| crystal.recolours.iter().any(|made| made == saber))
     }
 
-    /// The lightsaber template colour crystal `crystal` makes of a hilt of
-    /// base item `base_item`, if it makes one.
-    pub fn recolour<'a>(&self, crystal: &'a ItemFacts, base_item: u16) -> Option<&'a str> {
+    /// The lightsaber template that colour crystal `crystal` makes of
+    /// lightsaber `saber`, if it makes one. It is the template in the
+    /// crystal's `upcrystals.2da` column for the kind of hilt `saber` has
+    /// (`ItemFacts::hilt`), when this catalog has that template.
+    ///
+    /// The new lightsaber may be of another kind than `saber`. Both games
+    /// make whatever template the column names, and mods use that: Edge
+    /// of Darkness's DupliSaber hilts name one lightsaber in all three
+    /// columns, which may be short, regular or double-bladed.
+    ///
+    /// A list that is not three long was read by an older kjk, which left
+    /// out blank columns. Such a list comes from a store pack or a save
+    /// written by that kjk. For it, the crystal makes its template of
+    /// `saber`'s own base item, as the older kjk did.
+    pub fn recolour<'a>(&self, crystal: &'a ItemFacts, saber: &ItemFacts) -> Option<&'a str> {
+        if crystal.recolours.len() != 3 {
+            return crystal
+                .recolours
+                .iter()
+                .find(|template| {
+                    self.get(template)
+                        .is_some_and(|made| made.base_item == saber.base_item)
+                })
+                .map(String::as_str);
+        }
         crystal
             .recolours
-            .iter()
-            .find(|template| {
-                self.get(template)
-                    .is_some_and(|saber| saber.base_item == base_item)
-            })
+            .get(saber.hilt()?)
+            .filter(|template| self.get(template).is_some())
             .map(String::as_str)
     }
 
