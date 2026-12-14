@@ -43,6 +43,8 @@ const DIP: [f32; 2] = [0.07, 0.035];
 /// 0.45 to 1.55 times that along the wall).
 const SOIL_OUT_M: f32 = 0.3;
 const SOIL_HEIGHT_M: f32 = 0.35;
+/// How far the pile sinks for each metre it stands out.
+const SOIL_SINK: f32 = 0.4;
 /// The most times a triangle is halved, so a huge one cannot make
 /// millions of pieces.
 const MOST_SPLITS: u32 = 10;
@@ -332,10 +334,13 @@ impl AreaShape {
         for c in &verts {
             let n = c.out;
             let d = self.depth(c.game);
-            // The soil pushes out level, so a corner on the floor stays on
-            // it, even at the foot of a wall that leans back.
+            // The soil pushes out level, and sinks a little as it goes out,
+            // so the floor cuts the pile along a smooth line and hides its
+            // lowest corners. Lying on the floor, they showed as a row of
+            // teeth along the path's edge.
             let level = Vec3::new(n.x, n.y, 0.0).normalize_or(n);
-            let moved = c.game - n * d + level * self.soil_out(c.game);
+            let out_soil = self.soil_out(c.game);
+            let moved = c.game - n * d + level * out_soil - Vec3::Z * (SOIL_SINK * out_soil);
             // The moved surface leans towards where the push deepens.
             let net = |q: Vec3| self.depth(q) - self.soil_out(q);
             let grad = Vec3::new(
@@ -616,7 +621,7 @@ mod tests {
                 assert!(p[0] <= 1e-5, "{p:?} moved out above the soil");
             }
         }
-        assert!(a.positions.iter().any(|p| p[2].abs() < 1e-5 && p[0] > 0.05), "no soil at the foot");
+        assert!(a.positions.iter().any(|p| p[2] < 0.3 && p[0] > 0.05), "no soil at the foot");
         assert!(a.positions.iter().any(|p| p[0] < -0.05), "the wall did not move");
     }
 
@@ -634,10 +639,12 @@ mod tests {
             [&w, &floor].into_iter().map(|part| RoomMesh { part, to_game: Mat4::IDENTITY }),
         );
         let shaped = area.shaped(&w, Mat4::IDENTITY);
+        // Only corners that stood above the floor (z >= 0 at the wall) are
+        // pushed out. A corner pushed out x metres sank SOIL_SINK * x, so
+        // it stood at z + SOIL_SINK * x.
         for p in &shaped.positions {
-            let floor_z = -0.2 * p[0].max(0.0);
             if p[0] > 1e-4 {
-                assert!(p[2] >= floor_z - 1e-4, "{p:?} came up through the floor");
+                assert!(p[2] + SOIL_SINK * p[0] >= -1e-4, "{p:?} came out from under the floor");
             }
         }
     }
