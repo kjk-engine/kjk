@@ -92,7 +92,8 @@ cargo fmt --all -- --check \
 ```
 
 Naming `launcher` builds the tests with the same dependency features as
-`kjk`, so they reuse its build instead of compiling the sim a second time.
+`kjk`, so they reuse its build instead of compiling the game and the sim a
+second time.
 CI runs the plain `cargo test --release -p approved_tests`.
 
 A change to what the verbs share with play also gets
