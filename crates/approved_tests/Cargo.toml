@@ -19,6 +19,7 @@ audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
 collision = { workspace = true, features = ["probes"] }
+combat_action.workspace = true
 combat_api.workspace = true
 combat_rtwp.workspace = true
 # The `--cmds` script parser (`console::parse`), which builds Bevy: only
