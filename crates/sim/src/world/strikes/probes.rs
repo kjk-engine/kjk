@@ -488,7 +488,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks
 }
 
-/// A blade turning a beast's attack (`sabers::strike_block`), asked
+/// A blade turning a beast's attack (`StagePlugin::strike_block`), asked
 /// directly: a Jedi with a lit lightsaber facing a beast 2 m ahead. Under
 /// JA's rules the blade turns an attack KOTOR's roll misses and none it
 /// hits, and none from behind. Under the Advanced rules a player holding

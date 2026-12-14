@@ -494,7 +494,8 @@ fn duel_rules_probes() -> sim::probe::Checks {
 }
 
 fn duelling_probes() -> sim::probe::Checks {
-    let mut checks = sim::trace::duelling_probes::probes();
+    let mut checks = combat_action::mind::pace_probes::probes();
+    checks.extend(sim::trace::duelling_probes::probes());
     checks.extend(combat_action::sabers::probes::duelling_probes());
     checks
 }

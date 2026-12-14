@@ -2369,7 +2369,8 @@ fn strike_cost(blow: &StrikeBlow, book: &rules::RuleBook) -> i32 {
     }
 }
 
-/// [`strike_block`] reading a live [`rules::RuleBook`].
+/// Whether a lit blade turns a beast's strike, reading a live
+/// [`rules::RuleBook`]. `CombatActionPlugin::strike_block` calls it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn strike_block_with_rules(
     (rules, player): (SaberRules, bool),

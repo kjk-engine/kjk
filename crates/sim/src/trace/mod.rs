@@ -51,7 +51,8 @@ pub use record::{Record, Trace};
 pub use scenario::{Scenario, int};
 pub use sim_core::wire::{ByteReader, Writer};
 
-/// The packages a trace drives, and what each covers.
+/// The packages a trace drives, and what each covers. The launcher runs
+/// `m4` itself, because its rules live in `combat_action` (`kjk trace m4`).
 pub const PACKAGES: &[(&str, &str)] = &[
     (
         "m1",
@@ -138,6 +139,11 @@ pub fn scenarios(pkg: &str, source: &Source, options: &Options) -> Result<Vec<Sc
 pub fn run(pkg: &str, source: &Source, options: &Options, out: &Path) -> Result<Summary, String> {
     if !PACKAGES.iter().any(|(name, _)| *name == pkg) {
         return Err(unknown(pkg));
+    }
+    if pkg == "m4" {
+        return Err(
+            "package m4 checks rules that live in combat_action: run it with `kjk trace m4`".into(),
+        );
     }
     let all = scenarios(pkg, source, options)?;
     if let Some(emit) = &options.emit {

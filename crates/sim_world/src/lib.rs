@@ -18,8 +18,12 @@ pub mod kv;
 pub mod level;
 pub mod location;
 pub mod math;
+<<<<<<< HEAD
 pub mod mod_state;
 pub mod modes;
+=======
+pub mod mind;
+>>>>>>> split/integration
 pub mod motion;
 pub mod muzzle;
 pub mod notice;
@@ -58,6 +62,7 @@ pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use kv::{DeferredModEvents, ModKvStore};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
+pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
 pub use mod_state::{
     DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
     ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPause, ModPauseState, ModSettings,
