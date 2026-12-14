@@ -432,6 +432,25 @@ pub struct GuiAssets {
     /// `ui.dialog`), mapping each replaced [`Surface`] to the mod IDs in load
     /// order.
     replaced_surfaces: BTreeMap<Surface, Vec<String>>,
+    /// Built-in UI layers (tokens and per-game layout patches) supplied by
+    /// compiled-in combat modes rather than a profile's file overlay.
+    builtin_ui_layers: Vec<BuiltinUiLayer>,
+    /// Whether runtime tokens were modified by a VFS mod overlay or explicit
+    /// `set_tokens` call (distinct from `builtin_ui_layers`).
+    has_mod_tokens: bool,
+}
+
+/// Built-in UI data (tokens and per-game layout patches) provided by a
+/// compiled-in combat mode without a profile overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltinUiLayer {
+    /// Mode identifier owning this UI layer.
+    pub mod_id: String,
+    /// Optional partial `tokens.json` override applied before VFS mod overlays.
+    pub tokens_json: Option<&'static str>,
+    /// Layout patches `(layout_name_lowercase, k1_toml, tsl_toml)` applied
+    /// before VFS mod `ui/<name>.toml` overlays.
+    pub layout_patches: Vec<(&'static str, &'static str, &'static str)>,
 }
 
 type LoadedFont = (TextureId, Arc<Font>);
@@ -575,6 +594,8 @@ impl GuiAssets {
             pictures: BTreeMap::new(),
             logged_warnings: Default::default(),
             replaced_surfaces: BTreeMap::new(),
+            builtin_ui_layers: Vec::new(),
+            has_mod_tokens: false,
         };
         assets.load_mod_tokens();
         assets
@@ -603,8 +624,21 @@ impl GuiAssets {
         } else {
             &self.base
         };
-        let (tokens, owners, diagnostics, errors) =
-            crate::tokens::UiTokens::layer_from_vfs_with_owners(overlay_resolver);
+        let builtin_tokens: Vec<(&str, &str)> = self
+            .builtin_ui_layers
+            .iter()
+            .filter_map(|layer| Some((layer.mod_id.as_str(), layer.tokens_json?)))
+            .collect();
+        let crate::tokens::LayeredTokens {
+            tokens,
+            owners,
+            diagnostics,
+            errors,
+            from_vfs,
+        } = crate::tokens::UiTokens::layer_from_vfs_with_builtins(
+            overlay_resolver,
+            &builtin_tokens,
+        );
         for err in &errors {
             self.warn_once(&format!("mod UI tokens error: {err}"));
         }
@@ -658,9 +692,23 @@ impl GuiAssets {
             Some(fixed) => Arc::new(fixed),
             None => tokens,
         };
+        self.has_mod_tokens = from_vfs;
         self.token_diagnostics = diagnostics;
         self.token_errors = errors;
         self.token_warnings = token_warnings;
+    }
+
+    /// Installs built-in UI layers (tokens and per-game layout patches) from
+    /// compiled-in combat modes. Rebuilds tokens and bumps `layout_generation`
+    /// when the layer list changes.
+    pub fn set_builtin_ui_layers(&mut self, layers: Vec<BuiltinUiLayer>) -> bool {
+        if self.builtin_ui_layers == layers {
+            return false;
+        }
+        self.builtin_ui_layers = layers;
+        self.load_mod_tokens();
+        self.layout_generation = self.layout_generation.wrapping_add(1);
+        true
     }
 
     /// Active runtime UI design tokens for this asset store.
@@ -670,6 +718,7 @@ impl GuiAssets {
 
     /// Replaces the active runtime UI tokens and bumps `layout_generation`.
     pub fn set_tokens(&mut self, tokens: Arc<crate::tokens::UiTokens>) {
+        self.has_mod_tokens = !Arc::ptr_eq(&tokens, crate::tokens::UiTokens::embedded());
         self.tokens = tokens;
         self.layout_generation = self.layout_generation.wrapping_add(1);
     }
@@ -771,7 +820,7 @@ impl GuiAssets {
                 .as_ref()
                 .is_some_and(|skin| !skin.resolver.overlay_dirs.is_empty())
             || !self.replaced_surfaces.is_empty()
-            || !Arc::ptr_eq(&self.tokens, crate::tokens::UiTokens::embedded())
+            || self.has_mod_tokens
     }
 
     /// Snapshot of field-level mod layout conflicts encountered so far.
@@ -909,6 +958,9 @@ impl GuiAssets {
         self.searched.clear();
         self.portraits.clear();
         self.tables = asset_odyssey::tables::Tables::default();
+        if !self.builtin_ui_layers.is_empty() {
+            self.layout_generation = self.layout_generation.wrapping_add(1);
+        }
         // Art and fonts stay cached by the game they come from and whether
         // they are recoloured, so switching between KOTOR 1 and KOTOR 2 on
         // the main menu reads nothing from disk and uploads nothing again.
@@ -1203,7 +1255,47 @@ impl GuiAssets {
         let mut standalone = Vec::new();
         let mut overrides = Vec::new();
         let mut last_error = None;
+        for builtin in &self.builtin_ui_layers {
+            for &(patch_layout, k1_toml, tsl_toml) in &builtin.layout_patches {
+                if !patch_layout.eq_ignore_ascii_case(&layout_key) {
+                    continue;
+                }
+                let text = if self.game == Game::Kotor1 {
+                    k1_toml
+                } else {
+                    tsl_toml
+                };
+                let label = format!("{}/ui/{layout_key}.toml", builtin.mod_id);
+                match layout_files::parse(&label, text, tokens) {
+                    Ok(file @ layout_files::File::Standalone { .. }) => {
+                        standalone.push((builtin.mod_id.clone(), label, file));
+                        last_error = None;
+                    }
+                    Ok(file @ layout_files::File::Override { .. }) => {
+                        overrides.push((builtin.mod_id.clone(), label, file));
+                    }
+                    Err(message) => {
+                        self.record_layout_error(layout_files::LayoutError {
+                            mod_id: builtin.mod_id.clone(),
+                            file: label,
+                            control: None,
+                            message: message.clone(),
+                        });
+                        last_error = Some(message);
+                    }
+                }
+            }
+        }
         for (mod_id, path) in layers {
+            if self.builtin_ui_layers.iter().any(|builtin| {
+                builtin.mod_id.eq_ignore_ascii_case(&mod_id)
+                    && builtin
+                        .layout_patches
+                        .iter()
+                        .any(|(patch_layout, _, _)| patch_layout.eq_ignore_ascii_case(&layout_key))
+            }) {
+                continue;
+            }
             let label = format!("{mod_id}/ui/{layout_key}.toml");
             match std::fs::read_to_string(&path)
                 .map_err(|err| format!("{label}: {err}"))

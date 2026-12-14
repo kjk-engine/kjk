@@ -508,6 +508,7 @@ fn duel_policy_refuses_client_mods_while_coop_accepts() {
     let host = Credentials {
         build: "sha-123".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: "tsl".into(),
@@ -575,6 +576,7 @@ fn connect_packet_fits_max_datagram_with_sixteen_long_client_mod_ids() {
     let creds = Credentials {
         build: "0123456789abcdef rules 0123456789abcdef".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![
             GameFingerprint {
@@ -644,6 +646,7 @@ fn server_duel_policy_refuses_guest_and_lobby_receives_client_mod_names_reliably
     let make_creds = |name: &str, mods: &[String]| Credentials {
         build: "phase3-policy-test".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.into(),
@@ -1213,6 +1216,7 @@ fn stacked_module_archives_refuse_join_on_lower_copy_diff_and_lips_checks_restyp
         let creds = |w: vfs::fingerprint::WorldData| Credentials {
             build: "sha-t10".into(),
             rules_edition: 0,
+            combat_modes: Vec::new(),
             sync_capable: false,
             games: vec![GameFingerprint {
                 game: "tsl".into(),

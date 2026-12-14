@@ -1106,6 +1106,7 @@ fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
     let creds = |name: &str| Credentials {
         build: "pr5-test".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.into(),

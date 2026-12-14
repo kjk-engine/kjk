@@ -50,21 +50,47 @@ pub struct CombatModeIds(pub BTreeMap<u16, String>);
 impl CombatModeIds {
     /// The switchable modes of `profile`.
     pub fn of_profile(profile: Option<&crate::profile::LoadedProfile>) -> Self {
-        let Some(loaded) = profile else {
-            return Self::default();
-        };
-        let ids = (loaded.sim_mod_indices.iter())
-            .filter_map(|&(sim_index, pos)| {
-                let solved = loaded.solved_mods.get(pos)?;
+        Self::of(profile, &sim::CombatModeRegistry::new())
+    }
+
+    /// The switchable modes of `profile` and built-in `combat_modes`.
+    /// Built-in modes take precedence when a profile contains a legacy stub
+    /// with the same mode id.
+    pub fn of(
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Self {
+        let mut ids = BTreeMap::new();
+        for entry in combat_modes.entries() {
+            let desc = entry.description();
+            if desc.switchable
+                && let Some(index) = entry.mod_index_u16()
+            {
+                ids.insert(index, desc.id.to_ascii_lowercase());
+            }
+        }
+        if let Some(loaded) = profile {
+            for &(sim_index, pos) in &loaded.sim_mod_indices {
+                let Some(solved) = loaded.solved_mods.get(pos) else {
+                    continue;
+                };
                 let switchable = solved
                     .manifest
                     .sim
                     .as_ref()
                     .is_some_and(|sim| sim.switchable);
-                let index = u16::try_from(sim_index).ok()?;
-                switchable.then(|| (index, solved.manifest.id.to_ascii_lowercase()))
-            })
-            .collect();
+                if !switchable {
+                    continue;
+                }
+                let id = solved.manifest.id.to_ascii_lowercase();
+                if ids.values().any(|existing| existing == &id) {
+                    continue;
+                }
+                if let Ok(index) = u16::try_from(sim_index) {
+                    ids.insert(index, id);
+                }
+            }
+        }
         Self(ids)
     }
 
@@ -72,6 +98,21 @@ impl CombatModeIds {
     /// KOTOR's HUD (`ui.kotor_hud`), such as the Classic mode. The mode may
     /// be on or off.
     pub fn hud_mode_of(profile: Option<&crate::profile::LoadedProfile>) -> Option<String> {
+        Self::hud_mode_of_with_modes(profile, &sim::CombatModeRegistry::new())
+    }
+
+    /// The id of the first switchable mode in `combat_modes` or `profile` that
+    /// provides KOTOR's HUD (`ui.kotor_hud`).
+    pub fn hud_mode_of_with_modes(
+        profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Option<String> {
+        if let Some(entry) = combat_modes.entries().iter().find(|entry| {
+            let desc = entry.description();
+            desc.switchable && desc.caps.contains(ModeCaps::KOTOR_HUD)
+        }) {
+            return Some(entry.description().id.to_ascii_lowercase());
+        }
         let loaded = profile?;
         (loaded.sim_mod_indices.iter()).find_map(|&(_, pos)| {
             let manifest = &loaded.solved_mods.get(pos)?.manifest;
@@ -338,38 +379,129 @@ pub fn mod_setting_views(specs: &[record::ModSettingSpec]) -> Vec<ui::vm::ModSet
         .collect()
 }
 
+/// Converts a native combat mode's declared settings
+/// (`sim::hooks::ModeSettingSpec`) into Options page rows (`ui::vm::ModSettingView`).
+pub fn mode_setting_views(specs: &[sim::hooks::ModeSettingSpec]) -> Vec<ui::vm::ModSettingView> {
+    specs
+        .iter()
+        .map(|spec| {
+            let kind = match (&spec.kind, &spec.default) {
+                (sim::hooks::ModeSettingKind::Bool, sim::hooks::SimSettingValue::Bool(default)) => {
+                    ui::vm::ModSettingKind::Bool { default: *default }
+                }
+                (
+                    sim::hooks::ModeSettingKind::Choice(choices),
+                    sim::hooks::SimSettingValue::Choice { value, .. },
+                ) => ui::vm::ModSettingKind::Enum {
+                    values: choices.iter().map(|c| (c.clone(), c.clone())).collect(),
+                    default: value.clone(),
+                },
+                (sim::hooks::ModeSettingKind::Int, sim::hooks::SimSettingValue::Int(default)) => {
+                    ui::vm::ModSettingKind::Int {
+                        min: i64::from(i32::MIN),
+                        max: i64::from(i32::MAX),
+                        step: 1,
+                        default: i64::from(*default),
+                    }
+                }
+                (sim::hooks::ModeSettingKind::Float, value) => ui::vm::ModSettingKind::Float {
+                    default: value.as_f32().unwrap_or(0.0),
+                    step: 0.25,
+                },
+                (
+                    sim::hooks::ModeSettingKind::String,
+                    sim::hooks::SimSettingValue::String(default),
+                ) => ui::vm::ModSettingKind::Text {
+                    default: default.clone(),
+                },
+                _ => ui::vm::ModSettingKind::Bool { default: false },
+            };
+            ui::vm::ModSettingView {
+                key: spec.key.clone(),
+                title: if spec.label.is_empty() {
+                    spec.key.clone()
+                } else {
+                    spec.label.clone()
+                },
+                help: spec.description.clone(),
+                kind,
+            }
+        })
+        .collect()
+}
+
 /// The Options page's combat modes and mod options for `profile`.
 /// `ja_missing` is true when Jedi Academy's files are not found.
 pub fn combat_options_view(
     profile: Option<&crate::profile::LoadedProfile>,
     ja_missing: bool,
 ) -> ui::vm::CombatOptionsView {
-    let mods = profile.map_or(&[][..], |loaded| loaded.solved_mods.as_slice());
-    let modes = (mods.iter())
-        .filter(|solved| {
-            solved
-                .manifest
-                .sim
-                .as_ref()
-                .is_some_and(|sim| sim.switchable)
-        })
-        .map(|solved| ui::vm::CombatModeView {
-            mod_id: solved.manifest.id.to_ascii_lowercase(),
-            title: (solved.manifest.sim.as_ref())
-                .and_then(|sim| sim.mode_title.clone())
-                .unwrap_or_else(|| solved.manifest.name.clone()),
-        })
-        .collect();
-    let mod_settings = (mods.iter())
-        .filter_map(|solved| {
-            let settings = mod_setting_views(&solved.manifest.settings);
-            (!settings.is_empty()).then(|| ui::vm::ModSettingsView {
-                mod_id: solved.manifest.id.to_ascii_lowercase(),
-                title: solved.manifest.name.clone(),
+    combat_options_view_with_modes(profile, &sim::CombatModeRegistry::new(), ja_missing)
+}
+
+/// The Options page's combat modes and mod options for `profile` and built-in
+/// `combat_modes`. Built-in modes appear first and take precedence over a
+/// legacy profile entry with the same mode id.
+pub fn combat_options_view_with_modes(
+    profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+    ja_missing: bool,
+) -> ui::vm::CombatOptionsView {
+    let mut modes = Vec::new();
+    let mut mod_settings = Vec::new();
+    for entry in combat_modes.entries() {
+        let desc = entry.description();
+        let mod_id = desc.id.to_ascii_lowercase();
+        if desc.switchable {
+            modes.push(ui::vm::CombatModeView {
+                mod_id: mod_id.clone(),
+                title: if desc.title.is_empty() {
+                    desc.name.clone()
+                } else {
+                    desc.title.clone()
+                },
+            });
+        }
+        let settings = mode_setting_views(&desc.settings);
+        if !settings.is_empty() {
+            mod_settings.push(ui::vm::ModSettingsView {
+                mod_id,
+                title: desc.name.clone(),
                 settings,
-            })
-        })
-        .collect();
+            });
+        }
+    }
+    let profile_mods = profile.map_or(&[][..], |loaded| loaded.solved_mods.as_slice());
+    for solved in profile_mods {
+        let mod_id = solved.manifest.id.to_ascii_lowercase();
+        if solved
+            .manifest
+            .sim
+            .as_ref()
+            .is_some_and(|sim| sim.switchable)
+            && !modes.iter().any(|existing| existing.mod_id == mod_id)
+        {
+            modes.push(ui::vm::CombatModeView {
+                mod_id: mod_id.clone(),
+                title: (solved.manifest.sim.as_ref())
+                    .and_then(|sim| sim.mode_title.clone())
+                    .unwrap_or_else(|| solved.manifest.name.clone()),
+            });
+        }
+        if !mod_settings
+            .iter()
+            .any(|existing| existing.mod_id == mod_id)
+        {
+            let settings = mod_setting_views(&solved.manifest.settings);
+            if !settings.is_empty() {
+                mod_settings.push(ui::vm::ModSettingsView {
+                    mod_id,
+                    title: solved.manifest.name.clone(),
+                    settings,
+                });
+            }
+        }
+    }
     ui::vm::CombatOptionsView {
         ja_missing,
         modes,
@@ -516,10 +648,15 @@ pub fn track_mode_generation(
 pub(crate) fn reset_mode_client_state(
     mode_gen: Res<ModeGeneration>,
     caps: Res<ActiveModeCapabilities>,
+    #[cfg(feature = "combat-rtwp")]
     (mut classic_selection, mut hud_model, mut rtwp_state, mut classic_target): (
         Option<ResMut<crate::target_view::ClassicSelection>>,
         Option<ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>>,
         Option<ResMut<crate::rtwp::RtwpHudState>>,
+        ResMut<ClassicTarget>,
+    ),
+    #[cfg(not(feature = "combat-rtwp"))] (mut classic_selection, mut classic_target): (
+        Option<ResMut<crate::target_view::ClassicSelection>>,
         ResMut<ClassicTarget>,
     ),
     (mut stealth_latch, mut hud_events, mut mod_cursor): (
@@ -540,11 +677,14 @@ pub(crate) fn reset_mode_client_state(
     if let Some(sel) = classic_selection.as_deref_mut() {
         *sel = Default::default();
     }
-    if let Some(model) = hud_model.as_deref_mut() {
-        *model = Default::default();
-    }
-    if let Some(rtwp) = rtwp_state.as_deref_mut() {
-        rtwp.reset();
+    #[cfg(feature = "combat-rtwp")]
+    {
+        if let Some(model) = hud_model.as_deref_mut() {
+            *model = Default::default();
+        }
+        if let Some(rtwp) = rtwp_state.as_deref_mut() {
+            rtwp.reset();
+        }
     }
     *classic_target = ClassicTarget::default();
     stealth_latch.reset();
@@ -1488,8 +1628,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             .insert_resource(ClassicTarget::default())
             .insert_resource(StealthToggleLatch::default())
             .insert_resource(crate::target_view::ClassicSelection::default())
-            .insert_resource(crate::rtwp::kotor_hud_model::KotorHudModel::default())
-            .insert_resource(crate::rtwp::RtwpHudState::default())
             .insert_resource(crate::view_mods::HudEvents::default())
             .insert_resource(crate::view_mods::ModCursor::default())
             .insert_resource(crate::wheel_view::Wheel::default())
@@ -1526,6 +1664,9 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 )
                     .chain(),
             );
+        #[cfg(feature = "combat-rtwp")]
+        app.insert_resource(crate::rtwp::kotor_hud_model::KotorHudModel::default())
+            .insert_resource(crate::rtwp::RtwpHudState::default());
         app
     };
 
@@ -1539,6 +1680,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             let mut app = make_app(make_snapshot(vec![0], 0), Seat(0), TEST_MOD);
             app.update();
             // Dirty every Section 1.7 resource.
+            #[cfg(feature = "combat-rtwp")]
             {
                 let mut model = app
                     .world_mut()
@@ -1578,6 +1720,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             app.update();
 
             let gen1 = *app.world().resource::<ModeGeneration>();
+            #[cfg(feature = "combat-rtwp")]
             let (cols_reset, bar_reset) = {
                 let model = app
                     .world()
@@ -1587,6 +1730,8 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     !model.active,
                 )
             };
+            #[cfg(not(feature = "combat-rtwp"))]
+            let (cols_reset, bar_reset) = (true, true);
             let target_reset = *app.world().resource::<ClassicTarget>() == ClassicTarget::default();
             let latch_reset = !app
                 .world_mut()

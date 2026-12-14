@@ -15,11 +15,8 @@ use ui::bus::{BusValue, MODE_ACTIVE_KEY};
 use ui::screens::hud;
 use ui::vm::ViewModel;
 
-/// The Classic KOTOR mode's id, which both of its packages declare.
+/// The Classic KOTOR mode's id.
 const CLASSIC: &str = "kjk.kotor.classic_rtwp";
-
-/// The Classic mode's two packages, for TSL and for K1.
-const CLASSIC_PACKAGES: [&str; 2] = ["mods/kotor-classic-rtwp", "mods/kotor-classic-rtwp-k1"];
 
 /// A `mod.toml` named `id` with a `[sim]` section that replaces `replaces`,
 /// and a `[client]` section that provides `provides` when it is not empty.
@@ -54,18 +51,17 @@ fn specs(mods: &[SolvedMod]) -> Result<Vec<SimModeSpec>, String> {
     session::mod_hooks::resolve_sim_modes(mods, &record::sim_mod_indices(mods))
 }
 
-/// Both packages of the real Classic mode, each as a profile with only that
-/// package loads it.
-fn classic_packages() -> Vec<(&'static str, SolvedMod)> {
-    CLASSIC_PACKAGES
-        .iter()
-        .map(|package| {
-            let root = approved_tests::workspace().join(package);
-            let manifest = ModManifest::from_file(&root.join("mod.toml"))
-                .unwrap_or_else(|error| panic!("{package}: {error}"));
-            (*package, solved(manifest, &root))
-        })
-        .collect()
+/// The built-in Classic mode's `SimModeSpec`, as registered on a level.
+fn classic_sim_mode_spec() -> (String, SimModeSpec) {
+    use combat_api::CombatMode;
+    let desc = combat_rtwp::ClassicMode::default().description();
+    let spec = SimModeSpec {
+        mod_index: combat_rtwp::MOD_INDEX,
+        caps: desc.caps,
+        ground_nav: desc.ground_nav,
+        switchable: desc.switchable,
+    };
+    (desc.id, spec)
 }
 
 /// Every new capability name parses. An unknown name, a client part on a
@@ -187,38 +183,34 @@ fn two_mods_with_the_same_capability_are_refused_unless_both_switch() {
     );
 }
 
-/// Both Classic packages replace the five engine stages and provide the
+/// The built-in Classic mode replaces the five engine stages and provides the
 /// four client parts. With the mode on, the sim replaces the combat actions
 /// and the combat AI as it did before. With it off, it replaces nothing.
 #[test]
 fn the_classic_mode_replaces_every_capability_only_while_on() {
-    for (package, classic) in classic_packages() {
-        assert_eq!(classic.manifest.id, CLASSIC, "{package}");
-        let specs = specs(std::slice::from_ref(&classic)).expect(package);
-        let [spec] = specs.as_slice() else {
-            panic!("{package}: one sim mode, got {specs:?}");
-        };
-        assert!(spec.switchable, "{package} can be turned on and off");
-        for (caps, name) in ModeCaps::NAMED {
-            assert!(spec.caps.contains(caps), "{package} lists {name}");
-        }
-        assert!(spec.combat_action() && spec.combat_ai(), "{package}");
-
-        let on = ActiveSimModes::new(vec![spec.mod_index], &specs);
-        assert!(on.combat_action_replaced() && on.combat_ai_replaced());
-        assert!(on.stage_replaced("combat.action") && on.stage_replaced("decide.combat_ai"));
-        assert!(
-            !on.combat_action_replaced_now(true),
-            "a conversation's fight runs the game's own stages"
-        );
-        let off = ActiveSimModes::new(Vec::new(), &specs);
-        for (caps, name) in ModeCaps::NAMED {
-            assert!(on.replaced(caps), "{package} on replaces {name}");
-            assert!(!off.replaced(caps), "{package} off replaces no {name}");
-            assert!(!off.stage_replaced(name), "{package} off: {name}");
-        }
-        assert!(!off.combat_action_replaced() && !off.combat_ai_replaced());
+    let (id, spec) = classic_sim_mode_spec();
+    assert_eq!(id, CLASSIC);
+    assert!(spec.switchable, "Classic mode can be turned on and off");
+    for (caps, name) in ModeCaps::NAMED {
+        assert!(spec.caps.contains(caps), "Classic mode lists {name}");
     }
+    assert!(spec.combat_action() && spec.combat_ai());
+
+    let specs = [spec];
+    let on = ActiveSimModes::new(vec![spec.mod_index], &specs);
+    assert!(on.combat_action_replaced() && on.combat_ai_replaced());
+    assert!(on.stage_replaced("combat.action") && on.stage_replaced("decide.combat_ai"));
+    assert!(
+        !on.combat_action_replaced_now(true),
+        "a conversation's fight runs the game's own stages"
+    );
+    let off = ActiveSimModes::new(Vec::new(), &specs);
+    for (caps, name) in ModeCaps::NAMED {
+        assert!(on.replaced(caps), "Classic on replaces {name}");
+        assert!(!off.replaced(caps), "Classic off replaces no {name}");
+        assert!(!off.stage_replaced(name), "Classic off: {name}");
+    }
+    assert!(!off.combat_action_replaced() && !off.combat_ai_replaced());
 }
 
 /// The HUD's view of the bus with the Classic mode on or off, as the game
@@ -280,20 +272,19 @@ fn the_game_checks_capabilities_and_not_the_mod_id() {
     #[cfg(feature = "rig")]
     {
         use kjk_game::combat_modes::{ActiveModeCapabilities, CombatModeIds};
-        for (package, classic) in classic_packages() {
-            let specs = specs(std::slice::from_ref(&classic)).expect(package);
-            let ids = CombatModeIds([(specs[0].mod_index, CLASSIC.to_string())].into());
-            for on in [false, true] {
-                let active: Vec<u16> = if on { vec![specs[0].mod_index] } else { vec![] };
-                let caps = ActiveModeCapabilities::of(&specs, &active, &ids);
-                for (cap, name) in ModeCaps::NAMED {
-                    assert_eq!(caps.has(cap), on, "{package} {name}, mode on: {on}");
-                    assert_eq!(
-                        caps.provider(cap),
-                        on.then_some(CLASSIC),
-                        "{package} {name}, mode on: {on}"
-                    );
-                }
+        let (id, spec) = classic_sim_mode_spec();
+        let specs = [spec];
+        let ids = CombatModeIds([(spec.mod_index, id)].into());
+        for on in [false, true] {
+            let active: Vec<u16> = if on { vec![spec.mod_index] } else { vec![] };
+            let caps = ActiveModeCapabilities::of(&specs, &active, &ids);
+            for (cap, name) in ModeCaps::NAMED {
+                assert_eq!(caps.has(cap), on, "classic {name}, mode on: {on}");
+                assert_eq!(
+                    caps.provider(cap),
+                    on.then_some(CLASSIC),
+                    "classic {name}, mode on: {on}"
+                );
             }
         }
         let none = ActiveModeCapabilities::of(&[], &[], &CombatModeIds::default());

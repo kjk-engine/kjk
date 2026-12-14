@@ -363,6 +363,7 @@ fn credentials(name: &str) -> Credentials {
     Credentials {
         build: "session-probe".to_string(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),

@@ -4,8 +4,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
+use combat_api::{CombatMode, ModeAnimDriver, ModeCaps, ModeInputKind};
 use fmt_odyssey::gui::{Control, Gui};
 use mod_abi::view::cursor_icon;
 #[cfg(feature = "rig")]
@@ -14,15 +14,9 @@ use mod_abi::view::{
     pick_flags, pick_kind, pick_object_kind, pointer_buttons, pointer_flags, screen_flags,
     ui_event_kind,
 };
-use record::pkg::{Compression, KjkmArchive, ModSource};
-use record::{
-    ActionPausePolicy, AnimDriver, ModInputKind, ModManifest, PresentationSection, SolvedMod,
-};
 use script_ncs::vm::ObjectId;
-use session::mod_hooks;
 use sim::action::Action;
 use sim::combat::Outcome;
-use sim::hooks::ModHooks;
 use sim::script::actions::{Action as ScriptAction, Queued};
 use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 use ui::bus::{BusValue, UiDataBus};
@@ -31,23 +25,22 @@ use ui::screens::hud;
 use ui::vm::ViewModel;
 
 const MOD_ID: &str = combat_rtwp::MOD_ID;
+const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
 
-/// The mod's package files.
-const MOD_FILES: [&str; 6] = [
-    "mod.toml",
-    "rules/rtwp.toml",
-    "text/strings.toml",
-    "ui/mipc28x6.toml",
-    "ui/tokens.json",
-    "scripts/rtwp_events.rhai",
-];
+fn classic_registry() -> sim::CombatModeRegistry {
+    let mut builder = sim::CombatModeRegistry::builder();
+    let _ = builder.register_builtin_with_rules(MOD_INDEX, |book| {
+        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+    });
+    builder.build()
+}
 
-/// The world's component tables of the mod, in the order `mod.toml`
-/// declares them.
+/// The world's component tables of the built-in Classic mode, in the order
+/// `ClassicMode::description()` declares them.
 const COMP_ACTOR: usize = 0;
 const COMP_HUD: usize = 1;
 
-/// The input tags of `mod.toml`.
+/// The input tags of Classic combat.
 const QUEUE_PUSH: u16 = 1;
 const QUEUE_CANCEL: u16 = 2;
 const TOGGLE_PAUSE: u16 = 6;
@@ -56,41 +49,12 @@ const TOGGLE_PAUSE: u16 = 6;
 /// character's NWScript queue.
 const FROM_SCRIPT: u32 = 1 << 5;
 
-fn mod_root() -> PathBuf {
-    approved_tests::workspace().join("mods/kotor-classic-rtwp")
+fn ui_data_dir() -> PathBuf {
+    approved_tests::workspace().join("crates/game/src/rtwp/ui_data")
 }
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-fn solved(root: &Path) -> Vec<SolvedMod> {
-    vec![SolvedMod {
-        manifest: ModManifest::from_file(&root.join("mod.toml")).expect("the manifest parses"),
-        root: root.to_path_buf(),
-        profile_index: None,
-    }]
-}
-
-/// The mod's hooks, components, inputs and settings, as a profile with only
-/// this mod builds them.
-fn profile(root: &Path) -> Arc<dyn ModHooks> {
-    let solved = solved(root);
-    let indices = record::sim_mod_indices(&solved);
-    let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-    let components =
-        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-    let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-    let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-    let mut book = rules::RuleBook::defaults();
-    book.apply_mod_toml(&read(&root.join("rules/rtwp.toml")), MOD_ID)
-        .expect("the rules apply");
-    let mods =
-        mod_hooks::hooks_of_full(&book, &modules, &|_, _| None, [5; 32], &inputs, &components)
-            .expect("the modules load")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices));
-    Arc::new(mods)
 }
 
 /// A world that steps on the authority at the default tick rate.
@@ -102,9 +66,15 @@ struct Run {
 
 impl Run {
     /// The crowd fight of `sim::timing::crowd`: 4 players who cannot die
-    /// and 2 hostile Jedi, with the mod loaded when `mods` is given.
-    fn crowd(level: &Level, start: &Snapshot, mods: Option<Arc<dyn ModHooks>>) -> Run {
-        let world = SimWorld::from_snapshot(start, level.clone().with_mods(mods)).expect("world");
+    /// and 2 hostile Jedi, with the built-in Classic mode registered when
+    /// `with_classic` is true.
+    fn crowd(level: &Level, start: &Snapshot, with_classic: bool) -> Run {
+        let level = if with_classic {
+            level.clone().with_combat_modes(classic_registry())
+        } else {
+            level.clone()
+        };
+        let world = SimWorld::from_snapshot(start, level).expect("world");
         Run {
             world,
             tick: start.tick,
@@ -152,14 +122,14 @@ impl Run {
 
 fn switch(active: bool) -> Action {
     Action::SetModMode {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         active,
     }
 }
 
 fn mod_action(tag: u16, payload: Vec<u8>) -> Action {
     Action::Mod {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         tag,
         payload,
     }
@@ -250,49 +220,43 @@ fn blows_since(snapshot: &Snapshot, since: u64) -> usize {
         .count()
 }
 
-/// The manifest declares the switchable combat mode, its 10 zero-time
-/// inputs, its two components and its 6 settings. The mod packs into a
-/// `.kjkmod` and reads back the same. Its rules, its HUD layer and its Rhai
-/// script load. While the mode is off, the loaded mod changes nothing in
-/// the simulation: a crowd fight with the mod runs exactly as without it.
+/// The built-in Classic mode declares the switchable combat mode, its 12
+/// zero-time action inputs, its three components, its 14 settings, its
+/// rulebook defaults, and its built-in HUD layers. While the mode is off,
+/// registering it changes nothing in the simulation: a crowd fight with the
+/// mode registered runs exactly as without it.
 #[test]
 fn manifest_package_and_no_change_while_off() {
-    let root = mod_root();
-    let root = root.as_path();
-    let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
-    assert_eq!(manifest.id, MOD_ID);
-    assert_eq!(
-        manifest.presentation,
-        Some(PresentationSection {
-            anim_driver: AnimDriver::OdysseyNative,
-        })
+    let ui_dir = ui_data_dir();
+    let desc = combat_rtwp::ClassicMode::default().description();
+    assert_eq!(desc.id, MOD_ID);
+    assert_eq!(desc.anim_driver, ModeAnimDriver::OdysseyNative);
+    assert!(
+        desc.switchable
+            && desc.caps.contains(ModeCaps::COMBAT_ACTION)
+            && desc.caps.contains(ModeCaps::COMBAT_AI)
+            && desc.ground_nav
     );
-    let solved = solved(root);
-    let indices = record::sim_mod_indices(&solved);
-    let modes = mod_hooks::resolve_sim_modes(&solved, &indices).expect("sim modes");
-    assert_eq!(modes.len(), 1);
-    let mode = modes[0];
-    assert!(mode.switchable && mode.combat_action() && mode.combat_ai() && mode.ground_nav);
-    let action_inputs: Vec<_> = manifest
+    let action_inputs: Vec<_> = desc
         .inputs
         .iter()
-        .filter(|input| matches!(input.kind, ModInputKind::Action { .. }))
+        .filter(|input| matches!(input.kind, ModeInputKind::Action { .. }))
         .collect();
     assert!(action_inputs.len() >= 10, "expected >= 10 action inputs");
     for input in &action_inputs {
         assert!(
             matches!(
                 input.kind,
-                ModInputKind::Action {
-                    pause_policy: ActionPausePolicy::RunZeroDt,
+                ModeInputKind::Action {
+                    pause_run_zero_dt: true,
                     ..
                 }
             ),
             "{}",
-            input.id
+            input.input_id
         );
     }
-    let settings: BTreeSet<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
+    let settings: BTreeSet<&str> = desc.settings.iter().map(|s| s.key.as_str()).collect();
     for key in [
         "autopause_enemy_sighted",
         "autopause_round_end",
@@ -304,63 +268,36 @@ fn manifest_package_and_no_change_while_off() {
     ] {
         assert!(settings.contains(key), "{key}");
     }
-    let components =
-        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-    let names: Vec<&str> = components.iter().map(|c| c.component_id.as_str()).collect();
+    let names: Vec<&str> = desc
+        .components
+        .iter()
+        .map(|c| c.component_id.as_str())
+        .collect();
     assert_eq!(names, ["rtwp_actor", "rtwp_hud_sync", "rtwp_party"]);
 
-    // The packed mod reads back the same manifest and files.
-    let files: Vec<(String, Vec<u8>)> = MOD_FILES
-        .iter()
-        .map(|file| {
-            let bytes = std::fs::read(root.join(file)).expect("a mod file");
-            (file.to_string(), bytes)
-        })
-        .collect();
-    let packed = KjkmArchive::pack_entries(&files, Compression::Deflate).expect("pack");
-    let path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic_rtwp.kjkmod");
-    std::fs::write(&path, packed).expect("write the package");
-    let package = ModSource::open(&path).expect("open the package");
-    assert_eq!(package.manifest().expect("packed manifest"), manifest);
-    for (file, bytes) in &files {
-        assert_eq!(
-            &package.read_file(file, 1 << 24).expect(file),
-            bytes,
-            "{file}"
-        );
-    }
+    // The rules live in the rulebook defaults.
+    let book = rules::RuleBook::defaults();
+    assert_eq!(book.rtwp.rounds.round_ms, 3000);
+    assert_eq!(book.rtwp.rounds.stagger_ms, 1500);
+    assert_eq!(book.rtwp.pauses.enemy_sighted_pause_m, 30.0);
+    assert_eq!(book.rtwp.rolls.ranged_close_m, 5.0);
+    assert_eq!(book.rtwp.rolls.ranged_close_tsl_m, 5.0);
+    assert_eq!(book.rtwp.rolls.sneak_range_m, 10.0);
+    assert_eq!(book.rtwp.rolls.sneak_facing_deg, 45.0);
+    assert_eq!(book.rtwp.rolls.dodge_cap, 10);
+    assert_eq!(book.rtwp.rolls.bbd_reflect_margin, 6);
 
-    // The rules reach the module's init numbers.
-    let mut book = rules::RuleBook::defaults();
-    let applied = book
-        .apply_mod_toml(&read(&root.join("rules/rtwp.toml")), MOD_ID)
-        .expect("rules");
-    assert_eq!(applied, 61);
-    for (rule, value) in [
-        ("round_ms", 3000.0),
-        ("stagger_ms", 1500.0),
-        ("enemy_sighted_pause_m", 30.0),
-        ("ranged_close_m", 5.0),
-        ("ranged_close_tsl_m", 5.0),
-        ("sneak_range_m", 10.0),
-        ("sneak_facing_deg", 45.0),
-        ("dodge_cap", 10.0),
-        ("bbd_reflect_margin", 6.0),
-    ] {
-        assert_eq!(book.mod_number(MOD_ID, rule), Some(value), "{rule}");
-    }
-
-    // The HUD layer applies to KOTOR's controls and adds the round bar,
+    // The built-in HUD layer applies to KOTOR's controls and adds the round bar,
     // the reticle and the queue count.
     let mut ui_tokens = (**ui::tokens::UiTokens::embedded()).clone();
     ui_tokens
         .apply_override_json(
             MOD_ID,
-            &read(&root.join("ui/tokens.json")),
+            &read(&ui_dir.join("tokens.json")),
             &mut BTreeMap::new(),
             &mut Vec::new(),
         )
-        .expect("the mod's tokens");
+        .expect("the built-in tokens");
     let mut hud_tags: Vec<String> = [
         "LBL_QUEUE0",
         "LBL_QUEUE1",
@@ -404,7 +341,7 @@ fn manifest_package_and_no_change_while_off() {
             .collect(),
         unread: Vec::new(),
     };
-    let layer = root.join("ui/mipc28x6.toml");
+    let layer = ui_dir.join("mipc28x6_tsl.toml");
     let (conflicts, errors) = ui::layout_files::apply_mod_layers(
         &mut gui,
         "mipc28x6",
@@ -490,9 +427,9 @@ fn manifest_package_and_no_change_while_off() {
     assert_eq!(paused_state.text, None);
 
     // If real K1 / TSL game installs are available, apply each game's paired
-    // `ui/mipc28x6.toml` directly to its stock HUD layout and require zero errors.
+    // built-in `mipc28x6` layer directly to its stock HUD layout and require zero errors.
     let discovery = approved_tests::discovery();
-    let k1_layer = approved_tests::workspace().join("mods/kotor-classic-rtwp-k1/ui/mipc28x6.toml");
+    let k1_layer = ui_dir.join("mipc28x6_k1.toml");
     for (game, layout_resref, game_layer) in [
         (vfs::Game::Kotor1, "mipc28x6", k1_layer.as_path()),
         (vfs::Game::Kotor2, "mipc28x6_p", layer.as_path()),
@@ -519,18 +456,10 @@ fn manifest_package_and_no_change_while_off() {
         assert!(stock_errors.is_empty(), "{}: {stock_errors:?}", game.key());
     }
 
-    #[cfg(feature = "script-mods")]
-    script_host::ScriptModule::load(
-        MOD_ID,
-        &read(&root.join("scripts/rtwp_events.rhai")),
-        script_host::ScriptFilter::default(),
-    )
-    .expect("the Rhai script loads");
-
-    // While the mode is off, nothing differs from a game without the mod.
+    // While the mode is off, nothing differs from a game without the mode.
     let (level, start) = sim::timing::crowd(6, true, 0);
-    let mut plain = Run::crowd(&level, &start, None);
-    let mut modded = Run::crowd(&level, &start, Some(profile(root)));
+    let mut plain = Run::crowd(&level, &start, false);
+    let mut modded = Run::crowd(&level, &start, true);
     for _ in 0..300 {
         let tick = plain.tick + 1;
         let expected = plain.step(&TickInput::default()).first_party_hash();
@@ -545,8 +474,6 @@ fn manifest_package_and_no_change_while_off() {
 /// only the queues: no time passes and no character moves.
 #[test]
 fn paused_queue_edits_take_no_time() {
-    let root = mod_root();
-    let root = root.as_path();
     let (level, mut start) = sim::timing::crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -559,7 +486,7 @@ fn paused_queue_edits_take_no_time() {
             s.flags |= sim::combat::sheet::flags::IMMORTAL;
         }
     }
-    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let mut run = Run::crowd(&level, &start, true);
     run.act(switch(true));
     run.idle(5);
     let paused = run.act(Action::Break).clone();
@@ -613,12 +540,9 @@ fn paused_queue_edits_take_no_time() {
 /// goes on exactly as the one it was saved from.
 #[test]
 fn rounds_roll_d20_and_replay_deterministically() {
-    let root = mod_root();
-    let root = root.as_path();
     let (level, start) = sim::timing::crowd(6, true, 0);
-    let mods = profile(root);
-    let mut a = Run::crowd(&level, &start, Some(Arc::clone(&mods)));
-    let mut b = Run::crowd(&level, &start, Some(Arc::clone(&mods)));
+    let mut a = Run::crowd(&level, &start, true);
+    let mut b = Run::crowd(&level, &start, true);
     let switched = a.act(switch(true)).clone();
     b.act(switch(true));
     for _ in 0..400 {
@@ -662,20 +586,38 @@ fn rounds_roll_d20_and_replay_deterministically() {
     }
 
     let saved = a.last.clone();
-    let mut loaded = Run::crowd(&level, &saved, Some(mods));
+    let mut loaded = Run::crowd(&level, &saved, true);
     for _ in 0..200 {
         let tick = a.tick + 1;
         let one = a.idle(1).hash();
         assert_eq!(loaded.idle(1).hash(), one, "tick {tick}");
     }
+
+    // Recording made with Classic mode carries `CMB1`, replays on a level with
+    // Classic mode, and is refused on a level without Classic mode.
+    let mut rec = sim::Recorder::new(60, saved.clone(), a.world.level(), 10, Vec::new());
+    let next = a.idle(1).clone();
+    rec.record(16, &TickInput::default(), &next);
+    let encoded = rec.finish_encoded(&next);
+    let decoded = sim::Recording::decode(&encoded).expect("decode CMB1 recording");
+    assert_eq!(
+        decoded.combat_modes,
+        Some(a.world.level().combat_modes().mode_versions())
+    );
+    assert!(decoded.check_level(a.world.level()).is_ok());
+    let plain_err = decoded
+        .check_level(&level)
+        .expect_err("level without Classic mode must refuse CMB1 recording");
+    assert!(
+        plain_err.contains(MOD_ID),
+        "error should name missing mode: {plain_err}"
+    );
 }
 
 /// A hostile character whose NWScript queue holds an attack fights the
 /// character that the script names, in rounds that come from its script.
 #[test]
 fn script_queue_drives_hostile_rounds() {
-    let root = mod_root();
-    let root = root.as_path();
     let (level, mut start) = sim::timing::crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -688,7 +630,7 @@ fn script_queue_drives_hostile_rounds() {
             s.flags |= sim::combat::sheet::flags::IMMORTAL;
         }
     }
-    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let mut run = Run::crowd(&level, &start, true);
     let (foe, victim) = (hostiles[0], party[3]);
     let mut scripts = run.world.script_state().clone();
     scripts.actions.insert(
@@ -947,10 +889,8 @@ fn classic_hud_cursor_clicks_and_reticle() {
 /// the mode is off and when it is on.
 #[test]
 fn engine_pause_and_retired_toggle_pause_tag() {
-    let root = mod_root();
-    let root = root.as_path();
     let (level, start) = sim::timing::crowd(6, true, 0);
-    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let mut run = Run::crowd(&level, &start, true);
 
     // Retired tag 6 does nothing when mode is off.
     let still_live = run.act(mod_action(TOGGLE_PAUSE, Vec::new()));
@@ -986,10 +926,8 @@ fn engine_pause_and_retired_toggle_pause_tag() {
 /// the module removes its rows and the game's own combat goes on.
 #[test]
 fn live_switch_between_game_combat_and_classic_combat() {
-    let root = mod_root();
-    let root = root.as_path();
     let (level, start) = sim::timing::crowd(6, true, 0);
-    let mut run = Run::crowd(&level, &start, Some(profile(root)));
+    let mut run = Run::crowd(&level, &start, true);
     let fighting = loop {
         let snapshot = run.idle(1).clone();
         if blows_since(&snapshot, start.tick) > 0 {
@@ -999,7 +937,7 @@ fn live_switch_between_game_combat_and_classic_combat() {
     };
 
     let switched = run.act(switch(true)).clone();
-    assert_eq!(switched.active_sim_modes, vec![0]);
+    assert_eq!(switched.active_sim_modes, vec![MOD_INDEX]);
     assert_eq!(hit_points(&switched), hit_points(&fighting));
     assert_eq!(run.rows(COMP_ACTOR), 6);
     assert_eq!(run.rows(COMP_HUD), 6);
@@ -1043,8 +981,7 @@ fn live_switch_between_game_combat_and_classic_combat() {
 /// Sighted pause itself is tested with R15.
 #[test]
 fn queued_attack_runs_to_a_far_target() {
-    let root = mod_root();
-    let (mut run, player, hostiles) = approach_run(&root, &[[6.0, -10.0, 0.0]]);
+    let (mut run, player, hostiles) = approach_run(&[[6.0, -10.0, 0.0]]);
     let sith = hostiles[0];
     let start = run
         .act(mod_action(QUEUE_PUSH, attack(sith.0, None)))
@@ -1080,9 +1017,8 @@ fn queued_attack_runs_to_a_far_target() {
 /// by hand, the player covers at least 3 m.
 #[test]
 fn queued_attack_runs_on_with_the_pause_rules_on() {
-    let root = mod_root();
     let soldiers = [[6.0, -10.0, 0.0], [7.0, -8.0, 0.0], [7.0, -12.0, 0.0]];
-    let (mut run, player, hostiles) = approach_run(&root, &soldiers);
+    let (mut run, player, hostiles) = approach_run(&soldiers);
     assert_eq!(hostiles.len(), soldiers.len());
     let start = run
         .act(mod_action(QUEUE_PUSH, attack(hostiles[0].0, None)))
@@ -1117,7 +1053,7 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// The open arena of R14 with the mod switched on. The player is a Jedi
 /// with a lightsaber at (-15, -10), and a hostile soldier stands at each
 /// point of `soldiers`. Returns the run, the player, and the soldiers.
-fn approach_run(root: &Path, soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) {
+fn approach_run(soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) {
     use sim::combat::sheet::{Sheet, factions};
     use sim::module::{ObjectData, Placement, Repute, Spot};
 
@@ -1136,7 +1072,7 @@ fn approach_run(root: &Path, soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) 
     data.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
     let level = Level::arena()
         .with_module(data)
-        .with_mods(Some(profile(root)));
+        .with_combat_modes(classic_registry());
     let config = sim::WorldConfig {
         sheet: Sheet::dev_jedi(),
         ..sim::WorldConfig::one_seat()
@@ -1161,8 +1097,6 @@ fn approach_run(root: &Path, soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) 
 /// door, clears the queue, and never fires Enemy Sighted or Target Defeated.
 #[test]
 fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
-    let root = mod_root();
-    let root = root.as_path();
     let ground = sim::determinism::proving_ground();
     let mut data = (**ground.module().expect("proving ground module")).clone();
     // Configure the proving ground's real door (index 0, with collision brush)
@@ -1193,7 +1127,9 @@ fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
         position: [door_pos[0] - 1.5, door_pos[1], door_pos[2]],
         yaw: 0.0,
     };
-    let level = ground.with_module(data).with_mods(Some(profile(root)));
+    let level = ground
+        .with_module(data)
+        .with_combat_modes(classic_registry());
     let config = sim::WorldConfig {
         sheet: sim::combat::sheet::Sheet::dev_jedi(),
         ..sim::WorldConfig::one_seat()

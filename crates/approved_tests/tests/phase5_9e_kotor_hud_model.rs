@@ -20,7 +20,7 @@ use mod_abi::kotor_hud::{
     use_consumable_flags,
 };
 use mod_abi::sim_v7::{SimCmdLayMine, SimCmdSwitchWeaponSet, consumable_kind, lay_mine_flags};
-use record::{HudSlotKind, ModManifest};
+use record::ModManifest;
 use script_ncs::catalog::Catalog as ScriptCatalog;
 use sim::action::Action;
 use sim::combat::sheet::{Sheet, Weapon, skills};
@@ -78,56 +78,57 @@ fn make_item(template: &str, holder: u32, slot: Option<u8>, stack: u16) -> Item 
     }
 }
 
-/// 1. K1 (4-slot) and TSL (6-slot) bar layouts declared in `mod.toml` `[client].hud_slots`.
+/// 1. K1 (4-slot) and TSL (6-slot) bar layouts declared by `ClassicMode::description`.
 #[test]
 fn k1_and_tsl_bar_layouts_declared_in_manifests() {
-    let ws = approved_tests::workspace();
-    let k1 = ModManifest::from_file(&ws.join("mods/kotor-classic-rtwp-k1/mod.toml"))
-        .expect("K1 manifest parses");
-    let tsl = ModManifest::from_file(&ws.join("mods/kotor-classic-rtwp/mod.toml"))
-        .expect("TSL manifest parses");
+    use combat_api::{CombatMode, ModeHudSlot};
 
-    assert_eq!(k1.client_hud_slots.as_slice(), HudSlotKind::K1_DEFAULT);
-    assert_eq!(k1.client_hud_slots.len(), 4);
+    let desc = combat_rtwp::ClassicMode::default().description();
+    assert_eq!(desc.hud_slots_k1.as_slice(), ModeHudSlot::K1_DEFAULT);
+    assert_eq!(desc.hud_slots_k1.len(), 4);
     assert_eq!(
-        k1.client_hud_slots,
+        desc.hud_slots_k1,
         vec![
-            HudSlotKind::ForcePowers,
-            HudSlotKind::Medpacs,
-            HudSlotKind::StimsAndShields,
-            HudSlotKind::Mines,
+            ModeHudSlot::ForcePowers,
+            ModeHudSlot::Medpacs,
+            ModeHudSlot::StimsAndShields,
+            ModeHudSlot::Mines,
         ]
     );
 
-    assert_eq!(tsl.client_hud_slots.as_slice(), HudSlotKind::TSL_DEFAULT);
-    assert_eq!(tsl.client_hud_slots.len(), 6);
+    assert_eq!(desc.hud_slots_tsl.as_slice(), ModeHudSlot::TSL_DEFAULT);
+    assert_eq!(desc.hud_slots_tsl.len(), 6);
     assert_eq!(
-        tsl.client_hud_slots,
+        desc.hud_slots_tsl,
         vec![
-            HudSlotKind::ForcePowers,
-            HudSlotKind::Medpacs,
-            HudSlotKind::Stims,
-            HudSlotKind::Shields,
-            HudSlotKind::GrenadesAndMines,
-            HudSlotKind::Forms,
+            ModeHudSlot::ForcePowers,
+            ModeHudSlot::Medpacs,
+            ModeHudSlot::Stims,
+            ModeHudSlot::Shields,
+            ModeHudSlot::GrenadesAndMines,
+            ModeHudSlot::Forms,
         ]
     );
 
     // K1 swap_weapons has neither default_key nor default_gamepad; TSL keeps KeyB + Y.
-    let k1_swap = k1
-        .inputs
+    let mut k1_inputs = session::mod_hooks::ModInputs::default();
+    k1_inputs.merge_combat_modes(&classic_mock::classic_registry(), false);
+    let k1_swap = k1_inputs
+        .entries
         .iter()
-        .find(|i| i.id == "swap_weapons")
+        .find(|i| i.input_id == "swap_weapons")
         .expect("k1 swap input");
-    assert_eq!(k1_swap.default_key, "");
+    assert_eq!(k1_swap.default_key, None);
     assert_eq!(k1_swap.default_gamepad, None);
 
-    let tsl_swap = tsl
-        .inputs
+    let mut tsl_inputs = session::mod_hooks::ModInputs::default();
+    tsl_inputs.merge_combat_modes(&classic_mock::classic_registry(), true);
+    let tsl_swap = tsl_inputs
+        .entries
         .iter()
-        .find(|i| i.id == "swap_weapons")
+        .find(|i| i.input_id == "swap_weapons")
         .expect("tsl swap input");
-    assert_eq!(tsl_swap.default_key, "KeyB");
+    assert_eq!(tsl_swap.default_key.as_deref(), Some("KeyB"));
     assert_eq!(tsl_swap.default_gamepad.as_deref(), Some("Y"));
 
     // Invalid slot name is rejected.
@@ -909,38 +910,8 @@ mod wasm_tests {
     /// the pause break and joins the Classic mod's queue in the same step!
     #[test]
     fn inventory_use_item_routes_through_classic_mod_and_queues_while_paused() {
-        let k1_root = k1_mod_root();
-        let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&k1_root.join("mod.toml")).expect("k1 manifest"),
-            root: k1_root.clone(),
-            profile_index: None,
-        }];
-        let indices = record::sim_mod_indices(&solved);
-        let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-        let components =
-            mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-        let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-        let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-        let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(k1_root.join("rules/rtwp.toml")).expect("rules"),
-            MOD_ID,
-        )
-        .expect("apply rules");
-        let compiled: Arc<dyn ModHooks> = Arc::new(
-            mod_hooks::hooks_of_full(
-                &book,
-                &modules,
-                &|_, _| None,
-                [0xE1; 32],
-                &inputs,
-                &components,
-            )
-            .expect("hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-        );
-        let level = weapon_swap_level("k1", Some(compiled));
+        let classic_modes = classic_mock::classic_registry();
+        let level = weapon_swap_level("k1", None).with_combat_modes(classic_modes);
 
         let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("sim world");
         let pc = seat_body_in(&world.snapshot(), Seat(0));
@@ -967,7 +938,7 @@ mod wasm_tests {
         world.set_script_state(state);
 
         // Enable Classic mode.
-        step_at(&mut world, 1, &set_mode(0, true));
+        step_at(&mut world, 1, &set_mode(combat_rtwp::MOD_INDEX, true));
         assert!(world.active_sim_modes().replaced(ModeCaps::ITEMS_COMBAT));
 
         // Pause the world!
@@ -977,12 +948,16 @@ mod wasm_tests {
         // Turn off free_item_per_round so Action::UseItem queues a round slot
         // while paused (verifiable in the EXACT same paused step!), and turn off
         // enemy-sighted autopause so unpausing lets the round run to completion.
-        world
-            .mod_settings_mut()
-            .set(0, "free_item_per_round", SimSettingValue::Bool(false));
-        world
-            .mod_settings_mut()
-            .set(0, "autopause_enemy_sighted", SimSettingValue::Bool(false));
+        world.mod_settings_mut().set(
+            u32::from(combat_rtwp::MOD_INDEX),
+            "free_item_per_round",
+            SimSettingValue::Bool(false),
+        );
+        world.mod_settings_mut().set(
+            u32::from(combat_rtwp::MOD_INDEX),
+            "autopause_enemy_sighted",
+            SimSettingValue::Bool(false),
+        );
 
         // Send Action::UseItem for the Advanced Medpac (adv_id) while paused!
         step_at(
@@ -1005,7 +980,7 @@ mod wasm_tests {
         // Check `rtwp_actor` row on `pc` immediately after the paused step!
         let table_idx = world
             .mod_components()
-            .index_of(0, 0)
+            .index_of(u32::from(combat_rtwp::MOD_INDEX), 0)
             .expect("rtwp_actor table");
         let actor_row = world
             .mod_components()

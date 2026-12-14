@@ -122,22 +122,23 @@ impl Plugin for HudPlugin {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
             crate::net_graph::NetGraphPlugin,
-            crate::rtwp::RtwpPlugin,
             crate::scripted_input::ScriptedInputPlugin,
-        ))
-        .init_resource::<crate::progress::Told>()
-        .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
-        .add_systems(
-            Update,
-            (
-                follow,
-                show.after(crate::combat_modes::ModesPublished)
-                    .before(console::ConsoleQueue),
-                crate::progress::marks.after(show),
-            )
-                .run_if(resource_exists::<Hud>)
-                .before(crate::ui_view::Stepped),
-        );
+        ));
+        #[cfg(feature = "combat-rtwp")]
+        app.add_plugins(crate::rtwp::RtwpPlugin);
+        app.init_resource::<crate::progress::Told>()
+            .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
+            .add_systems(
+                Update,
+                (
+                    follow,
+                    show.after(crate::combat_modes::ModesPublished)
+                        .before(console::ConsoleQueue),
+                    crate::progress::marks.after(show),
+                )
+                    .run_if(resource_exists::<Hud>)
+                    .before(crate::ui_view::Stepped),
+            );
     }
 }
 
@@ -1002,7 +1003,7 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut hud_model, hud_layouts): (
+    #[cfg(feature = "combat-rtwp")] (mut hud_model, hud_layouts): (
         ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
         Option<Res<crate::rtwp::kotor_hud_model::KotorHudLayouts>>,
     ),
@@ -1257,6 +1258,7 @@ fn show(
                 prompts.label(Action::DuelAltAttack),
             ),
         );
+        #[cfg(feature = "combat-rtwp")]
         let classic_bar = if ui::screens::hud::classic(&ui.vm) {
             let tsl = (swap.as_ref())
                 .and_then(|swap| swap.level.module())
@@ -1281,6 +1283,8 @@ fn show(
             hud_model.active = false;
             Vec::new()
         };
+        #[cfg(not(feature = "combat-rtwp"))]
+        let classic_bar = Vec::new();
         let game = if swap
             .as_ref()
             .and_then(|swap| swap.level.module())

@@ -160,7 +160,7 @@ pub(super) fn unknown_tags() -> Vec<Check> {
 /// "Paused" does not. In a game with two players, only the break's "Paused
 /// by player 2" shows. Without the mode, the break's "Paused" shows alone.
 pub(super) fn one_top_banner() -> Vec<Check> {
-    const MODE: &str = "kjk.kotor.classic_rtwp";
+    const MODE: &str = "test.classic_mode";
     let mut label = button("LBL_CMBTMODEMSG", [219, 4, 314, 36], b"");
     label.own.bind_text = Some(format!("mod:{MODE}:banner"));
     label.own.bind_visible = Some(format!("mod:{MODE}:banner_on"));

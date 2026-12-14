@@ -38,6 +38,8 @@ fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 blake3.workspace = true
+combat_rtwp = { workspace = true, optional = true }
+combat_rtwp_types = { workspace = true, optional = true }
 lz4_flex.workspace = true
 commands.workspace = true
 console.workspace = true
@@ -74,10 +76,12 @@ sha2 = { version = "0.10", optional = true }
 embed-resource = "3.0.12"
 
 [features]
-default = ["checks", "steam", "wasm-mods"]
+default = ["checks", "combat-rtwp", "steam", "wasm-mods"]
 # Headless playthrough and campaign chain verification (`kjk chain`,
 # `kjk playthrough`) without compiling the layers' probe code.
 checks = ["game/checks"]
+# Built-in Classic KOTOR combat mode (`combat_rtwp` and `game/combat-rtwp`).
+combat-rtwp = ["dep:combat_rtwp", "dep:combat_rtwp_types", "game/combat-rtwp"]
 # The verbs that check and measure rather than play (`kjk sim`, `kjk
 # collision`, `kjk combat`, ...; `src/verbs.rs`) and the probes they run,
 # the game's and the layers' (`game/probes`). `--no-default-features`

@@ -459,6 +459,13 @@ pub fn wire_probes() -> Probes {
             nonce: 11,
             refusal: Refusal::InUse,
         },
+        Handshake::Deny {
+            nonce: 11,
+            refusal: Refusal::CombatModes {
+                host: vec![("test.mode".to_string(), "0.2.0".to_string())],
+                here: Vec::new(),
+            },
+        },
     ];
     let sizes: Vec<(usize, bool)> = packets
         .iter()
@@ -833,6 +840,7 @@ fn host_credentials() -> Credentials {
     Credentials {
         build: "0192afa".to_string(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
@@ -1529,6 +1537,7 @@ pub fn handshake() -> Probes {
     let largest = Credentials {
         build: "b".repeat(MAX_TEXT),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         name: "n".repeat(MAX_TEXT),
         reconnect: Some(u64::MAX),
@@ -1611,6 +1620,7 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::ClientMods { .. } => "client mods",
         Refusal::RulesEdition { .. } => "rules edition",
         Refusal::SyncUnavailable => "sync unavailable",
+        Refusal::CombatModes { .. } => "combat modes",
     }
 }
 

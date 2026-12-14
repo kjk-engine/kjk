@@ -10,6 +10,7 @@ pub mod rows;
 pub use actions::{
     CLICK_MOVE_LEN, ClassicAction, QUEUE_PUSH_LEN, QueuePush, SET_TARGET_LEN, USE_CONSUMABLE_LEN,
     USE_FEAT_LEN, USE_POWER_LEN, UseConsumable, UseFeat, UsePower, tag, use_consumable_flags,
+    view_tag,
 };
 pub use rows::{
     ACTOR_BYTES, ACTOR_BYTES_V1, ActorState, Blow, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD,

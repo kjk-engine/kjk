@@ -36,6 +36,17 @@ pub use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, Tic
 pub use vfs::Game;
 
 pub const MOD_ID: &str = combat_rtwp::MOD_ID;
+pub const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
+
+/// Builds a [`sim::CombatModeRegistry`] containing the built-in Classic KOTOR
+/// combat mode at its reserved index (`combat_rtwp::MOD_INDEX`).
+pub fn classic_registry() -> sim::CombatModeRegistry {
+    let mut builder = sim::CombatModeRegistry::builder();
+    let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+    });
+    builder.build()
+}
 
 pub const K1: u8 = 0;
 pub const TSL: u8 = 1;
@@ -46,29 +57,14 @@ pub const TAG_USE_POWER: u16 = 9;
 pub const TAG_USE_FEAT: u16 = 10;
 pub const TAG_MINE_SIGHTED: u16 = 11;
 
-pub const MOD_FILES: [&str; 6] = [
-    "mod.toml",
-    "rules/rtwp.toml",
-    "text/strings.toml",
-    "ui/mipc28x6.toml",
-    "ui/tokens.json",
-    "scripts/rtwp_events.rhai",
-];
-
-pub fn tsl_mod_root() -> PathBuf {
-    approved_tests::workspace().join("mods/kotor-classic-rtwp")
-}
-
-pub fn k1_mod_root() -> PathBuf {
-    approved_tests::workspace().join("mods/kotor-classic-rtwp-k1")
+pub fn ui_data_dir() -> PathBuf {
+    approved_tests::workspace().join("crates/game/src/rtwp/ui_data")
 }
 
 pub struct SimGuest(pub ClassicMode);
 
 pub fn load_sim_guest() -> SimGuest {
-    SimGuest(ClassicMode::from_numbers(&[
-        3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
-    ]))
+    SimGuest(ClassicMode::from_rule_book(&rules::RuleBook::defaults()))
 }
 
 #[derive(Clone)]

@@ -53,6 +53,8 @@ pub struct Installer {
     links: bool,
     /// Optional `--bake <folder>` override for module scenes.
     bake_folder: Option<std::path::PathBuf>,
+    /// Native combat modes attached to every level planned by this installer.
+    combat_modes: sim::CombatModeRegistry,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -330,7 +332,21 @@ impl Installer {
             areas,
             links: false,
             bake_folder: None,
+            combat_modes: sim::CombatModeRegistry::new(),
         })
+    }
+
+    /// Attaches `combat_modes` to every level planned by this installer.
+    pub fn with_combat_modes(self, combat_modes: sim::CombatModeRegistry) -> Self {
+        Installer {
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// Native combat modes attached to levels planned by this installer.
+    pub fn combat_modes(&self) -> &sim::CombatModeRegistry {
+        &self.combat_modes
     }
 
     /// Sets an explicit `--bake <folder>` override for scenes loaded by this
@@ -455,7 +471,11 @@ impl Installer {
             &|_| {},
         )
         .map_err(|error| error.to_string())?;
-        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        plan.level = plan
+            .level
+            .clone()
+            .with_mods(self.install.mods()?)
+            .with_combat_modes(self.combat_modes.clone());
         Ok(plan)
     }
 
@@ -501,7 +521,11 @@ impl Installer {
             ((plan, plan_ms), scene)
         });
         let mut plan = plan.map_err(|error| error.to_string())?;
-        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        plan.level = plan
+            .level
+            .clone()
+            .with_mods(self.install.mods()?)
+            .with_combat_modes(self.combat_modes.clone());
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;

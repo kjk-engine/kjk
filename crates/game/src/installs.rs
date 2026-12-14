@@ -93,14 +93,28 @@ fn default_vpatch_store() -> store::Store {
 /// instead so `F7` seamlessly cross-fades between `OdysseyNative` and
 /// `JaHybrid` when Jedi Academy assets are installed.
 pub fn presentation_odyssey_driver(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
-    loaded.is_some_and(|loaded| {
-        loaded.solved_mods.iter().any(|solved| {
-            let switchable = solved.manifest.sim.as_ref().is_some_and(|s| s.switchable);
-            !switchable
-                && solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
-                    == Some(record::AnimDriver::OdysseyNative)
+    presentation_odyssey_driver_with_modes(loaded, &sim::CombatModeRegistry::new())
+}
+
+/// Like [`presentation_odyssey_driver`], also checking built-in native combat
+/// modes in `combat_modes`.
+pub fn presentation_odyssey_driver_with_modes(
+    loaded: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+) -> bool {
+    let from_modes = combat_modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        !desc.switchable && desc.anim_driver == sim::hooks::ModeAnimDriver::OdysseyNative
+    });
+    from_modes
+        || loaded.is_some_and(|loaded| {
+            loaded.solved_mods.iter().any(|solved| {
+                let switchable = solved.manifest.sim.as_ref().is_some_and(|s| s.switchable);
+                !switchable
+                    && solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                        == Some(record::AnimDriver::OdysseyNative)
+            })
         })
-    })
 }
 
 /// Whether `loaded` requests Odyssey-native animation (either via
@@ -108,14 +122,28 @@ pub fn presentation_odyssey_driver(loaded: Option<&crate::profile::LoadedProfile
 /// "ground_nav"`). Such a profile boots without Jedi Academy installed
 /// (`play::load_for`, `session::odyssey_anim::JaAssets`).
 pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
-    loaded.is_some_and(|loaded| {
-        loaded.solved_mods.iter().any(|solved| {
-            solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
-                == Some(record::AnimDriver::OdysseyNative)
-                || solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
-                    == Some(record::LocomotionMode::GroundNav)
+    odyssey_native_with_modes(loaded, &sim::CombatModeRegistry::new())
+}
+
+/// Like [`odyssey_native_profile`], also checking built-in native combat modes
+/// in `combat_modes`.
+pub fn odyssey_native_with_modes(
+    loaded: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+) -> bool {
+    let from_modes = combat_modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        desc.anim_driver == sim::hooks::ModeAnimDriver::OdysseyNative || desc.ground_nav
+    });
+    from_modes
+        || loaded.is_some_and(|loaded| {
+            loaded.solved_mods.iter().any(|solved| {
+                solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                    == Some(record::AnimDriver::OdysseyNative)
+                    || solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
+                        == Some(record::LocomotionMode::GroundNav)
+            })
         })
-    })
 }
 
 /// Whether Jedi Academy assets are required for `loaded`: `true` whenever an
@@ -123,13 +151,22 @@ pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) ->
 /// when the profile does not operate in Odyssey-native mode
 /// ([`odyssey_native_profile`]).
 pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    ja_required_with_modes(loaded, &sim::CombatModeRegistry::new())
+}
+
+/// Like [`ja_required_for_profile`], also checking built-in native combat modes
+/// in `combat_modes`.
+pub fn ja_required_with_modes(
+    loaded: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+) -> bool {
     let needs_ja_assets = loaded.is_some_and(|loaded| {
         loaded
             .solved_mods
             .iter()
             .any(|solved| solved.manifest.capabilities.ja_assets)
     });
-    needs_ja_assets || !odyssey_native_profile(loaded)
+    needs_ja_assets || !odyssey_native_with_modes(loaded, combat_modes)
 }
 
 /// Refuses a profile whose active mods declare `ja_assets` when Jedi Academy

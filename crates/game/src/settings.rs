@@ -1313,6 +1313,9 @@ pub struct Settings {
     /// The saber rules held for this run (`HELD_RULES`), until the options
     /// change them.
     held_rules: Option<SaberRules>,
+    /// The combat mode held for this run (`HELD_COMBAT_MODE`), until the
+    /// options change it.
+    held_combat_mode: Option<String>,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -1550,6 +1553,16 @@ static HELD_RULES: std::sync::OnceLock<SaberRules> = std::sync::OnceLock::new();
 /// settings are first read.
 pub fn hold_saber_rules(rules: SaberRules) {
     let _ = HELD_RULES.set(rules);
+}
+
+/// The combat mode `kjk play --combat-mode` holds for its run over the
+/// setting, unsaved, until the options change it.
+static HELD_COMBAT_MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Holds `mode` for this run over the `game.combat_mode` setting
+/// (`HELD_COMBAT_MODE`); call before settings are first read.
+pub fn hold_combat_mode(mode: String) {
+    let _ = HELD_COMBAT_MODE.set(mode);
 }
 
 /// Whether Movie Duels is installed beside Jedi Academy with its
@@ -2014,6 +2027,7 @@ impl Settings {
             values: Settings::default_values(),
             path: None,
             held_rules: HELD_RULES.get().copied(),
+            held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
         }
     }
 
@@ -2155,6 +2169,7 @@ impl Settings {
             values: self.values.clone(),
             path: None,
             held_rules: None,
+            held_combat_mode: None,
         };
         let named = self.value("display.preset").unwrap_or("custom");
         !preset.apply_graphics_preset(named)
@@ -2408,6 +2423,9 @@ impl Settings {
                 if keys.contains(&SABER_RULES) {
                     self.held_rules = None;
                 }
+                if keys.contains(&ui::screens::combat_options::COMBAT_MODE_KEY) {
+                    self.held_combat_mode = None;
+                }
                 for name in &keys {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
@@ -2455,6 +2473,9 @@ impl Settings {
             (name, value) => {
                 if name == SABER_RULES {
                     self.held_rules = None;
+                }
+                if name == ui::screens::combat_options::COMBAT_MODE_KEY {
+                    self.held_combat_mode = None;
                 }
                 self.values.insert(name.to_string(), value.to_string());
                 if BUNDLED_GRAPHICS_KEYS.contains(&name) {
@@ -2698,6 +2719,12 @@ impl Settings {
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
             shown.insert(SABER_RULES_HELD.into(), "true".into());
+        }
+        if let Some(mode) = &self.held_combat_mode {
+            shown.insert(
+                ui::screens::combat_options::COMBAT_MODE_KEY.into(),
+                mode.clone(),
+            );
         }
         shown
     }

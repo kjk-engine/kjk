@@ -738,6 +738,7 @@ impl Pair {
         let credentials = |name: &str| net::handshake::Credentials {
             build: "phase5-1".into(),
             rules_edition: 0,
+            combat_modes: Vec::new(),
             sync_capable: false,
             games: Vec::new(),
             name: name.into(),

@@ -1201,67 +1201,41 @@ fn detailed_combat_log_formatting_via_session_formatter() {
 
 #[test]
 fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
-    let ws = approved_tests::workspace();
-    let tsl_root = tsl_mod_root();
-    let k1_root = k1_mod_root();
+    use combat_api::CombatMode;
 
-    // 1. Verify neither package carries WASM crate folders.
-    assert!(!ws.join("mods/kotor-classic-rtwp/wasm").exists());
-    assert!(!ws.join("mods/kotor-classic-rtwp/view_wasm").exists());
-    assert!(!ws.join("mods/kotor-classic-rtwp-k1/wasm").exists());
-    assert!(!ws.join("mods/kotor-classic-rtwp-k1/view_wasm").exists());
+    let ui_dir = ui_data_dir();
 
-    // 2. Both manifests parse cleanly, declare all 7 autopause settings, and pack into `.kjkmod`.
-    let tsl_manifest = ModManifest::from_file(&tsl_root.join("mod.toml")).expect("TSL manifest");
-    let k1_manifest = ModManifest::from_file(&k1_root.join("mod.toml")).expect("K1 manifest");
-    assert_eq!(tsl_manifest.id, MOD_ID);
-    assert_eq!(k1_manifest.id, MOD_ID);
-    assert_eq!(tsl_manifest.game, Game::Kotor2);
-    assert_eq!(k1_manifest.game, Game::Kotor1);
-    for manifest in [&tsl_manifest, &k1_manifest] {
-        let keys: BTreeSet<&str> = manifest.settings.iter().map(|s| s.key.as_str()).collect();
-        for key in [
-            "autopause_enemy_sighted",
-            "autopause_party_down",
-            "autopause_round_end",
-            "autopause_mine_sighted",
-            "autopause_target_defeated",
-            "autopause_weapon_ineffective",
-            "autopause_party_injured",
-            "crit_stun_dc_base",
-        ] {
-            assert!(keys.contains(key), "missing setting {key}");
-        }
+    // 1. ClassicMode declares all 7+ autopause settings and K1/TSL HUD layouts.
+    let desc = combat_rtwp::ClassicMode::default().description();
+    assert_eq!(desc.id, MOD_ID);
+    let keys: BTreeSet<&str> = desc.settings.iter().map(|s| s.key.as_str()).collect();
+    for key in [
+        "autopause_enemy_sighted",
+        "autopause_party_down",
+        "autopause_round_end",
+        "autopause_mine_sighted",
+        "autopause_target_defeated",
+        "autopause_weapon_ineffective",
+        "autopause_party_injured",
+        "crit_stun_dc_base",
+    ] {
+        assert!(keys.contains(key), "missing setting {key}");
     }
-    // Verify K1 `.kjkmod` roundtrips cleanly.
-    let k1_files: Vec<(String, Vec<u8>)> = MOD_FILES
-        .iter()
-        .map(|f| (f.to_string(), std::fs::read(k1_root.join(f)).expect("read")))
-        .collect();
-    let packed = KjkmArchive::pack_entries(&k1_files, Compression::Deflate).expect("pack k1");
-    let k1_pkg_path = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic_rtwp_k1.kjkmod");
-    std::fs::write(&k1_pkg_path, packed).expect("write k1 pkg");
-    let k1_pkg = ModSource::open(&k1_pkg_path).expect("open k1 pkg");
-    assert_eq!(k1_pkg.manifest().expect("k1 packed manifest"), k1_manifest);
 
-    // 3. Apply K1 3-slot and TSL 6-slot HUD layers directly to real stock game installs if present.
+    // 2. Apply built-in K1 4-slot and TSL 6-slot HUD layers directly to real stock game installs if present.
     let discovery = approved_tests::discovery();
     let mut ui_tokens = (**ui::tokens::UiTokens::embedded()).clone();
     ui_tokens
         .apply_override_json(
             MOD_ID,
-            &std::fs::read_to_string(tsl_root.join("ui/tokens.json")).expect("tokens"),
+            &std::fs::read_to_string(ui_dir.join("tokens.json")).expect("tokens"),
             &mut BTreeMap::new(),
             &mut Vec::new(),
         )
         .expect("tokens apply");
     for (game, layout_resref, layer_path) in [
-        (Game::Kotor1, "mipc28x6", k1_root.join("ui/mipc28x6.toml")),
-        (
-            Game::Kotor2,
-            "mipc28x6_p",
-            tsl_root.join("ui/mipc28x6.toml"),
-        ),
+        (Game::Kotor1, "mipc28x6", ui_dir.join("mipc28x6_k1.toml")),
+        (Game::Kotor2, "mipc28x6_p", ui_dir.join("mipc28x6_tsl.toml")),
     ] {
         if discovery.get(game).is_none() {
             continue;
@@ -1525,31 +1499,6 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
 
 #[test]
 fn determinism_save_load_and_live_mid_combat_switch() {
-    let tsl_root = tsl_mod_root();
-    let solved = vec![SolvedMod {
-        manifest: ModManifest::from_file(&tsl_root.join("mod.toml")).expect("manifest"),
-        root: tsl_root.clone(),
-        profile_index: None,
-    }];
-    let indices = record::sim_mod_indices(&solved);
-    let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-    let components =
-        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-    let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-    let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-    let mut book = rules::RuleBook::defaults();
-    book.apply_mod_toml(
-        &std::fs::read_to_string(tsl_root.join("rules/rtwp.toml")).expect("rules"),
-        MOD_ID,
-    )
-    .expect("apply rules");
-    let mods: Arc<dyn ModHooks> = Arc::new(
-        mod_hooks::hooks_of_full(&book, &modules, &|_, _| None, [9; 32], &inputs, &components)
-            .expect("hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-    );
-
     let step_one =
         |world: &mut SimWorld, tick: &mut u64, last: &mut Snapshot, act: Option<Action>| {
             *tick += 1;
@@ -1564,16 +1513,15 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         };
 
     let (level, start): (Level, Snapshot) = sim::timing::crowd(6, true, 0);
-    let mut wa = SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&mods))))
-        .expect("wa");
-    let mut wb = SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&mods))))
-        .expect("wb");
+    let level = level.with_combat_modes(classic_registry());
+    let mut wa = SimWorld::from_snapshot(&start, level.clone()).expect("wa");
+    let mut wb = SimWorld::from_snapshot(&start, level.clone()).expect("wb");
     let (mut ta, mut tb) = (start.tick, start.tick);
     let (mut la, mut lb) = (start.clone(), start.clone());
 
     // Live switch into RTwP mid-fight and verify twin runs stay bit-identical.
     let on = Action::SetModMode {
-        mod_index: 0,
+        mod_index: MOD_INDEX,
         active: true,
     };
     step_one(&mut wa, &mut ta, &mut la, Some(on.clone()));
@@ -1596,8 +1544,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         step_one(&mut wa, &mut ta, &mut la, None);
     }
     let saved = la.clone();
-    let mut restored =
-        SimWorld::from_snapshot(&saved, level.clone().with_mods(Some(mods))).expect("restored");
+    let mut restored = SimWorld::from_snapshot(&saved, level.clone()).expect("restored");
     let mut tr = saved.tick;
     let mut lr = saved;
     for _ in 0..150 {
@@ -1617,7 +1564,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
         &mut ta,
         &mut la,
         Some(Action::SetModMode {
-            mod_index: 0,
+            mod_index: MOD_INDEX,
             active: false,
         }),
     );

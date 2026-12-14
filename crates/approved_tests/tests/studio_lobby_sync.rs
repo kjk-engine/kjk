@@ -424,6 +424,7 @@ fn studio_mod_syncs_in_lobby() {
     let host_creds = Credentials {
         build: "studio-sha".to_string(),
         rules_edition: rules::EDITION,
+        combat_modes: Vec::new(),
         sync_capable: true,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
@@ -440,6 +441,7 @@ fn studio_mod_syncs_in_lobby() {
     let guest_creds = Credentials {
         build: "studio-sha".to_string(),
         rules_edition: rules::EDITION,
+        combat_modes: Vec::new(),
         sync_capable: true,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
@@ -774,6 +776,7 @@ fn copied_room_never_synced() {
     let host_creds = Credentials {
         build: "sha".to_string(),
         rules_edition: rules::EDITION,
+        combat_modes: Vec::new(),
         sync_capable: true,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
@@ -790,6 +793,7 @@ fn copied_room_never_synced() {
     let peer_creds = Credentials {
         build: "sha".to_string(),
         rules_edition: rules::EDITION,
+        combat_modes: Vec::new(),
         sync_capable: true,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
@@ -851,6 +855,7 @@ mod rig {
         Credentials {
             build: "studio-rig-sha".to_string(),
             rules_edition,
+            combat_modes: Vec::new(),
             sync_capable: true,
             games: vec![GameFingerprint {
                 game: install.game.key().to_string(),

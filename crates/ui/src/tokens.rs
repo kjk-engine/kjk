@@ -46,6 +46,18 @@ pub struct TokenDiagnostic {
     pub winner_mod: String,
 }
 
+/// Result of layering built-in mode tokens and VFS mod `ui/tokens.json` files
+/// over the embedded default tokens.
+#[derive(Debug, Clone)]
+pub struct LayeredTokens {
+    pub tokens: Arc<UiTokens>,
+    pub owners: BTreeMap<String, String>,
+    pub diagnostics: Vec<TokenDiagnostic>,
+    pub errors: Vec<String>,
+    /// True only when at least one VFS mod overlay applied tokens.
+    pub from_vfs: bool,
+}
+
 /// Runtime UI design tokens owned by `GuiAssets` (defaulting to
 /// [`UiTokens::embedded`]).
 #[derive(Debug, Clone, PartialEq)]
@@ -376,21 +388,62 @@ impl UiTokens {
         Vec<TokenDiagnostic>,
         Vec<String>,
     ) {
-        if resolver.overlay_dirs.is_empty() {
-            return (
-                Arc::clone(Self::embedded()),
-                BTreeMap::new(),
-                Vec::new(),
-                Vec::new(),
-            );
+        let layered = Self::layer_from_vfs_with_builtins(resolver, &[]);
+        (
+            layered.tokens,
+            layered.owners,
+            layered.diagnostics,
+            layered.errors,
+        )
+    }
+
+    /// Layers built-in mode `tokens.json` overlays (such as Classic combat) and
+    /// then enabled VFS mod `ui/tokens.json` overlays onto embedded defaults.
+    ///
+    /// Any VFS overlay whose mod id matches a built-in layer is skipped so
+    /// transitional profiles do not duplicate or conflict with built-in tokens.
+    pub fn layer_from_vfs_with_builtins(
+        resolver: &vfs::resolver::Resolver,
+        builtins: &[(&str, &str)],
+    ) -> LayeredTokens {
+        if resolver.overlay_dirs.is_empty() && builtins.is_empty() {
+            return LayeredTokens {
+                tokens: Arc::clone(Self::embedded()),
+                owners: BTreeMap::new(),
+                diagnostics: Vec::new(),
+                errors: Vec::new(),
+                from_vfs: false,
+            };
         }
         let mut merged = Self::embedded().as_ref().clone();
         let mut owners = BTreeMap::new();
         let mut diagnostics = Vec::new();
         let mut errors = Vec::new();
         let mut any_applied = false;
+        let mut from_vfs = false;
+
+        for &(mod_name, text) in builtins {
+            let mut candidate = merged.clone();
+            let mut cand_owners = owners.clone();
+            let mut cand_diags = Vec::new();
+            match candidate.apply_override_json(mod_name, text, &mut cand_owners, &mut cand_diags) {
+                Ok(()) => {
+                    merged = candidate;
+                    owners = cand_owners;
+                    diagnostics.extend(cand_diags);
+                    any_applied = true;
+                }
+                Err(err) => errors.push(err),
+            }
+        }
 
         for (mod_name, dir_index) in &resolver.overlay_dirs {
+            if builtins
+                .iter()
+                .any(|(builtin_id, _)| builtin_id.eq_ignore_ascii_case(mod_name))
+            {
+                continue;
+            }
             let Some(path) = dir_index.get("ui/tokens.json") else {
                 continue;
             };
@@ -411,14 +464,23 @@ impl UiTokens {
                     owners = cand_owners;
                     diagnostics.extend(cand_diags);
                     any_applied = true;
+                    from_vfs = true;
                 }
                 Err(err) => errors.push(err),
             }
         }
-        if !any_applied {
-            return (Arc::clone(Self::embedded()), owners, diagnostics, errors);
+        let tokens = if any_applied {
+            Arc::new(merged)
+        } else {
+            Arc::clone(Self::embedded())
+        };
+        LayeredTokens {
+            tokens,
+            owners,
+            diagnostics,
+            errors,
+            from_vfs,
         }
-        (Arc::new(merged), owners, diagnostics, errors)
     }
 
     /// Palette for `game` from this token table.

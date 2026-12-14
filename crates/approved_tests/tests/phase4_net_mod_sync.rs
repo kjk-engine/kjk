@@ -48,6 +48,7 @@ fn base_creds(name: &str, build: &str, rules_edition: u64, sync_capable: bool) -
     Credentials {
         build: build.to_string(),
         rules_edition,
+        combat_modes: Vec::new(),
         sync_capable,
         games: vec![GameFingerprint {
             game: "tsl".to_string(),
@@ -82,15 +83,31 @@ fn pack_test_mod(
 
 #[test]
 fn protocol_v19_credentials_and_refusals_round_trip() {
-    assert_eq!(PROTOCOL_VERSION, 20);
+    assert_eq!(PROTOCOL_VERSION, 21);
 
-    let creds = base_creds("guest", "abc123def", 0xDEAD_BEEF_CAFE_0001, true);
+    let mut creds = base_creds("guest", "abc123def", 0xDEAD_BEEF_CAFE_0001, true);
+    creds.combat_modes = vec![("kjk.kotor.classic_rtwp".to_string(), "0.2.0".to_string())];
     let mut buf = Vec::new();
     creds.encode(&mut buf).expect("encode credentials");
     let mut reader = Reader::new(&buf);
     let decoded = Credentials::decode(&mut reader).expect("decode credentials");
     reader.finish().expect("no trailing bytes");
     assert_eq!(decoded, creds);
+
+    // Different built-in combat modes -> Refusal::CombatModes (always refused).
+    let host_with_classic =
+        base_creds("host", "abc123def", 0x1111, true).with_combat_modes(vec![(
+            "kjk.kotor.classic_rtwp".to_string(),
+            "0.2.0".to_string(),
+        )]);
+    let peer_without_classic = base_creds("guest", "abc123def", 0x1111, true);
+    assert_eq!(
+        Credentials::check(&host_with_classic, &peer_without_classic),
+        Err(Refusal::CombatModes {
+            host: vec![("kjk.kotor.classic_rtwp".to_string(), "0.2.0".to_string())],
+            here: Vec::new(),
+        })
+    );
 
     // Pure `build` matches while `rules_edition` differs -> Refusal::RulesEdition!
     let host = base_creds("host", "abc123def", 0x1111, true);
@@ -103,13 +120,17 @@ fn protocol_v19_credentials_and_refusals_round_trip() {
         })
     );
 
-    // Refusal::RulesEdition and Refusal::SyncUnavailable wire round-trip.
+    // Refusal::RulesEdition, Refusal::SyncUnavailable, and Refusal::CombatModes wire round-trip.
     for refusal in [
         Refusal::RulesEdition {
             host: 0xAAAA,
             here: 0xBBBB,
         },
         Refusal::SyncUnavailable,
+        Refusal::CombatModes {
+            host: vec![("kjk.kotor.classic_rtwp".to_string(), "0.2.0".to_string())],
+            here: Vec::new(),
+        },
     ] {
         let mut rbuf = Vec::new();
         refusal.encode(&mut rbuf);

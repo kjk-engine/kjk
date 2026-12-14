@@ -722,10 +722,10 @@ enum Command {
         /// Network conditions between host and guest under `--coop`
         #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
         coop_netem: String,
-        /// Play with the Classic KOTOR combat mod loaded
-        /// (`profiles/classic-GAME.toml`). The player's party fights every
-        /// other fight in classic real time with pause and the rest in the
-        /// action combat, and a few fights switch mode halfway through
+        /// Play with the built-in Classic KOTOR combat mode. The player's
+        /// party fights every other fight in classic real time with pause
+        /// and the rest in the action combat, and a few fights switch mode
+        /// halfway through
         /// (`playthrough::hybrid`). Checkpoints are kept under
         /// `kjk-artifacts/checkpoints/<game>-hybrid/`
         #[arg(long, conflicts_with_all = ["droids", "coop"])]
@@ -1286,6 +1286,7 @@ pub fn verify_profile_handlers(
             made: None,
             profile: Some(std::sync::Arc::clone(profile)),
             bake: None,
+            combat_modes: builtin_combat_modes(),
         };
         play::load(discovery, &options).map(|_| ())
     });
@@ -2026,6 +2027,22 @@ fn launch(
     })
 }
 
+/// Built-in native combat modes compiled into this build of `kjk`.
+pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
+    #[cfg(feature = "combat-rtwp")]
+    {
+        let mut builder = sim::CombatModeRegistry::builder();
+        let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+        });
+        builder.build()
+    }
+    #[cfg(not(feature = "combat-rtwp"))]
+    {
+        sim::CombatModeRegistry::new()
+    }
+}
+
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
     play_with_context(script, headless, size, scene, None, None)
 }
@@ -2063,6 +2080,7 @@ fn play_with_context(
         sound: false,
         profile,
         bake,
+        combat_modes: builtin_combat_modes(),
     };
     let exit = runtime::run(options);
     if setup::finished() && !headless {

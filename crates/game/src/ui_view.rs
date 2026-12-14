@@ -118,6 +118,9 @@ pub struct Ui {
     pub(crate) all_saves: Vec<(vfs::Game, ui::vm::SaveView)>,
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
+    /// Built-in native combat modes available in this build, used when
+    /// populating `vm.combat` on campaign switches and startup.
+    pub(crate) combat_modes: sim::CombatModeRegistry,
     /// The player pressed a key, a pad's button, the mouse's button or its
     /// wheel this frame, typed, or holds the mouse's button down
     /// (`rest_scene`).
@@ -153,6 +156,7 @@ struct Floating {
 
 impl Ui {
     /// Tag of the HUD control currently hovered by the free pointer, if any.
+    #[cfg(feature = "combat-rtwp")]
     pub(crate) fn hovered_hud_tag(&self) -> Option<String> {
         self.over.hud.hovered().map(str::to_string)
     }
@@ -171,6 +175,7 @@ impl Ui {
     /// Synchronous HUD pointer capture check for the current frame's cursor
     /// position, so view mods and the Classic HUD never see a 1-frame-stale
     /// capture flag.
+    #[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
     pub(crate) fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
         if !self.floating.shown || self.stack.is_open() {
             return false;
@@ -218,6 +223,7 @@ impl Ui {
             photo: None,
             all_saves: Vec::new(),
             saves_for: None,
+            combat_modes: sim::CombatModeRegistry::new(),
             pressed: false,
         }
     }
@@ -328,9 +334,18 @@ type InGame<'w> = (
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
 /// pazaak icon or the solo mode button goes.
+#[cfg(feature = "combat-rtwp")]
 type ClassicHudDispatch<'w> = (
     Option<ResMut<'w, crate::target_view::Acted>>,
     Option<ResMut<'w, crate::rtwp::kotor_hud_model::KotorHudModel>>,
+    Option<Res<'w, crate::settings::ActiveModInputs>>,
+    Option<ResMut<'w, crate::loot::Outgoing>>,
+    Option<Res<'w, crate::sim_host::OwnSeat>>,
+);
+
+#[cfg(not(feature = "combat-rtwp"))]
+type ClassicHudDispatch<'w> = (
+    Option<ResMut<'w, crate::target_view::Acted>>,
     Option<Res<'w, crate::settings::ActiveModInputs>>,
     Option<ResMut<'w, crate::loot::Outgoing>>,
     Option<Res<'w, crate::sim_host::OwnSeat>>,
@@ -505,6 +520,24 @@ impl UiViewPlugin {
     }
 }
 
+fn builtin_ui_layers_for(
+    combat_modes: &sim::CombatModeRegistry,
+) -> Vec<ui::assets::BuiltinUiLayer> {
+    #[cfg(feature = "combat-rtwp")]
+    {
+        if combat_modes
+            .entries()
+            .iter()
+            .any(|entry| entry.description().id == combat_rtwp_types::MOD_ID)
+        {
+            return vec![crate::rtwp::ui_data::builtin_ui_layer()];
+        }
+    }
+    #[cfg(not(feature = "combat-rtwp"))]
+    let _ = combat_modes;
+    Vec::new()
+}
+
 fn poll_screens(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
@@ -529,8 +562,9 @@ fn poll_screens(
     drop(guard);
     commands.remove_resource::<PendingScreens>();
     match handle.join() {
-        Ok(Ok(assets)) => {
-            ui.stack.palette = ui::paint::Palette::of(assets.game);
+        Ok(Ok(mut assets)) => {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes));
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
             ui.vm.session.campaign = Some(assets.game);
             ui.assets = Some(assets);
         }
@@ -546,14 +580,25 @@ fn poll_screens(
 
 impl Plugin for UiViewPlugin {
     fn build(&self, app: &mut App) {
-        let assets = self.assets.lock().expect("the UI's assets lock").take();
+        let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
+        let (run_profile, combat_modes) = app
+            .world()
+            .get_resource::<crate::session_flow::RunContext>()
+            .map(|ctx| {
+                (
+                    ctx.profile.as_ref().map(|(_, p)| p.clone()),
+                    ctx.combat_modes.clone(),
+                )
+            })
+            .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
         let mut stack = Stack::new(ui::screens::open);
-        if let Some(assets) = &assets {
-            stack.palette = ui::paint::Palette::of(assets.game);
+        if let Some(assets) = assets.as_mut() {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes));
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
         }
         let mut vm = ViewModel::default();
         let stamp = crate::build_stamp();
@@ -566,6 +611,11 @@ impl Plugin for UiViewPlugin {
         if cfg!(dlss) {
             vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
+        vm.combat = crate::combat_modes::combat_options_view_with_modes(
+            run_profile.as_deref(),
+            &combat_modes,
+            crate::combat_modes::ja_missing(),
+        );
         vm.session.campaign = assets.as_ref().map(|assets| assets.game);
         if let Some(start) = self.start
             && !stack.open(start, &vm)
@@ -576,13 +626,15 @@ impl Plugin for UiViewPlugin {
             .world()
             .get_resource::<crate::scene::Headless>()
             .is_some_and(|headless| headless.0);
+        let mut ui = Ui::new(stack, assets, vm, headless);
+        ui.combat_modes = combat_modes;
         app.add_plugins((
             UiMaterialPlugin,
             UiCompositePlugin,
             crate::gui_scene::GuiScenePlugin,
             crate::graphics_guard::GraphicsGuardPlugin,
         ))
-        .insert_resource(Ui::new(stack, assets, vm, headless))
+        .insert_resource(ui)
         .init_resource::<crate::progress::SummaryHold>()
         .init_resource::<UiIntents>()
         .init_resource::<crate::leader_view::Picked>()
@@ -771,7 +823,7 @@ fn requests(
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
-    (
+    #[cfg(feature = "combat-rtwp")] (
         mut overlay,
         mut console_log,
         mut lines,
@@ -785,6 +837,15 @@ fn requests(
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
         Option<ResMut<crate::rtwp::rtwp_debug::RtwpDebugRequests>>,
+        Option<ResMut<crate::scripted_input::ScriptedPointer>>,
+        Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
+    ),
+    #[cfg(not(feature = "combat-rtwp"))]
+    (mut overlay, mut console_log, mut lines, mut report, mut scripted_ptr, mut scripted_q): (
+        Option<ResMut<crate::console_view::Overlay>>,
+        Option<ResMut<crate::console_view::ConsoleLog>>,
+        Option<ResMut<console::LineRequests>>,
+        Option<ResMut<crate::report::ScriptedReport>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
@@ -971,9 +1032,12 @@ fn requests(
                 None => warn!(target: "console", "ui report: this run makes no reports"),
             },
             ["debug", "rtwp", cmd] => {
+                #[cfg(feature = "combat-rtwp")]
                 if let Some(req) = rtwp_debug.as_deref_mut() {
                     req.0.push((*cmd).to_string());
                 }
+                #[cfg(not(feature = "combat-rtwp"))]
+                let _ = cmd;
             }
             words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
                 if let (Some(ptr), Some(q)) =
@@ -1114,6 +1178,7 @@ pub(crate) fn console_input(
 /// Handles Classic KOTOR HUD action-bar and hostile 3-column target-menu events
 /// through the unified [`crate::rtwp::kotor_hud_model::KotorHudModel`], returning
 /// `true` when handled.
+#[cfg(feature = "combat-rtwp")]
 #[allow(clippy::too_many_arguments)]
 fn handle_classic_hud_view_event(
     kind: ui::bus::UiEventKind,
@@ -1215,9 +1280,13 @@ fn step(
         splash,
         cursors,
         (mut picked, mut watch, mut solo, mut hud_events),
-        (mut acted, mut hud_model, mod_inputs, mut outgoing, own_seat),
+        classic_dispatch,
     ): HudPointer,
 ) {
+    #[cfg(feature = "combat-rtwp")]
+    let (mut acted, mut hud_model, mod_inputs, mut outgoing, own_seat) = classic_dispatch;
+    #[cfg(not(feature = "combat-rtwp"))]
+    let (mut acted, mod_inputs, outgoing, own_seat) = classic_dispatch;
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
         if crumbs.screen.as_deref() != top {
@@ -1592,19 +1661,27 @@ fn step(
                     }
                 }
                 ui::hud_layer::Click::View { input_id, arg } => {
-                    let hud_mod = ui.vm.bus.hud_mod();
-                    let handled = handle_classic_hud_view_event(
-                        kind,
-                        (&input_id, arg),
-                        hud_mod.as_deref(),
-                        hud_model.as_deref_mut(),
-                        acted.as_deref_mut(),
-                        &mut ui.vm.bus,
-                        presented.as_deref(),
-                        own_seat.as_deref(),
-                        mod_inputs.as_deref(),
-                        outgoing.as_deref_mut(),
-                    );
+                    #[cfg(feature = "combat-rtwp")]
+                    let handled = {
+                        let hud_mod = ui.vm.bus.hud_mod();
+                        handle_classic_hud_view_event(
+                            kind,
+                            (&input_id, arg),
+                            hud_mod.as_deref(),
+                            hud_model.as_deref_mut(),
+                            acted.as_deref_mut(),
+                            &mut ui.vm.bus,
+                            presented.as_deref(),
+                            own_seat.as_deref(),
+                            mod_inputs.as_deref(),
+                            outgoing.as_deref_mut(),
+                        )
+                    };
+                    #[cfg(not(feature = "combat-rtwp"))]
+                    let handled = {
+                        let _ = (&mod_inputs, &outgoing, &own_seat);
+                        false
+                    };
                     if !handled {
                         hud_events.push_view(kind, input_id, arg);
                     }

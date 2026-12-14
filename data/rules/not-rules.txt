@@ -1319,6 +1319,8 @@ crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DURATION_MS  # Sim ABI v7 upper clam
 crates/sim/src/world/sim_v7.rs MAX_TEMP_SHIELD_POINTS  # Sim ABI v7 upper clamp on ApplyTempRoundMod shield pool points, a sandbox bound
 crates/sim/src/world/sim_v7.rs PENDING_GRENADE_LOB  # internal PendingCast::flags bit marking a Classic grenade throw awaiting its animation release moment
 crates/combat_api/src/caps.rs NAMED  # lookup table pairing ModeCaps bits with their capability names
+crates/combat_api/src/mode.rs BUILTIN_INDEX_BASE  # first reserved u16 index for built-in combat modes
+crates/combat_api/src/mode.rs BUILTIN_INDEX_MAX  # last reserved u16 index for built-in combat modes, leaving u16::MAX free
 crates/combat_rtwp/src/autopause.rs ENEMY_SIGHTED  # wire autopause reason tag for Enemy Sighted
 crates/combat_rtwp/src/autopause.rs MINE_SIGHTED  # wire autopause reason tag for Mine Sighted
 crates/combat_rtwp/src/autopause.rs PARTY_DOWN  # wire autopause reason tag for Party Member Downed
@@ -1379,7 +1381,9 @@ crates/combat_rtwp_types/src/actions.rs SET_TARGET_LEN  # byte length of the bas
 crates/combat_rtwp_types/src/actions.rs SWAP_WEAPONS  # wire action tag for swap_weapons
 crates/combat_rtwp_types/src/actions.rs TARGET_CHANGED  # wire action tag for target_changed
 crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE  # wire action tag for use_consumable
-crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE_LEGACY  # wire action tag for use_consumable_legacy
+crates/combat_rtwp_types/src/actions.rs TARGET_PREV  # view input tag for pad_target_prev
+crates/combat_rtwp_types/src/actions.rs TARGET_NEXT  # view input tag for pad_target_next
+crates/combat_rtwp_types/src/actions.rs CANCEL  # view input tag for pad_cancel
 crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE_LEN  # byte length of the fixed use_consumable action payload
 crates/combat_rtwp_types/src/actions.rs USE_FEAT  # wire action tag for use_feat
 crates/combat_rtwp_types/src/actions.rs USE_FEAT_LEN  # byte length of the base use_feat action payload

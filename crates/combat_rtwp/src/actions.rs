@@ -87,7 +87,7 @@ fn interpret(action: ClassicAction) -> Option<(Command, u32)> {
             }),
             actor,
         )),
-        ClassicAction::UseConsumable(u) | ClassicAction::UseConsumableLegacy(u) => Some((
+        ClassicAction::UseConsumable(u) => Some((
             Command::Item {
                 kind: u.kind,
                 free: u.flags & use_consumable_flags::FREE != 0,

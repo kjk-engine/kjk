@@ -10133,6 +10133,7 @@ fn stance_sets_coop() {
     let credentials = |digest: Option<[u8; 32]>| Credentials {
         build: "build".to_string(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: digest
             .map(|digest| GameFingerprint {
