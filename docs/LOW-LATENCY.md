@@ -105,12 +105,16 @@ game:
 - marks the window's swapchain for the mode when the swapchain is made
   (kjk's copy of `wgpu-hal`, `third_party/README.md`),
 - sets the sleep mode on the swapchain (`vkSetLatencySleepModeNV`), with
-  Boost and the frame rate limit,
-- calls `vkLatencySleepNV` before a frame reads input and waits on the
-  timeline semaphore that the driver signals,
+  Boost and the frame rate limit. To turn the mode off, the game passes a
+  sleep mode with everything off. The spec also allows a null pointer for
+  that, but NVIDIA's driver 621.40 crashes on a null pointer,
+- calls `vkLatencySleepNV` before a frame starts and waits on the timeline
+  semaphore that the driver signals,
 - sends the driver markers for the frame's simulation start and end, its
-  input, its render submit and its present. With frame generation, the
-  presenter thread sends the out-of-band present markers.
+  input, its render submit and its present. The simulation start marker
+  comes right after the sleep, and the input marker right after it, as the
+  spec asks. With frame generation, the presenter's presents also get the
+  out-of-band present markers.
 
 The game does not use the names "NVIDIA Reflex" or "AMD Anti-Lag" in its
 menus, because the vendors' marks may need their approval.
@@ -151,6 +155,11 @@ the presenter can mark the real frame's present. AMD Anti-Lag's present
 call is made only for real frames. NVIDIA's out-of-band present markers
 are sent for both.
 
+In menus, movies and other frames that frame generation skips, the
+presenter presents the real frame itself on the render thread
+(`present_direct`). That present gets the same out-of-band markers and
+AMD's present call, so the drivers see every present the game makes.
+
 ## Raw Vulkan startup on Windows and Linux
 
 Both extensions must be turned on when the render device is made. Every
@@ -169,7 +178,7 @@ Vulkan path (`raw_vulkan_init`), not only DLSS builds. kjk's copy of
 | Variable | Effect |
 |---|---|
 | `KJK_LOW_LATENCY=off`, `on` or `boost` | Overrides the saved setting. It also turns the mode on in a headless run. |
-| `KJK_LATENCY_LOG=1` | Measures the delays and logs them once a second under the `latency` target. |
+| `KJK_LATENCY_LOG=1` | Measures the delays and logs them once a second under the `latency` target (see below). |
 | `KJK_LATENCY_QUEUE=1`, `2` or `3` | Makes kjk's own limiter always allow this many frames on the graphics card, instead of choosing 1 or 2 itself. |
 
 While `KJK_LATENCY_LOG=1` is set, a thread polls the device every 250
@@ -179,6 +188,17 @@ next submit, up to a frame later. The "graphics card done" delay is
 therefore recorded only while the game measures. Without the thread, kjk's
 own limiter would see finished frames sooner than the other methods, and the
 comparison would be unfair.
+
+Each `input delay` line has these running averages, in milliseconds:
+
+- `period_ms` is the time between the starts of two frames.
+- `submit_ms` is the time from a frame's input to the submit of its
+  commands.
+- `wait_ms` is the main thread's wait before a frame reads input. It holds
+  the frame rate limit's wait, kjk's own limiter's wait, and the time inside
+  AMD's input call or NVIDIA's sleep.
+- `render_ms` is the render thread's time from the start of a frame's
+  render graph to the end of its present.
 
 ## What performance.txt says
 

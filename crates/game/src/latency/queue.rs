@@ -26,6 +26,11 @@
 //! With 2 frames the period is never longer than with 1, so a switch never
 //! makes the next switch back come true, and the limiter does not switch
 //! back and forth.
+//!
+//! The same running averages, and two more, go into the log that
+//! `KJK_LATENCY_LOG=1` writes. The two more are the main thread's wait
+//! before each frame reads input, and the render thread's time from the
+//! start of a frame's render graph to the end of its present.
 
 use std::time::{Duration, Instant};
 
@@ -45,8 +50,24 @@ pub(crate) struct Queue {
     /// The running average of the time from a frame's input to the submit
     /// of its commands, in ms.
     submit_ms: Option<f32>,
+    /// The running average of the main thread's wait before a frame reads
+    /// input, in ms.
+    wait_ms: Option<f32>,
+    /// The running average of the render thread's time from the start of a
+    /// frame's render graph to the end of its present, in ms.
+    render_ms: Option<f32>,
     last_start: Option<Instant>,
+    render_start: Option<Instant>,
     two: bool,
+}
+
+/// The running averages for the log, in ms (see the fields of `Queue`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Averages {
+    pub(crate) submit_ms: Option<f32>,
+    pub(crate) period_ms: Option<f32>,
+    pub(crate) wait_ms: Option<f32>,
+    pub(crate) render_ms: Option<f32>,
 }
 
 fn average(old: Option<f32>, new: Duration) -> Option<f32> {
@@ -68,10 +89,32 @@ impl Queue {
         self.submit_ms = average(self.submit_ms, since_input);
     }
 
-    /// The running averages of the time from input to submit and of the
-    /// frame period, in ms, for the log.
-    pub(crate) fn averages(&self) -> (Option<f32>, Option<f32>) {
-        (self.submit_ms, self.period_ms)
+    /// The main thread waited `waited` before the next frame read input.
+    pub(crate) fn waited(&mut self, waited: Duration) {
+        self.wait_ms = average(self.wait_ms, waited);
+    }
+
+    /// The render thread started a frame's render graph at `at`.
+    pub(crate) fn render_started(&mut self, at: Instant) {
+        self.render_start = Some(at);
+    }
+
+    /// The render thread finished presenting the frame it started last, at
+    /// `at`.
+    pub(crate) fn presented(&mut self, at: Instant) {
+        if let Some(start) = self.render_start.take() {
+            self.render_ms = average(self.render_ms, at.saturating_duration_since(start));
+        }
+    }
+
+    /// The running averages for the log.
+    pub(crate) fn averages(&self) -> Averages {
+        Averages {
+            submit_ms: self.submit_ms,
+            period_ms: self.period_ms,
+            wait_ms: self.wait_ms,
+            render_ms: self.render_ms,
+        }
     }
 
     /// The number of frames for the next wait.

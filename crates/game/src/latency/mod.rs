@@ -266,7 +266,13 @@ pub(crate) fn render_frame() -> u64 {
 }
 
 /// Before the frame generation presenter presents `frame`'s generated or
-/// real image.
+/// real image. It presents on its own thread while frame generation makes
+/// frames. In menus, movies and other frames that frame generation skips, it
+/// presents the real image on the render thread (`present_direct`). Both
+/// kinds of present get NVIDIA's out-of-band present markers, inside the
+/// render thread's own present markers. Both also get AMD's present call,
+/// which the render thread's own present skips whenever the presenter
+/// presents (`handed_off`).
 #[cfg(feature = "fsr")]
 pub(crate) fn presenter_present_start(frame: u64, generated: bool) {
     #[cfg(any(windows, target_os = "linux"))]
@@ -403,9 +409,12 @@ fn frame_start() {
     let now = Instant::now();
     shared.frames().input(frame, now, frame_gen);
     shared.queue().started(now);
+    // NVIDIA's spec puts the simulation start right after the latency sleep,
+    // and the input sample just before the game reads input.
     #[cfg(any(windows, target_os = "linux"))]
     if shared.method() == Method::NvLowLatency {
         vulkan::marker(frame, ash::vk::LatencyMarkerNV::SIMULATION_START);
+        vulkan::marker(frame, ash::vk::LatencyMarkerNV::INPUT_SAMPLE);
     }
 }
 
@@ -479,7 +488,7 @@ fn log_delays(mut last: Local<Option<Instant>>) {
     *last = Some(now);
     let shared = shared();
     let frame_gen = shared.frame_gen.load(Ordering::Acquire);
-    let (submit_ms, period_ms) = shared.queue().averages();
+    let averages = shared.queue().averages();
     let frames = shared.frames();
     let show = |delay| {
         frames.spread(delay, frame_gen).map_or_else(
@@ -497,8 +506,10 @@ fn log_delays(mut last: Local<Option<Instant>>) {
         method = shared.method().name(),
         frame = shared.main_frame.load(Ordering::Acquire),
         queued = shared.queued.load(Ordering::Acquire),
-        submit_ms = ?submit_ms,
-        period_ms = ?period_ms,
+        submit_ms = ?averages.submit_ms,
+        period_ms = ?averages.period_ms,
+        wait_ms = ?averages.wait_ms,
+        render_ms = ?averages.render_ms,
         submitted = shared.submitted.load(Ordering::Acquire),
         gpu_finished = shared.gpu_done.load(Ordering::Acquire),
         frame_gen,
@@ -519,6 +530,7 @@ fn note_render_frame() {
 
 /// The waits before the next frame reads input (see the module's notes).
 fn before_input() {
+    let started = Instant::now();
     let shared = shared();
     let method = shared.method();
     let frame_gen = shared.frame_gen.load(Ordering::Acquire);
@@ -551,13 +563,14 @@ fn before_input() {
         Method::AmdAntiLag => vulkan::amd_input(handed_off + 1, limit),
         #[cfg(any(windows, target_os = "linux"))]
         Method::NvLowLatency => {
-            vulkan::nv_before_input(handed_off + 1, shared.boost.load(Ordering::Acquire), limit);
+            vulkan::nv_before_input(shared.boost.load(Ordering::Acquire), limit);
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         Method::AmdAntiLag | Method::NvLowLatency => {}
     }
     #[cfg(any(windows, target_os = "linux"))]
     vulkan::turn_off_unused(method);
+    shared.queue().waited(started.elapsed());
 }
 
 /// The render thread's calls around the render graph and the present.
@@ -565,8 +578,10 @@ struct Hooks;
 
 impl RenderLatencyHooks for Hooks {
     fn render_start(&self) {
+        let shared = shared();
+        shared.queue().render_started(Instant::now());
         #[cfg(any(windows, target_os = "linux"))]
-        if shared().method() == Method::NvLowLatency {
+        if shared.method() == Method::NvLowLatency {
             vulkan::marker(render_frame(), ash::vk::LatencyMarkerNV::RENDERSUBMIT_START);
         }
     }
@@ -606,6 +621,7 @@ impl RenderLatencyHooks for Hooks {
         if shared.method() == Method::NvLowLatency {
             vulkan::marker(frame, ash::vk::LatencyMarkerNV::PRESENT_END);
         }
+        shared.queue().presented(Instant::now());
         // A frame handed to the frame generation presenter is presented
         // later, on its thread (`presenter_present_end`).
         if !handed_off {

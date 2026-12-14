@@ -178,6 +178,18 @@ const SLEEP_OFF: SleepMode = SleepMode {
     interval_us: 0,
 };
 
+impl SleepMode {
+    /// The mode as `vkSetLatencySleepModeNV` takes it. kjk passes one even
+    /// to turn the mode off. The spec lets a null pointer turn it off, but
+    /// NVIDIA's driver 621.40 crashes on a null pointer.
+    fn info(self) -> vk::LatencySleepModeInfoNV<'static> {
+        vk::LatencySleepModeInfoNV::default()
+            .low_latency_mode(self.on)
+            .low_latency_boost(self.boost)
+            .minimum_interval_us(self.interval_us)
+    }
+}
+
 static VENDOR: OnceLock<Vendor> = OnceLock::new();
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -331,10 +343,11 @@ pub(super) fn marker(frame: u64, marker: vk::LatencyMarkerNV) {
     unsafe { nvidia.calls.set_latency_marker(swapchain, &info) };
 }
 
-/// NVIDIA's latency sleep before frame `frame` reads input: the driver
-/// signals the semaphore when the game should go on, and the game waits for
-/// it. `limit` is the frame rate limit for the driver, or 0.
-pub(super) fn nv_before_input(frame: u64, boost: bool, limit: u32) {
+/// NVIDIA's latency sleep before the next frame starts. The driver signals
+/// the semaphore when the game should go on, and the game waits for it.
+/// `limit` is the frame rate limit for the driver, or 0. The next frame sets
+/// its simulation start and input markers after the sleep (`frame_start`).
+pub(super) fn nv_before_input(boost: bool, limit: u32) {
     let Some(nvidia) = nvidia() else {
         return;
     };
@@ -349,14 +362,12 @@ pub(super) fn nv_before_input(frame: u64, boost: bool, limit: u32) {
             return;
         };
         if state.applied != Some(mode) {
-            let info = vk::LatencySleepModeInfoNV::default()
-                .low_latency_mode(mode.on)
-                .low_latency_boost(mode.boost)
-                .minimum_interval_us(mode.interval_us);
             // SAFETY: as in `marker`.
-            if let Err(error) =
-                unsafe { nvidia.calls.set_latency_sleep_mode(swapchain, Some(&info)) }
-            {
+            if let Err(error) = unsafe {
+                nvidia
+                    .calls
+                    .set_latency_sleep_mode(swapchain, Some(&mode.info()))
+            } {
                 give_up(nvidia, "vkSetLatencySleepModeNV", error);
                 return;
             }
@@ -387,7 +398,6 @@ pub(super) fn nv_before_input(frame: u64, boost: bool, limit: u32) {
                 .wait_semaphores(&wait, LONGEST_WAIT.as_nanos() as u64)
         };
     }
-    marker(frame, vk::LatencyMarkerNV::INPUT_SAMPLE);
 }
 
 fn give_up(nvidia: &Nvidia, call: &str, error: vk::Result) {
@@ -413,9 +423,13 @@ pub(super) fn turn_off_unused(method: Method) {
         if let Some(swapchain) = state.swapchain
             && state.applied.is_some_and(|applied| applied.on)
         {
-            // SAFETY: as in `marker`. No sleep mode turns the mode and
-            // Boost off and clears the frame rate limit.
-            let _ = unsafe { nvidia.calls.set_latency_sleep_mode(swapchain, None) };
+            // SAFETY: as in `marker`. This turns the mode and Boost off and
+            // clears the frame rate limit.
+            let _ = unsafe {
+                nvidia
+                    .calls
+                    .set_latency_sleep_mode(swapchain, Some(&SLEEP_OFF.info()))
+            };
             state.applied = Some(SLEEP_OFF);
         }
     }

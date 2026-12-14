@@ -380,11 +380,38 @@ CI passed on the pull request's first commit:
 - The `clippy` job installs NVIDIA's DLSS SDK and runs `cargo clippy` with `--all-features`, so the `dlss` feature compiled and passed clippy on Linux.
 - The `proving-ground short demo (windows-latest)` job built `launcher` for Windows without default features, and ran a short headless demo. So the game crate, `latency/vulkan.rs`, the wgpu-hal copy and the raw Vulkan startup compiled on Windows. That build leaves out the `fsr` feature, so frame generation's presenter code has not compiled on Windows.
 
+### Windows test on the owner's PC, 2026-12-14
+
+The owner's PC has an RTX 4070 Ti SUPER, NVIDIA's driver 621.40 and a 2560×1440 screen at 165 Hz. It built a04957a97 with `--features fsr` and ran windowed at 1280×720 with FSR 3.1 upscaling. Every run measured 30 seconds in the Endar Spire.
+
+What worked:
+
+- The driver offers `VK_NV_low_latency2`, and the game turned it on. No call failed, and the swapchain was a Vulkan one.
+- Every run with the mode on used NVIDIA's mode, and the driver reported its own times.
+- During the opening movie, the mode lowered the median delay until the present from 11.5 ms to 9.4 ms at the limit of 165, with 5% fewer frames a second. Without a limit, and with v-sync, it held the frame rate within 4%.
+- In play, at the limit of 165, the mode lowered the median delay from 11.5 ms to 8.8 ms, with 4% fewer frames a second (155 against 162).
+- The limits held with NVIDIA's driver applying them: 59.8 frames a second at a limit of 60.
+- DX12 started, and used kjk's own limiter. With FSR upscaling, DX12 stops on FSR 3's shaders (FXC's "redefinition of NagaRWDimensions2D"). That is not from this branch, which does not touch FSR.
+- `performance.txt` reported the method, the driver's support and the delays.
+
+What failed, and the fixes:
+
+- **Switching the setting from On + Boost to Off crashed the game in NVIDIA's driver.** The game turned the mode off with a null sleep mode. The spec allows that, but driver 621.40 reads the null pointer. The game now passes a sleep mode with everything off.
+- **Menus and movies with frame generation on left the present unmarked.** The frame generation presenter presents those frames itself (`present_direct`), and that present made no AMD present call, no NVIDIA out-of-band markers and no delay record. The log showed `present=none`. That present now gets all three, like the presenter thread's presents.
+- **The input marker came before the simulation start marker.** The spec puts the simulation start right after the sleep, and the input sample after it. Both markers are now set when the frame starts.
+
+What is still open:
+
+- **The in-game menu ran at 17 frames a second after frame generation had made frames.** The main menu, before frame generation had run, held 60. In the slow menu, the time from input to submit was about 62 ms. So the render thread, not the main thread's wait, took the time. The test did not check whether this happens with the mode off. The out-of-band markers on the direct present may fix it, because the driver then sees the same markers as while frame generation made frames.
+- **In play, the mode lowered the frame rate in three of four runs.** Without a limit, the frame rate fell from 164 to 106. With On + Boost at the limit of 165, it fell to 88, and it rose to 144–160 only in the last 4 seconds. With v-sync, it fell from 154 to 137. The time from input to submit rose from 9 ms to 13–30 ms. The same runs during the movie lost at most 4%. The log now has `wait_ms` and `render_ms`, which tell whether NVIDIA's sleep or the render thread takes the time.
+- The first try of one run ended after 2 ms with "No windows are open". Something closed the window. The log has no error.
+
 ### Not done yet
 
-- No Windows build with the `fsr` feature has compiled yet.
-- No run has had a window, so nothing has measured the delay until the present.
-- The hardware tests in "Hardware tests" are all still open. The owner plans to test NVIDIA's mode on their Windows PC on 2026-12-14.
+- The fixes above have not run on Windows.
+- The frame rate loss in play with NVIDIA's mode, and the slow menu after frame generation, are not understood yet.
+- AMD Anti-Lag has not run on any machine.
+- The other hardware tests in "Hardware tests" are still open.
 
 ## Order of pull requests
 

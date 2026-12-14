@@ -497,7 +497,10 @@ impl FgPresenterInner {
             pacing_idx,
         );
         self.last_submission = Some(ctx.queue.submit([encoder.finish()]));
+        let latency_frame = crate::latency::render_frame();
+        crate::latency::presenter_present_start(latency_frame, false);
         ctx.queue.present(surface_tex);
+        crate::latency::presenter_present_end(latency_frame, false);
         needs_reconfig |= false;
         needs_reconfig
     }
