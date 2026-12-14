@@ -1020,14 +1020,14 @@ fn experience_while_a_companion_is_in_control() {
 #[test]
 fn companion_feats_kjk_grants() {
     let unarmed = |level: u8| (level, 210 + u16::from(level) / 4);
-    let cases: [(Game, &[u16], Option<Vec<&str>>); 3] = [
+    let cases = [
         (
             Game::Kotor2,
-            &[211],
+            &[211][..],
             Some(vec!["Unarmed Specialist II", "feat number 213"]),
         ),
-        (Game::Kotor2, &[211, 212, 213], None),
-        (Game::Kotor1, &[211], None),
+        (Game::Kotor2, &[211, 212, 213][..], None),
+        (Game::Kotor1, &[211][..], None),
     ];
     for (game, known, wanted) in cases {
         let mut install = Setup::new(game).install();
