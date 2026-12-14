@@ -231,6 +231,7 @@ fn blows_since(snapshot: &Snapshot, since: u64) -> usize {
 /// mode registered runs exactly as without it.
 #[test]
 fn manifest_package_and_no_change_while_off() {
+    approved_tests::init_stage_plugins();
     let ui_dir = ui_data_dir();
     let desc = combat_rtwp::ClassicMode::default().description();
     assert_eq!(desc.id, MOD_ID);
@@ -478,6 +479,7 @@ fn manifest_package_and_no_change_while_off() {
 /// only the queues: no time passes and no character moves.
 #[test]
 fn paused_queue_edits_take_no_time() {
+    approved_tests::init_stage_plugins();
     let (level, mut start) = crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -544,6 +546,7 @@ fn paused_queue_edits_take_no_time() {
 /// goes on exactly as the one it was saved from.
 #[test]
 fn rounds_roll_d20_and_replay_deterministically() {
+    approved_tests::init_stage_plugins();
     let (level, start) = crowd(6, true, 0);
     let mut a = Run::crowd(&level, &start, true);
     let mut b = Run::crowd(&level, &start, true);
@@ -622,6 +625,7 @@ fn rounds_roll_d20_and_replay_deterministically() {
 /// character that the script names, in rounds that come from its script.
 #[test]
 fn script_queue_drives_hostile_rounds() {
+    approved_tests::init_stage_plugins();
     let (level, mut start) = crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -690,6 +694,7 @@ fn script_queue_drives_hostile_rounds() {
 /// `round_start_ms` to 0 instead of wrapping.
 #[test]
 fn classic_hud_queue_round_and_banners() {
+    approved_tests::init_stage_plugins();
     let mut bus = UiDataBus::default();
     let base = HudInput {
         view_ms: 2500,
@@ -754,6 +759,7 @@ fn classic_hud_queue_round_and_banners() {
 #[cfg(feature = "rig")]
 #[test]
 fn classic_hud_cursor_clicks_and_reticle() {
+    approved_tests::init_stage_plugins();
     use game_rtwp_hud::rows::HudSync;
     use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
 
@@ -893,6 +899,7 @@ fn classic_hud_cursor_clicks_and_reticle() {
 /// the mode is off and when it is on.
 #[test]
 fn engine_pause_and_retired_toggle_pause_tag() {
+    approved_tests::init_stage_plugins();
     let (level, start) = crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, true);
 
@@ -930,6 +937,7 @@ fn engine_pause_and_retired_toggle_pause_tag() {
 /// the module removes its rows and the game's own combat goes on.
 #[test]
 fn live_switch_between_game_combat_and_classic_combat() {
+    approved_tests::init_stage_plugins();
     let (level, start) = crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, true);
     let fighting = loop {
@@ -985,6 +993,7 @@ fn live_switch_between_game_combat_and_classic_combat() {
 /// Sighted pause itself is tested with R15.
 #[test]
 fn queued_attack_runs_to_a_far_target() {
+    approved_tests::init_stage_plugins();
     let (mut run, player, hostiles) = approach_run(&[[6.0, -10.0, 0.0]]);
     let sith = hostiles[0];
     let start = run
@@ -1021,6 +1030,7 @@ fn queued_attack_runs_to_a_far_target() {
 /// by hand, the player covers at least 3 m.
 #[test]
 fn queued_attack_runs_on_with_the_pause_rules_on() {
+    approved_tests::init_stage_plugins();
     let soldiers = [[6.0, -10.0, 0.0], [7.0, -8.0, 0.0], [7.0, -12.0, 0.0]];
     let (mut run, player, hostiles) = approach_run(&soldiers);
     assert_eq!(hostiles.len(), soldiers.len());
@@ -1101,6 +1111,7 @@ fn approach_run(soldiers: &[[f32; 3]]) -> (Run, SimId, Vec<SimId>) {
 /// door, clears the queue, and never fires Enemy Sighted or Target Defeated.
 #[test]
 fn rtwp_bash_locked_door_queues_while_paused_and_breaks_open() {
+    approved_tests::init_stage_plugins();
     let ground = approved_tests::proving_ground();
     let mut data = (**ground.module().expect("proving ground module")).clone();
     // Configure the proving ground's real door (index 0, with collision brush)

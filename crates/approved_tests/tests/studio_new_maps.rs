@@ -465,6 +465,7 @@ fn ja_room(level: &str, room: &str, position: [f32; 3], yaw: f32) -> MapRoom {
 
 #[test]
 fn provider_lists_modules_and_mounts_at_mod_rank() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("provider-rank");
     let install_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let mod_folder = scratch.folder(
@@ -630,6 +631,7 @@ assets = true
 
 #[test]
 fn provider_builds_rooms_lazily() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("lazy");
     let kotor_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
@@ -744,6 +746,7 @@ fn provider_builds_rooms_lazily() {
 
 #[test]
 fn store_caches_rooms_by_version_digest_and_game() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("cache");
     let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let tsl_root = synthetic_kotor_install(&scratch, "tsl", Game::Kotor2);
@@ -900,6 +903,7 @@ fn store_caches_rooms_by_version_digest_and_game() {
 
 #[test]
 fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("stock-only");
     let install_root = synthetic_kotor_install(&scratch, "tsl", Game::Kotor2);
 
@@ -1030,6 +1034,7 @@ fn stock_kotor_rooms_ignore_override_workshop_and_mods() {
 
 #[test]
 fn opaque_ja_walls_stay_opaque_finding_13() {
+    approved_tests::init_stage_plugins();
     // Table check on `encode_tga` + `Texture::parse_tga`.
     let cases = [
         ("opaque reflection-masked wall", false, 64u8, 255u8, false),
@@ -1153,6 +1158,7 @@ textures/test/wall
 
 #[test]
 fn combined_kotor_and_ja_map_and_maps_sim_digest() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("combined");
     let kotor_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let shader = "textures/test/wall\n{\n  {\n    map textures/test/wall.tga\n  }\n}\n";
@@ -1265,6 +1271,7 @@ fn combined_kotor_and_ja_map_and_maps_sim_digest() {
 
 #[test]
 fn map_provider_sky_of_caches_and_isolates_games() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("sky-of");
     let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let tsl_root = synthetic_kotor_install(&scratch, "tsl", Game::Kotor2);
@@ -1353,6 +1360,7 @@ fn map_provider_sky_of_caches_and_isolates_games() {
 #[cfg(feature = "rig")]
 #[test]
 fn combined_kotor_and_ja_map_on_real_installs() {
+    approved_tests::init_stage_plugins();
     let discovery = kjk_game::discover();
     let Some((game, kotor_install)) = [Game::Kotor1, Game::Kotor2]
         .into_iter()
@@ -1576,6 +1584,7 @@ fn build_key_and_bif(entries: &[(&str, ResType, &[u8])]) -> (Vec<u8>, Vec<u8>) {
 /// over `chitin.key` (`Rank::Key`) when both hold the same room model.
 #[test]
 fn stock_kotor_source_prefers_module_archive_over_chitin_key() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("stock-rim-over-key");
     let (key_mdl, key_mdx) = synthetic_room_model("m13aa_01a", 1.0, "dan_wall", "m13aa_01a_lm0");
     let (rim_mdl, rim_mdx) = synthetic_room_model("m13aa_01a", 9.0, "dan_wall", "m13aa_01a_lm0");
@@ -1752,6 +1761,7 @@ mod rig_wiring {
     /// map/cut clashes across two mods in `LevelData::changes`.
     #[test]
     fn new_map_folder_and_packed_archive_match_in_install() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("folder-vs-packed");
         let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
@@ -1995,6 +2005,7 @@ mod rig_wiring {
     /// cleanly for `--strict` when installs are absent (D25).
     #[test]
     fn install_and_mod_check_refuse_bad_ja_digest_and_missing_ja() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("ja-digest-refusal");
         let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let bsp_cut = synthetic_ja_bsp("textures/test/wall", 0.0);
@@ -2186,6 +2197,7 @@ mod rig_wiring {
     /// `full_profile_digest`.
     #[test]
     fn maps_sim_tracks_room_moves_and_ignores_sky() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("maps-sim-sky");
         let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
@@ -2272,6 +2284,7 @@ mod rig_wiring {
     /// `modules/*.mod`.
     #[test]
     fn pack_refuses_copied_stock_room_and_missing_install_d26() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("pack-copied-room");
         let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let k1_discovery = discovery_with(vec![fake_install(Game::Kotor1, k1_root)]);
@@ -2431,6 +2444,7 @@ mod rig_wiring {
     /// plays identically from the packed archive.
     #[test]
     fn studio_mod_folder_packs_and_plays() {
+        approved_tests::init_stage_plugins();
         let discovery = kjk_game::discover();
         let Some((game, kotor_install)) = [Game::Kotor1, Game::Kotor2]
             .into_iter()
@@ -2632,6 +2646,7 @@ mod rig_wiring {
     /// `modules/*.mod` archives with out-of-bounds entries are refused.
     #[test]
     fn profile_map_and_cut_overrides_and_pack_validation() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("m2c-review-checks");
         let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let bsp = synthetic_ja_bsp("textures/test/wall", 0.0);
@@ -2914,6 +2929,7 @@ redistributable = true
     /// distinct `prop:<name>#grid` and `panel:<name>#grid` lightmap textures.
     #[test]
     fn project_props_grid_light_separates_prop_and_panel_keys() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("props-grid-keys");
         let k1_root = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let bsp = synthetic_ja_bsp_with_light_grid("textures/test/wall", 0.0);

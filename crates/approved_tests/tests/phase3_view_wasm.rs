@@ -168,6 +168,7 @@ fn empty_init() -> Function {
 
 #[test]
 fn stateful_persistence_across_frames_and_scene_swap_reset() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let bus_set_i64 = b.import(
         VIEW_IMPORT_MODULE,
@@ -226,6 +227,7 @@ fn stateful_persistence_across_frames_and_scene_swap_reset() {
 
 #[test]
 fn adversarial_memory_growth_and_trap_recovers_cleanly() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     b.mem_max = Some(256);
     let bus_set_i64 = b.import(
@@ -307,6 +309,7 @@ fn adversarial_memory_growth_and_trap_recovers_cleanly() {
 
 #[test]
 fn adversarial_hostcall_loop_exhausts_fuel() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let read_entities = b.import(
         VIEW_IMPORT_MODULE,
@@ -356,6 +359,7 @@ fn adversarial_hostcall_loop_exhausts_fuel() {
 
 #[test]
 fn circuit_breaker_two_trips_lifecycle() {
+    approved_tests::init_stage_plugins();
     let b = ViewModBuilder::new();
     let mut frame = Function::new([]);
     frame.instruction(&I::Unreachable);
@@ -413,6 +417,7 @@ fn circuit_breaker_two_trips_lifecycle() {
 
 #[test]
 fn quotas_bus_isolation_audio_prefix_and_declared_actions() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let emit_light = b.import(
         VIEW_IMPORT_MODULE,
@@ -708,6 +713,7 @@ fn quotas_bus_isolation_audio_prefix_and_declared_actions() {
 
 #[test]
 fn deterministic_fuel_budget_and_hostcall_count_for_160_entities() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let read_info = b.import(
         VIEW_IMPORT_MODULE,
@@ -882,6 +888,7 @@ fn deterministic_fuel_budget_and_hostcall_count_for_160_entities() {
 
 #[test]
 fn mod_camera_hostcalls_clamp_and_respect_protected_modes() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let set_add = b.import(
         VIEW_IMPORT_MODULE,
@@ -947,6 +954,7 @@ fn mod_camera_hostcalls_clamp_and_respect_protected_modes() {
 
 #[test]
 fn view_validator_rejects_wasi_and_missing_exports() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let _ = b.import("wasi_snapshot_preview1", "fd_write", &[], &[]);
     let mut frame = Function::new([]);
@@ -960,6 +968,7 @@ fn view_validator_rejects_wasi_and_missing_exports() {
 
 #[test]
 fn view_wasm_audio_hostcalls_reject_unsafe_paths() {
+    approved_tests::init_stage_plugins();
     // Verify WASM audio hostcalls return -1 immediately to the guest on every unsafe path.
     let wasm_bad_paths: [&[u8]; 6] = [
         br"\\server\share\a.wav",
@@ -1042,6 +1051,7 @@ fn view_wasm_audio_hostcalls_reject_unsafe_paths() {
 
 #[test]
 fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_ticks() {
+    approved_tests::init_stage_plugins();
     let mut b = ViewModBuilder::new();
     let bus_i64 = b.import(
         VIEW_IMPORT_MODULE,
@@ -1303,6 +1313,7 @@ fn bus_writes_coalesce_bus_remove_frees_slots_and_limits_enforce_lights_and_sim_
 
 #[test]
 fn batch_read_offsets_and_notice_subscriptions_filter_and_renumber_per_mod() {
+    approved_tests::init_stage_plugins();
     // View ABI v3 accepts `bus_set_icon` with `min_abi() == 3`, while unknown
     // hostcall imports are still rejected at validation time.
     let mut v3_icon = ViewModBuilder::new();
@@ -1556,6 +1567,7 @@ notices = ["mod-a", "mod-a"]
 #[cfg(feature = "rig")]
 #[test]
 fn view_mod_runtime_resets_clips_and_skips_failing_mods_cleanly() {
+    approved_tests::init_stage_plugins();
     use std::fs;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1710,6 +1722,7 @@ priority = 1
 #[cfg(feature = "rig")]
 #[test]
 fn mod_audio_cache_enforces_size_limit_budget_and_negative_cache_cap() {
+    approved_tests::init_stage_plugins();
     use std::fs;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
@@ -1787,6 +1800,7 @@ fn mod_audio_cache_enforces_size_limit_budget_and_negative_cache_cap() {
 #[cfg(feature = "rig")]
 #[test]
 fn burst_and_beam_helpers_use_normal_count_and_width() {
+    approved_tests::init_stage_plugins();
     let particles = kjk_game::view_mods::burst_particles(
         [1.0, 2.0, 3.0],
         [0.0, 1.0, 0.0],
@@ -1828,6 +1842,7 @@ fn burst_and_beam_helpers_use_normal_count_and_width() {
 #[cfg(feature = "rig")]
 #[test]
 fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
+    approved_tests::init_stage_plugins();
     use std::collections::BTreeMap;
 
     use mod_abi::view::entity_flags;
@@ -1975,6 +1990,7 @@ fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
 #[cfg(feature = "rig")]
 #[test]
 fn view_bus_updates_report_rejected_writes_once_and_accept_dotted_mod_ids() {
+    approved_tests::init_stage_plugins();
     use std::collections::BTreeSet;
     use ui::bus::MAX_MOD_BUS_KEYS;
 

@@ -170,6 +170,7 @@ fn ai_view(seen: &[(u32, f32, u16, u8, &[u16])]) -> AiView {
 /// awaiting approval)
 #[test]
 fn doubler_runs_every_hook() {
+    approved_tests::init_stage_plugins();
     let host = host();
     let Some(handle) = load(&host, "doubler") else {
         return;
@@ -298,6 +299,7 @@ fn doubler_runs_every_hook() {
 /// the same result as alone. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn status_hook_runs_in_batches() {
+    approved_tests::init_stage_plugins();
     assert_eq!(MOST_STATUS_ENTRIES, 85);
     let host = host();
     let Some(handle) = load(&host, "doubler") else {
@@ -327,6 +329,7 @@ fn status_hook_runs_in_batches() {
 /// approval)
 #[test]
 fn hidden_counter_is_reset_before_every_call() {
+    approved_tests::init_stage_plugins();
     let host = host();
     let Some(handle) = load(&host, "counter") else {
         return;
@@ -349,6 +352,7 @@ fn hidden_counter_is_reset_before_every_call() {
 /// (proposed 2026-12-05, changed 2026-12-06, awaiting approval)
 #[test]
 fn looping_guest_runs_out_of_fuel() {
+    approved_tests::init_stage_plugins();
     let host = host();
     let Some(handle) = load(&host, "spin") else {
         return;
@@ -696,6 +700,7 @@ fn four_factors(handle: &GuestHandle) -> Vec<u32> {
 /// approval)
 #[test]
 fn globals_tables_and_segments_are_refused_or_reset() {
+    approved_tests::init_stage_plugins();
     let refused = [
         (
             "an unexported mutable global",
@@ -778,6 +783,7 @@ fn globals_tables_and_segments_are_refused_or_reset() {
 /// 2026-12-06, awaiting approval)
 #[test]
 fn growth_traps_and_bad_lists_are_faults() {
+    approved_tests::init_stage_plugins();
     let host = host();
     for (body, why) in [
         (Body::GrowMemory, "grew its memory during a hook call"),
@@ -839,6 +845,7 @@ fn assert_refused(what: &str, bytes: &[u8], why: &str) {
 /// not. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn foreign_imports_and_open_memories_are_refused() {
+    approved_tests::init_stage_plugins();
     let refused: [(&str, Adversary, &str); 6] = [
         (
             "a clock import",
@@ -908,6 +915,7 @@ fn foreign_imports_and_open_memories_are_refused() {
 /// (proposed 2026-12-06, awaiting approval)
 #[test]
 fn too_many_functions_is_refused() {
+    approved_tests::init_stage_plugins();
     const BASE_FUNCTIONS: u32 = 6;
     let at_limit = adversary(Adversary {
         extra_functions: MOST_FUNCTIONS - BASE_FUNCTIONS,
@@ -936,6 +944,7 @@ fn too_many_functions_is_refused() {
 /// approval)
 #[test]
 fn too_many_exported_mutable_globals_is_refused() {
+    approved_tests::init_stage_plugins();
     let at_limit = adversary(Adversary {
         mutable_globals: MOST_EXPORTED_MUTABLE_GLOBALS,
         ..FAIR
@@ -970,6 +979,7 @@ fn too_many_exported_mutable_globals_is_refused() {
 /// is `FuelExhausted`. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn memory_fill_loop_runs_out_of_fuel() {
+    approved_tests::init_stage_plugins();
     let host = host();
     let handle = load_adversary(
         &host,
@@ -1115,6 +1125,7 @@ fn digest(text: &str) -> String {
 /// awaiting approval)
 #[test]
 fn outputs_have_the_pinned_digest() {
+    approved_tests::init_stage_plugins();
     const OUTPUTS: &str = "6f99457f56cb464ab839bc99d0137922e3bd29a4332db11a9af619c544d76b8e";
     const BINARIES: &str = "b54a6013451bd2a824503da9d94c03080c7a449e12b0d14d1afe68429d148741";
     let host = host();
@@ -1150,6 +1161,7 @@ fn outputs_have_the_pinned_digest() {
 /// the outputs are the same. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn compiled_modules_are_cached() {
+    approved_tests::init_stage_plugins();
     let Some(bytes) = guest_bytes("doubler") else {
         return;
     };
@@ -1197,6 +1209,7 @@ fn compiled_modules_are_cached() {
 /// Wasmtime in `Cargo.lock`. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn wasmtime_version_is_the_locked_one() {
+    approved_tests::init_stage_plugins();
     let lock = std::fs::read_to_string(approved_tests::workspace().join("Cargo.lock"))
         .expect("Cargo.lock is readable");
     let entry = format!(
@@ -1214,6 +1227,7 @@ fn wasmtime_version_is_the_locked_one() {
 /// call and of one entry. Nothing is asserted.
 #[test]
 fn one_call_takes() {
+    approved_tests::init_stage_plugins();
     let host = host();
     let Some(handle) = load(&host, "doubler") else {
         return;

@@ -156,6 +156,7 @@ fn erf(entries: &[(&str, ResType, &[u8])]) -> Vec<u8> {
 #[test]
 #[ignore = "a baseline probe, run by docs/pr767-port/tools/record-baselines.sh"]
 fn profile_digests() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new();
 
     // `Fingerprint::world` and `sim_world` of the install, alone and with

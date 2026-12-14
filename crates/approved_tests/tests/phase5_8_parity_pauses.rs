@@ -166,6 +166,7 @@ fn run(guest: &mut SimGuest, case: &Case) -> (Vec<u16>, Vec<u16>) {
 
 #[test]
 fn target_changed_and_menu_used_pauses() {
+    approved_tests::init_stage_plugins();
     let mut failed = Vec::new();
     for case in CASES {
         let mut guest = load_sim_guest();
@@ -184,6 +185,7 @@ fn target_changed_and_menu_used_pauses() {
 /// K1's defaults. The mode's own defaults match them.
 #[test]
 fn both_packages_declare_the_pauses() {
+    approved_tests::init_stage_plugins();
     use combat_api::{ModeInputKind, ModeSettingKind};
 
     let desc = combat_rtwp::ClassicMode::default().description();
@@ -219,6 +221,7 @@ fn both_packages_declare_the_pauses() {
 /// The Classic HUD publishes K1's words and strrefs for the two pauses.
 #[test]
 fn view_banners_for_the_pauses() {
+    approved_tests::init_stage_plugins();
     use ui::bus::{BusValue, UiDataBus};
     use ui::rtwp::HudInput;
 

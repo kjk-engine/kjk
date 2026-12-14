@@ -88,6 +88,7 @@ fn build_near(
 
 #[test]
 fn selection_ranges_table_k1_and_tsl() {
+    approved_tests::init_stage_plugins();
     // Rulebook values match K1 (30 / 30) and TSL (30 / 10).
     assert_eq!(
         selection_range_m(false, true),
@@ -302,6 +303,7 @@ fn selection_ranges_table_k1_and_tsl() {
 
 #[test]
 fn tsl_clear_selection_while_moving() {
+    approved_tests::init_stage_plugins();
     let behind = Selectable {
         id: 1,
         angle_deg: 180.0,
@@ -474,6 +476,7 @@ mod classic_checks {
     #[cfg(feature = "rig")]
     #[test]
     fn classic_hud_hover_and_mine_sighted_ranges_k1_and_tsl() {
+        approved_tests::init_stage_plugins();
         use game_rtwp_hud::rows::HudSync;
         use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
@@ -602,6 +605,7 @@ mod classic_checks {
 
     #[test]
     fn sim_wasm_mine_sighted_range_k1_and_tsl() {
+        approved_tests::init_stage_plugins();
         let cases: [(&str, u8, f32, bool); 10] = [
             ("K1", K1, 9.0, true),
             ("K1", K1, 11.0, true),

@@ -181,6 +181,7 @@ const SYNCS_AFTER: [&str; 5] = [
 /// both with built-in plugins and without real-time combat plugins.
 #[test]
 fn stage_order_matches_table() {
+    approved_tests::init_stage_plugins();
     assert_eq!(
         stage_order_with(&action_only_plugins()),
         Stage::ALL.to_vec()
@@ -210,6 +211,7 @@ fn stage_order_matches_table() {
 /// leads back to its stage.
 #[test]
 fn stages_are_pinned() {
+    approved_tests::init_stage_plugins();
     let table: Vec<Pin> = Stage::ALL
         .iter()
         .zip(PINNED)
@@ -232,6 +234,7 @@ fn stages_are_pinned() {
 /// where queued commands are applied are the pinned ones.
 #[test]
 fn built_schedule_matches_stages() {
+    approved_tests::init_stage_plugins();
     let systems = scheduled_systems_with(&action_only_plugins());
     assert_eq!(systems.len(), PINNED.len());
     let mut wrong = Vec::new();
@@ -442,6 +445,7 @@ fn built_schedule_matches_stages() {
 /// parent sets, and sync points.
 #[test]
 fn built_schedule_with_classic_plugin_pins_systems_and_syncs() {
+    approved_tests::init_stage_plugins();
     let plugins = approved_tests::stage_plugins();
     let order = stage_order_with(&plugins);
     assert!(

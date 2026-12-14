@@ -55,6 +55,7 @@ fn floor_solid(x0: f32, y0: f32, x1: f32, y1: f32, z: f32) -> Solid {
 /// `link_lands` / `link_lands_with_lip` box traces (D6, D22). No installs.
 #[test]
 fn nav_links_jumps_physics_and_d6_reach() {
+    approved_tests::init_stage_plugins();
     assert!((PLAIN_JUMP_RISE - 1.27).abs() < 1e-6);
     assert!(airtime(PLAIN_JUMP, 1.27).is_some());
     assert!(airtime(PLAIN_JUMP, 1.28).is_none());
@@ -210,6 +211,7 @@ fn nav_links_jumps_physics_and_d6_reach() {
 /// CSR adjacency rebuilt. No installs.
 #[test]
 fn nav_links_zero_overhead_codec_and_digest() {
+    approved_tests::init_stage_plugins();
     let mut tris = Vec::new();
     tris.extend(quad_tris(0.0, 0.0, 4.0, 4.0, 0.0));
     tris.extend(quad_tris(6.0, 0.0, 10.0, 4.0, 0.0));
@@ -342,6 +344,7 @@ fn nav_links_zero_overhead_codec_and_digest() {
 /// No installs.
 #[test]
 fn nav_links_astar_shortest_and_penalties() {
+    approved_tests::init_stage_plugins();
     // Part A: Two disconnected islands with two jump links (link 0 at y=18, link 1 at y=2).
     let mut tris = Vec::new();
     for strip in 0..5 {
@@ -565,6 +568,7 @@ fn nav_links_astar_shortest_and_penalties() {
 /// `steep` and `covered` faces. No installs.
 #[test]
 fn nav_links_caps_and_profile_filtering() {
+    approved_tests::init_stage_plugins();
     // Island A (z=2.0) -> Island B (z=0.0) has a Drop link.
     // Island A (z=2.0) -> Island C (z=2.0, 3.0 m flat gap) has a Jump link needing ~5.30 m/s.
     let mut tris = Vec::new();
@@ -717,6 +721,7 @@ fn nav_links_caps_and_profile_filtering() {
 /// off walkable floor). No installs.
 #[test]
 fn studio_nav_link_d6_speed_warnings() {
+    approved_tests::init_stage_plugins();
     let mut tris = Vec::new();
     tris.extend(quad_tris(0.0, 0.0, 4.0, 4.0, 0.0));
     tris.extend(quad_tris(5.5, 0.0, 10.0, 4.0, 0.0));
@@ -817,6 +822,7 @@ fn studio_nav_link_d6_speed_warnings() {
 #[cfg(feature = "rig")]
 #[test]
 fn mod_check_validates_area_nav_links() {
+    approved_tests::init_stage_plugins();
     use kjk::cli_mod::{OutputFormat, exec_check_with_discovery};
 
     let tmp = std::env::temp_dir().join(format!("kjk-nav-links-mod-check-{}", std::process::id()));
@@ -1296,6 +1302,7 @@ fn lib_with_rates(walk_mps: f32, run_mps: f32) -> Library {
 /// walking into a link does nothing (D7). No installs.
 #[test]
 fn ground_nav_crosses_jump_and_drop_links() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 4.0, 4.0, 0.0),   // Island A
         (5.5, 0.0, 9.5, 4.0, 0.6),   // Island B (+0.6 m rise, 1.9 m jump ~= 4.45 m/s)
@@ -1454,6 +1461,7 @@ fn ground_nav_crosses_jump_and_drop_links() {
 /// walking & running scripted moves, followers, and combat AI. No installs.
 #[test]
 fn ja_default_crosses_jump_and_drop_links() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 5.0, 5.0, 0.0),     // Island A
         (6.4, 0.0, 11.4, 5.0, 0.0),    // Island B (flat 1.4 m gap)
@@ -1557,6 +1565,7 @@ fn ja_default_crosses_jump_and_drop_links() {
 /// pit-fall abort cleanly clear the crossing and replan without deadlock.
 #[test]
 fn nav_links_escalated_walker_no_deadlock() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 5.0, 5.0, 0.0),  // Island A
         (6.4, 0.0, 11.4, 5.0, 0.0), // Island B
@@ -1685,6 +1694,7 @@ fn nav_links_escalated_walker_no_deadlock() {
 /// `WALK_ONLY`, and `NOMOVE` caps behave accurately. No installs.
 #[test]
 fn nav_links_paced_and_capped_speeds() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 5.0, 5.0, 0.0),    // Island A
         (7.6, 0.0, 12.6, 5.0, 0.0),   // Island B: 3.0 m gap (~5.30 m/s)
@@ -1871,6 +1881,7 @@ fn nav_links_paced_and_capped_speeds() {
 /// `[0, 3, 0]` and `[3, 0, 0]` never hijack each other's take-off or link index.
 #[test]
 fn nav_links_shared_landing_no_hijack() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (-2.0, 2.0, 2.0, 6.0, 0.0),  // Platform N
         (2.0, -2.0, 6.0, 2.0, 0.0),  // Platform E
@@ -1963,6 +1974,7 @@ fn nav_links_shared_landing_no_hijack() {
 /// `step_link_arc`. No installs.
 #[test]
 fn nav_links_click_walk_and_legless_droid() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 5.0, 5.0, 0.0),   // Island A
         (6.4, 0.0, 11.4, 5.0, 0.0),  // Island B (Jump)
@@ -2170,6 +2182,7 @@ fn nav_links_click_walk_and_legless_droid() {
 /// cliff, and refuses any link whose landing exits a duel ring trigger.
 #[test]
 fn nav_links_combat_ledge_and_ring_guard() {
+    approved_tests::init_stage_plugins();
     // Part A: Narrow bridge (2.2 m wide) across a jump gap with no walls on the sides.
     let bridge_floors = [
         (0.0, -1.1, 5.0, 1.1, 0.0),  // Narrow bridge A
@@ -2312,6 +2325,7 @@ fn nav_links_combat_ledge_and_ring_guard() {
 /// waiting through a 2–4 s `pathfind_wait_ms` freeze. No installs.
 #[test]
 fn nav_links_stall_near_takeoff_no_freeze() {
+    approved_tests::init_stage_plugins();
     let floors = [(0.0, 0.0, 5.0, 5.0, 0.0), (6.4, 0.0, 11.4, 5.0, 0.0)];
     let links = [(LinkKind::Jump, [4.7, 2.5, 0.0], [6.7, 2.5, 0.0])];
     let npc = make_creature("bumped", [2.5, 2.5, 0.0], 0, Some(make_body(0, 1.6, 5.0)));
@@ -2378,6 +2392,7 @@ fn nav_links_stall_near_takeoff_no_freeze() {
 /// link and arrives only on the matching storey. No installs.
 #[test]
 fn nav_links_3d_arrival_stacked_storeys() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 11.0, 8.0, 0.0), // Lower storey + landing shaft at x in [8.2, 11.0]
         (0.0, 0.0, 8.0, 8.0, 3.5),  // Upper storey directly above lower
@@ -2438,6 +2453,7 @@ fn nav_links_3d_arrival_stacked_storeys() {
 /// `Recording::decode_converting`. No installs.
 #[test]
 fn nav_links_coop_rollback_save_and_replay() {
+    approved_tests::init_stage_plugins();
     use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
@@ -2966,6 +2982,7 @@ fn nav_links_coop_rollback_save_and_replay() {
 /// zero stuck flags. No installs.
 #[test]
 fn nav_links_live_mode_switch_mid_crossing() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 5.0, 5.0, 0.0),    // Island A
         (6.4, 0.0, 11.4, 5.0, 0.4),   // Island B (Jump)
@@ -3135,6 +3152,7 @@ fn nav_links_live_mode_switch_mid_crossing() {
 /// island across jump or drop links in either `GroundNav` or `JaDefault`.
 #[test]
 fn nav_links_wander_stays_on_island() {
+    approved_tests::init_stage_plugins();
     let floors = [
         (0.0, 0.0, 5.0, 5.0, 0.0),   // Island A
         (6.4, 0.0, 11.4, 5.0, 0.0),  // Island B (Jump)
@@ -3208,6 +3226,7 @@ fn nav_links_wander_stays_on_island() {
 /// in both `GroundNav` and `JaDefault` without being stopped at the island edge.
 #[test]
 fn nav_links_crossing_before_kotor_step() {
+    approved_tests::init_stage_plugins();
     let floors = [(0.0, 0.0, 5.0, 5.0, 0.0), (6.4, 0.0, 11.4, 5.0, 0.0)];
     let links = [(LinkKind::Jump, [4.7, 2.5, 0.0], [6.7, 2.5, 0.0])];
     for use_ground_nav in [true, false] {
@@ -3276,6 +3295,7 @@ fn nav_links_crossing_before_kotor_step() {
 ///     observed server `GroundNav` crossing disappears while grounded at `leave`.
 #[test]
 fn nav_links_high_rise_jump_and_client_abort_recovery() {
+    approved_tests::init_stage_plugins();
     use sim::target::{Choice, Spot, Stride, Walk};
     use sim::walk::WithLinks;
 

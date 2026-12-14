@@ -1010,6 +1010,7 @@ fn run_table_row(state_id: usize, dir: Dir, run_mode: RunMode) {
 /// and a paused step, plus snapshot-restore runs for rows 7, 17, 18 and 19.
 #[test]
 fn mode_switch_handover_table_62_rows() {
+    approved_tests::init_stage_plugins();
     let mut rows_executed = 0usize;
     for state_id in 1..=31 {
         for dir in [Dir::On, Dir::Off] {
@@ -1032,6 +1033,7 @@ fn mode_switch_handover_table_62_rows() {
 /// 4. Switching off and back on in two steps raises it by 2.
 #[test]
 fn mode_epoch_counter_four_cases() {
+    approved_tests::init_stage_plugins();
     let (mut world, snap) = make_world(2, false);
     assert_eq!(snap.mode_epoch, 0);
 
@@ -1108,6 +1110,7 @@ fn mode_epoch_counter_four_cases() {
 /// poses survive while real-time combat clips are cleared.
 #[test]
 fn finding_n1_conversation_end_keeps_scripted_and_death_poses() {
+    approved_tests::init_stage_plugins();
     let (mut world, mut snap) = make_world(2, true);
     let p0 = snap.entities[0].id;
     let p1 = snap.entities[1].id;
@@ -1191,6 +1194,7 @@ fn finding_n1_conversation_end_keeps_scripted_and_death_poses() {
 /// blows and deals NO blow after the conversation increments `conversations`.
 #[test]
 fn case_5_classic_round_started_before_conversation_deals_no_blow_after() {
+    approved_tests::init_stage_plugins();
     use classic_mock::*;
 
     let mut guest = load_sim_guest();
@@ -1230,6 +1234,7 @@ fn case_5_classic_round_started_before_conversation_deals_no_blow_after() {
 /// buttons intact.
 #[test]
 fn button_table_strips_per_capability() {
+    approved_tests::init_stage_plugins();
     type StripCase = (&'static str, ModeCaps, bool, Command, fn(&Command) -> bool);
     let cases: [StripCase; 4] = [
         (
@@ -1323,6 +1328,7 @@ fn button_table_strips_per_capability() {
 /// are stripped while `force.cast` is replaced.
 #[test]
 fn realtime_ai_force_presses_stopped_when_force_cast_replaced() {
+    approved_tests::init_stage_plugins();
     let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
     let mut hooks = Hooks::default();
     hooks.sim_modes.push(SimModeSpec {
@@ -1364,6 +1370,7 @@ fn realtime_ai_force_presses_stopped_when_force_cast_replaced() {
 /// script cast queued) and accepted when `force.cast` is not replaced.
 #[test]
 fn action_cast_refused_while_force_cast_replaced() {
+    approved_tests::init_stage_plugins();
     let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena");
     world.set_hooks(hooks_two_mods());
     step_world(&mut world, 1, &set_mode_input(MOD_CLASSIC, true));
@@ -1392,6 +1399,7 @@ fn action_cast_refused_while_force_cast_replaced() {
 /// active.
 #[test]
 fn save_refused_during_pause_or_pending_mode_switch() {
+    approved_tests::init_stage_plugins();
     let arena = approved_tests::arena();
     let mut world = SimWorld::new(WorldConfig::one_seat(), arena.clone()).expect("arena");
     let base = step_world(&mut world, 1, &TickInput::default());

@@ -171,6 +171,7 @@ fn ground_nav_world(seats: u8) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
 /// not boot.
 #[test]
 fn ja_absent_odyssey_native_profile_boots_on_stand_ins() {
+    approved_tests::init_stage_plugins();
     let plans = [
         (true, false, JaAssets::Installed),
         (true, true, JaAssets::Installed),
@@ -215,6 +216,7 @@ fn ja_absent_odyssey_native_profile_boots_on_stand_ins() {
 /// start, as the cast's `paired_clip` reads it.
 #[test]
 fn stationary_and_moving_actors_pick_clips_and_cross_fade() {
+    approved_tests::init_stage_plugins();
     let catalog = OdysseyClipCatalog::humanoid_supermodel(true);
     let (still, walking) = (SimId(1), SimId(2));
     let state = |id: SimId, speed_mps: f32| OdysseyActorState {
@@ -291,6 +293,7 @@ fn stationary_and_moving_actors_pick_clips_and_cross_fade() {
 /// Its player's camera heading does not move at any point.
 #[test]
 fn face_target_arrival_turns_smoothly_and_keeps_the_camera_heading() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = ground_nav_world(1);
     let pc = ids[0];
     let mut snap = step_at(&mut world, 2, &looking(0.0));
@@ -345,6 +348,7 @@ fn face_target_arrival_turns_smoothly_and_keeps_the_camera_heading() {
 /// with the body otherwise.
 #[test]
 fn turn_body_toward_keeps_or_moves_the_heading() {
+    approved_tests::init_stage_plugins();
     let (mut world, _, ids) = ground_nav_world(1);
     let snap = step_at(&mut world, 2, &looking(0.0));
     let ps = snap.get(ids[0]).unwrap().player.unwrap();
@@ -373,6 +377,7 @@ fn turn_body_toward_keeps_or_moves_the_heading() {
 /// player's camera heading where the player put it.
 #[test]
 fn force_leap_keeps_the_camera_heading() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = ground_nav_world(2);
     let (a, b) = (ids[0], ids[1]);
     let mut snap = world.snapshot();
@@ -440,6 +445,7 @@ fn three_seats() -> SimWorld {
 /// Time stands still while a break holds.
 #[test]
 fn any_seat_resumes() {
+    approved_tests::init_stage_plugins();
     use sim::hooks::SimCmdRequestPause;
 
     let (host, one, two) = (Seat(0), Seat(1), Seat(2));
@@ -537,6 +543,7 @@ fn any_seat_resumes() {
 /// of `first_party_hash()`.
 #[test]
 fn ai_style_wire_round_trip() {
+    approved_tests::init_stage_plugins();
     let action = Action::AiStyle {
         who: SimId(42),
         style: 12,
@@ -560,6 +567,7 @@ fn ai_style_wire_round_trip() {
 /// plain pause that any seat's Resume ends, and refuses an invalid rule byte (2).
 #[test]
 fn old_unpause_snapshot_loads() {
+    approved_tests::init_stage_plugins();
     let mut world = three_seats();
     let mut tick = 0;
     let paused = party_step(&mut world, &mut tick, &[(Seat(0), Action::Break)]);
@@ -706,6 +714,7 @@ fn old_unpause_snapshot_loads() {
 /// drives, change nothing.
 #[test]
 fn ai_style_selector_reaches_get_npc_ai_style() {
+    approved_tests::init_stage_plugins();
     let offered: Vec<u8> = ui::screens::pages::AI_STYLES
         .iter()
         .map(|(style, _)| *style)
@@ -800,6 +809,7 @@ fn ai_style_selector_reaches_get_npc_ai_style() {
 /// mod re-emitting `SetNavGoal`.
 #[test]
 fn mod_nav_goals_persist_in_snapshot_and_keep_first_party_hash() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = ground_nav_world(1);
     let pc = ids[0];
     let start_snap = step_at(&mut world, 2, &TickInput::default());
@@ -974,6 +984,7 @@ fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input
 /// pause that the host called.
 #[test]
 fn pause_policy_resume_from_any_seat() {
+    approved_tests::init_stage_plugins();
     use record::ActionPausePolicy;
     use session::mod_hooks::mod_input_actions;
 
@@ -1017,6 +1028,7 @@ fn pause_policy_resume_from_any_seat() {
 ///   and its built-in HUD layers apply cleanly to stock `mipc28x6` / `mipc28x6_p`.
 #[test]
 fn real_k1_and_tsl_stock_cursors_and_layouts() {
+    approved_tests::init_stage_plugins();
     use combat_api::ModeHudSlot;
     use mod_abi::view::cursor_icon;
     use vfs::Game;
@@ -1269,6 +1281,7 @@ mod classic_soak {
     #[cfg(feature = "wasm")]
     #[test]
     fn mod_stacking_classic_rtwp_with_sith_bleed_and_hud() {
+        approved_tests::init_stage_plugins();
         let Some(stack) = build_stack() else {
             return;
         };

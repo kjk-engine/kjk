@@ -197,6 +197,7 @@ fn make_concave_c_prism() -> MeshData {
 
 #[test]
 fn planar_slice_skinned_and_rigid_roundtrip() {
+    approved_tests::init_stage_plugins();
     let mesh = make_cylinder(0.0, 1.0, 0.16, 20, 8, true);
     let m0 =
         Mat4::from_rotation_translation(Quat::from_rotation_y(0.18), Vec3::new(0.2, -0.1, 0.5));
@@ -286,6 +287,7 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
 
 #[test]
 fn planar_slice_concave_and_hollow_rings() {
+    approved_tests::init_stage_plugins();
     // 1. Concave C-prism: exact cross-section area is 0.40*0.40 - 0.28*0.20 = 0.104 m^2!
     let c_mesh = make_concave_c_prism();
     let plane = SlicePlane::new(Vec3::new(0.0, 0.0, 0.5), Vec3::Z);
@@ -344,6 +346,7 @@ fn planar_slice_concave_and_hollow_rings() {
 
 #[test]
 fn planar_slice_open_sheet_cloth_never_caps() {
+    approved_tests::init_stage_plugins();
     let cloth = MeshData {
         positions: vec![
             [-0.25, 0.0, 0.0],
@@ -389,6 +392,7 @@ fn planar_slice_open_sheet_cloth_never_caps() {
 
 #[test]
 fn planar_slice_fast_whole_side_bypass() {
+    approved_tests::init_stage_plugins();
     let mesh = make_cylinder(0.0, 0.4, 0.12, 12, 2, false);
     let plane_above = SlicePlane::new(Vec3::new(0.0, 0.0, 1.5), Vec3::Z);
     let out = slice_mesh(
@@ -415,6 +419,7 @@ fn planar_slice_fast_whole_side_bypass() {
 
 #[test]
 fn dual_half_ragdoll_waist_bisection_and_ray_bounce() {
+    approved_tests::init_stage_plugins();
     // Build a simple 4-part humanoid chain (pelvis -> torso -> head + rarm) via Template::auto.
     let nodes = vec![
         ragdoll::Node {
@@ -531,6 +536,7 @@ fn dual_half_ragdoll_waist_bisection_and_ray_bounce() {
 /// left and right halves separate cleanly as articulated islands.
 #[test]
 fn ragdoll_world_vertical_overhead_cleave_splits_spine_laterally() {
+    approved_tests::init_stage_plugins();
     let nodes = vec![
         ragdoll::Node {
             name: "pelvis_g".into(),
@@ -641,6 +647,7 @@ fn ragdoll_world_vertical_overhead_cleave_splits_spine_laterally() {
 /// closed caps, and reporting per-cut timing statistics.
 #[test]
 fn creature_model_census_if_installed() {
+    approved_tests::init_stage_plugins();
     let disc = discovery();
     let mut tested_models = 0usize;
     let mut total_slices = 0usize;
@@ -873,6 +880,7 @@ fn creature_model_census_if_installed() {
 /// bending the leg never drags the shoulder rim or glowing cap across the screen.
 #[test]
 fn multi_bone_vertical_cut_preserves_local_rim_and_cap_skinning() {
+    approved_tests::init_stage_plugins();
     // Tall 2-bone skinned tube along Z (`z in [0.0, 1.0]`):
     // lower half (`z < 0.5`) bound to bone 0 (leg/pelvis), upper half (`z >= 0.5`)
     // bound to bone 1 (chest/shoulder). Slice vertically along X = 0 (`normal = +X`)
@@ -1056,6 +1064,7 @@ fn multi_bone_vertical_cut_preserves_local_rim_and_cap_skinning() {
 /// with the pelvis!
 #[test]
 fn disconnected_neg_arm_detaches_and_drops_freely() {
+    approved_tests::init_stage_plugins();
     use ragdoll::{Material, Muscles, Template, World};
 
     // Build a 3-part T-shaped metal droid:
@@ -1180,6 +1189,7 @@ fn disconnected_neg_arm_detaches_and_drops_freely() {
 /// `Template::auto` with independent arm physics parts.
 #[test]
 fn wardroid_torso_cross_section_if_installed() {
+    approved_tests::init_stage_plugins();
     let disc = discovery();
     let Some(install) = disc.get(vfs::Game::Kotor1) else {
         return;
@@ -1287,6 +1297,7 @@ fn wardroid_torso_cross_section_if_installed() {
 /// pass never double-hits.
 #[test]
 fn saber_sweep_early_lethal_delivers_mid_swing_without_double_hit() {
+    approved_tests::init_stage_plugins();
     use combat_action::sabers::sweep::SwingActionExt as _;
     use sim::SimId;
     use sim::combat::saber::Move;

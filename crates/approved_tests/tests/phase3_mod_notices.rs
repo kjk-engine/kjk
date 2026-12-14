@@ -88,6 +88,7 @@ fn build_minimal_action_wasm(abi_version: u32) -> Vec<u8> {
 
 #[test]
 fn host_accepts_both_abi_v3_and_abi_v4_and_rejects_unknown_versions() {
+    approved_tests::init_stage_plugins();
     let host = wasm_host::Host::new().expect("wasm host");
 
     for ver in [
@@ -221,6 +222,7 @@ fn copy_data_to_output_offset(body: &mut Function, src_addr: i32, dst_offset: i3
 
 #[test]
 fn v3_action_guest_with_too_many_commands_faults_and_applies_nothing() {
+    approved_tests::init_stage_plugins();
     let host = wasm_host::Host::new().expect("wasm host");
 
     // Write EffectCmds.len = MOST_EFFECT_CMDS + 1 and a non-zero first command byte.
@@ -268,6 +270,7 @@ fn v3_action_guest_with_too_many_commands_faults_and_applies_nothing() {
 
 #[test]
 fn damage_hook_parses_both_notice_trailer_layouts_without_corrupting_writes() {
+    approved_tests::init_stage_plugins();
     let host = wasm_host::Host::new().expect("wasm host");
     let mod_len = size_of::<DamageMod>() as i32;
 
@@ -423,6 +426,7 @@ fn damage_hook_parses_both_notice_trailer_layouts_without_corrupting_writes() {
 
 #[test]
 fn component_tick_full_batch_leaves_room_for_notice_trailer() {
+    approved_tests::init_stage_plugins();
     for stride in [4usize, 8, 16, 32, 64] {
         let batch = most_component_rows(stride);
         assert!(batch >= 1, "stride {stride} must fit at least one row");

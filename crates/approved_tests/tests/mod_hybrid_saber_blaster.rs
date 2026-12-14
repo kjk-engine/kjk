@@ -51,6 +51,7 @@ fn blaster_rifle_weapon() -> Weapon {
 
 #[test]
 fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
+    approved_tests::init_stage_plugins();
     let dir = mod_dir("saber-blaster-stance");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "saber-blaster-stance");

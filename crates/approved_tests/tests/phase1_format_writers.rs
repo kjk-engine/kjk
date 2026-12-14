@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 #[test]
 fn tlk_write_and_append_roundtrip() {
+    approved_tests::init_stage_plugins();
     let mut tlk = Tlk {
         language: 0,
         entries: vec![
@@ -73,6 +74,7 @@ fn tlk_write_and_append_roundtrip() {
 
 #[test]
 fn tlk_write_rejects_invalid_sound_resref() {
+    approved_tests::init_stage_plugins();
     let make_tlk = |sound: &str| Tlk {
         language: 0,
         entries: vec![TlkEntry {
@@ -98,6 +100,7 @@ fn tlk_write_rejects_invalid_sound_resref() {
 
 #[test]
 fn rim_write_roundtrip_and_validation() {
+    approved_tests::init_stage_plugins();
     let area = b"ARE V3.2".to_vec();
     let script = b"NCS V1.0\x42\x00\x00\x00\x00\x08\x20\x00".to_vec();
     let creature = vec![0x47, 0x46, 0x46, 0x20, 1, 2, 3, 4];
@@ -166,6 +169,7 @@ fn rim_write_roundtrip_and_validation() {
 
 #[test]
 fn ssf_write_roundtrip() {
+    approved_tests::init_stage_plugins();
     let mut strrefs = vec![u32::MAX; 28];
     strrefs[0] = 1234;
     strrefs[27] = 56789;

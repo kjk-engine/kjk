@@ -31,6 +31,7 @@
 /// where they were without a word. No installs.
 #[test]
 fn room_model_written() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::mdl::{Model, WrittenMesh, relit, shifted, turned, written};
     let mesh = |name: &str, texture: &str, lightmap: &str| WrittenMesh {
         name: name.to_string(),
@@ -121,6 +122,7 @@ fn room_model_written() {
 /// installs.
 #[test]
 fn ja_room_cut_sharp_corner() {
+    approved_tests::init_stage_plugins();
     use asset_ja::level_rooms::{Cut, REST, RoomCuts, Shape};
     let room = |points: &[[f32; 3]]| {
         RoomCuts {
@@ -213,6 +215,7 @@ fn ja_model(
 /// open from the start when either part is. No installs.
 #[test]
 fn ja_door_origin_and_team() {
+    approved_tests::init_stage_plugins();
     use fmt_ja::bsp::Bsp;
     let model = |min: [f32; 3], max: [f32; 3]| ja_model(min, max, (0, 0), (0, 0));
     let bsp = Bsp {
@@ -291,6 +294,7 @@ fn ja_door_origin_and_team() {
 /// shader passes. No installs.
 #[test]
 fn ja_level_bounds() {
+    approved_tests::init_stage_plugins();
     use fmt_ja::bsp::{Brush, BrushSide, Bsp, Plane, Shader, Visibility, grid_layout};
     let level = |brush_shader: u32, side_shader: u32| Bsp {
         shaders: vec![Shader {
@@ -360,6 +364,7 @@ fn ja_level_bounds() {
 #[cfg(feature = "rig")]
 #[test]
 fn console_edit_quoted_words() {
+    approved_tests::init_stage_plugins();
     let parse = console::parse_with_edits;
     let script = r#"wait 2f; edit conversation tst replies line 2 "Who are you?" "Leave; now." ""; screenshot"#;
     let commands = parse(script).unwrap();
@@ -406,6 +411,7 @@ fn console_edit_quoted_words() {
 /// loops and whether it is positional.
 #[test]
 fn sound_object_template_for_the_editor() {
+    approved_tests::init_stage_plugins();
     use asset_odyssey::sound::{Emitter, Group};
     use fmt_odyssey::gff::{GffField, GffStruct, GffValue};
 
@@ -461,6 +467,7 @@ fn sound_object_template_for_the_editor() {
 #[cfg(feature = "rig")]
 #[test]
 fn tool_window_is_not_a_player_run() {
+    approved_tests::init_stage_plugins();
     use kjk_game::crash::PlayerRun;
     // (headless, script, tool window, a player's run)
     for (headless, script, tool_window, player) in [
@@ -523,6 +530,7 @@ fn put_model_word(mdl: &mut [u8], at: usize, word: u32) {
 /// refuses a file of 100 bytes, too short for a model's headers.
 #[test]
 fn room_model_copies_bounded() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::mdl::{relit, shifted, turned};
     let mdl = one_mesh_model("lm_room");
     let names = |mdl: &[u8]| {
@@ -1035,6 +1043,7 @@ fn moved_and_turned(name: &str, mdl: &[u8], mdx: &[u8]) -> bool {
 /// `room_blade` used to be turned.
 #[test]
 fn room_models_moved_and_turned() {
+    approved_tests::init_stage_plugins();
     let (name, mdl, mdx) = animated_room_model();
     assert!(moved_and_turned(&name, &mdl, &mdx), "the built room moves");
     let mut checked = 0;
@@ -1118,6 +1127,7 @@ fn renamed_room(name: &str, mdl: &[u8], mdx: &[u8]) -> usize {
 /// the copy no longer had.
 #[test]
 fn room_models_renamed() {
+    approved_tests::init_stage_plugins();
     let (name, mdl, mdx) = animated_room_model();
     renamed_room(&name, &mdl, &mdx);
     for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
@@ -1146,6 +1156,7 @@ fn room_models_renamed() {
 /// 0. It used to point at offset 80, the end of the geometry header.
 #[test]
 fn room_model_written_details() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::mdl::Model;
     let lightmapped = |lightmap: &str| {
         let mdl = one_mesh_model(lightmap);
@@ -1176,6 +1187,7 @@ fn room_model_written_details() {
 /// too, and the walk ends.
 #[test]
 fn turned_walkmesh_boxes() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::bwm::{AabbEntry, WalkFace, Walkmesh};
     let walkmesh = |aabb: Vec<AabbEntry>| Walkmesh {
         area: true,
@@ -1238,6 +1250,7 @@ fn turned_walkmesh_boxes() {
 /// overflows.
 #[test]
 fn ja_light_grid_unbounded_world() {
+    approved_tests::init_stage_plugins();
     use fmt_ja::bsp::grid_layout;
     let cells = |min: [f32; 3], max: [f32; 3]| grid_layout([64.0, 64.0, 128.0], min, max).1;
     assert_eq!(cells([0.0; 3], [f32::NAN, 640.0, 1280.0]), [0, 11, 11]);
@@ -1268,6 +1281,7 @@ fn ja_light_grid_unbounded_world() {
 /// too large for a float.
 #[test]
 fn ja_static_models_placed() {
+    approved_tests::init_stage_plugins();
     use asset_ja::level::{Paint, level};
     use fmt_ja::bsp::Bsp;
     use fmt_ja::md3::{Md3, Surface};
@@ -1379,6 +1393,7 @@ fn ja_static_models_placed() {
 /// have, is still left out and counted.
 #[test]
 fn ja_level_collision_parts() {
+    approved_tests::init_stage_plugins();
     use asset_ja::level_collision::collision;
     use collision::{CollisionWorld, Contents, Extents, UNIT};
     use fmt_ja::bsp::{
@@ -1513,6 +1528,7 @@ fn ja_level_collision_parts() {
 /// models. It used to give door models with no meshes.
 #[test]
 fn ja_door_teams_and_rooms() {
+    approved_tests::init_stage_plugins();
     use asset_ja::level::{Paint, Palette, level};
     use asset_ja::level_rooms::{Cut, REST, RoomCuts, Shape};
     use asset_ja::movers::{Kind, doors, movers};
@@ -1588,6 +1604,7 @@ fn ja_door_teams_and_rooms() {
 /// nothing.
 #[test]
 fn strref_or_written_cell() {
+    approved_tests::init_stage_plugins();
     use ui::assets::strref_or_words;
     let cases: [(&str, Result<Option<u32>, &str>); 6] = [
         ("38135", Ok(Some(38135))),
@@ -1714,6 +1731,7 @@ fn planet_table(names: &[&str]) -> Vec<u8> {
 /// module but not its missing files.
 #[test]
 fn missing_level_named() {
+    approved_tests::init_stage_plugins();
     use vfs::resolver::ResolveError;
     let gone = ResolveError::NoSuchModule("kjk_gone".to_string()).to_string();
     let cases = [
@@ -1740,6 +1758,7 @@ fn missing_level_named() {
 #[cfg(feature = "rig")]
 #[test]
 fn missing_level_message() {
+    approved_tests::init_stage_plugins();
     use kjk_game::session_flow::mod_gone;
     let gone = vfs::resolver::ResolveError::NoSuchModule("kjk_gone".to_string()).to_string();
     let saved = mod_gone(gone.clone(), true);
@@ -1777,6 +1796,7 @@ fn missing_level_message() {
 /// apart. A gap of 0.5 metres is too wide to bridge.
 #[test]
 fn ja_floors_stepped_and_bridged() {
+    approved_tests::init_stage_plugins();
     use collision::nav::{DEFAULT_WALK_RADIUS_M, NavMesh};
     use collision::{Contents, LevelBuilder, Tag};
     let (radius, walk) = (0.2, DEFAULT_WALK_RADIUS_M);
@@ -1839,6 +1859,7 @@ fn ja_floors_stepped_and_bridged() {
 #[cfg(feature = "rig")]
 #[test]
 fn command_line_asks() {
+    approved_tests::init_stage_plugins();
     use kjk::Asked;
     let walk = |from: &'static str, to: &'static str| {
         [
@@ -1922,6 +1943,7 @@ fn command_line_asks() {
 #[cfg(feature = "rig")]
 #[test]
 fn edit_needs_an_edit_reader() {
+    approved_tests::init_stage_plugins();
     let table = commands::table();
     assert!(
         (table.iter()).all(
@@ -1956,6 +1978,7 @@ fn edit_needs_an_edit_reader() {
 /// before the name was lowercased. Another type's extension stays.
 #[test]
 fn script_names_as_given() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::ResType;
     let cases = [
         (ResType::NCS, "K_Inc.NCS", "k_inc"),

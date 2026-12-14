@@ -96,6 +96,7 @@ fn phase2b_converting_reader_reads_current_version_and_plays_converted() {
 
 #[test]
 fn phase2b_first_party_hash_ignores_version_and_tracks_state() {
+    approved_tests::init_stage_plugins();
     let (_, sink) = sim::fixtures::kitchen_sink();
     let snap = sink.snapshot.clone();
     let fp1 = snap.first_party_hash();
@@ -142,6 +143,7 @@ fn phase2b_first_party_hash_ignores_version_and_tracks_state() {
 
 #[test]
 fn phase2b_converted_verdict_handles_same_diverged_and_missing() {
+    approved_tests::init_stage_plugins();
     assert_eq!(
         checkpoints_dir("run-1/inputs.kjkr"),
         "run-1/inputs.checkpoints"
@@ -186,6 +188,7 @@ fn phase2b_converted_verdict_handles_same_diverged_and_missing() {
 
 #[test]
 fn announcement_v6_decodes_component_digests_under_converting_reader() {
+    approved_tests::init_stage_plugins();
     let ground = approved_tests::proving_ground();
     let mut world =
         sim::SimWorld::new(sim::WorldConfig::one_seat(), ground.clone()).expect("proving ground");

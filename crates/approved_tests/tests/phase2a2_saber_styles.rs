@@ -61,6 +61,7 @@ fn blocker(x: &Exchange) -> Blocker {
 /// exchange is the same as before. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn block_cost_decides_the_exchange() {
+    approved_tests::init_stage_plugins();
     let mut book = rules::RuleBook::defaults();
     book.duel.meters.tired = 0;
     let broken_to = book.duel.meters.broken_to;
@@ -221,6 +222,7 @@ fn names(list: &[&str]) -> Vec<String> {
 /// character. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn who_picks_the_characters() {
+    approved_tests::init_stage_plugins();
     assert_eq!(SEQUENCES, set("a").sequences.len());
     let base = StanceSets::new(vec![set("a")], Vec::new(), 1);
     // The who row, then (template, tag, player, the set wanted).
@@ -279,6 +281,7 @@ fn who_picks_the_characters() {
 /// (proposed 2026-12-06, awaiting approval)
 #[test]
 fn binding_twice_is_binding_once() {
+    approved_tests::init_stage_plugins();
     let base = StanceSets::new(vec![set("a"), set("b")], Vec::new(), 1);
     let player = Who {
         player: true,
@@ -298,6 +301,7 @@ fn binding_twice_is_binding_once() {
 /// block joining. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn binding_keeps_base_stance_fingerprint() {
+    approved_tests::init_stage_plugins();
     let base = StanceSets::new(vec![set("a"), set("b")], Vec::new(), 1);
     let base_digest = base.digest();
     let base_ids = base.ids();
@@ -328,6 +332,7 @@ fn binding_keeps_base_stance_fingerprint() {
 /// awaiting approval)
 #[test]
 fn copied_stance_set_has_distinct_digest_and_is_reported_gone() {
+    approved_tests::init_stage_plugins();
     let base = StanceSets::new(vec![set("a"), set("b")], Vec::new(), 1);
     let first = base.copy_of("a", "a+form_zero".to_string()).unwrap();
     let second = base.copy_of("a", "a+other".to_string()).unwrap();
@@ -367,6 +372,7 @@ fn copied_stance_set_has_distinct_digest_and_is_reported_gone() {
 /// awaiting approval)
 #[test]
 fn swing_begin_scaled_unscales_before_cap() {
+    approved_tests::init_stage_plugins();
     let whole_ms = 750;
     let first = Swing::begin_scaled(
         &Swing::default(),
@@ -471,6 +477,7 @@ fn damage_of(entries: &[Entry]) -> Option<u32> {
 /// move plays as the base style's. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn move_factors_are_held_after_every_entry() {
+    approved_tests::init_stage_plugins();
     use Entry::{Scales, Sets};
     let cases: [(&[Entry], Option<u32>); 6] = [
         (&[Sets(4000), Scales(500)], None),
@@ -491,6 +498,7 @@ fn move_factors_are_held_after_every_entry() {
 /// `styles/*.toml` files. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn style_files_are_checked() {
+    approved_tests::init_stage_plugins();
     let file = |who: &str| {
         format!("[[style]]\nid = \"form_zero\"\nbase = \"medium\"\nskeleton = \"a\"\nwho = {who}\n")
     };

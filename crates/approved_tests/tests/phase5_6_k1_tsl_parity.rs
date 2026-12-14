@@ -17,6 +17,7 @@ use classic_mock::*;
 
 #[test]
 fn k1_vs_tsl_power_attack_and_blast_table() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // Normal hit (d20 = 10 -> raw 9) checking exact K1 (+5/+8/+10) vs TSL (+3/+7/+12)
@@ -160,6 +161,7 @@ fn k1_vs_tsl_power_attack_and_blast_table() {
 
 #[test]
 fn k1_vs_tsl_flurry_and_rapid_shot_table() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     let cases = [
@@ -223,6 +225,7 @@ fn k1_vs_tsl_flurry_and_rapid_shot_table() {
 
 #[test]
 fn crit_strike_sniper_shot_threat_defense_and_stun_dc_knob() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // 1. Threat range stacking with Keen: W_0 = 2, Keen -> crit_threat = 4,
@@ -290,6 +293,7 @@ fn crit_strike_sniper_shot_threat_defense_and_stun_dc_knob() {
 
 #[test]
 fn force_jump_leap_opening_bonuses_and_sneak_eligibility() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // The attacker lands at 14 m, beside a target that stands at 15 m. A
@@ -359,6 +363,7 @@ fn force_jump_leap_opening_bonuses_and_sneak_eligibility() {
 
 #[test]
 fn passive_feats_close_combat_precise_shot_dueling_twf_finesse() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // 1. Melee-vs-ranged (+10 K1; +6 / +4 / +2 TSL by defender Close Combat rank).
@@ -460,6 +465,7 @@ fn passive_feats_close_combat_precise_shot_dueling_twf_finesse() {
 
 #[test]
 fn apr_caps_speed_fury_exclusion_juyo_and_k1_ranged_quirk() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // 1. K1 cap = 5 APR (4 main + 1 off) even if extra_attacks tries to stack Speed + Fury (4).
@@ -548,6 +554,7 @@ fn apr_caps_speed_fury_exclusion_juyo_and_k1_ranged_quirk() {
 
 #[test]
 fn bbd_deflect_reflect_and_precise_shot_penalty() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // 1. Deflect (beats AttackTotal by < 10): Outcome::Deflected (5), BlasterDeflect exchange,
@@ -694,6 +701,7 @@ fn bbd_deflect_reflect_and_precise_shot_penalty() {
 
 #[test]
 fn sneak_attack_all_conditions_uncanny_dodge_and_immunity() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // Helper: runs a single attack with 3d6 Sneak Attack (rigged each d6 = 4 -> +12 dmg).
@@ -767,6 +775,7 @@ fn sneak_attack_all_conditions_uncanny_dodge_and_immunity() {
 
 #[test]
 fn all_seven_saber_forms_four_force_forms_and_saves_vs_fp_inversion() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // 1. All 7 Lightsaber Forms (258..=264): attack, defense (vs target / vs others),
@@ -902,6 +911,7 @@ fn all_seven_saber_forms_four_force_forms_and_saves_vs_fp_inversion() {
 
 #[test]
 fn all_seven_autopause_triggers_and_view_banners() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     // Trigger 1: Enemy Sighted (reason 1).
@@ -1107,6 +1117,7 @@ fn all_seven_autopause_triggers_and_view_banners() {
 
 #[test]
 fn detailed_combat_log_formatting_via_session_formatter() {
+    approved_tests::init_stage_plugins();
     let mut guest = load_sim_guest();
 
     let names = |id: SimId| match id.0 {
@@ -1201,6 +1212,7 @@ fn detailed_combat_log_formatting_via_session_formatter() {
 
 #[test]
 fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
+    approved_tests::init_stage_plugins();
     let ui_dir = ui_data_dir();
 
     // 1. ClassicMode declares all 7+ autopause settings and K1/TSL HUD layouts.

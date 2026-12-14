@@ -59,6 +59,7 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
 /// and verification of the built-in Classic KOTOR mode's component lifetimes.
 #[test]
 fn manifest_component_lifetimes_parse_and_classic_packages_declare_them() {
+    approved_tests::init_stage_plugins();
     use combat_api::ComponentLifetime;
 
     let desc = combat_rtwp::ClassicMode::default().description();
@@ -241,6 +242,7 @@ fn area_level(
 /// row of that mod regardless of lifetime.
 #[test]
 fn lifetimes_across_area_change_and_mode_off() {
+    approved_tests::init_stage_plugins();
     let mods: Arc<dyn ModHooks> = Arc::new(LifetimeTestMod);
     let level_a = area_level("mod_a", true, false, Some(mods.clone()));
     let level_b = area_level("mod_b", false, false, Some(mods));
@@ -370,6 +372,7 @@ fn lifetimes_across_area_change_and_mode_off() {
 ///   exact same snapshot keep `rtwp_party`, `rtwp_actor`, `game_wide`, pause, and `ModPauseState`.
 #[test]
 fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve() {
+    approved_tests::init_stage_plugins();
     let mods: Arc<dyn ModHooks> = Arc::new(LifetimeTestMod);
     let level = area_level("mod_save", false, false, Some(mods));
 
@@ -572,6 +575,7 @@ mod wasm_tests {
     /// get a round and cleanup, also when the mode turns on with all 81 in a fight!
     #[test]
     fn eighty_one_combatants_paging_mode_on_rounds_and_cleanup() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
         let mut host = MockSimHost::new();
 
@@ -657,6 +661,7 @@ mod wasm_tests {
     #[cfg(feature = "wasm")]
     #[test]
     fn list_active_combatants_from_pages_return_exact_total() {
+        approved_tests::init_stage_plugins();
         use wasm_encoder::{
             CodeSection, EntityType, ExportKind, ExportSection, Function, FunctionSection,
             ImportSection, Instruction, MemorySection, MemoryType, Module, TypeSection, ValType,
@@ -838,6 +843,7 @@ mod wasm_tests {
     /// nor delayed (5s door delay), because `rtwp_party` has `lifetime = "area"`.
     #[test]
     fn enemy_sighted_after_area_change_is_neither_skipped_nor_delayed() {
+        approved_tests::init_stage_plugins();
         let classic_modes = classic_mock::classic_registry();
         let level_a =
             area_level("area_a", false, true, None).with_combat_modes(classic_modes.clone());

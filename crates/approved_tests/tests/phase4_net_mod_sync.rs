@@ -83,6 +83,7 @@ fn pack_test_mod(
 
 #[test]
 fn protocol_v19_credentials_and_refusals_round_trip() {
+    approved_tests::init_stage_plugins();
     assert_eq!(PROTOCOL_VERSION, 21);
 
     let mut creds = base_creds("guest", "abc123def", 0xDEAD_BEEF_CAFE_0001, true);
@@ -143,6 +144,7 @@ fn protocol_v19_credentials_and_refusals_round_trip() {
 
 #[test]
 fn sync_catalog_policy_and_lobby_only_handshake_gate() {
+    approved_tests::init_stage_plugins();
     assert!(is_denied_sync_filename("chitin.key"));
     assert!(is_denied_sync_filename("override/dialog.tlk"));
     assert!(is_denied_sync_filename("data/models.bif"));
@@ -278,6 +280,7 @@ fn sync_catalog_policy_and_lobby_only_handshake_gate() {
 
 #[test]
 fn sync_connection_pool_hardening_and_slow_start_window() {
+    approved_tests::init_stage_plugins();
     let mut pool = SyncConnectionPool::new();
     let t0 = NetTime(1_000_000);
 
@@ -354,6 +357,7 @@ fn sync_connection_pool_hardening_and_slow_start_window() {
 
 #[test]
 fn end_to_end_signed_kjkmod_sync_hazmat_tamper_consent_and_direct_mount() {
+    approved_tests::init_stage_plugins();
     let root = tmp_dir("e2e");
     let synced_dir = root.join(store::SYNCED_MODS);
 
@@ -542,6 +546,7 @@ engine_api = "0.2"
 
 #[test]
 fn audit_f01_rejects_cache_poisoning_digest_mismatch_and_revalidates_cache() {
+    approved_tests::init_stage_plugins();
     let root = tmp_dir("audit-f01");
     let synced_dir = root.join(store::SYNCED_MODS);
     let (good_bytes, good_digest) = pack_test_mod("good-mod", "1.0.0", true, b"good payload");
@@ -625,6 +630,7 @@ fn audit_f01_rejects_cache_poisoning_digest_mismatch_and_revalidates_cache() {
 
 #[test]
 fn audit_f02_signature_stripping_on_tofu_pinned_mod_is_hard_error() {
+    approved_tests::init_stage_plugins();
     let (unsigned_bytes, _) = pack_test_mod("pinned-mod", "1.0.0", true, b"hello");
     let key = generate_signing_key().expect("keygen");
     let expected_pubkey = key.verifying_key().to_bytes();
@@ -648,6 +654,7 @@ fn audit_f02_signature_stripping_on_tofu_pinned_mod_is_hard_error() {
 
 #[test]
 fn audit_f03_f05_pre_download_sig1_and_unsigned_default_refusal() {
+    approved_tests::init_stage_plugins();
     let root = tmp_dir("audit-f03");
     let synced_dir = root.join(store::SYNCED_MODS);
     let (unsigned_bytes, digest) = pack_test_mod("unsigned-mod", "1.0.0", true, b"unsigned");
@@ -727,6 +734,7 @@ fn audit_f03_f05_pre_download_sig1_and_unsigned_default_refusal() {
 
 #[test]
 fn audit_f04_empty_sync_chunk_rejected_without_panicking() {
+    approved_tests::init_stage_plugins();
     let empty_chunk = SyncChunk {
         token: 0xF04,
         mod_index: 0,
@@ -760,6 +768,7 @@ fn audit_f04_empty_sync_chunk_rejected_without_panicking() {
 
 #[test]
 fn audit_f06_pool_anti_dos_in_flight_rolling_window_ipv6_64_and_tokens() {
+    approved_tests::init_stage_plugins();
     let mut pool = SyncConnectionPool::new();
     let t0 = NetTime(1_000_000);
 
@@ -870,6 +879,7 @@ fn audit_f06_pool_anti_dos_in_flight_rolling_window_ipv6_64_and_tokens() {
 
 #[test]
 fn audit_f07_f12_offer_bounds_request_bounds_and_truncated_no_prealloc() {
+    approved_tests::init_stage_plugins();
     // 1. Offer claiming archive_len = 1 with 10 chunk hashes must fail decode.
     let bad_offer = SyncOffer {
         token: 1,
@@ -932,6 +942,7 @@ fn audit_f07_f12_offer_bounds_request_bounds_and_truncated_no_prealloc() {
 
 #[test]
 fn audit_f09_synced_mods_cap_and_orphan_tmp_cleanup() {
+    approved_tests::init_stage_plugins();
     let root = tmp_dir("audit-f09");
     let synced_dir = root.join(store::SYNCED_MODS);
     std::fs::create_dir_all(&synced_dir).expect("mkdir");
@@ -960,6 +971,7 @@ fn audit_f09_synced_mods_cap_and_orphan_tmp_cleanup() {
 
 #[test]
 fn audit_f10_denylist_blocks_trailing_dot_ads_nul_non_ascii_tlk_mod() {
+    approved_tests::init_stage_plugins();
     for hostile in [
         "chitin.key.",
         "dialog.tlk::$DATA",
@@ -981,6 +993,7 @@ fn audit_f10_denylist_blocks_trailing_dot_ads_nul_non_ascii_tlk_mod() {
 
 #[test]
 fn audit_f11_token_derivation_and_empty_diff_digest_mismatch() {
+    approved_tests::init_stage_plugins();
     let secret = [0x42u8; 32];
     let ip_a = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1));
     let ip_b = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 2));
@@ -1029,6 +1042,7 @@ fn audit_f11_token_derivation_and_empty_diff_digest_mismatch() {
 
 #[test]
 fn audit_f13_consent_format_line_and_kjkm_reserved_path_hardening() {
+    approved_tests::init_stage_plugins();
     let row = ModSyncRow {
         mod_id: "spoof\r\nmod".to_string(),
         version: "1.0\x1b[31m\rFAKE\u{202E}".to_string(),
@@ -1061,6 +1075,7 @@ fn audit_f13_consent_format_line_and_kjkm_reserved_path_hardening() {
 #[cfg(feature = "rig")]
 #[test]
 fn audit_f08_kjkmod_mount_rejects_corrupted_signature_and_revoked_key() {
+    approved_tests::init_stage_plugins();
     use kjk_game::profile::LoadedProfile;
     use vfs::Game;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};

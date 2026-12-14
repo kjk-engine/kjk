@@ -119,6 +119,7 @@ fn stock_gui() -> Gui {
 
 #[test]
 fn build_rs_generates_no_token_files_and_embedded_layouts_exist() {
+    approved_tests::init_stage_plugins();
     let build_rs = include_str!("../../ui/build.rs");
     assert!(
         !build_rs.contains("tokens.rs") && !build_rs.contains("own_tokens.rs"),
@@ -131,6 +132,7 @@ fn build_rs_generates_no_token_files_and_embedded_layouts_exist() {
 
 #[test]
 fn runtime_palette_override_changes_painted_pixels_without_global_mutation() {
+    approved_tests::init_stage_plugins();
     let embedded = UiTokens::embedded();
     let mut custom = embedded.as_ref().clone();
     let mut owners = BTreeMap::new();
@@ -207,6 +209,7 @@ fn runtime_palette_override_changes_painted_pixels_without_global_mutation() {
 
 #[test]
 fn mod_layouts_compose_disjoint_fields_report_conflicts_and_isolate_errors() {
+    approved_tests::init_stage_plugins();
     let tmp = TempDir::new("mod_layouts");
     let mod_a = tmp.path().join("mod_a/ui/test_screen.toml");
     let mod_b = tmp.path().join("mod_b/ui/test_screen.toml");
@@ -343,6 +346,7 @@ fn make_synthetic_install(root: &Path, talk_line: &[u8]) {
 
 #[test]
 fn k1_skin_resolver_mounts_only_ui_files_art_and_fonts() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::ResType;
     use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
     use vfs::resolver::{Resolver, TextureQuality};
@@ -431,6 +435,7 @@ fn k1_skin_resolver_mounts_only_ui_files_art_and_fonts() {
 
 #[test]
 fn t8_k1_campaign_with_mod_dialog_tlk_keeps_k2_skin_text() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::tlk::{TEXT_PRESENT, Tlk, TlkEntry};
     use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
     use vfs::resolver::{Resolver, TextureQuality};
@@ -592,6 +597,7 @@ impl tracing::Subscriber for CaptureWarnings {
 
 #[test]
 fn p1_9_synthetic_token_errors_font_fallback_and_standalone_hud_logging() {
+    approved_tests::init_stage_plugins();
     use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
     use vfs::resolver::{Resolver, TextureQuality};
     use vfs::{DirIndex, Game};
@@ -692,6 +698,7 @@ fn p1_9_synthetic_token_errors_font_fallback_and_standalone_hud_logging() {
 
 #[test]
 fn t9_missing_mod_font_token_falls_back_logs_warning_and_opens_options_and_kjk_screen() {
+    approved_tests::init_stage_plugins();
     use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
     use vfs::resolver::{Resolver, TextureQuality};
     use vfs::{DirIndex, Game};
@@ -826,6 +833,7 @@ fn t9_missing_mod_font_token_falls_back_logs_warning_and_opens_options_and_kjk_s
 
 #[test]
 fn l2_client_only_profile_reset_and_overlay_path_content_stamps() {
+    approved_tests::init_stage_plugins();
     use vfs::profile::{LayerKind, Profile, ProfileLayer, ProfileMount};
     use vfs::resolver::{Resolver, TextureQuality};
     use vfs::{DirIndex, Game};
@@ -944,6 +952,7 @@ fn l2_client_only_profile_reset_and_overlay_path_content_stamps() {
 
 #[test]
 fn p1_11_campaign_switches_keep_caches_and_set_profile_releases_textures() {
+    approved_tests::init_stage_plugins();
     use vfs::resolver::{Resolver, TextureQuality};
     use vfs::{DirIndex, Game};
 
@@ -1074,6 +1083,7 @@ fn p1_11_campaign_switches_keep_caches_and_set_profile_releases_textures() {
 
 #[test]
 fn l1_recolour_palette_matches_embedded_stock_tsl_palettes_and_action_bar_uses_active_border() {
+    approved_tests::init_stage_plugins();
     let embedded = UiTokens::embedded();
     let mut custom = embedded.as_ref().clone();
     let mut owners = BTreeMap::new();

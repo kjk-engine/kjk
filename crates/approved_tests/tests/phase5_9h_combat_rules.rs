@@ -24,6 +24,7 @@ mod classic_mock;
 
 #[test]
 fn c8_c24_shared_toughness_k1_all_types_and_tsl_order() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
     let imp = Rows::default().with(feats::IMPROVED_TOUGHNESS);
     let imp_and_pain3 = imp.with(feats::IGNORE_PAIN[2]); // 15%
@@ -72,6 +73,7 @@ fn c8_c24_shared_toughness_k1_all_types_and_tsl_order() {
 
 #[test]
 fn c12_shared_increase_combat_and_melee_damage_do_not_stack() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
     let both_max = Rows::default()
         .with(feats::INCREASE_COMBAT_DAMAGE[2]) // +6
@@ -101,6 +103,7 @@ fn c12_shared_increase_combat_and_melee_damage_do_not_stack() {
 
 #[test]
 fn c16_shared_dueling_matrix_k1_and_tsl() {
+    approved_tests::init_stage_plugins();
     let duelist_feats = feats::DUELING
         .iter()
         .fold(Rows::default(), |r, &f| r.with(f));
@@ -149,6 +152,7 @@ fn c16_shared_dueling_matrix_k1_and_tsl() {
 
 #[test]
 fn c17_shared_power_attack_extra_shield_drain() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
     assert_eq!(book.items.shields.power_attack_drain, 1);
 
@@ -184,6 +188,7 @@ fn c17_shared_power_attack_extra_shield_drain() {
 
 #[test]
 fn c2_spawn_player_level_stored_in_snapshot_and_used_for_scaling_and_xp() {
+    approved_tests::init_stage_plugins();
     let base = approved_tests::proving_ground();
     let mut world = SimWorld::new(WorldConfig::one_seat(), base.clone()).expect("world");
     let mut snap = world.snapshot();
@@ -228,6 +233,7 @@ fn c2_spawn_player_level_stored_in_snapshot_and_used_for_scaling_and_xp() {
 
 #[test]
 fn c19_c20_classic_preresolved_blow_triggers_on_hits_and_assassin_protocol() {
+    approved_tests::init_stage_plugins();
     let base = approved_tests::proving_ground();
     let mut module = (**base.module().expect("module")).clone();
     module.game = "tsl".to_string();
@@ -365,6 +371,7 @@ fn c19_c20_classic_preresolved_blow_triggers_on_hits_and_assassin_protocol() {
 
 #[test]
 fn prework_4_5_12_medpacs_grenades_and_kill_xp() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
 
     // Pre-work #4: Medpac healing counts modified skill total (WIS_mod counted 1 + per_rank times)
@@ -513,6 +520,7 @@ mod classic_mode_tests {
 
     #[test]
     fn c1_c6_c7_tsl_confirm_no_auto_no_flanking_and_easy_allows_crits() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
 
         // C1: TSL confirmation roll has no auto-confirm on 20 and no auto-fail on 1;
@@ -628,6 +636,7 @@ mod classic_mode_tests {
 
     #[test]
     fn c8_c10_c17_tsl_mitigation_order_30_to_9_and_power_attack_shield_drain() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
 
         // C8 verified example: 30 energy damage vs Energy Resistance 15, Ignore Pain III (15% -> 4),
@@ -712,6 +721,7 @@ mod classic_mode_tests {
 
     #[test]
     fn c5_c13_c14_c15_c21_c22_c23_feats_and_weapon_properties() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
 
         // C5: TSL close-range ranged bonus is 5 m (not 10 m): 6 m gets 0, 4 m gets +2 (ICC).
@@ -825,6 +835,7 @@ mod classic_mode_tests {
 
     #[test]
     fn c18_c20_strict_attack_0_and_crit_flat_vs_dice_and_misc() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
 
         // C18: Critical Strike attack 0 misses (nat 1), attack 1 (Force Speed) hits -> NO stun save!
@@ -882,6 +893,7 @@ mod classic_mode_tests {
 
     #[test]
     fn prework_6_7_10_11_shots_cap_pc_cha_auras_and_bbd_plus6_pre_miss() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
 
         // Pre-work #6: weapondischarge.2da Shots cap in BOTH K1 & TSL.

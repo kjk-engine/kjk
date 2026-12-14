@@ -340,6 +340,7 @@ fn sample_studio_map_recipe(module: &str) -> String {
 /// `ModSource::Archive` with all Studio level files intact.
 #[test]
 fn studio_mod_syncs_in_lobby() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("studio-sync");
     let (_k1_root, discovery) = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let synced_dir = scratch.path().join(store::SYNCED_MODS);
@@ -563,6 +564,7 @@ fn studio_mod_syncs_in_lobby() {
 /// authentic recipe-based Studio map mod passes cleanly.
 #[test]
 fn copied_room_never_synced() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("copied-room-sync");
     let (_k1_root, discovery) = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
     let empty_discovery = Discovery::default();
@@ -881,6 +883,7 @@ mod rig {
     ///   `ReadyToJoin`, and `Credentials::check` succeeds.
     #[test]
     fn studio_mod_syncs_in_lobby_rig_mount_and_handshake() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("rig-studio-sync");
         let (_k1_root, discovery) = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let host_store = Store::at(scratch.path().join("host-store"));
@@ -1221,6 +1224,7 @@ mod rig {
     ///    warning for client-only or non-redistributable archives).
     #[test]
     fn copied_room_never_synced_rig_host_plan_and_64mib_pack_warning() {
+        approved_tests::init_stage_plugins();
         let scratch = Scratch::new("rig-copied-and-64mib");
         let (_k1_root, discovery) = synthetic_kotor_install(&scratch, "k1", Game::Kotor1);
         let trust_ring = TrustRing::bundled();

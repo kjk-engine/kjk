@@ -78,6 +78,7 @@ fn make_item(template: &str, holder: u32, slot: Option<u8>, stack: u16) -> Item 
 /// 1. K1 (4-slot) and TSL (6-slot) bar layouts declared by `ClassicMode::description`.
 #[test]
 fn k1_and_tsl_bar_layouts_declared_in_manifests() {
+    approved_tests::init_stage_plugins();
     use combat_api::ModeHudSlot;
 
     let desc = combat_rtwp::ClassicMode::default().description();
@@ -164,6 +165,7 @@ hud_slots = ["medpacs"]
 /// including `use_consumable` with actor & no target and with target & no actor.
 #[test]
 fn shared_kotor_hud_payloads_round_trip() {
+    approved_tests::init_stage_plugins();
     // UseConsumable with actor and NO target (`target = NO_ID`).
     let with_actor_only = UseConsumable {
         kind: consumable_kind::MEDPAC,
@@ -391,6 +393,7 @@ fn right_hand_item_id(world: &SimWorld, pc: SimId) -> Option<u32> {
 /// in TSL Classic and K1 real-time.
 #[test]
 fn k1_classic_refuses_weapon_swap_while_tsl_classic_and_k1_realtime_allow_it() {
+    approved_tests::init_stage_plugins();
     // --- A: K1 Classic (rules.kotor replaced) ---
     let k1_cmds = Arc::new(Mutex::new(Vec::new()));
     let k1_mods: Arc<dyn ModHooks> = Arc::new(StubClassicMode {
@@ -514,6 +517,7 @@ fn k1_classic_refuses_weapon_swap_while_tsl_classic_and_k1_realtime_allow_it() {
 /// consumes 1 mine kit from the party bag.
 #[test]
 fn sim_lay_mine_spawns_party_mine_and_consumes_kit() {
+    approved_tests::init_stage_plugins();
     let cmds = Arc::new(Mutex::new(Vec::new()));
     let mods: Arc<dyn ModHooks> = Arc::new(StubClassicMode {
         caps: ModeCaps::RULES_KOTOR | ModeCaps::COMBAT_ACTION,
@@ -612,6 +616,7 @@ mod classic_hud_tests {
     /// NOT the plain Medpac (101) with the lower id.
     #[test]
     fn advanced_medpac_exact_item_id_is_used_by_round() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
@@ -647,6 +652,7 @@ mod classic_hud_tests {
     /// to another item of the same kind, and emits a combat log line (`ITEM_MISSING`).
     #[test]
     fn missing_queued_item_fails_with_log_and_never_uses_other_item() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
@@ -692,6 +698,7 @@ mod classic_hud_tests {
     /// with `item_id = 0` and uses the first item of its kind.
     #[test]
     fn v1_actor_row_loads_and_uses_first_item_of_kind() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
@@ -733,6 +740,7 @@ mod classic_hud_tests {
     /// with the exact mine kit `item_id`.
     #[test]
     fn k1_mine_slot_emits_lay_mine_with_exact_item_id() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         host.activate_mode(&mut guest, K1, 100);
@@ -766,6 +774,7 @@ mod classic_hud_tests {
     /// target & no actor (`actor = NO_ID`).
     #[test]
     fn mod_reads_engine_shared_payloads_including_actor_or_target_omitted() {
+        approved_tests::init_stage_plugins();
         let mut guest = load_sim_guest();
         let mut host = item_actor_host();
         let a2 = host.actors.get_mut(&2).expect("actor 2");
@@ -832,6 +841,7 @@ mod classic_hud_tests {
     /// defaulting to TSL when no `rtwp_hud_sync` row exists.
     #[test]
     fn tsl_bit_selects_k1_and_tsl_banner_strrefs() {
+        approved_tests::init_stage_plugins();
         use ui::bus::{BusValue, UiDataBus};
         use ui::rtwp::HudInput;
 
@@ -877,6 +887,7 @@ mod classic_hud_tests {
     #[cfg(feature = "rig")]
     #[test]
     fn tsl_bit_selects_k1_and_tsl_hostile_cursor() {
+        approved_tests::init_stage_plugins();
         use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::UiDataBus;
@@ -934,6 +945,7 @@ mod classic_hud_tests {
     /// the pause break and joins the Classic mod's queue in the same step!
     #[test]
     fn inventory_use_item_routes_through_classic_mod_and_queues_while_paused() {
+        approved_tests::init_stage_plugins();
         let classic_modes = classic_mock::classic_registry();
         let level = weapon_swap_level("k1", None).with_combat_modes(classic_modes);
 
@@ -1083,6 +1095,7 @@ mod hud_model_tests {
 
     #[test]
     fn k1_and_tsl_bar_layouts_and_exact_item_ids_in_hud_model() {
+        approved_tests::init_stage_plugins();
         let lib = sample_library();
         let mut snapshot = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
             .expect("arena world")
@@ -1156,6 +1169,7 @@ mod hud_model_tests {
 
     #[test]
     fn mouse_and_gamepad_reach_identical_target_entries_and_payloads() {
+        approved_tests::init_stage_plugins();
         let mut mouse_model = KotorHudModel {
             active: true,
             target_active: true,
@@ -1276,6 +1290,7 @@ mod hud_model_tests {
 
     #[test]
     fn object_target_menu_exposes_bash_feats_and_engine_choices() {
+        approved_tests::init_stage_plugins();
         let mut sheet = sim::combat::sheet::Sheet::dev_jedi();
         sheet.feats = sheet
             .feats

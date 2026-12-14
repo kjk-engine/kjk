@@ -46,6 +46,7 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 /// start.
 #[test]
 fn a_tsl_run_in_the_classic_mode_keeps_tsls_start() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("a_tsl_run_in_the_classic_mode_keeps_tsls_start skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -58,6 +59,7 @@ fn a_tsl_run_in_the_classic_mode_keeps_tsls_start() {
 /// blade. TSL still counts the stun baton until its rule is checked.
 #[test]
 fn dueling_leaves_out_a_stun_baton_in_k1() {
+    approved_tests::init_stage_plugins();
     use sim::combat::passive;
     use sim::combat::sheet::{feats, flags};
     use sim::combat::{Sheet, Weapon};
@@ -147,6 +149,7 @@ mod classic_dueling {
 /// it opens, and back when it closes.
 #[test]
 fn the_container_screen_keeps_the_real_time_pointer() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("the_container_screen_keeps_the_real_time_pointer skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -159,6 +162,7 @@ fn the_container_screen_keeps_the_real_time_pointer() {
 /// blow and stay locked, so his attack ends when a field opens.
 #[test]
 fn a_scripted_attack_on_a_door_ends_when_the_door_opens() {
+    approved_tests::init_stage_plugins();
     use sim::module::ObjectKind;
     let level = approved_tests::proving_ground();
     let gate = (level.placed().iter())
@@ -192,6 +196,7 @@ fn a_scripted_attack_on_a_door_ends_when_the_door_opens() {
 /// the mod's banner takes the line's place.
 #[test]
 fn the_solo_paused_line_shows_in_the_real_time_mode() {
+    approved_tests::init_stage_plugins();
     use ui::bus::BusValue;
     use ui::screens::hud::calls_shown;
     let paused = |classic: bool| {
@@ -223,6 +228,7 @@ fn the_solo_paused_line_shows_in_the_real_time_mode() {
 /// switched to.
 #[test]
 fn f7_saves_no_combat_mode_in_a_run_with_saber_rules() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("f7_saves_no_combat_mode_in_a_run_with_saber_rules skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -248,6 +254,7 @@ fn f7_saves_no_combat_mode_in_a_run_with_saber_rules() {
 /// end, also when the old clip is dropped before the new clip shows in full.
 #[test]
 fn a_gait_change_keeps_one_fade_speed() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("a_gait_change_keeps_one_fade_speed skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -258,6 +265,7 @@ fn a_gait_change_keeps_one_fade_speed() {
 /// models' reticle points.
 #[test]
 fn the_reticle_points_wait_for_a_view_mod() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("the_reticle_points_wait_for_a_view_mod skipped: run with --features rig");
     #[cfg(feature = "rig")]

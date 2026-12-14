@@ -261,6 +261,7 @@ fn measure(hooked: &Hooked) {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn status_hook_step_time() {
+    approved_tests::init_stage_plugins();
     let Some(handle) = guest("tally") else {
         return;
     };
@@ -302,6 +303,7 @@ fn status_hook_step_time() {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed_fight_step_time() {
+    approved_tests::init_stage_plugins();
     let Some(bytes) = approved_tests::sith_bleed_module(env!("CARGO_TARGET_TMPDIR")) else {
         return;
     };
@@ -355,6 +357,7 @@ fn sith_bleed_fight_step_time() {
 /// names. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn saber_move_hook_rewind_time() {
+    approved_tests::init_stage_plugins();
     let Some(handle) = guest("doubler") else {
         return;
     };

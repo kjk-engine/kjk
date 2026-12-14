@@ -34,6 +34,7 @@ fn single_saber_weapon() -> Weapon {
 
 #[test]
 fn desann_and_tavion_styles_unlock_cycle_animate_and_publish_hud() {
+    approved_tests::init_stage_plugins();
     let dir = mod_dir("desann-tavion-styles");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "desann-tavion-styles");
@@ -195,6 +196,7 @@ fn desann_and_tavion_styles_unlock_cycle_animate_and_publish_hud() {
 
 #[test]
 fn style_unlocks_prevent_feat_leakage_cross_mod_stacking_and_double_apply() {
+    approved_tests::init_stage_plugins();
     use sim::SimId;
     use sim::combat::saber::moves::Move;
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
@@ -377,6 +379,7 @@ fn style_unlocks_prevent_feat_leakage_cross_mod_stacking_and_double_apply() {
 
 #[test]
 fn move_actors_cycles_desann_and_tavion_in_live_world() {
+    approved_tests::init_stage_plugins();
     use sim::buttons;
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
     use sim::hooks::{HookKey, MoveMod};

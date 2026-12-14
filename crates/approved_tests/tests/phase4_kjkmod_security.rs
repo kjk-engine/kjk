@@ -34,6 +34,7 @@ rules = true
 
 #[test]
 fn rejects_all_19_windows_hostile_path_vectors() {
+    approved_tests::init_stage_plugins();
     let hostile = [
         "",
         "con",
@@ -81,6 +82,7 @@ fn rejects_all_19_windows_hostile_path_vectors() {
 
 #[test]
 fn mod_digest_is_compressor_and_signature_independent_and_handles_high_ratio() {
+    approved_tests::init_stage_plugins();
     // Include a legitimately high-compression repetitive 2DA-like table (> 100:1 ratio)
     // to prove `decompress_to_vec_with_limit` accepts valid high-ratio files without
     // a brittle 20x ratio cap!
@@ -135,6 +137,7 @@ fn mod_digest_is_compressor_and_signature_independent_and_handles_high_ratio() {
 
 #[test]
 fn rejects_trailing_eof_corrupt_payload_noncontiguous_offset_and_zip_bomb() {
+    approved_tests::init_stage_plugins();
     let files = vec![
         (
             "mod.toml".to_string(),
@@ -218,6 +221,7 @@ fn rejects_trailing_eof_corrupt_payload_noncontiguous_offset_and_zip_bomb() {
 
 #[test]
 fn ed25519_strict_verify_trust_ring_revocation_and_tofu_mismatch() {
+    approved_tests::init_stage_plugins();
     let files = vec![(
         "mod.toml".to_string(),
         minimal_manifest("signed-mod", true).into_bytes(),
@@ -308,6 +312,7 @@ fn ed25519_strict_verify_trust_ring_revocation_and_tofu_mismatch() {
 
 #[test]
 fn direct_vfs_mount_zero_disk_writes_and_store_gc_keeps_synced_mods() {
+    approved_tests::init_stage_plugins();
     let dir = std::env::temp_dir().join(format!("kjk-pr44-mount-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     let mod_dir = dir.join("src-mod");

@@ -44,6 +44,7 @@ impl sim_core::hooks::ComponentTick for BroadcastNoticeHook {
 
 #[test]
 fn broadcast_mod_notice_reaches_every_seat_without_commands() {
+    approved_tests::init_stage_plugins();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 1,
@@ -232,6 +233,7 @@ mod p0_1_tests {
 
     #[test]
     fn batched_mod_notices_round_trip_on_wire() {
+        approved_tests::init_stage_plugins();
         let notices: Vec<ModNotice> = (0..16u16)
             .map(|i| ModNotice {
                 mod_index: i % 3,
@@ -258,6 +260,7 @@ mod p0_1_tests {
 
     #[test]
     fn mod_notices_shed_at_half_window_and_count_drops_at_most_once_per_second() {
+        approved_tests::init_stage_plugins();
         let (mut world, _level, mut server, _client, _host_peer, guest_peer, seat, mut now_us) =
             setup_pair(2, LinkConfig::default());
 
@@ -323,6 +326,7 @@ mod p0_1_tests {
 
     #[test]
     fn control_messages_survive_full_reliable_window_and_drain_before_other_traffic() {
+        approved_tests::init_stage_plugins();
         let (mut world, level, mut server, mut client, host_peer, guest_peer, seat, mut now_us) =
             setup_pair(2, LinkConfig::loopback());
 
@@ -434,6 +438,7 @@ mod p0_1_tests {
 
     #[test]
     fn stalled_control_queue_drops_guest_with_clear_reason() {
+        approved_tests::init_stage_plugins();
         let (_world, _level, mut server, _client, _host_peer, guest_peer, seat, mut now_us) =
             setup_pair(2, LinkConfig::default());
 
@@ -472,6 +477,7 @@ mod p0_1_tests {
 
     #[test]
     fn guest_drops_old_epoch_mod_notices_and_preserves_tick() {
+        approved_tests::init_stage_plugins();
         let (mut world, level, mut server, mut client, host_peer, guest_peer, seat, mut now_us) =
             setup_pair(2, LinkConfig::loopback());
 
@@ -610,6 +616,7 @@ mod p0_1_tests {
 
     #[test]
     fn notice_byte_warning_does_not_sum_across_seats_or_ticks() {
+        approved_tests::init_stage_plugins();
         let (mut world, _level, mut server, _client, _host_peer, _guest_peer, _seat, mut now_us) =
             setup_pair(3, LinkConfig::loopback());
 
@@ -689,6 +696,7 @@ mod p0_1_tests {
     #[cfg(feature = "rig")]
     #[test]
     fn incoming_mod_notices_delivers_on_matching_tick_and_drops_old_epoch() {
+        approved_tests::init_stage_plugins();
         let mut queue = kjk_game::view_mods::IncomingModNotices::default();
         queue.set_epoch(1);
         // Old-epoch batch is rejected immediately.
@@ -738,6 +746,7 @@ mod p0_1_tests {
 
     #[test]
     fn loopback_notice_flood_survives_module_change_over_lossy_link() {
+        approved_tests::init_stage_plugins();
         use net::io::SimNet;
         use net::netem::Conditions;
         use sim::Command;
@@ -1056,6 +1065,7 @@ mod p0_1_tests {
 
 #[test]
 fn notice_trailer_round_trips_and_ignores_zeroed_buffers() {
+    approved_tests::init_stage_plugins();
     use sim::hooks::wasm::{NOTICE_SEAT_BROADCAST, parse_notice_trailer, write_notice_trailer};
 
     let mut zeroed = [0u8; 256];
@@ -1087,6 +1097,7 @@ fn notice_trailer_round_trips_and_ignores_zeroed_buffers() {
 
 #[test]
 fn mod_notice_sink_enforces_payload_per_mod_and_per_seat_caps() {
+    approved_tests::init_stage_plugins();
     use sim::Seat;
     use sim::hooks::ModNoticeSink;
     use sim::hooks::wasm::{
@@ -1148,6 +1159,7 @@ fn mod_notice_sink_enforces_payload_per_mod_and_per_seat_caps() {
 
 #[test]
 fn mod_notices_deliver_over_reliable_stream_under_sustained_load() {
+    approved_tests::init_stage_plugins();
     use net::handshake::Credentials;
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};

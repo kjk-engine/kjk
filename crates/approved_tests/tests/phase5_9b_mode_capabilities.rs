@@ -68,6 +68,7 @@ fn classic_sim_mode_spec() -> (String, SimModeSpec) {
 /// actions are each refused with a message that names the mistake.
 #[test]
 fn every_capability_name_parses_and_mistakes_are_refused() {
+    approved_tests::init_stage_plugins();
     let parsed = sim_mod(
         "everything",
         "\"combat.action\", \"decide.combat_ai\", \"force.cast\", \"rules.kotor\", \"items.combat\"",
@@ -135,6 +136,7 @@ fn every_capability_name_parses_and_mistakes_are_refused() {
 /// other off.
 #[test]
 fn two_mods_with_the_same_capability_are_refused_unless_both_switch() {
+    approved_tests::init_stage_plugins();
     let force = "\"force.cast\"";
     let action = "\"combat.action\"";
     for (blitz, tactics, wanted) in [
@@ -187,6 +189,7 @@ fn two_mods_with_the_same_capability_are_refused_unless_both_switch() {
 /// and the combat AI as it did before. With it off, it replaces nothing.
 #[test]
 fn the_classic_mode_replaces_every_capability_only_while_on() {
+    approved_tests::init_stage_plugins();
     let (id, spec) = classic_sim_mode_spec();
     assert_eq!(id, CLASSIC);
     assert!(spec.switchable, "Classic mode can be turned on and off");
@@ -229,6 +232,7 @@ fn classic_vm(on: bool) -> ViewModel {
 /// KOTOR's solo "Paused" line only while the mode is on.
 #[test]
 fn the_hud_reads_the_capabilities_as_it_read_the_mode() {
+    approved_tests::init_stage_plugins();
     for on in [false, true] {
         let mut vm = classic_vm(on);
         let old = vm.bus.get(MODE_ACTIVE_KEY).is_some_and(BusValue::as_bool);
@@ -266,6 +270,7 @@ fn the_hud_reads_the_capabilities_as_it_read_the_mode() {
 /// answers no.
 #[test]
 fn the_game_checks_capabilities_and_not_the_mod_id() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("the_game_checks_capabilities_and_not_the_mod_id skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -330,6 +335,7 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 /// Only the approved tests, the probes and the mod folders may.
 #[test]
 fn no_engine_source_names_the_classic_mod() {
+    approved_tests::init_stage_plugins();
     let crates = approved_tests::workspace().join("crates");
     let mut files = Vec::new();
     for entry in std::fs::read_dir(&crates)

@@ -93,6 +93,7 @@ fn mod_record(id: &str, version: &str, schema_version: u32) -> SavedModRecord {
 
 #[test]
 fn mod_kv_quotas_isolation_canon_f32_and_exported_prefixes() {
+    approved_tests::init_stage_plugins();
     // 1. Mount-time profile quota validation rejects > 4 KiB all_peers sum.
     let specs_ok: Vec<KvNamespaceSpec> = (0..4)
         .map(|i| KvNamespaceSpec::default_for(format!("mod_{i}")))
@@ -205,6 +206,7 @@ fn mod_kv_quotas_isolation_canon_f32_and_exported_prefixes() {
 
 #[test]
 fn cold_cx_atomic_savepoint_rollback() {
+    approved_tests::init_stage_plugins();
     let mods = Arc::new(TestProfileMods {
         digest: [1; 32],
         components: vec![comp_desc(
@@ -278,6 +280,7 @@ fn cold_cx_atomic_savepoint_rollback() {
 
 #[test]
 fn snapshot_authority_hash_and_net_isolation() {
+    approved_tests::init_stage_plugins();
     let mods = Arc::new(TestProfileMods {
         digest: [2; 32],
         components: vec![
@@ -370,6 +373,7 @@ fn snapshot_authority_hash_and_net_isolation() {
 
 #[test]
 fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
+    approved_tests::init_stage_plugins();
     let rules = Arc::new(rules::RuleBook::defaults());
 
     // Create save with Mod A (v1.2.1, schema 2) and Mod B (v1.0.0, schema 1).
@@ -655,6 +659,7 @@ fn save_lifecycle_fit_strict_downgrade_legacy_and_dormant_kv() {
 
 #[test]
 fn mandatory_pre_strip_backup_and_abort_on_failure() {
+    approved_tests::init_stage_plugins();
     let dir = std::env::temp_dir().join(format!("kjk-pr43-backup-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let saves_root = dir.join("saves");
@@ -765,6 +770,7 @@ fn mandatory_pre_strip_backup_and_abort_on_failure() {
 
 #[test]
 fn manifest_schema_version_and_kv_parsing() {
+    approved_tests::init_stage_plugins();
     let ok = r#"
 [mod]
 id = "bounty-board"

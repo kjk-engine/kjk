@@ -291,6 +291,7 @@ fn dist_xy_m(a_m: [f32; 3], b_m: [f32; 3]) -> f32 {
 
 #[test]
 fn ground_nav_walk_run_force_speed_and_stealth_speeds() {
+    approved_tests::init_stage_plugins();
     let (mut world, _mod_impl, ids) = arena_ground_nav_world(1, |_| {});
     let pc = ids[0];
 
@@ -366,6 +367,7 @@ fn ground_nav_walk_run_force_speed_and_stealth_speeds() {
 
 #[test]
 fn ground_nav_suppresses_ja_jump_crouch_roll_and_turns_smoothly() {
+    approved_tests::init_stage_plugins();
     let (mut world, _mod_impl, ids) = arena_ground_nav_world(1, |_| {});
     let pc = ids[0];
     let start = *world.snapshot().get(pc).unwrap();
@@ -424,6 +426,7 @@ fn ground_nav_suppresses_ja_jump_crouch_roll_and_turns_smoothly() {
 
 #[test]
 fn ground_nav_walkmesh_clamping_nav_goal_pathing_and_wasd_override() {
+    approved_tests::init_stage_plugins();
     let (mut world, mod_impl, pc) = synthetic_navmesh_world();
     let nav = world.level().nav().expect("level has NavMesh").clone();
     let start_snap = world.snapshot();
@@ -563,6 +566,7 @@ fn ground_nav_walkmesh_clamping_nav_goal_pathing_and_wasd_override() {
 
 #[test]
 fn ground_nav_force_leap_ballistic_arc_landing_and_rejection() {
+    approved_tests::init_stage_plugins();
     let (mut world, mod_impl, ids) = arena_ground_nav_world(2, |_| {});
     let (a, b) = (ids[0], ids[1]);
 
@@ -629,6 +633,7 @@ fn ground_nav_force_leap_ballistic_arc_landing_and_rejection() {
 
 #[test]
 fn ground_nav_live_mode_switch_preserves_pose_damps_velocity_and_clears_nav() {
+    approved_tests::init_stage_plugins();
     let mod_impl = GroundNavMod::new(true);
     let level = approved_tests::arena()
         .with_friendly_fire(sim::combat::FriendlyFire::Full)
@@ -733,6 +738,7 @@ fn ground_nav_live_mode_switch_preserves_pose_damps_velocity_and_clears_nav() {
 
 #[test]
 fn combat_exchange_replication_roundtrip_expiry_and_first_party_hash_invariance() {
+    approved_tests::init_stage_plugins();
     let (mut world, mod_impl, ids) = arena_ground_nav_world(2, |sheet| {
         sheet.weapons[0] = Some(Weapon::plain(8, 2, 8, (2, 2), 1 << 12, [0; 3]));
         sheet.weapons[1] = None;
@@ -931,6 +937,7 @@ fn combat_exchange_replication_roundtrip_expiry_and_first_party_hash_invariance(
 
 #[test]
 fn presentation_manifest_anim_driver_and_rig_mode_resolution() {
+    approved_tests::init_stage_plugins();
     let valid = r#"
 [mod]
 id = "kotor-rtwp"
@@ -1009,6 +1016,7 @@ anim_driver = "odyssey_native"
 
 #[test]
 fn rig_mode_cross_fade_150ms_progression_slerp_and_mid_fade_reversal() {
+    approved_tests::init_stage_plugins();
     assert!((CROSS_FADE_DURATION_S - 0.15).abs() < 1e-6);
     assert!((CROSS_FADE_DURATION_MS - 150.0).abs() < 1e-6);
 
@@ -1074,6 +1082,7 @@ fn rig_mode_cross_fade_150ms_progression_slerp_and_mid_fade_reversal() {
 
 #[test]
 fn odyssey_weapon_grip_stances_locomotion_status_loops_and_k1_draw_quirk() {
+    approved_tests::init_stage_plugins();
     let k1_cat = OdysseyClipCatalog::humanoid_supermodel(true);
     let k2_cat = OdysseyClipCatalog::humanoid_supermodel(false);
     let creature_cat = OdysseyClipCatalog::minimal_creature();
@@ -1352,6 +1361,7 @@ fn odyssey_weapon_grip_stances_locomotion_status_loops_and_k1_draw_quirk() {
 
 #[test]
 fn odyssey_paired_combat_exchanges_all_kinds_and_creature_fallbacks() {
+    approved_tests::init_stage_plugins();
     let k1_cat = OdysseyClipCatalog::humanoid_supermodel(true);
     let creature_cat = OdysseyClipCatalog::minimal_creature();
 
@@ -1519,6 +1529,7 @@ fn odyssey_paired_combat_exchanges_all_kinds_and_creature_fallbacks() {
 
 #[test]
 fn odyssey_ja_absent_standalone_runtime_and_direct_clip_sampling() {
+    approved_tests::init_stage_plugins();
     // JA is completely absent (`ja_available = false`): runtime forces OdysseyNative
     // and drives clip selection + bone sampling directly from AnimationIr clips.
     let (mut world, mod_impl, ids) = arena_ground_nav_world(2, |sheet| {
@@ -1632,6 +1643,7 @@ fn odyssey_ja_absent_standalone_runtime_and_direct_clip_sampling() {
 /// body's run speed, and the grounded step must not count that pace twice.
 #[test]
 fn ground_nav_runs_at_the_creaturespeed_table_rate() {
+    approved_tests::init_stage_plugins();
     const TABLE_RUN_MPS: f32 = 5.0;
     let library = sim::script::Library::new(
         script_ncs::catalog::Catalog::default(),
@@ -1661,6 +1673,7 @@ fn ground_nav_runs_at_the_creaturespeed_table_rate() {
 /// elsewhere, and keeps that facing when the mode switches back to JA.
 #[test]
 fn ground_nav_idle_seat_keeps_its_facing_through_a_switch_back_to_ja() {
+    approved_tests::init_stage_plugins();
     let (mut world, _mod_impl, ids) = arena_ground_nav_world(1, |_| {});
     let pc = ids[0];
     let facing = |snap: &Snapshot| snap.get(pc).unwrap().player.unwrap().view[1];
@@ -1709,6 +1722,7 @@ fn ground_nav_idle_seat_keeps_its_facing_through_a_switch_back_to_ja() {
 /// and it names the target's own weapon grip.
 #[test]
 fn force_leap_and_exchange_ids_continue_identically_after_a_load() {
+    approved_tests::init_stage_plugins();
     let (mut world, mod_impl, ids) = arena_ground_nav_world(2, |_| {});
     let (a, b) = (ids[0], ids[1]);
     let mut live = placed_apart(&mut world, a, b);
@@ -1796,6 +1810,7 @@ fn force_leap_and_exchange_ids_continue_identically_after_a_load() {
 /// the drawn pose never jumps.
 #[test]
 fn runtime_reversal_fades_from_the_drawn_pose_at_weight_zero() {
+    approved_tests::init_stage_plugins();
     let id = SimId(7);
     let ja_pose = vec![([0.0, 0.0, 0.0], QUAT_IDENTITY)];
     let drawn_mid_fade = vec![([0.0, 0.0, 0.3], quat_from_rotation_z(0.4))];
@@ -1839,6 +1854,7 @@ fn runtime_reversal_fades_from_the_drawn_pose_at_weight_zero() {
 
 #[test]
 fn ground_nav_stopping_on_walkmesh_does_not_float_or_drift() {
+    approved_tests::init_stage_plugins();
     let (mut world, _mod_impl, pc) = synthetic_navmesh_world();
 
     // Run forward for 20 ticks on a level with BOTH solid floor collision and
@@ -1902,6 +1918,7 @@ fn ground_nav_stopping_on_walkmesh_does_not_float_or_drift() {
 /// round the corner and is past the face within 2 seconds.
 #[test]
 fn ground_nav_rounds_the_end_of_a_wall_it_is_pressed_on() {
+    approved_tests::init_stage_plugins();
     let (mut world, _mod_impl, ids) = arena_ground_nav_world(1, |_| {});
     let pc = ids[0];
     let mut world = placed_at(&mut world, &[(pc, [-5.6, 4.1])]);
@@ -1934,6 +1951,7 @@ fn ground_nav_rounds_the_end_of_a_wall_it_is_pressed_on() {
 /// good.
 #[test]
 fn ground_nav_goes_round_a_wall_end_when_its_slide_ends() {
+    approved_tests::init_stage_plugins();
     let (x0, x1, y0, y1) = (-9.0_f32, -3.0, -6.0, -4.251);
     let tris = [
         [[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0]],
@@ -1977,6 +1995,7 @@ fn ground_nav_goes_round_a_wall_end_when_its_slide_ends() {
 /// (`unk_m44aa`) on the way to its exit door.
 #[test]
 fn ground_nav_walk_from_a_wall_end_goes_round_a_gap_too_narrow_for_a_body() {
+    approved_tests::init_stage_plugins();
     let [s1, se, ne, n1] = [[-6.0, -6.0], [-3.0, -6.0], [-3.0, 0.0], [-6.0, 0.0]];
     let [w1, w2, v, v2] = [[-9.0, -6.0], [-9.0, -4.0], [-6.0, -4.0], [-6.0, -3.0]];
     let [a, c, d, e] = [[-5.79, -4.8], [-5.79, -4.23], [-5.29, -4.23], [-5.29, -4.8]];
@@ -2050,6 +2069,7 @@ fn ground_nav_walk_from_a_wall_end_goes_round_a_gap_too_narrow_for_a_body() {
 /// 1.5 m apart, the route goes straight through the gap between them.
 #[test]
 fn walkmesh_route_goes_round_a_gap_too_narrow_for_a_body() {
+    approved_tests::init_stage_plugins();
     use collision::nav::{NavMesh, NavProfile, WalkmeshCosts};
     for (gap, goes_round) in [(0.15_f32, true), (1.5, false)] {
         let (west, east) = (5.0 - gap / 2.0, 5.0 + gap / 2.0);
@@ -2129,6 +2149,7 @@ fn floor_quad(x0: f32, y0: f32, x1: f32, y1: f32, [z0, z1]: [f32; 2]) -> [[[f32;
 /// TSL's prologue (`002ebo`).
 #[test]
 fn ground_nav_keyed_walk_goes_round_a_body_near_a_corner() {
+    approved_tests::init_stage_plugins();
     let tris: Vec<[[f32; 3]; 3]> = [
         floor_quad(-3.0, -3.0, 0.0, -1.5, [0.0; 2]),
         floor_quad(0.0, -3.0, 2.0, -1.5, [0.0; 2]),
@@ -2207,6 +2228,7 @@ fn ground_nav_keyed_walk_goes_round_a_body_near_a_corner() {
 /// never reached the exposed wires.
 #[test]
 fn ground_nav_keyed_walk_climbs_a_steep_walkmesh_face() {
+    approved_tests::init_stage_plugins();
     let tris: Vec<[[f32; 3]; 3]> = [
         floor_quad(-3.0, -1.0, 0.0, 1.0, [0.0; 2]),
         floor_quad(0.0, -1.0, 0.5, 1.0, [0.0, 0.6]),
@@ -2245,6 +2267,7 @@ fn ground_nav_keyed_walk_climbs_a_steep_walkmesh_face() {
 /// `g0a1`/`g0a2` and ranged humanoids resolve `b5a1`/`b5a2`/`b7a1`/`b7a2`.
 #[test]
 fn ranged_creature_uses_blaster_clip_not_melee_g0() {
+    approved_tests::init_stage_plugins();
     use sim::combat::rounds::{Side, Table};
     use sim::combat::sheet::{Blaster, Delivery, Weapon, build, feats};
     use std::collections::BTreeMap;

@@ -38,6 +38,7 @@ fn scene_fights_under_classic_ground_movement() {
 /// Needs `--features rig`, because the view's code is in the game's library.
 #[test]
 fn miss_floats_only_for_the_players_melee() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("miss_floats_only_for_the_players_melee skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -50,6 +51,7 @@ fn miss_floats_only_for_the_players_melee() {
 /// view's code is in the game's library.
 #[test]
 fn classic_blaster_rounds_sound_each_shot() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("classic_blaster_rounds_sound_each_shot skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -64,6 +66,7 @@ fn classic_blaster_rounds_sound_each_shot() {
 /// also needs K1 installed, and is skipped without it.
 #[test]
 fn classic_runs_start_as_k1_soldier() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("classic_runs_start_as_k1_soldier skipped: run with --features rig");
     #[cfg(feature = "rig")]
@@ -479,6 +482,7 @@ mod sighted {
 
     #[test]
     fn enemy_sighted_table() {
+        approved_tests::init_stage_plugins();
         let mut failed = Vec::new();
         for (name, run, expected) in CASES {
             let mut walk = Walk::new();
@@ -498,6 +502,7 @@ mod sighted {
     /// `outcome_words` is on, and the Classic profile leaves it off.
     #[test]
     fn outcome_words_float_only_with_their_option() {
+        approved_tests::init_stage_plugins();
         let words = [
             feedback_kind::DODGED,
             feedback_kind::PARRY,
@@ -706,6 +711,7 @@ mod dice {
 
     #[test]
     fn k1_dice_table() {
+        approved_tests::init_stage_plugins();
         let checks: Vec<(&str, Result<String, String>)> = vec![
             (
                 "K1 has no flanking bonus",
@@ -950,6 +956,7 @@ mod dice {
     /// its own set of helpless conditions.
     #[test]
     fn k1_mitigation_and_defence_table() {
+        approved_tests::init_stage_plugins();
         let checks: Vec<(&str, Result<String, String>)> = vec![
             (
                 "a K1 target with 50% immunity ignores 2 of 5 points, rounded down",

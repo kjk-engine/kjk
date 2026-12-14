@@ -34,6 +34,7 @@ fn solved_with_components(id: &str, toml_components: &str) -> record::SolvedMod 
 
 #[test]
 fn component_mount_limits_are_enforced_and_name_mods() {
+    approved_tests::init_stage_plugins();
     // 32 B/char single mod all_peers: allowed.
     let ok_32 = solved_with_components(
         "ok-mod",
@@ -372,6 +373,7 @@ fn measure_case(
 /// active stays within the 20 KB/s downlink budget and >95% single-MTU frames.
 #[test]
 fn net_bandwidth_budget_with_sith_bleed() {
+    approved_tests::init_stage_plugins();
     let (mean_down, max_down, _frags, single_mtu_pct, check_failures, _) =
         measure_case("sith_bleed_3p_fight", true, 4, 15, Mode::SithBleed);
     assert_eq!(check_failures, 0, "all rebuilt snapshots pass check");
@@ -388,6 +390,7 @@ fn net_bandwidth_budget_with_sith_bleed() {
 /// Phase 2B.4 Step 1: empirical measurement across the three required scenarios.
 #[test]
 fn measure_phase2b4_bandwidth_cases() {
+    approved_tests::init_stage_plugins();
     let (_, _, _, _, cf0a, _) = measure_case("baseline_20chars", false, 17, 10, Mode::NoMod);
     assert_eq!(cf0a, 0);
     let (_, _, _, _, cf1, _) =
@@ -423,6 +426,7 @@ fn measure_phase2b4_bandwidth_cases() {
 /// 2) Games with more than 4 seats (`single_seat` path) still run the check.
 #[test]
 fn budget_warning_ignores_unchanged_mods_and_runs_over_four_seats() {
+    approved_tests::init_stage_plugins();
     struct TwoModBench {
         descs: Vec<ComponentDescriptor>,
     }

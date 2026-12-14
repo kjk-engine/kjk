@@ -49,6 +49,7 @@ impl Textures for FakeTextures {
 
 #[test]
 fn bus_core_population_mod_limits_and_serde_skip_empty() {
+    approved_tests::init_stage_plugins();
     let vm = ViewModel::default();
     let json = serde_json::to_string(&vm).expect("serialize default ViewModel");
     assert!(
@@ -123,6 +124,7 @@ fn bus_core_population_mod_limits_and_serde_skip_empty() {
 
 #[test]
 fn layout_bindings_parse_apply_and_drive_cpu_raster_progress_bar() {
+    approved_tests::init_stage_plugins();
     let tokens = UiTokens::embedded().as_layout_tokens();
     let toml = r#"
 layout = "bleed_test"
@@ -236,6 +238,7 @@ on_press = "raw_tag_without_dot"
 
 #[test]
 fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
+    approved_tests::init_stage_plugins();
     use record::ActionPausePolicy;
     use session::mod_hooks::{ModInputs, ResolvedModInput, ResolvedModInputKind};
 
@@ -319,6 +322,7 @@ ui = true
 
 #[test]
 fn unified_mod_id_rule_with_dots_and_colon_separators() {
+    approved_tests::init_stage_plugins();
     let over_limit = "a".repeat(65);
     let id_cases: [(&str, Option<&str>); 11] = [
         ("sith-bleed", Some("sith-bleed")),
@@ -461,6 +465,7 @@ components = ["sith-bleed.bleed"]
 
 #[test]
 fn replacement_hud_draws_combat_markers_wires_on_press_and_records_conflicts() {
+    approved_tests::init_stage_plugins();
     use std::sync::atomic::{AtomicU64, Ordering};
     use ui::hud_layer::{Click, Frame};
     use ui::over_play::{OverPlay, PlayState};
@@ -681,6 +686,7 @@ bind_visible = "mod:hud-b:show_btn"
 
 #[test]
 fn view_abi_layout_locked() {
+    approved_tests::init_stage_plugins();
     use mod_abi::view::{ViewCompHeader, ViewEntity, ViewFrameInfo, ViewNoticeHeader};
     use std::mem::{align_of, offset_of, size_of};
 
@@ -725,6 +731,7 @@ fn view_abi_layout_locked() {
 
 #[test]
 fn apply_mod_camera_clamps_wall_traces_and_respects_protected_modes() {
+    approved_tests::init_stage_plugins();
     use mod_abi::view::MAX_CAMERA_OFFSET_M;
 
     let base_shot = ([0.0, 0.0, 1.5], [0.0, 0.0, 0.0], 55.0);
@@ -844,6 +851,7 @@ fn apply_mod_camera_clamps_wall_traces_and_respects_protected_modes() {
 
 #[test]
 fn mod_audio_channels_are_isolated_per_mod_and_slot() {
+    approved_tests::init_stage_plugins();
     use audio::Channel;
 
     assert!(!Channel::Auto.cuts_off(Channel::Auto));
@@ -858,6 +866,7 @@ fn mod_audio_channels_are_isolated_per_mod_and_slot() {
 
 #[test]
 fn sith_bleed_hud_manifest_ui_and_audio_clip_validate() {
+    approved_tests::init_stage_plugins();
     let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../samples/mods/sith-bleed-hud");
     let manifest =

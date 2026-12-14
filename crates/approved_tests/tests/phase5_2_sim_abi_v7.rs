@@ -90,6 +90,7 @@ fn arena_with(edit: impl FnOnce(&mut Sheet)) -> (SimWorld, SimId, SimId) {
 
 #[test]
 fn manifest_settings_parsing_and_runtime_mod_settings() {
+    approved_tests::init_stage_plugins();
     let toml = r#"
 [mod]
 id = "kotor-rtwp"
@@ -217,6 +218,7 @@ type Transitions = Arc<Mutex<Vec<(u64, u16, bool, u32)>>>;
 
 #[test]
 fn mode_change_fires_only_on_transitions_and_cleans_up_on_deactivate() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_two_fighters();
     let transitions: Transitions = Arc::new(Mutex::new(Vec::new()));
     let tr_clone = Arc::clone(&transitions);
@@ -369,6 +371,7 @@ fn mode_change_fires_only_on_transitions_and_cleans_up_on_deactivate() {
 
 #[test]
 fn non_switchable_mode_fires_initial_mode_change_once() {
+    approved_tests::init_stage_plugins();
     let (mut world, _, _) = arena_two_fighters();
     let seen: Arc<Mutex<Vec<(u64, bool, u32)>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen);
@@ -407,6 +410,7 @@ fn non_switchable_mode_fires_initial_mode_change_once() {
 
 #[test]
 fn sim_v7_queries_rng_first_party_hash_and_component_isolation() {
+    approved_tests::init_stage_plugins();
     let (mut world_mod, a, b) = arena_two_fighters();
     let (mut world_base, _, _) = arena_two_fighters();
 
@@ -598,6 +602,7 @@ fn sim_v7_queries_rng_first_party_hash_and_component_isolation() {
 
 #[test]
 fn sim_cmds_combat_blow_exchange_temp_mod_queue_events_and_autopause() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, b) = arena_two_fighters();
     // Place `b` at +6m so ForceLeap & SetNavGoal have clear space.
     let mut init_snap = world.snapshot();
@@ -1095,6 +1100,7 @@ fn fire_script_event_and_nav_goal_move_and_cancel() {
 
 #[test]
 fn paused_zero_dt_action_enforces_pause_safety() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, b) = arena_two_fighters();
     let blow_err = Arc::new(Mutex::new(None::<i32>));
     let be_clone = Arc::clone(&blow_err);
@@ -1208,6 +1214,7 @@ fn paused_zero_dt_action_enforces_pause_safety() {
 
 #[test]
 fn determinism_and_snapshot_roundtrip_parity() {
+    approved_tests::init_stage_plugins();
     let run = |restore_at: Option<u64>| -> Snapshot {
         let (mut world, a, b) = arena_two_fighters();
         let make_hooks = || {
@@ -1403,6 +1410,7 @@ impl ModDriver {
 
 #[test]
 fn manifest_settings_reject_malformed_input() {
+    approved_tests::init_stage_plugins();
     let manifest = |settings: &str| {
         format!(
             "[mod]\nid = \"settings-probe\"\nname = \"Probe\"\nversion = \"0.1.0\"\n\
@@ -1467,6 +1475,7 @@ fn manifest_settings_reject_malformed_input() {
 
 #[test]
 fn settings_digest_covers_only_settings_that_change_the_simulation() {
+    approved_tests::init_stage_plugins();
     let setting = |key: &str, default: SimSettingValue, sim_relevant: bool| ModSettingDefault {
         mod_index: 0,
         mod_id: "probe-mod".into(),
@@ -1499,6 +1508,7 @@ fn settings_digest_covers_only_settings_that_change_the_simulation() {
 
 #[test]
 fn temp_round_mod_changes_all_saves_damage_and_attacks() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_two_fighters();
     let mut driver = ModDriver::install(&mut world, Hooks::default());
     let first_id = world.script_state().next_effect;
@@ -1535,6 +1545,7 @@ fn temp_round_mod_changes_all_saves_damage_and_attacks() {
 
 #[test]
 fn temp_round_mod_shield_points_leave_other_shields_alone() {
+    approved_tests::init_stage_plugins();
     let item = Shielded::item(99, u16::MAX, 40, u64::MAX);
     let endless = Shielded {
         endless: true,
@@ -1592,6 +1603,7 @@ fn temp_round_mod_shield_points_leave_other_shields_alone() {
 
 #[test]
 fn temp_round_mod_stuns_or_frightens() {
+    approved_tests::init_stage_plugins();
     let cases = [
         (temp_mod_flags::STUN, Hold::Stun),
         (temp_mod_flags::FEAR, Hold::Fear),
@@ -1613,6 +1625,7 @@ fn temp_round_mod_stuns_or_frightens() {
 
 #[test]
 fn force_breach_ends_mod_bonuses_but_not_penalties() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_two_fighters();
     let mut driver = ModDriver::install(&mut world, Hooks::default());
     let (now, snap) = driver.step(&mut world, move |ctx, host| {
@@ -1649,6 +1662,7 @@ fn force_breach_ends_mod_bonuses_but_not_penalties() {
 
 #[test]
 fn deactivating_a_mode_removes_only_that_mods_bonuses() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_two_fighters();
     let mut hooks = Hooks {
         sim_modes: vec![
@@ -1700,6 +1714,7 @@ fn deactivating_a_mode_removes_only_that_mods_bonuses() {
 
 #[test]
 fn switchable_mode_on_at_start_is_initial_and_a_players_switch_is_not() {
+    approved_tests::init_stage_plugins();
     let player_switch = acting(
         Seat(0),
         [Action::SetModMode {
@@ -1747,6 +1762,7 @@ fn switchable_mode_on_at_start_is_initial_and_a_players_switch_is_not() {
 
 #[test]
 fn mitigated_blow_skips_the_shield_and_drains_what_the_mod_says() {
+    approved_tests::init_stage_plugins();
     let shield = Shielded::item(99, u16::MAX, 40, u64::MAX);
     // (what happens, extra flags, outcome, hit points lost in hundredths,
     // shield points left)
@@ -1805,6 +1821,7 @@ fn mitigated_blow_skips_the_shield_and_drains_what_the_mod_says() {
 
 #[test]
 fn component_writes_need_a_known_character_and_remove_empty_rows() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_two_fighters();
     let mut hooks = Hooks::default();
     hooks.mod_ids.insert(0, "probe-mod".into());
@@ -1842,6 +1859,7 @@ fn component_writes_need_a_known_character_and_remove_empty_rows() {
 
 #[test]
 fn combat_sheet_reports_keen_size_and_shield() {
+    approved_tests::init_stage_plugins();
     let (mut world, a, _) = arena_with(|sheet| {
         let weapon = sheet.weapons[0].as_mut().expect("a weapon");
         weapon.traits |= weapon_traits::KEEN;
@@ -2131,6 +2149,7 @@ mod wasm_v7_tests {
 
     #[test]
     fn wasm_abi_v3_to_v7_compat_and_v7_gate_checks() {
+        approved_tests::init_stage_plugins();
         assert_eq!(ABI_VERSION, 7);
         assert_eq!(COMBAT_TICK_FUEL, 4_000_000);
         let host = Host::with_cache(None).expect("host");
@@ -2167,6 +2186,7 @@ mod wasm_v7_tests {
 
     #[test]
     fn wasm_combat_tick_uses_4m_fuel_budget_and_traps_on_infinite_loop() {
+        approved_tests::init_stage_plugins();
         let host = Host::with_cache(None).expect("host");
         // Each loop iter takes ~6 fuel ops; 300_000 iters => ~1.8M fuel (> 1M CALL_FUEL, < 4M COMBAT_TICK_FUEL).
         let heavy_wasm = minimal_v7_module(ABI_VERSION, true, true, false, 300_000);
@@ -2266,6 +2286,7 @@ mod wasm_v7_tests {
 
     #[test]
     fn wasm_guest_exercises_kjk_sim_queries_and_emits_sim_cmds_in_simworld() {
+        approved_tests::init_stage_plugins();
         // Build a real ABI v7 WASM guest that imports kjk_sim functions, queries
         // combatants, sheet, feat, LOS, distance, setting, RNG, writes & reads
         // its own component, and emits a DealCombatBlow + EmitCombatLog + RequestPause.
@@ -2678,6 +2699,7 @@ mod rhai_v7_tests {
 
     #[test]
     fn rhai_rejects_hot_v7_hooks_and_bridges_queries_and_cmds() {
+        approved_tests::init_stage_plugins();
         // Tier-2 Rhai must reject kjk_combat_tick and kjk_on_mode_change.
         let bad = ScriptModule::load(
             "bad-rhai",

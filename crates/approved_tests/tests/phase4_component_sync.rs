@@ -36,6 +36,7 @@ fn descriptor(
 
 #[test]
 fn arc_cached_encoded_section_only_reencodes_on_real_mutation() {
+    approved_tests::init_stage_plugins();
     let mut tables = ModComponentTables::new(vec![descriptor(
         "cache-mod",
         "state",
@@ -83,6 +84,7 @@ fn arc_cached_encoded_section_only_reencodes_on_real_mutation() {
 
 #[test]
 fn entity_part_mods_preserve_hash_parity_and_corruption_attribution() {
+    approved_tests::init_stage_plugins();
     struct SingleComp(ComponentDescriptor);
     impl ModHooks for SingleComp {
         fn hooks(&self) -> Hooks {
@@ -191,6 +193,7 @@ fn entity_part_mods_preserve_hash_parity_and_corruption_attribution() {
 
 #[test]
 fn mod_mirror_manifest_validation_and_deterministic_stagger() {
+    approved_tests::init_stage_plugins();
     let valid_toml = r#"
 [mod]
 id = "mirror-test"
@@ -351,6 +354,7 @@ mirror = { from = "internal", every_ms = 80 }
 
 #[test]
 fn crowded_modded_four_rtt_wan_matrix_stays_single_mtu_with_zero_check_failures() {
+    approved_tests::init_stage_plugins();
     struct ChurnMods {
         desc: ComponentDescriptor,
     }

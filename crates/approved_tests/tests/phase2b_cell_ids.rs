@@ -13,6 +13,7 @@ fn named_module_level(name: &str) -> Level {
 
 #[test]
 fn phase2b_cell_ids_assign_reuse_save_and_migrate() {
+    approved_tests::init_stage_plugins();
     let level_a = named_module_level(GROUND);
     let level_b = named_module_level("cell_test_b");
     let level_c = named_module_level("cell_test_c");

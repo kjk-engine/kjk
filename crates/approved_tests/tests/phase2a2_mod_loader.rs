@@ -70,6 +70,7 @@ const RULE_CASES: [RuleCase; 8] = [
 /// once one does. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn mod_rule_keys() {
+    approved_tests::init_stage_plugins();
     for (text, owner, wanted) in RULE_CASES {
         let mut book = RuleBook::defaults();
         let applied = match owner {
@@ -140,6 +141,7 @@ const TEXT_CASES: [(&str, Result<&[&str], &str>); 6] = [
 /// code pages can write. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn mod_text_files() {
+    approved_tests::init_stage_plugins();
     for (text, wanted) in TEXT_CASES {
         match (parse_text_toml(text, "m/text/a.toml", "m"), wanted) {
             (Ok(lines), Ok(keys)) => {
@@ -158,6 +160,7 @@ fn mod_text_files() {
 /// dots. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn mod_text_keys() {
+    approved_tests::init_stage_plugins();
     let cases: [(&str, Option<(&str, &str)>); 8] = [
         ("@sith-bleed.name", Some(("sith-bleed", "name"))),
         ("@author.mod.desc_2", Some(("author.mod", "desc_2"))),
@@ -186,6 +189,7 @@ fn mod_text_keys() {
 /// changed 2026-12-06, awaiting approval)
 #[test]
 fn mod_text_lines_numbered() {
+    approved_tests::init_stage_plugins();
     let line = |by: &str, key: &str, text: &str| TextLine {
         by: by.into(),
         key: key.into(),
@@ -469,6 +473,7 @@ mod check {
     /// 2026-12-05, changed 2026-12-06, awaiting approval)
     #[test]
     fn mod_check_scripts_text_rules() {
+        approved_tests::init_stage_plugins();
         // The sample's WASM module is built from its `wasm/` crate when the
         // check runs (`kjk mod build`).
         if let Err(why) = kjk::cli_mod_wasm::target_ready(&sample().join("wasm")) {
@@ -845,6 +850,7 @@ mod scripts {
     /// 2026-12-06, awaiting approval)
     #[test]
     fn mod_script_precedence() {
+        approved_tests::init_stage_plugins();
         for (at, (name, game, install_files, folders, served)) in CASES.iter().enumerate() {
             let root = scratch(&format!("case-{at}"));
             let install = root.join("install");
@@ -907,6 +913,7 @@ mod scripts {
     /// machine has one. (proposed 2026-12-06, awaiting approval)
     #[test]
     fn kotor1_row_names_are_install_rows() {
+        approved_tests::init_stage_plugins();
         let root = scratch("kotor1-rows");
         let made_up = root.join("install");
         let made_up_index = made_up_install(&made_up, &[("spells.2da", kotor1_spells())]);

@@ -53,6 +53,7 @@ impl ModHooks for StaticComponentMods {
 
 #[test]
 fn component_manifest_parsing_and_validation() {
+    approved_tests::init_stage_plugins();
     let ok_toml = r#"
 [mod]
 id = "sith-bleed"
@@ -124,6 +125,7 @@ sync = "authority_only"
 
 #[test]
 fn rewind_replaces_component_tables_without_merging() {
+    approved_tests::init_stage_plugins();
     let arena = approved_tests::arena();
     let desc = component_descriptor(
         "sith-bleed",
@@ -175,6 +177,7 @@ fn rewind_replaces_component_tables_without_merging() {
 
 #[test]
 fn corrupt_component_section_names_mod_component_cell_and_tick() {
+    approved_tests::init_stage_plugins();
     let ground = approved_tests::proving_ground();
     let desc = component_descriptor(
         "sith-bleed",
@@ -307,6 +310,7 @@ fn corrupt_component_section_names_mod_component_cell_and_tick() {
 
 #[test]
 fn save_with_missing_or_resized_component_warns_and_continues() {
+    approved_tests::init_stage_plugins();
     let ground = approved_tests::proving_ground();
     let desc = component_descriptor(
         "sith-bleed",
@@ -397,6 +401,7 @@ fn save_with_missing_or_resized_component_warns_and_continues() {
 
 #[test]
 fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
+    approved_tests::init_stage_plugins();
     let arena = approved_tests::arena();
     let synced_desc = component_descriptor(
         "test-mod",
@@ -585,6 +590,7 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
 
 #[test]
 fn component_tick_native_parity_and_removal() {
+    approved_tests::init_stage_plugins();
     let arena = approved_tests::arena();
     let desc = component_descriptor(
         "bleed-test",
@@ -684,6 +690,7 @@ fn component_tick_native_parity_and_removal() {
 
 #[test]
 fn component_tick_truncates_fixed_stride_and_preserves_wrong_lengths() {
+    approved_tests::init_stage_plugins();
     let fixed6 = component_descriptor(
         "odd-mod",
         "six",
@@ -733,6 +740,7 @@ fn component_tick_truncates_fixed_stride_and_preserves_wrong_lengths() {
 
 #[test]
 fn advance_only_prunes_despawned_component_rows_and_snapshot_is_readonly() {
+    approved_tests::init_stage_plugins();
     let arena = approved_tests::arena();
     let desc = component_descriptor(
         "prune-mod",
@@ -784,6 +792,7 @@ fn advance_only_prunes_despawned_component_rows_and_snapshot_is_readonly() {
 
 #[test]
 fn mod_components_move_with_module_stash_and_return() {
+    approved_tests::init_stage_plugins();
     let ground = approved_tests::proving_ground();
     let desc = component_descriptor(
         "sith-bleed",
@@ -870,6 +879,7 @@ fn mod_components_move_with_module_stash_and_return() {
 #[cfg(feature = "wasm")]
 #[test]
 fn sith_bleed_component_tick_cost_40_and_160() {
+    approved_tests::init_stage_plugins();
     use std::time::Instant;
     use wasm_host::{Guest, GuestHandle, Host, WasmComponentTick, validate};
 

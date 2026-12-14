@@ -234,6 +234,7 @@ pause_policy = "resume"
 /// sections. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn sim_manifest_parses_and_conflicts_are_refused() {
+    approved_tests::init_stage_plugins();
     let parsed = manifest("0.3", TACTICS).expect("the tactics mod parses");
     assert!(parsed.capabilities.sim_replace);
     assert_eq!(
@@ -861,6 +862,7 @@ impl Pair {
 /// lists the mode turned on. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn paused_zero_dt_step_reaches_the_guest_with_time_frozen() {
+    approved_tests::init_stage_plugins();
     let mut pair = Pair::new(paused_mod_hooks(combat_mode(false)));
     for _ in 0..4 {
         pair.step(&TickInput::default());
@@ -915,6 +917,7 @@ fn paused_zero_dt_step_reaches_the_guest_with_time_frozen() {
 /// §1.4). (proposed 2026-12-09, awaiting approval)
 #[test]
 fn combat_ai_replacement_lets_generic_ai_queue_talents_directly() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::ncs::{Const, Op};
     use script_ncs::vm::ObjectId;
     use sim::module::{ObjectData, Placement};
@@ -1031,6 +1034,7 @@ void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
 /// approval)
 #[test]
 fn paused_zero_dt_equip_and_weapon_swap_update_sheet_and_goods_without_moving_time() {
+    approved_tests::init_stage_plugins();
     use sim::combat::sheet::{Blaster, Delivery, Guards, Weapon, build};
     use sim::inventory::{Catalog as ItemCatalog, ItemFacts, PARTY, slots};
     use sim::module::{ObjectData, Placement};

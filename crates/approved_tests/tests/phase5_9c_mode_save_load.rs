@@ -86,6 +86,7 @@ fn make_saved_snapshot(saved_classic: bool) -> Snapshot {
 /// sends any required `SetModMode` on the first step after load.
 #[test]
 fn load_and_reload_all_eight_combinations() {
+    approved_tests::init_stage_plugins();
     let specs = [classic_spec()];
 
     for saved_classic in [false, true] {
@@ -160,6 +161,7 @@ fn load_and_reload_all_eight_combinations() {
 /// and `ActingOrigin::Script`.
 #[test]
 fn pre_phase_c_save_defaults_mode_counter_and_pending() {
+    approved_tests::init_stage_plugins();
     let mut world =
         SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena world");
     let snap = step_one(&mut world, 1, []);
@@ -190,6 +192,7 @@ fn pre_phase_c_save_defaults_mode_counter_and_pending() {
 /// or rollback does) preserves `pending_mode_switch` and `mode_epoch`.
 #[test]
 fn late_join_restore_preserves_pending_mode_switch() {
+    approved_tests::init_stage_plugins();
     let mut world =
         SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena world");
     world.set_hooks(hooks_with_classic());

@@ -335,6 +335,7 @@ int STANDARD_FACTION_HOSTILE_1 = 1;
 /// and `areas/<module>.toml` round trip). No installs.
 #[test]
 fn studio_weather_and_effects() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("weather", "tsl", "danm13", "m13aa");
     let mut editor = Editor::new(project);
     let base_are = sample_are(&["m13aa_01a", "m13aa_02a"]);
@@ -434,6 +435,7 @@ fn studio_weather_and_effects() {
 /// undo/redo of kind and room-level edits. No installs.
 #[test]
 fn studio_light_rules() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("lights", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
 
@@ -509,6 +511,7 @@ fn studio_light_rules() {
 /// No installs.
 #[test]
 fn studio_fitted_lights() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("fitted_lights", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
 
@@ -573,6 +576,7 @@ fn studio_fitted_lights() {
 /// No installs.
 #[test]
 fn studio_nav_edits() {
+    approved_tests::init_stage_plugins();
     let floor = vec![
         [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]],
         [[0.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]],
@@ -662,6 +666,7 @@ fn studio_nav_edits() {
 /// conversation names on save with nothing written. No installs.
 #[test]
 fn studio_file_names() {
+    approved_tests::init_stage_plugins();
     for reserved in [
         "con", "CON", "nul", "aux", "prn", "com1", "com9", "lpt1", "lpt9",
     ] {
@@ -764,6 +769,7 @@ fn studio_file_names() {
 /// joining (finding 47). No installs.
 #[test]
 fn agent_link_limits() {
+    approved_tests::init_stage_plugins();
     assert!(studio_core::agent_link::refusal(&["ui", "confirm", "save"]).is_some());
     assert!(studio_core::agent_link::refusal(&["recover"]).is_some());
     assert!(studio_core::agent_link::refusal(&["recover", "discard"]).is_some());
@@ -936,6 +942,7 @@ fn agent_link_limits() {
 /// refusing invalid map names. No installs.
 #[test]
 fn studio_new_map() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("new_map");
     let map = sample_map("my_hangar");
     let project = Project::new_map(
@@ -1004,6 +1011,7 @@ fn studio_new_map() {
 /// synthetic room model through `fmt_odyssey::mdl::turned`. No installs.
 #[test]
 fn studio_turned_rooms() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("turned_rooms");
     let project = Project::new_map(
         "turn-mod",
@@ -1031,6 +1039,7 @@ fn studio_turned_rooms() {
 /// No installs.
 #[test]
 fn studio_selection() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("selection", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
     let mk_box = |x: f32| CollisionBox {
@@ -1092,6 +1101,7 @@ fn studio_selection() {
 /// (finding 84). No installs.
 #[test]
 fn studio_sun() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("sun", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
     editor.level_middle = [10.0, 10.0, 0.0];
@@ -1149,6 +1159,7 @@ fn studio_sun() {
 /// refusals. No installs.
 #[test]
 fn studio_round_trip() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("round_trip", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
 
@@ -1243,6 +1254,7 @@ fn studio_round_trip() {
 /// them (finding 32). No installs.
 #[test]
 fn studio_project_scripts() {
+    approved_tests::init_stage_plugins();
     let dir = temp_dir("scripts");
     let ov_dir = dir.join("override");
     let debug_dir = dir.join(".kjk-studio").join("debug");
@@ -1321,6 +1333,7 @@ fn studio_project_scripts() {
 /// file on save). No installs.
 #[test]
 fn studio_ways_and_settings() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("ways", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
     let no_read = |_: &str, _: ResType| None;
@@ -1390,6 +1403,7 @@ fn studio_ways_and_settings() {
 /// undo together in one step (finding 48). No installs.
 #[test]
 fn studio_logic_blocks() {
+    approved_tests::init_stage_plugins();
     let sample_blocks = vec![
         Block {
             key: "once".to_string(),
@@ -1457,6 +1471,7 @@ fn studio_logic_blocks() {
 /// clearing stale TSL condition/script fields (finding 31). No installs.
 #[test]
 fn studio_conversations() {
+    approved_tests::init_stage_plugins();
     let mut dlg = dialog::empty();
     let e0 = dialog::apply(&mut dlg, &DialogEdit::Add { under: None })
         .expect("add e0")
@@ -1582,6 +1597,7 @@ fn studio_conversations() {
 /// `OpenLockDiff = 4` (finding 33). No installs.
 #[test]
 fn studio_templates() {
+    approved_tests::init_stage_plugins();
     // Finding 28 + 29: K1 door script forks .utd, door & trigger Tag write both GIT + template,
     // trigger link sets Type = 1 on .utt.
     let (root, project) = sample_project("templates_k1", "k1", "danm13", "m13aa");
@@ -1899,6 +1915,7 @@ fn studio_templates() {
 /// and shared-area resref warning (plan section 5.3). No installs.
 #[test]
 fn studio_levels() {
+    approved_tests::init_stage_plugins();
     let (root, mut project) = sample_project("levels", "k1", "ebo_m12aa", "m12aa");
     // Shared area warning (plan section 5.3)
     let warn = project.shared_area_warning(|area| {
@@ -1939,6 +1956,7 @@ fn studio_levels() {
 /// map titles, and GIT tags (finding 84). No installs.
 #[test]
 fn studio_typed_text() {
+    approved_tests::init_stage_plugins();
     let text = "Café — “Revän’s” trail…";
     let bytes = studio_core::game_bytes(text);
     assert_eq!(studio_core::game_text(&bytes), text);
@@ -1978,6 +1996,7 @@ fn studio_typed_text() {
 /// No installs.
 #[test]
 fn studio_real_numbers() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("real_numbers", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
     editor
@@ -2009,6 +2028,7 @@ fn studio_real_numbers() {
 /// No installs.
 #[test]
 fn studio_lamps() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("lamps", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
     let placeable_lamp = new_lamp("", "plc_lamp01", "", [1.0, 2.0, 3.0]);
@@ -2034,6 +2054,7 @@ fn studio_lamps() {
 /// Party-post waypoint detection (`git::is_post`). No installs.
 #[test]
 fn studio_posts() {
+    approved_tests::init_stage_plugins();
     for yes in [
         "wp_bastila_01",
         "wp_PC_start",
@@ -2052,6 +2073,7 @@ fn studio_posts() {
 /// generated entry script (`journal::entry_script`). No installs.
 #[test]
 fn scripts_that_add_quest_entries() {
+    approved_tests::init_stage_plugins();
     let source = r#"
 // AddJournalQuestEntry("ignored_comment", 10);
 /* AddJournalQuestEntry("ignored_block", 20); */
@@ -2076,6 +2098,7 @@ void main() {
 /// Persuade, Computer Use, Repair, and Security. No installs.
 #[test]
 fn skill_checks_of_conversations() {
+    approved_tests::init_stage_plugins();
     let catalog = sample_catalog();
     let cases = [
         ("persuade", 8, 0, None),
@@ -2110,6 +2133,7 @@ fn skill_checks_of_conversations() {
 /// archive / co-op sync checks. No installs.
 #[test]
 fn studio_mod_folder_round_trip_and_capabilities() {
+    approved_tests::init_stage_plugins();
     let (root, mut project) = sample_project("mod_round_trip", "k1", "danm13", "m13aa");
     project.put_box(CollisionBox {
         name: project.entry_name("box-1"),
@@ -2221,6 +2245,7 @@ fn studio_mod_folder_round_trip_and_capabilities() {
 /// global leakage. No installs.
 #[test]
 fn studio_two_projects_sequentially_no_global_leak() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("two_projects");
     let p1_dir = root.join("proj-one");
     let p2_dir = root.join("proj-two");
@@ -2281,6 +2306,7 @@ fn studio_two_projects_sequentially_no_global_leak() {
 /// modes plus `studio/test-saves/<mod-id>`. No installs.
 #[test]
 fn studio_ephemeral_test_play_profile_modes() {
+    approved_tests::init_stage_plugins();
     let (root, mut project) = sample_project("test_profile", "k1", "danm13", "m13aa");
     let req_dir = root.join("dep-mod");
     std::fs::create_dir_all(&req_dir).expect("mkdir dep");
@@ -2428,6 +2454,7 @@ fn studio_ephemeral_test_play_profile_modes() {
 /// disk is never modified. No installs.
 #[test]
 fn studio_layered_lower_mod_area_edit_and_delete() {
+    approved_tests::init_stage_plugins();
     let (root, mut project) = sample_project("layered", "k1", "danm13", "m13aa");
     let lower_dir = root.join("lower-mod");
     let lower_area_path = lower_dir.join("areas").join("danm13.toml");
@@ -2612,6 +2639,7 @@ fn studio_layered_lower_mod_area_edit_and_delete() {
 /// never exported. No installs.
 #[test]
 fn studio_game_quest_edit_and_foreign_quest_isolation() {
+    approved_tests::init_stage_plugins();
     let (root, mut project) = sample_project("quests", "k1", "danm13", "m13aa");
     let mut jrl = journal::empty();
     // Simulate a vanilla game quest (with a talk-table strref)
@@ -2692,6 +2720,7 @@ fn studio_game_quest_edit_and_foreign_quest_isolation() {
 /// place. No installs.
 #[test]
 fn studio_finding_5_encounter_creatures_preserved() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("finding5", "k1", "danm13", "m13aa");
     let mut editor = Editor::new(project);
 
@@ -2796,6 +2825,7 @@ fn studio_finding_5_encounter_creatures_preserved() {
 /// `engine_api = "0.4"` Studio mod folders. No installs.
 #[test]
 fn studio_importer_old_project_and_override_export() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("importer");
 
     // 1. Legacy 0.20.x project folder (real c85128f65 schema including `others = [[module, area]]`)
@@ -2979,6 +3009,7 @@ hash = "jkl"
 /// No installs.
 #[test]
 fn studio_command_bus_parity_and_batch_undo() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("bus_parity");
     let mk_editor = |name: &str| {
         Editor::new(
@@ -3297,6 +3328,7 @@ fn studio_command_bus_parity_and_batch_undo() {
 
 #[test]
 fn studio_override_scripts_and_explicit_own_lights() {
+    approved_tests::init_stage_plugins();
     let (root, project) = sample_project("override-scripts-own-lights", "k1", "danm13", "danm13");
     let mut editor = Editor::new(project);
     let mut bus = studio_core::bus::CommandBus::default();
@@ -3365,6 +3397,7 @@ fn studio_override_scripts_and_explicit_own_lights() {
 #[cfg(feature = "rig")]
 #[test]
 fn studio_rig_console_parse_with_edits_feeds_command_bus() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("console-parse-with-edits");
     let folder = root.join("cmds-bus-mod");
     let project = Project::new(
@@ -3413,6 +3446,7 @@ fn studio_rig_console_parse_with_edits_feeds_command_bus() {
 #[cfg(feature = "rig")]
 #[test]
 fn studio_rig_test_play_save_reload_after_adding_box() {
+    approved_tests::init_stage_plugins();
     use collision::CollisionWorld;
     use std::sync::Arc;
 
@@ -3568,6 +3602,7 @@ fn studio_rig_test_play_save_reload_after_adding_box() {
 #[cfg(feature = "rig")]
 #[test]
 fn studio_rig_cli_import_and_proving_ground_headless() {
+    approved_tests::init_stage_plugins();
     use std::process::Command;
 
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));

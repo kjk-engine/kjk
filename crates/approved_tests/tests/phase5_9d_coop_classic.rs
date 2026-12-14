@@ -251,6 +251,7 @@ fn attach_party(
 
 #[test]
 fn may_command_action_ctx_and_single_body_driver_seat() {
+    approved_tests::init_stage_plugins();
     #[derive(Default)]
     struct ProbeLog {
         action_ctx: Vec<(Option<u8>, bool, u32)>,
@@ -542,6 +543,7 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 
 #[test]
 fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_companion() {
+    approved_tests::init_stage_plugins();
     let classic_modes = {
         let mut b = sim::CombatModeRegistry::builder();
         let _ = b.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description());
@@ -723,6 +725,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
 
 #[test]
 fn mod_request_pause_refuses_resume_and_force() {
+    approved_tests::init_stage_plugins();
     let results: Arc<Mutex<Vec<Result<(), i32>>>> = Arc::new(Mutex::new(Vec::new()));
 
     struct BadResumeMod {
@@ -821,6 +824,7 @@ fn mod_request_pause_refuses_resume_and_force() {
 
 #[test]
 fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
+    approved_tests::init_stage_plugins();
     #[derive(Default)]
     struct TalkSnapshot {
         in_conv: BTreeMap<u32, bool>,
@@ -972,6 +976,7 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
 
 #[test]
 fn classic_wasm_enemy_sighted_skips_only_talking_players_in_coop() {
+    approved_tests::init_stage_plugins();
     use classic_mock::{MockSimHost, fighter, load_sim_guest, melee_weapon};
     use mod_abi::sim_v7::{combat_ctx_flags, combatant_flags};
 
@@ -1057,6 +1062,7 @@ fn classic_wasm_enemy_sighted_skips_only_talking_players_in_coop() {
 
 #[test]
 fn coop_pazaak_stops_only_pazaak_player_while_host_keeps_fighting() {
+    approved_tests::init_stage_plugins();
     struct PazaakProbeMod {
         seen: Arc<Mutex<Vec<Vec<u32>>>>,
     }
@@ -1154,6 +1160,7 @@ fn coop_pazaak_stops_only_pazaak_player_while_host_keeps_fighting() {
 
 #[test]
 fn seat_checks_party_selection_shared_screens_workbench_and_cast() {
+    approved_tests::init_stage_plugins();
     // 6a. Guest's scripted party selection, ScreenOpened, SubScreen, and
     //     Breakdown/Create at a bench the guest did not open are refused;
     //     Host's (or bench opener's) succeed.
@@ -1350,6 +1357,7 @@ fn seat_checks_party_selection_shared_screens_workbench_and_cast() {
 
 #[test]
 fn leader_change_keeps_walk_and_facing_goals_running_and_paused() {
+    approved_tests::init_stage_plugins();
     struct GroundNavMod;
     impl ModHooks for GroundNavMod {
         fn hooks(&self) -> Hooks {
@@ -1476,6 +1484,7 @@ fn leader_change_keeps_walk_and_facing_goals_running_and_paused() {
 
 #[test]
 fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
+    approved_tests::init_stage_plugins();
     struct SwitchMod;
     impl ModHooks for SwitchMod {
         fn hooks(&self) -> Hooks {
@@ -1562,6 +1571,7 @@ fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
 #[cfg(all(feature = "rig", feature = "wasm"))]
 #[test]
 fn client_mods_off_keeps_sim_view_mod_and_unmounts_view_only_mod() {
+    approved_tests::init_stage_plugins();
     use vfs::Game;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
 

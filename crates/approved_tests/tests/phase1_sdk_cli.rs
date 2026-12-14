@@ -28,6 +28,7 @@ fn write_files(root: &std::path::Path, files: &[(&str, &[u8])]) {
 
 #[test]
 fn sdk_docs_and_skill_exist_with_tier1_contracts() {
+    approved_tests::init_stage_plugins();
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -81,6 +82,7 @@ fn sdk_docs_and_skill_exist_with_tier1_contracts() {
 
 #[test]
 fn tier1_templates_and_parity_contracts_validate() {
+    approved_tests::init_stage_plugins();
     let rules_mod = ModManifest::from_toml(
         include_str!("../../launcher/templates/mod/tier1-rules/mod.toml")
             .replace("{{ID}}", "sample.rules")
@@ -140,6 +142,7 @@ fn tier1_templates_and_parity_contracts_validate() {
 #[cfg(feature = "rig")]
 #[test]
 fn cli_mod_new_check_and_legacy_parity_smoke() {
+    approved_tests::init_stage_plugins();
     use std::process::ExitCode;
 
     use kjk::cli_mod::{

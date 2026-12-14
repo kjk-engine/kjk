@@ -25,6 +25,7 @@ use vfs::{DirIndex, Game, WorkshopFolder};
 
 #[test]
 fn rulebook_apply_toml_validation_and_edition() {
+    approved_tests::init_stage_plugins();
     let base = RuleBook::defaults();
     assert!(base.is_default());
     assert_eq!(base.edition(), RuleBook::defaults().edition());
@@ -124,6 +125,7 @@ fn snapshot_digests(root: &Path) -> BTreeMap<String, [u8; 32]> {
 
 #[test]
 fn vfs_profile_staging_and_dirty_install_detection() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-phase0-vfs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let install_root = root.join("install");
@@ -408,6 +410,7 @@ fn target_hp(world: &mut SimWorld) -> i32 {
 
 #[test]
 fn live_simworld_rulebook_overrides_movement_and_combat() {
+    approved_tests::init_stage_plugins();
     let rate = TickRate::default();
 
     // 1) Movement speed override: identical custom RuleBooks remain deterministic,
@@ -548,6 +551,7 @@ fn live_simworld_rulebook_overrides_movement_and_combat() {
 
 #[test]
 fn live_simworld_phase0b_rulebook_overrides() {
+    approved_tests::init_stage_plugins();
     let rate = TickRate::default();
 
     // 1) Phase 0B combat location multiplier override (`Location::per_mille_with_rules`):
@@ -659,6 +663,7 @@ fn live_simworld_phase0b_rulebook_overrides() {
 /// steps sideways on its way instead of walking in a straight line.
 #[test]
 fn live_simworld_rulebook_steers_a_melee_walk() {
+    approved_tests::init_stage_plugins();
     const HALF: f32 = 12.0;
     let rate = TickRate::default();
     let mut brawler = Sheet::dev_soldier();
@@ -798,6 +803,7 @@ fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {
 
 #[test]
 fn arena_step_end_to_end_benchmark() {
+    approved_tests::init_stage_plugins();
     let (m40, _) = bench_config("arena 4 seats + 36 wanderers (40 actors)", 4, 36);
     let (m160, _) = bench_config("arena 4 seats + 156 wanderers (160 actors)", 4, 156);
     let _ = bench_config("arena 40 seats (40 actors)", 40, 0);
@@ -807,6 +813,7 @@ fn arena_step_end_to_end_benchmark() {
 
 #[test]
 fn net_client_handshake_and_prediction_with_runtime_rulebook() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, Refusal};
     use net::link::Config as LinkConfig;
@@ -1063,6 +1070,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
 #[cfg(feature = "rig")]
 #[test]
 fn game_loaded_profile_rules_and_install_isolation() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-phase0-game-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let install_dir = root.join("kotor1");
@@ -1306,6 +1314,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
 
 #[test]
 fn vfs_profile_world_data_coop_fingerprint() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, GameFingerprint, Refusal};
     use net::link::Config as LinkConfig;
