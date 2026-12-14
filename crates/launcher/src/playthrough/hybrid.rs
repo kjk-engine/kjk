@@ -491,7 +491,19 @@ pub(super) fn mod_index(world: &sim::SimWorld) -> Option<u16> {
 /// Returns whether the combat mode `index` is active in `world` and `last`,
 /// counting non-switchable modes as always active.
 pub(super) fn is_active(world: &sim::SimWorld, last: &Snapshot, index: u16) -> bool {
-    session::combat_mode::mode_active(index, &world.hooks().sim_modes, &last.active_sim_modes)
+    world
+        .hooks()
+        .sim_modes
+        .iter()
+        .find(|spec| spec.mod_index == index)
+        .is_some_and(|spec| {
+            !spec.switchable
+                || session::combat_mode::mode_active(
+                    index,
+                    &world.hooks().sim_modes,
+                    &last.active_sim_modes,
+                )
+        })
 }
 
 #[cfg(feature = "combat-rtwp")]
