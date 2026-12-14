@@ -939,6 +939,11 @@ pub struct GroundParams {
     /// colour, z how much its tilt adds to the normal; w how many of the
     /// rock's repeats its hex tiles are across. All 0 on floors.
     pub wall_macro: Vec4,
+    /// A rock wall's water and moss: x how wet the whole rock is, y how
+    /// much wetter the rain streaks are, z how much moss grows on its
+    /// ledges, w which surface the moss is (`tiles.z` its repeats a metre).
+    /// All 0 on floors.
+    pub wall_wet: Vec4,
 }
 
 /// How the floors the ground takes over are drawn.

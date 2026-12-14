@@ -510,7 +510,9 @@ fn fog_colour_now() -> vec3<f32> {
 // when a large picture (the second surface, `tiles.y` repeats a metre) lies
 // over the rock, y how much its light and dark scale the colour, z how much
 // its tilt adds to the normal, w how many of the rock's repeats its hex
-// tiles are across.
+// tiles are across. wall_wet: x how wet the whole rock is, y how much more
+// the streaks where rain runs down are, z how much moss grows on its ledges,
+// w which surface the moss is (its picture `tiles.z` repeats a metre).
 struct GroundParams {
     bounds: vec4<f32>,
     info: vec4<f32>,
@@ -524,6 +526,7 @@ struct GroundParams {
     cover_look: vec4<f32>,
     wall: vec4<f32>,
     wall_macro: vec4<f32>,
+    wall_wet: vec4<f32>,
 }
 // Where the view ray met the ground's relief (`ground_parallax`): game X
 // and Y, its height in metres over the face (under it for the surfaces'
@@ -697,13 +700,46 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
     let rock = wall_layer(world, dx, dy, s, slope, 0, ground.tiles.x, ground.wall_macro.w, ground.wall.w);
     var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
     var bent = rock.bent;
+    // The rock's hollows see less of the sky.
+    out.occlusion *= mix(0.35, 1.0, rock.height);
+    var height = rock.height;
     if ground.wall_macro.x > 0.5 {
         let big = wall_layer(world, dx, dy, s, slope, 1, ground.tiles.y, 1.0, 0.1 * ground.wall.w);
         out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, ground.wall_macro.y);
         out.occlusion *= mix(1.0, big.occlusion, ground.wall_macro.y);
         bent += big.bent * ground.wall_macro.z;
+        height = mix(height, big.height, 0.4);
     }
-    wall_hit_normal = normalize(face + bent);
+    let shaded = normalize(face + bent);
+    // Water: the whole rock is a little wet, and much wetter in streaks
+    // where rain runs down the steep faces. Wet rock is darker and
+    // glossier, and its hollows are the wettest.
+    let streak = wall_streaks(world, face) * (1.0 - smoothstep(0.5, 0.85, abs(face.y)));
+    let wet = clamp(ground.wall_wet.x + ground.wall_wet.y * streak, 0.0, 1.0) * mix(1.0, 0.7, height);
+    out.colour *= 1.0 - 0.4 * wet;
+    out.colour = mix(vec3<f32>(dot(out.colour, LUMA)), out.colour, 1.0 + 0.2 * wet);
+    out.roughness = mix(out.roughness, 0.18, wet);
+    // Moss on ledges and on faces that look up, in clumps a few metres
+    // across, filling the rock's hollows before it covers its bumps.
+    var normal = shaded;
+    if ground.wall_wet.z > 0.0 {
+        let up = smoothstep(0.2, 0.65, shaded.y);
+        let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
+        let mt = ground.tiles.z;
+        let layer = i32(ground.wall_wet.w);
+        let muv = vec2<f32>(world.x, s.y * world.z) * mt;
+        let mc = textureSampleGrad(ground_surfaces, ground_surface_sampler, muv, layer, dx.xz * mt, dy.xz * mt);
+        let mp = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, muv, layer, dx.xz * mt, dy.xz * mt);
+        let want = ground.wall_wet.z * up * clumps;
+        let share = smoothstep(0.35, 0.6, want + 0.35 * (mc.a - height));
+        out.colour = mix(out.colour, mc.rgb, share);
+        out.roughness = mix(out.roughness, mp.b, share);
+        out.occlusion = mix(out.occlusion, mp.a, share);
+        let mn = wall_tangent_normal(mp);
+        let moss_normal = normalize(face + vec3<f32>(mn.x, 0.0, -s.y * mn.y));
+        normal = normalize(mix(shaded, moss_normal, share));
+    }
+    wall_hit_normal = normal;
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
     let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
@@ -714,12 +750,24 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
     out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
 }
+// How much rain runs down a steep face at `world`, from 0 to 1: thin
+// streaks a metre or two apart and many metres long, projected along X and
+// Z by the face's slope.
+fn wall_streaks(world: vec3<f32>, face: vec3<f32>) -> f32 {
+    let along_x = ground_value_noise(vec2<f32>(world.z * 1.3, world.y * 0.09 + world.z * 0.05));
+    let along_z = ground_value_noise(vec2<f32>(world.x * 1.3, world.y * 0.09 + world.x * 0.05) + vec2<f32>(7.3, 1.7));
+    let w = abs(face.x) / max(abs(face.x) + abs(face.z), 1.0e-4);
+    let n = mix(along_z, along_x, w);
+    let fade = ground_value_noise(vec2<f32>((world.x + world.z) * 0.2, world.y * 0.15) + vec2<f32>(2.1, 9.4));
+    return smoothstep(0.6, 0.85, n) * smoothstep(0.3, 0.7, fade);
+}
 // One picture of a rock wall projected along the three axes: its colour,
-// roughness, occlusion, and its normal map's tilt in Bevy space.
+// roughness, occlusion, height, and its normal map's tilt in Bevy space.
 struct WallLayer {
     colour: vec3<f32>,
     roughness: f32,
     occlusion: f32,
+    height: f32,
     bent: vec3<f32>,
 }
 // Picture `layer` at `tile` repeats a metre, projected along the world's
@@ -740,6 +788,7 @@ fn wall_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, s: vec3<f32>, sl
     out.colour = tx.colour.rgb * w.x + ty.colour.rgb * w.y + tz.colour.rgb * w.z;
     out.roughness = tx.pbr.b * w.x + ty.pbr.b * w.y + tz.pbr.b * w.z;
     out.occlusion = tx.pbr.a * w.x + ty.pbr.a * w.y + tz.pbr.a * w.z;
+    out.height = tx.colour.a * w.x + ty.colour.a * w.y + tz.colour.a * w.z;
     let nx = wall_tangent_normal(tx.pbr);
     let ny = wall_tangent_normal(ty.pbr);
     let nz = wall_tangent_normal(tz.pbr);
@@ -802,7 +851,7 @@ fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: i32, hex: f32,
         pbrs[i] = p;
         heights[i] = colours[i].a;
     }
-    var w = bary * mix(vec3<f32>(1.0), heights, 0.6);
+    var w = bary * mix(vec3<f32>(1.0), heights, 0.9);
     w = pow(max(w, vec3<f32>(0.0)), vec3<f32>(7.0));
     w /= max(w.x + w.y + w.z, 1.0e-6);
     return WallTexel(

@@ -53,6 +53,18 @@
 //! macro_picture = "rock/cliff_macro.png"
 //! macro_pbr = "rock/cliff_macro_pbr.png"
 //! macro_tile_m = 10.0
+//! # How wet the whole rock is (default 0.25), and how much wetter it is in
+//! # the streaks where rain runs down steep faces (default 0.6). Wet rock is
+//! # darker and glossier.
+//! wet = 0.25
+//! streaks = 0.6
+//! # Optional: moss on ledges and on faces that look up, in clumps, packed
+//! # like `picture` and `pbr` (the soil family's moss fits), with how much
+//! # grows (0 to 2, default 0.6) and the metres a repeat covers.
+//! moss_picture = "rock/moss.png"
+//! moss_pbr = "rock/moss_pbr.png"
+//! moss = 0.6
+//! moss_tile_m = 1.5
 //! ```
 //!
 //! Only the first rock of the file is drawn for now.
@@ -111,6 +123,34 @@ struct RockToml {
     macro_relief: f32,
     #[serde(default = "default_turn")]
     turn: f32,
+    #[serde(default = "default_wet")]
+    wet: f32,
+    #[serde(default = "default_streaks")]
+    streaks: f32,
+    #[serde(default)]
+    moss_picture: Option<String>,
+    #[serde(default)]
+    moss_pbr: Option<String>,
+    #[serde(default = "default_moss")]
+    moss: f32,
+    #[serde(default = "default_moss_tile")]
+    moss_tile_m: f32,
+}
+
+fn default_wet() -> f32 {
+    0.25
+}
+
+fn default_streaks() -> f32 {
+    0.6
+}
+
+fn default_moss() -> f32 {
+    0.6
+}
+
+fn default_moss_tile() -> f32 {
+    1.5
 }
 
 fn default_hex() -> bool {
@@ -173,6 +213,16 @@ pub struct Rock {
     pub macro_tile_m: f32,
     pub macro_colour: f32,
     pub macro_relief: f32,
+    /// How wet the whole rock is, and how much wetter its rain streaks
+    /// are, from 0 to 1.
+    pub wet: f32,
+    pub streaks: f32,
+    /// Moss on its ledges: its pictures, how much grows, and the metres
+    /// one repeat covers.
+    pub moss_picture: Option<PathBuf>,
+    pub moss_pbr: Option<PathBuf>,
+    pub moss: f32,
+    pub moss_tile_m: f32,
 }
 
 /// The file of rock materials.
@@ -222,6 +272,12 @@ impl Materials {
                     macro_tile_m: r.macro_tile_m.clamp(1.0, 200.0),
                     macro_colour: r.macro_colour.clamp(0.0, 1.0),
                     macro_relief: r.macro_relief.clamp(0.0, 4.0),
+                    wet: r.wet.clamp(0.0, 1.0),
+                    streaks: r.streaks.clamp(0.0, 1.0),
+                    moss_picture: r.moss_picture.as_deref().map(|p| folder.join(p)),
+                    moss_pbr: r.moss_pbr.as_deref().map(|p| folder.join(p)),
+                    moss: r.moss.clamp(0.0, 2.0),
+                    moss_tile_m: r.moss_tile_m.clamp(0.1, 50.0),
                     name: r.name,
                 })
             })
@@ -238,6 +294,8 @@ pub struct AreaWalls {
     pub rock: Rock,
     /// Whether the rock has its large picture (the second surface).
     pub has_macro: bool,
+    /// Which surface the moss is, when the rock has moss.
+    pub moss_layer: Option<u32>,
     pub surfaces: Surfaces,
 }
 
@@ -262,51 +320,45 @@ impl AreaWalls {
                 .map_err(|e| format!("{}: {e}", path.display()))
         };
         let colour = read(&rock.picture)?;
-        let pbr = read(&rock.pbr)?;
-        let big = match (&rock.macro_picture, &rock.macro_pbr) {
-            (Some(c), Some(p)) => Some((read(c)?, read(p)?)),
-            _ => None,
-        };
         let size = colour.width();
-        for p in [&colour, &pbr]
-            .into_iter()
-            .chain(big.iter().flat_map(|(c, p)| [c, p]))
-        {
-            if p.width() != size || p.height() != size {
-                return Err(format!(
-                    "rock `{}`: its pictures must be square and the same size",
-                    rock.name
-                ));
+        if colour.height() != size {
+            return Err(format!("rock `{}`: its picture must be square", rock.name));
+        }
+        // Every other picture is brought to the rock's size, so all of them
+        // share one texture array.
+        let fit = |p: image::RgbaImage| {
+            if p.width() == size && p.height() == size {
+                p
+            } else {
+                image::imageops::resize(&p, size, size, image::imageops::FilterType::Triangle)
             }
+        };
+        let mut colours = vec![Some(colour)];
+        let mut pbrs = vec![Some(fit(read(&rock.pbr)?))];
+        let mut has_macro = false;
+        if let (Some(c), Some(p)) = (&rock.macro_picture, &rock.macro_pbr) {
+            colours.push(Some(fit(read(c)?)));
+            pbrs.push(Some(fit(read(p)?)));
+            has_macro = true;
+        }
+        let mut moss_layer = None;
+        if let (Some(c), Some(p)) = (&rock.moss_picture, &rock.moss_pbr) {
+            moss_layer = Some(colours.len() as u32);
+            colours.push(Some(fit(read(c)?)));
+            pbrs.push(Some(fit(read(p)?)));
         }
         let mips = size.max(1).ilog2() + 1;
-        let layers = if big.is_some() { 2 } else { 1 };
-        let (big_colour, big_pbr) = big.map_or((None, None), |(c, p)| (Some(c), Some(p)));
+        let layers = colours.len() as u32;
         Ok(Some(AreaWalls {
             rock: rock.clone(),
-            has_macro: layers == 2,
+            has_macro,
+            moss_layer,
             surfaces: Surfaces {
                 size,
                 mips,
                 layers,
-                colour: crate::ground::with_mips(
-                    [Some(colour), big_colour]
-                        .into_iter()
-                        .take(layers as usize)
-                        .collect(),
-                    size,
-                    mips,
-                    [128; 4],
-                ),
-                pbr: crate::ground::with_mips(
-                    [Some(pbr), big_pbr]
-                        .into_iter()
-                        .take(layers as usize)
-                        .collect(),
-                    size,
-                    mips,
-                    [128, 128, 224, 255],
-                ),
+                colour: crate::ground::with_mips(colours, size, mips, [128; 4]),
+                pbr: crate::ground::with_mips(pbrs, size, mips, [128, 128, 224, 255]),
             },
         }))
     }
@@ -335,6 +387,17 @@ impl AreaWalls {
         };
         params.tiles[0] = 1.0 / self.rock.tile_m;
         params.tiles[1] = 1.0 / self.rock.macro_tile_m;
+        params.tiles[2] = 1.0 / self.rock.moss_tile_m;
+        params.wall_wet = Vec4::new(
+            self.rock.wet,
+            self.rock.streaks,
+            if self.moss_layer.is_some() {
+                self.rock.moss
+            } else {
+                0.0
+            },
+            self.moss_layer.unwrap_or(0) as f32,
+        );
         params.wall_macro = Vec4::new(
             if self.has_macro { 1.0 } else { 0.0 },
             self.rock.macro_colour,

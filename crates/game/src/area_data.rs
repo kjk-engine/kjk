@@ -419,8 +419,10 @@ impl Part for WallsPart {
             std::fs::read(file).ok().hash(&mut hasher);
             if let Ok(m) = crate::surface_walls::Materials::read(file) {
                 for rock in &m.rocks {
-                    stamp_path(&rock.picture, &mut hasher);
-                    stamp_path(&rock.pbr, &mut hasher);
+                    let optional = [&rock.macro_picture, &rock.macro_pbr, &rock.moss_picture, &rock.moss_pbr];
+                    for path in [&rock.picture, &rock.pbr].into_iter().chain(optional.into_iter().flatten()) {
+                        stamp_path(path, &mut hasher);
+                    }
                 }
             }
         }
