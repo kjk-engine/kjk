@@ -11,13 +11,13 @@ use crate::combat::force::ForceState;
 use crate::combat::gesture::Gesture;
 use crate::combat::grab::Grapple;
 use crate::combat::idle::{Acting, Rest};
-use crate::combat::items::Pack;
-use crate::combat::saber::SaberState;
+use crate::combat::items::{Pack, PackWire as _};
 use crate::combat::saber::blades::{Posed, Trail};
 use crate::combat::saber::grace::{self, Grace};
 use crate::combat::saber::sweep::Swing;
+use crate::combat::saber::{SaberState, SaberStateWire as _};
 use crate::combat::sheet::{Delivery, Sheet, flags};
-use crate::combat::specials::Shooting;
+use crate::combat::specials::{Shooting, ShootingWire as _};
 use crate::input::Command;
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
@@ -98,91 +98,8 @@ impl Fallen {
     }
 }
 
+pub use sim_world::combat::damage::{Outcome, Visual};
 pub use sim_world::location::Location;
-
-/// How a hit ended (KOTOR's attack results, as `GetLastAttackResult`
-/// reads them; I22 section 8).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Hit = 1,
-    Critical = 2,
-    /// `EffectAssuredHit`.
-    Automatic = 3,
-    /// Blocked by a saber.
-    Parried = 4,
-    /// A bolt deflected or reflected.
-    Deflected = 5,
-    /// It could not harm the target (friendly fire off, plot, neutral).
-    Refused = 6,
-    /// A script's visual effect on it (`Event::visual`): nothing struck.
-    Visual = 7,
-    /// The attack roll did not beat the target's defence: nothing struck
-    /// (a `[sim]` mod's pre-resolved blow, PR 5.1).
-    Miss = 8,
-    /// The target dodged or evaded the blow: nothing struck (a `[sim]`
-    /// mod's pre-resolved blow, PR 5.1).
-    Dodged = 9,
-}
-
-/// A script's visual effect (`EffectVisualEffect`, `EffectBeam`): its
-/// `visualeffects.2da` row, how long it lasts (ms; 0 once), and for a beam
-/// the body part it reaches from its source (`Event::by`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Visual {
-    pub row: u16,
-    pub ms: u32,
-    pub beam: bool,
-    pub part: u8,
-}
-
-impl Visual {
-    const BLANK: Visual = Visual {
-        row: 0,
-        ms: 0,
-        beam: false,
-        part: 0,
-    };
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u16(self.row);
-        out.u32(self.ms);
-        out.u8(u8::from(self.beam));
-        out.u8(self.part);
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Visual, DecodeError> {
-        Ok(Visual {
-            row: input.u16()?,
-            ms: input.u32()?,
-            beam: input.u8()? != 0,
-            part: input.u8()?,
-        })
-    }
-}
-
-impl Outcome {
-    /// Whether the blow struck the target: a hit, a critical hit or an
-    /// automatic hit. A parried, deflected, refused, missed or dodged blow,
-    /// and a visual effect, strike nothing.
-    pub fn lands(self) -> bool {
-        matches!(self, Outcome::Hit | Outcome::Critical | Outcome::Automatic)
-    }
-
-    fn from_index(index: u8) -> Option<Outcome> {
-        Some(match index {
-            1 => Outcome::Hit,
-            2 => Outcome::Critical,
-            3 => Outcome::Automatic,
-            4 => Outcome::Parried,
-            5 => Outcome::Deflected,
-            6 => Outcome::Refused,
-            7 => Outcome::Visual,
-            8 => Outcome::Miss,
-            9 => Outcome::Dodged,
-            _ => return None,
-        })
-    }
-}
 
 /// One thing that happened to a character, for render (sparks, flinches,
 /// numbers) and scripts (`GetLastDamager`, `GetTotalDamageDealt`).
@@ -310,7 +227,12 @@ impl Event {
             },
             "event point flag",
         )?;
-        let visual = read_fixed(input, &Visual::BLANK, Visual::decode, "event visual flag")?;
+        let visual = read_fixed(
+            input,
+            &Visual::BLANK,
+            |r| Visual::decode(r),
+            "event visual flag",
+        )?;
         let mut wild = false;
         if input.since(crate::since::snapshot::FEAT_BLASTERS_AGAINST_JEDI) {
             let at = input.at();

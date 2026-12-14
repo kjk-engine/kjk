@@ -13,7 +13,7 @@ use crate::combat::bloom::{
     Pace, Stance, Tune, cone, disc, kick_at, on_shot, settled, stance, tune,
 };
 use crate::combat::sheet::Blaster;
-use crate::combat::specials::Shooting;
+use crate::combat::specials::{Shooting, ShootingWire as _};
 use crate::probe::{Checks, check};
 use crate::rng::SimRng;
 use crate::wire::{Reader, Versions, Writer};

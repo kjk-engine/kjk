@@ -18,6 +18,7 @@ use std::sync::Arc;
 use collision::nav::NavMesh;
 
 use crate::combat::Sheet;
+use crate::combat::sheet::SheetSimExt as _;
 use crate::wire::{DecodeError, Writer};
 
 /// A quarter turn (degrees): from a door's or placeable's bearing to its

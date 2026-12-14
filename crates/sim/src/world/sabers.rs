@@ -77,16 +77,19 @@ pub(super) use sim_world::SABER;
 /// beyond any level's reach.
 const VIEW_REACH: f32 = 4096.0;
 
-/// The tick's saber boxes (units), by holder: what bolts clip against
-/// (rulebook 5.6), for `fly`.
-#[derive(Resource, Default)]
-pub(super) struct Blades(pub Vec<(SimId, Vec3, Vec3)>);
+pub(super) use sim_world::Blades;
 
-impl Blades {
-    /// The saber boxes `owner`'s shots may meet (metres): neither `owner`'s
-    /// own nor an ally's that `Targets` or `Sides` lets the shot pass
-    /// through.
-    pub(super) fn bodies_for<'a>(
+pub(super) trait BladesExt {
+    fn bodies_for<'a>(
+        &'a self,
+        owner: SimId,
+        targets: &'a super::firing::Targets,
+        sides: &'a super::firing::Sides,
+    ) -> impl Iterator<Item = Body> + 'a;
+}
+
+impl BladesExt for Blades {
+    fn bodies_for<'a>(
         &'a self,
         owner: SimId,
         targets: &'a super::firing::Targets,

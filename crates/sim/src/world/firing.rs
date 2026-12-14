@@ -1,6 +1,7 @@
 //! Weapons fired in the characters' move order, and the targets and sides
 //! a shot meets.
 
+use super::sabers::BladesExt as _;
 use super::*;
 use crate::combat::bloom;
 use crate::input::holds;

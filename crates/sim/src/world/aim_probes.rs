@@ -75,7 +75,7 @@ use crate::combat::bloom::shot_cone;
 use crate::combat::missiles::Missile;
 use crate::combat::picks::Picks;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, feats};
-use crate::combat::specials::{self, Shooting, Special};
+use crate::combat::specials::{self, Shooting, ShootingWire as _, Special};
 use crate::combat::{Fighter, Sheath, Sheet, mind, weapons};
 use crate::input::{Command, Seat, TickInput, buttons, holds};
 use crate::math::{self, Vec3};

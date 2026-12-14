@@ -1,6 +1,6 @@
 {
   "edges": {
-    "combat -> move_ja": 28,
+    "combat -> move_ja": 26,
     "combat -> world_kotor": 18,
     "move_ja -> combat": 7,
     "move_ja -> world_kotor": 3,
@@ -9,8 +9,6 @@
   },
   "glob_imports": [
     "combat/force.rs",
-    "combat/grenades.rs",
-    "combat/items.rs",
     "script/dialogue.rs",
     "script/dialogue/answers.rs",
     "script/dialogue/interrupts.rs",

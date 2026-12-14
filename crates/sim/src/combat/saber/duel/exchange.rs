@@ -8,20 +8,7 @@
 //! decision without dice: the world applies it (`world::sabers`), and
 //! nothing here reads a random number.
 
-/// How a blocker blocks, in the order the decision tests them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Guard {
-    /// Block and attack held, the perfect window open.
-    Perfect,
-    /// Block and attack held, the window closed.
-    Active,
-    /// Block held alone.
-    Held,
-    /// A creature's own block (creatures always block when they can).
-    Npc,
-    /// Standing ready, not blocking.
-    None,
-}
+pub use sim_world::saber::DuelGuard as Guard;
 
 /// What a side plays after the exchange.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

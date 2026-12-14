@@ -23,6 +23,8 @@
 
 use script_ncs::vm::ObjectId;
 
+use crate::combat::items::CourseWire as _;
+
 use crate::combat::effects::Modifies;
 use crate::wire::{DecodeError, Reader, Writer};
 

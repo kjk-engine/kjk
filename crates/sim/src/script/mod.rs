@@ -1056,7 +1056,7 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        styles.digest(&mut hasher);
+        crate::combat::saber::styles::digest(&styles, &mut hasher);
         self.styles = styles;
         self.digest = *hasher.finalize().as_bytes();
         self

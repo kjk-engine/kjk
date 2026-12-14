@@ -50,8 +50,7 @@ use bevy_ecs::prelude::*;
 use collision::{Body, Contents};
 
 use super::{
-    Avatar, BODY, Clock, Fighting, Hit, Id, Object, Player, PlayerSheet, Static, StepReason,
-    Streams,
+    Avatar, BODY, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, StepReason, Streams,
 };
 use crate::combat::damage::{self, Blow, Relation, Source};
 use crate::combat::gear::weapon_traits;
@@ -70,51 +69,7 @@ use crate::snapshot::{ObjectState, SimId, lock, look};
 #[cfg(feature = "probes")]
 pub(crate) const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
 
-/// What a blow on an object found: the object by its id (a hit that found
-/// no character, `hurt`), or by its number among the level's entities (a
-/// shot stopped on its brushes).
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Struck {
-    Id(SimId),
-    Entity(u32),
-}
-
-/// One blow on an object, waiting for `objects`: what struck, or none for
-/// a script's bash (`script::State::bashes`), a KOTOR attack of what its
-/// maker has in hand, which may land though its maker is no party member.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Bash {
-    struck: Struck,
-    attacker: SimId,
-    source: Option<Source>,
-}
-
-/// The step's blows on objects; empty between steps.
-#[derive(Resource, Default)]
-pub(super) struct Battering(Vec<Bash>);
-
-impl Battering {
-    /// A hit that found no character.
-    pub(super) fn hit(&mut self, hit: &Hit) {
-        self.0.push(Bash {
-            struck: Struck::Id(hit.target),
-            attacker: hit.attacker,
-            source: Some(hit.source),
-        });
-    }
-
-    /// A shot of `attacker`'s stopped on the level's `entity` (none, or a
-    /// body: nothing here).
-    pub(super) fn shot(&mut self, entity: Option<u32>, attacker: SimId, source: Source) {
-        if let Some(entity) = entity.filter(|entity| entity & BODY == 0) {
-            self.0.push(Bash {
-                struck: Struck::Entity(entity),
-                attacker,
-                source: Some(source),
-            });
-        }
-    }
-}
+pub(super) use sim_world::{Bash, Battering, Struck};
 
 /// Whether `facts` is a placeable of a `hostile` appearance
 /// (`placeables.2da`), not broken: one the party attacks while its faction

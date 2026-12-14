@@ -64,182 +64,16 @@
 //! through (`world::harm`). Uncanny Dodge (56, 57) spares a target the hits
 //! from behind.
 
+pub use sim_world::combat::specials::*;
+
 use collision::UNIT;
 
 use crate::combat::Fighter;
 use crate::combat::saber::duel::{meter, standing};
-use crate::combat::sheet::{Blaster, Sheet, Weapon, feats};
+use crate::combat::sheet::Sheet;
 use crate::combat::weapons;
 use crate::math;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-
-/// What a special costs, in percent of the bar: regeneration refills the
-/// bar (C13) so one can be kept up a round, KOTOR's one feat attack a
-/// round.
-pub const COST_PERCENT: u16 = rules::feats::specials::COST_PERCENT;
-/// A Power Blast's charge: steps of this long (ms), up to `CHARGE_STEPS`
-/// (JA's Bryar alternate).
-pub const CHARGE_STEP_MS: u64 = rules::feats::specials::power_blast::STEP_MS;
-pub const CHARGE_STEPS: u64 = rules::feats::specials::power_blast::STEPS;
-/// A charge held this long goes off by itself (JA's
-/// `MAX_WEAPON_CHARGE_TIME`, ms).
-pub const CHARGE_LIMIT_MS: u64 = rules::feats::specials::power_blast::LIMIT_MS;
-/// A burst's shots are this far apart (JA's E-11 alternate refire, ms), or
-/// the gun's own refire if that is shorter.
-pub const BURST_GAP_MS: u32 = rules::feats::specials::rapid_shot::GAP_MS;
-/// How far a sneak attack reaches, in units.
-pub const SNEAK_REACH: f32 = rules::feats::sneak_attack::REACH_M / UNIT;
-
-/// A feat special and the `feat.2da` rows of its line.
-type Line = (fn(u8) -> Special, &'static [u16]);
-
-/// A blaster's feat special, with its feat line's tier (1 to 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Special {
-    PowerBlast(u8),
-    RapidShot(u8),
-    SniperShot(u8),
-}
-
-/// The feat lines, in the order `Picks` numbers them.
-const FEAT_LINES: [Line; Special::LINES] = [
-    (Special::PowerBlast, &feats::POWER_BLAST),
-    (Special::RapidShot, &feats::RAPID_SHOT),
-    (Special::SniperShot, &feats::SNIPER_SHOT),
-];
-
-impl Special {
-    /// How many feat lines there are.
-    pub const LINES: usize = 3;
-
-    /// The special `sheet` takes with `blaster`. It is the line its wielder
-    /// chose for that gun type (`Picks`), if the wielder still has that feat.
-    /// Otherwise it is the first feat line the wielder has, in the order
-    /// Power Blast, Rapid Shot, Sniper Shot. The type of gun never picks a
-    /// line itself, so a gun has no feat attack of its own.
-    pub fn of(sheet: &Sheet, blaster: Blaster) -> Option<Special> {
-        sheet
-            .picks
-            .gun(blaster)
-            .into_iter()
-            .chain(0..Self::LINES)
-            .find_map(|line| Self::of_line(sheet, line))
-    }
-
-    /// `sheet`'s special of `line`, at the highest of its rows held.
-    fn of_line(sheet: &Sheet, line: usize) -> Option<Special> {
-        let (special, rows) = FEAT_LINES[line];
-        let tier = rows.iter().rposition(|row| sheet.knows(*row))?;
-        Some(special(tier as u8 + 1))
-    }
-
-    /// Whether `sheet` knows `line`.
-    pub fn known(sheet: &Sheet, line: usize) -> bool {
-        Self::of_line(sheet, line).is_some()
-    }
-
-    /// The line `row` belongs to, if a blaster's.
-    pub fn line_of(row: u16) -> Option<usize> {
-        FEAT_LINES.iter().position(|(_, rows)| rows.contains(&row))
-    }
-
-    /// This special's line.
-    pub fn line(self) -> usize {
-        match self {
-            Special::PowerBlast(_) => 0,
-            Special::RapidShot(_) => 1,
-            Special::SniperShot(_) => 2,
-        }
-    }
-
-    /// The `feat.2da` row of this special.
-    pub fn row(self) -> u16 {
-        let tier = match self {
-            Special::PowerBlast(tier) | Special::RapidShot(tier) | Special::SniperShot(tier) => {
-                tier
-            }
-        };
-        FEAT_LINES[self.line()].1[usize::from(tier.clamp(1, 3) - 1)]
-    }
-
-    /// The line after the one `blaster` takes now, among those `sheet`
-    /// knows; none with fewer than two.
-    pub fn next_line(sheet: &Sheet, blaster: Blaster) -> Option<usize> {
-        let known: Vec<usize> = (0..Self::LINES)
-            .filter(|line| Self::known(sheet, *line))
-            .collect();
-        let now = Self::of(sheet, blaster)?.line();
-        let at = known.iter().position(|line| *line == now)?;
-        (known.len() > 1).then(|| known[(at + 1) % known.len()])
-    }
-
-    /// `weapon` as this special's shot carries it: Power Blast's damage and
-    /// its penalty to hit; Sniper Shot's threat range and bonus to hit. (Rapid Shot's penalty
-    /// is the round's, `Shooting::exposed`.)
-    pub fn shot(self, weapon: Weapon) -> Weapon {
-        self.shot_with_rules(weapon, &rules::DEFAULTS)
-    }
-
-    /// [`Special::shot`] reading a live [`rules::RuleBook`].
-    pub fn shot_with_rules(self, mut weapon: Weapon, book: &rules::RuleBook) -> Weapon {
-        match self {
-            Special::PowerBlast(tier) => {
-                let (bonus, penalty) =
-                    combat_rules::combat_feats::power_blast_realtime_with_rules(tier, book);
-                weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
-                weapon.attack_bonus = weapon.attack_bonus.saturating_sub(penalty);
-            }
-            Special::SniperShot(tier) => {
-                let (threat_times, attack_bonus, _) =
-                    combat_rules::combat_feats::sniper_shot_realtime_with_rules(tier, book);
-                weapon.crit_threat = weapon.crit_threat.max(1).saturating_mul(threat_times);
-                weapon.attack_bonus = weapon.attack_bonus.saturating_add(attack_bonus);
-            }
-            Special::RapidShot(_) => {}
-        }
-        weapon
-    }
-
-    /// KOTOR's penalties for the round after it: to hit, to defence.
-    fn exposure_with_rules(self, book: &rules::RuleBook) -> (i8, i8) {
-        match self {
-            Special::PowerBlast(_) => (0, 0),
-            Special::RapidShot(tier) => {
-                combat_rules::combat_feats::rapid_shot_exposure_realtime_with_rules(tier, book)
-            }
-            Special::SniperShot(tier) => {
-                let (_, _, defence_penalty) =
-                    combat_rules::combat_feats::sniper_shot_realtime_with_rules(tier, book);
-                (0, defence_penalty)
-            }
-        }
-    }
-
-    /// A Rapid Shot's shots: Multi Shot's (its third tier), else Rapid
-    /// Shot's.
-    pub(super) fn burst_with_rules(self, book: &rules::RuleBook) -> u8 {
-        let rapid_shot = &book.feats.specials.rapid_shot;
-        match self {
-            Special::RapidShot(3) => rapid_shot.multi_shots,
-            _ => rapid_shot.shots,
-        }
-    }
-}
-
-/// What a special costs `sheet` under Jedi Academy's rules, in hundredths
-/// of a point of its stamina. A Force user has no stamina under those
-/// rules, and a feat attack never uses Force points, so it pays nothing.
-pub fn cost(sheet: &Sheet) -> i32 {
-    cost_with_rules(sheet, &rules::DEFAULTS)
-}
-
-/// [`cost`] reading a live [`rules::RuleBook`].
-pub fn cost_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i32 {
-    if sheet.max_fp > 0 {
-        return 0;
-    }
-    i32::from(sheet.pool_with_rules(book)) * i32::from(book.feats.specials.cost_percent)
-}
 
 /// The bar a feat special is paid from, as `pull` reads it: under Jedi
 /// Academy's rules the older bar (`Sheet::pool`), which is stamina for a
@@ -303,207 +137,13 @@ impl Bar {
     }
 }
 
-/// A fighter's blaster special under way, and the penalties of the last.
-/// Carried in snapshots (one width whatever it holds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Shooting {
-    /// When [Feat attack] began a Power Blast's charge or a Sniper Shot's
-    /// steadying (sim ms).
-    pub charging_from: Option<u64>,
-    /// Shots left of a Rapid Shot's burst.
-    pub burst: u8,
-    /// [Feat attack] was held on the last step (a burst goes on a press).
-    pub alt_held: bool,
-    /// The gun is in the aimed state. It turns true when `aim` reaches
-    /// `Shooting::AIM_FULL` and false when `aim` falls back to 0.
-    pub aiming: bool,
-    /// How far the gun is raised to aim, from 0 to `Shooting::AIM_FULL`.
-    pub aim: u32,
-    /// Steadying a Sniper Shot.
-    pub steadying: bool,
-    /// KOTOR's penalties after a special: to hit and to defence (whole
-    /// points), until then (sim ms).
-    pub exposed: (i8, i8, u64),
-    /// A pistol in each hand (`combat::pair`): the left gun's own weapon
-    /// timer (the right's is `Fighter::weapon_wait_ms`), and whether the left
-    /// fires next.
-    pub off_ms: i32,
-    pub next_off: bool,
-    /// The left gun's one attack of a Rapid Shot's round is still to fire
-    /// (`pair::pull_special`).
-    pub off_burst: bool,
-    /// The hands the last shot left (bit 0 the right, bit 1 the left):
-    /// the gun each view flashes and kicks.
-    pub hands: u8,
-    /// The spread the last shots added (`combat::bloom`), thousandths of a
-    /// degree, as it stood at `fired_at`.
-    pub bloom_mdeg: u16,
-    /// The aim's kick (pitch, yaw), thousandths of a degree, as it stood at
-    /// `fired_at`; up is a smaller pitch.
-    pub kick_mdeg: [i16; 2],
-    /// When the last shot left (sim ms).
-    pub fired_at: u64,
-    /// Wrapping shot counter for each hand (0 = right, 1 = left), incremented
-    /// on every shot by players and AI so views detect muzzle flashes and
-    /// sounds cleanly across hybrid stances and snapshot gaps.
-    pub shots: [u8; 2],
+pub(crate) trait ShootingWire: Sized {
+    fn encode(&self, out: &mut Writer);
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError>;
 }
 
-impl Shooting {
-    /// The top of `aim`. Holding [Aim] raises `aim` by `aim::OUT_MS` a
-    /// millisecond and letting go lowers it by `aim::IN_MS` a millisecond,
-    /// so the gun is up after `aim::IN_MS` and down after `aim::OUT_MS`.
-    pub const AIM_FULL: u32 = rules::weapons::aim::IN_MS * rules::weapons::aim::OUT_MS;
-
-    /// [`Self::AIM_FULL`] reading a live [`rules::RuleBook`].
-    pub fn aim_full(book: &rules::RuleBook) -> u32 {
-        book.weapons.aim.in_ms * book.weapons.aim.out_ms
-    }
-
-    /// Raises the gun for `msec` while [Aim] is `held`, else lowers it.
-    pub fn aim_step(&mut self, held: bool, msec: u32) {
-        self.aim_step_with_rules(held, msec, &rules::DEFAULTS);
-    }
-
-    /// [`Shooting::aim_step`] reading a live [`rules::RuleBook`].
-    pub fn aim_step_with_rules(&mut self, held: bool, msec: u32, book: &rules::RuleBook) {
-        let full = Self::aim_full(book);
-        let aim = &book.weapons.aim;
-        self.aim = if held {
-            self.aim
-                .saturating_add(aim.out_ms.saturating_mul(msec))
-                .min(full)
-        } else {
-            self.aim.saturating_sub(aim.in_ms.saturating_mul(msec))
-        };
-        if self.aim == full {
-            self.aiming = true;
-        } else if self.aim == 0 {
-            self.aiming = false;
-        }
-    }
-
-    /// How far the gun is raised, from 0.0 (lowered) to 1.0 (fully raised).
-    pub fn aim_share(&self) -> f32 {
-        self.aim_share_with_rules(&rules::DEFAULTS)
-    }
-
-    /// [`Shooting::aim_share`] reading a live [`rules::RuleBook`].
-    pub fn aim_share_with_rules(&self, book: &rules::RuleBook) -> f32 {
-        self.aim as f32 / Self::aim_full(book) as f32
-    }
-
-    /// How far the gun is raised, eased in and out: `aim_share` on a
-    /// smootherstep. The view holds the player's own gun this far on its
-    /// way to the eye (`game::aim_pose::lift`), and a shot's muzzle has
-    /// moved this far onto the crosshair line
-    /// (`world::firing::shot_muzzle`).
-    pub fn raised(&self) -> f32 {
-        self.raised_with_rules(&rules::DEFAULTS)
-    }
-
-    /// [`Shooting::raised`] reading a live [`rules::RuleBook`].
-    pub fn raised_with_rules(&self, book: &rules::RuleBook) -> f32 {
-        let s = self.aim_share_with_rules(book).clamp(0.0, 1.0);
-        s * s * s * (s * (s * 6.0 - 15.0) + 10.0)
-    }
-
-    /// The character moves at walking speed: the gun is raised at all, or
-    /// a Sniper Shot is steadying.
-    pub fn slowed(&self) -> bool {
-        self.aim > 0 || self.steadying
-    }
-
-    /// The penalties to hit and to defence at `now`.
-    pub fn exposed(&self, now: u64) -> (i8, i8) {
-        let (attack, defence, until) = self.exposed;
-        if until > now {
-            (attack, defence)
-        } else {
-            (0, 0)
-        }
-    }
-
-    /// Drops a charge, a burst, the aim or a steadying under way (the gun
-    /// was taken out of hand).
-    pub fn interrupt(&mut self) {
-        self.charging_from = None;
-        self.burst = 0;
-        self.off_ms = 0;
-        self.lower();
-        self.steadying = false;
-        self.next_off = false;
-        self.off_burst = false;
-        self.clear_bloom();
-    }
-
-    /// The gun is lowered at once, out of the aimed state. A Sniper Shot
-    /// that is steadying is dropped too, so it fires nothing and costs
-    /// nothing. A Power Blast's charge is kept.
-    pub fn lower(&mut self) {
-        self.aim = 0;
-        self.aiming = false;
-        self.drop_steadying();
-    }
-
-    /// A Sniper Shot that is steadying, or steady and waiting for the gun to
-    /// be ready, is dropped. It fires nothing and costs nothing.
-    pub fn drop_steadying(&mut self) {
-        if self.steadying {
-            self.steadying = false;
-            self.charging_from = None;
-        }
-    }
-
-    /// The bloom and kick gone (`combat::bloom`): a gun out of hand, or put
-    /// away, comes back true.
-    pub fn clear_bloom(&mut self) {
-        self.bloom_mdeg = 0;
-        self.kick_mdeg = [0; 2];
-        self.fired_at = 0;
-    }
-
-    /// The penalty to hit of the round after a special set at `now` a
-    /// point less, to none at most (TSL's Rapid Shot Bonus items): once a
-    /// round, as the penalty is set once a burst.
-    pub fn ease(&mut self, now: u64) {
-        self.ease_with_rules(now, &rules::DEFAULTS);
-    }
-
-    /// [`Shooting::ease`] reading a live [`rules::RuleBook`].
-    pub fn ease_with_rules(&mut self, now: u64, book: &rules::RuleBook) {
-        if self.exposed.2 == now + book.combat.timing.round_ms {
-            self.exposed.0 = (self.exposed.0 + 1).min(0);
-        }
-    }
-
-    /// KOTOR's Flurry: the Defense `by` points lower for the round after an
-    /// attack at `now`, the penalty to hit a special left still standing.
-    pub fn lower_defence(&mut self, by: i8, now: u64) {
-        self.lower_defence_with_rules(by, now, &rules::DEFAULTS);
-    }
-
-    /// [`Shooting::lower_defence`] reading a live [`rules::RuleBook`].
-    pub fn lower_defence_with_rules(&mut self, by: i8, now: u64, book: &rules::RuleBook) {
-        let (attack, _) = self.exposed(now);
-        self.exposed = (attack, -by, now + book.combat.timing.round_ms);
-    }
-
-    fn expose_with_rules(&mut self, special: Special, now: u64, book: &rules::RuleBook) {
-        let (attack, defence) = special.exposure_with_rules(book);
-        if (attack, defence) != (0, 0) {
-            self.exposed = (attack, defence, now + book.combat.timing.round_ms);
-        }
-    }
-
-    /// Records a shot fired from `hand` (0 = right, 1 = left).
-    #[inline]
-    pub fn record_shot(&mut self, hand: u8) {
-        let idx = usize::from(hand.min(1));
-        self.shots[idx] = self.shots[idx].wrapping_add(1);
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
+impl ShootingWire for Shooting {
+    fn encode(&self, out: &mut Writer) {
         write_fixed(out, self.charging_from.as_ref(), &0, |from, out| {
             out.u64(*from)
         });
@@ -529,7 +169,7 @@ impl Shooting {
         out.u8(self.shots[1]);
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Shooting, DecodeError> {
+    fn decode(input: &mut Reader) -> Result<Shooting, DecodeError> {
         let charging_from = read_fixed(input, &0, |input| input.u64(), "charge flag")?;
         let burst = input.u8()?;
         let at = input.at();
@@ -539,7 +179,6 @@ impl Shooting {
         }
         let exposed = (input.i8()?, input.i8()?, input.u64()?);
         let off_ms = input.u32()? as i32;
-        // Saves before bloom read none: no shot in a save is mid-burst.
         let (bloom_mdeg, kick_mdeg, fired_at) =
             if input.since(crate::since::snapshot::FEAT_DYNAMIC_CROSSHAIR) {
                 let bloom = input.u16()?;
@@ -548,9 +187,6 @@ impl Shooting {
             } else {
                 (0, [0; 2], 0)
             };
-        // Saves before hold to aim read the gun lowered and no Sniper Shot
-        // steadying. They drop the old Sniper Shot's aim flag, which the
-        // next step sets again from the buttons held.
         let (aiming, aim, steadying) = if input.since(crate::since::snapshot::FEAT_GUNPLAY_AIM) {
             (flags & 2 != 0, input.u32()?, flags & 64 != 0)
         } else {

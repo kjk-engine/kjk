@@ -236,9 +236,12 @@ use crate::snapshot::{
     Departing, EntityState, Going, Kind, ObjectState, Place, SimId, Snapshot, Stash, Transition,
 };
 
+use crate::combat::sheet::SheetSimExt as _;
 pub use sim_world::BODY;
 pub use sim_world::StepReason;
-use sim_world::{Avatar, Clock, DespawnedIds, Id, Placed, Player, Streams};
+use sim_world::{
+    Avatar, Bolt, Clock, DespawnedIds, Hit, Hits, Id, Placed, Player, PlayerSheet, Streams,
+};
 pub(crate) use sim_world::{RuleBookRes, Rules};
 
 /// The seats a world can hold, 0 to 63: a trigger or a doorway keeps who
@@ -502,28 +505,6 @@ struct Object {
 #[derive(Component)]
 struct Fighting(Fighter);
 
-/// A player's sheet (a creature's is its module's data).
-#[derive(Component)]
-struct PlayerSheet(Sheet);
-
-/// A bolt in flight.
-#[derive(Component)]
-struct Bolt(Missile);
-
-/// One hit made this step, waiting for `hurt`: in the order made (the
-/// shooters' order, then the bolts' ids), which is the order they land in.
-#[derive(Debug, Clone, Copy)]
-struct Hit {
-    attacker: SimId,
-    target: SimId,
-    /// What struck: a weapon's attack or a power (`damage::Source`).
-    source: Source,
-    /// Where it struck (units; none for a grip's squeeze, which has no
-    /// location) and which way it pushes, if it does.
-    point: Option<[f32; 3]>,
-    direction: Option<[f32; 3]>,
-}
-
 /// What an on-hit property (`gear::Struck`) does to `fighter`, struck by
 /// `by` at `now`: holds as C11 holds the Force's (fear's ends on damage),
 /// confusion, Slow's first level, a point of an ability drained, a
@@ -638,10 +619,6 @@ fn thrown(
         ps.velocity[2].max(push.least_lift),
     ];
 }
-
-/// The step's hits; empty between steps.
-#[derive(Resource, Default)]
-struct Hits(Vec<Hit>);
 
 /// The step's heals from others (a squad stim's): who, and hundredths of
 /// an HP; empty between steps.

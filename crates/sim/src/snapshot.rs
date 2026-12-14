@@ -13,7 +13,11 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use script_ncs::vm::ObjectId;
 pub use sim_core::{CellId, SimId, SnapshotHash};
 
+use crate::combat::bar::BarSimExt as _;
 use crate::combat::fighter::Life;
+use crate::combat::missiles::MissileWire as _;
+use crate::combat::picks::PicksWire as _;
+use crate::combat::sheet::SheetSimExt as _;
 use crate::combat::{Fighter, Missile, Sheet};
 use crate::input::Seat;
 use crate::inventory::Goods;

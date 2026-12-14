@@ -18,8 +18,6 @@
 use crate::math::{self, Vec3};
 use crate::motion::{Anim, AnimTable, MotionState};
 use crate::rng::SimRng;
-use crate::snapshot::SimId;
-use crate::wire::{DecodeError, Reader, Writer};
 
 use super::clash::{attack_anim, roll_between};
 use super::{Block, Move, Style, power};
@@ -34,70 +32,7 @@ pub const LOSS_DOWN_MS: u64 = end::LOSS_DOWN_MS;
 /// A banked hit is spent at most once per JA server frame (ms).
 pub const ADVANCE_MS: u64 = power::JA_FRAME_MS as u64;
 
-/// One side of a lock (see the module documentation).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Lock {
-    pub enemy: SimId,
-    /// Its lock animation, on the whole body, and the frame it is frozen on.
-    pub anim: Anim,
-    pub frame: i32,
-    /// Hits banked by presses, and whether one is being spent.
-    pub hits: u8,
-    pub advance: bool,
-    /// Attack was held on the last tick (a press is its edge).
-    pub pressed: bool,
-    /// The last JA server frame's check (sim ms): one per frame.
-    pub checked_ms: u64,
-}
-
-impl Lock {
-    pub(crate) const BLANK: Lock = Lock {
-        enemy: SimId(0),
-        anim: BOTH_STAND1,
-        frame: 0,
-        hits: 0,
-        advance: false,
-        pressed: false,
-        checked_ms: 0,
-    };
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u32(self.enemy.0);
-        out.u16(self.anim.index());
-        out.u32(self.frame as u32);
-        out.u8(self.hits);
-        out.u8(u8::from(self.advance));
-        out.u8(u8::from(self.pressed));
-        out.u64(self.checked_ms);
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Lock, DecodeError> {
-        let enemy = SimId(input.u32()?);
-        let at = input.at();
-        let anim = Anim::from_index(input.u16()?).ok_or(input.invalid("lock animation", at))?;
-        let frame = input.u32()? as i32;
-        let hits = input.u8()?;
-        let mut flag = |what| {
-            let at = input.at();
-            match input.u8()? {
-                0 => Ok(false),
-                1 => Ok(true),
-                _ => Err(input.invalid(what, at)),
-            }
-        };
-        let advance = flag("lock advance flag")?;
-        let pressed = flag("lock press flag")?;
-        Ok(Lock {
-            enemy,
-            anim,
-            frame,
-            hits,
-            advance,
-            pressed,
-            checked_ms: input.u64()?,
-        })
-    }
-}
+pub use sim_world::saber::Lock;
 
 /// The single pair's normal breaks, which no lock plays (two single
 /// sabers lock the old way).

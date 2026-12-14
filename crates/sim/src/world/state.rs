@@ -3,6 +3,7 @@
 
 use super::stages::staged;
 use super::*;
+use crate::combat::sheet::SheetSimExt as _;
 
 pub(super) type EntityRow = (
     &'static Id,

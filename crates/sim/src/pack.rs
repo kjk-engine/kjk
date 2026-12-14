@@ -11,7 +11,7 @@ use fmt_odyssey::gff::LocString;
 use fmt_odyssey::ncs::Ncs;
 
 use crate::combat::Sheet;
-use crate::combat::sheet::{Guards, decode_weapon, encode_weapon};
+use crate::combat::sheet::{Guards, SheetSimExt as _, decode_weapon, encode_weapon};
 use crate::inventory::{Armour, Catalog, Held, ItemFacts, ItemSpell};
 use crate::module::{Bulk, ObjectData, ObjectKind, Opens, Senses, Strike};
 use crate::wire::{DecodeError, Reader, Versions, Writer, read_fixed, write_fixed};
