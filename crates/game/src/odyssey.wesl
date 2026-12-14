@@ -691,7 +691,7 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
 // (`wall_macro`), many metres to a repeat, lays the cliff's big joints,
 // ledges and stains over the rock: its light and dark scale the colour and
 // its tilt adds to the normal.
-fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
+fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>) -> GroundPixel {
     let sharp = exp2(bias);
     let dx = dpdx(world) * sharp;
     let dy = dpdy(world) * sharp;
@@ -737,11 +737,27 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
         let moss_normal = normalize(face + moss.bent);
         normal = normalize(mix(shaded, moss_normal, share));
     }
+    // Seen edge on, the rock's bumps hide its cracks, so the cracks'
+    // occlusion fades as the view grazes the wall (Naughty Dog, SIGGRAPH
+    // 2016). A third of it stays, because KOTOR's camera sees corridor walls
+    // at grazing angles most of the time.
+    let graze = smoothstep(0.0, 0.45, abs(dot(eye, face)));
+    out.occlusion = mix(1.0, out.occlusion, mix(0.35, 1.0, graze));
+    let cracks = out.occlusion;
     // In a canyon the sky is overhead: a bump tilted up sees more of it
     // than one tilted down, so the relief reads under soft light from every
     // side, where the normal map alone shows little.
     out.occlusion *= mix(0.4, 1.0, smoothstep(-0.7, 0.7, normal.y));
     wall_hit_normal = normal;
+    // What the rock mirrors: a crack sees little of the sky (Lagarde and
+    // de Rousiers 2014), and a reflection that points into the wall sees
+    // none (the horizon fade of Filament).
+    let ndotv = max(dot(normal, eye), 0.0);
+    let ao = clamp(out.occlusion, 0.1, 1.0);
+    var spec_open = clamp(pow(ndotv + ao, exp2(-16.0 * out.roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    let horizon = min(1.0 + dot(reflect(-eye, normal), face), 1.0);
+    spec_open *= horizon * horizon;
+    surface_open = vec3<f32>(cracks, ao, spec_open);
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
     let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
@@ -3217,6 +3233,26 @@ fn fight_falloff(distance: f32, radius: f32) -> f32 {
 // fragment itself. A surface turned away from the light keeps
 // `COMBAT_WRAP` of it. A light that only brightens the ambient lights from
 // all sides. So does any light on a mesh without normals.
+// The open sky a rock wall's pixel sees (`wall_surface`): x the share of
+// the sky over its small cracks and hollows, y the occlusion its diffuse
+// light is multiplied by (`PbrProps::cavity`), z how much of what it
+// mirrors it can see. All 1 on every other surface.
+var<private> surface_open = vec3<f32>(1.0);
+// How much of a direct light at `ndotl` reaches into the pixel's cracks
+// (micro-shadowing, Chan 2018, "Material Advances in Call of Duty: WWII"):
+// the occlusion is read as a cone of open sky, and light from outside the
+// cone is shadowed. Returned over the pixel's diffuse occlusion, which
+// multiplies all its light later, so a crack facing a light is lit by it
+// as the cone allows rather than darkened as if the light were sky. 1 on
+// every surface but a rock wall.
+fn micro_shadow(ndotl: f32) -> f32 {
+    if surface_open.x >= 0.999 && surface_open.y >= 0.999 {
+        return 1.0;
+    }
+    let aperture = inverseSqrt(1.0 - min(surface_open.x, 0.9999));
+    let lit = clamp(ndotl * aperture, 0.0, 1.0);
+    return lit * lit / max(surface_open.y, 0.1);
+}
 fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_normal: bool) -> vec3<f32> {
     let radius = light.position_radius.w;
     let to_light = fight_point(light, position) - position;
@@ -3227,7 +3263,7 @@ fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_norm
     var facing = 1.0;
     if has_normal && light.kind.x == 0u {
         let lambert = max(0.0, dot(normal, to_light / max(1e-4, distance)));
-        facing = COMBAT_WRAP + (1.0 - COMBAT_WRAP) * lambert;
+        facing = COMBAT_WRAP + (1.0 - COMBAT_WRAP) * lambert * micro_shadow(lambert);
     }
     // A light fitting's trial light shines mostly out of its fitting. Only
     // `KJK_FOUND_LIGHTS` gives a light a cone (`FITTED_LIGHTS`).
@@ -4242,7 +4278,8 @@ fn fitted_lights(
         let toward = to_light * inverseSqrt(max(square, 1e-8));
         var facing = 1.0;
         if has_normal {
-            facing = wrap + (1.0 - wrap) * max(0.0, dot(normal, toward));
+            let lambert = max(0.0, dot(normal, toward));
+            facing = wrap + (1.0 - wrap) * lambert * micro_shadow(lambert);
         }
         // A fitting's light shines mostly out of its fitting. What is
         // beside or behind it keeps a third, so the panel a lamp sits in
@@ -6459,7 +6496,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
         if ground.wall.x > 0.5 {
-            ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face);
+            ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face, eye);
         } else {
             ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
         }
@@ -8000,7 +8037,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
             let local_luma = ext_luma;
             let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
-            let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
+            let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u) * surface_open.z;
 @if(HAS_HEIGHT_MAP) {
             extra = extra + decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
 } @else {
@@ -8155,7 +8192,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let f_ibl = pbr.f0 + (max(vec3<f32>(1.0 - pbr.roughness), pbr.f0) - pbr.f0) * pow(max(1.0 - ndotv, 0.0), 5.0);
                 let local_luma = dot(rt_irrad + gi_lin, LUMA);
                 let env_vis = clamp(local_luma * 1.15 + 0.015, 0.015, 1.15);
-                let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u);
+                let ibl_mask = select(pbr.shiny, max(pbr.shiny, pbr.metalness), (params.flags & HAS_PBR_RM) != 0u) * surface_open.z;
 @if(HAS_HEIGHT_MAP) {
                 rt_ibl = decode_22(env_shine) * f_ibl * (env_vis * ibl_mask * 0.65 * height_spec_occ);
 } @else {
