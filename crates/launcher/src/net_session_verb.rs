@@ -571,6 +571,7 @@ fn kotor_sessions(discovery: &vfs::Discovery) -> Result<(Vec<Session>, Watched),
     let (anims, _) = crate::stage::anims(discovery);
     let installer = Arc::new(
         crate::lifecycle::Installer::new(discovery, Game::Kotor1, Arc::new(anims))?
+            .with_combat_modes(crate::builtin_combat_modes())
             .with_playtest_links(),
     );
     let setup = Setup {

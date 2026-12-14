@@ -87,7 +87,7 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
     let discovery = crate::discover();
     let (anims, _) = stage::anims(&discovery);
     let anims = Arc::new(anims);
-    let stage = match Stage::named_with_profile(
+    let stage = match Stage::named_with_profile_and_modes(
         &discovery,
         spec.stage,
         spec.arrive,
@@ -96,6 +96,8 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
         spec.seats,
         1,
         spec.profile.as_deref(),
+        None,
+        &crate::builtin_combat_modes(),
     ) {
         Ok(stage) => stage.with_sheet(spec.sheet).with_guests(spec.guests),
         Err(error) => {
@@ -465,7 +467,7 @@ fn load_module_cached(
     if let Some(level) = cache.get(module) {
         return Ok(level.clone());
     }
-    let level = Stage::named_with_profile(
+    let level = Stage::named_with_profile_and_modes(
         discovery,
         module,
         None,
@@ -474,6 +476,8 @@ fn load_module_cached(
         seats,
         players,
         profile,
+        None,
+        &crate::builtin_combat_modes(),
     )?
     .level;
     cache.insert(module.to_string(), level.clone());
@@ -570,21 +574,28 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
         });
     }
     let anims = Arc::new(anims);
+    let builtin_modes = crate::builtin_combat_modes();
     let presets = Arc::new(vec![
         {
-            let l = Stage::course(anims.clone(), 1).level;
+            let l = Stage::course(anims.clone(), 1)
+                .level
+                .with_combat_modes(builtin_modes.clone());
             (l.id(), l)
         },
         {
-            let l = Stage::duel(anims.clone(), 1).level;
+            let l = Stage::duel(anims.clone(), 1)
+                .level
+                .with_combat_modes(builtin_modes.clone());
             (l.id(), l)
         },
         {
-            let l = Stage::ring(anims.clone(), 1).level;
+            let l = Stage::ring(anims.clone(), 1)
+                .level
+                .with_combat_modes(builtin_modes.clone());
             (l.id(), l)
         },
         {
-            let l = Level::arena();
+            let l = Level::arena().with_combat_modes(builtin_modes);
             (l.id(), l)
         },
     ]);

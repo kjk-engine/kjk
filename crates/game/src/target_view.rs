@@ -2596,9 +2596,9 @@ fn target(
         walled: made.of_snapshot(level, snapshot),
     };
     let book: &rules::RuleBook = active_rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
-    let specs = level.mods().map_or(&[][..], |mods| mods.sim_modes());
+    let specs = level.sim_mode_specs();
     let ground_nav =
-        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), specs).ground_nav();
+        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), &specs).ground_nav();
     let (link_caps, eff_run_mps) =
         sim::target::body_link_caps(level, snapshot, me, ground_nav, book);
     let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);

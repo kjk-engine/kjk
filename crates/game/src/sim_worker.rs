@@ -250,7 +250,7 @@ fn step_order(
     order: Order,
     checked: &mut Option<net::codec::Stepped>,
     talk_sent: &mut usize,
-    paused_by: Break,
+    paused_by: &Break,
     host: Option<&HostLink>,
 ) -> Stepped {
     let Order {
@@ -407,7 +407,7 @@ impl Stepper {
                                     order,
                                     &mut checked,
                                     &mut talk_sent,
-                                    paused_by,
+                                    &paused_by,
                                     host.as_ref(),
                                 );
                                 paused_by = Break::of(&tick.snapshot);
@@ -475,7 +475,7 @@ impl Stepper {
                                     order,
                                     &mut checked,
                                     &mut state.talk_sent,
-                                    state.paused_by,
+                                    &state.paused_by,
                                     state.host.as_ref(),
                                 );
                                 state.paused_by = Break::of(&stepped.snapshot);
