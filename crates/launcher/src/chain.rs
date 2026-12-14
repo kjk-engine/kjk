@@ -855,6 +855,13 @@ fn in_worktree() -> bool {
 }
 
 pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
+    // A story check asked of a build without it fails at once, so that an
+    // unrun check never looks like a pass.
+    #[cfg(not(feature = "probes"))]
+    if std::env::var_os("KJK_SCENE_CHECK").is_some() {
+        eprintln!("story check: KJK_SCENE_CHECK needs a build with --features probes");
+        return ExitCode::FAILURE;
+    }
     // Droids change a run's timing (fights end sooner), and the routes are
     // walked against one timeline: each route starts from the plain chain's
     // own checkpoint, so a change stays in the route that made it, and a
@@ -1068,10 +1075,6 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         ) {
             eprintln!("story check: {error}");
         }
-    }
-    #[cfg(not(feature = "probes"))]
-    if std::env::var_os("KJK_SCENE_CHECK").is_some() {
-        eprintln!("story check: KJK_SCENE_CHECK requires --features probes");
     }
     let names: Vec<&str> = done.keys().map(|index| routes[*index].name.as_str()).collect();
     let (coop_facts, coop_ok) = if options.coop {

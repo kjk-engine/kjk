@@ -5,8 +5,8 @@
 //! (`docs/LEVEL-EDIT.md`).
 //!
 //! The command exists only in builds with the `editor_tools` feature. The
-//! `probes` feature, on by default, turns `editor_tools` on. The player's
-//! kjk is built without either, so it has no `try-script`.
+//! default features and the `probes` feature both turn `editor_tools` on.
+//! The player's kjk is built without it, so it has no `try-script`.
 //!
 //! The script is read through the module's layers, as the game would read
 //! it: the module's own archives and the install's shared ones. It is added to the module's
