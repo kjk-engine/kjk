@@ -194,7 +194,8 @@ const GROUPS: &[Group] = &[
     ("pistol grip key", kjk_game::grip_view::probes),
     ("bolt burns", kjk_game::body_marks::probes),
     ("armour burns", kjk_game::body_marks::armour_probes::probes),
-    ("reticle view", kjk_game::reticle_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("reticle view", game_action_hud::reticle_view::probes),
     ("disruptor beams", kjk_game::shot_fx::probes),
     ("computer camera feeds", kjk_game::terminal::feed_probes),
     ("debug terminal menu", kjk_game::debug_terminal::probes),

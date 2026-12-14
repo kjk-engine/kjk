@@ -10,6 +10,7 @@ pub mod block_reticle_view;
 pub mod block_verdict;
 pub mod duel_view;
 pub mod hitmarker_view;
+pub mod reticle_view;
 
 /// Registers the real-time combat HUD and visual plugins for a play session.
 pub struct ActionHudPlugin;
@@ -21,6 +22,7 @@ impl Plugin for ActionHudPlugin {
             duel_view::DuelViewPlugin,
             hitmarker_view::HitmarkerViewPlugin,
             block_reticle_view::BlockReticlePlugin,
+            reticle_view::ReticleViewPlugin,
         ));
     }
 }

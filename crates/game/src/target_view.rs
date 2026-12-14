@@ -1810,6 +1810,7 @@ impl Plugin for TargetViewPlugin {
             .add_systems(
                 PostUpdate,
                 target
+                    .in_set(crate::hud_api::TargetUpdated)
                     .run_if(crate::photo_mode::off)
                     .after(crate::play_view::Drawn),
             )
@@ -1868,9 +1869,8 @@ fn target(
         Option<Res<crate::lock_on::LockOn>>,
         Option<Res<crate::first_person::Eyes>>,
     ),
-    (mut made, mut spread, mut shakes): (
+    (mut made, mut shakes): (
         Local<sim::walk::MadeWalls>,
-        Local<Option<f32>>,
         MessageWriter<crate::pad::Rumble>,
     ),
     #[cfg(feature = "combat-rtwp")] (
@@ -1972,19 +1972,11 @@ fn target(
         && !crosshair_hidden;
     ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     ui.vm.dot_hidden = !reticle;
-    // With a blaster in hand the crosshair is its reticle, its spread eased
-    // (`reticle_view::ease`), and hidden with the dot.
-    let dt_ms = time.delta_secs() * 1000.0;
+    // With a blaster in hand the crosshair is its reticle, eased by
+    // `game_action_hud::reticle_view`, and hidden with the dot.
     ui.vm.reticle = looking
         .filter(|_| reticle)
-        .and(fire.as_ref().and_then(|fire| fire.reticle))
-        .map(|reticle| ui::vm::ReticleView {
-            cone: spread.map_or(reticle.cone, |was| {
-                crate::reticle_view::ease(was, reticle.cone, dt_ms)
-            }),
-            ..reticle
-        });
-    *spread = ui.vm.reticle.map(|reticle| reticle.cone);
+        .and(fire.as_ref().and_then(|fire| fire.reticle));
     ui.vm.melee_out = looking.is_some()
         && !crosshair_hidden
         && hands == crate::play_view::Hands::Melee

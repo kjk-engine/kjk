@@ -3210,9 +3210,10 @@ fn draw(
         // Looking around through the own eyes, the crosshair is gone: the
         // gun still aims where the body faces.
         let looking_around = first.is_some() && free_look;
-        fire.reticle = own
+        fire.reticle_input = own
             .filter(|_| !looking_around)
-            .and_then(|(own, ms)| crate::reticle_view::of(own, &objects, ms, fov));
+            .map(|(own, ms)| (own.clone(), ms, fov));
+        fire.reticle = None;
     }
     let shaken = camera_turn(
         shaken,

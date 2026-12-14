@@ -19,6 +19,7 @@ pub use crate::dangly::SWAY;
 pub use crate::first_person::{Eyes, FLASH_SCALE};
 pub use crate::hud::{Gauges, gauges};
 pub use crate::lifecycle_view::SceneCamera;
+pub use crate::photo_mode::off as photo_mode_off;
 pub use crate::play_view::{CameraTaken, Drawn as PlayViewDrawn};
 pub use crate::scene::game_to_bevy;
 pub use crate::settings::DuelOptions;
@@ -34,6 +35,10 @@ pub use crate::ui_view::{Floated as UiFloated, Stepped as UiStepped, Ui};
 /// Runs when `hud::show` updates the HUD view-model and 3D HUD bars.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct HudShown;
+
+/// Runs when `target_view::target` updates targeting and crosshair state.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetUpdated;
 
 /// The real-time duel stamina bar for the player's own HUD, written by
 /// `game_action_hud::duel_view` before [`HudShown`] and read by `hud::show`.
