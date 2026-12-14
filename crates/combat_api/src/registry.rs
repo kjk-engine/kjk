@@ -9,19 +9,28 @@ use crate::{CombatMode, ModeDescription};
 
 type ModeFactory = Arc<dyn Fn(&rules::RuleBook) -> Box<dyn CombatMode> + Send + Sync>;
 
-/// One native combat mode registered under a deterministic [`HookKey`].
+/// One combat mode registered under deterministic [`HookKey`] ordering.
 #[derive(Clone)]
 pub struct RegisteredMode {
     key: HookKey,
+    mode_change_key: HookKey,
     description: ModeDescription,
     factory: ModeFactory,
 }
 
 impl RegisteredMode {
-    /// The ordering key that places this mode alongside other hooks and modes.
+    /// The ordering key that places this mode's tick and action dispatch
+    /// alongside other hooks and modes.
     #[inline]
     pub const fn key(&self) -> HookKey {
         self.key
+    }
+
+    /// The ordering key that places this mode's `on_mode_change` dispatch
+    /// alongside other hooks and modes.
+    #[inline]
+    pub const fn mode_change_key(&self) -> HookKey {
+        self.mode_change_key
     }
 
     /// The mode's index in the level's mode table.
@@ -57,6 +66,7 @@ impl fmt::Debug for RegisteredMode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegisteredMode")
             .field("key", &self.key)
+            .field("mode_change_key", &self.mode_change_key)
             .field("description", &self.description)
             .finish()
     }
@@ -241,8 +251,28 @@ impl CombatModeRegistryBuilder {
         F: Fn(&rules::RuleBook) -> Box<dyn CombatMode> + Send + Sync + 'static,
     {
         let description = factory(&rules::DEFAULTS).description();
+        self.register_with_description(key, key, description, factory)
+    }
+
+    /// Registers a combat mode factory with a known [`ModeDescription`] without
+    /// calling `factory` during registration.
+    ///
+    /// `key` orders tick and action dispatch, and `mode_change_key` orders
+    /// `on_mode_change` dispatch. Refuses a duplicate `key` and returns it as
+    /// `Err(key)`.
+    pub fn register_with_description<F>(
+        &mut self,
+        key: HookKey,
+        mode_change_key: HookKey,
+        description: ModeDescription,
+        factory: F,
+    ) -> Result<&mut Self, HookKey>
+    where
+        F: Fn(&rules::RuleBook) -> Box<dyn CombatMode> + Send + Sync + 'static,
+    {
         let entry = RegisteredMode {
             key,
+            mode_change_key,
             description,
             factory: Arc::new(factory),
         };

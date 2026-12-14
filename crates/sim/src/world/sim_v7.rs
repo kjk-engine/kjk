@@ -98,12 +98,22 @@ const MAX_TEMP_SHIELD_POINTS: u16 = 500;
 #[derive(Resource, Default)]
 pub(crate) struct CombatModes {
     entries: Vec<(sim_core::hooks::HookKey, Box<dyn CombatMode>)>,
+    mode_change_order: Vec<(sim_core::hooks::HookKey, usize)>,
 }
 
 impl CombatModes {
     pub(crate) fn from_registry(registry: &CombatModeRegistry, book: &rules::RuleBook) -> Self {
+        let entries = registry.instantiate_with_rules(book);
+        let mut mode_change_order: Vec<(sim_core::hooks::HookKey, usize)> = registry
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(idx, entry)| (entry.mode_change_key(), idx))
+            .collect();
+        mode_change_order.sort_by_key(|&(key, _)| key);
         Self {
-            entries: registry.instantiate_with_rules(book),
+            entries,
+            mode_change_order,
         }
     }
 
@@ -115,6 +125,16 @@ impl CombatModes {
     #[inline]
     pub(crate) fn entries_mut(&mut self) -> &mut [(sim_core::hooks::HookKey, Box<dyn CombatMode>)] {
         &mut self.entries
+    }
+
+    #[inline]
+    pub(crate) fn for_each_mode_change_mut(
+        &mut self,
+        mut visit: impl FnMut(sim_core::hooks::HookKey, &mut dyn CombatMode),
+    ) {
+        for &(key, idx) in &self.mode_change_order {
+            visit(key, self.entries[idx].1.as_mut());
+        }
     }
 }
 
@@ -4084,12 +4104,12 @@ pub(crate) fn dispatch_mode_changes(
                 game: game_byte,
                 flags,
             };
-            for (key, mode) in combat_modes.entries_mut() {
+            combat_modes.for_each_mode_change_mut(|key, mode| {
                 if key.mod_index == u32::from(mod_index) {
                     let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
                     mode.on_mode_change(&ctx, is_active, &mut combat_world);
                 }
-            }
+            });
         }
         host.take_cmds()
     };

@@ -1634,14 +1634,14 @@ impl ModHooks for ProfileMods {
                         lifetime,
                     });
                 }
-                let priority = match (tick_priority, mode_change_priority) {
-                    (Some(a), Some(b)) => a.min(b),
-                    (Some(a), None) => a,
-                    (None, Some(b)) => b,
-                    (None, None) => action_priority.unwrap_or(0),
+                let tick_key = HookKey {
+                    priority: tick_priority
+                        .unwrap_or_else(|| mode_change_priority.or(action_priority).unwrap_or(0)),
+                    mod_index,
+                    entry: 0,
                 };
-                let key = HookKey {
-                    priority,
+                let mode_change_key = HookKey {
+                    priority: mode_change_priority.unwrap_or(tick_key.priority),
                     mod_index,
                     entry: 0,
                 };
@@ -1649,22 +1649,28 @@ impl ModHooks for ProfileMods {
                 let has_combat_tick = tick_priority.is_some();
                 let has_mode_change = mode_change_priority.is_some();
                 let has_action = action_priority.is_some();
-                let _ = builder.register(key, move || match compiled.guest() {
-                    Ok(guest) => Box::new(
-                        wasm_host::WasmCombatMode::new(
-                            wasm_host::GuestHandle::new(guest),
-                            mod_index,
-                            description.clone(),
-                            has_combat_tick,
-                            has_mode_change,
-                        )
-                        .with_action(has_action),
-                    ),
-                    Err(fault) => {
-                        eprintln!("{fault}. The mod's combat mode is left out of this world.");
-                        Box::new(wasm_host::WasmCombatMode::disabled(description.clone()))
-                    }
-                });
+                let factory_desc = description.clone();
+                let _ = builder.register_with_description(
+                    tick_key,
+                    mode_change_key,
+                    description,
+                    move |_| match compiled.guest() {
+                        Ok(guest) => Box::new(
+                            wasm_host::WasmCombatMode::new(
+                                wasm_host::GuestHandle::new(guest),
+                                mod_index,
+                                factory_desc.clone(),
+                                has_combat_tick,
+                                has_mode_change,
+                            )
+                            .with_action(has_action),
+                        ),
+                        Err(fault) => {
+                            eprintln!("{fault}. The mod's combat mode is left out of this world.");
+                            Box::new(wasm_host::WasmCombatMode::disabled(factory_desc.clone()))
+                        }
+                    },
+                );
             }
             builder.build()
         }
