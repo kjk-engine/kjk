@@ -160,6 +160,8 @@ pub struct Shapes {
     /// The relief of its picture's leaves (`relief`), which bends the
     /// normals of the kinds shaded with `flora::Shading::relief`.
     pub relief: Option<TextureIr>,
+    /// The maps of its leaves (`leaf_maps`), when its kind names any.
+    pub maps: Option<TextureIr>,
     /// The flora's kinds that are not cards, each drawn apart from the
     /// rest (`split`): their shapes, and each plant's group (0 the cards,
     /// then one per entry of `others`).
@@ -173,6 +175,7 @@ struct Group {
     templates: Vec<Vec<ShapeVertex>>,
     art: Option<TextureIr>,
     relief: Option<TextureIr>,
+    maps: Option<TextureIr>,
     normals: bool,
 }
 
@@ -1198,6 +1201,54 @@ fn relief(art: &TextureIr) -> Option<TextureIr> {
     })
 }
 
+/// The maps of a mesh's leaves that `maps` names, in one picture laid out
+/// as its colour picture `art` is: R and G the normal map's x and y, B the
+/// roughness and A the translucency. A map left out takes the value that
+/// leaves the look as it is without maps: a flat normal, a roughness of
+/// 0.5 (`grass.wesl`'s sheen as before) and full translucency. A map of
+/// another size than `art` is read at the same place. `None` when `maps`
+/// names none, or none reads.
+fn leaf_maps(maps: &crate::flora::LeafMaps, art: &TextureIr) -> Option<TextureIr> {
+    let read = |path: &Option<std::path::PathBuf>| {
+        let map = picture(path.as_deref()?)?;
+        let rgba = rgba_of(&map)?;
+        Some((map.width as usize, map.height as usize, rgba))
+    };
+    let (normal, rough, through) = (read(&maps.normal), read(&maps.roughness), read(&maps.translucency));
+    if normal.is_none() && rough.is_none() && through.is_none() {
+        return None;
+    }
+    let (w, h) = (art.width as usize, art.height as usize);
+    let at = |map: &Option<(usize, usize, Vec<u8>)>, x: usize, y: usize, channel: usize| {
+        map.as_ref().map(|(mw, mh, rgba)| {
+            let (mx, my) = (x * mw / w.max(1), y * mh / h.max(1));
+            rgba[(my * mw + mx) * 4 + channel]
+        })
+    };
+    let mut out = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            out.extend([
+                at(&normal, x, y, 0).unwrap_or(128),
+                at(&normal, x, y, 1).unwrap_or(128),
+                at(&rough, x, y, 0).unwrap_or(128),
+                at(&through, x, y, 0).unwrap_or(255),
+            ]);
+        }
+    }
+    Some(TextureIr {
+        width: w as u32,
+        height: h as u32,
+        encoding: Encoding::Rgba8,
+        mips: asset_odyssey::texture::made_mips(out, w, h),
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    })
+}
+
 /// The alpha that cuts a leaf from its picture (`grass.wesl`'s
 /// `ALPHA_TEST`).
 const RELIEF_CUT: f32 = 0.4;
@@ -1346,6 +1397,7 @@ impl Shapes {
                     picture: file,
                     height_m,
                     lie,
+                    maps,
                 } => {
                     let Some(templates) = mesh_variants(obj, *height_m, *lie) else {
                         continue;
@@ -1376,6 +1428,7 @@ impl Shapes {
                     others.push(Group {
                         templates,
                         relief: relief(&own_art),
+                        maps: leaf_maps(maps, &own_art),
                         art: Some(own_art),
                         normals: true,
                     });
@@ -1394,6 +1447,7 @@ impl Shapes {
                         templates: flora_blades(&mut dice, *count, *width),
                         art: None,
                         relief: None,
+                        maps: None,
                         normals: false,
                     });
                     group_of[i] = others.len() as u8;
@@ -1409,6 +1463,7 @@ impl Shapes {
             normals: false,
             kinds,
             relief: relief(&art),
+            maps: None,
             art: Some(art),
             others,
             group_of,
@@ -1442,6 +1497,7 @@ impl Shapes {
                 kinds: kinds.clone(),
                 art: group.art,
                 relief: group.relief,
+                maps: group.maps,
                 others: Vec::new(),
                 group_of: group_of.clone(),
             });
@@ -1588,6 +1644,7 @@ impl Shapes {
             kinds,
             art,
             relief: None,
+            maps: None,
             others: Vec::new(),
             group_of: Vec::new(),
         })
@@ -1608,7 +1665,8 @@ impl Shapes {
             f32::from_bits(
                 u32::from(self.textured)
                     | (u32::from(self.normals) << 1)
-                    | (u32::from(self.relief.is_some()) << 2),
+                    | (u32::from(self.relief.is_some()) << 2)
+                    | (u32::from(self.maps.is_some()) << 3),
             ),
         ]);
         for k in &self.kinds {

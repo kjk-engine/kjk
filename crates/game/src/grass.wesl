@@ -474,6 +474,12 @@ struct ShapedTuft {
 @group(constants::MATERIAL_BIND_GROUP) @binding(12) var relief_texture: texture_2d<f32>;
 // `shape_list.counts.w`'s bit for a picture with a relief.
 const HAS_RELIEF: u32 = 4u;
+// The maps of the leaves (`grass_blades::leaf_maps`), laid out as the
+// picture: r and g a normal map's x and y (OpenGL's way, 0.5 flat), b the
+// roughness, a the translucency.
+@group(constants::MATERIAL_BIND_GROUP) @binding(13) var leaf_maps_texture: texture_2d<f32>;
+// `shape_list.counts.w`'s bit for leaves with maps.
+const HAS_LEAF_MAPS: u32 = 8u;
 
 struct Attributes {
     @builtin(instance_index) instance_index: u32,
@@ -1428,6 +1434,36 @@ fn relief_normal(
     return normalize(seen - tilt * (amount * RELIEF_TILT));
 }
 
+/// `normal` bent by a tangent-space normal map's `bend` (x across the
+/// picture, y up it, OpenGL's way), in the picture's frame on the surface,
+/// as `relief_normal` finds it from the screen's derivatives.
+fn mapped_normal(
+    normal: vec3<f32>,
+    world_dx: vec3<f32>,
+    world_dy: vec3<f32>,
+    uv_dx: vec2<f32>,
+    uv_dy: vec2<f32>,
+    bend: vec2<f32>,
+) -> vec3<f32> {
+    let dy_perp = cross(world_dy, normal);
+    let dx_perp = cross(normal, world_dx);
+    let along_u = dy_perp * uv_dx.x + dx_perp * uv_dy.x;
+    let along_v = dy_perp * uv_dx.y + dx_perp * uv_dy.y;
+    let across = along_u - normal * dot(along_u, normal);
+    let up = along_v - normal * dot(along_v, normal);
+    let t = across * inverseSqrt(max(dot(across, across), 1e-24));
+    let b = up * inverseSqrt(max(dot(up, up), 1e-24));
+    let out = sqrt(max(1.0 - dot(bend, bend), 0.0));
+    return normalize(t * bend.x + b * bend.y + normal * out);
+}
+
+/// How much sheen a leaf of `roughness` (0 glossy, 1 matte) catches
+/// against its kind's own: 1 at 0.5, which a leaf without a roughness map
+/// takes, twice as much when glossy and none when matte.
+fn glossy(roughness: f32) -> f32 {
+    return clamp(2.0 * (1.0 - roughness), 0.0, 2.0);
+}
+
 /// The sheen of a leaf facing `normal` at `world` (its room's origin
 /// `origin`), seen along `eye_way`: where its mirror way looks at one of
 /// the area's lamps, at the sun, or the way the room's light around it
@@ -1519,6 +1555,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // before any branch, as derivatives need.
     let relief_slope = textureSampleBias(relief_texture, art_sampler, in.uv, view.mip_bias).gb * 2.0
         - vec2<f32>(1.0);
+    let leaf_map = textureSampleBias(leaf_maps_texture, art_sampler, in.uv, view.mip_bias);
     let world_dx = dpdx(in.world_position);
     let world_dy = dpdy(in.world_position);
     let uv_dx = dpdx(in.uv);
@@ -1627,6 +1664,14 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if shaded && (shape_list.counts.w & HAS_RELIEF) != 0u && shading_kind.leaf.x > 0.0 {
         leaf_normal = relief_normal(seen, world_dx, world_dy, uv_dx, uv_dy, relief_slope, shading_kind.leaf.x);
     }
+    // The leaf's maps (`flora::LeafMaps`): its normal map bends the normal
+    // on top of the relief, and its translucency scales the light through
+    // it. Its roughness scales the sheen below.
+    let with_maps = shaded && (shape_list.counts.w & HAS_LEAF_MAPS) != 0u;
+    if with_maps {
+        leaf_normal = mapped_normal(leaf_normal, world_dx, world_dy, uv_dx, uv_dy, leaf_map.rg * 2.0 - vec2<f32>(1.0));
+        through_share = through_share * leaf_map.a;
+    }
     if has_own_normal {
         normal = leaf_normal;
         if shaded && dot(in.rounded, in.rounded) > 0.25 {
@@ -1647,6 +1692,9 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     if shaded && shading_kind.leaf.y > 0.0 {
         sheen_light = shading_kind.leaf.y
             * sheen(leaf_normal, eye_way, in.world_position, in.origin, in.light_way);
+        if with_maps {
+            sheen_light = sheen_light * glossy(leaf_map.b);
+        }
     }
     if in.floor.w > 0.0 {
         albedo = mix(albedo, in.floor.rgb, in.floor.w);

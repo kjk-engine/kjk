@@ -594,6 +594,7 @@ fn spawn_pair_stand_ins(
                             contact,
                             shaped: None,
                             relief: None,
+                            leaf_maps: None,
                         })
                     })
                     .clone();

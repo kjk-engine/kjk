@@ -325,6 +325,8 @@ pub struct GrassMaterial {
     pub shaped: Option<(Handle<ShaderBuffer>, Handle<ShaderBuffer>)>,
     /// The relief of a shaped patch's leaves (`grass_blades::Shapes::relief`).
     pub relief: Option<Handle<Image>>,
+    /// The maps of a shaped patch's leaves (`grass_blades::Shapes::maps`).
+    pub leaf_maps: Option<Handle<Image>>,
 }
 
 /// `GrassMaterial`'s bindings as Bevy makes them. With ray queries
@@ -360,6 +362,11 @@ pub struct GrassBound {
     /// which the shader does not read.
     #[texture(12)]
     relief: Option<Handle<Image>>,
+    /// The maps of the leaves (`GrassMaterial::leaf_maps`), sampled as the
+    /// relief is; Bevy's blank image without them, which the shader does
+    /// not read.
+    #[texture(13)]
+    leaf_maps: Option<Handle<Image>>,
 }
 
 /// The binding of the bounce light's probe volume (`grass.wesl`'s `ddgi`).
@@ -378,6 +385,7 @@ impl GrassMaterial {
             shape_list: self.shaped.as_ref().map_or(NO_SHAPES, |s| s.1.clone()),
             rain_map_params: crate::rain::RAIN_MAP_PARAMS,
             relief: self.relief.clone(),
+            leaf_maps: self.leaf_maps.clone(),
         }
     }
 }
@@ -1519,6 +1527,11 @@ fn spawn(
         .iter()
         .map(|image| image.as_ref().map(|image| images.add(image.clone())))
         .collect();
+    let group_maps: Vec<Option<Handle<Image>>> = prepared
+        .group_maps
+        .iter()
+        .map(|image| image.as_ref().map(|image| images.add(image.clone())))
+        .collect();
     let group_lists: Vec<Handle<ShaderBuffer>> = prepared
         .group_bytes
         .iter()
@@ -1590,6 +1603,7 @@ fn spawn(
             contact: contact.0,
             shaped: None,
             relief: None,
+            leaf_maps: None,
         };
         if let (false, Some(blades)) = (groups.is_empty(), &patch.blades) {
             // A tuft that grows nothing is left out. The flora's layers that
@@ -1683,6 +1697,7 @@ fn spawn(
                         shaped.art = Some(own.clone());
                     }
                     shaped.relief = group_relief[group].clone();
+                    shaped.leaf_maps = group_maps[group].clone();
                     // The tallest plant's reach about its point.
                     let tallest = flora.map_or(1.3, |f| {
                         kept.iter()
@@ -1789,6 +1804,8 @@ pub struct PreparedFlora {
     group_bytes: Vec<Vec<u8>>,
     /// Each group's relief of its leaves (`grass_blades::Shapes::relief`).
     group_reliefs: Vec<Option<Image>>,
+    /// Each group's maps of its leaves (`grass_blades::Shapes::maps`).
+    group_maps: Vec<Option<Image>>,
 }
 
 /// A `PreparedFlora` that a `SceneGrass` carries. Two are equal when they
@@ -1840,6 +1857,7 @@ pub fn prepare(
         group_images: Vec::new(),
         group_bytes: Vec::new(),
         group_reliefs: Vec::new(),
+        group_maps: Vec::new(),
     };
     // A texture that did not decode draws nothing rather than white quads.
     let Some(art) = textures.get(&grass.texture) else {
@@ -1895,6 +1913,10 @@ pub fn prepare(
         .iter()
         .map(|shapes| shapes.relief.as_ref().map(scene::image))
         .collect();
+    let group_maps = groups
+        .iter()
+        .map(|shapes| shapes.maps.as_ref().map(scene::image))
+        .collect();
     info!("flora timing: pictures and lists {} ms (cumulative)", clock.elapsed().as_millis());
     PreparedFlora {
         groups,
@@ -1904,6 +1926,7 @@ pub fn prepare(
         group_images,
         group_bytes,
         group_reliefs,
+        group_maps,
     }
 }
 
@@ -2488,6 +2511,7 @@ fn kept_bounds_probe() -> Result<String, String> {
             contact: false,
             shaped: None,
             relief: None,
+            leaf_maps: None,
         });
     let world = app.world_mut();
     let bundle = world.resource_scope(|_, mut meshes: Mut<Assets<Mesh>>| {

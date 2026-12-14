@@ -314,11 +314,35 @@ pub enum KindShape {
         picture: PathBuf,
         height_m: f32,
         lie: bool,
+        maps: LeafMaps,
     },
     /// Blades made here, with no picture, coloured as its cell of the sheet
     /// is: `count` blades to a plant, each `width` of the plant's height
     /// wide at its root.
     Blades { count: u32, width: f32 },
+}
+
+/// The maps of a mesh's leaves that its file names, each a picture laid
+/// out as the mesh's colour picture is. A map left out leaves its part of
+/// the look as it is without maps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LeafMaps {
+    /// A tangent-space normal map (OpenGL's way: green points up the
+    /// picture). It bends the leaf's normal on top of its relief.
+    pub normal: Option<PathBuf>,
+    /// How rough the leaf is, from black (glossy) to white (matte). A
+    /// glossier leaf catches more sheen.
+    pub roughness: Option<PathBuf>,
+    /// How much light the leaf lets through, from black (none) to white
+    /// (all of its kind's `through`).
+    pub translucency: Option<PathBuf>,
+}
+
+impl LeafMaps {
+    /// Whether it names any map.
+    pub fn any(&self) -> bool {
+        self.normal.is_some() || self.roughness.is_some() || self.translucency.is_some()
+    }
 }
 
 impl KindShape {
@@ -424,6 +448,10 @@ struct KindToml {
     /// An OBJ file under the remaster's root, and its picture.
     mesh: Option<String>,
     picture: Option<String>,
+    /// A mesh's leaf maps (`LeafMaps`), under the remaster's root.
+    normal_map: Option<String>,
+    roughness_map: Option<String>,
+    translucency_map: Option<String>,
     #[serde(default)]
     lie: bool,
     blades: Option<BladesToml>,
@@ -569,6 +597,14 @@ impl Flora {
                 if k.top_cell.is_some_and(|c| c >= cells) {
                     return Err(format!("kind `{}`: top cell of {cells}", k.name));
                 }
+                let maps = LeafMaps {
+                    normal: k.normal_map.as_ref().map(|m| root.join(m)),
+                    roughness: k.roughness_map.as_ref().map(|m| root.join(m)),
+                    translucency: k.translucency_map.as_ref().map(|m| root.join(m)),
+                };
+                if maps.any() && k.mesh.is_none() {
+                    return Err(format!("kind `{}`: only a mesh takes leaf maps", k.name));
+                }
                 let shape = match (k.mesh, k.blades) {
                     (Some(_), Some(_)) => {
                         return Err(format!("kind `{}`: a mesh or blades, not both", k.name));
@@ -586,6 +622,7 @@ impl Flora {
                             picture,
                             height_m,
                             lie: k.lie,
+                            maps,
                         }
                     }
                     (None, Some(b)) => KindShape::Blades {
