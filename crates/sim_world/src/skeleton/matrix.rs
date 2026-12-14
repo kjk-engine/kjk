@@ -15,6 +15,7 @@ pub const ROOT: Mat34 = [
 ];
 
 /// `n · m`, each entry summed left to right, the translation added last.
+#[inline]
 pub fn multiply(n: &Mat34, m: &Mat34) -> Mat34 {
     std::array::from_fn(|r| {
         let row = n[r];
@@ -47,6 +48,7 @@ pub fn matrix((q, t): &Local) -> Mat34 {
 
 /// Quake angles (pitch, yaw, roll; degrees) as a matrix whose columns are
 /// forward, left and up (`AnglesToAxis`), at the origin.
+#[inline]
 pub fn from_angles(angles: [f32; 3]) -> Mat34 {
     let (forward, right, up) = angle_vectors(angles);
     let left = right.map(|v| 0.0 - v);
@@ -54,6 +56,7 @@ pub fn from_angles(angles: [f32; 3]) -> Mat34 {
 }
 
 /// A point through a matrix: each row's dot product, then its translation.
+#[inline]
 pub fn transform(m: &Mat34, p: Vec3) -> Vec3 {
     std::array::from_fn(|r| m[r][0] * p[0] + m[r][1] * p[1] + m[r][2] * p[2] + m[r][3])
 }

@@ -96,11 +96,13 @@ fn slot(sheet: &Sheet, hand: u8) -> Option<Slot> {
     }
 }
 
+#[inline]
 pub fn single_blade(sheet: &Sheet, hand: u8) -> bool {
     let kit = Kit::of(sheet);
     kit.blade(hand).is_some() && kit.forced_style(hand).is_none()
 }
 
+#[inline]
 pub fn chooses_melee(sheet: &Sheet, hand: u8) -> Option<bool> {
     slot(sheet, hand).map(|slot| !matches!(slot, Slot::Gun(_)))
 }
@@ -331,6 +333,7 @@ impl Picks {
         }
     }
 
+    #[inline]
     pub fn in_use(sheet: &Sheet, hand: u8) -> Option<FeatLine> {
         let row = match slot(sheet, hand)? {
             Slot::Gun(blaster) => Special::of(sheet, blaster)?.row(),
@@ -369,6 +372,7 @@ impl Picks {
         sheet.picks != before
     }
 
+    #[inline]
     pub fn switches_to(sheet: &Sheet, hand: u8, line: FeatLine) -> Option<Style> {
         let style = style_of(line)?;
         line.known(sheet)?;
