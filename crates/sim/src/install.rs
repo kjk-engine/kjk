@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::{Fighter, Sheet};
 use crate::input::Seat;
 use crate::instance::Instances;

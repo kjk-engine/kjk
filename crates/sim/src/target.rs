@@ -27,6 +27,7 @@ use crate::instance::Instances;
 use crate::math::{self, Vec3};
 use crate::module::ObjectKind;
 use crate::snapshot::{EntityState, SimId};
+use crate::walk::WalkerExt as _;
 use crate::world::Level;
 use crate::{Kind, Snapshot};
 

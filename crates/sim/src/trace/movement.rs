@@ -22,6 +22,7 @@ use collision::{Bodies, BrushWorld};
 use super::geometry::{self, Geometry};
 use super::record::{Record, Trace};
 use super::scenario::{Line, Scenario, float, int, pairs, vec3};
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::saber::throw::Flight;
 use crate::combat::saber::{
     Blade, Block, Blocked, Change, Getup, Gun, Hand, Held, Kit, Move as SaberMove, Style, Throw,

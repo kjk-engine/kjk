@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::combat::gesture::FighterGestureExt as _;
+use crate::walk::WalkerExt as _;
 
 /// Puts the scripts' changes into the world (jumps, facings, doors,
 /// animations, sounds, sheets), and what they tell players into the

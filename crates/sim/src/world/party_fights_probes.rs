@@ -17,6 +17,7 @@ use super::{Fighting, Id, SimWorld};
 use crate::action::Action;
 use crate::combat::Sheet;
 use crate::combat::ai::Task;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::sheet::factions;
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::module::{ObjectData, ObjectKind, Placement, Repute};

@@ -6853,6 +6853,7 @@ dependencies = [
  "rules",
  "script_ncs",
  "sim_core",
+ "sim_world",
 ]
 
 [[package]]
@@ -6860,6 +6861,17 @@ name = "sim_core"
 version = "0.0.0"
 dependencies = [
  "mod_abi",
+]
+
+[[package]]
+name = "sim_world"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "collision",
+ "combat_rules",
+ "rules",
+ "sim_core",
 ]
 
 [[package]]

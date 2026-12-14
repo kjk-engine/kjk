@@ -39,365 +39,30 @@ pub mod tap;
 
 use super::{Move, Style};
 use crate::math::{self, Vec3};
-use crate::wire::{DecodeError, Reader, Writer};
+use crate::wire::{DecodeError, Reader};
 
-/// Which rules the blades play by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
-pub enum SaberRules {
-    /// JA's.
-    #[default]
-    Ja = 0,
-    /// kjk's own Advanced rules (formerly "MDA"). Its number stays 2: 1 was
-    /// the plain duel mode's (MD), read as this one.
-    DuelAdvanced = 2,
-}
+pub use sim_world::saber::duel::{Duel, LAST_HEALTH};
+use sim_world::saber::duel::{FLAGS, NO_SWING, TIMES};
+pub use sim_world::saber::{DuelPace as Pace, SaberRules};
 
-impl SaberRules {
-    /// Every value a menu offers, in its order.
-    pub const ALL: [SaberRules; 2] = [SaberRules::Ja, SaberRules::DuelAdvanced];
-
-    /// The short name a flag, a setting or a report uses.
-    pub fn name(self) -> &'static str {
-        match self {
-            SaberRules::Ja => "ja",
-            SaberRules::DuelAdvanced => "advanced",
-        }
-    }
-
-    /// The name a menu shows.
-    pub fn title(self) -> &'static str {
-        match self {
-            SaberRules::Ja => "Jedi Academy",
-            SaberRules::DuelAdvanced => "Advanced",
-        }
-    }
-
-    /// The names the Advanced rules had before they were kjk's own: Movie
-    /// Duels' advanced mode ("mda") and its plain mode ("md").
-    pub const RETIRED_NAMES: &'static [&'static str] = &["mda", "md"];
-
-    /// The rules named `name`, in any case. The Advanced rules answer to
-    /// their retired names too.
-    pub fn named(name: &str) -> Option<SaberRules> {
-        let is = |wanted: &str| name.eq_ignore_ascii_case(wanted);
-        SaberRules::ALL
-            .into_iter()
-            .find(|rules| is(rules.name()))
-            .or_else(|| {
-                SaberRules::RETIRED_NAMES
-                    .iter()
-                    .any(|old| is(old))
-                    .then_some(SaberRules::DuelAdvanced)
-            })
-    }
-
-    /// The Advanced rules as a whole. A site that asks one narrower question
-    /// calls the method below that names it.
-    pub fn duel(self) -> bool {
-        self != SaberRules::Ja
-    }
-
-    /// Whether a fighter has a block button. A held block raises a guard,
-    /// turns blows and bolts, and makes the fighter's own swing harmless
-    /// (`docs/SABER-RULES.md` section 2).
-    pub fn block_button(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether a block can be perfect, with its window, its parry and its
-    /// slowed world (`docs/SABER-RULES.md` section 3).
-    pub fn perfect_blocks(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether every fighter has one bar of block points, which a player
-    /// reads as Stamina. Moves, blocks and kicks spend it, it refills, and a
-    /// fighter whose bar ran out is tired (`docs/SABER-RULES.md` section 1).
-    pub fn block_points(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether a swing that meets a blade is decided by the exchange: the
-    /// block states, the bounces, the mishaps and a lock's super break
-    /// (`docs/SABER-RULES.md` sections 4, 5 and 8).
-    pub fn blade_exchange(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether attacks follow the Advanced attack rules: fakes, the second
-    /// blade's own attack, a swing's start time, chained punches and a
-    /// broken staff (`docs/SABER-RULES.md` sections 6 and 9.1).
-    pub fn duel_attacks(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether the kick key kicks with a weapon in hand and grabs work
-    /// (`docs/SABER-RULES.md` section 9.2).
-    pub fn duel_kicks(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether a bolt meets a blade by the Jedi Defense feat and its arc
-    /// (`docs/SABER-RULES.md` section 7).
-    pub fn bolt_blocks(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether enemies fight at the Advanced pace: chain limits, Force
-    /// powers only between exchanges, and the choice of a gun target
-    /// (`docs/SABER-RULES.md` section 10).
-    pub fn paced_enemies(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether fighters with a lit blade stand, walk and guard in their
-    /// stance sets (`docs/SKELETON.md`, "Stance sets").
-    pub fn stance_sets(self) -> bool {
-        self.duel()
-    }
-
-    /// Whether targeted blocks apply under these rules when the session's
-    /// flag is `flag`: only where blocks can be perfect, with the flag set.
-    pub fn targeted(self, flag: bool) -> bool {
-        self.perfect_blocks() && flag
-    }
-
-    /// The next rules in a menu's cycle.
-    pub fn next(self) -> SaberRules {
-        let at = SaberRules::ALL
-            .iter()
-            .position(|&rules| rules == self)
-            .unwrap_or(0);
-        SaberRules::ALL[(at + 1) % SaberRules::ALL.len()]
-    }
-
-    pub(crate) fn encode(self, out: &mut Writer) {
-        out.u8(self as u8);
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<SaberRules, DecodeError> {
-        let at = input.at();
-        match input.u8()? {
-            0 => Ok(SaberRules::Ja),
-            // 1 was Movie Duels' plain mode (MD), no longer offered.
-            1 | 2 => Ok(SaberRules::DuelAdvanced),
-            _ => Err(input.invalid("saber rules", at)),
-        }
-    }
-}
-
-/// Why a reaction move plays, for the bounce paces
-/// (`rules::duel::speed::BOUNCES`): none, or one of its entries.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Pace {
-    #[default]
-    Own = 0,
-    Blocked,
-    Parried,
-    Staggered,
-    Perfect,
-}
-
-impl Pace {
-    const ALL: [Pace; 5] = [
-        Pace::Own,
-        Pace::Blocked,
-        Pace::Parried,
-        Pace::Staggered,
-        Pace::Perfect,
-    ];
-}
-
-/// A fighter's last hit point (hundredths): at it a saber user blocks no
-/// more (`docs/SABER-RULES.md` 2.2, 10).
-pub const LAST_HEALTH: i32 = 100;
-
-/// How many flags a duel's encoding packs.
-const FLAGS: usize = 8;
-
-/// How many flags it packed before the one bar: the fatigued and drained
-/// marks, and the retired sprint's bit, which was always 0.
+/// How many flags it packed before the one bar.
 const OLD_FLAGS: usize = FLAGS + 3;
-
-/// Where each flag the one bar keeps stood in that older layout, in the
-/// order `Duel::flags` lists them.
+/// Where each flag the one bar keeps stood in that older layout.
 const OLD_BITS: [u16; FLAGS] = [1, 2, 3, 5, 6, 7, 8, 10];
-
-/// How many times a duel's encoding holds.
-const TIMES: usize = 11;
-
-/// Which time the older layout held that the one bar does not: the time the
-/// mishap count next fell, which stood right after the block points' refill.
+/// Which time the older layout held that the one bar does not.
 const OLD_DECAY_AFTER: usize = 3;
-
-/// Where the retired Force refill timers (`force_at`, `tick_at`) stood in
-/// snapshots before Force regeneration was decoupled from the duel bar: right
-/// after `aimed_at`.
+/// Where the retired Force refill timers stood.
 const OLD_FORCE_AFTER: usize = 5;
-
-/// What a duel's encoding writes for no late swing (`Duel::late_swing`).
-const NO_SWING: u16 = u16::MAX;
-
-/// The perfect parries a fighter may play (`skeleton::stance::PERFECTS`).
+/// The perfect parries a fighter may play.
 const PERFECTS: usize = crate::skeleton::stance::PERFECTS;
 
-/// A saber's duel meters and timers (`SaberState::duel`): kept under JA's
-/// rules too, where nothing moves them. Sim ms throughout; 0 for a time
-/// never set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Duel {
-    /// Block points left: the one bar, which a player reads as Stamina.
-    pub points: u8,
-    /// The block button held on the last command, and blocking by it.
-    pub block_held: bool,
-    /// Attack held with it: the aimed block (and its perfect window).
-    pub aimed: bool,
-    /// The swing under way is an attack fake.
-    pub fake: bool,
-    /// A creature's block stance (MDA): it holds its ground facing its foe.
-    pub stance: bool,
-    /// A scene held it on its last step (a scene's start refills it).
-    pub scened: bool,
-    /// The swing playing cannot be blocked: what the warning tints.
-    pub warn: bool,
-    /// The hilt wore through and broke: a staff fights with one blade.
-    pub broken: bool,
-    /// A press of attack with block held opened the perfect window until
-    /// then. Letting go of attack does not close it. The end of the block
-    /// closes it, and so does the first perfect block made in it.
-    pub perfect_until: u64,
-    /// When the last perfect block was made: what the view slows time for.
-    pub perfect_at: u64,
-    /// MDA's riposte: the next attack quickened until then.
-    pub riposte_until: u64,
-    /// The block points do not refill before then.
-    pub refill_at: u64,
-    /// No disarm takes the saber before then (the easy difficulties').
-    pub guard_until: u64,
-    /// When the aimed block began.
-    pub aimed_at: u64,
-    /// A creature does not meditate again before then.
-    pub meditate_at: u64,
-    /// When the hilt last wore.
-    pub wear_at: u64,
-    /// Why the next reaction move plays (the duel attack speed's pace).
-    pub pace: Pace,
-    /// How worn the blade's hilt is.
-    pub wear: u16,
-    /// The perfect parry the torso plays (`docs/SABER-RULES.md` 3.1): 0
-    /// for none, else 1 and its index in `skeleton::stance::PERFECT`.
-    pub parry: u8,
-    /// When the perfect parry began.
-    pub parry_at: u64,
-    /// When the perfect parry ends: it plays until then.
-    pub parry_until: u64,
-    /// A creature winds up a charge until then (0: it does not), standing in
-    /// its block stance.
-    pub windup_until: u64,
-    /// A creature's charge is under way, from the end of its wind-up until
-    /// its ending attack is over: the attack counts as a lunge, which a
-    /// tired fighter cannot block.
-    pub charging: bool,
-    /// When the swing under way began, its wind-up included (the start move
-    /// or the transition before an attack, else the attack itself): a
-    /// creature's guard delay counts from then.
-    pub swing_began: u64,
-    /// The move of the swing whose blow this fighter parried last, when a
-    /// late press of attack may still make that block perfect
-    /// (`perfect::LATE_GRACE_MS`). It is set only when the ordinary block
-    /// stopped the blow and a perfect block at the time of the blow would
-    /// have blocked it perfectly. Targeted blocks read the swing's side
-    /// from it at the press.
-    pub late_swing: Option<Move>,
+pub(crate) trait DuelWire: Sized {
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError>;
 }
 
-impl Duel {
-    /// Full, unhurried meters: a saber new to a fight, and every saber in
-    /// a save made before the duel modes.
-    pub const FRESH: Duel = Duel {
-        points: rules::duel::meters::POINTS_MAX,
-        block_held: false,
-        aimed: false,
-        fake: false,
-        stance: false,
-        scened: false,
-        warn: false,
-        broken: false,
-        perfect_until: 0,
-        perfect_at: 0,
-        riposte_until: 0,
-        refill_at: 0,
-        guard_until: 0,
-        aimed_at: 0,
-        meditate_at: 0,
-        wear_at: 0,
-        pace: Pace::Own,
-        wear: 0,
-        parry: 0,
-        parry_at: 0,
-        parry_until: 0,
-        windup_until: 0,
-        charging: false,
-        swing_began: 0,
-        late_swing: None,
-    };
-
-    /// The flags in bit order.
-    fn flags(&self) -> [bool; FLAGS] {
-        [
-            self.block_held,
-            self.warn,
-            self.broken,
-            self.aimed,
-            self.fake,
-            // Retired: the kick key's state is `Fighter::unarmed`'s now.
-            false,
-            self.stance,
-            self.scened,
-        ]
-    }
-
-    /// The times in order.
-    fn times(&self) -> [u64; TIMES] {
-        [
-            self.perfect_until,
-            self.perfect_at,
-            self.riposte_until,
-            self.refill_at,
-            self.guard_until,
-            self.aimed_at,
-            self.meditate_at,
-            self.wear_at,
-            // Retired: the kick guard is `Fighter::unarmed`'s now.
-            0,
-            self.parry_at,
-            self.parry_until,
-        ]
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u8(self.points);
-        let bits = (self.flags().iter().enumerate())
-            .fold(0u16, |bits, (i, &on)| bits | u16::from(on) << i);
-        out.u16(bits);
-        for time in self.times() {
-            out.u64(time);
-        }
-        out.u8(self.pace as u8);
-        out.u16(self.wear);
-        out.u8(self.parry);
-        out.u64(self.windup_until);
-        out.u8(u8::from(self.charging));
-        out.u64(self.swing_began);
-        out.u16(self.late_swing.map_or(NO_SWING, Move::index));
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Duel, DecodeError> {
+impl DuelWire for Duel {
+    fn decode(input: &mut Reader) -> Result<Duel, DecodeError> {
         let points = input.u8()?;
-        // Before the one bar (the Advanced rules): a mishap count followed
-        // the block points, two more flags held the fatigued and drained
-        // marks, and one more time held when the count next fell. All four
-        // are read and dropped.
         let one_bar = input.since(crate::since::snapshot::FEAT_ADVANCED_COMBAT);
         if !one_bar {
             input.u8()?;
@@ -412,10 +77,6 @@ impl Duel {
             let bit = if one_bar { nth as u16 } else { OLD_BITS[nth] };
             bits >> bit & 1 != 0
         };
-        // Before the perfect parry (`v0.17.1-md-rc.1`'s saves): the last
-        // time was the sprint's fuel timer, a fuel byte followed the times,
-        // and no parry was kept. Both sprint fields are dropped, as the
-        // sprint flag is.
         let parries = input.since(crate::since::snapshot::STANCE_PARRIES);
         let no_force = input.since(crate::since::snapshot::FORCE_REBALANCE_FIXES);
         let mut times = [0u64; TIMES];
@@ -461,8 +122,6 @@ impl Duel {
             }
         };
         let (mut windup_until, mut charging, mut swing_began) = (0, false, 0);
-        // The pre-release `v0.18.1-6b2ea2a` wrote the wind-up and the charge,
-        // but not when the swing began.
         let first = input.early(crate::wire::Early::FirstPacing);
         if input.since(crate::since::snapshot::FEAT_ADVANCED_PACING) || first {
             windup_until = input.u64()?;
@@ -511,46 +170,6 @@ impl Duel {
             swing_began,
             late_swing,
         })
-    }
-
-    /// The block it holds by the button (`exchange::Guard`): in the perfect
-    /// window, aimed, held, or none. The window counts whether or not attack
-    /// is still held, because letting go of attack does not close it.
-    pub fn guard(&self, now: u64) -> exchange::Guard {
-        use exchange::Guard;
-        match (self.block_held, self.aimed) {
-            (false, _) => Guard::None,
-            (true, _) if now < self.perfect_until => Guard::Perfect,
-            (true, true) => Guard::Active,
-            (true, false) => Guard::Held,
-        }
-    }
-
-    /// Tired (`exchange::tired`): it has `meters::TIRED` block points or
-    /// fewer. A tired fighter cannot parry a blow, cannot block a lunge or
-    /// a spin, and gets up from a fall without the Force.
-    pub fn tired(&self) -> bool {
-        exchange::tired(i32::from(self.points))
-    }
-}
-
-impl Default for Duel {
-    fn default() -> Duel {
-        Duel::FRESH
-    }
-}
-
-impl std::fmt::Display for SaberRules {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-impl std::str::FromStr for SaberRules {
-    type Err = String;
-
-    fn from_str(name: &str) -> Result<SaberRules, String> {
-        SaberRules::named(name).ok_or_else(|| format!("{name}: not ja or advanced"))
     }
 }
 

@@ -322,7 +322,7 @@ impl Played {
     /// parries gave (`v0.17.1-md-rc.1`'s saves), when a set held its first
     /// `SHORT_SET` places alone. Those places keep their order, so a
     /// sequence of a set moves to the same place of the same set.
-    pub(crate) fn of_short_sets(number: u16) -> Played {
+    pub fn of_short_sets(number: u16) -> Played {
         let Some(within) = number.checked_sub(FIRST_SET) else {
             return Played(number);
         };
@@ -338,7 +338,7 @@ impl Played {
     /// places alone. Those places keep their order, so a sequence of a set
     /// moves to the same place of the same set. JA's broken parries and
     /// attempts, which came after the last set, keep their meaning.
-    pub(crate) fn of_sets_without_gaits(number: u16) -> Played {
+    pub fn of_sets_without_gaits(number: u16) -> Played {
         const PLACES: u16 = GAITS_AT as u16;
         let Some(within) = number.checked_sub(FIRST_SET) else {
             return Played(number);
@@ -806,7 +806,7 @@ fn parry(
         (!info.missing()).then(|| {
             (
                 Played(JA_PARRY + index as u16),
-                crate::combat::saber::blades::sequence(info),
+                crate::skeleton::sequence(info),
             )
         })
     })
@@ -827,7 +827,7 @@ fn attempt(table: &AnimTable, anim: Anim, guard: Guard) -> Option<(Played, Seque
     (!info.missing()).then(|| {
         (
             Played(JA_ATTEMPT + index as u16),
-            crate::combat::saber::blades::sequence(info),
+            crate::skeleton::sequence(info),
         )
     })
 }
@@ -859,7 +859,7 @@ fn broken(table: &AnimTable, anim: Anim) -> Option<(Played, Sequence)> {
     (!info.missing()).then(|| {
         (
             Played(JA_BROKEN + quadrant as u16),
-            crate::combat::saber::blades::sequence(info),
+            crate::skeleton::sequence(info),
         )
     })
 }

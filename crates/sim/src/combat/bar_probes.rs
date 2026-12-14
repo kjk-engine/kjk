@@ -41,11 +41,15 @@ use std::collections::BTreeMap;
 
 use crate::action::{Action, BarEdit};
 use crate::combat::Sheet;
-use crate::combat::bar::{Bar, Content, Contents, FILLED, FeatLine, KEPT, Rules, SLOTS, wheel};
+use crate::combat::bar::{
+    Bar, BarSimExt as _, Content, Contents, FILLED, FeatLine, KEPT, Rules, SLOTS, wheel,
+};
 use crate::combat::force::PULL;
 use crate::combat::items::{Carried, KINDS, Shelf};
-use crate::combat::picks::{Picks, Shown};
-use crate::combat::sheet::{Blaster, Delivery, Rows, SaberShape, feats, races, skills};
+use crate::combat::picks::{Picks, PicksWire as _, Shown};
+use crate::combat::sheet::{
+    Blaster, Delivery, Rows, SaberShape, SheetSimExt as _, feats, races, skills,
+};
 use crate::combat::spells::{
     FORCE_POWER_CHOKE as CHOKE, FORCE_POWER_CURE as CURE, FORCE_POWER_FORCE_PUSH as PUSH,
     FORCE_POWER_FORCE_STORM as STORM, FORCE_POWER_HEAL as HEAL, FORCE_POWER_LIGHTNING as LIGHTNING,

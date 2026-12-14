@@ -1,0 +1,87 @@
+//! Shared ECS data types, tick stages, and deterministic leaf helpers below
+//! both `sim` and extracted combat crates (`docs/realtime-combat-split-plan.md`).
+//!
+//! This crate holds only ECS components, resources, the `Stage`/`Phase` table,
+//! the `StagePlugin` contract, and small leaf helpers. It contains no tick
+//! systems, no `Snapshot`, no `Level`, and no `scripts::Scripts`.
+
+pub mod bulk;
+pub mod combat;
+pub mod input;
+pub mod level;
+pub mod location;
+pub mod math;
+pub mod motion;
+pub mod muzzle;
+pub mod object;
+pub mod saber;
+pub mod skeleton;
+pub mod stages;
+pub mod stances;
+pub mod step;
+pub mod walk;
+pub mod world;
+
+pub use bulk::Bulk;
+pub use combat::{
+    Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
+    Weapon,
+};
+pub use input::{Command, SEATS, Seat, buttons, holds};
+pub use level::{CombatLevel, trap_centre};
+pub use location::{Location, locate, locate_with_rules};
+pub use motion::{MotionState, Player};
+pub use muzzle::{
+    AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim_for, chest, chest_of, crosshair, eye,
+    hand_muzzle, muzzle, shot_muzzle,
+};
+pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
+pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, Style};
+pub use stages::{Phase, Stage, StagePlugin, StageSet};
+pub use step::{
+    Avatar, BODY, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps, StepReason,
+    Streams, humanoid_space, humanoid_space_with_rules,
+};
+pub use world::{
+    BashableRegard, Casts, ConversationHold, DOOR_BODY, FactionReputation, LEADER_SEAT,
+    PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike, SceneStrikes,
+    SeatInputs, ShootableMines, Sides, SpellCast, Targets, acting_body, attackable,
+    bashable_objects, body, body_with, bulk_of, faction_of, in_party, keyed_by, object_bodies,
+    object_bulk, object_middle, personal_space_of, placeable_bodies, played, sheet_of,
+    shootable_mine_bodies_with_rules, shot_targets, side_of, trap_shootable, trap_shot_box,
+    trap_shot_box_with_rules,
+};
+
+pub(crate) fn write_fixed<T>(
+    out: &mut sim_core::wire::Writer,
+    value: Option<&T>,
+    blank: &T,
+    write: fn(&T, &mut sim_core::wire::Writer),
+) {
+    match value {
+        Some(value) => {
+            out.u8(1);
+            write(value, out);
+        }
+        None => {
+            out.u8(0);
+            write(blank, out);
+        }
+    }
+}
+
+pub(crate) fn read_fixed<T: PartialEq>(
+    input: &mut sim_core::wire::ByteReader<'_>,
+    blank: &T,
+    read: fn(&mut sim_core::wire::ByteReader<'_>) -> Result<T, sim_core::wire::DecodeError>,
+    what: &'static str,
+) -> Result<Option<T>, sim_core::wire::DecodeError> {
+    let at = input.at();
+    let flag = input.u8()?;
+    let value = read(input)?;
+    match flag {
+        0 if value == *blank => Ok(None),
+        1 => Ok(Some(value)),
+        _ => Err(input.invalid(what, at)),
+    }
+}

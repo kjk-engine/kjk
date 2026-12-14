@@ -557,8 +557,10 @@ pub(super) fn scripts(
         ResMut<MoveMeter>,
         Res<super::minigame::Struck>,
     ),
-    (casts, presses, begun, ordered, let_go, mut shot): (
+    (casts, mut bolt_casts, mut scene_strikes, presses, begun, ordered, let_go, mut shot): (
         Res<Casts>,
+        ResMut<sim_world::Casts>,
+        ResMut<sim_world::SceneStrikes>,
         Res<super::covert::Presses>,
         Res<Rounds>,
         Res<Ordered>,
@@ -597,6 +599,27 @@ pub(super) fn scripts(
     let book = &rulebook.0;
     // The mines players' bolts met this step, emptied whatever the level.
     let shot = std::mem::take(&mut shot.0);
+    // Drain combat-stage impact casts and replay any scripted strike removals
+    // performed during `combat.bolts` before early-returning on scriptless levels.
+    let bolt_casts: Vec<script::Cast> = bolt_casts
+        .0
+        .drain(..)
+        .map(|cast| script::Cast {
+            caster: ObjectId(cast.caster.0),
+            row: cast.row,
+            target: cast.target.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+            at: cast.at,
+            caught: cast.caught.into_iter().map(|id| ObjectId(id.0)).collect(),
+            rolled: Vec::new(),
+            from_item: cast.from_item,
+            area_effect: None,
+        })
+        .collect();
+    for idx in scene_strikes.removed.drain(..) {
+        if idx < scripts.state.strikes.len() {
+            scripts.state.strikes.remove(idx);
+        }
+    }
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
         return;
     };
@@ -1383,6 +1406,7 @@ pub(super) fn scripts(
         .0
         .iter()
         .cloned()
+        .chain(bolt_casts)
         .chain(used_items)
         .chain(talents)
         .collect();

@@ -24,6 +24,7 @@ use sim::hooks::{
     consumable_flags, exchange_flags, nav_flags, sim_cmd,
 };
 use sim::motion::{self, STAND_HEIGHT};
+use sim::walk::WalkerExt as _;
 use sim::{
     Command, Level, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput,
     WorldConfig, buttons, step,

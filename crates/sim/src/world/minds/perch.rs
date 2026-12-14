@@ -6,8 +6,9 @@
 
 use super::{Command, Mind, MotionState, Own, Seen, SimId, Vec3, buttons, math, mind, pace};
 use crate::Level;
+use crate::combat::pace::PaceSimExt as _;
 use crate::motion::Ground;
-use crate::walk;
+use crate::walk::{self, WalkerExt as _};
 use pace::Reach;
 
 /// What a creature does this step about its target.

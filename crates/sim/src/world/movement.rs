@@ -2,6 +2,7 @@
 //! moved (`move_actors`).
 
 use super::*;
+use crate::walk::WalkerExt as _;
 
 /// A player held in a conversation stands still and does nothing else:
 /// its command keeps where it looks, its selections and its answer, its
@@ -15,7 +16,7 @@ use super::*;
 /// ends its watching. A watching seat has no body, and keeps its command.
 pub(super) fn hold_talkers(
     (talking, tabled): (Res<Talking>, Res<Tabled>),
-    mut inputs: ResMut<Inputs>,
+    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<(&Id, &Avatar, &Player)>,
     others: Query<(&Id, Option<&Player>, Option<&Placed>)>,
     scripts: Res<scripts::Scripts>,
@@ -76,6 +77,7 @@ pub(super) fn hold_talkers(
             ..Command::default()
         };
         inputs.0.insert(avatar.0, held);
+        seat_inputs.insert(avatar.0, held);
     }
 }
 
@@ -129,7 +131,7 @@ pub(super) fn restrict_seats(
         Res<scene::Held>,
         Res<remote::Remotes>,
     ),
-    mut inputs: ResMut<Inputs>,
+    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<&Avatar>,
 ) {
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
@@ -148,6 +150,7 @@ pub(super) fn restrict_seats(
             super::modes::strip_command(&mut command, &modes, held.world);
             if command != before {
                 inputs.0.insert(seat, command);
+                seat_inputs.insert(seat, command);
             }
         }
     }
@@ -166,6 +169,7 @@ pub(super) fn restrict_seats(
         };
         restricted.drop_attacks();
         inputs.0.insert(avatar.0, restricted);
+        seat_inputs.insert(avatar.0, restricted);
     }
 }
 
@@ -232,7 +236,11 @@ pub(crate) fn stow_grenade(
 /// and when the body has no grenade left (`firing::fire`).
 pub(super) fn ready_grenades(
     (module, clock): (Res<Module>, Res<Clock>),
-    (mut inputs, mut holster_keys): (ResMut<Inputs>, ResMut<GrenadeHolsterKeys>),
+    (mut inputs, mut seat_inputs, mut holster_keys): (
+        ResMut<Inputs>,
+        ResMut<sim_world::SeatInputs>,
+        ResMut<GrenadeHolsterKeys>,
+    ),
     (level, personas, scripts): (Res<Static>, Res<Personas>, Res<scripts::Scripts>),
     (held, remotes, modes): (
         Res<scene::Held>,
@@ -343,6 +351,7 @@ pub(super) fn ready_grenades(
             command.buttons |= buttons::GRENADE;
         }
         inputs.0.insert(seat, command);
+        seat_inputs.insert(seat, command);
     }
 }
 

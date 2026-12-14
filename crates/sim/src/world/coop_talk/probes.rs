@@ -3,7 +3,7 @@
 use super::super::{Clock, Fighting, Id, Player};
 use super::*;
 use crate::action::Action;
-use crate::combat::fighter::Fighter;
+use crate::combat::fighter::{Fighter, FighterSimExt as _};
 use crate::combat::mind;
 use crate::combat::sheet::skills;
 use crate::input::{Command, Seat, TickInput, buttons};

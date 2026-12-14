@@ -24,6 +24,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::combat::sheet::SheetSimExt as _;
+
 use crate::combat::Sheet;
 use crate::combat::passive;
 use crate::combat::sheet::{Ability, Feats, Powers};

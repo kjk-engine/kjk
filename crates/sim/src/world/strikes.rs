@@ -70,6 +70,7 @@
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 
+use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, StepReason, held,
     in_party, sheet_of,
@@ -173,19 +174,7 @@ pub fn player_punch_apart_m(
     (math::flat_length([x - from[0], y - from[1], 0.0]) - wider) * UNIT
 }
 
-/// A humanoid's personal space: its own, else `HUMAN_SPACE_M`.
-pub(crate) fn humanoid_space(personal_space: f32) -> f32 {
-    humanoid_space_with_rules(personal_space, &rules::DEFAULTS)
-}
-
-/// [`humanoid_space`] reading a live [`rules::RuleBook`].
-pub(crate) fn humanoid_space_with_rules(personal_space: f32, book: &rules::RuleBook) -> f32 {
-    if personal_space > 0.0 {
-        personal_space
-    } else {
-        book.creatures.fists.human_space_m
-    }
-}
+pub(crate) use sim_world::{humanoid_space, humanoid_space_with_rules};
 
 /// The fists as a strike, its blow `hit_ms` into the punch.
 fn fists(hit_ms: u16, book: &rules::RuleBook) -> Strike {

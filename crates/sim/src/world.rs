@@ -27,14 +27,13 @@ use collision::{Bodies, Body, BoxWorld, CollisionWorld, Contents, Extents, Solid
 use crate::action::{Action, Verb};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
 use crate::combat::fighter::Location;
-use crate::combat::saber::defence::BoltFate;
-use crate::combat::saber::{Change, Kit, Move as SaberMove, Style, grace};
+use crate::combat::saber::{Change, Kit, Move as SaberMove, Style};
 use crate::combat::sheet::{Delivery, flags};
 use crate::combat::{
     Fighter, Missile, Sheath, Sheet, death, effects, force, grenades, items, location, mind, pair,
     specials, weapons,
 };
-use crate::combat::{gear, idle, missiles};
+use crate::combat::{gear, idle};
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::install::InstallError;
 use crate::math::{self, scale};
@@ -173,6 +172,7 @@ pub mod tsl_probes;
 pub mod weapon_set_probes;
 #[cfg(feature = "probes")]
 pub mod workshop_probes;
+use scene::HeldExt as _;
 #[cfg(feature = "probes")]
 pub use scene::probes as scene_probes;
 pub(crate) use scene::seat_bodies;
@@ -236,21 +236,13 @@ use crate::snapshot::{
     Departing, EntityState, Going, Kind, ObjectState, Place, SimId, Snapshot, Stash, Transition,
 };
 
-/// Why a step runs. All three run the same systems on the same state; only
-/// what the authority alone may do differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepReason {
-    /// The host's step: its result is the truth clients receive.
-    Authority,
-    /// A client running ahead of the host with its own inputs. Skips what
-    /// only the authority runs (scripts from I16, the placeholder spawner,
-    /// module transitions), and is corrected by the next authority
-    /// snapshot.
-    Predict,
-    /// Re-running recorded authority steps: the same systems as `Authority`,
-    /// so a replay reproduces the recording.
-    Replay,
-}
+use crate::combat::sheet::SheetSimExt as _;
+pub use sim_world::BODY;
+pub use sim_world::StepReason;
+use sim_world::{
+    Avatar, Bolt, Clock, DespawnedIds, Hit, Hits, Id, Placed, Player, PlayerSheet, Streams,
+};
+pub(crate) use sim_world::{RuleBookRes, Rules};
 
 /// The seats a world can hold, 0 to 63: a trigger or a doorway keeps who
 /// stands in it as one bit per seat (`ObjectState::tenants`).
@@ -322,21 +314,6 @@ const USE_SLACK_M: f32 = rules::interaction::using::SLACK_M;
 const USE_EVERY_MS: u64 = rules::interaction::using::EVERY_MS;
 
 #[derive(Resource)]
-struct Clock {
-    tick: u64,
-    time_ms: u64,
-    /// The current step's length.
-    msec: u32,
-    reason: StepReason,
-}
-
-#[derive(Resource)]
-struct Streams {
-    shared: SimRng,
-    authority: SimRng,
-}
-
-#[derive(Resource)]
 struct NextId(u32);
 
 #[derive(Resource)]
@@ -346,23 +323,6 @@ struct NextCell(u32);
 /// its guests, a body or not.
 #[derive(Resource)]
 struct SeatsHeld(u8);
-
-/// The rules the blades play by (`Snapshot::saber_rules`), the session's,
-/// and whether the session chose targeted blocks
-/// (`Snapshot::targeted_blocks`).
-#[derive(Resource, Default, Clone, Copy)]
-pub(crate) struct Rules(pub(crate) crate::combat::saber::SaberRules, pub(crate) bool);
-
-/// Runtime rulebook resource (`rules::RuleBook`) borrowed once per system.
-#[derive(Resource, Clone)]
-pub(crate) struct RuleBookRes(pub(crate) Arc<rules::RuleBook>);
-
-impl Rules {
-    /// Whether targeted blocks apply (`SaberRules::targeted`).
-    pub(crate) fn targeted(self) -> bool {
-        self.0.targeted(self.1)
-    }
-}
 
 /// The share of the normal damage each side takes, the session's
 /// (`Snapshot::damage_taken`).
@@ -492,33 +452,6 @@ pub(super) struct Driven(pub Vec<SimId>);
 #[derive(Resource, Default)]
 struct TorsoSent(std::collections::BTreeMap<SimId, motion::Anim>);
 
-/// Entities whose `Id` was removed during the current step while mod
-/// components are active, drained at the end of `SimWorld::advance` so
-/// steady-state modded ticks never allocate/scan all live entities.
-#[derive(Resource, Default)]
-struct DespawnedIds(Vec<SimId>);
-
-fn record_despawned_id(
-    mut world: bevy_ecs::world::DeferredWorld,
-    context: bevy_ecs::lifecycle::HookContext,
-) {
-    if world
-        .get_resource::<crate::components::ModComponentTables>()
-        .is_some_and(|tables| !tables.is_empty())
-        && let Some(id) = world.get::<Id>(context.entity).map(|id| id.0)
-        && let Some(mut despawned) = world.get_resource_mut::<DespawnedIds>()
-    {
-        despawned.0.push(id);
-    }
-}
-
-#[derive(Component)]
-#[component(on_remove = record_despawned_id)]
-struct Id(SimId);
-
-#[derive(Component)]
-struct Avatar(Seat);
-
 /// A seat's own character while the seat plays another (`switch`: the
 /// creature `SwitchPlayerCharacter` named): no `Avatar`, out of the party,
 /// still the snapshot's avatar (`Kind::Avatar`). A world restored from a
@@ -533,9 +466,6 @@ struct Benched(Seat);
 /// the view does not draw it (`Snapshot::away`).
 #[derive(Component)]
 struct Away;
-
-#[derive(Component)]
-struct Player(MotionState);
 
 #[derive(Component)]
 struct Wanderer {
@@ -560,46 +490,7 @@ struct Lifetime {
 #[derive(Resource, Default)]
 struct Leaving(Vec<Departing>);
 
-/// An object of the area: its number among its instances, what changes
-/// about it, and its facts at hand (none for one made from a template the
-/// level lacks).
-#[derive(Component)]
-struct Object {
-    kind: ObjectKind,
-    index: u32,
-    state: ObjectState,
-    facts: Option<Arc<ObjectData>>,
-}
-
-/// Where a module object stands (metres).
-#[derive(Component)]
-struct Placed([f32; 3]);
-
-/// A character's fight: players and creatures.
-#[derive(Component)]
-struct Fighting(Fighter);
-
-/// A player's sheet (a creature's is its module's data).
-#[derive(Component)]
-struct PlayerSheet(Sheet);
-
-/// A bolt in flight.
-#[derive(Component)]
-struct Bolt(Missile);
-
-/// One hit made this step, waiting for `hurt`: in the order made (the
-/// shooters' order, then the bolts' ids), which is the order they land in.
-#[derive(Debug, Clone, Copy)]
-struct Hit {
-    attacker: SimId,
-    target: SimId,
-    /// What struck: a weapon's attack or a power (`damage::Source`).
-    source: Source,
-    /// Where it struck (units; none for a grip's squeeze, which has no
-    /// location) and which way it pushes, if it does.
-    point: Option<[f32; 3]>,
-    direction: Option<[f32; 3]>,
-}
+pub(crate) use sim_world::{Fighting, Object};
 
 /// What an on-hit property (`gear::Struck`) does to `fighter`, struck by
 /// `by` at `now`: holds as C11 holds the Force's (fear's ends on damage),
@@ -716,70 +607,13 @@ fn thrown(
     ];
 }
 
-/// The step's hits; empty between steps.
-#[derive(Resource, Default)]
-struct Hits(Vec<Hit>);
-
 /// The step's heals from others (a squad stim's): who, and hundredths of
 /// an HP; empty between steps.
 #[derive(Resource, Default)]
 struct Heals(Vec<(SimId, i32)>);
 
-/// A body's entity number in traces: its `SimId` with the top bit set,
-/// apart from the level's own entities (the module's object indices).
-pub const BODY: u32 = 1 << 31;
-
-/// The body of character `id` standing as `player` is (metres): what
-/// shots, blades and uses meet. A body whose model JA's animations pose
-/// is JA's player box; any other is met where its model is drawn (`bulk`,
-/// `module::Bulk`), turned to where it faces, its soles at the box's.
-pub fn body(id: SimId, player: &MotionState, bulk: Option<&Bulk>) -> Body {
-    body_with(id, player, bulk, &rules::DEFAULTS)
-}
-
-pub(crate) fn body_with(
-    id: SimId,
-    player: &MotionState,
-    bulk: Option<&Bulk>,
-    rules: &rules::RuleBook,
-) -> Body {
-    let [x, y, z] = player.origin;
-    let sole_z = rules.movement.body.sole_z;
-    let (min, max) = match bulk {
-        Some(bulk) => bulk.placed(scale([x, y, z + sole_z], UNIT), player.view[1]),
-        None => {
-            let half = rules.movement.body.half_width;
-            (
-                scale([x - half, y - half, z + sole_z], UNIT),
-                scale([x + half, y + half, z + player.maxs_z], UNIT),
-            )
-        }
-    };
-    Body {
-        entity: id.0 | BODY,
-        min,
-        max,
-        contents: Contents::BODY,
-    }
-}
-
-/// Where `facts`' model is drawn, if it is not posed as JA's player
-/// (`body`).
-pub fn bulk_of(facts: Option<&ObjectData>) -> Option<&Bulk> {
-    facts?.body.as_ref()?.bulk.as_ref()
-}
-
-/// A character's personal space (metres), read from its facts. It is the
-/// appearance's `perspace` (`ObjectData::personal_space`). A character with
-/// no such value, or with no facts, has a humanoid's personal space.
-pub fn personal_space_of(facts: Option<&ObjectData>) -> f32 {
-    strikes::humanoid_space(facts.map_or(0.0, |facts| facts.personal_space))
-}
-
-/// `bulk_of` an object's facts.
-fn object_bulk(object: Option<&Object>) -> Option<&Bulk> {
-    bulk_of(object?.facts.as_deref())
-}
+pub use sim_world::{body, bulk_of, personal_space_of};
+pub(crate) use sim_world::{body_with, object_bulk};
 
 /// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, as the level's
 /// library has them (none without one).
@@ -1572,6 +1406,15 @@ impl SimWorld {
             clock.reason = reason;
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
+        self.world.resource_mut::<sim_world::SeatInputs>().set_from(
+            input.iter().map(|(seat, command)| (seat, *command)),
+            input.views(),
+        );
+        let has_components = !self
+            .world
+            .resource::<crate::components::ModComponentTables>()
+            .is_empty();
+        self.world.resource_mut::<DespawnedIds>().track = has_components;
         self.schedule.run(&mut self.world);
         // Drop component rows for despawned entities at the end of every step
         // (rather than inside `snapshot()`) so `advance_only` and `step` keep
@@ -1581,7 +1424,7 @@ impl SimWorld {
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
         if has_components {
-            let mut despawned = std::mem::take(&mut self.world.resource_mut::<DespawnedIds>().0);
+            let mut despawned = std::mem::take(&mut self.world.resource_mut::<DespawnedIds>().ids);
             if self.needs_full_prune {
                 self.live_ids_scratch.clear();
                 self.live_ids_scratch
@@ -1601,7 +1444,7 @@ impl SimWorld {
                     .retain_entities(|id| despawned.binary_search_by_key(&id.0, |e| e.0).is_err());
                 despawned.clear();
             }
-            self.world.resource_mut::<DespawnedIds>().0 = despawned;
+            self.world.resource_mut::<DespawnedIds>().ids = despawned;
         }
         // Authority-only: drain discrete mod notices emitted during this tick's
         // hooks through `ModNoticeSink` (enforcing per-mod and per-seat byte caps)
@@ -1728,11 +1571,9 @@ fn door_states(level: &Level, objects: &Query<&Object>) -> Option<Vec<u8>> {
     level.states(objects.iter().map(|object| (object.index, &object.state)))
 }
 
-/// Whether a character is in the party: a player, or a companion of one
-/// (`combat::ai::Mind::leader`).
-fn in_party(avatar: Option<&Avatar>, fighter: &Fighter) -> bool {
-    avatar.is_some() || fighter.mind.leader.is_some()
-}
+pub(crate) use sim_world::{
+    LEADER_SEAT, acting_body, faction_of, in_party, keyed_by, played, sheet_of, side_of,
+};
 
 /// `in_party` for a snapshot's character: with friendly fire off, the
 /// party's shots and blades pass through each other (`Targets::met_by`).
@@ -1753,10 +1594,6 @@ pub fn bodies_pass(level: &Level, mine: bool, theirs: bool) -> bool {
     mine && theirs && level.friendly_fire == FriendlyFire::Off
 }
 
-/// The seat whose player the party table's leader stands for: KOTOR's
-/// party is the first player's.
-pub(crate) const LEADER_SEAT: Seat = Seat(0);
-
 /// The body of the companion leading the party (`SetPartyLeader`, a
 /// portrait click), which its player controls as KOTOR's does, if one does.
 /// It is seat 0's while it leads: no guest drives it (`drivers::assign`).
@@ -1771,40 +1608,6 @@ pub fn lent(party: &crate::script::party::Party) -> Option<SimId> {
         .filter(|npc| party.has(*npc) && party.switched != Some(*npc))
         .and_then(|npc| party.available.get(&npc)?.object)
         .map(SimId)
-}
-
-/// Whether a seat plays the body `id`, which carries `avatar`. A seat
-/// plays it when a seat's commands act through it (`keyed_by`). Those
-/// bodies are a seat's own character, a companion a seat drives or is
-/// switched to, and the companion leading the party (`lent`).
-///
-/// While a companion leads, the leader's own character is not played. Its
-/// mind plays it. A played body acts as its player does. It shoots along
-/// its crosshair line, its bolts break what a player's bolts break, and
-/// its blows on a placeable count as aimed. Every other body is a creature
-/// its mind plays. The views read the same from a snapshot
-/// (`Snapshot::played`).
-fn played(id: SimId, avatar: Option<&Avatar>, lent: Option<SimId>) -> bool {
-    keyed_by(avatar.map(|avatar| avatar.0), id, lent).is_some()
-}
-
-/// The body seat `seat`'s commands act through: its own (`own`: its
-/// avatar, or the companion it drives), or, for the leader's seat, the
-/// companion leading the party (`lent`).
-pub(crate) fn acting_body(seat: Seat, own: SimId, lent: Option<SimId>) -> SimId {
-    lent.filter(|_| seat == LEADER_SEAT).unwrap_or(own)
-}
-
-/// The seat whose commands act through the body `id`, if a seat's do. This
-/// is `acting_body` read the other way. The companion leading the party
-/// (`lent`) answers to the leader's seat. The leader's own character
-/// answers to no seat while a companion leads. Every other body answers to
-/// the seat it carries (`avatar`), if it carries one.
-pub(crate) fn keyed_by(avatar: Option<Seat>, id: SimId, lent: Option<SimId>) -> Option<Seat> {
-    if lent == Some(id) {
-        return Some(LEADER_SEAT);
-    }
-    avatar.filter(|seat| !(*seat == LEADER_SEAT && lent.is_some()))
 }
 
 /// The host's two bodies as the scripts' `View::host` has them, from the
@@ -1882,38 +1685,6 @@ const PREDICT_NEAR: f32 = 640.0;
 /// How far (units, from above) a body goes in a step before its walk counts
 /// as carrying it (`move_actors`): a tenth of a metre a second at 125 Hz.
 const WALKED: f32 = 0.1 / UNIT / crate::TICK_HZ as f32;
-
-/// A character's sheet: a player's own, or one a creature's equipment
-/// changed; else a creature's from its facts (a commoner's when they could
-/// not be read).
-fn sheet_of(sheet: Option<&PlayerSheet>, object: Option<&Object>) -> Sheet {
-    match (sheet, object) {
-        (Some(sheet), _) => sheet.0,
-        (None, Some(object)) => object
-            .facts
-            .as_ref()
-            .and_then(|facts| facts.sheet)
-            .unwrap_or_else(Sheet::commoner),
-        (None, None) => Sheet::commoner(),
-    }
-}
-
-/// The faction a character fights for: the one a script set
-/// (`ChangeToStandardFaction`, any creature's but the player's own; joining
-/// the party sets the player's), else its sheet's
-/// (a player's sheet is the player's faction).
-fn faction_of(fighter: &Fighter, sheet: &Sheet) -> u8 {
-    fighter.faction.unwrap_or(sheet.faction)
-}
-
-/// A character as `module::relation` reads it.
-fn side_of(id: SimId, avatar: Option<&Avatar>, fighter: &Fighter, sheet: &Sheet) -> Side {
-    Side {
-        id: id.0,
-        faction: faction_of(fighter, sheet),
-        party: in_party(avatar, fighter),
-    }
-}
 
 pub(crate) use crate::combat::COMBAT_MS;
 

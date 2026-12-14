@@ -53,62 +53,9 @@ const SWINGS: [(i8, i8); 7] = [
     (-127, -127),
 ];
 
-/// Where a character's eye is (units).
-pub fn eye(player: &MotionState) -> Vec3 {
-    let [x, y, z] = player.origin;
-    [x, y, z + player.eye_height]
-}
-
-/// How far above the eye a player's crosshair line runs: the third-person
-/// camera looks along the view at a point this high over the eye (JA's
-/// `cg_thirdPersonVertOffset`), so the screen's middle is on that line.
-pub const CROSSHAIR_ABOVE_EYE: f32 = hands::CROSSHAIR_ABOVE_EYE;
-
-/// `Command::aim`'s step (units): 1.27 cm, the line ±63 units (1.6 m) off
-/// the third-person one at most, past where the eyes are ever drawn.
-pub const AIM_STEP: f32 = 0.5;
-
-/// Where a player's crosshair line passes over it (units): the line through
-/// the middle of its screen, along its view; its shots go to what it meets.
-/// JA's third-person camera looks along the view at a point
-/// `CROSSHAIR_ABOVE_EYE` over the eye; a camera elsewhere (the player's own
-/// eyes) moves the line by its command's `aim` (`aim_for`).
-pub fn crosshair(player: &MotionState) -> Vec3 {
-    let [x, y, z] = eye(player);
-    let [dx, dy, dz] = player.command_aim.map(|step| f32::from(step) * AIM_STEP);
-    [x + dx, y + dy, z + CROSSHAIR_ABOVE_EYE + dz]
-}
-
-/// The `Command::aim` of a camera at `camera` (units) looking along
-/// `player`'s view: how far its line runs off the third-person one, across
-/// the view (a way along it moves the line not), in `AIM_STEP`s.
-pub fn aim_for(player: &MotionState, camera: Vec3) -> [i8; 3] {
-    let [x, y, z] = eye(player);
-    let off = math::sub(camera, [x, y, z + CROSSHAIR_ABOVE_EYE]);
-    let (forward, ..) = math::angle_vectors(player.view);
-    let across = math::mad(off, -math::dot(off, forward), forward);
-    across.map(|units| (units / AIM_STEP).round().clamp(-127.0, 127.0) as i8)
-}
-
-/// Its chest: what others aim at (units).
-pub fn chest(player: &MotionState) -> Vec3 {
-    chest_of(player, None)
-}
-
-/// What others aim at of a body (units): a humanoid's chest, the middle of
-/// JA's box; a body met where its model is drawn (`world::body`), the
-/// middle of its model's height over its origin (a hovering droid's, not
-/// the floor under it).
-pub fn chest_of(player: &MotionState, bulk: Option<&crate::module::Bulk>) -> Vec3 {
-    let [x, y, z] = player.origin;
-    match bulk {
-        Some(bulk) => {
-            let middle = (bulk.min[2] + bulk.max[2]) * 0.5 / collision::UNIT;
-            [x, y, z + crate::motion::SOLE_Z + middle]
-        }
-        None => [x, y, z + player.maxs_z * 0.5],
-    }
-}
+pub use sim_world::muzzle::{
+    AIM_STEP, CROSSHAIR_ABOVE_EYE, aim_for, chest, chest_of, crosshair, eye,
+};
 
 /// Where a creature looks at `target` (units): a gunner at its chest, where
 /// its shots go (they fly along its view); anyone else into its eyes, as

@@ -2,6 +2,7 @@
 //! a value whose meaning changed, converted once the whole save is decoded,
 //! so the rest of the sim sees only this build's (`bumps/README.md`).
 
+use crate::combat::sheet::SheetSimExt as _;
 use crate::module::ObjectData;
 use crate::save::Save;
 use crate::wire::{DecodeError, Versions};

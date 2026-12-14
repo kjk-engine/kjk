@@ -38,6 +38,8 @@ pub mod items;
 pub mod journal;
 pub mod levelling;
 mod locks;
+
+use crate::module::ObjectDataSimExt as _;
 mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).
@@ -1056,7 +1058,7 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        styles.digest(&mut hasher);
+        crate::combat::saber::styles::digest(&styles, &mut hasher);
         self.styles = styles;
         self.digest = *hasher.finalize().as_bytes();
         self
@@ -2167,6 +2169,22 @@ impl Library {
         self.programs
             .contains_key(&key(name))
             .then_some(name.as_str())
+    }
+
+    /// All `spells.2da` rows that have a compiled impact script in this
+    /// library (`CombatLevel::impact_spells`).
+    pub(crate) fn impact_rows(&self) -> std::collections::BTreeSet<u16> {
+        self.talents
+            .impacts
+            .iter()
+            .enumerate()
+            .filter_map(|(row, name)| {
+                self.programs
+                    .contains_key(&key(name))
+                    .then(|| u16::try_from(row).ok())
+                    .flatten()
+            })
+            .collect()
     }
 
     /// This library with the script `name` added, or put in place of the

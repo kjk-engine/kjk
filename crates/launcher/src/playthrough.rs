@@ -118,7 +118,7 @@ use sim::math::flat_distance as flat;
 use sim::module::{ObjectData, ObjectKind};
 use sim::notice::{Notice, Screen};
 use sim::script::dialogue::{Line, Pick, answer};
-use sim::walk::Walker;
+use sim::walk::{Walker, WalkerExt};
 use sim::{Command, Seat, Snapshot, TickInput, TickRate, buttons};
 use vfs::{Discovery, Game};
 

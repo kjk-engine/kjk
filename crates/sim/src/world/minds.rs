@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 
 use collision::UNIT;
 
+use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
     grapples, held_with_rules, sheet_of,
@@ -47,17 +48,20 @@ use crate::combat::bar::FeatLine;
 use crate::combat::choose;
 use crate::combat::items;
 use crate::combat::mind;
+use crate::combat::pace::PaceSimExt as _;
 use crate::combat::pace::{self, Way};
 use crate::combat::picks::Picks;
 use crate::combat::saber::{Kit, Style};
 use crate::combat::sheet::{Delivery, skills};
 use crate::combat::specials::{self, Special};
 use crate::combat::troop::Troop;
+use crate::combat::troop::TroopSimExt as _;
 use crate::input::{Command, Seat, buttons};
 use crate::math::{self, Vec3};
 use crate::motion::MotionState;
 use crate::script::actions::Use;
 use crate::snapshot::{ObjectState, SimId};
+use crate::walk::WalkerExt as _;
 use bevy_ecs::prelude::*;
 use script_ncs::vm::ObjectId;
 

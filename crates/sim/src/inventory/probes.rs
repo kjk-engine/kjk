@@ -13,7 +13,9 @@ use super::properties::{self, ALL_SAVES, Limit, OWN_TYPE, Property, Wearer};
 use super::{COLOUR_SLOT, Catalog, ItemFacts, PARTY, dress, rewear, slots};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
 use crate::combat::gear::{self, Against, OnHit, Roll, immunity, on_hit, sides, traits};
-use crate::combat::sheet::{Ability, Rows, Weapon, damage_types, feats, races, skills};
+use crate::combat::sheet::{
+    Ability, Rows, SheetSimExt as _, Weapon, damage_types, feats, races, skills,
+};
 use crate::combat::{Fighter, Location, Outcome, Sheet, effects};
 use crate::probe::check;
 use crate::rng::SimRng;
