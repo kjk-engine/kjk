@@ -177,7 +177,11 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
             .get_resource::<ExternalUpscalers>()
             .copied()
             .unwrap_or(ExternalUpscalers::default()),
-        paced: crate::display::paced_rates(&display, window.is_some()),
+        paced: crate::display::paced_rates(
+            &display,
+            window.is_some(),
+            window.as_ref().and_then(|window| window.refresh_mhz),
+        ),
         window,
         vsync: display.vsync,
         frame_limit: display.frame_limit,

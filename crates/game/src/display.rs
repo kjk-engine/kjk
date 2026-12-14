@@ -349,6 +349,38 @@ const PLAY_CEILING: u32 = 240;
 /// would draw many hundreds of frames a second for nothing.
 const RESTING_CEILING: u32 = 60;
 
+/// While Low Latency Mode is on, the game draws in play at most this
+/// percentage of the screen's refresh rate. On a 165 Hz screen that is 160
+/// frames a second. At the refresh rate itself, every frame waits in its
+/// present until the screen is ready. NVIDIA's driver then skipped its
+/// latency sleep in about 60% of the seconds in the owner's Windows test.
+/// With a limit of 160 it slept in every second (`docs/LOW-LATENCY.md`).
+const LOW_LATENCY_PERCENT: u64 = 97;
+
+/// The lower of the player's frame rate limit and 97% of the screen's
+/// refresh rate (`LOW_LATENCY_PERCENT`). `refresh_mhz` is the refresh rate in
+/// millihertz. It is none when the rate is unknown or this limit does not
+/// apply, and the player's limit then stays as it is.
+fn low_latency_limit(frame_limit: Option<u32>, refresh_mhz: Option<u32>) -> Option<u32> {
+    let below_refresh = refresh_mhz
+        .and_then(|mhz| u32::try_from(u64::from(mhz) * LOW_LATENCY_PERCENT / 100_000).ok())
+        .filter(|&fps| fps > 0);
+    frame_limit.into_iter().chain(below_refresh).min()
+}
+
+/// `display` with the frame rate limit that `pace` works to. While Low
+/// Latency Mode is in use, the limit is lowered to 97% of the screen's
+/// refresh rate when the player's own limit is higher or not set. This
+/// happens only where the ceilings apply, so a run without a window or with
+/// `KJK_UNCAPPED=1` keeps the player's limit.
+fn with_low_latency_limit(display: &Display, ceilings: bool, refresh_mhz: Option<u32>) -> Display {
+    let refresh_mhz = refresh_mhz.filter(|_| ceilings && crate::latency::in_use());
+    Display {
+        frame_limit: low_latency_limit(display.frame_limit, refresh_mhz),
+        ..display.clone()
+    }
+}
+
 /// Whether the safety ceilings are switched off (`KJK_UNCAPPED=1`). The
 /// benchmark sets it, because it measures how fast the game can draw.
 pub(crate) fn uncapped() -> bool {
@@ -392,18 +424,25 @@ pub fn paced_rate_for_fg(
 /// The most frames a second `pace` lets the game draw in this run, as the
 /// bug report tells them: in play, then while a screen is open or the window
 /// is in the background. None means no limit. `window` says whether the run has a
-/// window, since the ceilings apply only then.
-pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Option<u32>) {
+/// window, since the ceilings apply only then. `refresh_mhz` is the refresh
+/// rate of the window's screen, for the limit of Low Latency Mode.
+pub(crate) fn paced_rates(
+    display: &Display,
+    window: bool,
+    refresh_mhz: Option<u32>,
+) -> (Option<u32>, Option<u32>) {
     let ceilings = window && !uncapped();
+    let display = with_low_latency_limit(display, ceilings, refresh_mhz);
     (
-        paced_rate(display, false, ceilings),
-        paced_rate(display, true, ceilings),
+        paced_rate(&display, false, ceilings),
+        paced_rate(&display, true, ceilings),
     )
 }
 
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
-/// runs, a menu's too. The ceilings apply only to a game with a window.
+/// runs, a menu's too. The ceilings apply only to a game with a window, and
+/// so does the limit of Low Latency Mode (`with_low_latency_limit`).
 /// The wait itself happens after the frame has gone to the render thread
 /// and before the next frame reads input (`latency::wait_before_input`), so
 /// a frame's input is not made older by it. Only a run without a render
@@ -414,7 +453,8 @@ pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Opti
 /// a tick does.
 fn pace(
     display: Res<Display>,
-    windows: Query<&Window, With<PrimaryWindow>>,
+    windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
+    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
     fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
     mut ceilings: Local<Option<bool>>,
@@ -422,8 +462,12 @@ fn pace(
 ) {
     let window = windows.single().ok();
     let resting =
-        window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
+        window.is_some_and(|(window, _)| !window.focused) || screens.is_some_and(|open| open.0);
     let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
+    let refresh_mhz = window
+        .and_then(|(_, on)| screen_entity(on, &monitors))
+        .and_then(|(_, monitor)| monitor.refresh_rate_millihertz);
+    let display = with_low_latency_limit(&display, ceilings, refresh_mhz);
     let fg_generating = fg_status
         .as_deref()
         .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
@@ -505,6 +549,7 @@ pub fn probes() -> sim::probe::Checks {
         ("a_start_that_failed_opens_a_window", failed_start()),
         ("frame_limit_paces_frames", frame_limit_paces()),
         ("frame_rate_ceilings", frame_rate_ceilings()),
+        ("low_latency_limits", low_latency_limits()),
         ("display_modes_kept", display_modes_kept()),
         (
             "fullscreen_is_borderless_on_windows",
@@ -838,6 +883,30 @@ fn frame_rate_ceilings() -> Result<String, String> {
             };
             paced_rate(&display, resting, ceilings) != wanted
         })
+        .collect();
+    sim::probe::check(wrong.is_empty(), format!("wrong rows {wrong:?}"))
+}
+
+/// `low_latency_limit` for screens of 60, 144 and 165 Hz (and one that
+/// reports 164.999 Hz), with no limit of the player's, a lower one and a
+/// higher one. Without a refresh rate the player's limit stays.
+#[cfg(feature = "probes")]
+fn low_latency_limits() -> Result<String, String> {
+    let rows = [
+        // (player's limit, refresh in millihertz, wanted)
+        (None, Some(165_000), Some(160)),
+        (None, Some(164_999), Some(160)),
+        (None, Some(144_000), Some(139)),
+        (None, Some(60_000), Some(58)),
+        (Some(144), Some(165_000), Some(144)),
+        (Some(200), Some(165_000), Some(160)),
+        (Some(30), None, Some(30)),
+        (None, None, None),
+        (None, Some(0), None),
+    ];
+    let wrong: Vec<_> = rows
+        .iter()
+        .filter(|&&(limit, refresh, wanted)| low_latency_limit(limit, refresh) != wanted)
         .collect();
     sim::probe::check(wrong.is_empty(), format!("wrong rows {wrong:?}"))
 }

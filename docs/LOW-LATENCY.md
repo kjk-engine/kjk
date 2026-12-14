@@ -122,7 +122,8 @@ in only about 40% of the measured seconds. While it slept, the delay until
 the present fell from 11.5 ms to 7.4 ms. While it did not, the delay was
 the same as with the mode off. With a frame rate limit of 160, just below
 the refresh rate, the driver slept in every measured second, and the delay
-was 7.3 ms.
+was 7.3 ms. The game therefore sets a limit just below the refresh rate
+while the mode is on (see "Frame rate limits" below).
 
 The game does not use the names "NVIDIA Reflex" or "AMD Anti-Lag" in its
 menus, because the vendors' marks may need their approval.
@@ -145,6 +146,20 @@ that test runs keep their timing.
 
 ## Frame rate limits
 
+While Low Latency Mode is on, the game draws at most 97% of the screen's
+refresh rate in play (`display::with_low_latency_limit`). On a 165 Hz
+screen that is 160 frames a second, on a 144 Hz screen 139, and on a 60 Hz
+screen 58. When the player's own frame rate limit is lower, the player's
+limit is used instead. At the refresh rate itself, every frame waits in its
+present until the screen is ready, and NVIDIA's driver then often skips its
+sleep. Just below the refresh rate, no frame waits there.
+
+This limit applies with any of the three methods. It applies only to a game
+with a window, and not with `KJK_UNCAPPED=1`, which the benchmark sets. It
+also needs the screen's refresh rate. When the window system does not report
+it, only the player's limit counts. `performance.txt` reports the limit in
+its "In play, kjk draws at most" line.
+
 Only one frame rate limit runs at a time. With AMD Anti-Lag or NVIDIA's
 mode and frame generation off, the driver applies the limit. kjk passes it
 as `maxFPS` to AMD's driver, and as `minimumIntervalUs` to NVIDIA's. In
@@ -152,7 +167,10 @@ every other case kjk's own pacer applies the limit, in `BeforeInput`.
 
 With frame generation on, kjk always applies the limit itself. Neither
 extension's specification says which presents the driver counts when
-generated frames are presented between real ones.
+generated frames are presented between real ones. The limit then counts
+presented frames, so the game draws half of it as real frames. On a 165 Hz
+screen with Low Latency Mode on, that is 80 real frames and 160 presented
+frames a second.
 
 ## Frame generation
 

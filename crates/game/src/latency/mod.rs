@@ -227,6 +227,12 @@ impl Shared {
     }
 }
 
+/// Whether Low Latency Mode is in use in this frame, by any of its three
+/// methods. `choose_method` decides it in `Last`, before `display::pace`.
+pub(crate) fn in_use() -> bool {
+    shared().method() != Method::None
+}
+
 /// The frame rate limit's wait, when `display::pace` leaves it to this
 /// module: the next frame is due at `due`. Returns false when the module
 /// can't wait before input (no render thread), and `pace` must wait itself.

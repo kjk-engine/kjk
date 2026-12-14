@@ -435,9 +435,14 @@ At the refresh rate, every frame waited in its present for the screen. Below it,
 
 The owner did not send the NVIDIA Control Panel settings or the log of the check by hand.
 
+### Automatic limit below the refresh rate, 2026-12-14
+
+The owner agreed to the limit after the third test. While Low Latency Mode is on, the game now draws at most 97% of the screen's refresh rate in play (`display::with_low_latency_limit`). On the owner's 165 Hz screen that is 160 frames a second. A lower limit of the player's is used instead. With frame generation on, the game draws half of the limit as real frames, so 80 real frames a second on that screen. The limit applies only to a game with a window, and not with `KJK_UNCAPPED=1`. The `low_latency_limits` probe checks the numbers for 60, 144 and 165 Hz screens.
+
 ### Not done yet
 
-- Whether the game should set a limit just below the screen's refresh rate by itself is the owner's decision.
+- No test has run with the automatic limit on hardware. The next Windows test should check that NVIDIA's sleep works in every second without a limit of the player's, and what the limit does to the delay with frame generation.
+- On a screen with a fixed refresh rate and v-sync on, the limit makes the game miss a refresh now and then. On a 60 Hz screen, the game draws 58 frames a second, so the screen shows 2 frames twice each second. Screens with G-SYNC, FreeSync or another variable refresh rate don't do this. The game cannot tell the two kinds of screen apart.
 - AMD Anti-Lag has not run on any machine.
 - The other hardware tests in "Hardware tests" are still open.
 
