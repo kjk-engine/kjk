@@ -569,7 +569,7 @@ fn sim_lay_mine_spawns_party_mine_and_consumes_kit() {
     );
 }
 
-mod wasm_tests {
+mod classic_hud_tests {
     use super::*;
     use classic_mock::*;
 
