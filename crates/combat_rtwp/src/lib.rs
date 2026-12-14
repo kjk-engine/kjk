@@ -26,10 +26,11 @@ mod state;
 use combat_api::{
     CombatMode, CombatWorld, ComponentLifetime, ComponentSize, ComponentSync, ModeAnimDriver,
     ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
+    UseItemRequest,
 };
 use combat_rtwp_types::{
-    ACTOR_BYTES, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
-    ClassicAction, HUD_BYTES, PARTY_BYTES, tag,
+    ACTOR_BYTES_V3, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
+    ClassicAction, HUD_BYTES, PARTY_BYTES, UseConsumable, tag, use_consumable_flags,
 };
 pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
 use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
@@ -286,7 +287,7 @@ impl CombatMode for ClassicMode {
             .with_component(ModeComponentSpec {
                 component_id: COMP_ACTOR_ID.to_string(),
                 local_index: COMP_ACTOR,
-                size: ComponentSize::Variable(ACTOR_BYTES as u16),
+                size: ComponentSize::Variable(ACTOR_BYTES_V3 as u16),
                 sync: ComponentSync::AuthorityOnly,
                 lifetime: ComponentLifetime::Entity,
             })
@@ -330,6 +331,24 @@ impl CombatMode for ClassicMode {
     fn on_action(&mut self, ctx: &ActionCtx, payload: &[u8], world: &mut dyn CombatWorld) {
         let mut host = Host::new(world, self.rules);
         on_action(&mut host, ctx, payload);
+    }
+
+    fn on_use_item(
+        &mut self,
+        ctx: &ActionCtx,
+        item: UseItemRequest,
+        world: &mut dyn CombatWorld,
+    ) -> bool {
+        let mut host = Host::new(world, self.rules);
+        let action = ClassicAction::UseConsumable(UseConsumable {
+            kind: item.kind,
+            flags: use_consumable_flags::FREE,
+            target: item.target,
+            item_id: item.item_id,
+            actor: item.actor,
+        });
+        actions::run(&mut host, ctx, action);
+        true
     }
 
     fn on_mode_change(
@@ -511,6 +530,7 @@ fn fight_over(host: &Host<'_>, id: u32, side: u16, st: &ActorState) -> bool {
     side & (combatant_flags::PARTY | combatant_flags::HOSTILE) == 0
         && side & combatant_flags::IN_COMBAT == 0
         && st.queue_len == 0
+        && st.pending_grenade.is_none()
         && !st.has(flags::IN_ROUND | flags::NAV)
         && !ai_bridge::script_fights(host, id)
 }

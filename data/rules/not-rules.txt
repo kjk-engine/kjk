@@ -1309,7 +1309,8 @@ crates/sim/src/world/modes.rs STRIP_TABLE  # button-stripping capability lookup 
 crates/sim/src/world/sim_v7.rs DEFAULT_EXCHANGE_DURATION_MS  # Sim ABI v7 fallback exchange animation duration when guest passes 0, a host clamp
 crates/sim/src/world/sim_v7.rs DEFAULT_MELEE_REACH_M  # Sim ABI v7 melee weapon reach reported in SimActorSummary/WeaponView, a view fallback
 crates/sim/src/world/sim_v7.rs DEFAULT_RANGED_REACH_M  # Sim ABI v7 ranged weapon reach fallback when baseitems.2da gives 0, a view fallback
-crates/sim/src/world/sim_v7.rs GRENADE_RELEASE_MS  # release timing (ms) of KOTOR's throwgren animation clip before spawning the lobbed bolt
+crates/combat_rtwp/src/rounds.rs GRENADE_RELEASE_MS  # release timing (ms) of KOTOR's throwgren animation clip before spawning the lobbed bolt
+crates/combat_rtwp/src/rounds.rs GRENADE_CANCEL_CC  # crowd-control bitmask that cancels a pending grenade throw before release
 crates/sim/src/world/sim_v7.rs MAX_BUFFERED_MOD_RECORDS  # Sim ABI v7 per-world ring cap on buffered mod combat logs/feedback/exchanges, a memory bound
 crates/sim/src/world/sim_v7.rs MAX_EXCHANGE_DURATION_MS  # Sim ABI v7 upper clamp on PlayCombatExchange duration (ms), a sandbox bound
 crates/sim/src/world/sim_v7.rs MAX_MOD_BLOW_DAMAGE  # Sim ABI v7 upper clamp on DealCombatBlow damage points, a sandbox bound
@@ -1317,7 +1318,6 @@ crates/sim/src/world/sim_v7.rs MAX_TEMP_ATTACKS_DELTA  # Sim ABI v7 upper clamp 
 crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod stat delta, a sandbox bound
 crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DURATION_MS  # Sim ABI v7 upper clamp on temporary round mod / combat_until lookahead (ms), a sandbox bound
 crates/sim/src/world/sim_v7.rs MAX_TEMP_SHIELD_POINTS  # Sim ABI v7 upper clamp on ApplyTempRoundMod shield pool points, a sandbox bound
-crates/sim/src/world/sim_v7.rs PENDING_GRENADE_LOB  # internal PendingCast::flags bit marking a Classic grenade throw awaiting its animation release moment
 crates/combat_api/src/caps.rs NAMED  # lookup table pairing ModeCaps bits with their capability names
 crates/combat_api/src/mode.rs BUILTIN_INDEX_BASE  # first reserved u16 index for built-in combat modes
 crates/combat_api/src/mode.rs BUILTIN_INDEX_MAX  # last reserved u16 index for built-in combat modes, leaving u16::MAX free
@@ -1391,6 +1391,7 @@ crates/combat_rtwp_types/src/actions.rs USE_POWER_LEN  # byte length of the base
 crates/combat_rtwp_types/src/lib.rs BUILTIN_INDEX_BASE  # first reserved built-in combat mode index at the top of u16
 crates/combat_rtwp_types/src/rows.rs ACTOR_BYTES  # byte length of a version 2 rtwp_actor component row
 crates/combat_rtwp_types/src/rows.rs ACTOR_BYTES_V1  # byte length of a version 1 rtwp_actor component row
+crates/combat_rtwp_types/src/rows.rs ACTOR_BYTES_V3  # byte length of a version 3 rtwp_actor component row with a pending grenade throw
 crates/combat_rtwp_types/src/rows.rs ATTACK  # Slot::kind code for a basic weapon attack
 crates/combat_rtwp_types/src/rows.rs AUTO  # bit flag in Slot::flags marking an auto-requeued action
 crates/combat_rtwp_types/src/rows.rs AUTO_ATTACK  # bit flag in ActorState::flags and hud_flags for auto-attack

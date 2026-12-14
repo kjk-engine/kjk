@@ -939,11 +939,9 @@ pub(super) fn paused_actions(world: &mut World) {
     }
 
     // 3. Mod actions whose input declares `pause_policy = "run_zero_dt"`,
-    //    plus combat `Action::UseItem` translated into `use_consumable` while
-    //    `items.combat` is replaced (Phase E, Part 4.3).
-    let mut mod_actions = actions;
-    super::sim_v7::translate_combat_use_items(world, &mut mod_actions);
-    super::sim_v7::run_paused_mod_actions(world, &mod_actions, now);
+    //    plus combat `Action::UseItem` forwarded to the active mode replacing
+    //    `items.combat` (Phase E, Part 4.3).
+    super::sim_v7::run_paused_mod_actions(world, &actions, now);
 }
 
 /// One entity as `paused_actions` snapshots it before mutating the world.
