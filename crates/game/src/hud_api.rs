@@ -160,9 +160,9 @@ pub use crate::view_mods::{
 
 #[cfg(feature = "probes")]
 pub use crate::aim_assist_tune::{
-    ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS,
-    HIP_RANGE, HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, ROTATIONAL, SNAP_RANGE, SNAP_STRENGTH,
-    TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
+    ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_KEYS, HIP_RANGE, INNER_CONE,
+    ON, OUTER_CONE, ROTATIONAL, SNAP_RANGE, SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset,
+    preset_named, preset_values,
 };
 pub use crate::aim_assist_tune::{AimAssistApply, AimAssistTune, AimLock, AimLockTarget};
 pub use crate::battle_music::{Body, bodies_and_blows, hostility};

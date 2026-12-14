@@ -37,9 +37,9 @@
 use bevy::prelude::*;
 #[cfg(feature = "probes")]
 use kjk_game::hud_api::{
-    ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS,
-    HIP_RANGE, HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, ROTATIONAL, SNAP_RANGE, SNAP_STRENGTH,
-    TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
+    ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_KEYS, HIP_RANGE, INNER_CONE,
+    ON, OUTER_CONE, ROTATIONAL, SNAP_RANGE, SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset,
+    preset_named, preset_values,
 };
 use kjk_game::hud_api::{
     Actions, AimAssistApply, AimAssistTune, AimLock, AimLockTarget as Lock, Device, InHand,
