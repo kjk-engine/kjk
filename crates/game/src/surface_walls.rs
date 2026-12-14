@@ -34,8 +34,14 @@
 //! # meet (default 3).
 //! height_blend = 3.0
 //! # How much the colour and the roughness wander over tens of metres
-//! # (default 0.12).
-//! variation = 0.12
+//! # (default 0.25).
+//! variation = 0.25
+//! # Hex tiling, so the repeats do not line up (default true): the picture
+//! # is cut into hexagons, each shifted and turned at random, up to `turn`
+//! # of a full turn (0 to 1, default 1). A rock with layers that must keep
+//! # their direction takes a small `turn`.
+//! hex = true
+//! turn = 1.0
 //! ```
 //!
 //! Only the first rock of the file is drawn for now.
@@ -78,6 +84,18 @@ struct RockToml {
     height_blend: f32,
     #[serde(default = "default_variation")]
     variation: f32,
+    #[serde(default = "default_hex")]
+    hex: bool,
+    #[serde(default = "default_turn")]
+    turn: f32,
+}
+
+fn default_hex() -> bool {
+    true
+}
+
+fn default_turn() -> f32 {
+    1.0
 }
 
 fn default_sharpness() -> f32 {
@@ -89,7 +107,7 @@ fn default_height_blend() -> f32 {
 }
 
 fn default_variation() -> f32 {
-    0.12
+    0.25
 }
 
 /// A rock material of the file.
@@ -104,6 +122,10 @@ pub struct Rock {
     pub sharpness: f32,
     pub height_blend: f32,
     pub variation: f32,
+    /// Hex tiling: the picture cut into hexagons, each shifted and turned.
+    pub hex: bool,
+    /// How far a hexagon may turn, from 0 (not at all) to 1 (any angle).
+    pub turn: f32,
 }
 
 /// The file of rock materials.
@@ -145,6 +167,8 @@ impl Materials {
                     sharpness: r.sharpness.clamp(1.0, 32.0),
                     height_blend: r.height_blend.clamp(0.0, 16.0),
                     variation: r.variation.clamp(0.0, 1.0),
+                    hex: r.hex,
+                    turn: r.turn.clamp(0.0, 1.0),
                     name: r.name,
                 })
             })
@@ -220,7 +244,12 @@ impl AreaWalls {
             blend: Vec4::new(0.0, 0.0, 1.0, 0.0),
             look: Vec4::new(0.0, 0.0, self.rock.variation, 0.0),
             cover: Vec4::new(-1.0, 0.0, 0.0, 1.0),
-            wall: Vec4::new(1.0, self.rock.sharpness, self.rock.height_blend, 0.0),
+            wall: Vec4::new(
+                1.0,
+                self.rock.sharpness,
+                self.rock.height_blend,
+                if self.rock.hex { self.rock.turn } else { -1.0 },
+            ),
             ..GroundParams::default()
         };
         params.tiles[0] = 1.0 / self.rock.tile_m;

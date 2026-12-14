@@ -931,7 +931,8 @@ pub struct GroundParams {
     /// Rock walls (`surface_walls`): x 1 when the faces are rock walls,
     /// whose first surface is projected from the world's three axes, y how
     /// sharply the projections part, z how much their heights decide where
-    /// one gives way to another. All 0 on floors.
+    /// one gives way to another, w how far each hex tile may turn (under 0
+    /// without hex tiling). All 0 on floors.
     pub wall: Vec4,
 }
 
