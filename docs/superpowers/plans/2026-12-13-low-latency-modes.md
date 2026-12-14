@@ -406,10 +406,20 @@ What is still open:
 - **In play, the mode lowered the frame rate in three of four runs.** Without a limit, the frame rate fell from 164 to 106. With On + Boost at the limit of 165, it fell to 88, and it rose to 144–160 only in the last 4 seconds. With v-sync, it fell from 154 to 137. The time from input to submit rose from 9 ms to 13–30 ms. The same runs during the movie lost at most 4%. The log now has `wait_ms` and `render_ms`, which tell whether NVIDIA's sleep or the render thread takes the time.
 - The first try of one run ended after 2 ms with "No windows are open". Something closed the window. The log has no error.
 
+### Second Windows test, 2026-12-14
+
+The same PC ran 7824a6913 in play (`KJK_MOVIES=0`), at 1280×720 with FSR 3.1 upscaling, with `KJK_UNCAPPED=1`. Every run showed the game held to the screen's 165 Hz, even with no frame rate limit and v-sync off in kjk's settings. The render thread waited about 2.5 ms in each present. So something outside the game, probably a v-sync setting in NVIDIA's control panel, holds the frame rate to the refresh rate.
+
+- **The crash is fixed.** A scripted run switched the setting from On to On + Boost, Off, On and Off, 5 seconds apart. The method changed within a second each time, and the game ran on and exited by itself.
+- **The slow menu is fixed in this test.** After 15 seconds with frame generation making about 82 real frames a second, the graphics options ran at 165 frames a second with the mode on (163 with it off). With `KJK_UNCAPPED=1` the menu used the limit of 165, not the menu's usual ceiling of 60, so the original case, with NVIDIA's driver holding the menu to 60, has not been run again.
+- **The frame rate loss in play did not come back.** All 8 runs held 162 to 166 frames a second. The likely cause was the input marker before the simulation start marker, which 7824a6913 fixed, but the test cannot prove that.
+- **NVIDIA's sleep works only part of the time.** In 65 of the 154 measured seconds with the mode on, the main thread waited about 1.7 ms in NVIDIA's sleep. The render thread then waited in no present, the game ran at about 162 frames a second, and the driver measured 7.4 ms from input to the end of the present. In the other 89 seconds the sleep returned at once, the game ran at 165, and the delay was 11.5 ms, the same as with the mode off. A run stayed in one state for many seconds and changed state without any change in the game. The driver alone decides when to sleep. It seems not to sleep when the screen's refresh rate, not the graphics card, holds the frame rate.
+- After the mode was switched off, the log still showed NVIDIA's times, some of them broken (up to 5,057 ms). The game now reports NVIDIA's times only while it uses NVIDIA's mode.
+
 ### Not done yet
 
-- The fixes above have not run on Windows.
-- The frame rate loss in play with NVIDIA's mode, and the slow menu after frame generation, are not understood yet.
+- The menu with NVIDIA's driver holding it to 60 frames a second, after frame generation, has not been run again.
+- NVIDIA's sleep does not work reliably while the screen's refresh rate holds the frame rate. A frame rate limit just below the refresh rate may make it work every time. This needs a test, and the owner's decision on whether the game should set such a limit by itself.
 - AMD Anti-Lag has not run on any machine.
 - The other hardware tests in "Hardware tests" are still open.
 

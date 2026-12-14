@@ -116,6 +116,12 @@ game:
   spec asks. With frame generation, the presenter's presents also get the
   out-of-band present markers.
 
+NVIDIA's driver decides how long each sleep lasts. On the owner's PC, with
+the screen's 165 Hz refresh rate holding the frame rate, the driver slept
+in only about 40% of the measured seconds. While it slept, the delay until
+the present fell from 11.5 ms to 7.4 ms. While it did not, the delay was
+the same as with the mode off.
+
 The game does not use the names "NVIDIA Reflex" or "AMD Anti-Lag" in its
 menus, because the vendors' marks may need their approval.
 

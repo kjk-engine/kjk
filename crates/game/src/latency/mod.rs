@@ -334,9 +334,14 @@ fn support() -> DriverSupport {
     DriverSupport::default()
 }
 
+/// NVIDIA's own times, only while the game uses NVIDIA's mode. After the
+/// mode is turned off, the driver's reports hold old and broken times, such
+/// as several seconds from input to the end of the graphics card's work.
 fn driver_times() -> Option<(f32, f32)> {
     #[cfg(any(windows, target_os = "linux"))]
-    return vulkan::driver_times();
+    return (shared().method() == Method::NvLowLatency)
+        .then(vulkan::driver_times)
+        .flatten();
     #[cfg(not(any(windows, target_os = "linux")))]
     None
 }
