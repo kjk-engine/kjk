@@ -1,7 +1,7 @@
 //! Metadata contract between the simulation (`sim`) and combat modes such as
 //! `combat_rtwp`.
 //!
-//! `combat_api` depends only on `sim_core` and `rules`. It carries static mode
+//! `combat_api` depends only on `sim_core` and `rules`. It contains static mode
 //! descriptions, capabilities, component schemas, inputs, settings, and the
 //! immutable [`CombatModeRegistry`].
 

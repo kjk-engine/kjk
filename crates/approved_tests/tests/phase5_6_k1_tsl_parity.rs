@@ -1497,6 +1497,7 @@ fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
 
 #[test]
 fn determinism_save_load_and_live_mid_combat_switch() {
+    approved_tests::init_stage_plugins();
     let step_one =
         |world: &mut SimWorld, tick: &mut u64, last: &mut Snapshot, act: Option<Action>| {
             *tick += 1;

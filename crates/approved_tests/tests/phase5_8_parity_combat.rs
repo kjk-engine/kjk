@@ -27,6 +27,7 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 /// script picks.
 #[test]
 fn scene_fights_under_classic_ground_movement() {
+    approved_tests::init_stage_plugins();
     probed("scene", &sim::scene_probes::parity_combat(), 2);
 }
 

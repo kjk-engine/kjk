@@ -859,6 +859,7 @@ fn mod_nav_goals_persist_in_snapshot_and_keep_first_party_hash() {
 /// cancels the goal when Seat 1 presses manual movement.
 #[test]
 fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input() {
+    approved_tests::init_stage_plugins();
     let nav = Arc::new(NavMod {
         specs: vec![SimModeSpec {
             mod_index: 0,
@@ -1309,6 +1310,7 @@ mod classic_soak {
         .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices));
         let hooks: Arc<dyn ModHooks> = Arc::new(hooks);
 
+        approved_tests::init_stage_plugins();
         let (level, start) = sim::timing::crowd(6, true, 0);
         let level = level.with_combat_modes(classic_modes());
         let mut world =
@@ -1556,6 +1558,7 @@ mod classic_soak {
     ///   (32 B/entity) + wire delta bandwidth well within LAN budget.
     #[test]
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
+        approved_tests::init_stage_plugins();
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
         let (base_level, mut start) = sim::timing::crowd(6, true, 0);
         start.seats_held = 2;
@@ -1973,6 +1976,7 @@ mod classic_soak {
 /// / `has_los` never panics in `collision::Level::with_states`.
 #[test]
 fn sim_v7_door_states_match_collision_slots_on_sparse_module() {
+    approved_tests::init_stage_plugins();
     use sim::module::{ModuleData, ObjectKind, Opens, Spot};
 
     struct ProbeState {

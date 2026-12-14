@@ -67,6 +67,7 @@ impl Run {
     /// and 2 hostile Jedi, with the built-in Classic mode registered when
     /// `with_classic` is true.
     fn crowd(level: &Level, start: &Snapshot, with_classic: bool) -> Run {
+        approved_tests::init_stage_plugins();
         let level = if with_classic {
             level.clone().with_combat_modes(classic_registry())
         } else {
