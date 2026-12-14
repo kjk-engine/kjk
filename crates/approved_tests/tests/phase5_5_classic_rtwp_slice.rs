@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use combat_api::{CombatMode, ModeAnimDriver, ModeCaps, ModeInputKind};
+use combat_api::{ModeAnimDriver, ModeCaps, ModeInputKind};
 use fmt_odyssey::gui::{Control, Gui};
 use mod_abi::view::cursor_icon;
 #[cfg(feature = "rig")]
@@ -29,9 +29,7 @@ const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
 
 fn classic_registry() -> sim::CombatModeRegistry {
     let mut builder = sim::CombatModeRegistry::builder();
-    let _ = builder.register_builtin_with_rules(MOD_INDEX, |book| {
-        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-    });
+    let _ = builder.register_builtin(MOD_INDEX, combat_rtwp::description());
     builder.build()
 }
 

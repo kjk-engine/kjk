@@ -1201,12 +1201,10 @@ fn detailed_combat_log_formatting_via_session_formatter() {
 
 #[test]
 fn dual_k1_tsl_manifests_stock_huds_real_icons_and_gamepad_controls() {
-    use combat_api::CombatMode;
-
     let ui_dir = ui_data_dir();
 
     // 1. ClassicMode declares all 7+ autopause settings and K1/TSL HUD layouts.
-    let desc = combat_rtwp::ClassicMode::default().description();
+    let desc = combat_rtwp::description();
     assert_eq!(desc.id, MOD_ID);
     let keys: BTreeSet<&str> = desc.settings.iter().map(|s| s.key.as_str()).collect();
     for key in [
