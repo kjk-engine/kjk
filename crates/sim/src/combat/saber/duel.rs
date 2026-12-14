@@ -40,11 +40,7 @@ pub mod tap;
 use super::Move;
 use crate::wire::{DecodeError, Reader};
 
-pub use sim_world::saber::duel::{
-    Duel, Hold, LAST_HEALTH, can_hold, can_hold_with_rules, in_front, in_front_with_rules,
-    play_speed, play_speed_with_rules, runs_blocking, runs_blocking_with_rules, swing_speed,
-    swing_speed_with_rules, unblockable, window, window_with_rules,
-};
+pub use sim_world::saber::duel::{Duel, in_front, play_speed, swing_speed, unblockable};
 use sim_world::saber::duel::{FLAGS, NO_SWING, TIMES};
 pub use sim_world::saber::{DuelPace as Pace, SaberRules};
 

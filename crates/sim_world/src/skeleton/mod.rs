@@ -189,6 +189,7 @@ pub struct Blade {
 
 impl Blade {
     /// From a world bolt (`world`): the origin, the negative Y axis.
+    #[inline]
     pub fn of(bolt: &BoltMatrix, length: f32) -> Blade {
         let direction = bolt.axes[1].map(|v| -v);
         Blade {

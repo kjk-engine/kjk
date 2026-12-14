@@ -198,6 +198,7 @@ pub fn feat_swing(feat: u16, class: u8) -> Option<String> {
 
 impl Table {
     /// The `animations.2da` row of the clip named `name`.
+    #[inline]
     pub fn row(&self, name: &str) -> Option<u16> {
         self.rows.get(name).copied()
     }
@@ -238,6 +239,7 @@ impl Table {
     /// heavy repeater's 9, past `combatanimations.2da`'s `…8`: the Unknown
     /// World's dark way had a Sith trooper holding one struck [verify the
     /// executable's answer]).
+    #[inline]
     pub fn answer(&self, row: u16, answer: Answer, target: Side) -> Option<u16> {
         let class = target.class();
         let cell = self.answers.get(&row)?.cells.get(usize::from(class))?[answer as usize];
@@ -246,6 +248,7 @@ impl Table {
 
     /// When swing `row`'s blow lands (ms into it): its `hit1`; none for a
     /// row the table gives no moment (a gun's).
+    #[inline]
     pub fn hit_ms(&self, row: u16) -> Option<u16> {
         let ms = self.answers.get(&row)?.hit_ms;
         (ms != NONE).then_some(ms)

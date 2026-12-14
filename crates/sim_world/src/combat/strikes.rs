@@ -11,16 +11,6 @@ use crate::object::Strike;
 use crate::step::{BODY, humanoid_space_with_rules};
 use crate::world::{body, round_of};
 
-/// How far `strike`'s blows reach from the striker's centre to the target's
-/// in JA units.
-#[inline]
-pub fn reach_with_rules(strike: &Strike, personal_space: f32, book: &rules::RuleBook) -> f32 {
-    let hit = strike
-        .hit_distance
-        .min(book.creatures.beasts.max_hit_distance_m);
-    (personal_space + hit) / UNIT + motion::HALF_WIDTH
-}
-
 /// How far a beast's `strike` reaches in JA units from its personal space in
 /// metres.
 #[inline]
@@ -35,7 +25,10 @@ pub fn strike_reach_with_rules(
     personal_space: f32,
     book: &rules::RuleBook,
 ) -> f32 {
-    reach_with_rules(strike, personal_space, book)
+    let hit = strike
+        .hit_distance
+        .min(book.creatures.beasts.max_hit_distance_m);
+    (personal_space + hit) / UNIT + motion::HALF_WIDTH
 }
 
 /// How far a humanoid's punch reaches in JA units from its personal space in
@@ -48,7 +41,7 @@ pub fn punch_reach(personal_space: f32) -> f32 {
 /// [`punch_reach`] reading a live [`rules::RuleBook`].
 #[inline]
 pub fn punch_reach_with_rules(personal_space: f32, book: &rules::RuleBook) -> f32 {
-    reach_with_rules(
+    strike_reach_with_rules(
         &fists(0, book),
         humanoid_space_with_rules(personal_space, book),
         book,
@@ -129,7 +122,7 @@ pub fn baton_swing_with_rules(chain: u8, book: &rules::RuleBook) -> BatonSwing {
 
 /// When `anim`'s punch blow strikes in ms at normal speed.
 #[inline]
-pub fn punch_hit_ms_with_rules(anims: &AnimTable, anim: Anim, book: &rules::RuleBook) -> u16 {
+fn punch_hit_ms_with_rules(anims: &AnimTable, anim: Anim, book: &rules::RuleBook) -> u16 {
     let length = anims.get(anim).length_ms();
     let length = if length > 0 {
         length

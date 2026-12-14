@@ -3,7 +3,7 @@
 
 use collision::Contents;
 
-use crate::sabers::{power, throw};
+use crate::sabers::{duel_rules, meter, power, throw};
 use sim_world::combat::fighter::keep_out;
 use sim_world::input::{buttons, holds};
 use sim_world::math::{self, Vec3};
@@ -461,7 +461,7 @@ impl Step<'_, '_> {
             || roll_playing(self.ps, self.ps.legs.anim)
             || fighter.hp <= duel::LAST_HEALTH
             || self.cmd.buttons & others != 0;
-        let hold = duel::Hold {
+        let hold = duel_rules::Hold {
             blade: saber.thrown.is_none(),
             meter: duel::meter(fighter),
             on_ground: self.on_ground(),
@@ -473,7 +473,7 @@ impl Step<'_, '_> {
         let valid = arms.keyed
             && !(blade.saber && self.dark(arms))
             && self.cmd.holds & holds::BLOCK != 0
-            && duel::can_hold_with_rules(&hold, self.rules)
+            && duel_rules::can_hold_with_rules(&hold, self.rules)
             && (attack || !running || duel::runs_blocking_with_rules(hold.meter, self.rules));
         if valid && !arms.fighter.saber.on {
             self.light(arms);
@@ -495,12 +495,12 @@ impl Step<'_, '_> {
         let state = &mut arms.fighter.saber.duel;
         if pressed {
             let mut window = duel::standing_window_ms_with_rules(
-                duel::window_with_rules(self.rules),
+                duel_rules::window_with_rules(self.rules),
                 arms.kit.reflex,
                 self.rules,
             );
             if arms.targeted {
-                window = duel::aim_window_ms_with_rules(window, self.rules);
+                window = duel_rules::aim_window_ms_with_rules(window, self.rules);
             }
             state.perfect_until = now + window;
             state.aimed_at = now;
@@ -1675,7 +1675,7 @@ impl Step<'_, '_> {
             let cap = duel::cap_with_rules(arms.kit.level, self.rules);
             duel::started_with_rules(arms.fighter, current, next, cap, self.rules);
             if !arms.keyed {
-                duel::creature_blocked_with_rules(
+                meter::creature_blocked_with_rules(
                     arms.fighter,
                     style,
                     current,

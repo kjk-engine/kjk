@@ -318,41 +318,50 @@ impl SkeletonData {
     }
 
     /// The skeleton's own frames, without the lent ones.
+    #[inline]
     pub fn own_frame_count(&self) -> u32 {
         self.own_frames
     }
 
+    #[inline]
     pub fn bones(&self) -> &[Bone] {
         &self.parts.bones
     }
 
     /// The frames in all, the lent ones included.
+    #[inline]
     pub fn frame_count(&self) -> u32 {
         self.parts.frame_count
     }
 
+    #[inline]
     pub fn pool_len(&self) -> usize {
         self.parts.pool.len()
     }
 
+    #[inline]
     pub fn hands(&self) -> &[Tag; 2] {
         &self.parts.hands
     }
 
+    #[inline]
     pub fn sabers(&self) -> &[Saber] {
         &self.parts.sabers
     }
 
+    #[inline]
     pub fn saber_blade(&self, id: super::BladeId) -> Option<&SaberBlade> {
         self.parts.sabers.get(id.saber)?.blades.get(id.blade)
     }
 
     /// The bones a hand's bolt is evaluated from, root first.
+    #[inline]
     pub fn chain(&self, hand: super::Hand) -> &[u16] {
         &self.chains[hand as usize]
     }
 
     /// The `Motion` bone, if the skeleton has it.
+    #[inline]
     pub fn motion(&self) -> Option<u16> {
         self.parts.motion
     }
@@ -369,6 +378,7 @@ impl SkeletonData {
 
     /// A bone's compressed transform in a frame, as `key` reads it: frames
     /// outside the data read frame 0.
+    #[inline]
     pub fn transform(&self, frame: i32, bone: usize) -> [u16; 7] {
         *self.key(frame, bone)
     }

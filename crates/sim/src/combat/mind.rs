@@ -26,8 +26,6 @@ pub const SIGHT: f32 = rules::minds::looking::SIGHT;
 /// `ai.hands.pitch_share`), changing every `AIM_EVERY_MS`.
 pub const AIM_ERROR: f32 = hands::AIM_ERROR;
 pub const AIM_EVERY_MS: u64 = hands::AIM_EVERY_MS;
-/// It fires while its view is within this many degrees of its aim.
-pub const FIRE_CONE: f32 = hands::FIRE_CONE;
 /// A melee creature closes to this distance (units).
 pub const REACH: f32 = hands::REACH;
 /// A scene's fighter (one a conversation films) comes to a stop this far
@@ -69,18 +67,13 @@ pub fn look_at(target: &MotionState, attack: Attack) -> Vec3 {
     }
 }
 
-pub use sim_world::combat::ai::{blow_from_with_rules, dice, looking, turn, turned};
+use sim_world::combat::ai::hash;
+pub use sim_world::combat::ai::{FIRE_CONE, blow_from_with_rules, dice, looking, turn, turned};
 pub use sim_world::muzzle::aim;
 
 /// A number in [−1, 1] from `time_ms`'s window and `id`: the aim's wander.
 fn wander(time_ms: u64, id: SimId, salt: u64) -> f32 {
     hash(time_ms / AIM_EVERY_MS, id, salt)
-}
-
-/// A number in [−1, 1] from a window's number, `id` and `salt`
-/// (`rng::hashed`).
-fn hash(window: u64, id: SimId, salt: u64) -> f32 {
-    crate::rng::hashed(window, id.0, salt) * 2.0 - 1.0
 }
 
 /// How a creature attacks its target.

@@ -11,7 +11,7 @@ use sim::combat::fighter::Outcome;
 use sim::combat::sheet::Delivery;
 use sim::combat::pace::WALK_WITHIN;
 use sim::combat::saber::duel::exchange::{Guard, Took};
-use sim::combat::saber::duel::meter;
+use combat_action::sabers::meter;
 use sim::combat::saber::duel::tap::Tapped;
 use sim::combat::saber::moves::Move;
 use sim::combat::saber::throw::Flight;

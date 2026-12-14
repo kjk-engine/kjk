@@ -13256,11 +13256,12 @@ fn borrowed_clip_rigid_mesh_compatibility() {
 #[test]
 fn saber_combat_overhaul() {
     approved_tests::init_stage_plugins();
+    use combat_action::mind::pace;
     use combat_action::sabers::clash::{self, Fencer};
     use combat_action::sabers::defence;
     use combat_action::sabers::duel_rules::blade_in_front;
     use combat_action::sabers::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
-    use sim::combat::pace::{self, Tier};
+    use sim::combat::pace::Tier;
     use sim::combat::saber::{Blocked, Kit, Move, SaberState, Style};
     use sim::motion::MotionState;
     use sim::rng::SimRng;

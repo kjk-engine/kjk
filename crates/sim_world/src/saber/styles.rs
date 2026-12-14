@@ -68,6 +68,7 @@ impl StyleUnlocks {
         &self.entries
     }
 
+    #[inline]
     pub fn tier_for(&self, style: Style, feats: &Rows<8>) -> u8 {
         let mut best = 0u8;
         for entry in &self.entries {
@@ -85,6 +86,7 @@ impl StyleUnlocks {
         best
     }
 
+    #[inline]
     pub fn unlock_mask_for(&self, feats: &Rows<8>) -> u64 {
         let mut mask = 0u64;
         for (idx, entry) in self.entries.iter().take(MAX_STYLE_UNLOCKS).enumerate() {
@@ -128,6 +130,7 @@ impl StyleUnlocks {
             })
     }
 
+    #[inline]
     pub fn apply_entry(&self, index: usize, style: Style, unlock_mask: u64, out: &mut MoveMod) {
         if index >= MAX_STYLE_UNLOCKS || (unlock_mask & (1u64 << index)) == 0 {
             return;
@@ -261,10 +264,12 @@ pub struct Bound {
 }
 
 impl Bound {
+    #[inline]
     pub fn eval(&self, actor: &MoveActor, out: &mut MoveMod) {
         self.eval_with_unlock_mask(actor, u64::MAX, out);
     }
 
+    #[inline]
     pub fn eval_with_unlock_mask(&self, actor: &MoveActor, unlock_mask: u64, out: &mut MoveMod) {
         if let Some(bit) = self.unlock_bit
             && (unlock_mask & (1u64 << bit)) == 0

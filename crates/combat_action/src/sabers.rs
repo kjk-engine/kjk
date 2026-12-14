@@ -6,6 +6,7 @@ pub mod defence;
 pub(crate) mod duel;
 pub mod duel_rules;
 pub mod exchange;
+pub mod grace;
 pub mod kick;
 pub mod lock;
 pub mod meter;
@@ -37,7 +38,6 @@ use sim_world::math::{self, Vec3, scale};
 use sim_world::motion::{self, Anim, AnimTable, MotionState};
 use sim_world::muzzle as mind;
 use sim_world::saber::blades::{self, Slot, Sweep};
-use sim_world::saber::grace::{self, Held};
 use sim_world::saber::lock::Lock;
 use sim_world::saber::parries_held;
 use sim_world::saber::sweep::Swing;
@@ -55,6 +55,7 @@ use sim_world::{
 
 use self::clash::{Fencer, roll_between};
 use self::defence::{Against, Guard};
+use self::grace::Held;
 use self::lock::Stance;
 use self::posed::PosedActionExt as _;
 use self::sweep::{ContactActionExt as _, SwingActionExt as _};
@@ -63,6 +64,13 @@ use self::throw::ThrownActionExt as _;
 /// Registers `combat.sabers` into `StageSet(Stage::CombatSabers)`.
 pub(crate) fn register(schedule: &mut Schedule) {
     schedule.add_systems(sabers.in_set(StageSet(Stage::CombatSabers)));
+}
+
+/// Returns the unit vector from `a` to `b`, or `None` when both points coincide.
+#[inline]
+pub fn toward(a: Vec3, b: Vec3) -> Option<Vec3> {
+    let mut d = math::sub(b, a);
+    (math::normalize(&mut d) > 0.0).then_some(d)
 }
 
 /// How far a thrown saber's steering looks along its owner's view (units):
@@ -1095,7 +1103,7 @@ impl Step<'_> {
                     .min_by(|x, y| x.1.total_cmp(&y.1))
             };
             if let Some((object, fraction)) = struck.or_else(picked) {
-                let direction = blades::toward(segment.from, segment.to).unwrap_or([0.0; 3]);
+                let direction = toward(segment.from, segment.to).unwrap_or([0.0; 3]);
                 let (worth, point) = (segment.worth(fraction), segment.at(fraction));
                 self.men[a]
                     .f
@@ -2523,7 +2531,7 @@ fn cut(
         if walled(segment.from, point) {
             break;
         }
-        let direction = blades::toward(segment.from, segment.to).unwrap_or([0.0; 3]);
+        let direction = toward(segment.from, segment.to).unwrap_or([0.0; 3]);
         out.push((
             SimId(entity & !BODY),
             segment.worth(fraction),
