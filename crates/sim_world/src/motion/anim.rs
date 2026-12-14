@@ -1263,6 +1263,7 @@ impl MotionState {
 
 /// Sets animations on a body for one step: the lengths, and what the last
 /// snapshot showed each part playing (for the flip bits).
+#[derive(Clone, Copy)]
 pub struct Animator<'a> {
     pub table: &'a AnimTable,
     pub sent_legs: Anim,

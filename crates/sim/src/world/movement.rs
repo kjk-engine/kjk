@@ -1290,6 +1290,10 @@ pub(super) fn move_actors(
                     || (duels && mine_other.party && their_side.party)
             })
         };
+        let stage_plugins = level.0.stage_plugins();
+        let action_motion = stage_plugins
+            .iter()
+            .find_map(|plugin| plugin.action_motion());
         let mut arms = motion::Arms {
             fighter: &mut fighting.0,
             kit: &kit,
@@ -1312,6 +1316,7 @@ pub(super) fn move_actors(
                 components: Some(&*mod_components),
             },
             motion_out,
+            action: action_motion,
         };
         // A made box it stands in (made where it stood) holds it not: it
         // walks out of it.

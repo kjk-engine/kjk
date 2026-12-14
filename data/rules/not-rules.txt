@@ -516,7 +516,7 @@ crates/sim_world/src/motion.rs SABER_ON  # bit flag: a step's events
 crates/sim_world/src/motion.rs STEP  # bit flag: a step's events
 crates/sim/src/motion/mod.rs TOUCH_LIMIT  # a buffer's size: the most entities one step records as touched
 crates/sim_world/src/motion.rs USE_SPENT  # bit flag: motion_flags
-crates/sim/src/motion/saber.rs FROM_QUADRANT  # a table of moves: what a creature swings from each quadrant (game facts)
+crates/combat_action/src/motion/saber.rs FROM_QUADRANT  # a table of moves: what a creature swings from each quadrant (game facts)
 crates/sim/src/motion/slide.rs CLEAR  # the slide's slack along a plane; no playtester feels it
 crates/sim/src/motion/slide.rs PLANE_LIMIT  # the slide's bookkeeping: planes one sweep turns along
 crates/sim/src/motion/slide.rs PUSH_OFF  # a hair off a plane so the next trace does not graze it; no playtester feels it
