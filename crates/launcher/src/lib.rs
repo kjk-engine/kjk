@@ -10,6 +10,16 @@
 #[macro_use]
 extern crate kjk_game;
 
+#[cfg(all(
+    not(debug_assertions),
+    not(feature = "combat-action"),
+    not(feature = "combat-rtwp"),
+    not(feature = "editor_tools"),
+))]
+compile_error!(
+    "release builds of launcher require at least one combat feature (`combat-action` or `combat-rtwp`), unless `editor_tools` is enabled"
+);
+
 // The saber animation audit's frames and checks, public for the approved
 // test `anim_audit_checks`.
 pub mod anim_audit;
@@ -2030,24 +2040,12 @@ fn launch(
 
 /// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
 pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
-        as std::sync::Arc<dyn sim::StagePlugin>])
+    combat_builtin::stage_plugins()
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.
 pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
-    #[cfg(feature = "combat-rtwp")]
-    {
-        let mut builder = sim::CombatModeRegistry::builder();
-        let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
-            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-        });
-        builder.build()
-    }
-    #[cfg(not(feature = "combat-rtwp"))]
-    {
-        sim::CombatModeRegistry::new()
-    }
+    combat_builtin::combat_modes()
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
