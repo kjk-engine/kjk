@@ -394,12 +394,12 @@ pub(crate) fn run(
             mode
         } else if requested.eq_ignore_ascii_case("ja") {
             if saber_rules.is_none() {
-                kjk_game::settings::hold_saber_rules(sim::SaberRules::Ja);
+                kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::Ja);
             }
             "ja".to_string()
         } else if requested.eq_ignore_ascii_case("advanced") {
             if saber_rules.is_none() {
-                kjk_game::settings::hold_saber_rules(sim::SaberRules::DuelAdvanced);
+                kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::DuelAdvanced);
             }
             "advanced".to_string()
         } else {
