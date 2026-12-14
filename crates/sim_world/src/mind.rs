@@ -6,7 +6,9 @@ use sim_core::SimId;
 use crate::combat::ai::Mind;
 use crate::combat::fighter::Fighter;
 use crate::combat::missiles::Missile;
-use crate::combat::pace::{Arms, Dice, Keys, Pace, Reaction, Sight, Tier, Way};
+use crate::combat::pace::{Arms, Pace, Tier};
+#[cfg(feature = "probes")]
+use crate::combat::pace::{Dice, Keys, Reaction, Sight, Way};
 use crate::combat::sheet::Blaster;
 use crate::input::Command;
 use crate::math::Vec3;
@@ -52,9 +54,9 @@ impl PerchPlan {
 
 /// Snapshot of a target read by [`ActionMind`] pacing steps.
 #[derive(Debug, Clone, Copy)]
-pub struct TargetView {
+pub struct TargetView<'a> {
     pub id: SimId,
-    pub ps: MotionState,
+    pub ps: &'a MotionState,
     pub chest: Vec3,
     pub arms: Arms,
     pub target: Option<SimId>,
@@ -178,7 +180,7 @@ pub trait ActionMind: Send + Sync {
         me: SimId,
         ps: &MotionState,
         own: &OwnMind,
-        target: &TargetView,
+        target: &TargetView<'_>,
         blow_reach: Option<f32>,
         ranged_set: bool,
         now: u64,
@@ -193,7 +195,7 @@ pub trait ActionMind: Send + Sync {
         &self,
         mind: &mut Mind,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         spot: Vec3,
         now: u64,
         msec: u32,
@@ -208,7 +210,7 @@ pub trait ActionMind: Send + Sync {
         mind: &mut Mind,
         ps: &MotionState,
         own: &OwnMind,
-        target: &TargetView,
+        target: &TargetView<'_>,
         spot: Vec3,
         now: u64,
         msec: u32,
@@ -222,7 +224,7 @@ pub trait ActionMind: Send + Sync {
         &self,
         mind: &mut Mind,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         now: u64,
         msec: u32,
         nav: &dyn MindNav,
@@ -236,7 +238,7 @@ pub trait ActionMind: Send + Sync {
         mind: &mut Mind,
         me: SimId,
         ps: &MotionState,
-        target: &TargetView,
+        target: &TargetView<'_>,
         gun: GunSpec,
         now: u64,
         msec: u32,
@@ -253,7 +255,7 @@ pub trait ActionMind: Send + Sync {
         me: SimId,
         ps: &MotionState,
         own: &OwnMind,
-        target: &TargetView,
+        target: &TargetView<'_>,
         aloft: PerchPlan,
         now: u64,
         msec: u32,
@@ -262,12 +264,11 @@ pub trait ActionMind: Send + Sync {
         book: &::rules::RuleBook,
     ) -> Command;
 
-    /// Returns true when `target` is within blade reach of `ps`.
+    /// Returns true when a target at `target_ps` is within blade reach of `ps`.
     fn within_reach(
         &self,
         ps: &MotionState,
-        own: &OwnMind,
-        target: &TargetView,
+        target_ps: &MotionState,
         book: &::rules::RuleBook,
     ) -> bool;
 
@@ -278,7 +279,7 @@ pub trait ActionMind: Send + Sync {
         out_of_reach: bool,
         ps: &MotionState,
         own: &OwnMind,
-        target: Option<&TargetView>,
+        target_ps: Option<&MotionState>,
         now: u64,
         power_at: u64,
         book: &::rules::RuleBook,
@@ -302,7 +303,7 @@ pub trait ActionMind: Send + Sync {
         ps: &MotionState,
         command: &mut Command,
         me: SimId,
-        target: Option<&TargetView>,
+        target: Option<&TargetView<'_>>,
         saber_foe: Option<f32>,
         cap: u8,
         now: u64,
@@ -310,68 +311,86 @@ pub trait ActionMind: Send + Sync {
     );
 
     /// Runs the first half of a `Pace` think for trace runners and probes.
+    #[cfg(feature = "probes")]
     fn pace_decide(
         &self,
-        pace: &mut Pace,
-        sight: &Sight,
-        now: u64,
-        dice: &mut Dice,
-        clear: &dyn Fn(i8, i8) -> bool,
-        book: &::rules::RuleBook,
-    ) -> (Way, Reaction);
+        _pace: &mut Pace,
+        _sight: &Sight,
+        _now: u64,
+        _dice: &mut Dice,
+        _clear: &dyn Fn(i8, i8) -> bool,
+        _book: &::rules::RuleBook,
+    ) -> (Way, Reaction) {
+        unimplemented!("ActionMind::pace_decide requires combat_action/probes")
+    }
 
     /// Runs the second half of a `Pace` think for trace runners and probes.
+    #[cfg(feature = "probes")]
     #[allow(clippy::too_many_arguments)]
     fn pace_finish(
         &self,
-        pace: &mut Pace,
-        keys: Keys,
-        sight: &Sight,
-        reaction: Reaction,
-        now: u64,
-        dice: &mut Dice,
-        clear: &dyn Fn(i8, i8) -> bool,
-        turn: f32,
-        from_foe: f32,
-        book: &::rules::RuleBook,
-    ) -> Keys;
+        _pace: &mut Pace,
+        _keys: Keys,
+        _sight: &Sight,
+        _reaction: Reaction,
+        _now: u64,
+        _dice: &mut Dice,
+        _clear: &dyn Fn(i8, i8) -> bool,
+        _turn: f32,
+        _from_foe: f32,
+        _book: &::rules::RuleBook,
+    ) -> Keys {
+        unimplemented!("ActionMind::pace_finish requires combat_action/probes")
+    }
 
     /// Returns true when a deflectable bolt from `shooter` is headed at `at`.
+    #[cfg(feature = "probes")]
     fn bolt_headed_at(
         &self,
-        missiles: &[Missile],
-        shooter: SimId,
-        now: u64,
-        at: Vec3,
-        book: &::rules::RuleBook,
-    ) -> bool;
+        _missiles: &[Missile],
+        _shooter: SimId,
+        _now: u64,
+        _at: Vec3,
+        _book: &::rules::RuleBook,
+    ) -> bool {
+        unimplemented!("ActionMind::bolt_headed_at requires combat_action/probes")
+    }
 
     /// Returns the swing chain limit for `tier` when `pressing` a tired target.
-    fn chain_limit(&self, tier: Tier, pressing: bool, book: &::rules::RuleBook) -> u8;
+    #[cfg(feature = "probes")]
+    fn chain_limit(&self, _tier: Tier, _pressing: bool, _book: &::rules::RuleBook) -> u8 {
+        unimplemented!("ActionMind::chain_limit requires combat_action/probes")
+    }
 
     /// Returns true when a gunner at `(origin, eye_height)` has a clear eye and
     /// muzzle path to `chest`.
+    #[cfg(feature = "probes")]
     #[allow(clippy::too_many_arguments)]
     fn shot_clear(
         &self,
-        nav: &dyn MindNav,
-        origin: Vec3,
-        eye_height: f32,
-        chest: Vec3,
-        blaster: Blaster,
-        pair: bool,
-        book: &::rules::RuleBook,
-    ) -> bool;
+        _nav: &dyn MindNav,
+        _origin: Vec3,
+        _eye_height: f32,
+        _chest: Vec3,
+        _blaster: Blaster,
+        _pair: bool,
+        _book: &::rules::RuleBook,
+    ) -> bool {
+        unimplemented!("ActionMind::shot_clear requires combat_action/probes")
+    }
 
     /// Finds a repositioning combat spot for a gunner at `ps` against `target`.
+    #[cfg(feature = "probes")]
     #[allow(clippy::too_many_arguments)]
     fn spot_for(
         &self,
-        nav: &dyn MindNav,
-        ps: &MotionState,
-        target: &TargetView,
-        clear: &dyn Fn(Vec3) -> bool,
-        others: &[Vec3],
-        book: &::rules::RuleBook,
-    ) -> Option<Vec3>;
+        _nav: &dyn MindNav,
+        _ps: &MotionState,
+        _target: &TargetView<'_>,
+        _clear: &dyn Fn(Vec3) -> bool,
+        _others: &[Vec3],
+        _book: &::rules::RuleBook,
+    ) -> Option<Vec3> {
+        unimplemented!("ActionMind::spot_for requires combat_action/probes")
+    }
 }

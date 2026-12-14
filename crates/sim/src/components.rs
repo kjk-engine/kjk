@@ -1453,10 +1453,15 @@ impl ModComponentTables {
             {
                 continue;
             }
-            for (entity, bytes) in table {
-                out.push(desc.mod_index, *entity, desc.local_index, bytes.as_slice());
-            }
+            out.push_table(
+                desc.mod_index,
+                desc.local_index,
+                table
+                    .iter()
+                    .map(|(entity, bytes)| (*entity, bytes.as_slice())),
+            );
         }
+        out.finish();
     }
 
     /// Returns true if `entity` holds any row in an `AllPeers` component table

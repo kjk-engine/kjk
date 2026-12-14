@@ -163,10 +163,10 @@ impl Seen {
         }
     }
 
-    fn target_view(&self) -> TargetView {
+    fn target_view(&self) -> TargetView<'_> {
         TargetView {
             id: self.id,
-            ps: self.ps,
+            ps: &self.ps,
             chest: self.chest(),
             arms: self.arms,
             target: self.target,
@@ -424,6 +424,15 @@ fn pick(window: u64, id: SimId, salt: u64) -> f32 {
     crate::rng::hashed(window, id.0, salt.wrapping_mul(0x94D0_49BB_1331_11EB))
 }
 
+/// Returns true when `fighter` has a charge, a windup, or an active charge flag
+/// that [`ActionMind::mark_charge`] must update or clear.
+#[inline]
+fn has_charge_mark(fighter: &crate::combat::Fighter) -> bool {
+    fighter.mind.pace.charge != pace::Charge::None
+        || fighter.saber.duel.windup_until != 0
+        || fighter.saber.duel.charging
+}
+
 /// The think system (see the module documentation).
 #[allow(clippy::type_complexity)]
 pub(super) fn think(
@@ -460,10 +469,11 @@ pub(super) fn think(
         Res<super::Inputs>,
         Res<super::Personas>,
     ),
-    (objects, placed, bolts): (
+    (objects, placed, bolts, mut missiles_buf): (
         Query<&Object>,
         Query<(&Id, &super::Placed), Without<Player>>,
         Query<&super::Bolt>,
+        Local<Vec<crate::combat::Missile>>,
     ),
     mut actors: Query<(
         &Id,
@@ -1202,7 +1212,7 @@ pub(super) fn think(
     minds.sort_by_key(|(id, ..)| id.0);
     let stage_plugins = level.0.stage_plugins();
     let action_mind = stage_plugins.iter().find_map(|plugin| plugin.action_mind());
-    let missiles: Vec<crate::combat::Missile> = bolts.iter().map(|bolt| bolt.0).collect();
+    let mut missiles_ready = false;
     // The grenades the minds queue this step, by thrower and row. `seen`
     // was taken before the step, so a companion that looks later in the
     // same step counts these as about to be thrown too.
@@ -1216,7 +1226,9 @@ pub(super) fn think(
         // KOTOR's companions are knocked out, not killed: a party member at
         // 0 HP is downed and gets up when the fight is over (`falls`).
         if !fighter.alive() {
-            if let Some(action) = action_mind {
+            if has_charge_mark(fighter)
+                && let Some(action) = action_mind
+            {
                 action.mark_charge(fighter, id.0, now, None, rulebook);
             }
             continue;
@@ -1244,7 +1256,9 @@ pub(super) fn think(
             if let Some(walker) = fighter.mind.walker.as_mut() {
                 walker.pause_stall(now);
             }
-            if let Some(action) = action_mind {
+            if has_charge_mark(fighter)
+                && let Some(action) = action_mind
+            {
                 action.mark_charge(fighter, id.0, now, None, rulebook);
             }
             fighter.last_command = idle;
@@ -1751,6 +1765,7 @@ pub(super) fn think(
         let mut decides = None;
         let mut paced_fight = false;
         let mut out_of_reach = false;
+        let mut target_view: Option<TargetView<'_>> = None;
         let mut command = match mind.task {
             _ if let Some(ref goal) = scripted => {
                 let waits = crate::script::actions::walks_to_doors(
@@ -1804,7 +1819,7 @@ pub(super) fn think(
                 out
             }
             Task::Engage => {
-                let entry = target.expect("engaging a target");
+                let entry = target.as_ref().expect("engaging a target");
                 let weapon = in_hand;
                 // A gun's reach in units (none known: as far as it sees).
                 let reach = weapon.delivery.ranged().then(|| match weapon.reach_m {
@@ -1847,12 +1862,17 @@ pub(super) fn think(
                     doors: &combat_ways,
                     book: rulebook,
                 };
-                let target_view = entry.target_view();
+                if action_mind.is_some() {
+                    target_view = Some(entry.target_view());
+                }
                 // A target off the walkable floor: it strikes up at it, jumps
                 // onto its perch, pushes it off, shoots it or hides.
                 let aloft = if kotor {
                     PerchPlan::Floor
                 } else if let Some(action) = action_mind {
+                    let view = target_view
+                        .as_ref()
+                        .expect("built when action_mind is Some");
                     let ranged_set = level.0.scripts().is_some_and(|library| {
                         scripts.state.ranged_in_second_set(library.items(), id.0.0)
                     });
@@ -1865,7 +1885,7 @@ pub(super) fn think(
                         id.0,
                         ps,
                         &own,
-                        &target_view,
+                        view,
                         blow_reach,
                         ranged_set,
                         now,
@@ -1879,37 +1899,31 @@ pub(super) fn think(
                 out_of_reach = aloft.out_of_reach();
                 let mut command = match (aloft, reach, weapon.delivery) {
                     (PerchPlan::Jump(spot), ..) => action_mind.map_or(idle, |action| {
-                        action.perch_jump(
-                            mind,
-                            ps,
-                            &target_view,
-                            spot,
-                            now,
-                            clock.msec,
-                            &nav,
-                            rulebook,
-                        )
+                        let view = target_view
+                            .as_ref()
+                            .expect("built when action_mind is Some");
+                        action.perch_jump(mind, ps, view, spot, now, clock.msec, &nav, rulebook)
                     }),
                     (PerchPlan::Push(spot), ..) => action_mind.map_or(idle, |action| {
-                        action.perch_push(
-                            mind,
-                            ps,
-                            &own,
-                            &target_view,
-                            spot,
-                            now,
-                            clock.msec,
-                            &nav,
-                            rulebook,
-                        )
+                        let view = target_view
+                            .as_ref()
+                            .expect("built when action_mind is Some");
+                        action
+                            .perch_push(mind, ps, &own, view, spot, now, clock.msec, &nav, rulebook)
                     }),
                     (PerchPlan::Hide, ..) => action_mind.map_or(idle, |action| {
-                        action.perch_hide(mind, ps, &target_view, now, clock.msec, &nav, rulebook)
+                        let view = target_view
+                            .as_ref()
+                            .expect("built when action_mind is Some");
+                        action.perch_hide(mind, ps, view, now, clock.msec, &nav, rulebook)
                     }),
                     // A scene's gunner fires its script's shots (below).
                     (_, Some(_), _) if passive => idle,
                     (_, Some(reach), Delivery::Blaster(blaster)) => {
                         if let Some(action) = action_mind {
+                            let view = target_view
+                                .as_ref()
+                                .expect("built when action_mind is Some");
                             let gun = GunSpec {
                                 reach,
                                 blaster,
@@ -1923,16 +1937,7 @@ pub(super) fn think(
                                 .map(|other| other.ps.origin)
                                 .collect();
                             action.shoot(
-                                mind,
-                                id.0,
-                                ps,
-                                &target_view,
-                                gun,
-                                now,
-                                clock.msec,
-                                &others,
-                                &nav,
-                                rulebook,
+                                mind, id.0, ps, view, gun, now, clock.msec, &others, &nav, rulebook,
                             )
                         } else {
                             idle
@@ -1940,16 +1945,24 @@ pub(super) fn think(
                     }
                     _ if paced_fight => {
                         let action = action_mind.expect("checked above");
+                        let view = target_view
+                            .as_ref()
+                            .expect("built when action_mind is Some");
+                        if !missiles_ready {
+                            missiles_buf.clear();
+                            missiles_buf.extend(bolts.iter().map(|bolt| bolt.0));
+                            missiles_ready = true;
+                        }
                         let command = action.fight(
                             mind,
                             id.0,
                             ps,
                             &own,
-                            &target_view,
+                            view,
                             aloft,
                             now,
                             clock.msec,
-                            &missiles,
+                            &missiles_buf,
                             &nav,
                             rulebook,
                         );
@@ -1961,7 +1974,7 @@ pub(super) fn think(
                             mind,
                             id.0,
                             ps,
-                            (&entry, aloft.stand_at()),
+                            (entry, aloft.stand_at()),
                             (
                                 close,
                                 scene_stop_with_rules(
@@ -1976,7 +1989,7 @@ pub(super) fn think(
                             &combat_ways,
                             rulebook,
                         ),
-                        &entry,
+                        entry,
                         ps.origin,
                         unarmed && !beast && !kotor && grab_ready,
                     ),
@@ -2014,7 +2027,7 @@ pub(super) fn think(
                         begin_round(
                             id.0,
                             (me_side, feat, swung_at),
-                            &entry,
+                            entry,
                             strikes,
                             (now, level.0.game()),
                             library.rounds(),
@@ -2027,7 +2040,7 @@ pub(super) fn think(
                 if passive {
                     // A gunner's: its decided shots (below).
                     if weapon.delivery.ranged() {
-                        decides = Some(entry);
+                        decides = Some(*entry);
                     } else if reach.is_some() {
                         let aim = (entry.id, entry.chest());
                         command = scene_attack(id.0, ps, aim, &[], None, now, clock.msec, rulebook);
@@ -2479,7 +2492,7 @@ pub(super) fn think(
             );
         }
         // A Force Push its mind starts itself (`Pace::request_push`, or to push
-        // a target off its perch, `perch::push`), when
+        // a target off its perch, `ActionMind::perch_push`), when
         // its script's talent started no power this step.
         let waits = fighter.mind.pace.take_push_waits();
         if fighter.mind.pace.take_push() && command.buttons & buttons::FORCE_POWER == 0 {
@@ -2569,13 +2582,13 @@ pub(super) fn think(
                     })
                     .map(|entry| distance(&entry.ps))
                     .min_by(f32::total_cmp);
-                let target_view = target.as_ref().map(Seen::target_view);
+                let fence_target = target_view.or_else(|| target.as_ref().map(Seen::target_view));
                 action.fence(
                     fighter,
                     ps,
                     &mut command,
                     id.0,
-                    target_view.as_ref(),
+                    fence_target.as_ref(),
                     saber_foe,
                     cap,
                     now,
@@ -2586,7 +2599,9 @@ pub(super) fn think(
             }
         } else {
             fighter.saber.duel.stance = false;
-            if let Some(action) = action_mind {
+            if has_charge_mark(fighter)
+                && let Some(action) = action_mind
+            {
                 action.mark_charge(fighter, id.0, now, None, rulebook);
             }
         }
@@ -3003,9 +3018,9 @@ fn run_chooser(
             ctx.book,
         ),
         target: ctx.target.map(|entry| {
-            let in_reach = ctx.action_mind.is_some_and(|action| {
-                action.within_reach(ctx.ps, ctx.own, &entry.target_view(), ctx.book)
-            });
+            let in_reach = ctx
+                .action_mind
+                .is_some_and(|action| action.within_reach(ctx.ps, &entry.ps, ctx.book));
             choices::target(entry, in_reach, ctx.seen, me_id, ctx.hostile, &ally)
         }),
     };
@@ -3275,12 +3290,11 @@ fn waited_for(
     let Some(action) = action_mind else {
         return true;
     };
-    let target_view = target.map(Seen::target_view);
     action.power_waited(
         out_of_reach,
         ps,
         own,
-        target_view.as_ref(),
+        target.map(|entry| &entry.ps),
         now,
         power_at,
         book,

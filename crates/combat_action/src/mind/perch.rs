@@ -6,7 +6,6 @@
 
 use sim_core::SimId;
 use sim_world::combat::ai::{self, Mind};
-use sim_world::combat::pace::Reach;
 use sim_world::input::{Command, buttons};
 use sim_world::math::{self, Vec3};
 use sim_world::mind::{MindNav, OwnMind, PerchPlan as Plan, TargetView};
@@ -15,7 +14,7 @@ use sim_world::muzzle::{aim, eye};
 use sim_world::step::BODY;
 use sim_world::walk;
 
-use super::pace::{self, PaceActionExt as _};
+use super::pace::{self, PaceActionExt as _, Reach};
 
 /// What a creature reads of itself when it plans against a perched target.
 pub(super) struct Facts {
@@ -34,7 +33,7 @@ fn on_prop(ps: &MotionState) -> bool {
 fn perched(
     nav: &dyn MindNav,
     from: &MotionState,
-    target: &TargetView,
+    target: &TargetView<'_>,
     book: &rules::RuleBook,
 ) -> Option<bool> {
     match target.ps.ground? {
@@ -51,7 +50,12 @@ fn perched(
 
 /// Whether the fighter at `ps` stands up on the perch itself within a plain
 /// jump's height of its target.
-fn atop(nav: &dyn MindNav, ps: &MotionState, target: &TargetView, book: &rules::RuleBook) -> bool {
+fn atop(
+    nav: &dyn MindNav,
+    ps: &MotionState,
+    target: &TargetView<'_>,
+    book: &rules::RuleBook,
+) -> bool {
     let up = on_prop(ps) || (ps.ground.is_some() && !nav.on_mesh(ps.origin));
     up && (target.ps.origin[2] - ps.origin[2]).abs() <= book.ai.duelling.reach.jump_rise
 }
@@ -60,7 +64,7 @@ fn atop(nav: &dyn MindNav, ps: &MotionState, target: &TargetView, book: &rules::
 #[allow(clippy::too_many_arguments)]
 pub(super) fn plan(
     (mind, me): (&mut Mind, SimId),
-    (ps, own, target): (&MotionState, &OwnMind, &TargetView),
+    (ps, own, target): (&MotionState, &OwnMind, &TargetView<'_>),
     facts: &Facts,
     now: u64,
     swaps: &mut Vec<SimId>,
@@ -94,7 +98,7 @@ pub(super) fn plan(
 
 fn perch_plan(
     (mind, me): (&mut Mind, SimId),
-    (ps, own, target): (&MotionState, &OwnMind, &TargetView),
+    (ps, own, target): (&MotionState, &OwnMind, &TargetView<'_>),
     facts: &Facts,
     (now, swaps): (u64, &mut Vec<SimId>),
     nav: &dyn MindNav,
@@ -145,8 +149,8 @@ fn perch_plan(
 }
 
 /// A command that only faces `target`.
-fn face(ps: &MotionState, target: &TargetView, msec: u32, book: &rules::RuleBook) -> Command {
-    let at = aim(eye(ps), eye(&target.ps));
+fn face(ps: &MotionState, target: &TargetView<'_>, msec: u32, book: &rules::RuleBook) -> Command {
+    let at = aim(eye(ps), eye(target.ps));
     let (pitch, yaw) = ai::turned(ps, at, book.ai.tempo.turn_rate, msec);
     ai::looking(ps, pitch, yaw)
 }
@@ -187,7 +191,7 @@ const RUN_UP: f32 = 2.5;
 
 /// A creature that jumps at the perch at `spot`.
 pub(super) fn jump(
-    (mind, ps, target): (&mut Mind, &MotionState, &TargetView),
+    (mind, ps, target): (&mut Mind, &MotionState, &TargetView<'_>),
     spot: Vec3,
     (now, msec): (u64, u32),
     nav: &dyn MindNav,
@@ -247,7 +251,7 @@ pub(super) fn jump(
 /// A creature walking toward the spot below its target's perch pushes the
 /// target off it.
 pub(super) fn push(
-    (mind, ps, own, target): (&mut Mind, &MotionState, &OwnMind, &TargetView),
+    (mind, ps, own, target): (&mut Mind, &MotionState, &OwnMind, &TargetView<'_>),
     spot: Vec3,
     (now, msec): (u64, u32),
     nav: &dyn MindNav,
@@ -261,7 +265,7 @@ pub(super) fn push(
         route_to(mind, ps, spot, (now, msec), nav, book)
     };
     command.angles[0] = face(ps, target, msec, book).angles[0];
-    let at = aim(eye(ps), eye(&target.ps));
+    let at = aim(eye(ps), eye(target.ps));
     let facing = book.minds.powers.throw_facing;
     let aligned =
         ai::turn(at.1, ps.view[1]).abs() <= facing && ai::turn(at.0, ps.view[0]).abs() <= facing;
@@ -269,7 +273,7 @@ pub(super) fn push(
     let in_reach = own
         .push_reach
         .is_some_and(|reach| dist <= if arrived { reach } else { 0.5 * reach });
-    let clear = arrived || nav.sees_static(eye(ps), eye(&target.ps));
+    let clear = arrived || nav.sees_static(eye(ps), eye(target.ps));
     if clear && aligned && in_reach && now >= mind.pace.power_at {
         mind.pace.push_now = true;
         mind.pace.push_waits = true;
@@ -279,7 +283,7 @@ pub(super) fn push(
 
 /// A creature that hides from an unreachable perched target.
 pub(super) fn hide(
-    (mind, ps, target): (&mut Mind, &MotionState, &TargetView),
+    (mind, ps, target): (&mut Mind, &MotionState, &TargetView<'_>),
     (now, msec): (u64, u32),
     nav: &dyn MindNav,
     choose: &dyn Fn() -> Option<Vec3>,
