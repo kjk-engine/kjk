@@ -657,7 +657,7 @@ fn gather(
                 .iter()
                 .position(|&b| b == i)
                 .map_or(1.0, |k| beam_maps.glow[k]);
-            if glow <= 0.0 {
+            if light.air * glow <= 0.0 {
                 continue;
             }
             let pos = light.position_radius.truncate();
@@ -673,7 +673,7 @@ fn gather(
                 &tuning,
                 pos,
                 light.position_radius.w,
-                light.colour * glow,
+                light.colour * light.air * glow,
                 light.aim,
                 light.way,
             ) {
