@@ -38,6 +38,10 @@ impl StagePlugin for CombatActionPlugin {
         Some(&motion::ActionMotionDriver)
     }
 
+    fn action_mind(&self) -> Option<&dyn sim_world::ActionMind> {
+        Some(&mind::ActionMindDriver)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn strike_block(
         &self,

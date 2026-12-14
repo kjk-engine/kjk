@@ -6,9 +6,7 @@
 use super::movement::Gen;
 use super::record::{Record, Trace};
 use super::scenario::{Scenario, float, int, pairs};
-use crate::combat::pace::{
-    self, Arms as FoeArms, Dice, Keys, Pace, PaceSimExt as _, PaceWire as _, Sight, Tier,
-};
+use crate::combat::pace::{self, Arms as FoeArms, Dice, Keys, Pace, PaceWire as _, Sight, Tier};
 use crate::snapshot::SimId;
 use crate::wire::{Reader, Writer};
 
@@ -316,12 +314,18 @@ fn duel(
             let bit = (f.signum() + 1) * 3 + (r.signum() + 1);
             mask & (1 << bit) != 0
         };
+        let stage_plugins = crate::default_stage_plugins();
+        let action_mind = stage_plugins
+            .iter()
+            .find_map(|plugin| plugin.action_mind())
+            .ok_or_else(|| "no ActionMind stage plugin registered".to_string())?;
         let mut dice = Dice::new(now, id);
         let mut r = Record::new(first + k, "think");
         r.i("now", now).i("id", id.0).i("mask", mask & 0x1ff);
         sight_fields(&mut r, &s);
         r.d("before", &pace);
-        let (way, reaction) = pace.decide(&s, now, &mut dice, &clear);
+        let (way, reaction) =
+            action_mind.pace_decide(&mut pace, &s, now, &mut dice, &clear, &rules::DEFAULTS);
         let mut keys = match way {
             pace::Way::Advance => Keys {
                 forward: 127,
@@ -347,7 +351,18 @@ fn duel(
         }
         let (turn, from_foe) = (g.range(-90.0, 90.0), g.pick(&[-1.0, 1.0, 0.0]));
         r.d("way", &way).d("keys_in", &keys);
-        let keys = pace.finish(keys, &s, reaction, now, &mut dice, &clear, turn, from_foe);
+        let keys = action_mind.pace_finish(
+            &mut pace,
+            keys,
+            &s,
+            reaction,
+            now,
+            &mut dice,
+            &clear,
+            turn,
+            from_foe,
+            &rules::DEFAULTS,
+        );
         r.f("turn", turn)
             .f("from_foe", from_foe)
             .d("keys", &keys)
