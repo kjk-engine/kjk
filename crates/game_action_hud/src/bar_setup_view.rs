@@ -143,7 +143,7 @@ fn view(
 /// Fills the view-model's bar setup while the screen is open, for the party
 /// member the menu shows. The dump's `bar_setup` fact holds what it shows.
 #[allow(clippy::type_complexity)]
-fn show(
+pub(crate) fn show(
     ui: Option<ResMut<Ui>>,
     (presented, own, swap, picking): (
         Option<Res<PresentedSnapshot>>,

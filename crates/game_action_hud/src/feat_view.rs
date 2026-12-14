@@ -11,8 +11,8 @@ use sim::combat::picks::{Picks, Shown};
 use sim::notice::Notice;
 
 use kjk_game::hud_api::{
-    Actions, BarUse, HudEventsDispatched, KeyAction, Outgoing, OwnSeat, PresentedSnapshot,
-    ReplyInput, SceneSwap, Showing, Ui, body_sheet, input_busy, words,
+    Actions, BarUse, HudEventsDispatched, KeyAction, MovieShowing as Showing, Outgoing, OwnSeat,
+    PresentedSnapshot, ReplyInput, SceneSwap, Ui, body_sheet, input_busy, words,
 };
 
 use crate::pick_view::{LabelOn, Picking};

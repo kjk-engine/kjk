@@ -6,11 +6,15 @@
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    OwnFire, PlayViewDrawn, PresentedSnapshot, SceneSwap, TargetViewUpdated, Ui, UiFloated,
-    photo_mode_off, sheet as cast_sheet, weapon as cast_weapon,
+    ActiveModeCapabilities, OwnFire, PlayViewDrawn, ReticleInput, TargetViewUpdated, Ui, UiFloated,
+    photo_mode_off,
 };
+#[cfg(feature = "probes")]
+use kjk_game::hud_api::{sheet as cast_sheet, weapon as cast_weapon};
+#[cfg(feature = "probes")]
 use sim::combat::Delivery;
 use sim::combat::sheet::Blaster;
+#[cfg(feature = "probes")]
 use sim::{EntityState, Instances};
 use ui::screens::hud::Family;
 use ui::vm::ReticleView;
@@ -33,21 +37,19 @@ impl Plugin for ReticleViewPlugin {
     }
 }
 
-/// Computes the raw blaster spread crosshair from the inputs written by `play_view`.
-fn compute(
-    presented: Option<Res<PresentedSnapshot>>,
-    swap: Option<Res<SceneSwap>>,
-    fire: Option<ResMut<OwnFire>>,
-) {
-    let (Some(presented), Some(swap), Some(mut fire)) = (presented, swap, fire) else {
+/// Computes the raw blaster spread crosshair from the compact inputs written by `play_view`.
+fn compute(modes: Option<Res<ActiveModeCapabilities>>, fire: Option<ResMut<OwnFire>>) {
+    let Some(mut fire) = fire else {
         return;
     };
-    let Some((own, ms, fov)) = fire.reticle_input.as_ref() else {
+    if modes
+        .as_deref()
+        .is_some_and(|modes| modes.has(sim::hooks::ModeCaps::FREE_CURSOR))
+    {
         fire.reticle = None;
         return;
-    };
-    let objects = Instances::in_snapshot(&swap.level, presented.0.current());
-    fire.reticle = of(own, &objects, *ms, *fov);
+    }
+    fire.reticle = fire.reticle_input.and_then(of_input);
 }
 
 /// Eases the shown blaster reticle spread after `target_view::target` decides
@@ -89,8 +91,23 @@ pub fn ease(shown: f32, target: f32, dt_ms: f32) -> f32 {
     }
 }
 
+/// What the own crosshair shows from compact [`ReticleInput`], before easing.
+fn of_input(input: ReticleInput) -> Option<ReticleView> {
+    if input.blaster == Blaster::Disruptor && input.shooting.steadying {
+        return None;
+    }
+    let cone =
+        sim::combat::bloom::shot_cone(&input.ps, &input.shooting, input.blaster, input.now_ms);
+    Some(ReticleView {
+        family: family_of(input.blaster),
+        cone,
+        fov: input.fov,
+    })
+}
+
 /// Whether `fighter`'s gun is out to shoot at `now`: alive, and the gun
 /// neither holstered nor lowered out of a fight (`Fighter::weapon_away`).
+#[cfg(feature = "probes")]
 pub fn drawn(fighter: &sim::combat::Fighter, now: u64) -> bool {
     fighter.alive() && !fighter.weapon_away(now)
 }
@@ -101,21 +118,23 @@ pub fn drawn(fighter: &sim::combat::Fighter, now: u64) -> bool {
 /// when steadying a disruptor's Sniper Shot (its scope shows the dot alone).
 /// The HUD then draws the round dot, as the Reticle options say
 /// (`target_view`).
+#[cfg(feature = "probes")]
 pub fn of(own: &EntityState, objects: &Instances, own_ms: f64, fov: f32) -> Option<ReticleView> {
     let ps = own.player?;
-    let now = own_ms.max(0.0) as u64;
-    let shooting = own.fighter.filter(|fighter| drawn(fighter, now))?.shooting;
+    let now_ms = own_ms.max(0.0) as u64;
+    let shooting = own
+        .fighter
+        .filter(|fighter| drawn(fighter, now_ms))?
+        .shooting;
     let blaster = match cast_weapon(own, objects).delivery {
         Delivery::Blaster(blaster) => blaster,
         _ => cast_sheet(own, objects).hybrid_offhand_blaster()?.1,
     };
-    if blaster == Blaster::Disruptor && shooting.steadying {
-        return None;
-    }
-    let cone = sim::combat::bloom::shot_cone(&ps, &shooting, blaster, now);
-    Some(ReticleView {
-        family: family_of(blaster),
-        cone,
+    of_input(ReticleInput {
+        ps,
+        shooting,
+        blaster,
+        now_ms,
         fov,
     })
 }
