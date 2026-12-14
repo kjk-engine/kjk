@@ -134,7 +134,7 @@ const TURN_SETTLE_MS: u64 = 400;
 /// is how long the camera stays put where it should be once the turn has
 /// ended (ms, `SNAP_AFTER_MS`, `play_view::View::snap_camera`).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct LookTurn(pub Option<Turning>, pub f32);
+pub struct LookTurn(pub Option<Turning>, pub f32);
 
 /// How long after a turn onto an object stepped to the camera keeps going
 /// straight to where it should be (ms, `LookTurn`), so that its chase and
@@ -143,7 +143,7 @@ pub(crate) const SNAP_AFTER_MS: f32 = 300.0;
 
 /// A turn under way (`LookTurn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Turning {
+pub struct Turning {
     /// The whole turn (degrees, as `pad::Actions::turn` takes them: x to
     /// the right, y down).
     pub total: Vec2,
@@ -190,7 +190,7 @@ const HALF_TURN_MS: f32 = 250.0;
 
 /// How long the view takes to make `turn` (degrees across and down,
 /// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
-pub(crate) fn turn_ms(turn: Vec2) -> f32 {
+pub fn turn_ms(turn: Vec2) -> f32 {
     turn.length() / 180.0 * HALF_TURN_MS
 }
 
@@ -206,7 +206,7 @@ const AIM_PASSES: usize = 4;
 /// where the camera will stand when it ends, worked out again from each
 /// aim (`AIM_PASSES`), so that one turn lands on the object, with no
 /// correction after it. Without a pivot it is aimed from the camera.
-pub(crate) fn camera_turn(
+pub fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -967,7 +967,7 @@ pub(crate) fn project(
         Res<DumpDue>,
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
@@ -988,7 +988,7 @@ pub(crate) fn project(
     let since_swap = match (*swap_seen, swaps) {
         (Some((seen, ms)), Some(swaps)) if seen == swaps => ms + dt_ms,
         (Some(_), Some(_)) => 0.0,
-        _ => crate::lock_on::PULSE_MS,
+        _ => crate::hud_api::LOCK_PULSE_MS,
     };
     *swap_seen = swaps.map(|swaps| (swaps, since_swap));
     // The point the camera swings round as the view turns: the own body's
@@ -1018,7 +1018,7 @@ pub(crate) fn project(
     // on enemies" says, centred on the lock point (`lock_on`).
     let lock_point = lock
         .as_deref()
-        .filter(|lock| lock.object().is_some() && lock.object() == targeted.object)
+        .filter(|lock| lock.object.is_some() && lock.object == targeted.object)
         .and_then(|lock| lock.point);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
@@ -1129,7 +1129,7 @@ pub(crate) fn project(
         .and_then(|body| reticle_on_screen(body, &cameras))
         .map(|reticle| ui::vm::TargetReticle {
             style,
-            pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            pulse: lock_point.map_or(0.0, |_| crate::hud_api::lock_swap_pulse(since_swap)),
             locked: lock_point.is_some(),
             friendly: !target.hostile,
             ..reticle
@@ -1893,8 +1893,8 @@ fn target(
     (mut wheel, actions, picking, power_wheel, pad_map): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
-        Option<Res<crate::pick_view::Picking>>,
-        Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::hud_api::ActionPickState>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
@@ -1911,12 +1911,11 @@ fn target(
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
         Res<LookTurn>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::first_person::Eyes>>,
     ),
-    (mut made, mut spread, mut shakes): (
+    (mut made, mut shakes): (
         Local<sim::walk::MadeWalls>,
-        Local<Option<f32>>,
         MessageWriter<crate::pad::Rumble>,
     ),
     (
@@ -1925,6 +1924,7 @@ fn target(
         active_rules,
         mut classic_target,
         mut classic_ctx,
+        native_kotor_hud,
         mut heard,
         mut selection,
     ): (
@@ -1933,6 +1933,7 @@ fn target(
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
         ResMut<ClassicTargetContext>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -1960,7 +1961,7 @@ fn target(
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
     // step keys and the mouse wheel step from enemy to enemy there, not
     // through the target's interactions.
-    let locked = lock.as_deref().and_then(crate::lock_on::LockOn::object);
+    let locked = lock.as_deref().and_then(|lock| lock.object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| {
@@ -1976,7 +1977,7 @@ fn target(
         actions.held(crate::settings::Action::Orbit)
             || actions.held(crate::settings::Action::FreeLook)
     });
-    let taken = picking.is_some_and(|picking| picking.holding())
+    let taken = picking.is_some_and(|picking| picking.holding)
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
     let turned = if orbiting || taken || locked.is_some() || kotor_rig {
         0.0
@@ -2009,19 +2010,11 @@ fn target(
         && !crosshair_hidden;
     ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     ui.vm.dot_hidden = !reticle;
-    // With a blaster in hand the crosshair is its reticle, its spread eased
-    // (`reticle_view::ease`), and hidden with the dot.
-    let dt_ms = time.delta_secs() * 1000.0;
+    // With a blaster in hand the crosshair is its reticle, eased by
+    // `game_action_hud::reticle_view`, and hidden with the dot.
     ui.vm.reticle = looking
         .filter(|_| reticle)
-        .and(fire.as_ref().and_then(|fire| fire.reticle))
-        .map(|reticle| ui::vm::ReticleView {
-            cone: spread.map_or(reticle.cone, |was| {
-                crate::reticle_view::ease(was, reticle.cone, dt_ms)
-            }),
-            ..reticle
-        });
-    *spread = ui.vm.reticle.map(|reticle| reticle.cone);
+        .and(fire.as_ref().and_then(|fire| fire.reticle));
     ui.vm.melee_out = looking.is_some()
         && !crosshair_hidden
         && hands == crate::play_view::Hands::Melee
@@ -2751,7 +2744,7 @@ fn target(
         .map(|entity| entity.id);
     targeted.chest = candidate
         .filter(|_| targeted.creature.is_some())
-        .map(crate::lock_on::torso);
+        .map(crate::hud_api::lock_torso);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.
@@ -2783,9 +2776,13 @@ fn target(
     let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
+    let native_kotor_hud = native_kotor_hud.is_some();
     let bashable_object =
         kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
-    if kotor_hud && hostile && kind == ObjectKind::Creature {
+    let classic_cols = kotor_hud
+        && native_kotor_hud
+        && ((hostile && kind == ObjectKind::Creature) || bashable_object);
+    if kotor_hud && native_kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
         classic_ctx.0 = ClassicTargetKind::HostileCreature {
@@ -2793,7 +2790,7 @@ fn target(
             target_id,
             sheet,
         };
-    } else if kotor_hud && bashable_object {
+    } else if kotor_hud && native_kotor_hud && bashable_object {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
         let assets = ui.assets.as_ref();
@@ -2867,7 +2864,9 @@ fn target(
     } else {
         classic_ctx.0 = ClassicTargetKind::Cleared;
     }
-    let actions = {
+    let actions = if classic_cols {
+        Vec::new()
+    } else {
         let assets = ui.assets.as_ref();
         let say = |strref: u32| {
             assets

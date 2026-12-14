@@ -4,25 +4,33 @@
 //! (PR 5.2).
 
 use std::cell::OnceCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use collision::UNIT;
-use combat_api::{CombatMode, CombatModeRegistry, CombatWorld, UseItemRequest};
 use script_ncs::vm::ObjectId;
 use sim_core::hooks::wasm::{
     SIM_ERR_INVALID_CMD, SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN, SIM_ERR_PERMISSION,
 };
 use sim_core::hooks::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ExtraDamageView,
-    ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, ModSettingDefault,
-    ModeChangeCtx, NO_ID, OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary,
-    SimSettingValue, SimV7Host, UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status,
-    blow_flags, cast_flags, cc_flags, combat_ctx_flags, combatant_flags, consumable_flags,
-    consumable_kind, exchange_flags, mode_change_flags, nav_flags, pause_flags, relation,
-    script_action_kind, script_event_flags, script_event_kind, script_queue_flags, sheet_flags,
-    temp_mod_flags, weapon_flags, weapon_flags_ext,
+    ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, ModeChangeCtx, NO_ID,
+    OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary, SimSettingValue, SimV7Host,
+    UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status, blow_flags, cast_flags,
+    cc_flags, combat_ctx_flags, combatant_flags, consumable_flags, consumable_kind, exchange_flags,
+    mode_change_flags, nav_flags, pause_flags, relation, script_action_kind, script_event_flags,
+    script_event_kind, script_queue_flags, sheet_flags, temp_mod_flags, weapon_flags,
+    weapon_flags_ext,
+};
+use sim_world::classic_bridge::{
+    CREATURE_SIZE_MEDIUM, DEFAULT_EXCHANGE_DURATION_MS, MAX_EXCHANGE_DURATION_MS,
+    MAX_MOD_BLOW_DAMAGE, MAX_TEMP_ATTACKS_DELTA, MAX_TEMP_MOD_DELTA, MAX_TEMP_MOD_DURATION_MS,
+    MAX_TEMP_SHIELD_POINTS, delivery_to_u8, u8_to_delivery, weapon_reach_m,
+};
+use sim_world::{
+    ClassicInputAction, ClassicModAction, ClassicScriptCmd, ClassicScriptQueue, ClassicStepView,
+    ClassicUseItem, NextEffectId, PendingFeedback,
 };
 
 use super::{
@@ -38,8 +46,7 @@ use crate::combat::items::{self, Carried, Shielded};
 use crate::combat::passive::{self, Game};
 use crate::combat::rounds::{self, Answer, HALF_ROUND_MS, Round, Side as RoundSide};
 use crate::combat::sheet::{
-    Ability, Blaster, DAMAGE_TYPES, Delivery, SaberShape, Sheet, Weapon, build, feats,
-    flags as sheet_fl,
+    Ability, DAMAGE_TYPES, Delivery, Sheet, build, feats, flags as sheet_fl,
 };
 use crate::combat::{Fighter, gear, mind};
 use crate::hooks::{Hooks, ModNoticeSink, SimModeSpec};
@@ -55,229 +62,12 @@ use crate::script::hooks::Hook as ScriptHook;
 use crate::script::{Cast, Pending, last};
 use crate::snapshot::SimId;
 
-/// Hard cap on per-world buffered mod combat log / feedback / exchange records
-/// so callers that do not drain them cannot leak unbounded memory.
-const MAX_BUFFERED_MOD_RECORDS: usize = 512;
-
-/// Maximum valid damage value accepted from `SimCmd::DealCombatBlow`.
-const MAX_MOD_BLOW_DAMAGE: i32 = 100_000;
-
-/// Maximum duration (ms) accepted for `SimCmd::PlayCombatExchange`.
-const MAX_EXCHANGE_DURATION_MS: u32 = 10_000;
-
-/// Default duration (ms) used when `SimCmd::PlayCombatExchange::duration_ms == 0`.
-const DEFAULT_EXCHANGE_DURATION_MS: u32 = 1_500;
-
-/// Maximum forward lookahead (ms) accepted for `SimCmd::SetCombatUntil` and
-/// `SimCmd::ApplyTempRoundMod::expires_ms`.
-const MAX_TEMP_MOD_DURATION_MS: u64 = 120_000;
-
-/// The largest change one `ApplyTempRoundMod` makes to defense, attack,
-/// saves or damage.
-const MAX_TEMP_MOD_DELTA: i16 = 50;
-
-/// The largest change one `ApplyTempRoundMod` makes to attacks per round.
-const MAX_TEMP_ATTACKS_DELTA: i16 = 5;
-
-/// `CREATURE_SIZE_MEDIUM`, the size of a character with no template.
-const CREATURE_SIZE_MEDIUM: u8 = 3;
-
-/// The reach in metres of a melee weapon, and of a ranged weapon whose
-/// base item gives none (`baseitems.2da` `maxattackrange` 0).
-const DEFAULT_MELEE_REACH_M: f32 = 2.0;
-const DEFAULT_RANGED_REACH_M: f32 = 20.0;
-
-/// Maximum `ApplyTempRoundMod` shield pool points.
-const MAX_TEMP_SHIELD_POINTS: u16 = 500;
-
-/// Per-world combat mode instances instantiated from
-/// [`super::Level::combat_modes`], sorted by [`sim_core::hooks::HookKey`].
-///
-/// Both built-in native modes and WASM Sim ABI v7 mode adapters run through
-/// this single list.
-#[derive(Resource, Default)]
-pub(crate) struct CombatModes {
-    entries: Vec<(sim_core::hooks::HookKey, Box<dyn CombatMode>)>,
-}
-
-impl CombatModes {
-    pub(crate) fn from_registry(registry: &CombatModeRegistry, book: &rules::RuleBook) -> Self {
-        Self {
-            entries: registry.instantiate_with_rules(book),
-        }
-    }
-
-    #[inline]
-    pub(crate) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    #[inline]
-    pub(crate) fn entries_mut(&mut self) -> &mut [(sim_core::hooks::HookKey, Box<dyn CombatMode>)] {
-        &mut self.entries
-    }
-}
-
-/// Tracks active weapon set toggle in box/arena levels without script inventory.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModWeaponSets(pub BTreeMap<u32, u8>);
-
-/// Runtime typed settings store for all loaded mods (`[settings.<key>]`, PR 5.2).
-///
-/// Initialized from manifest defaults on `Hooks` (`ModSettingDefault`), and
-/// overridable at runtime (e.g. from the Options UI or tests).
-#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
-pub struct ModSettings {
-    values: BTreeMap<(u32, String), SimSettingValue>,
-    mod_ids: BTreeMap<String, u32>,
-}
-
-impl ModSettings {
-    /// Builds a fresh settings table populated from `defaults`.
-    pub fn from_defaults(defaults: &[ModSettingDefault]) -> Self {
-        let mut settings = Self::default();
-        settings.apply_defaults(defaults);
-        settings
-    }
-
-    /// Populates missing keys from `defaults` and records `mod_id -> mod_index`
-    /// mappings without clobbering already-overridden values.
-    pub fn apply_defaults(&mut self, defaults: &[ModSettingDefault]) {
-        for spec in defaults {
-            self.mod_ids.insert(spec.mod_id.clone(), spec.mod_index);
-            self.values
-                .entry((spec.mod_index, spec.key.clone()))
-                .or_insert_with(|| spec.default.clone());
-        }
-    }
-
-    /// Replaces `mod_id -> mod_index` index mappings from `Hooks::mod_ids`.
-    pub fn register_mod_ids(&mut self, mod_ids: &BTreeMap<u32, String>) {
-        for (&idx, id) in mod_ids {
-            self.mod_ids.insert(id.clone(), idx);
-        }
-    }
-
-    /// Reads the typed value for `(mod_index, key)`.
-    pub fn get(&self, mod_index: u32, key: &str) -> Option<&SimSettingValue> {
-        self.values.get(&(mod_index, key.to_string()))
-    }
-
-    /// Sets a typed setting value by `(mod_index, key)`.
-    pub fn set(&mut self, mod_index: u32, key: impl Into<String>, value: SimSettingValue) {
-        self.values.insert((mod_index, key.into()), value);
-    }
-
-    /// Reads a setting value by `(mod_id, key)` when `mod_id` is registered.
-    pub fn get_by_mod_id(&self, mod_id: &str, key: &str) -> Option<&SimSettingValue> {
-        let &mod_index = self.mod_ids.get(mod_id)?;
-        self.get(mod_index, key)
-    }
-
-    /// Sets a setting value by `(mod_id, key)`. Returns `false` if `mod_id` is unknown.
-    pub fn set_by_mod_id(&mut self, mod_id: &str, key: &str, value: SimSettingValue) -> bool {
-        let Some(&mod_index) = self.mod_ids.get(mod_id) else {
-            return false;
-        };
-        self.set(mod_index, key, value);
-        true
-    }
-
-    /// All stored `(mod_index, key) -> value` entries in deterministic order.
-    pub fn entries(&self) -> &BTreeMap<(u32, String), SimSettingValue> {
-        &self.values
-    }
-}
-
-/// Active ground-nav goals requested by `[sim]` mods via `SimCmd::SetNavGoal`.
-///
-/// Kept separate from `scripts.state.goals` so `StoryScripts` (which replaces
-/// `scripts.state.goals` each tick) never wipes mod-driven navigation goals.
-/// Active ground-nav goals requested by `[sim]` mods (`SimCmd::SetNavGoal`).
-/// Persisted in [`crate::snapshot::Snapshot::mod_nav_goals`].
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModNavGoals(pub BTreeMap<u32, super::ground_nav::NavGoalEntry>);
-
-impl ModNavGoals {
-    pub(crate) fn to_snapshot(&self) -> Vec<(SimId, super::ground_nav::NavGoalEntry)> {
-        self.0
-            .iter()
-            .take(super::ground_nav::MAX_MOD_NAV_GOALS)
-            .map(|(&actor, &entry)| (SimId(actor), entry))
-            .collect()
-    }
-
-    pub(crate) fn from_snapshot(list: &[(SimId, super::ground_nav::NavGoalEntry)]) -> Self {
-        Self(
-            list.iter()
-                .map(|&(actor, entry)| (actor.0, entry))
-                .collect(),
-        )
-    }
-}
-
-/// The yaw (degrees) each actor turns to after a `SimCmd::SetNavGoal` with
-/// `FACE_TARGET` reached its goal, by actor id (PR 5.7a / Phase C). Each entry
-/// records the `owner_mod` that requested it and is persisted in
-/// [`crate::snapshot::Snapshot::mod_facing_goals`].
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModFacingGoals(pub BTreeMap<u32, super::ground_nav::FacingGoalEntry>);
-
-impl ModFacingGoals {
-    pub(crate) fn to_snapshot(&self) -> Vec<(SimId, super::ground_nav::FacingGoalEntry)> {
-        self.0
-            .iter()
-            .take(super::ground_nav::MAX_MOD_FACING_GOALS)
-            .map(|(&actor, &entry)| (SimId(actor), entry))
-            .collect()
-    }
-
-    pub(crate) fn from_snapshot(list: &[(SimId, super::ground_nav::FacingGoalEntry)]) -> Self {
-        Self(
-            list.iter()
-                .map(|&(actor, entry)| (actor.0, entry))
-                .collect(),
-        )
-    }
-}
-
-/// Buffered structured combat log entries emitted by `SimCmd::EmitCombatLog`.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModCombatLogBuffer(pub Vec<ModCombatLogEntry>);
-
-/// Buffered structured floating feedback events emitted by `SimCmd::EmitFloatingFeedback`.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModFloatingFeedbackBuffer(pub Vec<ModFloatingFeedbackEntry>);
-
-/// Buffered combat choreography exchanges emitted by `SimCmd::PlayCombatExchange`.
-#[derive(Resource, Debug, Clone, Default)]
-pub(crate) struct ModCombatExchangeBuffer(pub Vec<ModCombatExchangeEntry>);
-
-/// Tracks the most recent mod-requested tactical pause (`SimCmd::RequestPause`).
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct ModPauseState {
-    pub owner_mod: Option<u32>,
-    pub reason_tag: Option<u16>,
-}
-
-impl ModPauseState {
-    pub(crate) fn from_snapshot(snap: Option<crate::snapshot::ModPause>) -> Self {
-        match snap {
-            Some(p) => Self {
-                owner_mod: Some(p.owner_mod),
-                reason_tag: Some(p.reason_tag),
-            },
-            None => Self::default(),
-        }
-    }
-
-    pub(crate) fn to_snapshot(self) -> Option<crate::snapshot::ModPause> {
-        Some(crate::snapshot::ModPause {
-            owner_mod: self.owner_mod?,
-            reason_tag: self.reason_tag?,
-        })
-    }
-}
+pub(crate) use sim_world::ground_nav::{ModFacingGoals, ModNavGoals};
+pub use sim_world::mod_state::ModSettings;
+pub(crate) use sim_world::mod_state::{
+    MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer, ModCombatLogBuffer,
+    ModFloatingFeedbackBuffer, ModPauseState, ModWeaponSets, push_capped, push_capped_exchange,
+};
 
 /// Deterministic snapshot of one character entity for ABI v7 `"kjk_sim"` queries.
 struct ActorSnap {
@@ -443,34 +233,6 @@ pub(super) fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
     level.states(q.iter(world).map(|object| (object.index, &object.state)))
 }
 
-/// One command queued by a combat mode or ABI v7 hook for application after
-/// the call returns.
-enum QueuedHostCmd {
-    Validated(ValidatedSimCmd),
-    StartGrenadeThrow {
-        actor: u32,
-        target: u32,
-        item_id: u32,
-        spell_row: u16,
-        release_ms: u16,
-    },
-    LobGrenade {
-        actor: u32,
-        target: u32,
-        target_pos_m: [f32; 3],
-        spell_row: u16,
-    },
-}
-
-impl QueuedHostCmd {
-    fn pause_safe(&self) -> bool {
-        match self {
-            Self::Validated(cmd) => cmd.pause_safe(),
-            Self::StartGrenadeThrow { .. } | Self::LobGrenade { .. } => false,
-        }
-    }
-}
-
 /// Deterministic `SimV7Host` backed by an authoritative snapshot of the ECS
 /// world plus live `ModComponentTables` and `ModKvStore`.
 pub(crate) struct WorldSimV7Host<'a> {
@@ -488,16 +250,14 @@ pub(crate) struct WorldSimV7Host<'a> {
     mod_weapon_sets: &'a ModWeaponSets,
     components: &'a mut crate::components::ModComponentTables,
     mod_kv: &'a mut crate::kv::ModKvStore,
-    pending_cmds: Vec<(u32, QueuedHostCmd)>,
+    pending_cmds: Vec<(u32, ValidatedSimCmd)>,
     /// Seat calling the currently executing `kjk_on_action` hook, if any
     /// (used by [`SimV7Host::may_command`]).
     caller_seat: Option<Seat>,
     /// Entity IDs currently at a Pazaak table (playing or watching) omitted
     /// from `list_active_combatants` during `kjk_combat_tick`.
     pazaak_busy: Vec<u32>,
-    /// Lazily built list of all active combatants in deterministic order,
-    /// shared by [`SimV7Host::list_active_combatants`] and
-    /// [`CombatWorld::combatants`].
+    /// Lazily built list of all active combatants in deterministic order.
     combatants: OnceCell<Vec<CombatantEntry>>,
 }
 
@@ -613,7 +373,7 @@ impl<'a> WorldSimV7Host<'a> {
         Ok(self.components.get(table_idx, SimId(entity_id)))
     }
 
-    fn take_cmds(&mut self) -> Vec<(u32, QueuedHostCmd)> {
+    fn take_cmds(&mut self) -> Vec<(u32, ValidatedSimCmd)> {
         std::mem::take(&mut self.pending_cmds)
     }
 
@@ -1576,111 +1336,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
         if !self.actors.contains_key(&entity_id) {
             return None;
         }
-        let Some(queue) = self.scripts_state.actions.get(&entity_id) else {
-            return Some(ScriptQueueHead::default());
-        };
-        let queue_len = queue.len().min(usize::from(u16::MAX)) as u16;
-        let Some(front) = queue.first() else {
-            return Some(ScriptQueueHead::default());
-        };
-        let mut head = ScriptQueueHead {
-            target_id: NO_ID,
-            target_pos: [0.0; 3],
-            param_a: 0,
-            param_b: 0,
-            spell_or_feat_row: 0,
-            queue_len,
-            kind: script_action_kind::OTHER,
-            flags: 0,
-            pad: 0,
-            started_ms: front.started_ms.unwrap_or(0),
-        };
-        if front.started_ms.is_some() {
-            head.flags |= script_queue_flags::STARTED;
-        }
-        match &front.action {
-            ScriptAction::Attack { target, passive } => {
-                head.kind = script_action_kind::ATTACK;
-                head.flags |= script_queue_flags::IS_ATTACK;
-                head.target_id = target.0;
-                if *passive {
-                    head.flags |= script_queue_flags::PASSIVE;
-                }
-            }
-            ScriptAction::Talent { talent, target } => {
-                head.flags |= script_queue_flags::IS_TALENT;
-                head.target_id = target.0;
-                match *talent {
-                    ScriptUse::Power(row) => {
-                        head.kind = script_action_kind::TALENT_POWER;
-                        head.spell_or_feat_row = row;
-                    }
-                    ScriptUse::Feat(row) => {
-                        head.kind = script_action_kind::TALENT_FEAT;
-                        head.spell_or_feat_row = row;
-                    }
-                }
-            }
-            ScriptAction::Cast {
-                row,
-                target,
-                fake,
-                cheat,
-            } => {
-                head.kind = script_action_kind::CAST;
-                head.flags |= script_queue_flags::IS_CAST;
-                head.spell_or_feat_row = *row;
-                head.param_a = i32::from(*fake);
-                head.param_b = i32::from(*cheat);
-                fill_script_target(&mut head, target);
-            }
-            ScriptAction::Move {
-                to,
-                run,
-                range,
-                force_ms,
-            } => {
-                head.kind = script_action_kind::MOVE;
-                head.flags |= script_queue_flags::IS_MOVE;
-                if *run {
-                    head.flags |= script_queue_flags::RUN;
-                }
-                head.param_a = (*range * 100.0) as i32;
-                head.param_b = force_ms.unwrap_or(0) as i32;
-                fill_script_target(&mut head, to);
-                // A move to an object also gives the point the walk heads
-                // for, in metres: the script's route goal (units). Without
-                // it a mod that walks the move itself would head for the
-                // map's origin.
-                if matches!(to, ScriptTarget::Object(_))
-                    && let Some(goal) = self.scripts_state.goals.get(&entity_id)
-                {
-                    head.target_pos = math::scale(goal.point, UNIT);
-                }
-            }
-            ScriptAction::SwitchWeapons => {
-                head.kind = script_action_kind::SWITCH_WEAPONS;
-                head.flags |= script_queue_flags::IS_SWITCH_WEAPONS;
-            }
-            ScriptAction::UseObject { object } => {
-                head.kind = script_action_kind::USE_OBJECT;
-                head.target_id = object.0;
-            }
-            ScriptAction::Door { door, open } => {
-                head.kind = script_action_kind::DOOR;
-                head.target_id = door.0;
-                head.param_a = i32::from(*open);
-            }
-            ScriptAction::Bash { door } => {
-                head.kind = script_action_kind::ATTACK;
-                head.flags |= script_queue_flags::IS_ATTACK;
-                head.target_id = door.0;
-            }
-            _ => {
-                head.kind = script_action_kind::OTHER;
-            }
-        }
-        Some(head)
+        Some(build_script_queue_head(self.scripts_state, entity_id))
     }
 
     fn read_component(
@@ -1765,162 +1421,116 @@ impl SimV7Host for WorldSimV7Host<'_> {
         ) {
             return Err(SIM_ERR_INVALID_CMD);
         }
-        self.pending_cmds
-            .push((mod_index, QueuedHostCmd::Validated(cmd)));
+        self.pending_cmds.push((mod_index, cmd));
         Ok(())
     }
 }
 
-/// Mode-scoped [`CombatWorld`] view over [`WorldSimV7Host`]. Every query and
-/// command delegates to the same implementation used by [`SimV7Host`].
-struct WorldCombatWorld<'a, 'b> {
-    host: &'a mut WorldSimV7Host<'b>,
-    mod_index: u32,
-}
-
-impl<'a, 'b> WorldCombatWorld<'a, 'b> {
-    fn new(host: &'a mut WorldSimV7Host<'b>, mod_index: u32) -> Self {
-        Self { host, mod_index }
+fn build_script_queue_head(
+    scripts_state: &crate::script::State,
+    entity_id: u32,
+) -> ScriptQueueHead {
+    let Some(queue) = scripts_state.actions.get(&entity_id) else {
+        return ScriptQueueHead::default();
+    };
+    let queue_len = queue.len().min(usize::from(u16::MAX)) as u16;
+    let Some(front) = queue.first() else {
+        return ScriptQueueHead::default();
+    };
+    let mut head = ScriptQueueHead {
+        target_id: NO_ID,
+        target_pos: [0.0; 3],
+        param_a: 0,
+        param_b: 0,
+        spell_or_feat_row: 0,
+        queue_len,
+        kind: script_action_kind::OTHER,
+        flags: 0,
+        pad: 0,
+        started_ms: front.started_ms.unwrap_or(0),
+    };
+    if front.started_ms.is_some() {
+        head.flags |= script_queue_flags::STARTED;
     }
-}
-
-impl CombatWorld for WorldCombatWorld<'_, '_> {
-    fn is_paused(&self) -> bool {
-        self.host.is_paused()
-    }
-
-    fn combatants(&self) -> &[CombatantEntry] {
-        self.host.combatants_slice()
-    }
-
-    fn actor_summary(&self, entity: u32) -> Option<SimActorSummary> {
-        self.host.read_actor_summary(entity)
-    }
-
-    fn combat_sheet(&self, entity: u32) -> Option<CombatSheetView> {
-        self.host.read_combat_sheet(entity)
-    }
-
-    fn has_feat(&self, entity: u32, feat_row: u16) -> Option<bool> {
-        self.host.has_feat(entity, feat_row)
-    }
-
-    fn has_power(&self, entity: u32, spell_row: u16) -> Option<bool> {
-        self.host.has_power(entity, spell_row)
-    }
-
-    fn consumables(&self, entity: u32, kind_filter: u8, out: &mut Vec<ConsumableEntry>) {
-        self.host
-            .query_inventory_consumables(entity, kind_filter, out);
-    }
-
-    fn relation(&self, a: u32, b: u32) -> Option<i32> {
-        self.host.check_relation(a, b)
-    }
-
-    fn has_los(&self, a: u32, b: u32) -> Option<bool> {
-        self.host.has_los(a, b)
-    }
-
-    fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
-        self.host.has_seen(observer, other)
-    }
-
-    fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
-        self.host.distance_m(a, b)
-    }
-
-    fn round_anim(
-        &self,
-        attacker: u32,
-        target: u32,
-        feat_row: u16,
-        answer: u8,
-        variant_seed: u8,
-    ) -> Option<RoundAnimResult> {
-        self.host
-            .query_round_anim(attacker, target, feat_row, answer, variant_seed)
-    }
-
-    fn script_queue_head(&self, entity: u32) -> Option<ScriptQueueHead> {
-        self.host.read_script_queue_head(entity)
-    }
-
-    fn read_component_bytes(&self, entity: u32, comp: u16) -> Result<Option<&[u8]>, i32> {
-        self.host.read_component_ref(self.mod_index, entity, comp)
-    }
-
-    fn write_component_bytes(&mut self, entity: u32, comp: u16, bytes: &[u8]) -> Result<(), i32> {
-        self.host
-            .write_component(self.mod_index, entity, comp, Some(bytes))
-    }
-
-    fn remove_component(&mut self, entity: u32, comp: u16) -> Result<(), i32> {
-        self.host
-            .write_component(self.mod_index, entity, comp, None)
-    }
-
-    fn rng_next_u32(&mut self) -> u32 {
-        self.host.rng_next_u32(self.mod_index)
-    }
-
-    fn setting(&self, key: &str) -> Option<&SimSettingValue> {
-        self.host.mod_settings.get(self.mod_index, key)
-    }
-
-    fn may_command(&self, actor: u32) -> bool {
-        self.host.may_command(actor)
-    }
-
-    fn emit(&mut self, cmd: ValidatedSimCmd) -> Result<(), i32> {
-        self.host.emit_sim_cmd(self.mod_index, cmd)
-    }
-
-    fn start_grenade_throw(
-        &mut self,
-        actor: u32,
-        target: u32,
-        item_id: u32,
-        spell_row: u16,
-        release_ms: u16,
-    ) -> Result<(), i32> {
-        if self.host.paused {
-            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+    match &front.action {
+        ScriptAction::Attack { target, passive } => {
+            head.kind = script_action_kind::ATTACK;
+            head.flags |= script_queue_flags::IS_ATTACK;
+            head.target_id = target.0;
+            if *passive {
+                head.flags |= script_queue_flags::PASSIVE;
+            }
         }
-        self.host.pending_cmds.push((
-            self.mod_index,
-            QueuedHostCmd::StartGrenadeThrow {
-                actor,
-                target,
-                item_id,
-                spell_row,
-                release_ms,
-            },
-        ));
-        Ok(())
-    }
-
-    fn lob_grenade(
-        &mut self,
-        actor: u32,
-        target: u32,
-        target_pos_m: [f32; 3],
-        spell_row: u16,
-    ) -> Result<(), i32> {
-        if self.host.paused {
-            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+        ScriptAction::Talent { talent, target } => {
+            head.flags |= script_queue_flags::IS_TALENT;
+            head.target_id = target.0;
+            match *talent {
+                ScriptUse::Power(row) => {
+                    head.kind = script_action_kind::TALENT_POWER;
+                    head.spell_or_feat_row = row;
+                }
+                ScriptUse::Feat(row) => {
+                    head.kind = script_action_kind::TALENT_FEAT;
+                    head.spell_or_feat_row = row;
+                }
+            }
         }
-        self.host.pending_cmds.push((
-            self.mod_index,
-            QueuedHostCmd::LobGrenade {
-                actor,
-                target,
-                target_pos_m,
-                spell_row,
-            },
-        ));
-        Ok(())
+        ScriptAction::Cast {
+            row,
+            target,
+            fake,
+            cheat,
+        } => {
+            head.kind = script_action_kind::CAST;
+            head.flags |= script_queue_flags::IS_CAST;
+            head.spell_or_feat_row = *row;
+            head.param_a = i32::from(*fake);
+            head.param_b = i32::from(*cheat);
+            fill_script_target(&mut head, target);
+        }
+        ScriptAction::Move {
+            to,
+            run,
+            range,
+            force_ms,
+        } => {
+            head.kind = script_action_kind::MOVE;
+            head.flags |= script_queue_flags::IS_MOVE;
+            if *run {
+                head.flags |= script_queue_flags::RUN;
+            }
+            head.param_a = (*range * 100.0) as i32;
+            head.param_b = force_ms.unwrap_or(0) as i32;
+            fill_script_target(&mut head, to);
+            if matches!(to, ScriptTarget::Object(_))
+                && let Some(goal) = scripts_state.goals.get(&entity_id)
+            {
+                head.target_pos = math::scale(goal.point, UNIT);
+            }
+        }
+        ScriptAction::SwitchWeapons => {
+            head.kind = script_action_kind::SWITCH_WEAPONS;
+            head.flags |= script_queue_flags::IS_SWITCH_WEAPONS;
+        }
+        ScriptAction::UseObject { object } => {
+            head.kind = script_action_kind::USE_OBJECT;
+            head.target_id = object.0;
+        }
+        ScriptAction::Door { door, open } => {
+            head.kind = script_action_kind::DOOR;
+            head.target_id = door.0;
+            head.param_a = i32::from(*open);
+        }
+        ScriptAction::Bash { door } => {
+            head.kind = script_action_kind::ATTACK;
+            head.flags |= script_queue_flags::IS_ATTACK;
+            head.target_id = door.0;
+        }
+        _ => {
+            head.kind = script_action_kind::OTHER;
+        }
     }
+    head
 }
 
 fn fill_script_target(head: &mut ScriptQueueHead, target: &ScriptTarget) {
@@ -1931,46 +1541,6 @@ fn fill_script_target(head: &mut ScriptQueueHead, target: &ScriptTarget) {
         ScriptTarget::Point(p, _) => {
             head.target_pos = p;
         }
-    }
-}
-
-fn delivery_to_u8(delivery: Delivery) -> u8 {
-    match delivery {
-        Delivery::Unarmed => 1,
-        Delivery::Baton => 2,
-        Delivery::Melee => 3,
-        Delivery::Saber(_) => 4,
-        Delivery::Blaster(_) => 5,
-    }
-}
-
-fn u8_to_delivery(code: u8) -> Option<Delivery> {
-    match code {
-        1 => Some(Delivery::Unarmed),
-        2 => Some(Delivery::Baton),
-        3 => Some(Delivery::Melee),
-        4 => Some(Delivery::Saber(SaberShape::Single)),
-        5 => Some(Delivery::Blaster(Blaster::Pistol)),
-        _ => None,
-    }
-}
-
-/// How far `weapon` reaches, in metres. A melee weapon reaches
-/// `DEFAULT_MELEE_REACH_M`. A ranged weapon reaches its base item's
-/// `maxattackrange`, else K1's value for its row (a weapon built without
-/// the table), else `DEFAULT_RANGED_REACH_M`.
-fn weapon_reach_m(weapon: &Weapon) -> f32 {
-    if !weapon.delivery.ranged() {
-        return DEFAULT_MELEE_REACH_M;
-    }
-    let reach = match weapon.reach_m {
-        0 => Weapon::reach_of(weapon.base_item),
-        reach => reach,
-    };
-    if reach > 0 {
-        f32::from(reach)
-    } else {
-        DEFAULT_RANGED_REACH_M
     }
 }
 
@@ -1999,7 +1569,7 @@ fn classify_item_consumable(facts: &crate::inventory::ItemFacts) -> Option<(u8, 
 /// Executes a validated batch of `SimCmd`s against the live ECS `world` in
 /// deterministic emission order, refusing invalid/dead/out-of-range mutations
 /// safely.
-fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, QueuedHostCmd)>, now: u64, paused: bool) {
+fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, ValidatedSimCmd)>, now: u64, paused: bool) {
     if cmds.is_empty() {
         return;
     }
@@ -2015,45 +1585,6 @@ fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, QueuedHostCmd)>, now: u64, 
         if paused && !cmd.pause_safe() {
             continue;
         }
-        let cmd = match cmd {
-            QueuedHostCmd::Validated(cmd) => cmd,
-            QueuedHostCmd::StartGrenadeThrow {
-                actor,
-                target,
-                item_id,
-                spell_row,
-                release_ms,
-            } => {
-                exec_start_grenade_throw(
-                    world,
-                    &actors_by_id,
-                    actor,
-                    target,
-                    item_id,
-                    spell_row,
-                    release_ms,
-                    now,
-                );
-                continue;
-            }
-            QueuedHostCmd::LobGrenade {
-                actor,
-                target,
-                target_pos_m,
-                spell_row,
-            } => {
-                exec_lob_grenade(
-                    world,
-                    &actors_by_id,
-                    actor,
-                    target,
-                    target_pos_m,
-                    spell_row,
-                    now,
-                );
-                continue;
-            }
-        };
         match cmd {
             ValidatedSimCmd::DealCombatBlow(c) => {
                 exec_deal_combat_blow(world, &actors_by_id, c);
@@ -2212,22 +1743,6 @@ fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, QueuedHostCmd)>, now: u64, 
     }
 }
 
-fn push_capped<T>(buf: &mut Vec<T>, item: T, cap: usize) {
-    if buf.len() >= cap {
-        buf.remove(0);
-    }
-    buf.push(item);
-}
-
-/// Buffers a combat exchange record for the mods, dropping the oldest once
-/// the buffer has `MAX_BUFFERED_MOD_RECORDS` entries.
-pub(super) fn push_capped_exchange(
-    buf: &mut Vec<ModCombatExchangeEntry>,
-    entry: ModCombatExchangeEntry,
-) {
-    push_capped(buf, entry, MAX_BUFFERED_MOD_RECORDS);
-}
-
 /// Unholsters `entity`'s weapon (`Sheath::Fight`) and ignites its lightsaber
 /// when entering or executing combat via Sim ABI v7 commands.
 pub(crate) fn ready_weapon_for_combat(world: &mut World, entity: Entity) {
@@ -2348,16 +1863,13 @@ fn exec_deal_combat_blow(
     });
 }
 
-fn exec_play_combat_exchange(
+fn exec_play_exchange_visual(
     world: &mut World,
     actors: &BTreeMap<u32, Entity>,
-    mod_index: u32,
     c: sim_core::hooks::SimCmdPlayCombatExchange,
     now: u64,
-) {
-    let Some(&att_ent) = actors.get(&c.attacker) else {
-        return;
-    };
+) -> Option<(Entity, Option<Entity>, bool, u32)> {
+    let &att_ent = actors.get(&c.attacker)?;
     let att_pos = world.get::<Player>(att_ent).map(|p| p.0.origin);
     let tgt_ent = (c.target != NO_ID)
         .then(|| actors.get(&c.target).copied())
@@ -2429,6 +1941,21 @@ fn exec_play_combat_exchange(
             });
         }
     }
+    Some((att_ent, tgt_ent, tgt_is_fighting, duration_ms))
+}
+
+fn exec_play_combat_exchange(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    mod_index: u32,
+    c: sim_core::hooks::SimCmdPlayCombatExchange,
+    now: u64,
+) {
+    let Some((att_ent, tgt_ent, tgt_is_fighting, duration_ms)) =
+        exec_play_exchange_visual(world, actors, c, now)
+    else {
+        return;
+    };
     let entry = ModCombatExchangeEntry {
         mod_index: mod_index.min(u32::from(u16::MAX)) as u16,
         at_ms: now,
@@ -3245,7 +2772,7 @@ fn exec_use_consumable(
             target_id,
             spell_row,
             is_grenade,
-            HALF_ROUND_MS,
+            if is_grenade { 0 } else { HALF_ROUND_MS },
             now,
             tick,
         );
@@ -3983,42 +3510,9 @@ pub(crate) fn cleanup_deactivated_mod(world: &mut World, mod_index: u16) {
     }
 }
 
-enum MergedEntry<'a, H: ?Sized> {
-    Hook(sim_core::hooks::HookKey, &'a H),
-    Mode(sim_core::hooks::HookKey, &'a mut dyn CombatMode),
-}
-
-/// Visits entries from a `HookList` and `CombatModes` together in
-/// ascending [`sim_core::hooks::HookKey`] order so mixed profiles preserve the
-/// exact dispatch order of a single hook list.
-fn for_each_by_key<'a, H: ?Sized + 'a>(
-    hooks: impl Iterator<Item = (sim_core::hooks::HookKey, &'a H)>,
-    modes: &'a mut [(sim_core::hooks::HookKey, Box<dyn CombatMode>)],
-    mut visit: impl FnMut(MergedEntry<'_, H>),
-) {
-    let mut hooks = hooks.peekable();
-    let mut modes = modes.iter_mut().peekable();
-    loop {
-        match (hooks.peek().map(|(k, _)| *k), modes.peek().map(|(k, _)| *k)) {
-            (Some(hk), Some(mk)) if hk <= mk => {
-                let (key, hook) = hooks.next().expect("peeked hook");
-                visit(MergedEntry::Hook(key, hook));
-            }
-            (Some(_), None) => {
-                let (key, hook) = hooks.next().expect("peeked hook");
-                visit(MergedEntry::Hook(key, hook));
-            }
-            (_, Some(_)) => {
-                let (key, mode) = modes.next().expect("peeked mode");
-                visit(MergedEntry::Mode(*key, mode.as_mut()));
-            }
-            (None, None) => break,
-        }
-    }
-}
-
-/// Runs [`CombatMode::on_mode_change`] for each `(mod_index, is_active, is_initial)`
-/// transition detected during `Stage::ModModeSwitch`.
+/// Runs WASM [`sim_core::hooks::ModeChangeHook`] hooks for each
+/// `(mod_index, is_active, is_initial)` transition detected during
+/// `Stage::ModModeSwitch`.
 pub(crate) fn dispatch_mode_changes(
     world: &mut World,
     transitions: &[(u16, bool, bool)],
@@ -4026,7 +3520,7 @@ pub(crate) fn dispatch_mode_changes(
     tick: u64,
     paused: bool,
 ) {
-    if transitions.is_empty() || world.resource::<CombatModes>().is_empty() {
+    if transitions.is_empty() || world.resource::<Hooks>().mode_change.is_empty() {
         return;
     }
     let actors = ActorSnap::from_world(world, now);
@@ -4045,9 +3539,6 @@ pub(crate) fn dispatch_mode_changes(
     let mut mod_kv = world
         .remove_resource::<crate::kv::ModKvStore>()
         .expect("ModKvStore resource missing");
-    let mut combat_modes = world
-        .remove_resource::<CombatModes>()
-        .expect("CombatModes resource missing");
     let cmds = {
         let hooks = world.resource::<Hooks>();
         let scripts = world.resource::<super::scripts::Scripts>();
@@ -4084,23 +3575,33 @@ pub(crate) fn dispatch_mode_changes(
                 game: game_byte,
                 flags,
             };
-            for (key, mode) in combat_modes.entries_mut() {
+            for (key, hook) in hooks.mode_change.keyed() {
                 if key.mod_index == u32::from(mod_index) {
-                    let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
-                    mode.on_mode_change(&ctx, is_active, &mut combat_world);
+                    hook.on_mode_change(&ctx, is_active, &mut host);
                 }
             }
         }
         host.take_cmds()
     };
-    world.insert_resource(combat_modes);
     world.insert_resource(components);
     world.insert_resource(mod_kv);
     apply_sim_cmds(world, cmds, now, paused);
 }
 
-/// Runs live (unpaused) `Action::Mod` hooks and active `kjk_combat_tick` hooks
-/// during `Stage::ModCombat`.
+/// Populates [`ClassicStepView`] when `Stage::ModModeSwitch` recorded an
+/// activation for any built-in ECS combat mode.
+pub(crate) fn stage_builtin_mode_transitions(world: &mut World, now: u64) {
+    let has_builtin_activation = world
+        .resource::<super::modes::ActiveSimModes>()
+        .transitions
+        .iter()
+        .any(|t| t.is_active && combat_api::is_builtin_index(t.mod_index));
+    if !has_builtin_activation {
+        return;
+    }
+    populate_classic_step_view(world, now, Vec::new(), Vec::new(), false, Vec::new(), false);
+}
+
 /// Whether a seat opened, unlocked or bashed a door in this step's input
 /// (`combat_ctx_flags::DOOR_USED`).
 fn door_used(world: &mut World) -> bool {
@@ -4131,86 +3632,325 @@ fn door_used(world: &mut World) -> bool {
     })
 }
 
+/// Computes actors currently busy at a Pazaak table and whether every seated
+/// player is busy at a table.
+fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
+    let tabled = world.resource::<super::Tabled>().0.clone();
+    if tabled.is_empty() {
+        return (Vec::new(), false);
+    }
+    let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
+    let mut actors: Vec<(SimId, Option<Seat>)> = world
+        .query_filtered::<(&Id, Option<&Avatar>), With<Fighting>>()
+        .iter(world)
+        .map(|(id, avatar)| (id.0, avatar.map(|a| a.0)))
+        .collect();
+    actors.sort_by_key(|(id, _)| *id);
+    let avatars = actors.iter().copied();
+    let mut seat_bodies: Vec<(Seat, u32)> = Vec::new();
+    for &(id, _) in &actors {
+        if let Some(seat) = super::scripts::seats::seat_of(id, avatars.clone(), lent) {
+            seat_bodies.push((seat, id.0));
+        }
+    }
+    seat_bodies.sort_by_key(|&(seat, _)| seat);
+    let mut busy = Vec::new();
+    for table in &tabled {
+        if !busy.contains(&table.player) {
+            busy.push(table.player);
+        }
+        for &watcher in &table.watchers {
+            if !busy.contains(&watcher) {
+                busy.push(watcher);
+            }
+        }
+    }
+    for &(seat, body) in &seat_bodies {
+        if crate::pazaak::played_by(&tabled, seat, seat_bodies.iter().copied()).is_some()
+            && !busy.contains(&body)
+        {
+            busy.push(body);
+        }
+    }
+    let all_busy =
+        !seat_bodies.is_empty() && seat_bodies.iter().all(|&(_, body)| busy.contains(&body));
+    (busy, all_busy)
+}
+
+/// Populates [`ClassicStepView`] with the thin script-backed and module-backed
+/// state needed by built-in ECS combat mode plugins.
+#[allow(clippy::too_many_arguments)]
+fn populate_classic_step_view(
+    world: &mut World,
+    _now: u64,
+    staged_actions: Vec<ClassicInputAction>,
+    active_builtin_combat_modes: Vec<u16>,
+    door_used_flag: bool,
+    pazaak_busy: Vec<u32>,
+    all_seats_in_pazaak: bool,
+) {
+    let level = world.resource::<Static>().0.clone();
+    let in_minigame = world.resource::<super::minigame::Minigame>().0.is_some();
+    let items_provider = items_combat_provider(
+        world.resource::<Hooks>(),
+        world.resource::<super::modes::ActiveSimModes>(),
+    );
+    let mut actor_rows: Vec<(SimId, Option<Seat>, bool, bool)> = world
+        .query::<(&Id, Option<&Avatar>, Option<&Object>, &Fighting)>()
+        .iter(world)
+        .map(|(id, avatar, object, fighting)| {
+            (
+                id.0,
+                avatar.map(|a| a.0),
+                object.is_some(),
+                super::in_party(avatar, &fighting.0),
+            )
+        })
+        .collect();
+    actor_rows.sort_by_key(|(id, _, _, _)| *id);
+
+    let (
+        party_solo,
+        party_restrict,
+        pc_level,
+        ai_styles,
+        careers,
+        perceived_seen,
+        script_heads,
+        talking_actors,
+        party_consumables,
+        actor_consumables,
+    ) = {
+        let scripts = world.resource::<super::scripts::Scripts>();
+        let state = &scripts.state;
+        let lent = super::lent(&state.party);
+        let avatars = actor_rows.iter().map(|&(id, av, _, _)| (id, av));
+        let seat_0 = actor_rows
+            .iter()
+            .find(|&&(_, av, is_obj, _)| av == Some(super::LEADER_SEAT) && !is_obj)
+            .or_else(|| {
+                actor_rows
+                    .iter()
+                    .find(|&&(_, av, _, _)| av == Some(super::LEADER_SEAT))
+            })
+            .map(|&(id, ..)| id);
+        let host_bodies = super::host_bodies(seat_0, lent);
+
+        let mut talking = BTreeSet::new();
+        let mut heads = BTreeMap::new();
+        let mut party_ids = BTreeSet::new();
+        for &(id, _, _, is_party) in &actor_rows {
+            if is_party {
+                party_ids.insert(id.0);
+            }
+            let driver_seat =
+                super::scripts::seats::seat_of(id, avatars.clone(), lent).map_or(u8::MAX, |s| s.0);
+            let obj_id = ObjectId(id.0);
+            if state.talk.conversations.iter().any(|c| {
+                c.takes_part(obj_id, host_bodies)
+                    || c.asker == obj_id
+                    || (c.party && driver_seat != u8::MAX)
+            }) {
+                talking.insert(id.0);
+            }
+            if state.actions.contains_key(&id.0) {
+                heads.insert(id.0, build_script_queue_head(state, id.0));
+            }
+        }
+
+        let perceived_seen: BTreeMap<u32, BTreeSet<u32>> = state
+            .perceived
+            .iter()
+            .map(|(&observer, p)| (observer, p.seen.iter().copied().collect()))
+            .collect();
+
+        let mut party_items = Vec::new();
+        let mut actor_items: BTreeMap<u32, Vec<ConsumableEntry>> = BTreeMap::new();
+        if let Some(library) = level.scripts() {
+            let catalog = library.items();
+            for (&item_id, item) in state.items.iter() {
+                let Some(facts) = state.item_facts(catalog, &item.template) else {
+                    continue;
+                };
+                let Some((kind, spell_row)) = classify_item_consumable(facts) else {
+                    continue;
+                };
+                if kind == consumable_kind::MINE && item.slot.is_some() {
+                    continue;
+                }
+                let stack_count = if kind == consumable_kind::MINE {
+                    item.stack
+                } else {
+                    item.uses(facts)
+                };
+                if stack_count == 0 {
+                    continue;
+                }
+                let hash = blake3::hash(item.template.as_bytes());
+                let label_hash = u32::from_le_bytes(hash.as_bytes()[..4].try_into().unwrap());
+                let entry = ConsumableEntry {
+                    item_id,
+                    label_hash,
+                    spell_row,
+                    base_item: facts.base_item,
+                    stack_count,
+                    kind,
+                    dc: 0,
+                };
+                let in_shared_party_bag = (item.holder == crate::inventory::PARTY
+                    && item.slot.is_none())
+                    || (item.slot.is_none() && party_ids.contains(&item.holder));
+                if in_shared_party_bag {
+                    party_items.push(entry);
+                } else {
+                    actor_items.entry(item.holder).or_default().push(entry);
+                }
+            }
+            party_items.sort_by_key(|e| e.item_id);
+            for entries in actor_items.values_mut() {
+                entries.sort_by_key(|e| e.item_id);
+            }
+        }
+
+        (
+            state.party.solo,
+            state.party.restrict,
+            state.pc_level(),
+            state.party.ai_styles.clone(),
+            state.careers.clone(),
+            perceived_seen,
+            heads,
+            talking,
+            party_items,
+            actor_items,
+        )
+    };
+
+    let mut view = world.resource_mut::<ClassicStepView>();
+    view.populated = true;
+    view.in_minigame = in_minigame;
+    view.door_used = door_used_flag;
+    view.party_solo = party_solo;
+    view.party_restrict = party_restrict;
+    view.pc_level = pc_level;
+    view.has_script_library = level.scripts().is_some();
+    view.items_combat_provider = items_provider;
+    view.active_builtin_combat_modes = active_builtin_combat_modes;
+    view.ai_styles = ai_styles;
+    view.careers = careers;
+    view.perceived_seen = perceived_seen;
+    view.script_heads = script_heads;
+    view.talking_actors = talking_actors;
+    view.pazaak_busy = pazaak_busy;
+    view.all_seats_in_pazaak = all_seats_in_pazaak;
+    view.party_consumables = party_consumables;
+    view.actor_consumables = actor_consumables;
+    view.actions = staged_actions;
+}
+
+/// Runs live (unpaused) WASM `Action::Mod` and `kjk_combat_tick` hooks, and
+/// stages [`ClassicStepView`] for built-in ECS combat mode plugins.
 pub(crate) fn run_mod_combat_stage(world: &mut World) {
+    world.resource_mut::<ClassicStepView>().clear();
+    world.resource_mut::<ClassicScriptQueue>().clear();
+    world.resource_mut::<PendingFeedback>().0.clear();
+
     let clock = world.resource::<Clock>();
     let now = clock.time_ms;
     let tick = clock.tick;
     let dt_ms = clock.msec;
-
-    let has_action_handlers =
-        !world.resource::<Hooks>().action.is_empty() || !world.resource::<CombatModes>().is_empty();
-    let has_mod_actions = has_action_handlers && {
-        let items_provider = items_combat_provider(
-            world.resource::<Hooks>(),
-            world.resource::<super::modes::ActiveSimModes>(),
-        );
-        world.resource::<Inputs>().0.actions().iter().any(|(_, a)| {
-            matches!(a, Action::Mod { .. })
-                || (items_provider.is_some() && matches!(a, Action::UseItem { .. }))
-        })
-    };
 
     let scene_held = world.resource::<super::scene::Held>().world;
     let in_minigame = world.resource::<super::minigame::Minigame>().0.is_some();
     if !scene_held && !in_minigame {
         tick_pending_classic_casts(world, now);
     }
-    let active_combat_mods: Vec<u16> = if scene_held || in_minigame {
-        Vec::new()
-    } else {
+
+    let (wasm_actions, builtin_actions, active_wasm_combat_mods, active_builtin_combat_modes) = {
         let hooks = world.resource::<Hooks>();
-        let combat_modes = world.resource::<CombatModes>();
         let modes = world.resource::<super::modes::ActiveSimModes>();
-        if combat_modes.is_empty() {
-            Vec::new()
-        } else {
-            hooks
-                .sim_modes
-                .iter()
-                .filter(|spec| spec.combat_action() && modes.is_spec_active(spec))
-                .map(|spec| spec.mod_index)
-                .collect()
+        let level = &world.resource::<Static>().0;
+        let scripts = world.resource::<super::scripts::Scripts>();
+        let inputs = &world.resource::<Inputs>().0;
+        let items_provider = items_combat_provider(hooks, modes);
+        let has_wasm_action = !hooks.action.is_empty();
+        let has_wasm_tick = !hooks.combat_tick.is_empty();
+
+        let mut wasm_acts: Vec<(Seat, Action)> = Vec::new();
+        let mut builtin_acts: Vec<ClassicInputAction> = Vec::new();
+
+        for (seat, action) in inputs.actions() {
+            match action {
+                Action::Mod {
+                    mod_index,
+                    tag,
+                    payload,
+                } => {
+                    if combat_api::is_builtin_index(*mod_index) {
+                        if hooks
+                            .sim_modes
+                            .iter()
+                            .any(|spec| spec.mod_index == *mod_index)
+                        {
+                            let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                            builtin_acts.push(ClassicInputAction::Mod(ClassicModAction {
+                                seat: *seat,
+                                mod_index: *mod_index,
+                                tag: *tag,
+                                payload: payload.clone(),
+                                mod_inputs: hooks.mod_inputs(u32::from(*mod_index), extra),
+                                passes_break: hooks.action_passes_break(*mod_index, *tag),
+                            }));
+                        }
+                    } else if has_wasm_action {
+                        wasm_acts.push((*seat, action.clone()));
+                    }
+                }
+                Action::UseItem { who, item, target } => {
+                    if let Some(mod_index) = items_provider
+                        && combat_api::is_builtin_index(mod_index)
+                        && let Some(kind) = combat_use_item_kind(level, &scripts.state, *item)
+                    {
+                        let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                        builtin_acts.push(ClassicInputAction::UseItem(ClassicUseItem {
+                            seat: *seat,
+                            mod_index,
+                            kind,
+                            actor: *who,
+                            item_id: *item,
+                            target: *target,
+                            mod_inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+                        }));
+                    }
+                }
+                _ => {}
+            }
         }
+
+        let mut wasm_combat: Vec<u16> = Vec::new();
+        let mut builtin_combat: Vec<u16> = Vec::new();
+        if !scene_held && !in_minigame {
+            for spec in &hooks.sim_modes {
+                if spec.combat_action() && modes.is_spec_active(spec) {
+                    if combat_api::is_builtin_index(spec.mod_index) {
+                        builtin_combat.push(spec.mod_index);
+                    } else if has_wasm_tick {
+                        wasm_combat.push(spec.mod_index);
+                    }
+                }
+            }
+        }
+
+        (wasm_acts, builtin_acts, wasm_combat, builtin_combat)
     };
 
-    if !has_mod_actions && active_combat_mods.is_empty() {
-        return;
-    }
-
-    let actors = ActorSnap::from_world(world, now);
-    let objects = ObjectTargetSnap::from_world(world);
-    let door_states = collect_door_states(world);
-    let level = world.resource::<Static>().0.clone();
-    let book = Arc::clone(&world.resource::<RuleBookRes>().0);
-
-    // 1. Live (non-paused) `Action::Mod` dispatch with full ABI v7 `SimV7Host`,
-    //    plus combat `Action::UseItem` forwarded to the active mode replacing
-    //    `items.combat`.
-    if has_mod_actions {
-        let items_provider = items_combat_provider(
-            world.resource::<Hooks>(),
-            world.resource::<super::modes::ActiveSimModes>(),
-        );
-        let actions: Vec<(Seat, Action)> = {
-            let scripts = world.resource::<super::scripts::Scripts>();
-            world
-                .resource::<Inputs>()
-                .0
-                .actions()
-                .iter()
-                .filter(|(_, a)| match a {
-                    Action::Mod { .. } => true,
-                    Action::UseItem { item, .. } => {
-                        items_provider.is_some()
-                            && combat_use_item_kind(&level, &scripts.state, *item).is_some()
-                    }
-                    _ => false,
-                })
-                .cloned()
-                .collect()
-        };
-        if !actions.is_empty() {
-            let extras: BTreeMap<Seat, u64> = actions
+    // 1. Run WASM `Action::Mod` and `kjk_combat_tick` hooks if any are present.
+    if !wasm_actions.is_empty() || !active_wasm_combat_mods.is_empty() {
+        let mut actors = ActorSnap::from_world(world, now);
+        let mut objects = ObjectTargetSnap::from_world(world);
+        let door_states = collect_door_states(world);
+        if !wasm_actions.is_empty() {
+            let extras: BTreeMap<Seat, u64> = wasm_actions
                 .iter()
                 .map(|(seat, _)| {
                     let extra = world
@@ -4223,7 +3963,7 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                 .collect();
             run_mod_actions_with_v7(
                 world,
-                &actions,
+                &wasm_actions,
                 &extras,
                 &actors,
                 &objects,
@@ -4231,208 +3971,350 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                 now,
                 false,
             );
+            if !active_wasm_combat_mods.is_empty() {
+                actors = ActorSnap::from_world(world, now);
+                objects = ObjectTargetSnap::from_world(world);
+            }
+        }
+        if !active_wasm_combat_mods.is_empty() {
+            let (pazaak_busy, all_busy) = collect_pazaak_busy(world);
+            if !all_busy {
+                let level = world.resource::<Static>().0.clone();
+                let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+                let in_combat = world.resource::<super::InCombat>().0;
+                let party_solo = world.resource::<super::scripts::Scripts>().state.party.solo;
+                let game_byte = match level.game() {
+                    Game::K1 => 0,
+                    Game::Tsl => 1,
+                };
+                let taken = world.resource::<super::DamageTaken>().0;
+                let difficulty = if taken.party() <= 75 {
+                    0
+                } else if taken.party() >= 150 {
+                    2
+                } else {
+                    1
+                };
+                let friendly_fire = match level.friendly_fire() {
+                    FriendlyFire::Off => 0,
+                    FriendlyFire::Area => 1,
+                    FriendlyFire::Full => 2,
+                };
+                let mut ctx_flags = 0u32;
+                if in_combat {
+                    ctx_flags |= combat_ctx_flags::IN_COMBAT;
+                }
+                if party_solo {
+                    ctx_flags |= combat_ctx_flags::SOLO;
+                }
+                if door_used(world) {
+                    ctx_flags |= combat_ctx_flags::DOOR_USED;
+                }
+                let conversations = world.resource::<super::scene::Held>().world_conversations;
+                let ctx = CombatStepCtx {
+                    now_ms: now,
+                    tick,
+                    dt_ms,
+                    flags: ctx_flags,
+                    active_count: actors.len().min(usize::from(u16::MAX)) as u16,
+                    game: game_byte,
+                    difficulty,
+                    friendly_fire,
+                    party_damage_pct: taken.party(),
+                    enemy_damage_pct: taken.enemies(),
+                    conversations,
+                    ..CombatStepCtx::default()
+                };
+
+                let mut components = world
+                    .remove_resource::<crate::components::ModComponentTables>()
+                    .expect("ModComponentTables resource missing");
+                let mut mod_kv = world
+                    .remove_resource::<crate::kv::ModKvStore>()
+                    .expect("ModKvStore resource missing");
+                let cmds = {
+                    let hooks = world.resource::<Hooks>();
+                    let scripts = world.resource::<super::scripts::Scripts>();
+                    let settings = world.resource::<ModSettings>();
+                    let weapon_sets = world.resource::<ModWeaponSets>();
+                    let mut host = WorldSimV7Host::new(
+                        now,
+                        false,
+                        &actors,
+                        &objects,
+                        door_states.as_deref(),
+                        &level,
+                        &book,
+                        &scripts.state,
+                        &hooks.mod_ids,
+                        settings,
+                        weapon_sets,
+                        &mut components,
+                        &mut mod_kv,
+                    )
+                    .with_pazaak_busy(pazaak_busy);
+                    for (key, hook) in hooks.combat_tick.keyed() {
+                        if active_wasm_combat_mods
+                            .iter()
+                            .any(|&idx| u32::from(idx) == key.mod_index)
+                        {
+                            hook.combat_tick(&ctx, &mut host);
+                        }
+                    }
+                    host.take_cmds()
+                };
+                world.insert_resource(components);
+                world.insert_resource(mod_kv);
+                apply_sim_cmds(world, cmds, now, false);
+            }
         }
     }
 
-    if active_combat_mods.is_empty() {
+    // 2. Stage `ClassicStepView` for built-in ECS combat mode plugins.
+    if !builtin_actions.is_empty() || !active_builtin_combat_modes.is_empty() {
+        let next_effect = world
+            .resource::<super::scripts::Scripts>()
+            .state
+            .next_effect;
+        world.resource_mut::<NextEffectId>().0 = next_effect;
+        let (pazaak_busy, all_busy) = if active_builtin_combat_modes.is_empty() {
+            (Vec::new(), false)
+        } else {
+            collect_pazaak_busy(world)
+        };
+        let used_door = !active_builtin_combat_modes.is_empty() && !all_busy && door_used(world);
+        populate_classic_step_view(
+            world,
+            now,
+            builtin_actions,
+            active_builtin_combat_modes,
+            used_door,
+            pazaak_busy,
+            all_busy,
+        );
+    }
+}
+
+/// Drains deferred script-coupled commands, effect IDs, and pending feedback
+/// emitted by built-in ECS combat mode plugins at the end of `Stage::ModCombat`.
+pub(crate) fn flush_classic_scripts(world: &mut World) {
+    if !world.resource::<ClassicStepView>().populated {
         return;
     }
+    let next_effect = world.resource::<NextEffectId>().0;
+    world
+        .resource_mut::<super::scripts::Scripts>()
+        .state
+        .next_effect = next_effect;
 
-    // Re-snapshot actors only if `Action::Mod` ran and could have mutated state.
-    let (actors, objects) = if has_mod_actions {
-        (
-            ActorSnap::from_world(world, now),
-            ObjectTargetSnap::from_world(world),
-        )
-    } else {
-        (actors, objects)
+    let feedback = std::mem::take(&mut world.resource_mut::<PendingFeedback>().0);
+    if !feedback.is_empty() {
+        let mut prog = world.resource_mut::<Progressed>();
+        Arc::make_mut(&mut prog.0).feedback.extend(feedback);
+    }
+
+    let (mod_index, cmds) = {
+        let mut queue = world.resource_mut::<ClassicScriptQueue>();
+        (queue.mod_index, std::mem::take(&mut queue.cmds))
     };
-    // In co-op, only the characters at a Pazaak table stop; every other player
-    // keeps fighting in Classic rounds. Skip the tick only when every controlled
-    // seat is at a table (including single-player Pazaak).
-    let pazaak_busy: Vec<u32> = {
-        let tabled = &world.resource::<super::Tabled>().0;
-        let mut busy = Vec::new();
-        if !tabled.is_empty() {
-            let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
-            let avatars = actors.values().map(|a| (a.id, a.avatar));
-            let mut seat_bodies: Vec<(Seat, u32)> = Vec::new();
-            for snap in actors.values() {
-                if let Some(seat) = super::scripts::seats::seat_of(snap.id, avatars.clone(), lent) {
-                    seat_bodies.push((seat, snap.id.0));
+    if !cmds.is_empty() {
+        let now = world.resource::<Clock>().time_ms;
+        let actors_by_id: BTreeMap<u32, Entity> = world
+            .query::<(Entity, &Id)>()
+            .iter(world)
+            .map(|(e, id)| (id.0.0, e))
+            .collect();
+        for cmd in cmds {
+            match cmd {
+                ClassicScriptCmd::StartCastPower(c) => {
+                    exec_start_cast_power(world, &actors_by_id, c, now);
                 }
-            }
-            seat_bodies.sort_by_key(|&(seat, _)| seat);
-            for table in tabled {
-                if !busy.contains(&table.player) {
-                    busy.push(table.player);
+                ClassicScriptCmd::UseConsumable(c) => {
+                    exec_use_consumable(world, &actors_by_id, c);
                 }
-                for &watcher in &table.watchers {
-                    if !busy.contains(&watcher) {
-                        busy.push(watcher);
-                    }
+                ClassicScriptCmd::StartGrenadeThrow {
+                    actor,
+                    target,
+                    item_id,
+                    spell_row,
+                    release_ms,
+                } => {
+                    exec_start_grenade_throw(
+                        world,
+                        &actors_by_id,
+                        actor,
+                        target,
+                        item_id,
+                        spell_row,
+                        release_ms,
+                        now,
+                    );
                 }
-            }
-            for &(seat, body) in &seat_bodies {
-                if crate::pazaak::played_by(tabled, seat, seat_bodies.iter().copied()).is_some()
-                    && !busy.contains(&body)
-                {
-                    busy.push(body);
+                ClassicScriptCmd::LobGrenade {
+                    actor,
+                    target,
+                    target_pos_m,
+                    spell_row,
+                } => {
+                    exec_lob_grenade(
+                        world,
+                        &actors_by_id,
+                        actor,
+                        target,
+                        target_pos_m,
+                        spell_row,
+                        now,
+                    );
                 }
-            }
-            if !seat_bodies.is_empty() && seat_bodies.iter().all(|&(_, body)| busy.contains(&body))
-            {
-                return;
+                ClassicScriptCmd::LayMine(c) => {
+                    exec_lay_mine(world, &actors_by_id, c, now);
+                }
+                ClassicScriptCmd::SwitchWeaponSet(c) => {
+                    exec_switch_weapon_set(world, &actors_by_id, c, now);
+                }
+                ClassicScriptCmd::ForceLeap(c) => {
+                    super::ground_nav::start_force_leap(world, &actors_by_id, mod_index, c, now);
+                }
+                ClassicScriptCmd::AdvanceScriptAction(c) => {
+                    exec_advance_script_action(world, c);
+                }
+                ClassicScriptCmd::FireScriptEvent(c) => {
+                    exec_fire_script_event(world, &actors_by_id, c);
+                }
+                ClassicScriptCmd::PushExchange(replicated) => {
+                    world
+                        .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
+                        .push(replicated);
+                }
+                ClassicScriptCmd::ApplyTempRoundMod {
+                    mod_index: m_idx,
+                    cmd,
+                } => {
+                    exec_apply_temp_round_mod(world, &actors_by_id, m_idx, cmd, now);
+                }
+                ClassicScriptCmd::ApplyExchangeVisual { cmd, .. } => {
+                    let _ = exec_play_exchange_visual(world, &actors_by_id, cmd, now);
+                }
             }
         }
-        busy
-    };
+        let after_effect = world
+            .resource::<super::scripts::Scripts>()
+            .state
+            .next_effect;
+        world.resource_mut::<NextEffectId>().0 = after_effect;
+    }
 
-    let in_combat = world.resource::<super::InCombat>().0;
-    let party_solo = world.resource::<super::scripts::Scripts>().state.party.solo;
-    let game_byte = match level.game() {
-        Game::K1 => 0,
-        Game::Tsl => 1,
-    };
-    let taken = world.resource::<super::DamageTaken>().0;
-    let difficulty = if taken.party() <= 75 {
-        0
-    } else if taken.party() >= 150 {
-        2
-    } else {
-        1
-    };
-    let friendly_fire = match level.friendly_fire() {
-        FriendlyFire::Off => 0,
-        FriendlyFire::Area => 1,
-        FriendlyFire::Full => 2,
-    };
-    let mut ctx_flags = 0u32;
-    if in_combat {
-        ctx_flags |= combat_ctx_flags::IN_COMBAT;
-    }
-    if party_solo {
-        ctx_flags |= combat_ctx_flags::SOLO;
-    }
-    if door_used(world) {
-        ctx_flags |= combat_ctx_flags::DOOR_USED;
-    }
-    let conversations = world.resource::<super::scene::Held>().world_conversations;
-    let ctx = CombatStepCtx {
-        now_ms: now,
-        tick,
-        dt_ms,
-        flags: ctx_flags,
-        active_count: actors.len().min(usize::from(u16::MAX)) as u16,
-        game: game_byte,
-        difficulty,
-        friendly_fire,
-        party_damage_pct: taken.party(),
-        enemy_damage_pct: taken.enemies(),
-        conversations,
-        ..CombatStepCtx::default()
-    };
+    world.resource_mut::<ClassicStepView>().clear();
+}
 
-    let mut components = world
-        .remove_resource::<crate::components::ModComponentTables>()
-        .expect("ModComponentTables resource missing");
-    let mut mod_kv = world
-        .remove_resource::<crate::kv::ModKvStore>()
-        .expect("ModKvStore resource missing");
-    let mut combat_modes = world
-        .remove_resource::<CombatModes>()
-        .expect("CombatModes resource missing");
-    let cmds = {
+/// Runs WASM `Action::Mod` hooks and stages built-in ECS combat mode actions
+/// during a zero-dt paused step (`Stage::ModPausedActions`).
+pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action)], now: u64) {
+    let (wasm_actions, builtin_actions) = {
         let hooks = world.resource::<Hooks>();
+        let modes = world.resource::<super::modes::ActiveSimModes>();
+        let items_provider = items_combat_provider(hooks, modes);
+        let level = &world.resource::<Static>().0;
         let scripts = world.resource::<super::scripts::Scripts>();
-        let settings = world.resource::<ModSettings>();
-        let weapon_sets = world.resource::<ModWeaponSets>();
-        let mut host = WorldSimV7Host::new(
-            now,
-            false,
+        let inputs = &world.resource::<Inputs>().0;
+        let has_wasm_action = !hooks.action.is_empty();
+
+        let mut wasm_acts: Vec<(Seat, Action)> = Vec::new();
+        let mut builtin_acts: Vec<ClassicInputAction> = Vec::new();
+
+        for (seat, action) in actions {
+            match action {
+                Action::Mod {
+                    mod_index,
+                    tag,
+                    payload,
+                } => {
+                    if hooks.pause_actions.is_empty()
+                        || !hooks.action_passes_break(*mod_index, *tag)
+                    {
+                        continue;
+                    }
+                    if combat_api::is_builtin_index(*mod_index) {
+                        if hooks
+                            .sim_modes
+                            .iter()
+                            .any(|spec| spec.mod_index == *mod_index)
+                        {
+                            let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                            builtin_acts.push(ClassicInputAction::Mod(ClassicModAction {
+                                seat: *seat,
+                                mod_index: *mod_index,
+                                tag: *tag,
+                                payload: payload.clone(),
+                                mod_inputs: hooks.mod_inputs(u32::from(*mod_index), extra),
+                                passes_break: true,
+                            }));
+                        }
+                    } else if has_wasm_action {
+                        wasm_acts.push((*seat, action.clone()));
+                    }
+                }
+                Action::UseItem { who, item, target } => {
+                    if let Some(mod_index) = items_provider
+                        && combat_api::is_builtin_index(mod_index)
+                        && let Some(kind) = combat_use_item_kind(level, &scripts.state, *item)
+                    {
+                        let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                        builtin_acts.push(ClassicInputAction::UseItem(ClassicUseItem {
+                            seat: *seat,
+                            mod_index,
+                            kind,
+                            actor: *who,
+                            item_id: *item,
+                            target: *target,
+                            mod_inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+                        }));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (wasm_acts, builtin_acts)
+    };
+
+    if !wasm_actions.is_empty() {
+        let actors = ActorSnap::from_world(world, now);
+        let objects = ObjectTargetSnap::from_world(world);
+        let door_states = collect_door_states(world);
+        let extras: BTreeMap<Seat, u64> = wasm_actions
+            .iter()
+            .map(|(seat, _)| {
+                let extra = world
+                    .resource::<Inputs>()
+                    .0
+                    .get(*seat)
+                    .map_or(0, |cmd| cmd.extra);
+                (*seat, extra)
+            })
+            .collect();
+        run_mod_actions_with_v7(
+            world,
+            &wasm_actions,
+            &extras,
             &actors,
             &objects,
             door_states.as_deref(),
-            &level,
-            &book,
-            &scripts.state,
-            &hooks.mod_ids,
-            settings,
-            weapon_sets,
-            &mut components,
-            &mut mod_kv,
-        )
-        .with_pazaak_busy(pazaak_busy);
-        for (key, mode) in combat_modes.entries_mut() {
-            if active_combat_mods
-                .iter()
-                .any(|&idx| u32::from(idx) == key.mod_index)
-            {
-                let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
-                mode.tick(&ctx, &mut combat_world);
-            }
-        }
-        host.take_cmds()
-    };
-    world.insert_resource(combat_modes);
-    world.insert_resource(components);
-    world.insert_resource(mod_kv);
-    apply_sim_cmds(world, cmds, now, false);
-}
-
-/// Runs `Action::Mod` hooks and native combat mode actions during a zero-dt
-/// paused step (`Stage::ModPausedActions`) with `paused = true`, enforcing
-/// `pause_safe()`.
-pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action)], now: u64) {
-    let has_matching = {
-        let hooks = world.resource::<Hooks>();
-        let has_handlers = !hooks.action.is_empty() || !world.resource::<CombatModes>().is_empty();
-        if !has_handlers {
-            false
-        } else {
-            let items_provider =
-                items_combat_provider(hooks, world.resource::<super::modes::ActiveSimModes>());
-            let level = &world.resource::<Static>().0;
-            let scripts = world.resource::<super::scripts::Scripts>();
-            actions.iter().any(|(_, a)| match a {
-                Action::Mod { mod_index, tag, .. } => {
-                    !hooks.pause_actions.is_empty() && hooks.action_passes_break(*mod_index, *tag)
-                }
-                Action::UseItem { item, .. } => {
-                    items_provider.is_some()
-                        && combat_use_item_kind(level, &scripts.state, *item).is_some()
-                }
-                _ => false,
-            })
-        }
-    };
-    if !has_matching {
-        return;
+            now,
+            true,
+        );
     }
-    let actors = ActorSnap::from_world(world, now);
-    let objects = ObjectTargetSnap::from_world(world);
-    let door_states = collect_door_states(world);
-    let extras: BTreeMap<Seat, u64> = actions
-        .iter()
-        .map(|(seat, _)| {
-            let extra = world
-                .resource::<Inputs>()
-                .0
-                .get(*seat)
-                .map_or(0, |cmd| cmd.extra);
-            (*seat, extra)
-        })
-        .collect();
-    run_mod_actions_with_v7(
-        world,
-        actions,
-        &extras,
-        &actors,
-        &objects,
-        door_states.as_deref(),
-        now,
-        true,
-    );
+
+    if !builtin_actions.is_empty() {
+        populate_classic_step_view(
+            world,
+            now,
+            builtin_actions,
+            Vec::new(),
+            false,
+            Vec::new(),
+            false,
+        );
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4458,9 +4340,6 @@ fn run_mod_actions_with_v7(
     let mut scripts = world
         .remove_resource::<super::scripts::Scripts>()
         .expect("Scripts resource missing");
-    let mut combat_modes = world
-        .remove_resource::<CombatModes>()
-        .expect("CombatModes resource missing");
 
     let (cmds, pending_applied, pending_removed, pending_next_effect) = {
         let hooks = world.resource::<Hooks>();
@@ -4484,120 +4363,58 @@ fn run_mod_actions_with_v7(
             &mut components,
             &mut mod_kv,
         );
-        let items_provider =
-            items_combat_provider(hooks, world.resource::<super::modes::ActiveSimModes>());
         for (seat, action) in actions {
-            match action {
-                Action::Mod {
-                    mod_index,
-                    tag,
-                    payload,
-                } => {
-                    if paused && !hooks.action_passes_break(*mod_index, *tag) {
-                        continue;
-                    }
-                    let avatars = actors.values().map(|a| (a.id, a.avatar));
-                    let Some(actor) = super::scripts::seats::body_of(*seat, avatars, lent) else {
-                        continue;
-                    };
-                    let target = actors
-                        .get(&actor.0)
-                        .and_then(|a| a.fighter.target)
-                        .map(|t| ObjectId(t.0));
-                    let target_id = target.map_or(NO_ID, |id| id.0);
-                    let extra = extras.get(seat).copied().unwrap_or(0);
-                    let slice =
-                        &payload[..payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD)];
-                    let ctx = sim_core::hooks::ActionCtx {
-                        now_ms: now,
-                        inputs: hooks.mod_inputs(u32::from(*mod_index), extra),
-                        actor: actor.0,
-                        target: target_id,
-                        tag: *tag,
-                        payload_len: slice.len() as u16,
-                        reserved: sim_core::hooks::ActionCtx::encode_caller(
-                            seat.0,
-                            host.is_paused(),
-                        ),
-                    };
-                    host.caller_seat = Some(*seat);
-                    for_each_by_key(hooks.action.keyed(), combat_modes.entries_mut(), |entry| {
-                        match entry {
-                            MergedEntry::Hook(key, hook)
-                                if key.mod_index == u32::from(*mod_index) =>
-                            {
-                                crate::hooks::run_one_mod_action_v7(
-                                    hooks,
-                                    key,
-                                    hook,
-                                    &ctx,
-                                    slice,
-                                    ObjectId(actor.0),
-                                    target_id,
-                                    &mut next_effect,
-                                    &mut applied_out,
-                                    &mut removed_out,
-                                    &mut host,
-                                    now,
-                                );
-                            }
-                            MergedEntry::Mode(key, mode)
-                                if key.mod_index == u32::from(*mod_index) =>
-                            {
-                                let mut combat_world =
-                                    WorldCombatWorld::new(&mut host, key.mod_index);
-                                mode.on_action(&ctx, slice, &mut combat_world);
-                            }
-                            _ => {}
-                        }
-                    });
-                    host.caller_seat = None;
-                }
-                Action::UseItem { who, item, target } => {
-                    let Some(mod_index) = items_provider else {
-                        continue;
-                    };
-                    let Some(kind) = combat_use_item_kind(&level, &scripts.state, *item) else {
-                        continue;
-                    };
-                    let avatars = actors.values().map(|a| (a.id, a.avatar));
-                    let Some(actor) = super::scripts::seats::body_of(*seat, avatars, lent) else {
-                        continue;
-                    };
-                    let actor_target = actors
-                        .get(&actor.0)
-                        .and_then(|a| a.fighter.target)
-                        .map_or(NO_ID, |t| t.0);
-                    let extra = extras.get(seat).copied().unwrap_or(0);
-                    let ctx = sim_core::hooks::ActionCtx {
-                        now_ms: now,
-                        inputs: hooks.mod_inputs(u32::from(mod_index), extra),
-                        actor: actor.0,
-                        target: actor_target,
-                        tag: 0,
-                        payload_len: 0,
-                        reserved: sim_core::hooks::ActionCtx::encode_caller(
-                            seat.0,
-                            host.is_paused(),
-                        ),
-                    };
-                    let request = UseItemRequest {
-                        kind,
-                        actor: *who,
-                        item_id: *item,
-                        target: *target,
-                    };
-                    host.caller_seat = Some(*seat);
-                    for (key, mode) in combat_modes.entries_mut() {
-                        if key.mod_index == u32::from(mod_index) {
-                            let mut combat_world = WorldCombatWorld::new(&mut host, key.mod_index);
-                            mode.on_use_item(&ctx, request, &mut combat_world);
-                        }
-                    }
-                    host.caller_seat = None;
-                }
-                _ => continue,
+            let Action::Mod {
+                mod_index,
+                tag,
+                payload,
+            } = action
+            else {
+                continue;
+            };
+            if paused && !hooks.action_passes_break(*mod_index, *tag) {
+                continue;
             }
+            let avatars = actors.values().map(|a| (a.id, a.avatar));
+            let Some(actor) = super::scripts::seats::body_of(*seat, avatars, lent) else {
+                continue;
+            };
+            let target = actors
+                .get(&actor.0)
+                .and_then(|a| a.fighter.target)
+                .map(|t| ObjectId(t.0));
+            let target_id = target.map_or(NO_ID, |id| id.0);
+            let extra = extras.get(seat).copied().unwrap_or(0);
+            let slice = &payload[..payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD)];
+            let ctx = sim_core::hooks::ActionCtx {
+                now_ms: now,
+                inputs: hooks.mod_inputs(u32::from(*mod_index), extra),
+                actor: actor.0,
+                target: target_id,
+                tag: *tag,
+                payload_len: slice.len() as u16,
+                reserved: sim_core::hooks::ActionCtx::encode_caller(seat.0, host.is_paused()),
+            };
+            host.caller_seat = Some(*seat);
+            for (key, hook) in hooks.action.keyed() {
+                if key.mod_index == u32::from(*mod_index) {
+                    crate::hooks::run_one_mod_action_v7(
+                        hooks,
+                        key,
+                        hook,
+                        &ctx,
+                        slice,
+                        ObjectId(actor.0),
+                        target_id,
+                        &mut next_effect,
+                        &mut applied_out,
+                        &mut removed_out,
+                        &mut host,
+                        now,
+                    );
+                }
+            }
+            host.caller_seat = None;
         }
         (host.take_cmds(), applied_out, removed_out, next_effect)
     };
@@ -4610,7 +4427,6 @@ fn run_mod_actions_with_v7(
             .removed
             .push((who, id, base_applied + rel_after));
     }
-    world.insert_resource(combat_modes);
     world.insert_resource(scripts);
     world.insert_resource(components);
     world.insert_resource(mod_kv);

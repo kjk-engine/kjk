@@ -103,27 +103,7 @@ impl Cheats {
     }
 }
 
-/// What became of a cheat order (`Notice::Cheat`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    /// The order was carried out.
-    Done,
-    /// The cheat rule is Off.
-    Off,
-    /// The cheat rule lets only the host cheat.
-    HostOnly,
-    /// The order names another player's character, or a companion that
-    /// another player leads.
-    NotYours,
-    /// The order names a template, a script, a tag or an object that does
-    /// not exist here.
-    Unknown,
-    /// The order would kill a party member or a creature the story needs.
-    Protected,
-    /// The order works only on the Debug Mode map and the other combat
-    /// test levels.
-    ArenaOnly,
-}
+pub use sim_world::notice::CheatOutcome as Outcome;
 
 /// Tells the player of `own` what became of an order.
 pub(super) fn tell(out: &mut Out, own: ObjectId, outcome: Outcome) {

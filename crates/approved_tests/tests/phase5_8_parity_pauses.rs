@@ -184,7 +184,7 @@ fn target_changed_and_menu_used_pauses() {
 /// K1's defaults. The mode's own defaults match them.
 #[test]
 fn both_packages_declare_the_pauses() {
-    use combat_api::{CombatMode, ModeInputKind, ModeSettingKind};
+    use combat_api::{ModeInputKind, ModeSettingKind};
 
     let desc = combat_rtwp::ClassicMode::default().description();
     for (id, tag) in [

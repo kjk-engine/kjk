@@ -57,14 +57,14 @@ pub struct Firewall {
 /// Both `sim` and every native combat mode depend on `combat_api`, so it may
 /// depend only on `sim_core`, `rules`, and `mod_abi`. Both `sim` and
 /// `combat_rtwp` depend on `combat_rules`, so it may depend only on `rules`
-/// and `sim_core`. Both `combat_rtwp` and `game` depend on
+/// and `sim_core`. Both `combat_rtwp` and `game_rtwp_hud` depend on
 /// `combat_rtwp_types`, so it may depend only on `sim_core`. Both `sim` and
 /// extracted combat crates depend on `sim_world`, so it may depend only on
 /// `bevy_ecs`, `collision`, `combat_rules`, `rules`, and `sim_core`.
 /// `combat_action` registers into `sim`'s schedule through `sim_world`, so it
 /// may depend only on `bevy_ecs`, `collision`, `combat_rules`, `rules`,
 /// `sim_core`, and `sim_world`, and never on `sim`.
-pub const FIREWALLS: [Firewall; 7] = [
+pub const FIREWALLS: [Firewall; 8] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -75,7 +75,7 @@ pub const FIREWALLS: [Firewall; 7] = [
     },
     Firewall {
         manifest: "crates/combat_api/Cargo.toml",
-        allowed: &["sim_core", "rules", "mod_abi"],
+        allowed: &["sim_core", "rules"],
     },
     Firewall {
         manifest: "crates/combat_rules/Cargo.toml",
@@ -87,7 +87,15 @@ pub const FIREWALLS: [Firewall; 7] = [
     },
     Firewall {
         manifest: "crates/sim_world/Cargo.toml",
-        allowed: &["bevy_ecs", "collision", "combat_rules", "rules", "sim_core"],
+        allowed: &[
+            "bevy_ecs",
+            "blake3",
+            "collision",
+            "combat_api",
+            "combat_rules",
+            "rules",
+            "sim_core",
+        ],
     },
     Firewall {
         manifest: "crates/combat_action/Cargo.toml",
@@ -95,6 +103,20 @@ pub const FIREWALLS: [Firewall; 7] = [
             "bevy_ecs",
             "collision",
             "combat_rules",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
+    },
+    Firewall {
+        manifest: "crates/combat_rtwp/Cargo.toml",
+        allowed: &[
+            "bevy_ecs",
+            "collision",
+            "combat_api",
+            "combat_rules",
+            "combat_rtwp_types",
+            "mod_abi",
             "rules",
             "sim_core",
             "sim_world",

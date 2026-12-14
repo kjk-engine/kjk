@@ -78,7 +78,7 @@ impl Plugin for RtwpDebugPlugin {
             .add_systems(
                 Update,
                 (
-                    toggle,
+                    toggle.before(ViewModsStepped).before(gather),
                     hear.after(UiStepped)
                         .before(UiSoundsPlayed)
                         .run_if(wants_sounds),

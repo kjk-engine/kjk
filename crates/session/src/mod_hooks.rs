@@ -1534,16 +1534,7 @@ impl ModHooks for ProfileMods {
         };
         #[cfg(feature = "wasm-mods")]
         for module in &self.modules {
-            let non_mode_hooks: Vec<(&str, i32)> = module
-                .hooks
-                .iter()
-                .filter(|(export, _)| {
-                    export != sim::hooks::wasm::EXPORT_COMBAT_TICK
-                        && export != sim::hooks::wasm::EXPORT_ON_MODE_CHANGE
-                })
-                .map(|(export, priority)| (export.as_str(), *priority))
-                .collect();
-            if non_mode_hooks.is_empty() {
+            if module.hooks.is_empty() {
                 continue;
             }
             let handle = match module.compiled.guest() {
@@ -1553,9 +1544,9 @@ impl ModHooks for ProfileMods {
                     continue;
                 }
             };
-            for (export, priority) in non_mode_hooks {
+            for (export, priority) in &module.hooks {
                 let key = HookKey {
-                    priority,
+                    priority: *priority,
                     mod_index: module.load_index,
                     entry: 0,
                 };
@@ -1617,22 +1608,7 @@ impl ModHooks for ProfileMods {
                     mod_index,
                     entry: 0,
                 };
-                let compiled = std::sync::Arc::clone(&module.compiled);
-                let has_combat_tick = tick_priority.is_some();
-                let has_mode_change = mode_change_priority.is_some();
-                let _ = builder.register(key, move || match compiled.guest() {
-                    Ok(guest) => Box::new(wasm_host::WasmCombatMode::new(
-                        wasm_host::GuestHandle::new(guest),
-                        mod_index,
-                        description.clone(),
-                        has_combat_tick,
-                        has_mode_change,
-                    )),
-                    Err(fault) => {
-                        eprintln!("{fault}. The mod's combat mode is left out of this world.");
-                        Box::new(wasm_host::WasmCombatMode::disabled(description.clone()))
-                    }
-                });
+                let _ = builder.register(key, description);
             }
             builder.build()
         }
@@ -1681,8 +1657,8 @@ impl ModHooks for ProfileMods {
 #[cfg(feature = "wasm-mods")]
 fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::GuestHandle) {
     use sim::hooks::wasm::{
-        EXPORT_ACTION, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK, EXPORT_POWER,
-        EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
+        EXPORT_ACTION, EXPORT_COMBAT_TICK, EXPORT_COMPONENT_TICK, EXPORT_DAMAGE, EXPORT_MOVE_TICK,
+        EXPORT_ON_MODE_CHANGE, EXPORT_POWER, EXPORT_SABER_MOVE, EXPORT_STATUS, EXPORT_TACTIC,
     };
     let added = match export {
         EXPORT_DAMAGE => wasm_host::WasmDamageHook::new(handle)
@@ -1709,6 +1685,12 @@ fn insert(hooks: &mut Hooks, key: HookKey, export: &str, handle: &wasm_host::Gue
         EXPORT_MOVE_TICK => wasm_host::WasmMotionHook::new(handle)
             .ok()
             .map(|hook| hooks.motion.insert(key, Box::new(hook))),
+        EXPORT_COMBAT_TICK => wasm_host::WasmCombatTick::new(handle, key.mod_index)
+            .ok()
+            .map(|hook| hooks.combat_tick.insert(key, Box::new(hook))),
+        EXPORT_ON_MODE_CHANGE => wasm_host::WasmModeChange::new(handle, key.mod_index)
+            .ok()
+            .map(|hook| hooks.mode_change.insert(key, Box::new(hook))),
         _ => None,
     };
     debug_assert!(matches!(added, Some(Ok(()))), "{export} at {key:?}");

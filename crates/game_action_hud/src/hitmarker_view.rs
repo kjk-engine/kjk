@@ -12,8 +12,7 @@ use sim::SimId;
 use sim::combat::{Delivery, Fighter, Outcome};
 use ui::screens::hud::{HitMark, MARK_SHOWN_MS};
 
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-use crate::ui_view::Ui;
+use kjk_game::hud_api::{OwnSeat, PresentedSnapshot, SceneSwap, Ui, UiStepped, me as own_me};
 
 pub struct HitmarkerViewPlugin;
 
@@ -22,7 +21,7 @@ impl Plugin for HitmarkerViewPlugin {
         app.add_systems(
             Update,
             show.run_if(resource_exists::<PresentedSnapshot>)
-                .before(crate::ui_view::Stepped),
+                .before(UiStepped),
         );
     }
 }
@@ -42,7 +41,7 @@ fn show(
             ..Marks::default()
         };
     }
-    let me = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
+    let me = own_me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
     let fighters = snapshot
         .entities
         .iter()

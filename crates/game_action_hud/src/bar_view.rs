@@ -42,31 +42,12 @@ use sim::combat::{Fighter, Sheet, force};
 use sim::inventory::Device;
 use sim::{Seat, SimId, Snapshot};
 
-use crate::loot::Outgoing;
-use crate::pad::Actions;
-use crate::settings::{Action as Key, BAR};
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-
-/// What the bar asks of this frame's commands.
-#[derive(Resource, Debug, Default, Clone, PartialEq)]
-pub struct BarUse {
-    /// The power the force button uses (`Command::force`, a `spells.2da`
-    /// row), while a slot with that power is held.
-    pub force: Option<u16>,
-    /// The button bits the slot in use holds down (`sim::input::buttons`).
-    pub buttons: u16,
-    /// The hold bits the slot in use holds down (`sim::holds`).
-    pub holds: u16,
-    /// The actions the slot in use sends this frame.
-    pub actions: Vec<Action>,
-    /// The slot in use, from 0, whether or not the character can use what
-    /// it holds now. The HUD shows it pressed.
-    pub held: Option<usize>,
-    /// A mine is being laid. The command leaves out the movement keys until
-    /// the player lets go of them, so a run stops and the lay is not broken
-    /// off by the character moving away.
-    pub still: bool,
-}
+use kjk_game::hud_api::{
+    Actions, ActiveModeCapabilities, BAR, BarUsed as Used, Bits, KeyAction as Key, ModActions,
+    ModKeyMap, Outgoing, OwnSeat, PadSampled, Picked, PresentedSnapshot, ReplyInput, SceneSwap,
+    Showing, Targeted, Ui, gate_keys, input_busy, pad_bit, pad_step, worn_sheet,
+};
+pub use kjk_game::hud_api::{BarUse, merge_bar_use};
 
 /// What the character whose bar it is can use now (`usable`).
 pub struct Means<'a> {
@@ -145,7 +126,7 @@ pub(crate) fn with_bar_of<R>(
     level: &sim::Level,
     run: impl FnOnce(&Means, &Rules) -> R,
 ) -> Option<R> {
-    let mut sheet = crate::cast::worn_sheet(snapshot, body, level);
+    let mut sheet = worn_sheet(snapshot, body, level);
     let fighter = body.fighter.as_ref()?;
     let library = level.scripts().map(|library| &**library);
     let persona = match body.kind {
@@ -277,10 +258,7 @@ pub fn cast_target(rules: &Rules, content: Content, foe: Option<u32>, me: u32) -
 
 /// The body of the target the player has, by its sim id, for a power used
 /// on an enemy (`cast_target`).
-pub(crate) fn foe(
-    targeted: Option<&crate::target_view::Targeted>,
-    snapshot: &Snapshot,
-) -> Option<u32> {
+pub(crate) fn foe(targeted: Option<&Targeted>, snapshot: &Snapshot) -> Option<u32> {
     targeted
         .and_then(|targeted| targeted.object)
         .and_then(|number| sim::target::entity(snapshot, number))
@@ -419,21 +397,6 @@ pub fn mod_cast_use(
     .and_then(Result::ok)
 }
 
-/// Merges `added` into `into` without dropping a previously set force power,
-/// buttons, or holds (for example when a mod cast key and an action bar slot
-/// are active on the same frame).
-pub fn merge_bar_use(into: &mut BarUse, added: BarUse, slot: Option<usize>, still: bool) {
-    if let Some(slot) = slot {
-        into.held = Some(slot);
-    }
-    into.still = still || into.still || added.still;
-    if into.force.is_none() {
-        into.force = added.force;
-    }
-    into.buttons |= added.buttons;
-    into.holds |= added.holds;
-}
-
 /// The slot in use this frame: `was` while its key stays held, else the
 /// first slot whose key is held.
 pub fn in_use(was: Option<usize>, held: [bool; SLOTS]) -> Option<usize> {
@@ -460,29 +423,21 @@ pub fn step(
 /// power wheel is open), no slot key counts. A slot key held meanwhile then
 /// does nothing until it is let go and pressed again (`pad::gate_keys`,
 /// `kept`), so the key held as the wheel closes uses no slot.
-fn held_back(
-    closed: bool,
-    kept: &mut crate::pad::Bits,
-    actions: &Actions,
-) -> ([bool; SLOTS], [bool; SLOTS]) {
+fn held_back(closed: bool, kept: &mut Bits, actions: &Actions) -> ([bool; SLOTS], [bool; SLOTS]) {
     let bits = |on: fn(&Actions, Key) -> bool| {
         BAR.iter()
             .filter(|key| on(actions, **key))
-            .fold(0, |bits, key| bits | crate::pad::bit(*key))
+            .fold(0, |bits, key| bits | pad_bit(*key))
     };
-    let (held, pressed) = crate::pad::gate_keys(
+    let (held, pressed) = gate_keys(
         closed.then_some(0),
         kept,
         bits(Actions::held),
         bits(Actions::pressed),
     );
-    let slots = |bits: crate::pad::Bits| BAR.map(|key| bits & crate::pad::bit(key) != 0);
+    let slots = |bits: Bits| BAR.map(|key| bits & pad_bit(key) != 0);
     (slots(held), slots(pressed))
 }
-
-/// The action bar is read into `BarUse`, which the commands come after.
-#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Used;
 
 pub struct BarViewPlugin;
 
@@ -490,10 +445,7 @@ impl Plugin for BarViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BarUse>().add_systems(
             PreUpdate,
-            use_bar
-                .in_set(Used)
-                .after(crate::pick_view::Picked)
-                .after(crate::pad::Sampled),
+            use_bar.in_set(Used).after(Picked).after(PadSampled),
         );
     }
 }
@@ -502,13 +454,13 @@ impl Plugin for BarViewPlugin {
 pub(crate) fn use_bar(
     (actions, mod_actions, mod_keys): (
         Option<Res<Actions>>,
-        Option<Res<crate::pad::ModActions>>,
-        Option<Res<crate::settings::ModKeyMap>>,
+        Option<Res<ModActions>>,
+        Option<Res<ModKeyMap>>,
     ),
     (replies, showing, ui): (
-        Option<Res<crate::dialogue_view::ReplyInput>>,
-        Option<Res<crate::movie_view::Showing>>,
-        Option<Res<crate::ui_view::Ui>>,
+        Option<Res<ReplyInput>>,
+        Option<Res<Showing>>,
+        Option<Res<Ui>>,
     ),
     (presented, own, swap): (
         Option<Res<PresentedSnapshot>>,
@@ -516,15 +468,15 @@ pub(crate) fn use_bar(
         Option<Res<SceneSwap>>,
     ),
     (targeted, mut wheel, mode_caps): (
-        Option<Res<crate::target_view::Targeted>>,
+        Option<Res<Targeted>>,
         Option<ResMut<crate::wheel_view::Wheel>>,
-        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<ActiveModeCapabilities>>,
     ),
     mut outgoing: Option<ResMut<Outgoing>>,
     mut bar_use: ResMut<BarUse>,
     (mut was, mut kept, mut watched, mut queued, mut queued_mod): (
         Local<Option<usize>>,
-        Local<crate::pad::Bits>,
+        Local<Bits>,
         Local<bool>,
         Local<Option<usize>>,
         Local<Option<usize>>,
@@ -534,7 +486,7 @@ pub(crate) fn use_bar(
     // let go.
     let moving = actions
         .as_ref()
-        .is_some_and(|actions| crate::pad::step(actions, false, || false) != (0, 0));
+        .is_some_and(|actions| pad_step(actions, false, || false) != (0, 0));
     let still = bar_use.still && moving;
     *bar_use = BarUse {
         still,
@@ -568,7 +520,7 @@ pub(crate) fn use_bar(
     let items_combat_replaced = mode_caps
         .as_deref()
         .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::ITEMS_COMBAT));
-    let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let busy = input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
     // Mod action & cast keys (`[inputs.<id>]`) while play has the keys.
     if !closed
@@ -730,9 +682,8 @@ fn queues(content: Content, shapes: &sim::combat::force::Shapes) -> bool {
 #[cfg(feature = "probes")]
 pub mod probes {
     use super::*;
-    use crate::pad::Taken;
-    use crate::settings::KeyMap;
     use bevy::input::keyboard::KeyCode;
+    use kjk_game::hud_api::{KeyMap, Taken, discover, game_bytes, open_keys};
     use sim::combat::bar::FeatLine;
     use sim::combat::items::Shelf;
     use sim::combat::saber::Style;
@@ -981,7 +932,7 @@ pub mod probes {
     /// Slot 3's keys this frame after a gate: whether something else has
     /// the keys, what the gate keeps held back, and the key down and gone
     /// down.
-    type Gate = dyn Fn(bool, &mut crate::pad::Bits, bool, bool) -> ([bool; SLOTS], [bool; SLOTS]);
+    type Gate = dyn Fn(bool, &mut Bits, bool, bool) -> ([bool; SLOTS], [bool; SLOTS]);
 
     /// `frames` through `gate` and then the bar (`step`, `slot_use`), with
     /// slot 3 holding medpacs and then a friendly power the force button
@@ -1010,13 +961,13 @@ pub mod probes {
     /// still held as play resumes. Let go and pressed again, it uses the
     /// slot.
     fn reply_keys() -> Result<String, String> {
-        let gate = |talk: bool, kept: &mut crate::pad::Bits, down: bool, went: bool| {
-            let key = crate::pad::bit(BAR[2]);
+        let gate = |talk: bool, kept: &mut Bits, down: bool, went: bool| {
+            let key = pad_bit(BAR[2]);
             let bits = |on: bool| if on { key } else { 0 };
             let taken = if talk { Taken::Talk } else { Taken::Play };
-            let open = crate::pad::open_keys(taken, KeyMap::defaults());
-            let (held, pressed) = crate::pad::gate_keys(open, kept, bits(down), bits(went));
-            let slots = |bits: crate::pad::Bits| BAR.map(|key| bits & crate::pad::bit(key) != 0);
+            let open = open_keys(taken, KeyMap::defaults());
+            let (held, pressed) = gate_keys(open, kept, bits(down), bits(went));
+            let slots = |bits: Bits| BAR.map(|key| bits & pad_bit(key) != 0);
             (slots(held), slots(pressed))
         };
         let wrong = run_frames(&REPLY_FRAMES, &gate);
@@ -1032,7 +983,7 @@ pub mod probes {
     /// A slot key held while the power wheel is open (`held_back`) uses no
     /// slot as the wheel closes. Let go and pressed again, it uses the slot.
     fn wheel_keys() -> Result<String, String> {
-        let gate = |wheel: bool, kept: &mut crate::pad::Bits, down: bool, went: bool| {
+        let gate = |wheel: bool, kept: &mut Bits, down: bool, went: bool| {
             let mut actions = Actions::default();
             actions.set_held(BAR[2], down);
             if went {
@@ -1107,14 +1058,9 @@ pub mod probes {
                     Some(key) => KeyMap::defaults().clone().with_key(*action, *key),
                     None => KeyMap::defaults().clone(),
                 };
-                let bit = crate::pad::bit(*action);
+                let bit = pad_bit(*action);
                 let mut kept = 0;
-                let (held, pressed) = crate::pad::gate_keys(
-                    crate::pad::open_keys(*taken, &keys),
-                    &mut kept,
-                    bit,
-                    bit,
-                );
+                let (held, pressed) = gate_keys(open_keys(*taken, &keys), &mut kept, bit, bit);
                 (held == bit && pressed == bit) != *passes
             })
             .map(|(name, ..)| *name)
@@ -1210,7 +1156,7 @@ pub mod probes {
         let dimmed = with_means(sheet, &fighter, &push_cost, |means| {
             !payable(Content::Power(force::PULL), means)
         });
-        let discovery = crate::discover();
+        let discovery = discover();
         let Ok(assets) = ui::assets::GuiAssets::open(&discovery, vfs::Game::Kotor1) else {
             return check(
                 dimmed,
@@ -1218,20 +1164,20 @@ pub mod probes {
             );
         };
         let stack = ui::screen::Stack::new(ui::screens::open);
-        let mut gui = crate::ui_view::Ui::new(stack, Some(assets), Default::default(), true);
-        let chosen = crate::hud::Chosen::default();
-        let stock = crate::hud::Stock {
+        let mut gui = Ui::new(stack, Some(assets), Default::default(), true);
+        let chosen = crate::bar_hud::Chosen::default();
+        let stock = crate::bar_hud::Stock {
             chosen: &chosen,
             mine: None,
             devices: &[],
         };
-        let name = crate::hud::bar_name(&mut gui, Content::Power(force::PULL), &sheet, stock);
-        let told = |gui: &mut crate::ui_view::Ui, row| {
-            crate::hud::bar_description(gui, Content::Power(row), &sheet, stock)
+        let name = crate::bar_hud::bar_name(&mut gui, Content::Power(force::PULL), &sheet, stock);
+        let told = |gui: &mut Ui, row| {
+            crate::bar_hud::bar_description(gui, Content::Power(row), &sheet, stock)
         };
         let (pull, push) = (told(&mut gui, force::PULL), told(&mut gui, PUSH));
         check(
-            dimmed && name == crate::hud::PULL_NAME && !pull.is_empty() && pull == push,
+            dimmed && name == crate::bar_hud::PULL_NAME && !pull.is_empty() && pull == push,
             format!(
                 "dimmed at 0 of 50 Force points {dimmed}, name {:?}, description {:?}, Push's the same {}",
                 String::from_utf8_lossy(&name),
@@ -1249,7 +1195,7 @@ pub mod probes {
     /// 2026-11-17). Needs KOTOR's install.
     fn rulebook_in_descriptions() -> Result<String, String> {
         use sim::combat::spells::{FORCE_POWER_STASIS as STASIS, FORCE_POWER_STUN as STUN};
-        let discovery = crate::discover();
+        let discovery = discover();
         let Ok(assets) = ui::assets::GuiAssets::open(&discovery, vfs::Game::Kotor1) else {
             return check(true, "k1: no install".into());
         };
@@ -1264,19 +1210,20 @@ pub mod probes {
             })
             .ok_or("the rulebook has no paragraph on how long Stun holds")?;
         let stack = ui::screen::Stack::new(ui::screens::open);
-        let mut gui = crate::ui_view::Ui::new(stack, Some(assets), Default::default(), true);
+        let mut gui = Ui::new(stack, Some(assets), Default::default(), true);
         let (sheet, _) = soldier();
-        let chosen = crate::hud::Chosen::default();
-        let stock = crate::hud::Stock {
+        let chosen = crate::bar_hud::Chosen::default();
+        let stock = crate::bar_hud::Stock {
             chosen: &chosen,
             mine: None,
             devices: &[],
         };
         // The description is in the talk table's encoding, as the game's
         // fonts draw it (the paragraph's "90°" one byte there).
-        let quoted = crate::rulebook_text::game_bytes(&longest);
+        let quoted = game_bytes(&longest);
         let quotes = [STUN, STASIS].map(|row| {
-            let told = crate::hud::bar_description(&mut gui, Content::Power(row), &sheet, stock);
+            let told =
+                crate::bar_hud::bar_description(&mut gui, Content::Power(row), &sheet, stock);
             told.windows(quoted.len()).any(|part| part == quoted)
         });
         check(

@@ -52,6 +52,7 @@ ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 game = { path = "crates/game" }
+game_action_hud = { path = "crates/game_action_hud" }
 game_rtwp_hud = { path = "crates/game_rtwp_hud" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }

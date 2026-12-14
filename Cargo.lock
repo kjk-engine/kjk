@@ -298,6 +298,7 @@ dependencies = [
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_action_hud",
  "game_rtwp_hud",
  "glam 0.33.11",
  "launcher",
@@ -2365,7 +2366,6 @@ dependencies = [
 name = "combat_api"
 version = "0.0.0"
 dependencies = [
- "mod_abi",
  "rules",
  "sim_core",
 ]
@@ -2374,6 +2374,7 @@ dependencies = [
 name = "combat_rtwp"
 version = "0.0.0"
 dependencies = [
+ "bevy_ecs",
  "collision",
  "combat_api",
  "combat_rtwp_types",
@@ -2381,6 +2382,7 @@ dependencies = [
  "mod_abi",
  "rules",
  "sim_core",
+ "sim_world",
 ]
 
 [[package]]
@@ -3825,6 +3827,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_action_hud"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "bevy",
+ "collision",
+ "console",
+ "fmt_odyssey",
+ "game",
+ "rules",
+ "serde_json",
+ "session",
+ "sim",
+ "ui",
+ "vfs",
+]
+
+[[package]]
 name = "game_rtwp_hud"
 version = "0.0.0"
 dependencies = [
@@ -4647,6 +4667,7 @@ dependencies = [
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_action_hud",
  "game_rtwp_hud",
  "golden",
  "image",
@@ -6903,7 +6924,9 @@ name = "sim_world"
 version = "0.0.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "collision",
+ "combat_api",
  "combat_rules",
  "rules",
  "sim_core",
@@ -8180,7 +8203,6 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "collision",
- "combat_api",
  "mod_abi",
  "sim_core",
  "store",

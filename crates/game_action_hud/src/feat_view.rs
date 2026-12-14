@@ -10,30 +10,26 @@ use sim::action::Action;
 use sim::combat::picks::{Picks, Shown};
 use sim::notice::Notice;
 
-use crate::loot::{Outgoing, words};
+use kjk_game::hud_api::{
+    Actions, BarUse, HudEventsDispatched, KeyAction, Outgoing, OwnSeat, PresentedSnapshot,
+    ReplyInput, SceneSwap, Showing, Ui, body_sheet, input_busy, words,
+};
+
 use crate::pick_view::{LabelOn, Picking};
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-use crate::ui_view::Ui;
 
 pub struct FeatViewPlugin;
 
 impl Plugin for FeatViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, feat_choice.after(crate::ui_view::Stepped));
+        app.add_systems(Update, feat_choice.after(HudEventsDispatched));
     }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn feat_choice(
-    (actions, bar_use): (
-        Option<Res<crate::pad::Actions>>,
-        Option<Res<crate::bar_view::BarUse>>,
-    ),
+    (actions, bar_use): (Option<Res<Actions>>, Option<Res<BarUse>>),
     // `leader_view::Busy` but the screens, which this names words with.
-    (replies, showing): (
-        Option<Res<crate::dialogue_view::ReplyInput>>,
-        Option<Res<crate::movie_view::Showing>>,
-    ),
+    (replies, showing): (Option<Res<ReplyInput>>, Option<Res<Showing>>),
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
@@ -44,13 +40,13 @@ fn feat_choice(
     ),
     time: Res<Time<Real>>,
 ) {
-    let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let busy = input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
     let next_feat = actions
         .as_ref()
-        .is_some_and(|actions| actions.pressed(crate::settings::Action::NextFeat));
+        .is_some_and(|actions| actions.pressed(KeyAction::NextFeat));
     let style_key = actions
         .as_ref()
-        .is_some_and(|actions| actions.pressed(crate::settings::Action::SaberStyle));
+        .is_some_and(|actions| actions.pressed(KeyAction::SaberStyle));
     // The feat attack a bar slot chose this frame; `bar_view` sent it.
     let chosen = bar_use.and_then(|bar_use| {
         bar_use.actions.iter().find_map(|action| match action {
@@ -73,7 +69,7 @@ fn feat_choice(
         return;
     };
     let snapshot = presented.0.current();
-    let Some((body, mut sheet)) = crate::cast::body_sheet(snapshot, own.0, &swap.level) else {
+    let Some((body, mut sheet)) = body_sheet(snapshot, own.0, &swap.level) else {
         return;
     };
     // A double blade with one lit fights as a single blade: its style is

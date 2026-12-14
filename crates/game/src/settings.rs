@@ -1031,7 +1031,7 @@ impl KeyMap {
 
     /// The map with `action` on `key` alone (`bar_view`'s probes).
     #[cfg(feature = "probes")]
-    pub(crate) fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
+    pub fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
         self.0.insert(action, Binding::from(Input::Key(key)));
         self
     }
@@ -1819,11 +1819,11 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.deadzone",
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
-            crate::aim_assist::ON,
+            crate::aim_assist_tune::ON,
         ],
-        "options_aim_assist" => &crate::aim_assist::TUNING_KEYS,
-        "options_aim_hip" => &crate::aim_assist::HIP_KEYS,
-        "options_aim_ads" => &crate::aim_assist::ADS_KEYS,
+        "options_aim_assist" => &crate::aim_assist_tune::TUNING_KEYS,
+        "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
+        "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
@@ -2009,7 +2009,7 @@ impl Settings {
             .iter()
             .copied()
             .chain(camera_tune::defaults())
-            .chain(crate::aim_assist::DEFAULTS)
+            .chain(crate::aim_assist_tune::DEFAULTS)
             .chain(ui::feedback::defaults())
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
@@ -2128,13 +2128,15 @@ impl Settings {
     /// none. Only the values read change: the file is kept as saved until
     /// the player next changes a setting.
     fn name_aim_preset(&mut self) {
-        let known = self.value(crate::aim_assist::PRESET).is_none_or(|name| {
-            name == "custom" || crate::aim_assist::preset_values(name).is_some()
-        });
+        let known = self
+            .value(crate::aim_assist_tune::PRESET)
+            .is_none_or(|name| {
+                name == "custom" || crate::aim_assist_tune::preset_values(name).is_some()
+            });
         if !known {
-            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
             self.values
-                .insert(crate::aim_assist::PRESET.into(), preset.into());
+                .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
         }
     }
 
@@ -2342,8 +2344,8 @@ impl Settings {
         }
         // Aim assist's preset sets its tuning (Custom moves none); a tuning
         // value changed names the preset it matches again.
-        if key == crate::aim_assist::PRESET {
-            for (name, set) in crate::aim_assist::preset_values(value)
+        if key == crate::aim_assist_tune::PRESET {
+            for (name, set) in crate::aim_assist_tune::preset_values(value)
                 .into_iter()
                 .flatten()
             {
@@ -2353,11 +2355,11 @@ impl Settings {
             self.save();
             return;
         }
-        if crate::aim_assist::in_preset(key) {
+        if crate::aim_assist_tune::in_preset(key) {
             self.values.insert(key.into(), value.into());
-            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
             self.values
-                .insert(crate::aim_assist::PRESET.into(), preset.into());
+                .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
             self.save();
             return;
         }
@@ -2436,10 +2438,13 @@ impl Settings {
                 // Aim assist's preset names what its values now match: a
                 // tier's page put back on its own can leave the other tier
                 // a preset's, which is Custom.
-                if keys.iter().any(|key| crate::aim_assist::in_preset(key)) {
-                    let preset = crate::aim_assist::preset_named(|name| self.value(name));
+                if keys
+                    .iter()
+                    .any(|key| crate::aim_assist_tune::in_preset(key))
+                {
+                    let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
                     self.values
-                        .insert(crate::aim_assist::PRESET.into(), preset.into());
+                        .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
                 }
             }
             (name, key)
@@ -2625,8 +2630,8 @@ impl Settings {
 
     /// Aim assist's tuning as the controller options set it
     /// (`aim_assist::AimAssistTune`).
-    pub fn aim_assist(&self) -> crate::aim_assist::AimAssistTune {
-        crate::aim_assist::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
+    pub fn aim_assist(&self) -> crate::aim_assist_tune::AimAssistTune {
+        crate::aim_assist_tune::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
     }
 
     /// KOTOR's "Tutorial Popups" option (on by default, as the game's): a
@@ -3656,7 +3661,7 @@ impl Plugin for SettingsPlugin {
 /// stepped must run before this set. Otherwise the setting can wait until
 /// the end of the frame, where `ui_view` drops it unread.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Applied;
+pub struct Applied;
 
 /// The settings as the screens show them.
 fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
@@ -3721,7 +3726,7 @@ pub(crate) fn apply(
         ResMut<crate::pad::PadMap>,
         ResMut<crate::pad::PadFeel>,
         ResMut<ModPadMap>,
-        ResMut<crate::aim_assist::AimAssistTune>,
+        ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
     (mut volumes, mut display, mut camera): (
         ResMut<Volumes>,
@@ -3910,7 +3915,7 @@ fn stale_effects_probe() -> Result<String, String> {
 /// moved and put back names Default again. A file naming a preset taken out
 /// (Halo) reads as the preset its values match, Custom when none.
 fn aim_preset_reset_probe() -> Result<String, String> {
-    use crate::aim_assist::PRESET;
+    use crate::aim_assist_tune::PRESET;
     let after = |preset: &str, page: &str| {
         let mut s = Settings::defaults();
         s.apply(PRESET, preset);
@@ -3922,7 +3927,7 @@ fn aim_preset_reset_probe() -> Result<String, String> {
     let tuning = after("cod", "options_aim_assist");
     let back = {
         let mut s = Settings::defaults();
-        s.apply(crate::aim_assist::HIP_FRICTION, "0.5");
+        s.apply(crate::aim_assist_tune::HIP_FRICTION, "0.5");
         let moved = s.value(PRESET).unwrap_or("unset").to_string();
         s.apply("reset", "options_aim_hip");
         (moved, s.value(PRESET).unwrap_or("unset").to_string())
@@ -3934,7 +3939,7 @@ fn aim_preset_reset_probe() -> Result<String, String> {
         let fine = s.value(PRESET).map(str::to_string);
         s.values.insert(PRESET.into(), "halo".into());
         s.values
-            .insert(crate::aim_assist::HIP_FRICTION.into(), "0.5".into());
+            .insert(crate::aim_assist_tune::HIP_FRICTION.into(), "0.5".into());
         s.name_aim_preset();
         (fine, s.value(PRESET).map(str::to_string))
     };

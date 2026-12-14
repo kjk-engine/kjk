@@ -75,6 +75,9 @@ fn stealth_latch_survives_pause_until_running_step() {
 #[cfg(feature = "rig")]
 #[test]
 fn client_mode_reset_and_gates_headless_bevy() {
-    let checks = kjk_game::combat_modes::client_mode_reset_probes();
-    probed("client mode reset", &checks, 8);
+    approved_tests::init_stage_plugins();
+    let mut checks = kjk_game::combat_modes::client_mode_reset_probes();
+    checks.extend(game_action_hud::mode_gate_probes());
+    checks.extend(game_rtwp_hud::mode_reset_probes());
+    probed("client mode reset", &checks, 9);
 }

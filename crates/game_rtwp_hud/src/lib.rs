@@ -16,13 +16,14 @@ pub use kjk_game::hud_api::active_native_hud_mod;
 use kjk_game::hud_api::{
     Acted, ActiveCombatModes, ActiveModInputs, ActiveModeCapabilities, ClassicTarget,
     ClassicTargetContext, ClassicTargetKind, CombatModeIds, DrawnTargets, FrameWorld,
-    FrameWorldArgs, HudEvents, HudShown, IncomingModNotices, KotorHudLayouts, LastSceneCamera,
-    ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration, ModesPublished, MovieShowing,
-    NativeKotorHudRegistered, Outgoing, OwnSeat, PadPresses, PhotoMode, PresentedSnapshot,
-    ReplyInput, SceneSwap, ScriptedPointer, TargetViewProjected, TargetViewUpdated, Targeted, Ui,
-    UiFloated, UiStepped, ViewInputTracker, ViewModRuntime, ViewModsBaseStepped, ViewModsStepped,
-    body_sheet, build_frame_world, hud_installed, photo_mode_off, pointer_state,
-    register_builtin_ui_layer, resolve_targeted_object, sample_held_view_inputs, view_camera_of,
+    FrameWorldArgs, HudEvents, HudEventsDispatched, HudShown, IncomingModNotices, KotorHudLayouts,
+    LastSceneCamera, ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration, ModesPublished,
+    MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadPresses, PhotoMode,
+    PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPointer, TargetViewProjected,
+    TargetViewUpdated, Targeted, Ui, UiFloated, UiStepped, ViewInputTracker, ViewModRuntime,
+    ViewModsBaseStepped, ViewModsStepped, body_sheet, build_frame_world, hud_installed,
+    photo_mode_off, pointer_state, register_builtin_ui_layer, resolve_targeted_object,
+    sample_held_view_inputs, view_camera_of,
 };
 use mod_abi::view::{
     ViewEntity, ViewPointerState, ViewScreenPoint, WorldPickResult, cursor_mode, pointer_buttons,
@@ -50,7 +51,7 @@ impl ClassicFrameHost for FrameWorld {
     }
 
     fn entities(&self) -> &[ViewEntity] {
-        &self.entities
+        self.entities()
     }
 
     fn pick_world(&self, x: f32, y: f32, max_m: f32) -> Option<WorldPickResult> {
@@ -214,9 +215,11 @@ impl Plugin for RtwpPlugin {
                         .after(HudShown)
                         .before(console::ConsoleQueue)
                         .before(UiStepped),
-                    dispatch_classic_hud_events.after(UiStepped),
+                    dispatch_classic_hud_events
+                        .in_set(HudEventsDispatched)
+                        .after(UiStepped),
                     navigate_kotor_hud
-                        .after(UiStepped)
+                        .after(HudEventsDispatched)
                         .after(dispatch_classic_hud_events),
                 ),
             )
@@ -500,6 +503,10 @@ fn sync_classic_bar(
     let (Some(presented), Some(own), Some(ui)) = (presented, own, ui.as_deref_mut()) else {
         return;
     };
+    if !ui::screens::hud::classic(&ui.vm) {
+        hud_model.active = false;
+        return;
+    }
     let snapshot = presented.0.current();
     let Some((entity, sheet)) = swap
         .as_ref()
@@ -510,32 +517,28 @@ fn sync_classic_bar(
     let Some(fighter) = entity.fighter else {
         return;
     };
-    if ui::screens::hud::classic(&ui.vm) {
-        let library = swap.as_ref().and_then(|swap| swap.level.scripts());
-        let tsl = swap
-            .as_ref()
-            .and_then(|swap| swap.level.module())
-            .is_some_and(|module| module.game == "tsl");
-        let hud_mod = ui.vm.bus.hud_mod();
-        let layout = hud_layouts.as_deref().map_or_else(
-            || kotor_hud_model::KotorHudModel::default_layout(tsl),
-            |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
-        );
-        let slots = hud_model.rebuild_bar(
-            ui.assets.as_mut(),
-            snapshot,
-            (entity.id, &sheet, &fighter),
-            library,
-            &layout,
-        );
-        if let Some(mod_id) = hud_mod.as_deref() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
-        }
-        if let Some(hud) = ui.vm.hud.as_mut() {
-            hud.classic_bar = slots;
-        }
-    } else {
-        hud_model.active = false;
+    let library = swap.as_ref().and_then(|swap| swap.level.scripts());
+    let tsl = swap
+        .as_ref()
+        .and_then(|swap| swap.level.module())
+        .is_some_and(|module| module.game == "tsl");
+    let hud_mod = ui.vm.bus.hud_mod();
+    let layout = hud_layouts.as_deref().map_or_else(
+        || kotor_hud_model::KotorHudModel::default_layout(tsl),
+        |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
+    );
+    let slots = hud_model.rebuild_bar(
+        ui.assets.as_mut(),
+        snapshot,
+        (entity.id, &sheet, &fighter),
+        library,
+        &layout,
+    );
+    if let Some(mod_id) = hud_mod.as_deref() {
+        hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
+    }
+    if let Some(hud) = ui.vm.hud.as_mut() {
+        hud.classic_bar = slots;
     }
 }
 
@@ -833,4 +836,65 @@ fn navigate_kotor_hud(
     if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
         hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
     }
+}
+
+/// Headless Bevy probes verifying that `KotorHudModel` and `RtwpHudState` reset
+/// on combat mode switches and scene changes.
+#[cfg(feature = "probes")]
+pub fn mode_reset_probes() -> sim::probe::Checks {
+    let dirty = |app: &mut App| {
+        let mut model = app
+            .world_mut()
+            .resource_mut::<kotor_hud_model::KotorHudModel>();
+        model.active = true;
+        model.target_active = true;
+        model.target_entity = 42;
+        let mut state = app.world_mut().resource_mut::<RtwpHudState>();
+        state.active_mod = Some("test.classic".to_string());
+        state.pause_reason = Some(1);
+        state.drag_from = Some([12.0, 24.0]);
+    };
+
+    let mut checks: sim::probe::Checks = Vec::new();
+    checks.push((
+        "reset_classic_hud_state clears KotorHudModel and RtwpHudState on mode and scene change",
+        {
+            let mut app = App::new();
+            app.insert_resource(ModeGeneration::default())
+                .insert_resource(kotor_hud_model::KotorHudModel::default())
+                .insert_resource(RtwpHudState::default())
+                .add_systems(Update, reset_classic_hud_state);
+
+            dirty(&mut app);
+            app.world_mut()
+                .resource_mut::<ModeGeneration>()
+                .mode_changed = true;
+            app.update();
+            let mode_model = app.world().resource::<kotor_hud_model::KotorHudModel>();
+            let mode_cols = !mode_model.target_active && mode_model.target_entity == 0;
+            let mode_bar = !mode_model.active;
+            let mode_rtwp = *app.world().resource::<RtwpHudState>() == RtwpHudState::default();
+
+            dirty(&mut app);
+            {
+                let mut mode_gen = app.world_mut().resource_mut::<ModeGeneration>();
+                mode_gen.scene_changed = true;
+                mode_gen.mode_changed = false;
+            }
+            app.update();
+            let scene_model = app.world().resource::<kotor_hud_model::KotorHudModel>();
+            let scene_cols = !scene_model.target_active && scene_model.target_entity == 0;
+            let scene_bar = !scene_model.active;
+            let scene_rtwp = *app.world().resource::<RtwpHudState>() == RtwpHudState::default();
+
+            sim::probe::check(
+                mode_cols && mode_bar && mode_rtwp && scene_cols && scene_bar && scene_rtwp,
+                format!(
+                    "mode=({mode_cols},{mode_bar},{mode_rtwp}) \
+                     scene=({scene_cols},{scene_bar},{scene_rtwp})"
+                ),
+            )
+        },
+    ));
+    checks
 }

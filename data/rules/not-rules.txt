@@ -225,10 +225,10 @@ crates/combat_action/src/mind/pace.rs RIGHT  # an index into Pace::holds
 crates/sim_world/src/combat/passive.rs NOT_PROFICIENT  # dialog.tlk line
 crates/sim_world/src/combat/picks.rs GUNS  # table width: the Blaster enum's variants
 crates/sim_world/src/combat/picks.rs LINES  # table width: the melee feat lines
-crates/sim/src/combat/rounds.rs CLASSES  # table width: combatanimations.2da's classes
-crates/sim/src/combat/rounds.rs CREATURE  # weapon class number: a creature model's
-crates/sim/src/combat/rounds.rs HALF_ROUND_MS  # derived (half of the round)
-crates/sim/src/combat/rounds.rs UNARMED  # weapon class number: bare hands
+crates/sim_world/src/combat/rounds.rs CLASSES  # table width: combatanimations.2da's classes
+crates/sim_world/src/combat/rounds.rs CREATURE  # weapon class number: a creature model's
+crates/sim_world/src/combat/rounds.rs HALF_ROUND_MS  # derived (half of the round)
+crates/sim_world/src/combat/rounds.rs UNARMED  # weapon class number: bare hands
 crates/sim_world/src/saber/blades.rs SABERS  # the skeleton data's saber names (the host loads them by these)
 crates/sim_world/src/saber/blades.rs SINGLE  # an index into SABERS
 crates/sim_world/src/saber/blades.rs STAFF  # an index into SABERS
@@ -522,22 +522,22 @@ crates/sim/src/motion/slide.rs PLANE_LIMIT  # the slide's bookkeeping: planes on
 crates/sim/src/motion/slide.rs PUSH_OFF  # a hair off a plane so the next trace does not graze it; no playtester feels it
 crates/sim/src/motion/slide.rs TRACE_LIMIT  # the slide's bookkeeping: traces one sweep may make
 crates/sim/src/moves.rs BUTTONS  # the moves script's button names table
-crates/sim/src/notice.rs CREDITS  # a screen notice's wire tag
-crates/sim/src/notice.rs DATAPAD  # a screen notice's wire tag
-crates/sim/src/notice.rs DEBUG_TERMINAL  # a screen notice's wire tag
-crates/sim/src/notice.rs DEATH  # a screen notice's wire tag
-crates/sim/src/notice.rs END  # a screen notice's wire tag
-crates/sim/src/notice.rs GALAXY_MAP  # a screen notice's wire tag
-crates/sim/src/notice.rs LEVEL_UP  # a screen notice's wire tag
-crates/sim/src/notice.rs MESSAGE_BOX  # a screen notice's wire tag
-crates/sim/src/notice.rs MOVIE  # a screen notice's wire tag
-crates/sim/src/notice.rs NPCS  # the party table's size (K1's and TSL's NPC_* rows)
-crates/sim/src/notice.rs PARTY_SELECTION  # a screen notice's wire tag
-crates/sim/src/notice.rs PAZAAK  # a screen notice's wire tag
-crates/sim/src/notice.rs STORE  # a screen notice's wire tag
-crates/sim/src/notice.rs TUTORIAL  # a screen notice's wire tag
-crates/sim/src/notice.rs UPGRADE  # a screen notice's wire tag
-crates/sim/src/notice.rs WORKBENCH  # a screen notice's wire tag
+crates/sim_world/src/notice.rs CREDITS  # a screen notice's wire tag
+crates/sim_world/src/notice.rs DATAPAD  # a screen notice's wire tag
+crates/sim_world/src/notice.rs DEBUG_TERMINAL  # a screen notice's wire tag
+crates/sim_world/src/notice.rs DEATH  # a screen notice's wire tag
+crates/sim_world/src/notice.rs END  # a screen notice's wire tag
+crates/sim_world/src/notice.rs GALAXY_MAP  # a screen notice's wire tag
+crates/sim_world/src/notice.rs LEVEL_UP  # a screen notice's wire tag
+crates/sim_world/src/notice.rs MESSAGE_BOX  # a screen notice's wire tag
+crates/sim_world/src/notice.rs MOVIE  # a screen notice's wire tag
+crates/sim_world/src/notice.rs NPCS  # the party table's size (K1's and TSL's NPC_* rows)
+crates/sim_world/src/notice.rs PARTY_SELECTION  # a screen notice's wire tag
+crates/sim_world/src/notice.rs PAZAAK  # a screen notice's wire tag
+crates/sim_world/src/notice.rs STORE  # a screen notice's wire tag
+crates/sim_world/src/notice.rs TUTORIAL  # a screen notice's wire tag
+crates/sim_world/src/notice.rs UPGRADE  # a screen notice's wire tag
+crates/sim_world/src/notice.rs WORKBENCH  # a screen notice's wire tag
 crates/sim/src/pack.rs GATHERED_VERSION  # format version
 crates/sim/src/pack.rs VERSION  # format version
 crates/sim/src/pazaak/game.rs OPPONENT  # a side's index
@@ -817,12 +817,12 @@ crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
 crates/sim_world/src/step.rs SABER  # a bit flag on a saber's entity number in bolt traces
 crates/combat_action/src/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
-crates/sim/src/notice.rs ENDING_MOVIES  # TSL's ending movies' names (the executable's own)
+crates/sim_world/src/notice.rs ENDING_MOVIES  # TSL's ending movies' names (the executable's own)
 crates/sim/src/world/remote/kit.rs HEALED_VISUAL  # a visualeffects.2da row
 crates/sim/src/world/remote/kit.rs REVIVED_VISUAL  # a visualeffects.2da row
 crates/sim/src/reconcile.rs SNAP_M  # kjk's own save migration: how far a body off the mesh is moved to the nearest walkable point, not a game number
 crates/sim_world/src/combat/effects.rs INVISIBLE_NORMAL  # nwscript's INVISIBILITY_TYPE_NORMAL constant
-crates/sim/src/notice.rs SWOOP_UPGRADE  # a screen notice's wire tag
+crates/sim_world/src/notice.rs SWOOP_UPGRADE  # a screen notice's wire tag
 crates/sim/src/script/actions.rs GET_LOW  # nwscript's ANIMATION_LOOPING_GET_LOW constant
 crates/sim/src/script/engine.rs INVISIBILITY_TYPES  # nwscript's INVISIBILITY_TYPE_* constants' names
 crates/sim/src/script/engine.rs PLAYER_DIED  # a `last` kind id
@@ -848,10 +848,10 @@ crates/sim/src/action.rs FEAT  # a player action's wire tag
 crates/sim_world/src/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
 crates/sim_world/src/stances.rs SEAT  # a name the stance table reads: a seat's own character
 crates/sim_world/src/stages.rs ALL  # the stages in tick order
-crates/sim/src/notice.rs ALL  # the party screen refusals in their wire order
-crates/sim/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
-crates/sim/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit
-crates/sim/src/notice.rs ROSTER_REFUSAL_SHIFT  # where a party screen flags byte keeps its refusal
+crates/sim_world/src/notice.rs ALL  # the party screen refusals in their wire order
+crates/sim_world/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
+crates/sim_world/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit
+crates/sim_world/src/notice.rs ROSTER_REFUSAL_SHIFT  # where a party screen flags byte keeps its refusal
 crates/sim/src/script/party.rs CANCELLED  # the party selection screen's exit script var, backed out of
 crates/sim/src/snapshot.rs APART  # a talk-table strref (the map page's refusal)
 crates/sim/src/snapshot.rs BARRED  # a talk-table strref (the map page's refusal)
@@ -1260,11 +1260,11 @@ crates/mod_abi/src/wasm.rs SIM_ERR_NOT_FOUND  # Sim ABI v7 kjk_sim import status
 crates/mod_abi/src/wasm.rs SIM_ERR_PAUSED_FORBIDDEN  # Sim ABI v7 kjk_sim import status code for mutation refused during pause
 crates/mod_abi/src/wasm.rs SIM_ERR_PERMISSION  # Sim ABI v7 kjk_sim import status code for undeclared/unowned component access
 crates/mod_abi/src/wasm.rs SIM_ERR_UNAVAILABLE  # Sim ABI v7 kjk_sim import status code for unavailable host state
-crates/sim/src/world/ground_nav.rs ALL  # enum wire table order for CombatExchangeKind and WeaponGripStyle
+crates/sim_world/src/ground_nav.rs ALL  # enum wire table order for CombatExchangeKind and WeaponGripStyle
 crates/sim/src/world/ground_nav.rs DEFAULT_KOTOR_RUN_MPS  # fallback PLAYER creaturespeed.2da run rate when level has no table
 crates/sim/src/world/ground_nav.rs DEFAULT_KOTOR_WALK_MPS  # fallback PLAYER creaturespeed.2da walk rate when level has no table
-crates/sim/src/world/ground_nav.rs EXCHANGE_FLAG_DEFLECTED  # bit flag on CombatExchange::flags marking a deflected blaster bolt
-crates/sim/src/world/ground_nav.rs EXCHANGE_FLAG_REFLECTED  # bit flag on CombatExchange::flags marking a reflected blaster bolt
+crates/sim_world/src/ground_nav.rs EXCHANGE_FLAG_DEFLECTED  # bit flag on CombatExchange::flags marking a deflected blaster bolt
+crates/sim_world/src/ground_nav.rs EXCHANGE_FLAG_REFLECTED  # bit flag on CombatExchange::flags marking a reflected blaster bolt
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_APEX_RATIO  # ballistic ForceLeap arc apex height ratio, a trajectory clamp
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_EXCHANGE_MS  # duration of replicated ForceLeap landing choreography exchange (ms)
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_HIT_MS  # hit moment of replicated ForceLeap landing choreography exchange (ms)
@@ -1278,25 +1278,25 @@ crates/sim/src/world/ground_nav.rs FORCE_LEAP_SPEED_MPS  # ForceLeap horizontal 
 crates/sim/src/world/ground_nav.rs FORCE_LEAP_STANDOFF_M  # melee landing standoff distance from target centre for ForceLeap (metres)
 crates/sim/src/world/ground_nav.rs GROUND_NAV_MOVE_EPS  # floating-point zero threshold for horizontal movement steps
 crates/sim/src/world/ground_nav.rs GROUND_NAV_TURN_DEG_S  # smooth yaw turn speed in ground_nav mode (degrees/s)
-crates/sim/src/world/ground_nav.rs MAX_FORCE_LEAPS  # hard cap on ForceLeap arcs in the air and in Snapshot::force_leaps, a memory bound
-crates/sim/src/world/ground_nav.rs MAX_MOD_NAV_GOALS  # hard cap on active mod nav goals persisted in Snapshot::mod_nav_goals, a memory bound
+crates/sim_world/src/ground_nav.rs MAX_FORCE_LEAPS  # hard cap on ForceLeap arcs in the air and in Snapshot::force_leaps, a memory bound
+crates/sim_world/src/ground_nav.rs MAX_MOD_NAV_GOALS  # hard cap on active mod nav goals persisted in Snapshot::mod_nav_goals, a memory bound
 crates/sim_world/src/walk.rs MAX_LINK_CROSSINGS  # hard cap on active navigation link crossings persisted in Snapshot::link_crossings, a memory bound
-crates/sim/src/world/ground_nav.rs MAX_REPLICATED_EXCHANGES  # hard cap on active replicated CombatExchange entries in Snapshot
+crates/sim_world/src/ground_nav.rs MAX_REPLICATED_EXCHANGES  # hard cap on active replicated CombatExchange entries in Snapshot
 crates/sim/src/world/ground_nav.rs WAIST_Z  # the height of the thin ray that tests a step for a body the level already holds, a test point
 crates/sim/src/world/ground_nav.rs WALL_END_PROBES  # how many spots along a wall the search for its end looks at, a search resolution
-crates/sim/src/world/sim_v7.rs CREATURE_SIZE_MEDIUM  # nwscript CREATURE_SIZE_MEDIUM, the size a body with no template reports
+crates/sim_world/src/classic_bridge.rs CREATURE_SIZE_MEDIUM  # nwscript CREATURE_SIZE_MEDIUM, the size a body with no template reports
 crates/sim/src/world/modes.rs STRIP_TABLE  # button-stripping capability lookup table
-crates/sim/src/world/sim_v7.rs DEFAULT_EXCHANGE_DURATION_MS  # Sim ABI v7 fallback exchange animation duration when guest passes 0, a host clamp
-crates/sim/src/world/sim_v7.rs DEFAULT_MELEE_REACH_M  # Sim ABI v7 melee weapon reach reported in SimActorSummary/WeaponView, a view fallback
-crates/sim/src/world/sim_v7.rs DEFAULT_RANGED_REACH_M  # Sim ABI v7 ranged weapon reach fallback when baseitems.2da gives 0, a view fallback
+crates/sim_world/src/classic_bridge.rs DEFAULT_EXCHANGE_DURATION_MS  # Sim ABI v7 fallback exchange animation duration when guest passes 0, a host clamp
+crates/sim_world/src/classic_bridge.rs DEFAULT_MELEE_REACH_M  # Sim ABI v7 melee weapon reach reported in SimActorSummary/WeaponView, a view fallback
+crates/sim_world/src/classic_bridge.rs DEFAULT_RANGED_REACH_M  # Sim ABI v7 ranged weapon reach fallback when baseitems.2da gives 0, a view fallback
 crates/combat_rtwp/src/rounds.rs GRENADE_RELEASE_MS  # release timing (ms) of KOTOR's throwgren animation clip before spawning the lobbed bolt
-crates/sim/src/world/sim_v7.rs MAX_BUFFERED_MOD_RECORDS  # Sim ABI v7 per-world ring cap on buffered mod combat logs/feedback/exchanges, a memory bound
-crates/sim/src/world/sim_v7.rs MAX_EXCHANGE_DURATION_MS  # Sim ABI v7 upper clamp on PlayCombatExchange duration (ms), a sandbox bound
-crates/sim/src/world/sim_v7.rs MAX_MOD_BLOW_DAMAGE  # Sim ABI v7 upper clamp on DealCombatBlow damage points, a sandbox bound
-crates/sim/src/world/sim_v7.rs MAX_TEMP_ATTACKS_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod extra attacks, a sandbox bound
-crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod stat delta, a sandbox bound
-crates/sim/src/world/sim_v7.rs MAX_TEMP_MOD_DURATION_MS  # Sim ABI v7 upper clamp on temporary round mod / combat_until lookahead (ms), a sandbox bound
-crates/sim/src/world/sim_v7.rs MAX_TEMP_SHIELD_POINTS  # Sim ABI v7 upper clamp on ApplyTempRoundMod shield pool points, a sandbox bound
+crates/sim_world/src/mod_state.rs MAX_BUFFERED_MOD_RECORDS  # Sim ABI v7 per-world ring cap on buffered mod combat logs/feedback/exchanges, a memory bound
+crates/sim_world/src/classic_bridge.rs MAX_EXCHANGE_DURATION_MS  # Sim ABI v7 upper clamp on PlayCombatExchange duration (ms), a sandbox bound
+crates/sim_world/src/classic_bridge.rs MAX_MOD_BLOW_DAMAGE  # Sim ABI v7 upper clamp on DealCombatBlow damage points, a sandbox bound
+crates/sim_world/src/classic_bridge.rs MAX_TEMP_ATTACKS_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod extra attacks, a sandbox bound
+crates/sim_world/src/classic_bridge.rs MAX_TEMP_MOD_DELTA  # Sim ABI v7 upper clamp on ApplyTempRoundMod stat delta, a sandbox bound
+crates/sim_world/src/classic_bridge.rs MAX_TEMP_MOD_DURATION_MS  # Sim ABI v7 upper clamp on temporary round mod / combat_until lookahead (ms), a sandbox bound
+crates/sim_world/src/classic_bridge.rs MAX_TEMP_SHIELD_POINTS  # Sim ABI v7 upper clamp on ApplyTempRoundMod shield pool points, a sandbox bound
 crates/combat_api/src/caps.rs NAMED  # lookup table pairing ModeCaps bits with their capability names
 crates/combat_api/src/mode.rs BUILTIN_INDEX_BASE  # first reserved u16 index for built-in combat modes
 crates/combat_api/src/mode.rs BUILTIN_INDEX_MAX  # last reserved u16 index for built-in combat modes, leaving u16::MAX free

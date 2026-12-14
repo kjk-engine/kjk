@@ -35,440 +35,16 @@
 //! frames a second as at 144.
 
 use bevy::prelude::*;
-
-use crate::lifecycle_view::SceneCamera;
-use crate::pad::{Actions, Device};
-use crate::sim_host::{OwnSeat, PresentedDoors, PresentedSnapshot, SceneSwap};
-
-/// The setting that turns aim assist on or off (on while unset).
-pub(crate) const ON: &str = ui::screens::options::AIM_ASSIST;
-/// The farthest an enemy is helped with while the gun is fired from the
-/// hip (metres).
-pub(crate) const HIP_RANGE: &str = ui::screens::options::AIM_HIP_RANGE;
-/// The farthest an enemy is helped with while the gun is raised to aim down
-/// its sights (metres).
-pub(crate) const ADS_RANGE: &str = ui::screens::options::AIM_ADS_RANGE;
-/// The inner cone round the reticle (degrees), in which the sights' snap
-/// works. Only the sights have one: the snap is theirs alone.
-pub(crate) const INNER_CONE: &str = ui::screens::options::AIM_INNER_CONE;
-/// The outer cone round the reticle (degrees), in which an enemy is found
-/// and friction and rotational assist work: the hip's, then the sights'.
-pub(crate) const OUTER_CONE: &str = ui::screens::options::AIM_OUTER_CONE;
-pub(crate) const ADS_OUTER_CONE: &str = ui::screens::options::AIM_ADS_OUTER_CONE;
-/// How fast the right stick turns the view while the reticle is over an
-/// enemy, as a share of its usual speed: the hip's, then the sights'.
-pub(crate) const HIP_FRICTION: &str = ui::screens::options::AIM_HIP_FRICTION;
-pub(crate) const FRICTION: &str = ui::screens::options::AIM_FRICTION;
-/// How strongly the view follows and is drawn to an enemy (0 to 1): the
-/// hip's, then the sights'.
-pub(crate) const HIP_ROTATIONAL: &str = ui::screens::options::AIM_HIP_ROTATIONAL;
-pub(crate) const ROTATIONAL: &str = ui::screens::options::AIM_ROTATIONAL;
-/// How long the sights' snap lasts (seconds, 0 for none).
-pub(crate) const SNAP: &str = ui::screens::options::AIM_SNAP;
-/// The farthest an enemy can be for the sights' snap to draw the view onto it
-/// (metres). Friction and rotational assist reach as far as `ADS_RANGE`.
-pub(crate) const SNAP_RANGE: &str = ui::screens::options::AIM_SNAP_RANGE;
-/// How hard the sights' snap draws the view onto an enemy, as the share of
-/// the way to it the snap closes over its whole length (0 to 1, 0 for none,
-/// 1 to put the view on the enemy at once).
-pub(crate) const SNAP_STRENGTH: &str = ui::screens::options::AIM_SNAP_STRENGTH;
-/// Where on an enemy the assist aims, from the chest (0) to the head (1).
-pub(crate) const HEAD_BIAS: &str = ui::screens::options::AIM_HEAD_BIAS;
-/// Whether the cones, the enemy found and its body are drawn.
-pub(crate) const DEBUG: &str = ui::screens::options::AIM_DEBUG;
-/// What aim assist helps: `all` (a blaster, a held Force power and a melee
-/// weapon, the default), two of them (`both` for a blaster and a Force
-/// power, `blaster_melee`, `force_melee`) or one alone (`applies_to`).
-pub(crate) const APPLIES: &str = ui::screens::options::AIM_APPLIES;
-/// The tier a held Force power is helped at: `hip` (the default), as a gun
-/// fired from the hip, or `ads`, as a gun raised to its sights
-/// (`AimAssistTune::force_ads`).
-pub(crate) const FORCE_LEVEL: &str = ui::screens::options::AIM_FORCE_LEVEL;
-
-/// Every tuning value of aim assist, read from the settings. The settings'
-/// defaults are `DEFAULTS`.
-#[derive(Resource, Debug, Clone, Copy, PartialEq)]
-pub struct AimAssistTune {
-    pub on: bool,
-    /// The hip's tier (`HIP_RANGE`, `OUTER_CONE`, `HIP_FRICTION`,
-    /// `HIP_ROTATIONAL`).
-    pub hip: Tier,
-    /// The sights' tier (`ADS_RANGE`, `ADS_OUTER_CONE`, `FRICTION`,
-    /// `ROTATIONAL`).
-    pub ads: Tier,
-    /// Degrees (`INNER_CONE`): the sights' snap's cone.
-    pub inner_cone: f32,
-    /// Seconds, 0 for no snap (`SNAP`).
-    pub snap_seconds: f32,
-    /// Metres (`SNAP_RANGE`).
-    pub snap_range: f32,
-    /// 0 to 1, 0 for no snap and 1 for one that puts the view on the
-    /// enemy at once (`SNAP_STRENGTH`).
-    pub snap_strength: f32,
-    /// 0 (the chest) to 1 (the head) (`HEAD_BIAS`).
-    pub head_bias: f32,
-    pub debug: bool,
-    /// Whether a blaster in hand is helped (`APPLIES` names it).
-    pub blaster: bool,
-    /// Whether a held Force power under way is helped (`APPLIES` names it).
-    pub force: bool,
-    /// Whether a melee weapon drawn for a fight is helped, at the hip's
-    /// tier (`APPLIES` names it).
-    pub melee: bool,
-    /// Whether a held Force power is helped at the ADS tier, not the hip's
-    /// (`FORCE_LEVEL`).
-    pub force_ads: bool,
-}
-
-/// What one tier of aim assist does: the hip's, or the sights'.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Tier {
-    /// The farthest an enemy is helped with (metres).
-    pub range: f32,
-    /// The cone round the reticle in which an enemy is found and friction
-    /// and rotational assist work (degrees).
-    pub outer_cone: f32,
-    /// A share of the stick's turn, 1 for no friction.
-    pub friction: f32,
-    /// 0 to 1, 0 for no rotational assist.
-    pub rotation: f32,
-}
-
-impl AimAssistTune {
-    /// The tier in use: the sights' while `raised`, otherwise the hip's.
-    pub(crate) fn tier(&self, raised: bool) -> Tier {
-        if raised { self.ads } else { self.hip }
-    }
-}
-
-/// Each setting of aim assist and its default, after Battlefield and Call of
-/// Duty (neither publishes its numbers): a slowdown on an enemy (friction)
-/// and a pull along with one that moves (rotational assist, their sticky or
-/// rotational aim), lighter from the hip than down the sights. The sights'
-/// outer cone is narrower than the hip's by about as much as the sights
-/// zoom in (`camera_tune::AIM_FOV`: 80 degrees across become 60), so it
-/// covers about as much of the screen, as Halo shrinks its cones with the
-/// zoom. The sights' snap is off until its strength is raised
-/// (`SNAP_STRENGTH`). Aim assist is
-/// on. It helps with an enemy up to 10 metres away from the hip and up to
-/// 50 metres away down the sights, and the sights' snap, once on, draws the
-/// view onto one up to 30 metres away.
-pub(crate) const DEFAULTS: [(&str, &str); 18] = [
-    (ON, "true"),
-    (APPLIES, "all"),
-    (FORCE_LEVEL, "hip"),
-    (PRESET, "default"),
-    (HIP_RANGE, "10"),
-    (ADS_RANGE, "50"),
-    (INNER_CONE, "4"),
-    (OUTER_CONE, "12"),
-    (ADS_OUTER_CONE, "8"),
-    (HIP_FRICTION, "0.75"),
-    (FRICTION, "0.6"),
-    (HIP_ROTATIONAL, "0.2"),
-    (ROTATIONAL, "0.35"),
-    (SNAP, "0.25"),
-    (SNAP_RANGE, "30"),
-    (SNAP_STRENGTH, "0"),
-    (HEAD_BIAS, "0"),
-    (DEBUG, "false"),
-];
-
-/// The setting naming the aim assist preset the tuning matches (`PRESETS`),
-/// `custom` when none does. Setting it sets the preset's values.
-pub(crate) const PRESET: &str = ui::screens::options::AIM_PRESET;
-
-/// The settings a preset sets: the hip's tier, the sights' tier, then the
-/// sights' snap.
-const PRESET_KEYS: [&str; 12] = [
-    HIP_RANGE,
-    OUTER_CONE,
-    HIP_FRICTION,
-    HIP_ROTATIONAL,
-    ADS_RANGE,
-    INNER_CONE,
-    ADS_OUTER_CONE,
-    FRICTION,
-    ROTATIONAL,
-    SNAP_STRENGTH,
-    SNAP,
-    SNAP_RANGE,
-];
-
-/// Aim assist's presets, each its values of `PRESET_KEYS` in order.
-/// Default is `DEFAULTS`, with no snap. COD is after Call of Duty: no help
-/// at all from the hip (no friction or rotational assist), Default's
-/// friction and rotational assist down the sights, and a firm snap as the
-/// gun is raised to its sights (95% of the way onto the enemy). High helps
-/// further away, in wider cones, with more friction and rotational assist
-/// and a gentle snap (half the way onto the enemy). Low helps
-/// nearer, in narrower cones, with less of each and no snap. Just
-/// Sensitivity only slows the stick near an enemy (the friction), with no
-/// rotational assist and no snap. Its outer cones, where the slowing fades out, are
-/// narrower than Default's, so the stick slows only close to an enemy. In
-/// each the sights' outer cone is the hip's narrowed by the sights' zoom
-/// (`DEFAULTS`).
-const PRESETS: [(&str, [&str; 12]); 5] = [
-    (
-        "default",
-        [
-            "10", "12", "0.75", "0.2", "50", "4", "8", "0.6", "0.35", "0", "0.25", "30",
-        ],
-    ),
-    (
-        "cod",
-        [
-            "10", "12", "1", "0", "50", "4", "8", "0.6", "0.35", "0.95", "0.25", "30",
-        ],
-    ),
-    (
-        "high",
-        [
-            "15", "15", "0.65", "0.5", "50", "6", "10", "0.4", "0.75", "0.5", "0.25", "40",
-        ],
-    ),
-    (
-        "low",
-        [
-            "8", "10", "0.85", "0.15", "30", "3", "7", "0.65", "0.25", "0", "0.15", "20",
-        ],
-    ),
-    (
-        "sensitivity",
-        [
-            "10", "8", "0.75", "0", "50", "4", "6", "0.6", "0", "0", "0", "30",
-        ],
-    ),
-];
-
-/// The settings preset `name` sets (none for `custom` or a name no preset
-/// has).
-pub(crate) fn preset_values(name: &str) -> Option<[(&'static str, &'static str); 12]> {
-    let (_, values) = PRESETS.iter().find(|(preset, _)| *preset == name)?;
-    Some(std::array::from_fn(|i| (PRESET_KEYS[i], values[i])))
-}
-
-/// Whether `key` is one a preset sets (moving it names the preset again).
-pub(crate) fn in_preset(key: &str) -> bool {
-    PRESET_KEYS.contains(&key)
-}
-
-/// The preset the tuning as `value` reads it matches, `custom` when none
-/// does. An unset value reads as its default.
-pub(crate) fn preset_named<'a>(value: impl Fn(&str) -> Option<&'a str>) -> &'static str {
-    let read = |key: &str| {
-        value(key)
-            .or_else(|| {
-                DEFAULTS
-                    .iter()
-                    .find(|(name, _)| *name == key)
-                    .map(|(_, default)| *default)
-            })
-            .and_then(|text| text.trim().parse::<f32>().ok())
-    };
-    PRESETS
-        .iter()
-        .find(|(_, values)| {
-            PRESET_KEYS.iter().zip(values).all(|(key, wanted)| {
-                read(key)
-                    .zip(wanted.parse::<f32>().ok())
-                    .is_some_and(|(set, wanted)| (set - wanted).abs() < 1e-3)
-            })
-        })
-        .map_or("custom", |(name, _)| name)
-}
-
-/// The settings the Aim Assist Tuning page's Default button puts back: its
-/// own, and those of its Hip Fire and Aim Down Sights pages.
-pub(crate) const TUNING_KEYS: [&str; 17] = [
-    APPLIES,
-    FORCE_LEVEL,
-    PRESET,
-    HIP_RANGE,
-    OUTER_CONE,
-    HIP_FRICTION,
-    HIP_ROTATIONAL,
-    ADS_RANGE,
-    INNER_CONE,
-    ADS_OUTER_CONE,
-    FRICTION,
-    ROTATIONAL,
-    SNAP,
-    SNAP_RANGE,
-    SNAP_STRENGTH,
-    HEAD_BIAS,
-    DEBUG,
-];
-
-/// The settings the Hip Fire page's Default button puts back.
-pub(crate) const HIP_KEYS: [&str; 4] = [HIP_RANGE, OUTER_CONE, HIP_FRICTION, HIP_ROTATIONAL];
-
-/// The settings the Aim Down Sights page's Default button puts back.
-pub(crate) const ADS_KEYS: [&str; 8] = [
-    ADS_RANGE,
-    INNER_CONE,
-    ADS_OUTER_CONE,
-    FRICTION,
-    ROTATIONAL,
-    SNAP_STRENGTH,
-    SNAP,
-    SNAP_RANGE,
-];
-
-impl Default for AimAssistTune {
-    fn default() -> AimAssistTune {
-        AimAssistTune::read(|_| None)
-    }
-}
-
-impl AimAssistTune {
-    /// The tuning `value` gives for each setting, the default (`DEFAULTS`)
-    /// for one it has not or that is not a number.
-    pub(crate) fn read<'a>(value: impl Fn(&str) -> Option<&'a str>) -> AimAssistTune {
-        let text = |key: &str| {
-            value(key).unwrap_or_else(|| {
-                DEFAULTS
-                    .iter()
-                    .find(|(name, _)| *name == key)
-                    .map_or("", |(_, default)| default)
-            })
-        };
-        let number = |key: &str, low: f32, high: f32| {
-            let default = DEFAULTS
-                .iter()
-                .find(|(name, _)| *name == key)
-                .and_then(|(_, default)| default.parse::<f32>().ok())
-                .unwrap_or(low);
-            text(key)
-                .trim()
-                .parse::<f32>()
-                .ok()
-                .filter(|number| number.is_finite())
-                .unwrap_or(default)
-                .clamp(low, high)
-        };
-        let inner_cone = number(INNER_CONE, 0.5, 30.0);
-        let applies = applies_to(text(APPLIES).trim());
-        AimAssistTune {
-            on: text(ON) != "false",
-            hip: Tier {
-                range: number(HIP_RANGE, 1.0, 100.0),
-                outer_cone: number(OUTER_CONE, 0.5, 45.0),
-                friction: number(HIP_FRICTION, 0.1, 1.0),
-                rotation: number(HIP_ROTATIONAL, 0.0, 1.0),
-            },
-            ads: Tier {
-                range: number(ADS_RANGE, 1.0, 200.0),
-                outer_cone: number(ADS_OUTER_CONE, 0.5, 45.0).max(inner_cone),
-                friction: number(FRICTION, 0.1, 1.0),
-                rotation: number(ROTATIONAL, 0.0, 1.0),
-            },
-            inner_cone,
-            snap_seconds: number(SNAP, 0.0, 1.0),
-            snap_range: number(SNAP_RANGE, 1.0, 200.0),
-            snap_strength: number(SNAP_STRENGTH, 0.0, 1.0),
-            head_bias: number(HEAD_BIAS, 0.0, 1.0),
-            debug: text(DEBUG) == "true",
-            blaster: applies.0,
-            force: applies.1,
-            melee: applies.2,
-            force_ads: text(FORCE_LEVEL).trim() == "ads",
-        }
-    }
-
-    /// Whether aim assist helps the player now: during a held Force power
-    /// (`channelling`) as `force` says, whatever is in hand; otherwise with a
-    /// blaster in hand (`blaster`) as `blaster` says, or with a melee weapon
-    /// drawn for a fight (`melee`) as `melee` says.
-    pub(crate) fn helps(&self, channelling: bool, (blaster, melee): (bool, bool)) -> bool {
-        if channelling {
-            self.force
-        } else {
-            (blaster && self.blaster) || (melee && self.melee)
-        }
-    }
-}
-
-/// What a setting of "Aim assist applies to" helps: a blaster, a held Force
-/// power, a melee weapon. A setting it does not know is the default
-/// (`all`: all three).
-fn applies_to(setting: &str) -> (bool, bool, bool) {
-    match setting {
-        "both" => (true, true, false),
-        "blaster_melee" => (true, false, true),
-        "force_melee" => (false, true, true),
-        "blaster" => (true, false, false),
-        "force" => (false, true, false),
-        "melee" => (false, false, true),
-        _ => (true, true, true),
-    }
-}
-
-/// The enemy aim assist helps with this frame, as `scan` found it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Lock {
-    /// The enemy's number among the area's objects.
-    pub index: u32,
-    /// The turn that puts the reticle on the point aimed at (degrees, to
-    /// the right and down, as `pad::Actions::turn` takes them).
-    pub to: Vec2,
-    /// The look (pitch down and yaw to the left, degrees, as
-    /// `sim_host::Look` holds them) that puts the reticle on the point
-    /// aimed at. The camera follows the sim, a tick or more behind the
-    /// look the stick turns. Play measures what is left of the turn from
-    /// its own look, so a turn already made is not made again
-    /// (`AimLock::seen_from`).
-    pub want: Vec2,
-    /// How far the enemy's chest moved across the view since the frame
-    /// before, because it moved or the player did (degrees, as `to`). It is
-    /// zero on the first frame an enemy is found.
-    pub drift: Vec2,
-    /// How far the enemy's body reaches round the point aimed at, as it
-    /// looks from here (degrees), and at least the inner cone. The debug
-    /// drawing draws it.
-    pub sticky: f32,
-    /// The point aimed at and where the line of sight starts (the game's
-    /// space, metres), for the debug drawing.
-    pub point: Vec3,
-    pub eye: Vec3,
-    /// Metres from the eye to the point aimed at.
-    pub distance: f32,
-    /// The enemy's chest (the game's space, metres), whose motion is
-    /// `drift`.
-    pub chest: Vec3,
-}
-
-/// What aim assist works with in play: the enemy found, and how long the
-/// sights' snap has left (seconds). `range` and `cone` are what the scan
-/// used, for the debug drawing.
-#[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct AimLock {
-    pub lock: Option<Lock>,
-    pub snap_left: f32,
-    /// How far the hip's help has come in on this enemy, 0 to 1, eased in and
-    /// out (`ENGAGE_SECONDS`). Down the sights it is always whole.
-    pub engaged: f32,
-    /// The range the scan used (metres): the hip's or the sights'.
-    pub range: f32,
-    /// Where the scene's camera stood and looked (the game's space).
-    pub camera: Option<(Vec3, Vec3)>,
-    /// The gun is raised to aim down its sights: the sights' tier is in use
-    /// (`AimAssistTune::tier`), not the hip's.
-    pub raised: bool,
-}
-
-impl AimLock {
-    /// This lock with the turn to the point aimed at measured from `look`
-    /// (pitch and yaw, degrees), the look play has now, in place of the
-    /// camera's (`Lock::want`).
-    pub(crate) fn seen_from(mut self, pitch: f32, yaw: f32) -> AimLock {
-        use sim::combat::mind::turn;
-        if let Some(lock) = self.lock.as_mut() {
-            lock.to = Vec2::new(turn(yaw, lock.want.y), turn(lock.want.x, pitch));
-        }
-        self
-    }
-}
+pub use kjk_game::hud_api::{
+    ADS_KEYS, ADS_OUTER_CONE, ADS_RANGE, APPLIES, AimAssistTune, AimLock, AimLockTarget as Lock,
+    DEBUG, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS, HIP_RANGE,
+    HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, PRESET, ROTATIONAL, SNAP, SNAP_RANGE,
+    SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
+};
+use kjk_game::hud_api::{
+    Actions, AimAssistApply, Device, InHand, OwnSeat, PresentedDoors, PresentedSnapshot,
+    SceneCamera, SceneSwap, View, camera_turn, game_to_bevy, weapon_armed,
+};
 
 /// How long the hip's help takes to come in fully on an enemy once found
 /// (seconds). It starts at nothing and eases in, so the moment the enemy
@@ -642,7 +218,7 @@ fn pulled(angle: f32, cone: f32, rate: f32, dt: f32) -> f32 {
 /// (metres, the game's space), as play draws it (`View::drawn_origin`).
 /// Nothing without the view, for a body not drawn, or for one drawn further
 /// than `MOST_BLEND` metres away (put somewhere new, not walking).
-fn lag(view: Option<&crate::play_view::View>, entity: &sim::EntityState) -> Vec3 {
+fn lag(view: Option<&View>, entity: &sim::EntityState) -> Vec3 {
     let drawn = view.and_then(|view| view.drawn_origin(entity.id));
     match (drawn, entity.player.as_ref()) {
         (Some(drawn), Some(player)) => {
@@ -678,7 +254,7 @@ pub(crate) struct Scene<'w, 's> {
     doors: Option<Res<'w, PresentedDoors>>,
     actions: Option<Res<'w, Actions>>,
     tune: Option<Res<'w, AimAssistTune>>,
-    view: Option<Res<'w, crate::play_view::View>>,
+    view: Option<Res<'w, View>>,
     cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
     time: Res<'w, Time>,
 }
@@ -779,10 +355,10 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     // "Aim assist applies to" chooses which of the three are helped
     // (`AimAssistTune::helps`).
     let instances = sim::Instances::in_snapshot(level, snapshot);
-    let blaster = crate::sim_host::InHand::of(snapshot, level, seat).blaster;
+    let blaster = InHand::of(snapshot, level, seat).blaster;
     let melee = !blaster
         && me.fighter.as_ref().is_some_and(|fighter| {
-            fighter.alive() && crate::weapons::armed(fighter, snapshot.time_ms as f64, false, true)
+            fighter.alive() && weapon_armed(fighter, snapshot.time_ms as f64, false, true)
         });
     if !tune.helps(channelling, (blaster, melee)) {
         return None;
@@ -801,7 +377,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     let shown = scene
         .view
         .as_deref()
-        .and_then(crate::play_view::View::drawn_view)
+        .and_then(View::drawn_view)
         .map_or(command, |drawn| {
             use sim::combat::mind::turn;
             command
@@ -827,7 +403,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
     let tier = tune.tier(raised);
     let range = tier.range;
     let (place, _) = scene.cameras.single().ok()?;
-    let to_game = crate::scene::game_to_bevy().inverse();
+    let to_game = game_to_bevy().inverse();
     let camera = (to_game * place.translation(), to_game * *place.forward());
     let eye = Vec3::from_array(sim::combat::mind::crosshair(player)) * collision::UNIT + my_lag;
     let states = scene
@@ -853,9 +429,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         if distance > range {
             continue;
         }
-        let Some(to_chest) =
-            crate::target_view::camera_turn(chest.to_array(), Some(eye), &scene.cameras)
-        else {
+        let Some(to_chest) = camera_turn(chest.to_array(), Some(eye), &scene.cameras) else {
             continue;
         };
         if to_chest.length() > tier.outer_cone {
@@ -864,8 +438,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         // The point aimed at: toward the head by the bias, or the head
         // itself when the reticle is already on it (the pull toward the
         // critical zone).
-        let to_head = crate::target_view::camera_turn(head.to_array(), Some(eye), &scene.cameras)
-            .unwrap_or(to_chest);
+        let to_head = camera_turn(head.to_array(), Some(eye), &scene.cameras).unwrap_or(to_chest);
         let on_head = HEAD_RADIUS.atan2(eye.distance(head).max(0.1)).to_degrees();
         let biased = chest.lerp(head, tune.head_bias);
         let point = if raised {
@@ -899,8 +472,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         } else if point == head {
             to_head
         } else {
-            crate::target_view::camera_turn(point.to_array(), Some(eye), &scene.cameras)
-                .unwrap_or(to_chest)
+            camera_turn(point.to_array(), Some(eye), &scene.cameras).unwrap_or(to_chest)
         };
         let score =
             ANGLE_WEIGHT * to.length() / tier.outer_cone + DISTANCE_WEIGHT * distance / range;
@@ -960,7 +532,7 @@ pub(crate) fn draw(aim: Res<AimLock>, tune: Option<Res<AimAssistTune>>, mut gizm
     let Some((camera, forward)) = aim.camera else {
         return;
     };
-    let to_bevy = crate::scene::game_to_bevy();
+    let to_bevy = game_to_bevy();
     let at = |p: Vec3| to_bevy * p;
     let forward = forward.normalize_or_zero();
     if forward == Vec3::ZERO {
@@ -1005,6 +577,7 @@ impl Plugin for AimAssistPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<AimLock>()
             .init_resource::<AimAssistTune>()
+            .insert_resource(AimAssistApply(assist))
             .add_systems(
                 PostUpdate,
                 scan.after(bevy::transform::TransformSystems::Propagate),

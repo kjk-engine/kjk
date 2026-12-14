@@ -13,8 +13,10 @@ use bevy_ecs::prelude::*;
 use collision::nav::NavMesh;
 use collision::{CollisionWorld, Contents, Extents, UNIT};
 
+use crate::combat::balance::Balance;
 use crate::combat::damage::FriendlyFire;
 use crate::combat::passive::Game;
+use crate::combat::rounds::Table as RoundsTable;
 use crate::math::{Vec3, scale};
 use crate::motion::AnimTable;
 use crate::object::{Object, ObjectData, ObjectKind, ObjectState, Repute, TrapRow};
@@ -36,6 +38,8 @@ pub struct CombatLevel {
     pub impact_spells: Arc<BTreeSet<u16>>,
     pub force_items: Arc<[(u8, u8)]>,
     pub force_costs: Arc<[u16]>,
+    pub rounds: Option<Arc<RoundsTable>>,
+    pub balance: Arc<[Balance]>,
 }
 
 impl CombatLevel {
@@ -99,6 +103,14 @@ impl CombatLevel {
     #[inline]
     pub fn force_cost(&self, row: u16) -> Option<u16> {
         self.force_costs.get(usize::from(row)).copied()
+    }
+
+    /// Returns the TSL enemy autobalance scaling row for `set` (non-zero index).
+    #[inline]
+    pub fn balance(&self, set: u8) -> Option<Balance> {
+        (set != 0)
+            .then(|| self.balance.get(usize::from(set)).copied())
+            .flatten()
     }
 
     /// Traces a point ray in metres through solid geometry with `states`.

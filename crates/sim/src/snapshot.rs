@@ -959,40 +959,7 @@ pub struct Transition {
     pub tag: String,
 }
 
-/// An exit a player walked into, waiting for the rest of the party (P16;
-/// `world::party`): where it leads, the door or trigger, who asked, who is
-/// ready (a bit per seat), and when it was asked (sim ms).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadyCheck {
-    pub module: String,
-    pub tag: String,
-    pub via: SimId,
-    pub asked_by: Seat,
-    pub ready: u64,
-    pub since_ms: u64,
-}
-
-impl ReadyCheck {
-    fn encode(&self, out: &mut Writer) {
-        out.string(&self.module);
-        out.string(&self.tag);
-        out.u32(self.via.0);
-        out.u8(self.asked_by.0);
-        out.u64(self.ready);
-        out.u64(self.since_ms);
-    }
-
-    fn decode(input: &mut Reader) -> Result<ReadyCheck, DecodeError> {
-        Ok(ReadyCheck {
-            module: input.string()?,
-            tag: input.string()?,
-            via: SimId(input.u32()?),
-            asked_by: Seat(input.u8()?),
-            ready: input.u64()?,
-            since_ms: input.u64()?,
-        })
-    }
-}
+pub use sim_world::party::ReadyCheck;
 
 /// What a player's body is in (R10), as its portrait's icon shows it:
 /// asking the host in, playing pazaak, trading, talking, the first that
@@ -2842,8 +2809,9 @@ impl Snapshot {
                     skip_retired_unpause(&mut input)?;
                 }
                 let ai_styles = decode_ai_styles(&mut input)?;
+                let has_owner_mod = input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH);
                 let mod_nav_goals =
-                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input)?;
+                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input, has_owner_mod)?;
                 let mod_facing_goals = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH)
                 {
                     crate::world::ground_nav::FacingGoalEntry::decode_list(&mut input)?
@@ -3175,22 +3143,7 @@ pub struct Progress {
     pub unjoined_switch: bool,
 }
 
-/// A line of feedback floating over an object (`DisplayFeedBackText`: a
-/// `feedbacktext.2da` row's talk-table line, "Resisted", "Immune", "Saved";
-/// a skill check's outcome over its user, `locks::floats`): over whom (its
-/// id), the strref (0: the row has none, which KOTOR shows as "BAD
-/// STRREF"), and when (sim ms).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Feedback {
-    pub over: u32,
-    pub strref: u32,
-    pub at_ms: u64,
-}
-
-impl Feedback {
-    /// How long KOTOR floats it (`CSWCObject::SetFeedbackInfo`'s).
-    pub const SHOWN_MS: u64 = rules::engine::shown::FEEDBACK_MS;
-}
+pub use sim_world::mod_state::Feedback;
 
 /// The in-game screens as scripts leave them (I35, `docs/UI.md`): TSL's
 /// map jammed (`DisableMap`: the party table's `PT_DISABLEMAP`; the map page
@@ -3737,13 +3690,7 @@ fn decode_paused_by(input: &mut Reader) -> Result<Option<Seat>, DecodeError> {
     }
 }
 
-/// Active mod-requested pause ownership and reason tag (`ModPauseState`),
-/// carried in [`Snapshot::mod_pause`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModPause {
-    pub owner_mod: u32,
-    pub reason_tag: u16,
-}
+pub use sim_world::mod_state::ModPause;
 
 fn encode_mod_pause(mod_pause: Option<ModPause>, out: &mut Writer) {
     match mod_pause {
