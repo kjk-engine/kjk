@@ -26,7 +26,7 @@
 //!   the costs, the bounce the attacker's own points pick);
 //! - `shots`: bolts against the blade.
 //!
-//! The world applies them (`world::sabers`, the weapon step, the Force's
+//! The world applies them (`combat_action::sabers`, the weapon step, the Force's
 //! upkeep, the minds), each path read only under a duel mode.
 
 pub mod aim;
