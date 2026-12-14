@@ -37,7 +37,7 @@ impl Plugin for ReticleViewPlugin {
 fn compute(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<SceneSwap>>,
-    mut fire: Option<ResMut<OwnFire>>,
+    fire: Option<ResMut<OwnFire>>,
 ) {
     let (Some(presented), Some(swap), Some(mut fire)) = (presented, swap, fire) else {
         return;
@@ -52,7 +52,7 @@ fn compute(
 
 /// Eases the shown blaster reticle spread after `target_view::target` decides
 /// whether the reticle is visible.
-fn ease_shown(mut ui: Option<ResMut<Ui>>, time: Res<Time<Real>>, mut spread: Local<Option<f32>>) {
+fn ease_shown(ui: Option<ResMut<Ui>>, time: Res<Time<Real>>, mut spread: Local<Option<f32>>) {
     let Some(mut ui) = ui else {
         return;
     };

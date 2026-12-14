@@ -192,12 +192,7 @@ impl Ui {
 
     /// The screens of `stack`, drawn from `assets` and showing `vm`, before
     /// their first frame. `headless` says that the run has no window.
-    pub(crate) fn new(
-        stack: Stack,
-        assets: Option<GuiAssets>,
-        vm: ViewModel,
-        headless: bool,
-    ) -> Ui {
+    pub fn new(stack: Stack, assets: Option<GuiAssets>, vm: ViewModel, headless: bool) -> Ui {
         Ui {
             stack,
             assets,

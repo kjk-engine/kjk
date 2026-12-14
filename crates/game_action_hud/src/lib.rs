@@ -67,29 +67,31 @@ pub fn mode_gate_probes() -> sim::probe::Checks {
         Actions, ActiveModeCapabilities, BarUse, KeyAction, Outgoing, OwnSeat, PresentedSnapshot,
         SceneSwap,
     };
-    use sim::hooks::ModeCaps;
-    use sim::{Seat, Snapshot};
+    use sim::Seat;
+    use sim::hooks::{ModeCaps, SimModeSpec};
 
-    const TEST_MOD: &str = "test.classic.mode";
-    let full_spec = |mod_index: u16| session::mod_hooks::ModSimModeSpec {
+    const TEST_MOD: &str = "test.phase5_9c_mode";
+    let full_spec = |mod_index: u16| SimModeSpec {
         mod_index,
-        mod_id: TEST_MOD.to_string(),
-        title: "Classic".to_string(),
-        description: String::new(),
-        switchable: true,
-        toggle_action: None,
-        hud_slots: Vec::new(),
-        provides: ModeCaps::COMBAT_ACTION
+        caps: ModeCaps::COMBAT_ACTION
             | ModeCaps::COMBAT_AI
             | ModeCaps::FORCE_CAST
             | ModeCaps::ITEMS_COMBAT
-            | ModeCaps::RULES_KOTOR
             | ModeCaps::KOTOR_HUD
             | ModeCaps::KOTOR_CONTROLS
             | ModeCaps::KOTOR_RIG
             | ModeCaps::FREE_CURSOR,
-        settings: Vec::new(),
-        ground_nav: false,
+        ground_nav: true,
+        switchable: true,
+    };
+
+    let make_snapshot = |active: Vec<u16>, mode_epoch: u32| -> sim::Snapshot {
+        let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+            .expect("arena world");
+        let mut snap = world.snapshot();
+        snap.active_sim_modes = active;
+        snap.mode_epoch = mode_epoch;
+        snap
     };
 
     let mut checks: sim::probe::Checks = Vec::new();
@@ -128,28 +130,14 @@ pub fn mode_gate_probes() -> sim::probe::Checks {
             let mut ids = CombatModeIds::default();
             ids.0.insert(0, TEST_MOD.to_string());
             let caps = ActiveModeCapabilities::of(&[full_spec(0)], &[0], &ids);
-            let mut snap = Snapshot::default();
-            snap.active_sim_modes = vec![0];
-            let mut sheet = sim::combat::Sheet::dev_jedi();
-            sheet.bar.put(0, sim::combat::bar::Content::Power(1));
-            sheet.bar.put(
-                1,
-                sim::combat::bar::Content::Item(sim::combat::items::Shelf::Medpac),
-            );
-            snap.entities.push(sim::EntityState {
-                id: sim::SimId(1),
-                kind: sim::Kind::Avatar(Seat(0)),
-                position: [0.0; 3],
-                velocity: [0.0; 3],
-                facing: 0.0,
-                player: Some(sim::motion::MotionState::default()),
-                fighter: Some(sim::combat::Fighter::fresh(50, 50)),
-                sheet: Some(sheet),
-                object: None,
-                bolt: None,
-                benched: None,
-                away: false,
-            });
+            let mut snap = make_snapshot(vec![0], 0);
+            if let Some(sheet) = snap.entities[0].sheet.as_mut() {
+                sheet.bar.put(0, sim::combat::bar::Content::Power(1));
+                sheet.bar.put(
+                    1,
+                    sim::combat::bar::Content::Item(sim::combat::items::Shelf::Medpac),
+                );
+            }
             let mut actions = Actions::default();
             actions.set_held(KeyAction::Bar1, true);
             actions.set_pressed(KeyAction::Bar1);

@@ -792,6 +792,7 @@ fn show(
             carried.push(serde_json::json!({"row": item.row, "left": left}));
         }
     }
+    #[cfg(feature = "combat-rtwp")]
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     if let Ok(mut layers) = cameras.get_mut(hud.camera) {
         let drawn = if kotor.is_some_and(|kotor| kotor.0) {

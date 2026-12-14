@@ -330,7 +330,7 @@ impl ScriptedPlayInput {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn apply_scripted_play(
-    mut actions: Option<ResMut<Actions>>,
+    actions: Option<ResMut<Actions>>,
     (replies, showing, ui): (
         Option<Res<crate::dialogue_view::ReplyInput>>,
         Option<Res<crate::movie_view::Showing>>,
@@ -342,7 +342,7 @@ fn apply_scripted_play(
         Option<Res<SceneSwap>>,
     ),
     mut scripted: ResMut<ScriptedPlayInput>,
-    (time, mut look_turn): (
+    (time, look_turn): (
         Res<Time<Real>>,
         Option<ResMut<crate::target_view::LookTurn>>,
     ),

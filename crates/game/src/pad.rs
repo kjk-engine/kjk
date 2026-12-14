@@ -966,7 +966,7 @@ impl Actions {
     }
 
     /// Pressed this frame as `pick_view` has it (a run's commands).
-    pub(crate) fn set_pressed(&mut self, action: Action) {
+    pub fn set_pressed(&mut self, action: Action) {
         self.pressed |= bit(action);
     }
 
@@ -977,7 +977,7 @@ impl Actions {
     }
 
     /// Held or not as `pick_view` has it, whatever the device says.
-    pub(crate) fn set_held(&mut self, action: Action, on: bool) {
+    pub fn set_held(&mut self, action: Action, on: bool) {
         self.held = if on {
             self.held | bit(action)
         } else {

@@ -128,11 +128,6 @@ const RECENTRE_HELD_MS: f32 = 2000.0;
 /// the least it takes (ms): a slower glide, never a flick.
 const SWAP_TURN_SLOWER: f32 = 4.0;
 const SWAP_TURN_LEAST_MS: f32 = 700.0;
-const GIVE_PITCH_DEG: f32 = 2.0;
-
-/// How fast the character turns across the screen onto the enemy: this
-/// share of the way left each second, eased (`follow`).
-const YAW_RATE: f32 = 12.0;
 
 /// How fast the view catches up with an enemy past the give: this share of
 /// what is past the give each second, eased (`follow`).
@@ -286,39 +281,6 @@ impl LockOn {
         self.point = None;
         self.unseen_ms = 0.0;
     }
-}
-
-/// How long the Dot style's ring takes to swell out after the lock goes to
-/// another enemy (ms).
-pub(crate) const PULSE_OUT_MS: f32 = 70.0;
-
-/// How long the whole pulse lasts, out and back to its usual size (ms).
-pub(crate) const PULSE_MS: f32 = 260.0;
-
-/// How far the Dot style's ring has swollen `ms` after a swap, from 0 (its
-/// usual size) to 1: it swells out quickly, then eases back in.
-pub(crate) fn swap_pulse(ms: f32) -> f32 {
-    if !(0.0..PULSE_MS).contains(&ms) {
-        return 0.0;
-    }
-    let smooth = |t: f32| t * t * (3.0 - 2.0 * t);
-    if ms < PULSE_OUT_MS {
-        smooth(ms / PULSE_OUT_MS)
-    } else {
-        1.0 - smooth((ms - PULSE_OUT_MS) / (PULSE_MS - PULSE_OUT_MS))
-    }
-}
-
-/// Whether the player is locked on (`LockOn::on`), for systems that may
-/// run without the resource.
-pub(crate) fn on(lock: Option<&LockOn>) -> bool {
-    lock.is_some_and(LockOn::on)
-}
-
-/// Whether lock-on is bringing the camera back behind the character
-/// (`LockOn::recentring`), for systems that may run without the resource.
-pub(crate) fn recentring(lock: Option<&LockOn>) -> bool {
-    lock.is_some_and(LockOn::recentring)
 }
 
 /// The middle of a creature's torso (the game's space, metres): the point
@@ -610,24 +572,6 @@ fn camera_follow(yaw: f32, aim: f32, seconds: f32) -> f32 {
     let off = sim::combat::mind::turn(aim, yaw);
     let past = off.signum() * (off.abs() - GIVE_YAW_DEG).max(0.0);
     yaw + past * eased(CATCH_RATE) + (off - past) * eased(DRIFT_RATE)
-}
-
-/// The turn (degrees: x to the right, y down, as `sim_host::Look::turn`
-/// takes them) that brings a view at `view` (pitch down, yaw) toward `aim`
-/// in `seconds`. Across the screen it turns straight onto the enemy
-/// (`YAW_RATE`), so the character faces it. Up and down it has the
-/// camera's give: past the give (`GIVE_PITCH_DEG`) the view catches up
-/// quickly (`CATCH_RATE`), and inside it, it drifts back slowly
-/// (`DRIFT_RATE`). All ease out as they near.
-pub(crate) fn follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
-    let eased = |rate: f32| 1.0 - (-rate * seconds).exp();
-    let along = |off: f32, give: f32| {
-        let past = off.signum() * (off.abs() - give).max(0.0);
-        past * eased(CATCH_RATE) + (off - past) * eased(DRIFT_RATE)
-    };
-    let yaw = sim::combat::mind::turn(aim.y, view.y);
-    let pitch = aim.x - view.x;
-    Vec2::new(-yaw * eased(YAW_RATE), along(pitch, GIVE_PITCH_DEG))
 }
 
 /// How far up (degrees) the view tilts for an enemy `distance_m` away

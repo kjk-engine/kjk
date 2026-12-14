@@ -1031,7 +1031,7 @@ impl KeyMap {
 
     /// The map with `action` on `key` alone (`bar_view`'s probes).
     #[cfg(feature = "probes")]
-    pub(crate) fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
+    pub fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
         self.0.insert(action, Binding::from(Input::Key(key)));
         self
     }
