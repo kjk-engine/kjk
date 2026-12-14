@@ -7,9 +7,7 @@ use rules::saber_throw::{back, down, hits, out};
 use sim_world::input::{Command, buttons};
 use sim_world::math::{self, Vec3};
 
-pub use sim_world::saber::throw::{
-    Flight, HALF_SIZE, HOLD_MS, OUT_SPEED, Thrown, is_throw, level,
-};
+pub use sim_world::saber::throw::{Flight, HALF_SIZE, HOLD_MS, OUT_SPEED, Thrown, is_throw, level};
 
 pub const AIMED_SPEED: f32 = out::AIMED_SPEED;
 pub const RANGE_PER_LEVEL: f32 = out::RANGE_PER_LEVEL;

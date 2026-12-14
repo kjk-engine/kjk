@@ -15,16 +15,16 @@
 //! defenceless (`super_breaks`); a loser may be floored or killed outright
 //! (`loss_kills`), and the two are shoved apart (`shove`).
 
+use sim_core::rng::SimRng;
 use sim_world::math::{self, Vec3};
 use sim_world::motion::{Anim, AnimTable, MotionState};
-use sim_core::rng::SimRng;
 
 use super::clash::{attack_anim, roll_between};
-use sim_world::saber::{Block, Move, Style};
 use super::power;
 use Anim::*;
 use rules::saber_locks::contest;
 use rules::saber_locks::end;
+use sim_world::saber::{Block, Move, Style};
 
 /// How long a lock lasts at most (ms).
 pub const LOCK_MS: u64 = contest::LOCK_MS;

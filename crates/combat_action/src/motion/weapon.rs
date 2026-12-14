@@ -121,7 +121,8 @@ impl Step<'_, '_> {
             // top of the hop comes as both legs stretch out. A split kick
             // with a weapon stays on the ground, as Jedi Academy's does.
             if legs.anim == BOTH_A7_KICK_RL && bare && self.ps.ground.is_some() {
-                let pct = crate::sabers::kick::split_pct(self.animator.table, legs.timer, self.rules);
+                let pct =
+                    crate::sabers::kick::split_pct(self.animator.table, legs.timer, self.rules);
                 let start = self.rules.duel.kicks.split_window_pct[0];
                 let hop_at = (start * 3 / 4).max(1);
                 if pct >= hop_at && pct < start {

@@ -8,7 +8,7 @@
 //! decision without dice: the world applies it (`world::sabers`), and
 //! nothing here reads a random number.
 
-pub use sim_world::saber::duel::{tired, tired_with_rules};
+pub use sim_world::saber::duel::{PLAIN_BLOCK_COST, tired, tired_with_rules};
 pub use sim_world::saber::{DuelGuard as Guard, DuelTook as Took};
 
 /// One side of an exchange, as the decision reads it.
@@ -48,9 +48,6 @@ pub struct Side {
     /// `Deal::blocker_pays`. `PLAIN_BLOCK_COST` leaves the cost as it is.
     pub block_cost_permille: u32,
 }
-
-/// The block cost factor that leaves a block's cost as it is.
-pub const PLAIN_BLOCK_COST: u32 = 1000;
 
 /// A block's `cost` scaled by `permille` thousandths, rounded toward zero.
 /// A cost of at least 1 point stays at least 1 point, so no scaled block is

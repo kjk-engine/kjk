@@ -1133,11 +1133,7 @@ impl SimWorld {
 /// loaded. A new world, `set_hooks` and a restore onto a level with other
 /// mods all call it.
 fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
-    let mut mod_indices: Vec<u32> = hooks
-        .saber_move
-        .keys()
-        .map(|key| key.mod_index)
-        .collect();
+    let mut mod_indices: Vec<u32> = hooks.saber_move.keys().map(|key| key.mod_index).collect();
     mod_indices.sort_unstable();
     mod_indices.dedup();
     world.insert_resource(sim_world::SaberMoveHooks {

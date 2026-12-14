@@ -6,14 +6,14 @@
 //! deflection), the game's whole-number roll every saber rule rolls
 //! with, and whether a beaten fighter loses the saber from its hand.
 
+use sim_core::rng::SimRng;
 use sim_world::math::Vec3;
 use sim_world::motion::{Anim, MotionState};
-use sim_core::rng::SimRng;
 
-use sim_world::saber::moves::{self, Quad};
-use super::power::{self, deflecting};
-use sim_world::saber::{Blocked, Move, SaberState, Style};
 use super::defence;
+use super::power::{self, deflecting};
+use sim_world::saber::moves::{self, Quad};
+use sim_world::saber::{Blocked, Move, SaberState, Style};
 
 /// One side of a clash, as the tree reads and writes it.
 #[derive(Debug, Clone, Copy)]

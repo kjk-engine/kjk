@@ -28,8 +28,6 @@ use sim_world::combat::damage;
 use sim_world::math::{self, Vec3, angle_vectors, atan2_deg};
 use sim_world::saber::Move;
 
-use sim_world::saber::blades::normalize_180;
-
 /// Traces every this many units up the blade.
 pub const STEP: f32 = rules::sabers::sweep::STEP;
 /// The clash test's reach past the blade.
@@ -241,7 +239,7 @@ pub fn quads_meet(a: &[[Vec3; 3]; 2], b: &[[Vec3; 3]; 2]) -> bool {
 }
 
 pub use sim_world::saber::sweep::{
-    CONTACTS, Contact, Delivery, PASS_BLOWS, PASS_GAP_MS, Pay, SEVERAL_BUDGET, Swing,
+    CONTACTS, Contact, Delivery, PASS_BLOWS, PASS_GAP_MS, Pay, SEVERAL_BUDGET, Swing, yaw_to,
 };
 
 /// How far `p` is from the segment `a`→`b`.
@@ -259,11 +257,6 @@ pub fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
         0.0
     };
     math::mad(a, t, ab)
-}
-
-/// The yaw from `from` to `to` in degrees, (−180, 180].
-pub fn yaw_to(from: Vec3, to: Vec3) -> f32 {
-    normalize_180(atan2_deg(to[1] - from[1], to[0] - from[0]))
 }
 
 /// Real-time sweep share helpers on [`Contact`].
@@ -554,12 +547,7 @@ impl SwingActionExt for Swing {
         self.due_with_rules(now, ending, &rules::DEFAULTS)
     }
 
-    fn due_with_rules(
-        &mut self,
-        now: u64,
-        ending: bool,
-        book: &rules::RuleBook,
-    ) -> Vec<Delivery> {
+    fn due_with_rules(&mut self, now: u64, ending: bool, book: &rules::RuleBook) -> Vec<Delivery> {
         self.due_with_early(now, ending, book, |_, _| false)
     }
 
@@ -608,5 +596,4 @@ impl SwingActionExt for Swing {
         }
         out
     }
-
 }

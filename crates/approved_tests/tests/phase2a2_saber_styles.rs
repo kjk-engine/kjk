@@ -3,12 +3,13 @@
 //! data and no `rig` feature. The probe group "saber styles" runs the styles
 //! in real duels.
 
+use combat_action::sabers::exchange::{
+    Exchange, Guard, PLAIN_BLOCK_COST, Side, Took, resolve_with_rules,
+};
+use combat_action::sabers::sweep::SwingActionExt as _;
 use record::{ModManifest, parse_style_toml, styles_allowed};
 use sim::SimId;
 use sim::combat::saber::Style;
-use sim::combat::saber::duel::exchange::{
-    Exchange, Guard, PLAIN_BLOCK_COST, Side, Took, resolve_with_rules,
-};
 use sim::combat::saber::moves::Move;
 use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
 use sim::combat::saber::sweep::Swing;

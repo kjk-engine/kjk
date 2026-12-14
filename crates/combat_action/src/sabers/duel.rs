@@ -1,15 +1,15 @@
 //! The duel modes in the blades' step (`combat.sabers`).
 
 use sim_core::rng::SimRng;
-use sim_world::combat::damage::Source;
-use sim_world::combat::fighter::{Event, Location, Outcome};
+use sim_world::Hit;
+use sim_world::combat::damage::{Outcome, Source};
 use sim_world::combat::pace;
 use sim_world::combat::sheet::flags;
 use sim_world::math::{self, Vec3};
-use sim_world::motion::{self, MotionState};
+use sim_world::motion;
 use sim_world::muzzle as mind;
+use sim_world::saber::duel::{AimSide, aim_sides_with_rules, aimed, swing_side_with_rules};
 use sim_world::saber::{Blocked, Change, Move, Style, Thrown, moves};
-use sim_world::{Hit, in_party};
 
 use super::clash::{self, roll_between};
 use super::defence;
@@ -19,6 +19,7 @@ use super::kick;
 use super::meter;
 use super::power;
 use super::standing;
+use super::sweep::SwingActionExt as _;
 use super::{Man, Step};
 
 /// The heavy staggers a fighter is thrown into, one at random.
@@ -400,8 +401,8 @@ impl Step<'_> {
         }
         let (me, them) = (&self.men[d], &self.men[a]);
         let (swing, turned) =
-            aim::sides_with_rules(&me.ps, &me.f.saber.turn, &them.ps, mv, self.book);
-        aim::aimed(swing, turned)
+            aim_sides_with_rules(&me.ps, &me.f.saber.turn, &them.ps, mv, self.book);
+        aimed(swing, turned)
     }
 
     /// A creature's guard is not up yet: it was hit less than its tier's
@@ -449,9 +450,9 @@ impl Step<'_> {
                     false,
                     book,
                 ) {
-                    Met::Left | Met::LowLeft => Some(aim::Side::Left),
-                    Met::Right | Met::LowRight => Some(aim::Side::Right),
-                    Met::Centre => Some(aim::Side::Above),
+                    Met::Left | Met::LowLeft => Some(AimSide::Left),
+                    Met::Right | Met::LowRight => Some(AimSide::Right),
+                    Met::Centre => Some(AimSide::Above),
                     Met::Behind => None,
                 }
             });
@@ -463,7 +464,7 @@ impl Step<'_> {
             let mut rng = SimRng::new(began, u64::from(man.id.0));
             let mut delay = pace::guard_delay_ms_with_rules(tier, &mut rng, book);
             let incoming_side =
-                aim::swing_side_with_rules(mv, self.men[a].ps.view[1], man.ps.view[1], book);
+                swing_side_with_rules(mv, self.men[a].ps.view[1], man.ps.view[1], book);
             if let (Some(prev), Some(next)) = (last_parry_side, incoming_side)
                 && prev != next
             {
@@ -1179,3 +1180,12 @@ impl Step<'_> {
     }
 }
 
+/// Returns how long a fighter knocked down by a kick guards against further
+/// kicks under a duel mode, in milliseconds.
+fn kick_guard_ms(npc: bool, book: &rules::RuleBook) -> u64 {
+    if npc {
+        book.duel.kicks.creature_guard_ms
+    } else {
+        book.duel.kicks.player_guard_ms
+    }
+}

@@ -70,9 +70,7 @@ use crate::snapshot::{ObjectState, SimId, lock, look};
 pub(crate) const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
 
 pub(crate) use sim_world::attackable;
-pub(super) use sim_world::{
-    Bash, Battering, PLACEABLE_BODY, Struck, object_middle as middle, placeable_bodies,
-};
+pub(super) use sim_world::{Bash, Battering, PLACEABLE_BODY, Struck, placeable_bodies};
 
 /// How the party regards the area's objects now, wrapping `sim_world::Regard`
 /// so existing `sim` callers can construct it from `(&Level, &script::State)`.
@@ -96,13 +94,6 @@ impl<'a> Regard<'a> {
     ) -> bool {
         self.0.attacks(id, facts, state)
     }
-}
-
-pub(super) fn bashable<'a>(
-    objects: impl Iterator<Item = (&'a Id, &'a Object)>,
-    regard: Regard,
-) -> Vec<(u32, SimId)> {
-    sim_world::bashable_objects(objects, regard.0)
 }
 
 pub(super) fn bodies<'a>(

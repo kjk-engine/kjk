@@ -201,4 +201,3 @@ pub fn parry_wait_with_rules(
     };
     roll(shortest, longest)
 }
-

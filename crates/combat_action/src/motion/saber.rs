@@ -3,6 +3,7 @@
 
 use collision::Contents;
 
+use crate::sabers::{power, throw};
 use sim_world::combat::fighter::keep_out;
 use sim_world::input::{buttons, holds};
 use sim_world::math::{self, Vec3};
@@ -11,7 +12,6 @@ use sim_world::motion::anim::{
     is_slope_stance, is_special_move, is_spin, play_flags, roll_playing, standing,
 };
 use sim_world::motion::{Anim, Arms, Ground, Other, events, motion_flags};
-use crate::sabers::{power, throw};
 use sim_world::saber::duel;
 use sim_world::saber::moves::{self as table, Quad};
 use sim_world::saber::{Blade, Blocked, Change, Hold, Move as SaberMove, Style, Thrown};

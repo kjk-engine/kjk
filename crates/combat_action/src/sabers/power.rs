@@ -11,8 +11,8 @@
 
 use sim_world::motion::{Anim, AnimTable};
 
-use sim_world::saber::{Blocked, Move, Style};
 use Anim::*;
+use sim_world::saber::{Blocked, Move, Style};
 
 /// The hilt's travel between JA's two last saber updates (JA's server
 /// frames) the swing bonus reads; the sim's tick is shorter, so the tick's

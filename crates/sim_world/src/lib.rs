@@ -44,6 +44,8 @@ pub use muzzle::{
 };
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
+#[cfg(feature = "probes")]
+pub use stages::LockOpening;
 pub use stages::{Phase, Stage, StagePlugin, StageSet};
 pub use stances::InstanceNames;
 pub use step::{

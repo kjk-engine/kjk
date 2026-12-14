@@ -65,7 +65,11 @@ impl StagePlugin for CombatActionPlugin {
         bodies: &[collision::Body],
         walled: &dyn Fn(f32, sim_world::math::Vec3, sim_world::math::Vec3) -> bool,
         book: &rules::RuleBook,
-    ) -> Vec<(sim_core::SimId, sim_world::math::Vec3, sim_world::math::Vec3)> {
+    ) -> Vec<(
+        sim_core::SimId,
+        sim_world::math::Vec3,
+        sim_world::math::Vec3,
+    )> {
         sabers::seen_cuts_with_rules(anims, ps, sheet, before, now, now_ms, bodies, walled, book)
     }
 
@@ -75,11 +79,7 @@ impl StagePlugin for CombatActionPlugin {
         kind: u8,
         att: sim_world::Style,
         def: sim_world::Style,
-    ) -> Option<(
-        (sim_world::motion::Anim, f32),
-        (sim_world::motion::Anim, f32),
-        f32,
-    )> {
+    ) -> Option<sim_world::LockOpening> {
         sabers::lock_opening(kind, att, def)
     }
 }

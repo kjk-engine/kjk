@@ -277,3 +277,73 @@ pub struct Pace {
     pub drift: [f32; 2],
     pub special_began: u64,
 }
+
+/// Returns how long a creature of `tier` waits to raise its guard against a
+/// swing that began, in milliseconds.
+#[inline]
+pub fn guard_delay_ms(tier: Tier, rng: &mut sim_core::SimRng) -> u64 {
+    guard_delay_ms_with_rules(tier, rng, &::rules::DEFAULTS)
+}
+
+/// [`guard_delay_ms`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn guard_delay_ms_with_rules(
+    tier: Tier,
+    rng: &mut sim_core::SimRng,
+    book: &::rules::RuleBook,
+) -> u64 {
+    let guard_delay = &book.ai.duelling.tiers.guard_delay_ms;
+    let [low, high] = match tier {
+        Tier::Ordinary => guard_delay.ordinary,
+        Tier::Skilled => guard_delay.skilled,
+        Tier::Boss => {
+            let usual = guard_delay.boss;
+            let quick = rng.below(book.ai.duelling.tiers.boss_quick_one_in as u32) == 0;
+            return if quick { usual / 2 } else { usual };
+        }
+    };
+    low + u64::from(rng.below((high - low + 1) as u32))
+}
+
+/// Returns how long a creature of `tier` cannot block after taking a hit (ms).
+#[inline]
+pub fn hit_lock_ms(tier: Tier) -> u64 {
+    hit_lock_ms_with_rules(tier, &::rules::DEFAULTS)
+}
+
+/// [`hit_lock_ms`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn hit_lock_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.hit_lock_ms[tier as usize]
+}
+
+/// Returns extra guard delay in milliseconds when a creature of `tier` faces a
+/// follow-up swing from a different side within `switch_window_ms`.
+#[inline]
+pub fn side_switch_ms(tier: Tier) -> u64 {
+    side_switch_ms_with_rules(tier, &::rules::DEFAULTS)
+}
+
+/// [`side_switch_ms`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn side_switch_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
+    book.ai.duelling.tiers.side_switch_ms[tier as usize]
+}
+
+/// Returns true when a creature's guard is down due to hit lockout or swing reaction delay.
+#[inline]
+pub fn guard_is_down(tier: Tier, hit_ms: Option<u64>, swing: Option<(u64, u64)>) -> bool {
+    guard_is_down_with_rules(tier, hit_ms, swing, &::rules::DEFAULTS)
+}
+
+/// [`guard_is_down`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn guard_is_down_with_rules(
+    tier: Tier,
+    hit_ms: Option<u64>,
+    swing: Option<(u64, u64)>,
+    book: &::rules::RuleBook,
+) -> bool {
+    hit_ms.is_some_and(|ms| ms < hit_lock_ms_with_rules(tier, book))
+        || swing.is_some_and(|(ms, delay)| ms < delay)
+}

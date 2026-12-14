@@ -14,9 +14,9 @@ use sim_world::math::{self, Vec3};
 use sim_world::motion::MotionState;
 use sim_world::motion::anim;
 
+use super::power;
 use sim_world::saber::duel;
 use sim_world::saber::{Block, Blocked, Change, Hand, Kit, Move, SaberRules, SaberState, Style};
-use super::power;
 
 /// What is being blocked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,10 +465,8 @@ fn scatter(mut way: Vec3, spread: f32, rng: &mut SimRng) -> Vec3 {
 pub mod shots {
     use sim_core::SimRng;
 
-    use sim_world::combat::Fighter;
     use sim_world::math::{self, Vec3};
     use sim_world::muzzle;
-    use sim_world::saber::Kit;
 
     /// The blocker as a deflection's stamina price reads it.
     #[derive(Debug, Clone, Copy, Default)]
@@ -580,12 +578,7 @@ pub mod shots {
 
     /// [`bolt_price`] reading a live [`rules::RuleBook`].
     #[inline]
-    pub fn bolt_price_with_rules(
-        cost: i32,
-        tier: u8,
-        deflect: i8,
-        book: &rules::RuleBook,
-    ) -> i32 {
+    pub fn bolt_price_with_rules(cost: i32, tier: u8, deflect: i8, book: &rules::RuleBook) -> i32 {
         let b = &book.duel.bolts;
         let percent = (100 - b.tier_off * i32::from(tier) - b.deflect_off * i32::from(deflect))
             .max(b.price_least);

@@ -11,6 +11,8 @@ pub mod lock;
 pub mod meter;
 pub mod posed;
 pub mod power;
+#[cfg(feature = "probes")]
+pub mod probes;
 pub mod standing;
 pub mod sweep;
 pub mod throw;
@@ -20,11 +22,12 @@ use collision::{Body, Contents, Extents, UNIT};
 use sim_core::SimId;
 use sim_core::hooks::MoveMod;
 use sim_core::rng::SimRng;
+use sim_world::Location;
 use sim_world::combat::damage::{
-    self, FriendlyFire, Source, fighter_in_hand_with_rules as in_hand_with_rules,
+    self, FriendlyFire, Outcome, Source, fighter_in_hand_with_rules as in_hand_with_rules,
     held_with_rules,
 };
-use sim_world::combat::fighter::{Event, Location, Outcome};
+use sim_world::combat::fighter::Event;
 use sim_world::combat::passive;
 use sim_world::combat::sheet::{Ability, Delivery, flags, type_rows};
 use sim_world::combat::{Fighter, Sheet};
@@ -45,8 +48,8 @@ use sim_world::{
     Avatar, BODY, BashableRegard, Blades, Bolt, Bulk, Clock, CombatLevel, ConversationHold,
     FactionReputation, Fighting, Hit, Hits, Id, LEADER_SEAT, MoveComponents, MoveSite, Object,
     ObjectKind, PLACEABLE_BODY, PartyLeader, Player, PlayerSheet, Regard, RuleBookRes, Rules,
-    SaberMoveHooks, SceneHeld, SeatInputs, SpellAt, SpellsAt, Stage, StageSet, StepReason,
-    Standing, Streams, StrikeBlow, Targets, bashable_objects, body_with, faction_of, in_party,
+    SaberMoveHooks, SceneHeld, SeatInputs, SpellAt, SpellsAt, Stage, StageSet, Standing,
+    StepReason, Streams, StrikeBlow, Targets, bashable_objects, body_with, faction_of, in_party,
     object_bodies, object_bulk, object_middle, played, sheet_of,
 };
 
@@ -54,7 +57,7 @@ use self::clash::{Fencer, roll_between};
 use self::defence::{Against, Guard};
 use self::lock::Stance;
 use self::posed::PosedActionExt as _;
-use self::sweep::SwingActionExt as _;
+use self::sweep::{ContactActionExt as _, SwingActionExt as _};
 use self::throw::ThrownActionExt as _;
 
 /// Registers `combat.sabers` into `StageSet(Stage::CombatSabers)`.
@@ -269,54 +272,54 @@ pub(crate) fn sabers(
     // Under the Advanced rules the companion leading the party fights as a
     // player; under Jedi Academy's it is as it always was.
     let lent = party_leader.0.filter(|_| rules.0.duel());
-    let men: Vec<Man> =
-        rows.iter()
-            .map(|(id, avatar, object, sheet, player, fighting)| {
-                // The companion leading the party answers to the leader's seat
-                // as a player's own character does.
-                let seat = if lent == Some(id.0) {
-                    Some(LEADER_SEAT)
-                } else {
-                    avatar.map(|avatar| avatar.0)
-                };
-                let sheet = sheet_of(*sheet, *object);
-                let mut kit = Kit::of_with_styles(&sheet, book, &level.style_unlocks);
-                // A throw the items worn bar is not thrown (both executables'
-                // cast action, `CombatLevel::power_barred`).
-                let barred = kit
-                    .throw
-                    .as_ref()
-                    .is_some_and(|throw| level.power_barred(throw.row, sheet.gear.force_items));
-                if barred {
-                    kit.throw = None;
-                }
-                if let Some(throw) = kit.throw.as_mut()
-                    && let Some(cost) = level.force_cost(throw.row)
-                {
-                    throw.cost = i32::from(cost) * 100;
-                }
-                Man {
-                    id: id.0,
-                    avatar: seat.is_some(),
-                    keyed: played(id.0, *avatar, lent),
-                    lag_ms: seat.map_or(0, |seat| inputs.view_lag(seat)),
-                    commanded: seat.is_some_and(|seat| inputs.commanded(seat)),
-                    party: in_party(*avatar, &fighting.0),
-                    scene: scene.scene(&talking, id.0),
-                    faction: faction_of(&fighting.0, &sheet),
-                    sheet,
-                    kit,
-                    ps: player.0,
-                    f: fighting.0,
-                    bulk: object_bulk(*object).copied(),
-                }
-            })
-            .collect();
+    let men: Vec<Man> = rows
+        .iter()
+        .map(|(id, avatar, object, sheet, player, fighting)| {
+            // The companion leading the party answers to the leader's seat
+            // as a player's own character does.
+            let seat = if lent == Some(id.0) {
+                Some(LEADER_SEAT)
+            } else {
+                avatar.map(|avatar| avatar.0)
+            };
+            let sheet = sheet_of(*sheet, *object);
+            let mut kit = Kit::of_with_styles(&sheet, book, &level.style_unlocks);
+            // A throw the items worn bar is not thrown (both executables'
+            // cast action, `CombatLevel::power_barred`).
+            let barred = kit
+                .throw
+                .as_ref()
+                .is_some_and(|throw| level.power_barred(throw.row, sheet.gear.force_items));
+            if barred {
+                kit.throw = None;
+            }
+            if let Some(throw) = kit.throw.as_mut()
+                && let Some(cost) = level.force_cost(throw.row)
+            {
+                throw.cost = i32::from(cost) * 100;
+            }
+            Man {
+                id: id.0,
+                avatar: seat.is_some(),
+                keyed: played(id.0, *avatar, lent),
+                lag_ms: seat.map_or(0, |seat| inputs.view_lag(seat)),
+                commanded: seat.is_some_and(|seat| inputs.get(seat).is_some()),
+                party: in_party(*avatar, &fighting.0),
+                scene: scene.in_scene(&talking, id.0),
+                faction: faction_of(&fighting.0, &sheet),
+                sheet,
+                kit,
+                ps: player.0,
+                f: fighting.0,
+                bulk: object_bulk(*object).copied(),
+            }
+        })
+        .collect();
     let standing = level
         .repute
         .as_ref()
         .map(|repute| repute.with(&reputation.0));
-    let regard = Regard::of(standing, &bashable_regard);
+    let regard = Regard::of(level.repute.as_ref(), &reputation.0, &bashable_regard.0);
     let mut near: Vec<Vec3> = bolts.iter().map(|bolt| bolt.0.at(now)).collect();
     near.extend(
         men.iter()
@@ -697,9 +700,8 @@ impl Step<'_> {
         // Both blades out under the duel modes: the second's own attack
         // (`damage::Second`), the pair's other hand, the staff's other end;
         // or an off-hand stun baton / plasma torch paired with a main-hand blade.
-        let off_baton = blow.hand == 0
-            && man.sheet.weapons[1]
-                .is_some_and(|w| w.delivery == Delivery::Baton);
+        let off_baton =
+            blow.hand == 0 && man.sheet.weapons[1].is_some_and(|w| w.delivery == Delivery::Baton);
         let second = (blow.style.second_attack_with_rules(self.book))
             .filter(|_| rules.duel_attacks() && man.f.saber.thrown.is_none())
             .map(|share| damage::Second {
@@ -876,11 +878,10 @@ impl Step<'_> {
             || def.f.pack.shield.is_some()
             || def.f.pack.vitality > 0
             || def.f.force.protect_until > self.now
-            || def
-                .f
-                .effects
-                .sum(sim_world::combat::effects::Modifies::DamageReduction, self.now)
-                > 0
+            || def.f.effects.sum(
+                sim_world::combat::effects::Modifies::DamageReduction,
+                self.now,
+            ) > 0
         {
             return false;
         }
@@ -936,13 +937,8 @@ impl Step<'_> {
             Some(moves) => MoveMod::apply(i64::from(paced), moves.damage_permille) as u32,
             None => paced,
         };
-        let location = sim_world::locate_with_rules(
-            contact.point,
-            min,
-            max,
-            def.ps.view[1],
-            self.book,
-        );
+        let location =
+            sim_world::locate_with_rules(contact.point, min, max, def.ps.view[1], self.book);
         let defending = sim_world::combat::forms::defending_with_rules(
             &def.sheet,
             def.f.target == Some(att.id),
@@ -2389,8 +2385,7 @@ pub(crate) fn strike_block_with_rules(
         return false;
     };
     let in_hand = !blade.saber || (fighter.saber.on && fighter.saber.thrown.is_none());
-    let ahead =
-        duel_rules::in_front_with_rules(ps.origin, ps.view[1], blow.from, book);
+    let ahead = duel_rules::in_front_with_rules(ps.origin, ps.view[1], blow.from, book);
     if !in_hand || !ahead || !fighter.can_defend(now) {
         return false;
     }
@@ -2591,11 +2586,7 @@ pub(crate) fn seen_cuts_with_rules(
 
 /// Computes scripted saber lock opening animations and spacing for probe scenarios.
 #[cfg(feature = "probes")]
-pub(crate) fn lock_opening(
-    kind: u8,
-    att: Style,
-    def: Style,
-) -> Option<((Anim, f32), (Anim, f32), f32)> {
+pub(crate) fn lock_opening(kind: u8, att: Style, def: Style) -> Option<sim_world::LockOpening> {
     let kind = match kind {
         0 => lock::Kind::Top,
         1 => lock::Kind::TopRight,

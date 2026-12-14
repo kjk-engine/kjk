@@ -1,5 +1,9 @@
 //! Projectile flight and blaster bolt collisions (`Stage::CombatBolts`).
 
+use crate::sabers::defence::{
+    BoltFate, bolt_block_with_rules, could_turn_with_rules, creature_fate_with_rules,
+    overwhelmed_with_rules,
+};
 use bevy_ecs::prelude::*;
 use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
@@ -8,10 +12,6 @@ use sim_world::combat::blows;
 use sim_world::combat::damage::Source;
 use sim_world::combat::{grenades, missiles, passive};
 use sim_world::math::{self, scale};
-use crate::sabers::defence::{
-    BoltFate, bolt_block_with_rules, could_turn_with_rules, creature_fate_with_rules,
-    overwhelmed_with_rules,
-};
 use sim_world::saber::grace;
 use sim_world::{
     Avatar, BODY, BashableRegard, Battering, Blades, Bolt, Casts, Clock, CombatLevel,

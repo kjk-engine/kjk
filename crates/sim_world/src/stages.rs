@@ -188,6 +188,10 @@ stages! {
     ModMirror => ("story.mod_mirror", ScriptAndStory, true),
 }
 
+/// Opening animations and spacing for a scripted saber lock in probes.
+#[cfg(feature = "probes")]
+pub type LockOpening = ((crate::motion::Anim, f32), (crate::motion::Anim, f32), f32);
+
 impl Stage {
     /// The stage whose ID is `id`, or `None` when no stage has that ID.
     #[inline]
@@ -256,7 +260,7 @@ pub trait StagePlugin: Send + Sync {
         _kind: u8,
         _att: crate::saber::Style,
         _def: crate::saber::Style,
-    ) -> Option<((crate::motion::Anim, f32), (crate::motion::Anim, f32), f32)> {
+    ) -> Option<LockOpening> {
         None
     }
 

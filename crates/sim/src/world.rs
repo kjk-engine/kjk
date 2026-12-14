@@ -229,7 +229,7 @@ pub fn seen_cuts(
     now: &Fighter,
     now_ms: u64,
     bodies: &[collision::Body],
-) -> Vec<(SimId, Vec3, Vec3)> {
+) -> Vec<(SimId, math::Vec3, math::Vec3)> {
     seen_cuts_with_rules(
         level,
         states,
@@ -253,9 +253,9 @@ pub fn seen_cuts_with_rules(
     now_ms: u64,
     bodies: &[collision::Body],
     book: &rules::RuleBook,
-) -> Vec<(SimId, Vec3, Vec3)> {
+) -> Vec<(SimId, math::Vec3, math::Vec3)> {
     let stage_plugins = level.stage_plugins();
-    let walled = |half: f32, from: Vec3, to: Vec3| {
+    let walled = |half: f32, from: math::Vec3, to: math::Vec3| {
         let h = half * collision::UNIT;
         let extents = collision::Extents {
             mins: [-h; 3],
@@ -661,16 +661,10 @@ use sim_world::Heals;
 #[cfg(feature = "probes")]
 use sim_world::Sides;
 use sim_world::Targets;
-use sim_world::combat::damage::{
-    fighter_in_hand_with_rules as in_hand_with_rules, held_with_rules,
-};
+use sim_world::combat::damage::held_with_rules;
 
 fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
     held_with_rules(sheet, fighter, &rules::DEFAULTS)
-}
-
-fn in_hand(sheet: &Sheet, fighter: &Fighter, hand: u8) -> crate::combat::Weapon {
-    in_hand_with_rules(sheet, fighter, hand, &rules::DEFAULTS)
 }
 
 #[cfg(feature = "probes")]

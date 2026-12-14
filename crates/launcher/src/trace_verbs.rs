@@ -14,7 +14,11 @@ pub(crate) fn trace(pkg: &str, source: &[PathBuf], options: &Options, out: &Path
         Source::Files(source.to_vec())
     };
     let started = Instant::now();
-    match sim::trace::run(pkg, &source, options, out) {
+    let result = match pkg {
+        "m4" => crate::trace_m4::run(&source, options, out),
+        _ => sim::trace::run(pkg, &source, options, out),
+    };
+    match result {
         Ok(summary) => {
             let seconds = started.elapsed().as_secs_f64();
             outln!(

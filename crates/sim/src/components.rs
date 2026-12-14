@@ -1441,11 +1441,7 @@ impl ModComponentTables {
 
     /// Copies all `AllPeers` rows belonging to sorted `mod_indices` into `out`
     /// for extracted combat stages that run lightsaber move hooks.
-    pub fn fill_move_components(
-        &self,
-        mod_indices: &[u32],
-        out: &mut sim_world::MoveComponents,
-    ) {
+    pub fn fill_move_components(&self, mod_indices: &[u32], out: &mut sim_world::MoveComponents) {
         out.clear();
         if mod_indices.is_empty() {
             return;
