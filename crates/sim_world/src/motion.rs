@@ -8,9 +8,9 @@ use sim_core::SimId;
 use sim_core::hooks::MotionOut;
 use sim_core::rng::SimRng;
 
-use crate::combat::fighter::{Fighter, Sheath};
+use crate::combat::fighter::{Fighter, Sheath, keep_out};
 use crate::hooks::MoveSite;
-use crate::input::Command;
+use crate::input::{Command, buttons, holds};
 use crate::math::{self, Vec3, scale};
 use crate::saber::{
     Block, Blocked, Change, Duel, Getup, Hand, Held, Kit, Move as SaberMove, SaberRules,
@@ -416,31 +416,192 @@ impl MotionStepCtx<'_> {
         arms.fighter.force.hand_out(self.time_ms) || self.hand_state(arms)
     }
 
+    /// Lowers a blaster (`TORSO_DROPWEAP1`) and holds `weapon_wait_ms` for the
+    /// drop duration.
+    #[inline]
+    pub fn lower_gun(&mut self, arms: &mut Arms<'_>) {
+        self.animator.play(
+            self.ps,
+            Parts::UPPER,
+            Anim::TORSO_DROPWEAP1,
+            play_flags::OVER_ANY | play_flags::HOLD_FULL,
+        );
+        let drop = self.rules.weapons_in_hand.change.drop_ms;
+        arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
+    }
+
+    /// Runs the shared weapon draw, `keep_out`, gun auto-lower, holster
+    /// completion, and leap/roll weapon-wait steps used by both real-time and
+    /// Classic-only builds.
+    #[inline]
+    pub fn weapon_draw_and_sheath(&mut self, arms: &mut Arms<'_>, power_throw: bool) {
+        let now = self.time_ms;
+        let hand = arms.fighter.hand;
+        let gun = matches!(arms.kit.held(hand), Held::Blaster(_));
+
+        let feat = gun && self.cmd.holds & holds::FEAT != 0;
+        let attack = feat
+            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || self.cmd.holds & holds::GRAB != 0
+            || power_throw;
+        if gun && (arms.drew || (attack && arms.fighter.weapon_away(now))) {
+            self.animator.play(
+                self.ps,
+                Parts::UPPER,
+                Anim::TORSO_RAISEWEAP1,
+                play_flags::OVER_ANY,
+            );
+            crate::combat::weapons::pair_raise(
+                arms.fighter,
+                self.rules.weapons_in_hand.change.raise_ms,
+            );
+            arms.fighter.shooting.lower();
+        }
+        if attack {
+            keep_out(arms.fighter, now);
+        }
+
+        let until = arms.fighter.combat_until.max(arms.fighter.saber.out_until);
+        let lapsed = until > 0 && until <= now && until + self.ms as u64 > now;
+        if gun && arms.fighter.sheath == Sheath::Fight && arms.fighter.target.is_none() && lapsed {
+            self.lower_gun(arms);
+        }
+
+        let lit_blade = arms.kit.blade(hand).is_some() && arms.fighter.saber.on;
+        if arms.fighter.sheath == Sheath::Holstering && !lit_blade {
+            if gun {
+                self.lower_gun(arms);
+            }
+            arms.fighter.sheath = Sheath::Holstered;
+        }
+
+        let legs = self.ps.legs.anim;
+        if is_leap(legs) || roll_playing(self.ps, legs) || roll_spent(self.ps, legs) {
+            arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(self.ps.legs.timer);
+        }
+    }
+
+    /// Returns true when a lightsaber in hand is kept unlit because of Stealth Mode.
+    #[inline]
+    pub fn blade_dark(&self, arms: &Arms<'_>) -> bool {
+        arms.fighter.covert.stealth
+            && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
+            && matches!(
+                arms.fighter.saber.current_move,
+                SaberMove::READY | SaberMove::NONE | SaberMove::DRAW | SaberMove::PUTAWAY
+            )
+    }
+
+    /// Returns true when a blade in hand is held in low ready (`holds::LOWERED`).
+    #[inline]
+    pub fn blade_lowered(&self, arms: &Arms<'_>) -> bool {
+        self.cmd.holds & holds::LOWERED != 0
+            && self.cmd.holds & holds::BLOCK == 0
+            && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
+            && matches!(
+                arms.fighter.saber.current_move,
+                SaberMove::READY | SaberMove::NONE | SaberMove::DRAW | SaberMove::PUTAWAY
+            )
+    }
+
+    /// Returns true when a lit blade in hand turns off for Stealth Mode or low ready.
+    #[inline]
+    pub fn blade_goes_dark(&self, arms: &Arms<'_>, saber: bool) -> bool {
+        let state = &arms.fighter.saber;
+        state.on
+            && matches!(arms.fighter.sheath, Sheath::Fight | Sheath::Drawn)
+            && state.change == Change::None
+            && state.thrown.is_none()
+            && ((saber && self.blade_dark(arms)) || self.blade_lowered(arms))
+    }
+
+    /// Returns true when a lit blade in hand goes away because combat ended, the
+    /// character entered a conversation (`at_rest`), or the player holstered it.
+    #[inline]
+    pub fn blade_sheathes(&self, arms: &Arms<'_>, power_throw: bool) -> bool {
+        let fighter = &*arms.fighter;
+        let swinging = !matches!(
+            fighter.saber.current_move,
+            SaberMove::READY | SaberMove::NONE
+        ) || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
+            || power_throw;
+        fighter.saber.on
+            && fighter.saber.change == Change::None
+            && fighter.saber.thrown.is_none()
+            && !swinging
+            && (arms.at_rest || fighter.weapon_away(self.time_ms))
+    }
+
+    /// Returns true when an unlit blade in hand lights without an attack (player
+    /// draw, combat start, or TSL fake combat).
+    #[inline]
+    pub fn blade_draws(&self, arms: &Arms<'_>, saber: bool) -> bool {
+        let fighter = &*arms.fighter;
+        let wanted = match fighter.sheath {
+            Sheath::Fight => saber && (fighter.target.is_some() || fighter.in_combat(self.time_ms)),
+            Sheath::Drawn => true,
+            Sheath::Holstered | Sheath::Holstering | Sheath::Lit => false,
+        };
+        !arms.at_rest
+            && !(saber && self.blade_dark(arms))
+            && !self.blade_lowered(arms)
+            && !fighter.saber.on
+            && wanted
+            && fighter.saber.change == Change::None
+            && fighter.saber.thrown.is_none()
+            && fighter.force.gripped_by.is_none()
+    }
+
+    /// Clears blade state when no blade is held in the active hand (for example
+    /// after unequipping or swapping to a blaster).
+    #[inline]
+    pub fn clear_unheld_blade(&self, arms: &mut Arms<'_>) {
+        let saber = &mut arms.fighter.saber;
+        if saber.on || !matches!(saber.current_move, SaberMove::READY | SaberMove::NONE) {
+            saber.on = false;
+            saber.current_move = SaberMove::NONE;
+            saber.blocking = Block::No;
+            saber.chain = 0;
+        }
+    }
+
+    /// Lights the lightsaber blade and emits `events::SABER_ON`.
+    #[inline]
+    pub fn ignite_blade(&mut self, arms: &mut Arms<'_>) {
+        arms.fighter.saber.on = true;
+        self.ps.events |= events::SABER_ON;
+    }
+
     /// Runs shared weapon housekeeping when no [`ActionMotion`] plugin is active.
     ///
-    /// Finishes `Sheath::Holstering` transitions, decrements `weapon_wait_ms` and
-    /// `shooting.off_ms`, clears knockdown raise transitions, and keeps the torso
-    /// aligned with the legs.
+    /// Runs weapon draw/sheath (`keep_out`, gun raise/lower, holster), shared
+    /// lightsaber on/off rules (combat, conversations, Stealth Mode, unequip or
+    /// swap, draw, and TSL fake combat), timer countdowns, and torso alignment.
     #[inline]
     pub fn weapon_housekeeping_fallback(&mut self, arms: &mut Arms<'_>, hands_busy: bool) {
         if hands_busy {
             return;
         }
+        self.weapon_draw_and_sheath(arms, false);
         let hand = arms.fighter.hand;
-        if arms.fighter.sheath == Sheath::Holstering {
-            if matches!(arms.kit.held(hand), Held::Blaster(_)) {
-                self.animator.play(
-                    self.ps,
-                    Parts::UPPER,
-                    Anim::TORSO_DROPWEAP1,
-                    play_flags::OVER_ANY | play_flags::HOLD_FULL,
-                );
-                let drop = self.rules.weapons_in_hand.change.drop_ms;
-                arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
-            } else if arms.kit.blade(hand).is_some() {
+        if let Some(blade) = arms.kit.blade(hand) {
+            if self.blade_goes_dark(arms, blade.saber) {
+                arms.fighter.saber.on = false;
+                if arms.keyed {
+                    arms.fighter.sheath = Sheath::Drawn;
+                }
+            }
+            if self.blade_sheathes(arms, false) {
+                if arms.fighter.sheath == Sheath::Holstering {
+                    arms.fighter.sheath = Sheath::Holstered;
+                }
                 arms.fighter.saber.on = false;
             }
-            arms.fighter.sheath = Sheath::Holstered;
+            if self.blade_draws(arms, blade.saber) {
+                self.ignite_blade(arms);
+            }
+        } else {
+            self.clear_unheld_blade(arms);
         }
         if arms.fighter.weapon_wait_ms > 0 {
             arms.fighter.weapon_wait_ms -= self.ms;
@@ -456,6 +617,7 @@ impl MotionStepCtx<'_> {
 
     /// Advances knockdown recovery from `Hand::Knockdown` through `Hand::Risen`
     /// back to `Hand::None`, returning true while the character remains down.
+    #[inline]
     fn hand_state(&mut self, arms: &mut Arms<'_>) -> bool {
         let now = self.time_ms;
         let saber = &mut arms.fighter.saber;

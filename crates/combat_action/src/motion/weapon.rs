@@ -2,10 +2,9 @@
 //! what movement does to its weapon.
 
 use sim_world::combat::fighter::Sheath;
-use sim_world::combat::fighter::keep_out;
 use sim_world::input::{buttons, holds};
 use sim_world::math;
-use sim_world::motion::anim::{self, Parts, is_kata, is_kick, is_leap, is_spin, play_flags};
+use sim_world::motion::anim::{self, Parts, is_kata, is_kick, is_spin, play_flags};
 use sim_world::motion::{Anim, Arms, Ground, MotionStepCtx, gun_ready};
 use sim_world::saber::duel::{self, Turn};
 use sim_world::saber::{Block, Change, Held, Move as SaberMove, Style};
@@ -340,10 +339,7 @@ impl Step<'_, '_> {
     }
 
     fn armed_step(&mut self, arms: &mut Arms, hands_busy: bool) {
-        let now = self.time_ms;
         let hand = arms.fighter.hand;
-        let held = arms.kit.held(hand);
-        let gun = matches!(held, Held::Blaster(_));
 
         if hands_busy {
             // The keys still count while the hands are busy: a kick or an
@@ -369,54 +365,8 @@ impl Step<'_, '_> {
             return;
         }
 
-        // An attack draws the weapon and keeps it out. A gun put away is
-        // raised first, and so is one its player's key drew this step. A
-        // weapon its player drew stays `Sheath::Drawn`. With a gun,
-        // [Feat attack] is an attack too.
-        let feat = gun && self.cmd.holds & holds::FEAT != 0;
-        let attack = feat
-            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
-            || self.cmd.holds & holds::GRAB != 0
-            || self.power_throw(arms);
-        if gun && (arms.drew || (attack && arms.fighter.weapon_away(now))) {
-            self.0.animator.play(
-                self.0.ps,
-                Parts::UPPER,
-                TORSO_RAISEWEAP1,
-                play_flags::OVER_ANY,
-            );
-            sim_world::combat::weapons::pair_raise(
-                arms.fighter,
-                self.rules.weapons_in_hand.change.raise_ms,
-            );
-            // The gun was down, so a Sniper Shot that was steadying is
-            // dropped.
-            arms.fighter.shooting.lower();
-        }
-        if attack {
-            keep_out(arms.fighter, now);
-        }
-
-        // The game lowers a gun once the fight has been over for a step.
-        let until = arms.fighter.combat_until.max(arms.fighter.saber.out_until);
-        let lapsed = until > 0 && until <= now && until + self.ms as u64 > now;
-        if gun && arms.fighter.sheath == Sheath::Fight && arms.fighter.target.is_none() && lapsed {
-            self.lower_gun(arms);
-        }
-
-        // Holstering what is not a lit blade is done at once.
-        let lit_blade = arms.kit.blade(hand).is_some() && arms.fighter.saber.on;
-        if arms.fighter.sheath == Sheath::Holstering && !lit_blade {
-            if gun {
-                self.lower_gun(arms);
-            }
-            arms.fighter.sheath = Sheath::Holstered;
-        }
-
-        let legs = self.ps.legs.anim;
-        if is_leap(legs) || anim::roll_playing(self.ps, legs) || anim::roll_spent(self.ps, legs) {
-            arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(self.ps.legs.timer);
-        }
+        let power_throw = self.power_throw(arms);
+        self.0.weapon_draw_and_sheath(arms, power_throw);
 
         let Some(blade) = arms.kit.blade(hand) else {
             self.plain_step(arms);
@@ -426,7 +376,7 @@ impl Step<'_, '_> {
             // No change of weapons mid-move.
             self.cmd.weapon = hand;
         }
-        if self.goes_dark(arms, blade.saber) {
+        if self.0.blade_goes_dark(arms, blade.saber) {
             // The blade goes off, and the hilt stays in hand. It counts as
             // the player's draw only on a body a seat's keys act through. On
             // any other body, such as a creature a script put in Stealth
@@ -447,10 +397,10 @@ impl Step<'_, '_> {
                 }
             }
         }
-        if self.sheathes(arms) {
+        if self.0.blade_sheathes(arms, power_throw) {
             self.put_away(arms);
         }
-        if self.draws(arms, blade.saber) {
+        if self.0.blade_draws(arms, blade.saber) {
             // The attack that ends Stealth Mode swings at once. So does an
             // attack or a block that ends a player's low ready, so that the
             // swing or the block is not late. A lightsaber its player takes
@@ -774,18 +724,6 @@ impl Step<'_, '_> {
         true
     }
 
-    /// The gun goes down: its lowering played and held.
-    fn lower_gun(&mut self, arms: &mut Arms) {
-        self.0.animator.play(
-            self.0.ps,
-            Parts::UPPER,
-            TORSO_DROPWEAP1,
-            play_flags::OVER_ANY | play_flags::HOLD_FULL,
-        );
-        let drop = self.rules.weapons_in_hand.change.drop_ms;
-        arms.fighter.weapon_wait_ms = arms.fighter.weapon_wait_ms.max(drop);
-    }
-
     /// Whether the command asks to throw the lightsaber in hand via the
     /// Force power button (`throw::by_power`).
     pub(super) fn power_throw(&self, arms: &Arms) -> bool {
@@ -795,29 +733,7 @@ impl Step<'_, '_> {
             })
     }
 
-    /// Whether the blade in hand goes away, a sword or vibroblade to its
-    /// sheath, a lightsaber out: KOTOR holds a weapon out only in a fight
-    /// and puts it away 8 s after the last blow (`COMBAT_MS`) unless it
-    /// fights someone, here also 8 s after its own last attack at no one
-    /// (`SaberState::out_until`); its player puts it away at once
-    /// (`Sheath::Holstered`), a script may hold a saber lit
-    /// (`Sheath::Lit`), and a conversation puts a party member's away
-    /// (`Arms::at_rest`). Not while it swings or is asked to, changes
-    /// weapons, throws its saber, or is down. [verify] JA has no
-    /// sheathing; the unlit state is the one a melee weapon starts in.
-    fn sheathes(&self, arms: &Arms) -> bool {
-        let fighter = &*arms.fighter;
-        let swinging = !matches!(fighter.saber.current_move, READY | NONE)
-            || self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) != 0
-            || self.power_throw(arms);
-        fighter.saber.on
-            && fighter.saber.change == Change::None
-            && fighter.saber.thrown.is_none()
-            && !swinging
-            && (arms.at_rest || fighter.weapon_away(self.time_ms))
-    }
-
-    /// The blade in hand goes away (`sheathes`): a lightsaber out, the
+    /// The blade in hand goes away (`blade_sheathes`): a lightsaber out, the
     /// style's put-away flourish played as the saber turns off, nothing new
     /// until it is done.
     fn put_away(&mut self, arms: &mut Arms) {
@@ -831,76 +747,9 @@ impl Step<'_, '_> {
         }
     }
 
-    /// Whether the blade in hand (a lightsaber when `saber`) comes out
-    /// without an attack. KOTOR draws weapons as a fight begins, so a
-    /// lightsaber in combat or fighting someone (`Sheath::Fight`) comes up
-    /// lit before its first swing (an AI closing in under fire turns bolts),
-    /// as one in TSL's fake combat does (a scene's staging, a flourish:
-    /// `Fighter::fake_until`), unless its player put it away. Any blade its
-    /// player drew (`Sheath::Drawn`) comes out at once. Not while it changes
-    /// weapons, throws its saber, or is gripped, a lightsaber not while it
-    /// is kept unlit in Stealth Mode (`dark`), and no blade while its player
-    /// holds it low (`lowered`).
-    fn draws(&self, arms: &Arms, saber: bool) -> bool {
-        let fighter = &*arms.fighter;
-        let wanted = match fighter.sheath {
-            Sheath::Fight => saber && (fighter.target.is_some() || fighter.in_combat(self.time_ms)),
-            Sheath::Drawn => true,
-            Sheath::Holstered | Sheath::Holstering | Sheath::Lit => false,
-        };
-        !arms.at_rest
-            && !(saber && self.dark(arms))
-            && !self.lowered(arms)
-            && !fighter.saber.on
-            && wanted
-            && fighter.saber.change == Change::None
-            && fighter.saber.thrown.is_none()
-            && fighter.force.gripped_by.is_none()
-    }
-
-    /// Whether a lightsaber in hand is kept unlit: the fighter is in Stealth
-    /// Mode, neither attack button is down this step, and its saber stands
-    /// ready or plays its draw or put-away (a weapon taken in hand by a
-    /// change of weapons plays the draw). A swing that has begun keeps its
-    /// blade lit.
+    /// Whether a lightsaber in hand is kept unlit in Stealth Mode.
     pub(super) fn dark(&self, arms: &Arms) -> bool {
-        arms.fighter.covert.stealth
-            && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
-            && matches!(
-                arms.fighter.saber.current_move,
-                READY | NONE | DRAW | PUTAWAY
-            )
-    }
-
-    /// Whether a blade in hand is held low (`holds::LOWERED`, the low
-    /// ready): its player asks for it, neither attack button nor the block
-    /// is down this step, and the blade stands ready or plays its draw or
-    /// put-away. An attack lights it, as in Stealth Mode (`dark`). A
-    /// lightsaber goes off into the low ready with the put-away flourish,
-    /// and one drawn from away while its player asks for the low ready
-    /// comes out unlit, with no flourish.
-    fn lowered(&self, arms: &Arms) -> bool {
-        self.cmd.holds & holds::LOWERED != 0
-            && self.cmd.holds & holds::BLOCK == 0
-            && self.cmd.buttons & (buttons::ATTACK | buttons::ALT_ATTACK) == 0
-            && matches!(
-                arms.fighter.saber.current_move,
-                READY | NONE | DRAW | PUTAWAY
-            )
-    }
-
-    /// Whether a lit blade in hand goes off: a lightsaber (`saber`) as its
-    /// fighter is in Stealth Mode (`dark`), and any blade as its player holds
-    /// it low (`lowered`). A blade lit for a fight or by its player's draw
-    /// goes off. One a script holds lit (`Sheath::Lit`), one thrown, and one
-    /// that changes weapons do not.
-    fn goes_dark(&self, arms: &Arms, saber: bool) -> bool {
-        let state = &arms.fighter.saber;
-        state.on
-            && matches!(arms.fighter.sheath, Sheath::Fight | Sheath::Drawn)
-            && state.change == Change::None
-            && state.thrown.is_none()
-            && ((saber && self.dark(arms)) || self.lowered(arms))
+        self.0.blade_dark(arms)
     }
 
     /// A weapon that is not a blade (a blaster's cadence is `fire`'s): its
@@ -915,13 +764,7 @@ impl Step<'_, '_> {
         // hands (a script's `ActionUnequipItem`, an item given away) leaves
         // nothing lit and no move of its to finish: its put-away flourish
         // ends with it, as `raise_weapon` leaves a hand without a blade.
-        let saber = &mut arms.fighter.saber;
-        if saber.on || !matches!(saber.current_move, READY | NONE) {
-            saber.on = false;
-            saber.current_move = NONE;
-            saber.blocking = Block::No;
-            saber.chain = 0;
-        }
+        self.0.clear_unheld_blade(arms);
         // A gun put away, by its player or the game, is not held up, and its
         // timer runs here (the trigger's runs only for a gun out).
         let ready = match arms.kit.held(arms.fighter.hand) {
