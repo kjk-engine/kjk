@@ -47,13 +47,17 @@ impl Deref for SharedSaberMoves {
 pub struct SaberMoveHooks {
     pub hooks: SharedSaberMoves,
     pub input_ranges: Vec<ModInputRange>,
+    /// Sorted unique mod indices registered in `hooks`, precomputed at install time.
+    pub mod_indices: Vec<u32>,
 }
 
 /// Cached `all_peers` mod component rows for saber-move hooks, populated only
-/// when [`SaberMoveHooks::hooks`] is non-empty.
+/// when [`SaberMoveHooks::hooks`] is non-empty. Both backing vectors keep their
+/// capacity across ticks so refreshing the snapshot does not allocate in steady state.
 #[derive(Resource, Default)]
 pub struct MoveComponents {
-    rows: Vec<(u32, SimId, u16, Vec<u8>)>,
+    rows: Vec<(u32, SimId, u16, usize, usize)>,
+    bytes: Vec<u8>,
 }
 
 impl MoveComponents {
@@ -61,13 +65,16 @@ impl MoveComponents {
     #[inline]
     pub fn clear(&mut self) {
         self.rows.clear();
+        self.bytes.clear();
     }
 
     /// Appends one `all_peers` row copy for `(mod_index, entity, comp_index)`.
     #[inline]
     pub fn push(&mut self, mod_index: u32, entity: SimId, comp_index: u16, bytes: &[u8]) {
-        self.rows
-            .push((mod_index, entity, comp_index, bytes.to_vec()));
+        let start = self.bytes.len();
+        self.bytes.extend_from_slice(bytes);
+        let end = self.bytes.len();
+        self.rows.push((mod_index, entity, comp_index, start, end));
     }
 }
 
@@ -79,12 +86,12 @@ impl ComponentRowReader for MoveComponents {
         out: &mut Vec<CompRowRef<'a>>,
     ) {
         out.clear();
-        for (row_mod, row_entity, comp_index, bytes) in &self.rows {
-            if *row_mod == mod_index && *row_entity == entity {
+        for &(row_mod, row_entity, comp_index, start, end) in &self.rows {
+            if row_mod == mod_index && row_entity == entity {
                 out.push(CompRowRef {
                     entity: row_entity.0,
-                    comp_index: *comp_index,
-                    bytes: bytes.as_slice(),
+                    comp_index,
+                    bytes: &self.bytes[start..end],
                 });
             }
         }

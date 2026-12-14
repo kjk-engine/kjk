@@ -5,9 +5,9 @@
 //! split strikes to each side on alternate frames), with a reach and the
 //! toss's push. Whether a kick floors the one it hits is decided here too.
 
-use crate::math::{self, Vec3};
-use crate::motion::is_knockdown;
-use crate::motion::{Anim, AnimTable, MotionState};
+use sim_world::math::{self, Vec3};
+use sim_world::motion::is_knockdown;
+use sim_world::motion::{Anim, AnimTable, MotionState};
 
 use super::power;
 
@@ -17,7 +17,7 @@ use rules::saber_moves::kicks;
 /// How far a kick reaches (units): the body's half width × a factor, JA's
 /// staff kick range and a little.
 pub const REACH: f32 =
-    crate::motion::HALF_WIDTH * kicks::REACH_TIMES + kicks::STAFF_RANGE + kicks::REACH_PAD;
+    sim_world::motion::HALF_WIDTH * kicks::REACH_TIMES + kicks::STAFF_RANGE + kicks::REACH_PAD;
 /// The kick's knockdown (ms).
 pub const DOWN_MS: u64 = kicks::DOWN_MS;
 /// The toss's lift (units/s).
@@ -26,7 +26,7 @@ pub const LIFT: f32 = kicks::LIFT;
 /// [`REACH`] reading a live [`rules::RuleBook`].
 pub fn reach(book: &rules::RuleBook) -> f32 {
     let kicks = &book.saber_moves.kicks;
-    crate::motion::HALF_WIDTH * kicks.reach_times + kicks.staff_range + kicks.reach_pad
+    sim_world::motion::HALF_WIDTH * kicks.reach_times + kicks.staff_range + kicks.reach_pad
 }
 
 /// A kick under way this tick.
@@ -66,8 +66,8 @@ pub fn kick(ps: &MotionState, anims: &AnimTable, now: u64) -> Option<Kick> {
 
 /// How far (percent) the split kick has played at `timer` ms left, at its
 /// slowed speed (`motion::clip_speed`).
-pub(crate) fn split_pct(anims: &AnimTable, timer: i32, book: &rules::RuleBook) -> i32 {
-    let speed = crate::motion::clip_speed_with_rules(BOTH_A7_KICK_RL, book).max(f32::EPSILON);
+pub fn split_pct(anims: &AnimTable, timer: i32, book: &rules::RuleBook) -> i32 {
+    let speed = sim_world::motion::clip_speed_with_rules(BOTH_A7_KICK_RL, book).max(f32::EPSILON);
     let total = (anims.get(BOTH_A7_KICK_RL).length_ms() as f32 / speed).round() as i32;
     if total > 0 {
         (total - timer) * 100 / total

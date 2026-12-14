@@ -154,7 +154,6 @@ pub mod reputation_probes;
 pub mod routine_probes;
 #[cfg(feature = "probes")]
 pub mod rows_by_label_probes;
-pub(crate) mod sabers;
 mod scene;
 #[cfg(feature = "probes")]
 pub mod scream_probes;
@@ -219,8 +218,77 @@ pub use ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
 pub use modes::{ActiveSimModes, LocomotionMode, PendingModeSwitch};
 pub(crate) use movement::*;
 #[cfg(feature = "probes")]
-pub(crate) use sabers::parries_held;
-pub use sabers::seen_cuts;
+pub(crate) use sim_world::saber::parries_held;
+
+/// Computes predicted client-side blade sweep cuts against `bodies` for contact sparks.
+pub fn seen_cuts(
+    level: &crate::Level,
+    states: Option<&[u8]>,
+    (ps, sheet): (&MotionState, &Sheet),
+    before: &Fighter,
+    now: &Fighter,
+    now_ms: u64,
+    bodies: &[collision::Body],
+) -> Vec<(SimId, math::Vec3, math::Vec3)> {
+    seen_cuts_with_rules(
+        level,
+        states,
+        (ps, sheet),
+        before,
+        now,
+        now_ms,
+        bodies,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`seen_cuts`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+pub fn seen_cuts_with_rules(
+    level: &crate::Level,
+    states: Option<&[u8]>,
+    (ps, sheet): (&MotionState, &Sheet),
+    before: &Fighter,
+    now: &Fighter,
+    now_ms: u64,
+    bodies: &[collision::Body],
+    book: &rules::RuleBook,
+) -> Vec<(SimId, math::Vec3, math::Vec3)> {
+    let stage_plugins = level.stage_plugins();
+    let walled = |half: f32, from: math::Vec3, to: math::Vec3| {
+        let h = half * collision::UNIT;
+        let extents = collision::Extents {
+            mins: [-h; 3],
+            maxs: [h; 3],
+        };
+        let wall = level.with(states, |world| {
+            world.trace(
+                math::scale(from, collision::UNIT),
+                math::scale(to, collision::UNIT),
+                &extents,
+                collision::Contents::SOLID,
+            )
+        });
+        wall.fraction < 1.0 || wall.start_solid
+    };
+    for plugin in stage_plugins.iter() {
+        let cuts = plugin.seen_cuts(
+            &level.anims,
+            ps,
+            sheet,
+            before,
+            now,
+            now_ms,
+            bodies,
+            &walled,
+            book,
+        );
+        if !cuts.is_empty() {
+            return cuts;
+        }
+    }
+    Vec::new()
+}
 pub use sim_v7::ModSettings;
 pub use sim_world::SHOT;
 pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
@@ -593,16 +661,10 @@ use sim_world::Heals;
 #[cfg(feature = "probes")]
 use sim_world::Sides;
 use sim_world::Targets;
-use sim_world::combat::damage::{
-    fighter_in_hand_with_rules as in_hand_with_rules, held_with_rules,
-};
+use sim_world::combat::damage::held_with_rules;
 
 fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
     held_with_rules(sheet, fighter, &rules::DEFAULTS)
-}
-
-fn in_hand(sheet: &Sheet, fighter: &Fighter, hand: u8) -> crate::combat::Weapon {
-    in_hand_with_rules(sheet, fighter, hand, &rules::DEFAULTS)
 }
 
 #[cfg(feature = "probes")]
