@@ -592,6 +592,26 @@ fn rounds_roll_d20_and_replay_deterministically() {
         let one = a.idle(1).hash();
         assert_eq!(loaded.idle(1).hash(), one, "tick {tick}");
     }
+
+    // Recording made with Classic mode carries `CMB1`, replays on a level with
+    // Classic mode, and is refused on a level without Classic mode.
+    let mut rec = sim::Recorder::new(60, saved.clone(), a.world.level(), 10, Vec::new());
+    let next = a.idle(1).clone();
+    rec.record(16, &TickInput::default(), &next);
+    let encoded = rec.finish_encoded(&next);
+    let decoded = sim::Recording::decode(&encoded).expect("decode CMB1 recording");
+    assert_eq!(
+        decoded.combat_modes,
+        Some(a.world.level().combat_modes().mode_versions())
+    );
+    assert!(decoded.check_level(a.world.level()).is_ok());
+    let plain_err = decoded
+        .check_level(&level)
+        .expect_err("level without Classic mode must refuse CMB1 recording");
+    assert!(
+        plain_err.contains(MOD_ID),
+        "error should name missing mode: {plain_err}"
+    );
 }
 
 /// A hostile character whose NWScript queue holds an attack fights the

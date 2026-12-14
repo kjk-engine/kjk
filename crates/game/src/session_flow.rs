@@ -512,6 +512,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             chosen,
                             port,
                             profile.as_deref(),
+                            &context.combat_modes,
                             true,
                             &status,
                         )

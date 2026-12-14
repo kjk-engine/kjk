@@ -288,6 +288,7 @@ pub(crate) fn run(
                     port,
                     guests,
                     spec.profile.as_deref(),
+                    &spec.combat_modes,
                     spec.allow_client_mods.unwrap_or(true),
                     &|_| {},
                 )?;

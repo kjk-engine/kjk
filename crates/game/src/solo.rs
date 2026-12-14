@@ -454,6 +454,7 @@ pub fn credentials_with_rules_and_client_mods(
     Credentials {
         build: env!("KJK_GIT_SHA").to_string(),
         rules_edition: book.handshake_edition(),
+        combat_modes: Vec::new(),
         sync_capable: false,
         games,
         name: name.to_string(),

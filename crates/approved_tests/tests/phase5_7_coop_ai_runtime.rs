@@ -1590,6 +1590,7 @@ mod classic_soak {
         let mk_creds = |name: &str| Credentials {
             build: "phase5-7-soak".to_string(),
             rules_edition: 0,
+            combat_modes: Vec::new(),
             sync_capable: false,
             games: Vec::new(),
             name: name.to_string(),

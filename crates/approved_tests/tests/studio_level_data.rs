@@ -1207,6 +1207,7 @@ assets = true
             Credentials {
                 build: "sha-m2b".into(),
                 rules_edition: rules::EDITION,
+                combat_modes: Vec::new(),
                 sync_capable: false,
                 games: vec![GameFingerprint {
                     game: "tsl".into(),
@@ -1302,6 +1303,7 @@ assets = true
                 Credentials {
                     build: "sha-m2b".into(),
                     rules_edition: rules::EDITION,
+                    combat_modes: Vec::new(),
                     sync_capable: false,
                     games: vec![GameFingerprint {
                         game: "tsl".into(),

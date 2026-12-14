@@ -1549,6 +1549,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
     let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
         build: format!("phase1-4a-coop:rules-{:016x}", rules::EDITION),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),

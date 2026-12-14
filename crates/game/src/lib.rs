@@ -553,7 +553,8 @@ pub fn host_session(
         data,
         &active_rules,
         advertised_client_mods,
-    );
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can join",
@@ -787,7 +788,8 @@ pub fn join_session(
         data,
         &active_rules,
         &client_only_mods,
-    );
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(

@@ -129,7 +129,8 @@ pub(crate) fn run_host(spec: &HostRun<'_>) -> ExitCode {
         &[]
     };
     let mut credentials =
-        solo::credentials_with_rules_and_client_mods("host", data, &active_rules, advertised);
+        solo::credentials_with_rules_and_client_mods("host", data, &active_rules, advertised)
+            .with_combat_modes(world.level().combat_modes().mode_versions());
     let saber_duel = saber_rules.stance_sets();
     let stances = world
         .level()
@@ -657,7 +658,8 @@ pub(crate) fn run_bots(spec: &BotsRun<'_>) -> ExitCode {
                                 data.clone(),
                                 active_rules,
                                 client_only_mods,
-                            );
+                            )
+                            .with_combat_modes(crate::builtin_combat_modes().mode_versions());
                             let nonce = 0x9e37_79b9_7f4a_7c15_u64
                                 .wrapping_add(u64::from(bot.idx) * 0xbf58_476d_1ce4_e5b9);
                             let config = ClientConfig {

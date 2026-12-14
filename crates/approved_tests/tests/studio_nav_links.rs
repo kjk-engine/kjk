@@ -2817,6 +2817,7 @@ fn nav_links_coop_rollback_save_and_replay() {
     let make_creds = |name: &str, edition: u64, wd: &WorldData, visual_mods: u16| Credentials {
         build: "m3-nav-links".to_string(),
         rules_edition: edition,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),

@@ -478,6 +478,31 @@ fn save_load_resets_area_and_classic_pause_while_realtime_and_late_join_preserve
         "realtime save load MUST keep the saved pause"
     );
 
+    // --- B2. Save with active built-in Classic mode is refused when a build lacks it ---
+    let mut builtin_snap = classic_snap.clone();
+    builtin_snap.active_sim_modes = vec![combat_rtwp::MOD_INDEX];
+    for sec in &mut builtin_snap.authority_components {
+        sec.mod_id = combat_rtwp::MOD_ID.to_string();
+    }
+    let builtin_save = Save {
+        snapshot: builtin_snap,
+        ..save.clone()
+    };
+    let level_without_classic = area_level("mod_save", false, false, None);
+    let missing_err = builtin_save
+        .world_with_rules(
+            &level_without_classic,
+            1,
+            None,
+            Arc::new(rules::RuleBook::defaults()),
+        )
+        .err()
+        .expect("save with active built-in Classic mode must be refused without Classic");
+    assert!(
+        missing_err.contains(combat_rtwp::MOD_ID),
+        "missing built-in mode error should name the mode: {missing_err}"
+    );
+
     // --- C1. Late join (`SimWorld::from_snapshot_with_rules`) keeps EVERYTHING ---
     let mut late_join = SimWorld::from_snapshot_with_rules(
         &classic_snap,
