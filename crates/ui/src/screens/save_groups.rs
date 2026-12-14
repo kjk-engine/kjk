@@ -455,7 +455,7 @@ impl Browse {
                 strings::BOOKMARK
             };
             hints.push((crate::icons::RIGHT_CLICK, strings::bytes(words)));
-            if !self.selecting {
+            if !self.selecting && !save.damaged {
                 hints.push((crate::icons::MIDDLE_CLICK, strings::bytes(strings::RENAME)));
             }
         }

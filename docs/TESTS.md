@@ -517,8 +517,9 @@ click, a Ctrl+click and Ctrl+A, each as its icon (`icons::RIGHT_CLICK`,
 `MIDDLE_CLICK`, `CTRL_CLICK` and `CTRL_A`) with what it does, and that
 the hint bar draws each of the four icons as a picture. It checks that a
 bookmarked save's right click reads Remove Bookmark, that select mode
-drops Rename and the Ctrl+click, and that a pad playing shows the pad's
-hints instead. `input_icons` checks that each mouse and key icon is made
+drops Rename and the Ctrl+click, that a damaged save drops Rename, that
+the host screen drops both Ctrl hints, and that a pad playing shows the
+pad's hints instead. `input_icons` checks that each mouse and key icon is made
 48 pixels tall with its picture drawn, that the left, right and middle
 click each light their own button and no other, and that an unknown
 input is refused. `hint_colour` checks that the hint bar's words take the

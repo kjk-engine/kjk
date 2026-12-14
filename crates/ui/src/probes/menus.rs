@@ -1009,6 +1009,15 @@ pub(super) fn save_mouse_hints() -> Vec<Check> {
     let marked = named(&load, &mut assets, &vm);
     load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
     let selecting = named(&load, &mut assets, &vm);
+    let mut damaged_vm = grouped_vm();
+    damaged_vm.saves[0].damaged = true;
+    let damaged_load = opened("load", &mut assets, &damaged_vm);
+    let damaged = named(&damaged_load, &mut assets, &damaged_vm);
+    let mut host = opened("host", &mut assets, &vm);
+    // Past the "New game" row onto the first save.
+    host.click_row("LB_GAMES", 1);
+    host.step(&mut assets, &vm, &keys(&[]));
+    let hosted = named(&host, &mut assets, &vm);
     let pad = ViewModel {
         pad_playing: true,
         ..grouped_vm()
@@ -1066,6 +1075,23 @@ pub(super) fn save_mouse_hints() -> Vec<Check> {
                         pair(RIGHT_CLICK, "Remove Bookmark"),
                         pair(CTRL_A, "Select All"),
                     ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a damaged save drops Rename: {damaged:?}"),
+                damaged
+                    == [
+                        pair(RIGHT_CLICK, "Bookmark"),
+                        pair(CTRL_CLICK, "Select Saves"),
+                        pair(CTRL_A, "Select All"),
+                    ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the host screen drops both Ctrl hints: {hosted:?}"),
+                hosted == [pair(RIGHT_CLICK, "Bookmark"), pair(MIDDLE_CLICK, "Rename")],
             )
         })
         .and_then(|()| expect("while a pad plays, the pad's hints", pad_keys))
