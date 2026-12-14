@@ -18,12 +18,9 @@ pub mod kv;
 pub mod level;
 pub mod location;
 pub mod math;
-<<<<<<< HEAD
+pub mod mind;
 pub mod mod_state;
 pub mod modes;
-=======
-pub mod mind;
->>>>>>> split/integration
 pub mod motion;
 pub mod muzzle;
 pub mod notice;
