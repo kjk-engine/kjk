@@ -325,7 +325,7 @@ fn ready_weapon_for_combat(world: &mut World, entity: Entity) {
         world.get::<PlayerSheet>(entity),
         world.get::<Object>(entity),
     );
-    let Some(mut fighting) = world.entity_mut(entity).get_mut::<Fighting>() else {
+    let Some(mut fighting) = world.get_mut::<Fighting>(entity) else {
         return;
     };
     if !fighting.0.alive() {
@@ -743,7 +743,7 @@ impl<'a> EcsHost<'a> {
             return Some(SimActorSummary {
                 pos_m: obj.pos_m,
                 personal_space_m: 0.75,
-                entity_id: obj.id.0,
+                entity_id,
                 target_id: NO_ID,
                 hp: obj.hp,
                 max_hp: obj.max_hp,
