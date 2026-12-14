@@ -1,6 +1,7 @@
 //! The probes of `wheel_view` (`kjk sim probes`, group "power_wheel").
 
 use super::*;
+use kjk_game::hud_api::wheel_time_scale as time_scale;
 use sim::probe::{Checks, check};
 
 pub fn probes() -> Checks {

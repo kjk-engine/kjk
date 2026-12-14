@@ -15,8 +15,8 @@ use std::sync::Arc;
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    ActionPickState, Actions, BAR, KeyAction as Key, ModeGeneration, Outgoing, OwnSeat, Picked,
-    PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPlayApplied, ScriptedPlayInput, Showing, Ui,
+    ActionPickState, Actions, BAR, KeyAction as Key, MovieShowing as Showing, Outgoing, OwnSeat,
+    Picked, PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPlayApplied, ScriptedPlayInput, Ui,
     body_sheet, input_busy, wheel_turned, words,
 };
 use sim::action::Action;
@@ -385,19 +385,12 @@ fn pick(
         Option<ResMut<Outgoing>>,
         Option<ResMut<Ui>>,
     ),
-    (time, power_wheel, scripted, mode_gen): (
+    (time, power_wheel, scripted): (
         Res<Time<Real>>,
         Option<Res<crate::wheel_view::Wheel>>,
         Option<Res<ScriptedPlayInput>>,
-        Option<Res<ModeGeneration>>,
     ),
 ) {
-    if mode_gen
-        .as_deref()
-        .is_some_and(|mode_gen| mode_gen.scene_changed || mode_gen.mode_changed)
-    {
-        *picking = Picking::default();
-    }
     let sync = |picking: &Picking, state: &mut Option<ResMut<ActionPickState>>| {
         if let Some(state) = state.as_deref_mut() {
             state.holding = picking.holding();

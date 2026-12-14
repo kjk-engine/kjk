@@ -4,22 +4,55 @@
 //! the `combat-action` Cargo feature is enabled.
 
 use bevy::prelude::*;
+use kjk_game::hud_api::{
+    ActionPickState, ActionWheelState, HudShown, ModeGeneration, ModesPublished, UiStepped,
+};
 
+#[cfg(feature = "probes")]
 pub mod aim_assist;
-pub mod aim_fx;
-pub mod bar_hud;
-pub mod bar_setup_view;
+#[cfg(not(feature = "probes"))]
+mod aim_assist;
+mod aim_fx;
+mod bar_hud;
+mod bar_setup_view;
+#[cfg(feature = "probes")]
 pub mod bar_view;
+#[cfg(not(feature = "probes"))]
+mod bar_view;
+#[cfg(feature = "probes")]
 pub mod block_reticle_view;
-pub mod block_verdict;
+#[cfg(not(feature = "probes"))]
+mod block_reticle_view;
+mod block_verdict;
+#[cfg(feature = "probes")]
 pub mod duel_view;
-pub mod feat_view;
+#[cfg(not(feature = "probes"))]
+mod duel_view;
+mod feat_view;
+#[cfg(feature = "probes")]
 pub mod grip_view;
+#[cfg(not(feature = "probes"))]
+mod grip_view;
+#[cfg(feature = "probes")]
 pub mod hitmarker_view;
+#[cfg(not(feature = "probes"))]
+mod hitmarker_view;
+#[cfg(feature = "probes")]
 pub mod lock_on;
+#[cfg(not(feature = "probes"))]
+mod lock_on;
+#[cfg(feature = "probes")]
 pub mod pick_view;
+#[cfg(not(feature = "probes"))]
+mod pick_view;
+#[cfg(feature = "probes")]
 pub mod reticle_view;
+#[cfg(not(feature = "probes"))]
+mod reticle_view;
+#[cfg(feature = "probes")]
 pub mod wheel_view;
+#[cfg(not(feature = "probes"))]
+mod wheel_view;
 
 /// Registers real-time combat plugins that run in both full play sessions and
 /// standalone sim sessions (`Scene::Sim`), matching `SimHostPlugin`.
@@ -51,7 +84,45 @@ impl Plugin for ActionHudPlugin {
             bar_hud::BarHudPlugin,
             wheel_view::WheelViewPlugin,
             bar_setup_view::BarSetupViewPlugin,
-        ));
+        ))
+        .add_systems(
+            Update,
+            reset_action_hud_state
+                .after(ModesPublished)
+                .before(HudShown)
+                .before(UiStepped)
+                .before(wheel_view::show)
+                .before(bar_setup_view::show),
+        );
+    }
+}
+
+/// Resets `Wheel`, `Picking`, and their `hud_api` mirrors in the same frame
+/// that `ModeGeneration` reports a combat mode switch or scene change.
+fn reset_action_hud_state(
+    mode_gen: Option<Res<ModeGeneration>>,
+    mut wheel: Option<ResMut<wheel_view::Wheel>>,
+    mut wheel_state: Option<ResMut<ActionWheelState>>,
+    mut picking: Option<ResMut<pick_view::Picking>>,
+    mut pick_state: Option<ResMut<ActionPickState>>,
+) {
+    let changed = mode_gen
+        .as_deref()
+        .is_some_and(|g| g.scene_changed || g.mode_changed);
+    if !changed {
+        return;
+    }
+    if let Some(wheel) = wheel.as_deref_mut() {
+        *wheel = wheel_view::Wheel::default();
+    }
+    if let Some(state) = wheel_state.as_deref_mut() {
+        *state = ActionWheelState::default();
+    }
+    if let Some(picking) = picking.as_deref_mut() {
+        *picking = pick_view::Picking::default();
+    }
+    if let Some(state) = pick_state.as_deref_mut() {
+        *state = ActionPickState::default();
     }
 }
 
@@ -62,10 +133,9 @@ impl Plugin for ActionHudPlugin {
 pub fn mode_gate_probes() -> sim::probe::Checks {
     use std::sync::Arc;
 
-    use kjk_game::combat_modes::CombatModeIds;
     use kjk_game::hud_api::{
-        Actions, ActiveModeCapabilities, BarUse, KeyAction, Outgoing, OwnSeat, PresentedSnapshot,
-        SceneSwap,
+        Actions, ActiveModeCapabilities, BarUse, CombatModeIds, KeyAction, Outgoing, OwnSeat,
+        PresentedSnapshot, SceneSwap,
     };
     use sim::Seat;
     use sim::hooks::{ModeCaps, SimModeSpec};
@@ -177,6 +247,62 @@ pub fn mode_gate_probes() -> sim::probe::Checks {
                     "power=({power_buttons}, {power_actions:?}) \
                      item=({item_buttons}, {item_actions:?})"
                 ),
+            )
+        },
+    ));
+
+    // reset_action_hud_state clears Wheel, Picking, and their mirrors on mode and scene change.
+    checks.push((
+        "reset_action_hud_state clears Wheel, Picking, and mirrors on mode and scene change",
+        {
+            let dirty = |app: &mut App| {
+                *app.world_mut().resource_mut::<wheel_view::Wheel>() = wheel_view::Wheel::opened();
+                app.world_mut().resource_mut::<ActionWheelState>().open = true;
+                app.world_mut().resource_mut::<pick_view::Picking>().say(
+                    pick_view::LabelOn::Feat,
+                    b"test".to_vec(),
+                    1.0,
+                );
+                app.world_mut().resource_mut::<ActionPickState>().holding = true;
+            };
+            let clean = |app: &App| {
+                !app.world().resource::<wheel_view::Wheel>().open
+                    && !app.world().resource::<ActionWheelState>().open
+                    && app
+                        .world()
+                        .resource::<pick_view::Picking>()
+                        .label(1.0)
+                        .is_none()
+                    && !app.world().resource::<ActionPickState>().holding
+            };
+
+            let mut app = App::new();
+            app.insert_resource(ModeGeneration::default())
+                .insert_resource(wheel_view::Wheel::default())
+                .insert_resource(ActionWheelState::default())
+                .insert_resource(pick_view::Picking::default())
+                .insert_resource(ActionPickState::default())
+                .add_systems(Update, reset_action_hud_state);
+
+            dirty(&mut app);
+            app.world_mut()
+                .resource_mut::<ModeGeneration>()
+                .mode_changed = true;
+            app.update();
+            let on_mode = clean(&app);
+
+            dirty(&mut app);
+            {
+                let mut mode_gen = app.world_mut().resource_mut::<ModeGeneration>();
+                mode_gen.mode_changed = false;
+                mode_gen.scene_changed = true;
+            }
+            app.update();
+            let on_scene = clean(&app);
+
+            sim::probe::check(
+                on_mode && on_scene,
+                format!("on_mode={on_mode} on_scene={on_scene}"),
             )
         },
     ));

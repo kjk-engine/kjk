@@ -1,8 +1,5 @@
 //! Narrow public surface of `game` for client HUD crates
 //! (`game_rtwp_hud` and `game_action_hud`).
-//!
-//! Each HUD crate keeps its re-exports and bridge resources in its own
-//! labelled block below so independent branches merge cleanly.
 
 use std::collections::BTreeMap;
 
@@ -55,10 +52,6 @@ impl KotorHudLayouts {
         } else {
             HudSlotKind::K1_DEFAULT.to_vec()
         }
-    }
-
-    pub fn of_profile(profile: Option<&crate::profile::LoadedProfile>) -> Self {
-        Self::of(profile, &sim::CombatModeRegistry::new())
     }
 
     pub fn of(
@@ -149,8 +142,8 @@ pub use crate::scripted_input::ScriptedPointer;
 pub use crate::settings::{ActiveModInputs, ModKeyMap, ModPadMap};
 pub use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 pub use crate::target_view::{
-    Acted, ClassicTargetChoice, ClassicTargetContext, ClassicTargetKind, DrawnTargets,
-    TargetViewProjected, TargetViewUpdated, Targeted,
+    Acted, ClassicTargetContext, ClassicTargetKind, DrawnTargets, TargetViewProjected,
+    TargetViewUpdated, Targeted,
 };
 pub use crate::ui_sounds::{Heard as UiSoundsHeard, UiSoundsPlayed};
 pub use crate::ui_view::{
@@ -165,12 +158,13 @@ pub use crate::view_mods::{
 
 // --- game_action_hud ---
 
+#[cfg(feature = "probes")]
 pub use crate::aim_assist_tune::{
-    ADS_KEYS, ADS_OUTER_CONE, ADS_RANGE, APPLIES, AimAssistApply, AimAssistTune, AimLock,
-    AimLockTarget, DEBUG, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS,
-    HIP_RANGE, HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, PRESET, ROTATIONAL, SNAP, SNAP_RANGE,
-    SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
+    ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_KEYS, HIP_RANGE, INNER_CONE,
+    ON, OUTER_CONE, ROTATIONAL, SNAP_RANGE, SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset,
+    preset_named, preset_values,
 };
+pub use crate::aim_assist_tune::{AimAssistApply, AimAssistTune, AimLock, AimLockTarget};
 pub use crate::battle_music::{Body, bodies_and_blows, hostility};
 pub use crate::blaster_view::{BlasterShots, Held as HeldBlasterFx, feat_row as blaster_feat_row};
 pub use crate::camera_tune::{Orbit, Steered as CameraSteered};
@@ -180,30 +174,39 @@ pub use crate::cast::{
 pub use crate::character::described_row;
 pub use crate::combat_fx::{FightDrawn, gun_muzzle};
 pub use crate::dangly::SWAY;
+#[cfg(feature = "probes")]
 pub use crate::discover;
 pub use crate::first_person::{Eyes, FLASH_SCALE};
 pub use crate::fp_hands::{pistol_grip, set_pistol_grip};
-pub use crate::hud::{Gauges, gauges, item_icon};
+#[cfg(feature = "probes")]
+pub use crate::hud::Gauges;
+pub use crate::hud::{gauges, item_icon};
 pub use crate::leader_view::{Busy, busy as leader_busy};
 pub use crate::loot::words;
-pub use crate::movie_view::Showing;
 pub use crate::pad::{
-    Actions, Bits, Device, PadMap, Prompts, Sampled as PadSampled, Taken, bit as pad_bit,
-    gate_keys, open_keys, step as pad_step, wheel_badges,
+    Actions, Bits, Device, PadMap, Prompts, Sampled as PadSampled, bit as pad_bit, gate_keys,
+    step as pad_step, wheel_badges,
 };
-pub use crate::play_view::{Aim, CameraTaken, Drawn as PlayViewDrawn, Hands, View};
+#[cfg(feature = "probes")]
+pub use crate::pad::{Taken, open_keys};
+pub use crate::play_view::{Aim, CameraTaken, Drawn as PlayViewDrawn, Hands};
+#[cfg(feature = "probes")]
 pub use crate::rulebook_text::game_bytes;
 pub use crate::scene::game_to_bevy;
 pub use crate::scripted_input::ScriptedPlayInput;
+#[cfg(feature = "probes")]
+pub use crate::settings::KeyMap;
 pub use crate::settings::{
-    Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, KeyMap, MouseFeel, PAD_BAR,
+    Action as KeyAction, Applied as SettingsApplied, BAR, DuelOptions, MouseFeel, PAD_BAR,
 };
 pub use crate::shell::{
     Bodies as ShellBodies, PUSH_M as SHELL_PUSH_M, ShellMaterial, ShellMeshes, ShellParams,
     follow as follow_shells,
 };
-pub use crate::shots::OwnFire;
-pub use crate::sim_host::{Controls, InHand, Look, PresentedDoors, player_command, view_ms};
+pub use crate::shots::{OwnFire, ReticleInput};
+#[cfg(feature = "probes")]
+pub use crate::sim_host::{Controls, Look, player_command};
+pub use crate::sim_host::{InHand, PresentedDoors, view_ms};
 pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
 pub use crate::weapons::armed as weapon_armed;
@@ -217,9 +220,17 @@ pub struct ScriptedPlayApplied;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Picked;
 
-/// Runs when the real-time action bar has written [`BarUse`].
+/// Runs when the real-time action bar and always-on bar inputs have written [`BarUse`].
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct BarUsed;
+
+/// Runs inside [`BarUsed`] when always-on mod action keys have written to `Outgoing`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ModActionsDispatched;
+
+/// Runs inside [`BarUsed`] when `game_action_hud::bar_view::use_bar` has run.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ActionBarUsed;
 
 /// Runs when `wheel_view::let_go` has queued power-wheel actions.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
@@ -310,7 +321,7 @@ pub fn wheel_turned(wheel: &mut MessageReader<MouseWheel>) -> f32 {
 pub fn input_busy(
     ui: Option<&Ui>,
     replies: Option<&ReplyInput>,
-    showing: Option<&Showing>,
+    showing: Option<&MovieShowing>,
 ) -> bool {
     ui.is_some_and(|ui| ui.stack.is_open())
         || replies.is_some_and(|replies| replies.active)
@@ -361,7 +372,7 @@ pub fn lock_torso(candidate: &sim::target::Candidate) -> [f32; 3] {
 pub const LOCK_GIVE_PITCH_DEG: f32 = 2.0;
 
 /// The turn (degrees: x to the right, y down) that brings `view` toward `aim`
-/// while locked on, matching `game_action_hud::lock_on::follow`.
+/// while locked on.
 #[inline]
 pub fn lock_follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
     const YAW_RATE: f32 = 12.0;
