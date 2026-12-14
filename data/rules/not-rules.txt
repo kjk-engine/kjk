@@ -1245,6 +1245,9 @@ crates/mod_abi/src/sim_v7.rs LAY_MINE  # Sim ABI v7 SimCmd opcode tag
 crates/mod_abi/src/sim_v7.rs MINE  # Sim ABI v7 consumable kind tag
 crates/mod_abi/src/sim_v7.rs OBJECT_TARGET  # Sim ABI v7 actor bit flag marking a bashable door or attackable placeable
 crates/mod_abi/src/sim_v7.rs REFLECTED  # Sim ABI v7 PlayCombatExchange bit flag marking a reflected blaster bolt
+crates/mod_abi/src/sim_v7.rs TAG  # fixed Sim ABI v7 input tag (14) for use_consumable actions
+crates/mod_abi/src/sim_v7.rs LEN  # byte length (14) of the fixed use_consumable wire payload
+crates/mod_abi/src/sim_v7.rs FREE  # bit flag in use_consumable payload marking inventory item use
 crates/mod_abi/src/view.rs TSL  # View ABI frame_flags bit indicating a KOTOR 2 (TSL) session
 crates/mod_abi/src/wasm.rs ABI_VERSION_V6  # legacy Sim WASM ABI v6 accepted alongside v3..=v7, a format version
 crates/mod_abi/src/wasm.rs COMBAT_TICK_FUEL  # Sim ABI v7 deterministic fuel budget for kjk_combat_tick, a sandbox bound
@@ -1347,7 +1350,6 @@ crates/combat_rtwp/src/rounds.rs BLOW_FLAG_FIRST_ATTACK  # bit flag in SimCmdDea
 crates/combat_rtwp/src/rounds.rs BLOW_FLAG_OFF_HAND  # bit flag in SimCmdDealCombatBlow::flags marking an off-hand attack
 crates/combat_rtwp_types/src/actions.rs CLICK_MOVE  # wire action tag for click_move
 crates/combat_rtwp_types/src/actions.rs CLICK_MOVE_LEN  # byte length of the base click_move action payload
-crates/combat_rtwp_types/src/actions.rs FREE  # bit flag in UseConsumable::flags marking an inventory free item
 crates/combat_rtwp_types/src/actions.rs MENU_USED  # wire action tag for menu_used
 crates/combat_rtwp_types/src/actions.rs MINE_SIGHTED  # wire action tag for mine_sighted
 crates/combat_rtwp_types/src/actions.rs QUEUE_CANCEL  # wire action tag for queue_cancel
@@ -1358,11 +1360,9 @@ crates/combat_rtwp_types/src/actions.rs SET_TARGET  # wire action tag for set_ta
 crates/combat_rtwp_types/src/actions.rs SET_TARGET_LEN  # byte length of the base set_target action payload
 crates/combat_rtwp_types/src/actions.rs SWAP_WEAPONS  # wire action tag for swap_weapons
 crates/combat_rtwp_types/src/actions.rs TARGET_CHANGED  # wire action tag for target_changed
-crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE  # wire action tag for use_consumable
 crates/combat_rtwp_types/src/actions.rs TARGET_PREV  # view input tag for pad_target_prev
 crates/combat_rtwp_types/src/actions.rs TARGET_NEXT  # view input tag for pad_target_next
 crates/combat_rtwp_types/src/actions.rs CANCEL  # view input tag for pad_cancel
-crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE_LEN  # byte length of the fixed use_consumable action payload
 crates/combat_rtwp_types/src/actions.rs USE_FEAT  # wire action tag for use_feat
 crates/combat_rtwp_types/src/actions.rs USE_FEAT_LEN  # byte length of the base use_feat action payload
 crates/combat_rtwp_types/src/actions.rs USE_POWER  # wire action tag for use_power
@@ -1421,6 +1421,3 @@ crates/combat_rtwp_types/src/rows.rs TSL  # bit flag in hud_flags indicating KOT
 crates/combat_rtwp_types/src/rows.rs VERSION  # schema version byte (1) of the rtwp_hud_sync binary layout
 crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a walking script move
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
-crates/sim/src/world/sim_v7.rs WASM_USE_CONSUMABLE_TAG  # fixed Sim ABI v7 input tag (14) for use_consumable forwarded to WASM kjk_on_action
-crates/sim/src/world/sim_v7.rs WASM_USE_CONSUMABLE_FREE  # bit flag in the 14-byte WASM use_consumable payload marking inventory item use
-crates/sim/src/world/sim_v7.rs WASM_USE_CONSUMABLE_LEN  # byte length of the fixed 14-byte WASM use_consumable wire payload
