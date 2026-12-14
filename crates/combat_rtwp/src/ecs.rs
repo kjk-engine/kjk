@@ -6,11 +6,10 @@
 //! do not expose mid-tick `Fighting` or `Player` edits to later actors.
 
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
-use bevy_ecs::system::SystemParam;
 use collision::UNIT;
 use mod_abi::sim_v7::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ExtraDamageView,
@@ -35,6 +34,7 @@ use sim_world::classic_bridge::{
     MAX_MOD_BLOW_DAMAGE, MAX_TEMP_ATTACKS_DELTA, MAX_TEMP_MOD_DELTA, MAX_TEMP_MOD_DURATION_MS,
     MAX_TEMP_SHIELD_POINTS, delivery_to_u8, u8_to_delivery, weapon_reach_m,
 };
+use sim_world::combat::Sheath;
 use sim_world::combat::blows;
 use sim_world::combat::damage::{FriendlyFire, Outcome, PreResolved, Relation, Source};
 use sim_world::combat::effects::{self, ALL_SAVES, Lasting, MOD_ROUND_SPELL, Modifies};
@@ -48,7 +48,6 @@ use sim_world::combat::rounds::{self, Answer, HALF_ROUND_MS, Round, Side as Roun
 use sim_world::combat::sheet::{
     Ability, Blaster, DAMAGE_TYPES, Delivery, Sheet, build, feats, flags as sheet_fl,
 };
-use sim_world::combat::{COMBAT_MS, Sheath};
 use sim_world::ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED, Goal,
     ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind, opt_sim_id,
@@ -57,7 +56,7 @@ use sim_world::ground_nav::{
 use sim_world::mod_state::{
     DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
     ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPauseState, ModSettings, ModWeaponSets,
-    NextEffectId, PendingFeedback, SeatsHeld, push_capped,
+    SeatsHeld, push_capped,
 };
 use sim_world::modes::ActiveSimModes;
 use sim_world::notice::{ModNoticeSink, Notice, Notices};
@@ -67,11 +66,11 @@ use sim_world::object::{
 use sim_world::party::PartyState;
 use sim_world::stages::{Stage, StagePlugin, StagePluginSet, StageSet};
 use sim_world::{
-    Avatar, BashableRegard, ClassicInputAction, ClassicScriptCmd, ClassicScriptQueue,
-    ClassicStepView, Clock, CombatLevel, FactionReputation, Fighter, Fighting, Hit, Hits, Id,
-    LEADER_SEAT, ModComponentTables, ModKvStore, PartyLeader, Player, PlayerSheet, Regard,
-    RuleBookRes, SceneHeld, Seat, SeatInputs, body_of, bulk_of, chest_of, eye, in_party, keyed_by,
-    math, personal_space_of, seat_of, sheet_of,
+    Avatar, BashableRegard, ClassicInputAction, ClassicScriptCmd, ClassicSimOps, ClassicStepView,
+    Clock, CombatLevel, FactionReputation, Fighter, Fighting, Hit, Hits, Id, LEADER_SEAT,
+    ModComponentTables, ModKvStore, PartyLeader, Player, PlayerSheet, Regard, RuleBookRes,
+    SceneHeld, Seat, SeatInputs, acting_body, body_of, bulk_of, chest_of, eye, in_party, keyed_by,
+    math, object_bulk, personal_space_of, seat_of, sheet_of,
 };
 
 use combat_rtwp_types::{ClassicAction, MOD_ID, MOD_INDEX, UseConsumable, use_consumable_flags};
@@ -111,68 +110,13 @@ impl StagePlugin for ClassicCombatPlugin {
     }
 }
 
-type WorldEntityQuery<'w, 's> = Query<
-    'w,
-    's,
-    (
-        Entity,
-        &'static Id,
-        Option<&'static Avatar>,
-        Option<&'static Object>,
-        Option<&'static mut Player>,
-        Option<&'static mut Fighting>,
-        Option<&'static PlayerSheet>,
-    ),
->;
-
-#[derive(SystemParam)]
-struct ClassicReadResources<'w> {
-    clock: Res<'w, Clock>,
-    level: Res<'w, CombatLevel>,
-    book: Res<'w, RuleBookRes>,
-    party_leader: Res<'w, PartyLeader>,
-    reputation: Res<'w, FactionReputation>,
-    regard_factions: Res<'w, BashableRegard>,
-    seat_inputs: Res<'w, SeatInputs>,
-    seats_held: Res<'w, SeatsHeld>,
-    in_combat: Res<'w, InCombat>,
-    damage_taken: Res<'w, DamageTaken>,
-    scene_held: Res<'w, SceneHeld>,
-    modes: Res<'w, ActiveSimModes>,
-    mod_settings: Res<'w, ModSettings>,
-    mod_weapon_sets: Res<'w, ModWeaponSets>,
-}
-
-#[derive(SystemParam)]
-struct ClassicWriteResources<'w> {
-    components: ResMut<'w, ModComponentTables>,
-    mod_kv: ResMut<'w, ModKvStore>,
-    hits: ResMut<'w, Hits>,
-    combat_log: ResMut<'w, ModCombatLogBuffer>,
-    floating_feedback: ResMut<'w, ModFloatingFeedbackBuffer>,
-    pending_feedback: ResMut<'w, PendingFeedback>,
-    exchange_buffer: ResMut<'w, ModCombatExchangeBuffer>,
-    active_exchanges: ResMut<'w, ActiveCombatExchanges>,
-    nav_goals: ResMut<'w, ModNavGoals>,
-    facing_goals: ResMut<'w, ModFacingGoals>,
-    party: ResMut<'w, PartyState>,
-    mod_pause: ResMut<'w, ModPauseState>,
-    notices: ResMut<'w, Notices>,
-    next_effect: ResMut<'w, NextEffectId>,
-    step_view: ResMut<'w, ClassicStepView>,
-    script_queue: ResMut<'w, ClassicScriptQueue>,
-}
-
 /// Read-only tick-start snapshot of one fighting character.
 struct ActorSnap {
-    entity: Entity,
     id: SimId,
     avatar: Option<Seat>,
     is_object: bool,
     pos_m: [f32; 3],
     vel_m: [f32; 3],
-    origin_units: [f32; 3],
-    has_player: bool,
     eye_units: [f32; 3],
     chest_units: [f32; 3],
     yaw_deg: f32,
@@ -189,7 +133,6 @@ struct ActorSnap {
 
 /// Read-only tick-start snapshot of one non-fighting door or placeable.
 struct ObjectTargetSnap {
-    id: SimId,
     entity_index: u32,
     pos_m: [f32; 3],
     facts: Arc<ObjectData>,
@@ -200,55 +143,55 @@ struct ObjectTargetSnap {
     faction: u8,
 }
 
-/// Tick-start world snapshot built from the ECS entity query.
+/// Tick-start world snapshot built from the ECS world.
 struct EcsSnapshot {
     actors: BTreeMap<u32, ActorSnap>,
     objects: BTreeMap<u32, ObjectTargetSnap>,
-    all_ids: BTreeSet<u32>,
     door_states: Option<Vec<u8>>,
+    host_bodies: (Option<SimId>, Option<SimId>),
 }
 
 impl EcsSnapshot {
-    fn from_query(
-        entities: &WorldEntityQuery<'_, '_>,
-        read: &ClassicReadResources<'_>,
-        now: u64,
-    ) -> Self {
-        let lent = read.party_leader.0;
-        let book = &read.book.0;
-        let regard = Regard::of(
-            read.level.repute.as_ref(),
-            &read.reputation.0,
-            &read.regard_factions.0,
-        );
+    fn from_world(world: &mut World, now: u64) -> Self {
+        let lent = world.resource::<PartyLeader>().0;
+        let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+        let level = world.resource::<CombatLevel>().clone();
+        let reputation = world.resource::<FactionReputation>().0.clone();
+        let regard_factions = world.resource::<BashableRegard>().0.clone();
+        let seat_inputs = world.resource::<SeatInputs>().clone();
+        let regard = Regard::of(level.repute.as_ref(), &reputation, &regard_factions);
+
         let mut actors = BTreeMap::new();
         let mut objects = BTreeMap::new();
-        let mut all_ids = BTreeSet::new();
         let mut door_object_states: Vec<(u32, sim_world::ObjectState)> = Vec::new();
 
-        for (entity, id, avatar, object, player, fighting, player_sheet) in entities.iter() {
-            all_ids.insert(id.0.0);
+        let mut query = world.query::<(
+            &Id,
+            Option<&Avatar>,
+            Option<&Object>,
+            Option<&Player>,
+            Option<&Fighting>,
+            Option<&PlayerSheet>,
+        )>();
+        for (id, avatar, object, player, fighting, player_sheet) in query.iter(world) {
             if let Some(obj) = object {
                 door_object_states.push((obj.index, obj.state));
             }
             if let Some(fighting) = fighting {
                 let worn = sheet_of(player_sheet, object);
-                let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, book);
+                let effective = effects::sheet_now_with_rules(worn, &fighting.0, now, &book);
                 let facts = object.and_then(|o| o.facts.clone());
                 let bulk = bulk_of(facts.as_deref());
-                let (pos_m, vel_m, origin_units, has_player, yaw_deg, eye_units, chest_units) =
-                    match player {
-                        Some(p) => (
-                            math::scale(p.0.origin, UNIT),
-                            math::scale(p.0.velocity, UNIT),
-                            p.0.origin,
-                            true,
-                            p.0.view[1],
-                            eye(&p.0),
-                            chest_of(&p.0, bulk),
-                        ),
-                        None => ([0.0; 3], [0.0; 3], [0.0; 3], false, 0.0, [0.0; 3], [0.0; 3]),
-                    };
+                let (pos_m, vel_m, yaw_deg, eye_units, chest_units) = match player {
+                    Some(p) => (
+                        math::scale(p.0.origin, UNIT),
+                        math::scale(p.0.velocity, UNIT),
+                        p.0.view[1],
+                        eye(&p.0),
+                        chest_of(&p.0, bulk),
+                    ),
+                    None => ([0.0; 3], [0.0; 3], 0.0, [0.0; 3], [0.0; 3]),
+                };
                 let personal_space_m =
                     personal_space_of(object.and_then(|o| o.facts.as_deref())).max(0.25);
                 let actor_in_party = in_party(avatar, &fighting.0);
@@ -258,26 +201,21 @@ impl EcsSnapshot {
                     faction,
                     party: actor_in_party,
                 };
-                let creature_model = facts.as_ref().is_some_and(|f| {
-                    f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some())
-                });
+                let creature_model = is_creature_model(object);
                 let controlling_seat = keyed_by(avatar.map(|a| a.0), id.0, lent);
                 let manual_move = controlling_seat.is_some_and(|seat| {
-                    read.seat_inputs
+                    seat_inputs
                         .get(seat)
                         .is_some_and(|cmd| cmd.forward != 0 || cmd.right != 0)
                 });
                 actors.insert(
                     id.0.0,
                     ActorSnap {
-                        entity,
                         id: id.0,
                         avatar: avatar.map(|a| a.0),
                         is_object: object.is_some(),
                         pos_m,
                         vel_m,
-                        origin_units,
-                        has_player,
                         eye_units,
                         chest_units,
                         yaw_deg,
@@ -304,16 +242,13 @@ impl EcsSnapshot {
                     .state
                     .hit_points(&facts)
                     .map_or((0, 0), |(cur, most)| (cur * 100, most * 100));
-                let faction = read
-                    .regard_factions
-                    .0
+                let faction = regard_factions
                     .get(&id.0.0)
                     .copied()
                     .unwrap_or(facts.faction);
                 objects.insert(
                     id.0.0,
                     ObjectTargetSnap {
-                        id: id.0,
                         entity_index: obj.index,
                         pos_m: facts.position,
                         facts,
@@ -327,7 +262,17 @@ impl EcsSnapshot {
             }
         }
 
-        let door_states = read.level.states(
+        let seat_0 = actors
+            .values()
+            .find(|a| a.avatar == Some(LEADER_SEAT) && !a.is_object)
+            .or_else(|| actors.values().find(|a| a.avatar == Some(LEADER_SEAT)))
+            .map(|a| a.id);
+        let host_bodies = match seat_0 {
+            Some(pc) => (Some(pc), Some(acting_body(LEADER_SEAT, pc, lent))),
+            None => (None, None),
+        };
+
+        let door_states = level.states(
             door_object_states
                 .iter()
                 .map(|(index, state)| (*index, state)),
@@ -336,54 +281,54 @@ impl EcsSnapshot {
         Self {
             actors,
             objects,
-            all_ids,
             door_states,
+            host_bodies,
         }
     }
 }
 
-/// Deferred ECS mutation to `Fighting` or `Player`, replayed in exact emission
-/// order after `on_action` or `combat_tick` finishes so actor-loop reads stay
-/// snapshot-isolated.
-pub(crate) enum DeferredActorMut {
-    ReadyWeapon(Entity),
-    SetTarget {
-        entity: Entity,
-        target: Option<SimId>,
+#[inline]
+fn is_creature_model(object: Option<&Object>) -> bool {
+    object
+        .and_then(|o| o.facts.as_deref())
+        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
+}
+
+/// One command emitted during a Classic call and applied in emission order
+/// right after the call returns.
+pub(crate) enum ClassicCmd {
+    Validated(ValidatedSimCmd),
+    StartGrenadeThrow {
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        release_ms: u16,
     },
-    SetCombatUntil {
-        entity: Entity,
-        until_ms: u64,
-        ready: bool,
-    },
-    ExtendCombatUntil {
-        entity: Entity,
-        until_ms: u64,
-    },
-    FaceTarget {
-        actor: Entity,
-        target_pos: [f32; 3],
-    },
-    ClearWalker(Entity),
-    PlayExchangeVisual {
-        attacker: Entity,
-        target: Option<(Entity, bool)>,
-        target_pos: Option<[f32; 3]>,
-        cmd: SimCmdPlayCombatExchange,
-    },
-    ApplyTempRoundMod {
-        entity: Entity,
-        first_id: u32,
-        until: u64,
-        changes: Vec<(Modifies, u8, i16)>,
-        shield_delta: i16,
-        flags: u16,
-        actor_id: u32,
+    LobGrenade {
+        actor: u32,
+        target: u32,
+        target_pos_m: [f32; 3],
+        spell_row: u16,
     },
 }
 
-fn ready_weapon(fighter: &mut Fighter, sheet: &Sheet) {
-    if !fighter.alive() {
+impl ClassicCmd {
+    #[inline]
+    fn pause_safe(&self) -> bool {
+        matches!(self, ClassicCmd::Validated(cmd) if cmd.pause_safe())
+    }
+}
+
+fn ready_weapon_for_combat(world: &mut World, entity: Entity) {
+    let sheet = sheet_of(
+        world.get::<PlayerSheet>(entity),
+        world.get::<Object>(entity),
+    );
+    let Some(mut fighting) = world.entity_mut(entity).get_mut::<Fighting>() else {
+        return;
+    };
+    if !fighting.0.alive() {
         return;
     }
     let has_saber = sheet
@@ -391,304 +336,88 @@ fn ready_weapon(fighter: &mut Fighter, sheet: &Sheet) {
         .iter()
         .flatten()
         .any(|w| matches!(w.delivery, Delivery::Saber(_)));
-    if matches!(fighter.sheath, Sheath::Holstered | Sheath::Holstering) {
-        fighter.sheath = Sheath::Fight;
+    if matches!(fighting.0.sheath, Sheath::Holstered | Sheath::Holstering) {
+        fighting.0.sheath = Sheath::Fight;
     }
     if has_saber {
-        fighter.saber.on = true;
-    }
-}
-
-fn apply_deferred_muts(
-    entities: &mut WorldEntityQuery<'_, '_>,
-    muts: Vec<DeferredActorMut>,
-    now: u64,
-    mod_index: u32,
-) {
-    for entry in muts {
-        match entry {
-            DeferredActorMut::ReadyWeapon(entity) => {
-                if let Ok((_, _, _, object, _, Some(mut fighting), player_sheet)) =
-                    entities.get_mut(entity)
-                {
-                    let sheet = sheet_of(player_sheet, object);
-                    ready_weapon(&mut fighting.0, &sheet);
-                }
-            }
-            DeferredActorMut::SetTarget { entity, target } => {
-                if let Ok((_, _, _, _, _, Some(mut fighting), _)) = entities.get_mut(entity) {
-                    fighting.0.target = target;
-                }
-            }
-            DeferredActorMut::SetCombatUntil {
-                entity,
-                until_ms,
-                ready,
-            } => {
-                if let Ok((_, _, _, object, _, Some(mut fighting), player_sheet)) =
-                    entities.get_mut(entity)
-                {
-                    if fighting.0.alive() {
-                        fighting.0.combat_until = until_ms;
-                    }
-                    if ready {
-                        let sheet = sheet_of(player_sheet, object);
-                        ready_weapon(&mut fighting.0, &sheet);
-                    }
-                }
-            }
-            DeferredActorMut::ExtendCombatUntil { entity, until_ms } => {
-                if let Ok((_, _, _, _, _, Some(mut fighting), _)) = entities.get_mut(entity) {
-                    fighting.0.combat_until = fighting.0.combat_until.max(until_ms);
-                }
-            }
-            DeferredActorMut::FaceTarget { actor, target_pos } => {
-                if let Ok((_, _, _, _, Some(mut player), _, _)) = entities.get_mut(actor) {
-                    let dx = target_pos[0] - player.0.origin[0];
-                    let dy = target_pos[1] - player.0.origin[1];
-                    if dx * dx + dy * dy > 1e-4 {
-                        player.0.view[1] = math::atan2_deg(dy, dx);
-                    }
-                }
-            }
-            DeferredActorMut::ClearWalker(entity) => {
-                if let Ok((_, _, _, _, _, Some(mut fighting), _)) = entities.get_mut(entity) {
-                    fighting.0.mind.walker = None;
-                }
-            }
-            DeferredActorMut::PlayExchangeVisual {
-                attacker,
-                target,
-                target_pos,
-                cmd,
-            } => {
-                let duration_ms = if cmd.duration_ms == 0 {
-                    DEFAULT_EXCHANGE_DURATION_MS
-                } else {
-                    u32::from(cmd.duration_ms).min(MAX_EXCHANGE_DURATION_MS)
-                };
-                if let Ok((_, _, _, object, mut player, mut fighting, player_sheet)) =
-                    entities.get_mut(attacker)
-                {
-                    if let (Some(p), Some(b)) = (player.as_mut(), target_pos) {
-                        let dx = b[0] - p.0.origin[0];
-                        let dy = b[1] - p.0.origin[1];
-                        if dx * dx + dy * dy > 1e-4 {
-                            p.0.view[1] = math::atan2_deg(dy, dx);
-                        }
-                    }
-                    let sheet = sheet_of(player_sheet, object);
-                    if let Some(f) = fighting.as_mut() {
-                        if cmd.swing_row < blows::ROWS && f.0.alive() {
-                            f.0.acting = Some(Acting {
-                                animation: blows::SWING + cmd.swing_row,
-                                since: now,
-                                ms: duration_ms,
-                                origin: ActingOrigin::Combat,
-                            });
-                        }
-                        ready_weapon(&mut f.0, &sheet);
-                    }
-                }
-                if let Some((tgt_ent, true)) = target
-                    && let Ok((_, _, _, object, player, Some(mut fighting), player_sheet)) =
-                        entities.get_mut(tgt_ent)
-                {
-                    let sheet = sheet_of(player_sheet, object);
-                    ready_weapon(&mut fighting.0, &sheet);
-                    let moving = player.as_ref().is_some_and(|p| walks_or_runs_motion(&p.0));
-                    if cmd.answer_row < blows::ROWS && !moving && fighting.0.alive() {
-                        let base = if cmd.flags & exchange_flags::ANSWER_HURT != 0 {
-                            blows::HURT
-                        } else {
-                            blows::GUARD
-                        };
-                        let attacking = fighting.0.acting.is_some_and(|a| {
-                            a.playing(now)
-                                && blows::of(a.animation).is_some_and(|(k, _)| k == blows::SWING)
-                        });
-                        if !attacking {
-                            fighting.0.acting = Some(Acting {
-                                animation: base + cmd.answer_row,
-                                since: now,
-                                ms: duration_ms,
-                                origin: ActingOrigin::Combat,
-                            });
-                        }
-                    }
-                }
-            }
-            DeferredActorMut::ApplyTempRoundMod {
-                entity,
-                first_id,
-                until,
-                changes,
-                shield_delta,
-                flags,
-                actor_id,
-            } => {
-                if let Ok((_, _, _, _, _, Some(mut fighting), _)) = entities.get_mut(entity) {
-                    let f = &mut fighting.0;
-                    if !f.alive() {
-                        continue;
-                    }
-                    for (n, (modifies, of, amount)) in changes.into_iter().enumerate() {
-                        let lasting = Lasting {
-                            modifies,
-                            amount,
-                            of,
-                            until,
-                            spell: MOD_ROUND_SPELL,
-                            by: actor_id,
-                            id: first_id.wrapping_add(n as u32),
-                            at: now,
-                            third: mod_index,
-                        };
-                        f.effects.add(lasting, now);
-                    }
-                    match shield_delta {
-                        0 => {}
-                        drain if drain < 0 => {
-                            if let Some(shield) = f.pack.shield.as_mut() {
-                                shield.drain(drain.unsigned_abs());
-                            }
-                        }
-                        more => {
-                            let points = more.unsigned_abs().min(MAX_TEMP_SHIELD_POINTS);
-                            match f.pack.shield.as_mut() {
-                                Some(s) if s.row == MOD_ROUND_SPELL && s.until > now => {
-                                    s.left =
-                                        s.left.saturating_add(points).min(MAX_TEMP_SHIELD_POINTS);
-                                    s.until = s.until.max(until);
-                                }
-                                Some(s) if s.until > now && !s.spent() => {}
-                                _ => {
-                                    f.pack.shield = Some(Shielded::item(
-                                        MOD_ROUND_SPELL,
-                                        u16::MAX,
-                                        points,
-                                        until,
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    if flags & (temp_mod_flags::STUN | temp_mod_flags::FEAR) != 0 {
-                        f.force.stunned_until = f.force.stunned_until.max(until);
-                        f.force.hold = if flags & temp_mod_flags::STUN != 0 {
-                            sim_world::combat::force::Hold::Stun
-                        } else {
-                            sim_world::combat::force::Hold::Fear
-                        };
-                    }
-                    if flags & temp_mod_flags::KNOCKDOWN != 0 {
-                        f.knock_down(now, until.saturating_sub(now));
-                    }
-                }
-            }
-        }
+        fighting.0.saber.on = true;
     }
 }
 
 /// Direct ECS host used by Classic's [`StagePlugin`] systems.
 pub(crate) struct EcsHost<'a> {
     now: u64,
-    tick: u64,
     paused: bool,
     mod_index: u32,
+    rng_ns: &'a str,
+    world: &'a World,
+    ops: ClassicSimOps,
     snap: &'a EcsSnapshot,
     level: &'a CombatLevel,
     book: &'a rules::RuleBook,
     party_leader: Option<SimId>,
     reputation: &'a sim_world::object::Adjustments,
-    seats_held: u8,
     mod_settings: &'a ModSettings,
     mod_weapon_sets: &'a ModWeaponSets,
     components: &'a mut ModComponentTables,
     mod_kv: &'a mut ModKvStore,
-    hits: &'a mut Hits,
-    combat_log: &'a mut ModCombatLogBuffer,
-    floating_feedback: &'a mut ModFloatingFeedbackBuffer,
-    pending_feedback: &'a mut PendingFeedback,
-    exchange_buffer: &'a mut ModCombatExchangeBuffer,
-    active_exchanges: &'a mut ActiveCombatExchanges,
-    nav_goals: &'a mut ModNavGoals,
-    facing_goals: &'a mut ModFacingGoals,
-    party: &'a mut PartyState,
-    mod_pause: &'a mut ModPauseState,
-    notices: &'a mut Notices,
-    next_effect: &'a mut NextEffectId,
-    step_view: &'a mut ClassicStepView,
-    script_queue: &'a mut ClassicScriptQueue,
     caller_seat: Option<Seat>,
-    use_pazaak_busy: bool,
+    pazaak_busy: &'a [u32],
     combatants: OnceCell<Vec<CombatantEntry>>,
-    deferred_muts: Vec<DeferredActorMut>,
-    notice_sink: ModNoticeSink,
-    /// Per-`(actor, synthetic_item_id)` count already reserved this tick.
-    synthetic_spent: BTreeMap<(u32, u32), u16>,
+    cmds: Vec<ClassicCmd>,
+    /// Per-`(scope, item_id)` count already reserved in this Classic call
+    /// (`scope = 0` for shared script inventory IDs, `scope = actor` for
+    /// scriptless carried slots).
+    reserved_consumables: BTreeMap<(u32, u32), u16>,
 }
 
 impl<'a> EcsHost<'a> {
-    fn new<'r, 'w>(
+    #[allow(clippy::too_many_arguments)]
+    fn new(
         now: u64,
-        tick: u64,
         paused: bool,
+        world: &'a World,
+        ops: ClassicSimOps,
         snap: &'a EcsSnapshot,
-        read: &'a ClassicReadResources<'r>,
-        write: &'a mut ClassicWriteResources<'w>,
-        use_pazaak_busy: bool,
+        components: &'a mut ModComponentTables,
+        mod_kv: &'a mut ModKvStore,
+        pazaak_busy: &'a [u32],
     ) -> Self {
+        let mod_index = u32::from(MOD_INDEX);
+        let mod_settings = world.resource::<ModSettings>();
+        let rng_ns = mod_settings.mod_id_for(mod_index).unwrap_or(MOD_ID);
         Self {
             now,
-            tick,
             paused,
-            mod_index: u32::from(MOD_INDEX),
+            mod_index,
+            rng_ns,
+            world,
+            ops,
             snap,
-            level: &read.level,
-            book: &read.book.0,
-            party_leader: read.party_leader.0,
-            reputation: &read.reputation.0,
-            seats_held: read.seats_held.0,
-            mod_settings: &read.mod_settings,
-            mod_weapon_sets: &read.mod_weapon_sets,
-            components: &mut write.components,
-            mod_kv: &mut write.mod_kv,
-            hits: &mut write.hits,
-            combat_log: &mut write.combat_log,
-            floating_feedback: &mut write.floating_feedback,
-            pending_feedback: &mut write.pending_feedback,
-            exchange_buffer: &mut write.exchange_buffer,
-            active_exchanges: &mut write.active_exchanges,
-            nav_goals: &mut write.nav_goals,
-            facing_goals: &mut write.facing_goals,
-            party: &mut write.party,
-            mod_pause: &mut write.mod_pause,
-            notices: &mut write.notices,
-            next_effect: &mut write.next_effect,
-            step_view: &mut write.step_view,
-            script_queue: &mut write.script_queue,
+            level: world.resource::<CombatLevel>(),
+            book: &world.resource::<RuleBookRes>().0,
+            party_leader: world.resource::<PartyLeader>().0,
+            reputation: &world.resource::<FactionReputation>().0,
+            mod_settings,
+            mod_weapon_sets: world.resource::<ModWeaponSets>(),
+            components,
+            mod_kv,
             caller_seat: None,
-            use_pazaak_busy,
+            pazaak_busy,
             combatants: OnceCell::new(),
-            deferred_muts: Vec::new(),
-            notice_sink: ModNoticeSink::new(),
-            synthetic_spent: BTreeMap::new(),
+            cmds: Vec::new(),
+            reserved_consumables: BTreeMap::new(),
         }
     }
 
+    #[inline]
     pub(crate) fn set_caller_seat(&mut self, seat: Option<Seat>) {
         self.caller_seat = seat;
     }
 
-    pub(crate) fn finish(mut self) -> Vec<DeferredActorMut> {
-        let emitted = self.notice_sink.drain();
-        if !emitted.is_empty() {
-            for (seat, notice) in emitted {
-                self.notices.0.push((seat, Notice::Mod(notice)));
-            }
-        }
-        self.deferred_muts
+    #[inline]
+    pub(crate) fn finish(self) -> Vec<ClassicCmd> {
+        self.cmds
     }
 
     fn standing(&self) -> Option<Standing<'_>> {
@@ -713,7 +442,7 @@ impl<'a> EcsHost<'a> {
         let lent = self.party_leader;
         let avatars = self.snap.actors.values().map(|a| (a.id, a.avatar));
         for snap in self.snap.actors.values() {
-            if self.use_pazaak_busy && self.step_view.pazaak_busy.contains(&snap.id.0) {
+            if self.pazaak_busy.contains(&snap.id.0) {
                 continue;
             }
             let mut flags = 0u16;
@@ -792,7 +521,7 @@ impl<'a> EcsHost<'a> {
                 .and_then(|facts| self.level.balance(facts.multiplier_set))
         {
             let spawn_level = match snap.fighter.spawn_player_level {
-                0 => self.step_view.pc_level,
+                0 => (self.ops.pc_level)(self.world),
                 lvl => i32::from(lvl),
             };
             weapon = set.weapon_with_rules(weapon, spawn_level, book);
@@ -910,7 +639,7 @@ impl<'a> EcsHost<'a> {
         }
     }
 
-    /// Reserves one use of `item_id` for `actor` within this tick's inventory
+    /// Reserves one use of `item_id` for `actor` within this call's inventory
     /// view so two party members cannot throw the last shared grenade in the
     /// same tick.
     fn reserve_consumable(&mut self, actor: u32, item_id: u32, spell_row: u16) -> Result<(), i32> {
@@ -922,33 +651,32 @@ impl<'a> EcsHost<'a> {
         }
         let synthetic = item_id == 0 || (item_id & 0x8000_0000) != 0;
         if !synthetic {
-            if snap.in_party
-                && let Some(entry) = self
-                    .step_view
-                    .party_consumables
-                    .iter_mut()
-                    .find(|e| e.item_id == item_id)
-            {
-                if entry.stack_count == 0 {
+            let is_party_member = |holder: u32| {
+                self.snap
+                    .actors
+                    .get(&holder)
+                    .is_some_and(|actor| actor.in_party)
+            };
+            let Some(stack_count) = (self.ops.consumable_stack)(
+                self.world,
+                actor,
+                snap.in_party,
+                item_id,
+                &is_party_member,
+            ) else {
+                return Err(SIM_ERR_NOT_FOUND);
+            };
+            if stack_count == 0 {
+                return Err(SIM_ERR_NOT_FOUND);
+            }
+            let spent = self.reserved_consumables.entry((0, item_id)).or_insert(0);
+            if stack_count < u16::MAX {
+                if *spent >= stack_count {
                     return Err(SIM_ERR_NOT_FOUND);
                 }
-                if entry.stack_count < u16::MAX {
-                    entry.stack_count -= 1;
-                }
-                return Ok(());
+                *spent += 1;
             }
-            if let Some(entries) = self.step_view.actor_consumables.get_mut(&actor)
-                && let Some(entry) = entries.iter_mut().find(|e| e.item_id == item_id)
-            {
-                if entry.stack_count == 0 {
-                    return Err(SIM_ERR_NOT_FOUND);
-                }
-                if entry.stack_count < u16::MAX {
-                    entry.stack_count -= 1;
-                }
-                return Ok(());
-            }
-            return Err(SIM_ERR_NOT_FOUND);
+            return Ok(());
         }
         if item_id == 0 {
             if spell_row == 0 {
@@ -960,7 +688,10 @@ impl<'a> EcsHost<'a> {
         let Some(carried) = snap.effective.items.get(slot).and_then(|c| *c) else {
             return Err(SIM_ERR_NOT_FOUND);
         };
-        let spent = self.synthetic_spent.entry((actor, item_id)).or_insert(0);
+        let spent = self
+            .reserved_consumables
+            .entry((actor, item_id))
+            .or_insert(0);
         if *spent >= u16::from(carried.count) {
             return Err(SIM_ERR_NOT_FOUND);
         }
@@ -1031,9 +762,10 @@ impl<'a> EcsHost<'a> {
             Life::Downed => af |= actor_flags::DOWNED,
             Life::Dead => af |= actor_flags::DEAD,
         }
+        let (party_solo, party_restrict) = (self.ops.party_flags)(self.world);
         if snap.in_party {
             af |= actor_flags::IN_PARTY;
-            if self.step_view.party_restrict {
+            if party_restrict {
                 af |= actor_flags::RESTRICTED;
             }
         } else if let Some(anchor) = self.party_anchor()
@@ -1062,7 +794,7 @@ impl<'a> EcsHost<'a> {
         if sheet.flags & sheet_fl::MIN_ONE_HP != 0 {
             af |= actor_flags::MIN_ONE_HP;
         }
-        if self.step_view.party_solo {
+        if party_solo {
             af |= actor_flags::SOLO;
         }
         if f.pack
@@ -1074,22 +806,13 @@ impl<'a> EcsHost<'a> {
         let lent = self.party_leader;
         let avatars = self.snap.actors.values().map(|a| (a.id, a.avatar));
         let driver_seat = seat_of(snap.id, avatars, lent).map_or(u8::MAX, |seat| seat.0);
-        if self.step_view.talking_actors.contains(&entity_id) {
+        if (self.ops.is_talking)(self.world, entity_id, driver_seat, self.snap.host_bodies) {
             af |= actor_flags::IN_CONVERSATION;
         }
         let main = sheet.main_weapon();
         let off = sheet.weapons[1];
-        let queue_len = self
-            .step_view
-            .script_heads
-            .get(&entity_id)
-            .map_or(0, |head| head.queue_len);
-        let npc_ai_style = self
-            .step_view
-            .ai_styles
-            .get(&entity_id)
-            .copied()
-            .unwrap_or(0);
+        let queue_len = (self.ops.script_queue_head)(self.world, entity_id).queue_len;
+        let npc_ai_style = (self.ops.ai_style)(self.world, entity_id).unwrap_or(0);
         let weapon_set_active = self.mod_weapon_sets.0.get(&entity_id).copied().unwrap_or(0);
         let max_fp = i32::from(sheet.pool_with_rules(self.book)) * 100;
         Some(SimActorSummary {
@@ -1178,13 +901,9 @@ impl<'a> EcsHost<'a> {
 
         let mut classes = [u8::MAX; 3];
         let mut class_levels = [0u8; 3];
-        if let Some(career) = self.step_view.careers.get(&entity_id) {
-            for i in 0..3 {
-                if let Some((cls, lvl)) = career.get(i).copied() {
-                    classes[i] = cls;
-                    class_levels[i] = lvl;
-                }
-            }
+        if let Some((cls, lvl)) = (self.ops.careers)(self.world, entity_id) {
+            classes = cls;
+            class_levels = lvl;
         } else if let Some(facts) = snap.facts.as_deref() {
             for (i, &(cls, lvl)) in facts.classes.iter().take(3).enumerate() {
                 classes[i] = cls;
@@ -1461,53 +1180,42 @@ impl<'a> EcsHost<'a> {
         )
     }
 
-    pub(crate) fn consumables(
+    pub(crate) fn find_consumable(
         &self,
         entity_id: u32,
         kind_filter: u8,
-        out: &mut Vec<ConsumableEntry>,
-    ) {
-        out.clear();
-        let Some(snap) = self.snap.actors.get(&entity_id) else {
-            return;
+        item_id: u32,
+    ) -> Option<ConsumableEntry> {
+        let snap = self.snap.actors.get(&entity_id)?;
+        let is_party_member = |holder: u32| {
+            self.snap
+                .actors
+                .get(&holder)
+                .is_some_and(|actor| actor.in_party)
         };
-        if self.step_view.has_script_library {
-            let mut entries = Vec::new();
-            let mut saw_kind_in_bag = false;
-            if snap.in_party {
-                for &entry in &self.step_view.party_consumables {
-                    if kind_filter == consumable_kind::ALL || entry.kind == kind_filter {
-                        saw_kind_in_bag = true;
-                        if entry.stack_count > 0 {
-                            entries.push(entry);
-                        }
-                    }
-                }
-            }
-            if let Some(actor_items) = self.step_view.actor_consumables.get(&entity_id) {
-                for &entry in actor_items {
-                    if kind_filter == consumable_kind::ALL || entry.kind == kind_filter {
-                        saw_kind_in_bag = true;
-                        if entry.stack_count > 0 {
-                            entries.push(entry);
-                        }
-                    }
-                }
-            }
-            if saw_kind_in_bag {
-                entries.sort_by_key(|e| e.item_id);
-                out.extend(entries);
-                return;
-            }
+        let (has_script_entries, found) = (self.ops.find_consumable)(
+            self.world,
+            entity_id,
+            kind_filter,
+            snap.in_party,
+            item_id,
+            &self.reserved_consumables,
+            &is_party_member,
+        );
+        if has_script_entries {
+            return found;
         }
         for (slot, carried) in snap.effective.items.iter().enumerate() {
             let Some(carried) = carried else {
                 continue;
             };
-            let item_id = 0x8000_0000 | (slot as u32);
+            let entry_id = 0x8000_0000 | (slot as u32);
+            if item_id != 0 && entry_id != item_id {
+                continue;
+            }
             let spent = self
-                .synthetic_spent
-                .get(&(entity_id, item_id))
+                .reserved_consumables
+                .get(&(entity_id, entry_id))
                 .copied()
                 .unwrap_or(0);
             let remaining = u16::from(carried.count).saturating_sub(spent);
@@ -1528,8 +1236,8 @@ impl<'a> EcsHost<'a> {
             if kind_filter != consumable_kind::ALL && kind != kind_filter {
                 continue;
             }
-            out.push(ConsumableEntry {
-                item_id,
+            return Some(ConsumableEntry {
+                item_id: entry_id,
                 label_hash: u32::from(carried.row),
                 spell_row: carried.row,
                 base_item: 0,
@@ -1538,6 +1246,7 @@ impl<'a> EcsHost<'a> {
                 dc: 0,
             });
         }
+        None
     }
 
     pub(crate) fn relation(&self, a: u32, b: u32) -> Option<i32> {
@@ -1591,12 +1300,7 @@ impl<'a> EcsHost<'a> {
         if observer == other {
             return Some(true);
         }
-        Some(
-            self.step_view
-                .perceived_seen
-                .get(&observer)
-                .is_some_and(|seen| seen.contains(&other)),
-        )
+        Some((self.ops.is_perceived)(self.world, observer, other))
     }
 
     pub(crate) fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
@@ -1703,10 +1407,7 @@ impl<'a> EcsHost<'a> {
         if !self.snap.actors.contains_key(&entity_id) {
             return None;
         }
-        Some(match self.step_view.script_heads.get(&entity_id) {
-            Some(&head) => head,
-            None => ScriptQueueHead::default(),
-        })
+        Some((self.ops.script_queue_head)(self.world, entity_id))
     }
 
     pub(crate) fn read_component_bytes(
@@ -1757,14 +1458,12 @@ impl<'a> EcsHost<'a> {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn rng_next_u32(&mut self) -> u32 {
-        let ns = self
-            .mod_settings
-            .mod_id_for(self.mod_index)
-            .unwrap_or(MOD_ID);
-        self.mod_kv.next_rng_u32(ns)
+        self.mod_kv.next_rng_u32(self.rng_ns)
     }
 
+    #[inline]
     pub(crate) fn setting(&self, key: &str) -> Option<&SimSettingValue> {
         self.mod_settings.get(self.mod_index, key)
     }
@@ -1780,94 +1479,245 @@ impl<'a> EcsHost<'a> {
         ) {
             return Err(SIM_ERR_INVALID_CMD);
         }
-        let seat_count = self.seats_held;
-        let mod_index = self.mod_index;
-        let now = self.now;
+        if let ValidatedSimCmd::UseConsumable(c) = &cmd
+            && c.flags & consumable_flags::FREE_ACTION == 0
+        {
+            // Best-effort reservation within this call's inventory view;
+            // `exec_use_consumable` performs the real deduction.
+            let _ = self.reserve_consumable(c.actor, c.item_id, c.spell_row);
+        }
+        self.cmds.push(ClassicCmd::Validated(cmd));
+        Ok(())
+    }
+
+    pub(crate) fn start_grenade_throw(
+        &mut self,
+        actor: u32,
+        target: u32,
+        item_id: u32,
+        spell_row: u16,
+        release_ms: u16,
+    ) -> Result<(), i32> {
+        if self.paused {
+            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        self.reserve_consumable(actor, item_id, spell_row)?;
+        self.cmds.push(ClassicCmd::StartGrenadeThrow {
+            actor,
+            target,
+            item_id,
+            spell_row,
+            release_ms,
+        });
+        Ok(())
+    }
+
+    pub(crate) fn lob_grenade(
+        &mut self,
+        actor: u32,
+        target: u32,
+        target_pos_m: [f32; 3],
+        spell_row: u16,
+    ) -> Result<(), i32> {
+        if self.paused {
+            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+        }
+        self.cmds.push(ClassicCmd::LobGrenade {
+            actor,
+            target,
+            target_pos_m,
+            spell_row,
+        });
+        Ok(())
+    }
+}
+
+/// Applies every command emitted by one Classic call in exact emission order,
+/// then flushes floating feedback and drains mod notices into `Notices`.
+fn apply_classic_cmds(
+    world: &mut World,
+    ops: &ClassicSimOps,
+    cmds: Vec<ClassicCmd>,
+    mod_index: u32,
+    now: u64,
+    paused: bool,
+) {
+    if cmds.is_empty() {
+        return;
+    }
+    let seat_count = world.resource::<SeatsHeld>().0;
+    let mut notice_sink = ModNoticeSink::new();
+    let mut feedback_out: Vec<Feedback> = Vec::new();
+    let actors_by_id: BTreeMap<u32, Entity> = world
+        .query::<(Entity, &Id)>()
+        .iter(world)
+        .map(|(e, id)| (id.0.0, e))
+        .collect();
+
+    for cmd in cmds {
+        if paused && !cmd.pause_safe() {
+            continue;
+        }
+        let cmd = match cmd {
+            ClassicCmd::Validated(c) => c,
+            ClassicCmd::StartGrenadeThrow {
+                actor,
+                target,
+                item_id,
+                spell_row,
+                release_ms,
+            } => {
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::StartGrenadeThrow {
+                        actor,
+                        target,
+                        item_id,
+                        spell_row,
+                        release_ms,
+                    },
+                );
+                continue;
+            }
+            ClassicCmd::LobGrenade {
+                actor,
+                target,
+                target_pos_m,
+                spell_row,
+            } => {
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::LobGrenade {
+                        actor,
+                        target,
+                        target_pos_m,
+                        spell_row,
+                    },
+                );
+                continue;
+            }
+        };
         match cmd {
-            ValidatedSimCmd::DealCombatBlow(c) => self.exec_deal_combat_blow(c),
-            ValidatedSimCmd::PlayCombatExchange(c) => self.exec_play_combat_exchange(c),
+            ValidatedSimCmd::DealCombatBlow(c) => {
+                exec_deal_combat_blow(world, &actors_by_id, c);
+            }
+            ValidatedSimCmd::PlayCombatExchange(c) => {
+                exec_play_combat_exchange(world, &actors_by_id, mod_index, c, now);
+            }
             ValidatedSimCmd::StartCastPower(c) => {
-                self.script_queue.mod_index = mod_index;
-                self.script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::StartCastPower(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::StartCastPower(c),
+                );
             }
             ValidatedSimCmd::UseConsumable(c) => {
-                let free = c.flags & consumable_flags::FREE_ACTION != 0;
-                if !free {
-                    // Best-effort reservation in this tick's view; `exec_use_consumable`
-                    // still performs the authoritative inventory deduction.
-                    let _ = self.reserve_consumable(c.actor, c.item_id, c.spell_row);
-                }
-                self.queue_consumable_facing(c.actor, c.target);
-                self.script_queue.mod_index = mod_index;
-                self.script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::UseConsumable(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::UseConsumable(c),
+                );
             }
             ValidatedSimCmd::LayMine(c) => {
-                self.script_queue.mod_index = mod_index;
-                self.script_queue.cmds.push(ClassicScriptCmd::LayMine(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::LayMine(c),
+                );
             }
-            ValidatedSimCmd::SetNavGoal(c) => self.exec_set_nav_goal(c),
+            ValidatedSimCmd::SetNavGoal(c) => {
+                exec_set_nav_goal(world, &actors_by_id, mod_index, c);
+            }
             ValidatedSimCmd::CancelNavGoal(c) => {
-                self.nav_goals.0.remove(&c.actor);
-                self.facing_goals.0.remove(&c.actor);
-                if let Some(snap) = self.snap.actors.get(&c.actor) {
-                    self.deferred_muts
-                        .push(DeferredActorMut::ClearWalker(snap.entity));
+                world.resource_mut::<ModNavGoals>().0.remove(&c.actor);
+                world.resource_mut::<ModFacingGoals>().0.remove(&c.actor);
+                if let Some(&entity) = actors_by_id.get(&c.actor)
+                    && let Some(mut fighting) = world.entity_mut(entity).get_mut::<Fighting>()
+                {
+                    fighting.0.mind.walker = None;
                 }
             }
             ValidatedSimCmd::ForceLeap(c) => {
-                self.script_queue.mod_index = mod_index;
-                self.script_queue.cmds.push(ClassicScriptCmd::ForceLeap(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::ForceLeap(c),
+                );
             }
             ValidatedSimCmd::AdvanceScriptAction(c) => {
-                self.script_queue.mod_index = mod_index;
-                self.script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::AdvanceScriptAction(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::AdvanceScriptAction(c),
+                );
             }
             ValidatedSimCmd::FireScriptEvent(c) => {
-                self.script_queue.mod_index = mod_index;
-                self.script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::FireScriptEvent(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::FireScriptEvent(c),
+                );
             }
             ValidatedSimCmd::SetFighterTarget(c) => {
-                if let Some(snap) = self.snap.actors.get(&c.actor) {
+                if let Some(&actor_ent) = actors_by_id.get(&c.actor) {
                     let target = if c.target == NO_ID {
                         Some(None)
-                    } else if self.snap.all_ids.contains(&c.target) {
+                    } else if actors_by_id.contains_key(&c.target) {
                         Some(Some(SimId(c.target)))
                     } else {
                         None
                     };
-                    if let Some(target) = target {
-                        self.deferred_muts.push(DeferredActorMut::SetTarget {
-                            entity: snap.entity,
-                            target,
-                        });
+                    if let Some(target) = target
+                        && let Some(mut fighting) =
+                            world.entity_mut(actor_ent).get_mut::<Fighting>()
+                    {
+                        fighting.0.target = target;
                     }
                 }
             }
             ValidatedSimCmd::SetCombatUntil(c) => {
-                if let Some(snap) = self.snap.actors.get(&c.actor) {
+                if let Some(&entity) = actors_by_id.get(&c.actor) {
                     let clamped = c.until_ms.min(now.saturating_add(MAX_TEMP_MOD_DURATION_MS));
-                    self.deferred_muts.push(DeferredActorMut::SetCombatUntil {
-                        entity: snap.entity,
-                        until_ms: clamped,
-                        ready: clamped > now,
-                    });
+                    if let Some(mut fighting) = world.entity_mut(entity).get_mut::<Fighting>()
+                        && fighting.0.alive()
+                    {
+                        fighting.0.combat_until = clamped;
+                    }
+                    if clamped > now {
+                        ready_weapon_for_combat(world, entity);
+                    }
                 }
             }
             ValidatedSimCmd::SwitchWeaponSet(c) => {
-                self.script_queue.mod_index = mod_index;
-                self.script_queue
-                    .cmds
-                    .push(ClassicScriptCmd::SwitchWeaponSet(c));
+                (ops.exec_script_cmd)(
+                    world,
+                    &actors_by_id,
+                    mod_index,
+                    now,
+                    ClassicScriptCmd::SwitchWeaponSet(c),
+                );
             }
-            ValidatedSimCmd::ApplyTempRoundMod(c) => self.exec_apply_temp_round_mod(c),
+            ValidatedSimCmd::ApplyTempRoundMod(c) => {
+                exec_apply_temp_round_mod(world, ops, &actors_by_id, mod_index, c, now);
+            }
             ValidatedSimCmd::EmitCombatLog(c) => {
                 let entry = ModCombatLogEntry {
                     mod_index: mod_index.min(u32::from(u16::MAX)) as u16,
@@ -1878,7 +1728,11 @@ impl<'a> EcsHost<'a> {
                     strref_or_key: c.strref_or_key,
                     args: c.args,
                 };
-                push_capped(&mut self.combat_log.0, entry, MAX_BUFFERED_MOD_RECORDS);
+                push_capped(
+                    &mut world.resource_mut::<ModCombatLogBuffer>().0,
+                    entry,
+                    MAX_BUFFERED_MOD_RECORDS,
+                );
                 let mut payload = Vec::with_capacity(40);
                 payload.extend_from_slice(&c.category.to_le_bytes());
                 payload.extend_from_slice(&c.actor.to_le_bytes());
@@ -1887,7 +1741,7 @@ impl<'a> EcsHost<'a> {
                 for arg in c.args {
                     payload.extend_from_slice(&arg.to_le_bytes());
                 }
-                self.notice_sink.push(
+                notice_sink.push(
                     None,
                     mod_index.min(u32::from(u16::MAX)) as u16,
                     MOD_NOTICE_TAG_COMBAT_LOG,
@@ -1905,12 +1759,12 @@ impl<'a> EcsHost<'a> {
                     strref_or_key: c.strref_or_key,
                 };
                 push_capped(
-                    &mut self.floating_feedback.0,
+                    &mut world.resource_mut::<ModFloatingFeedbackBuffer>().0,
                     entry,
                     MAX_BUFFERED_MOD_RECORDS,
                 );
                 if c.strref_or_key != 0 {
-                    self.pending_feedback.0.push(Feedback {
+                    feedback_out.push(Feedback {
                         over: c.entity,
                         strref: c.strref_or_key,
                         at_ms: now,
@@ -1921,7 +1775,7 @@ impl<'a> EcsHost<'a> {
                 payload.extend_from_slice(&c.feedback_kind.to_le_bytes());
                 payload.extend_from_slice(&c.value.to_le_bytes());
                 payload.extend_from_slice(&c.strref_or_key.to_le_bytes());
-                self.notice_sink.push(
+                notice_sink.push(
                     None,
                     mod_index.min(u32::from(u16::MAX)) as u16,
                     MOD_NOTICE_TAG_FLOATING_FEEDBACK,
@@ -1929,14 +1783,16 @@ impl<'a> EcsHost<'a> {
                     seat_count,
                 );
             }
-            ValidatedSimCmd::RequestPause(c) => self.exec_request_pause(c, seat_count),
+            ValidatedSimCmd::RequestPause(c) => {
+                exec_request_pause(world, mod_index, c, &mut notice_sink, seat_count);
+            }
             ValidatedSimCmd::EmitModNotice { header, payload } => {
                 let seat = if header.seat == u8::MAX {
                     None
                 } else {
                     Some(Seat(header.seat))
                 };
-                self.notice_sink.push(
+                notice_sink.push(
                     seat,
                     mod_index.min(u32::from(u16::MAX)) as u16,
                     header.tag,
@@ -1945,552 +1801,619 @@ impl<'a> EcsHost<'a> {
                 );
             }
         }
-        Ok(())
     }
 
-    pub(crate) fn start_grenade_throw(
-        &mut self,
-        actor: u32,
-        target: u32,
-        item_id: u32,
-        spell_row: u16,
-        release_ms: u16,
-    ) -> Result<(), i32> {
-        if self.paused {
-            return Err(SIM_ERR_PAUSED_FORBIDDEN);
-        }
-        self.reserve_consumable(actor, item_id, spell_row)?;
-        if let Some(snap) = self.snap.actors.get(&actor) {
-            self.deferred_muts
-                .push(DeferredActorMut::ExtendCombatUntil {
-                    entity: snap.entity,
-                    until_ms: self.now + COMBAT_MS,
-                });
-        }
-        self.queue_consumable_facing(actor, target);
-        self.script_queue.mod_index = self.mod_index;
-        self.script_queue
-            .cmds
-            .push(ClassicScriptCmd::StartGrenadeThrow {
-                actor,
-                target,
-                item_id,
-                spell_row,
-                release_ms,
-            });
-        Ok(())
+    if !feedback_out.is_empty() {
+        (ops.push_feedback)(world, feedback_out);
     }
 
-    pub(crate) fn lob_grenade(
-        &mut self,
-        actor: u32,
-        target: u32,
-        target_pos_m: [f32; 3],
-        spell_row: u16,
-    ) -> Result<(), i32> {
-        if self.paused {
-            return Err(SIM_ERR_PAUSED_FORBIDDEN);
+    let emitted = notice_sink.drain();
+    if !emitted.is_empty() {
+        let mut notices = world.resource_mut::<Notices>();
+        for (seat, notice) in emitted {
+            notices.0.push((seat, Notice::Mod(notice)));
         }
-        self.script_queue.mod_index = self.mod_index;
-        self.script_queue.cmds.push(ClassicScriptCmd::LobGrenade {
-            actor,
-            target,
-            target_pos_m,
-            spell_row,
+    }
+}
+
+fn exec_deal_combat_blow(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    c: SimCmdDealCombatBlow,
+) {
+    let Some(&att_ent) = actors.get(&c.attacker) else {
+        return;
+    };
+    let Some(&tgt_ent) = actors.get(&c.target) else {
+        return;
+    };
+    let Some(att_f) = world.get::<Fighting>(att_ent) else {
+        return;
+    };
+    if !att_f.0.alive() {
+        return;
+    }
+    let is_object_target = if let Some(tgt_f) = world.get::<Fighting>(tgt_ent) {
+        if !tgt_f.0.alive() {
+            return;
+        }
+        ready_weapon_for_combat(world, att_ent);
+        ready_weapon_for_combat(world, tgt_ent);
+        false
+    } else if world.get::<Object>(tgt_ent).is_some() {
+        ready_weapon_for_combat(world, att_ent);
+        true
+    } else {
+        return;
+    };
+    let outcome = match c.outcome {
+        1 => Outcome::Hit,
+        2 => Outcome::Critical,
+        3 => Outcome::Automatic,
+        4 => Outcome::Parried,
+        5 => Outcome::Deflected,
+        8 => Outcome::Miss,
+        9 => Outcome::Dodged,
+        _ => return,
+    };
+    let landed = matches!(
+        outcome,
+        Outcome::Hit | Outcome::Critical | Outcome::Automatic
+    );
+    let damage = if landed {
+        c.damage.clamp(0, MAX_MOD_BLOW_DAMAGE)
+    } else {
+        0
+    };
+    let damage_type = if c.damage_type == UNTYPED || usize::from(c.damage_type) >= DAMAGE_TYPES {
+        None
+    } else {
+        Some(c.damage_type)
+    };
+    let point = world.get::<Player>(tgt_ent).map(|p| {
+        let bulk = object_bulk(world.get::<Object>(tgt_ent));
+        chest_of(&p.0, bulk)
+    });
+    let direction = world
+        .get::<Player>(att_ent)
+        .zip(world.get::<Player>(tgt_ent))
+        .map(|(a, b)| {
+            let mut d = math::sub(b.0.origin, a.0.origin);
+            let _ = math::normalize(&mut d);
+            d
         });
-        Ok(())
-    }
+    let mitigated = !is_object_target && (c.flags & blow_flags::MITIGATED != 0);
+    let pre = PreResolved {
+        damage,
+        damage_type,
+        delivery: u8_to_delivery(c.delivery),
+        outcome,
+        weapon_like: c.flags & blow_flags::WEAPON_LIKE != 0,
+        triggers_shields: c.flags & blow_flags::TRIGGERS_SHIELDS != 0,
+        stages_death: c.flags & blow_flags::STAGES_DEATH != 0,
+        scales_difficulty: c.flags & blow_flags::SCALES_DIFFICULTY != 0,
+        mitigated,
+        shield_drain: if landed { c.shield_drain } else { 0 },
+        first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
+        off_hand: c.flags & blow_flags::OFF_HAND != 0,
+    };
+    world.resource_mut::<Hits>().0.push(Hit {
+        attacker: SimId(c.attacker),
+        target: SimId(c.target),
+        source: Source::PreResolved(pre),
+        point,
+        direction,
+    });
+}
 
-    fn queue_consumable_facing(&mut self, actor: u32, target: u32) {
-        let target_id = if target == NO_ID { actor } else { target };
-        if target_id == actor {
-            return;
-        }
-        if let (Some(att), Some(tgt)) = (
-            self.snap.actors.get(&actor),
-            self.snap.actors.get(&target_id),
-        ) && att.has_player
-            && tgt.has_player
-        {
-            self.deferred_muts.push(DeferredActorMut::FaceTarget {
-                actor: att.entity,
-                target_pos: tgt.origin_units,
-            });
+fn grip_of_entity(
+    world: &World,
+    entity: Entity,
+    now: u64,
+    book: &rules::RuleBook,
+) -> WeaponGripStyle {
+    let worn = sheet_of(
+        world.get::<PlayerSheet>(entity),
+        world.get::<Object>(entity),
+    );
+    let effective = match world.get::<Fighting>(entity) {
+        Some(f) => effects::sheet_now_with_rules(worn, &f.0, now, book),
+        None => worn,
+    };
+    WeaponGripStyle::from_sheet(&effective, is_creature_model(world.get::<Object>(entity)))
+}
+
+fn exec_play_combat_exchange(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    mod_index: u32,
+    c: SimCmdPlayCombatExchange,
+    now: u64,
+) {
+    let Some(&att_ent) = actors.get(&c.attacker) else {
+        return;
+    };
+    let att_pos = world.get::<Player>(att_ent).map(|p| p.0.origin);
+    let tgt_ent = (c.target != NO_ID)
+        .then(|| actors.get(&c.target).copied())
+        .flatten();
+    let tgt_is_fighting = tgt_ent.is_some_and(|e| world.get::<Fighting>(e).is_some());
+    let tgt_pos = tgt_ent.and_then(|e| {
+        world.get::<Player>(e).map(|p| p.0.origin).or_else(|| {
+            world
+                .get::<Object>(e)
+                .and_then(|o| o.facts.as_deref())
+                .map(|f| math::scale(f.position, 1.0 / UNIT))
+        })
+    });
+    if let (Some(a), Some(b)) = (att_pos, tgt_pos) {
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        if dx * dx + dy * dy > 1e-4 {
+            let yaw = math::atan2_deg(dy, dx);
+            if let Some(mut p) = world.entity_mut(att_ent).get_mut::<Player>() {
+                p.0.view[1] = yaw;
+            }
         }
     }
-
-    fn exec_deal_combat_blow(&mut self, c: SimCmdDealCombatBlow) {
-        let Some(att) = self.snap.actors.get(&c.attacker) else {
-            return;
-        };
-        if !att.fighter.alive() {
-            return;
-        }
-        let (is_object_target, tgt_point, tgt_origin) =
-            if let Some(tgt) = self.snap.actors.get(&c.target) {
-                if !tgt.fighter.alive() {
-                    return;
-                }
-                self.deferred_muts
-                    .push(DeferredActorMut::ReadyWeapon(att.entity));
-                self.deferred_muts
-                    .push(DeferredActorMut::ReadyWeapon(tgt.entity));
-                (
-                    false,
-                    tgt.has_player.then_some(tgt.chest_units),
-                    tgt.has_player.then_some(tgt.origin_units),
-                )
-            } else if self.snap.objects.contains_key(&c.target) {
-                self.deferred_muts
-                    .push(DeferredActorMut::ReadyWeapon(att.entity));
-                (true, None, None)
-            } else {
-                return;
-            };
-        let outcome = match c.outcome {
-            1 => Outcome::Hit,
-            2 => Outcome::Critical,
-            3 => Outcome::Automatic,
-            4 => Outcome::Parried,
-            5 => Outcome::Deflected,
-            8 => Outcome::Miss,
-            9 => Outcome::Dodged,
-            _ => return,
-        };
-        let landed = matches!(
-            outcome,
-            Outcome::Hit | Outcome::Critical | Outcome::Automatic
-        );
-        let damage = if landed {
-            c.damage.clamp(0, MAX_MOD_BLOW_DAMAGE)
-        } else {
-            0
-        };
-        let damage_type = if c.damage_type == UNTYPED || usize::from(c.damage_type) >= DAMAGE_TYPES
-        {
-            None
-        } else {
-            Some(c.damage_type)
-        };
-        let direction = att
-            .has_player
-            .then_some(att.origin_units)
-            .zip(tgt_origin)
-            .map(|(a, b)| {
-                let mut d = math::sub(b, a);
-                let _ = math::normalize(&mut d);
-                d
-            });
-        let mitigated = !is_object_target && (c.flags & blow_flags::MITIGATED != 0);
-        let pre = PreResolved {
-            damage,
-            damage_type,
-            delivery: u8_to_delivery(c.delivery),
-            outcome,
-            weapon_like: c.flags & blow_flags::WEAPON_LIKE != 0,
-            triggers_shields: c.flags & blow_flags::TRIGGERS_SHIELDS != 0,
-            stages_death: c.flags & blow_flags::STAGES_DEATH != 0,
-            scales_difficulty: c.flags & blow_flags::SCALES_DIFFICULTY != 0,
-            mitigated,
-            shield_drain: if landed { c.shield_drain } else { 0 },
-            first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
-            off_hand: c.flags & blow_flags::OFF_HAND != 0,
-        };
-        self.hits.0.push(Hit {
-            attacker: SimId(c.attacker),
-            target: SimId(c.target),
-            source: Source::PreResolved(pre),
-            point: tgt_point,
-            direction,
+    let duration_ms = if c.duration_ms == 0 {
+        DEFAULT_EXCHANGE_DURATION_MS
+    } else {
+        u32::from(c.duration_ms).min(MAX_EXCHANGE_DURATION_MS)
+    };
+    if c.swing_row < blows::ROWS
+        && let Some(mut fighting) = world.entity_mut(att_ent).get_mut::<Fighting>()
+        && fighting.0.alive()
+    {
+        fighting.0.acting = Some(Acting {
+            animation: blows::SWING + c.swing_row,
+            since: now,
+            ms: duration_ms,
+            origin: ActingOrigin::Combat,
         });
     }
-
-    fn exec_play_combat_exchange(&mut self, c: SimCmdPlayCombatExchange) {
-        let Some(att) = self.snap.actors.get(&c.attacker) else {
-            return;
-        };
-        let duration_ms = if c.duration_ms == 0 {
-            DEFAULT_EXCHANGE_DURATION_MS
+    ready_weapon_for_combat(world, att_ent);
+    if let Some(tgt_ent) = tgt_ent
+        && tgt_is_fighting
+    {
+        ready_weapon_for_combat(world, tgt_ent);
+    }
+    if let Some(tgt_ent) = tgt_ent
+        && tgt_is_fighting
+        && c.answer_row < blows::ROWS
+        && !world
+            .get::<Player>(tgt_ent)
+            .is_some_and(|p| walks_or_runs_motion(&p.0))
+        && let Some(mut fighting) = world.entity_mut(tgt_ent).get_mut::<Fighting>()
+        && fighting.0.alive()
+    {
+        let base = if c.flags & exchange_flags::ANSWER_HURT != 0 {
+            blows::HURT
         } else {
-            u32::from(c.duration_ms).min(MAX_EXCHANGE_DURATION_MS)
+            blows::GUARD
         };
-        let entry = ModCombatExchangeEntry {
-            mod_index: self.mod_index.min(u32::from(u16::MAX)) as u16,
-            at_ms: self.now,
-            attacker: c.attacker,
-            target: c.target,
-            swing_row: c.swing_row,
-            answer_row: c.answer_row,
-            hit_ms: c.hit_ms,
-            duration_ms: duration_ms.min(u32::from(u16::MAX)) as u16,
-            ranged_bolt: c.flags & exchange_flags::RANGED_BOLT != 0,
-            bolt_style: c.bolt_style,
-            bolt_color: c.bolt_color,
-        };
-        push_capped(&mut self.exchange_buffer.0, entry, MAX_BUFFERED_MOD_RECORDS);
-
-        let attacker_grip = WeaponGripStyle::from_sheet(&att.effective, att.creature_model);
-        let (target_meta, target_pos, defender_grip) = if c.target == NO_ID {
-            (None, None, WeaponGripStyle::Unarmed)
-        } else if let Some(tgt) = self.snap.actors.get(&c.target) {
-            (
-                Some((tgt.entity, true)),
-                tgt.has_player.then_some(tgt.origin_units),
-                WeaponGripStyle::from_sheet(&tgt.effective, tgt.creature_model),
-            )
-        } else if let Some(obj) = self.snap.objects.get(&c.target) {
-            (
-                None,
-                Some(math::scale(obj.facts.position, 1.0 / UNIT)),
-                WeaponGripStyle::Creature,
-            )
-        } else {
-            (None, None, WeaponGripStyle::Unarmed)
-        };
-
-        let kind = classify_exchange_kind(
-            &c,
-            attacker_grip,
-            defender_grip,
-            self.level.rounds.as_deref(),
-        );
-        let mut flags = c.flags;
-        if kind == CombatExchangeKind::BlasterDeflect {
-            flags |= EXCHANGE_FLAG_DEFLECTED;
-        }
-        let replicated = CombatExchange {
-            exchange_id: 0,
-            kind,
-            attacker: SimId(c.attacker),
-            defender: opt_sim_id(c.target),
-            swing_row: c.swing_row,
-            answer_row: c.answer_row,
-            attacker_grip,
-            defender_grip,
-            start_tick: self.tick,
-            start_ms: self.now,
-            hit_ms: c.hit_ms,
-            duration_ms: duration_ms.min(u32::from(u16::MAX)) as u16,
-            flags,
-            bolt_style: c.bolt_style,
-            bolt_color: c.bolt_color,
-        };
-
-        if self.script_queue.is_empty() {
-            self.active_exchanges.push(replicated);
-            self.deferred_muts
-                .push(DeferredActorMut::PlayExchangeVisual {
-                    attacker: att.entity,
-                    target: target_meta,
-                    target_pos,
-                    cmd: c,
-                });
-        } else {
-            self.script_queue
-                .cmds
-                .push(ClassicScriptCmd::ApplyExchangeVisual {
-                    mod_index: self.mod_index,
-                    cmd: c,
-                });
-            self.script_queue
-                .cmds
-                .push(ClassicScriptCmd::PushExchange(replicated));
+        let attacking = fighting.0.acting.is_some_and(|a| {
+            a.playing(now) && blows::of(a.animation).is_some_and(|(k, _)| k == blows::SWING)
+        });
+        if !attacking {
+            fighting.0.acting = Some(Acting {
+                animation: base + c.answer_row,
+                since: now,
+                ms: duration_ms,
+                origin: ActingOrigin::Combat,
+            });
         }
     }
+    let entry = ModCombatExchangeEntry {
+        mod_index: mod_index.min(u32::from(u16::MAX)) as u16,
+        at_ms: now,
+        attacker: c.attacker,
+        target: c.target,
+        swing_row: c.swing_row,
+        answer_row: c.answer_row,
+        hit_ms: c.hit_ms,
+        duration_ms: duration_ms.min(u32::from(u16::MAX)) as u16,
+        ranged_bolt: c.flags & exchange_flags::RANGED_BOLT != 0,
+        bolt_style: c.bolt_style,
+        bolt_color: c.bolt_color,
+    };
+    push_capped(
+        &mut world.resource_mut::<ModCombatExchangeBuffer>().0,
+        entry,
+        MAX_BUFFERED_MOD_RECORDS,
+    );
 
-    fn exec_set_nav_goal(&mut self, c: SimCmdSetNavGoal) {
-        let Some(att) = self.snap.actors.get(&c.actor) else {
-            return;
-        };
-        if !att.fighter.alive() {
-            return;
-        }
-        let mut is_door_object = false;
-        let mut is_object_target = false;
-        let point = if c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID {
-            if let Some(tgt) = self.snap.actors.get(&c.target) {
-                if !tgt.has_player {
-                    return;
-                }
-                tgt.origin_units
-            } else if let Some(obj) = self.snap.objects.get(&c.target) {
+    let tick = world.resource::<Clock>().tick;
+    let book = Arc::clone(&world.resource::<RuleBookRes>().0);
+    let attacker_grip = grip_of_entity(world, att_ent, now, &book);
+    let defender_grip = match tgt_ent {
+        Some(e) if tgt_is_fighting => grip_of_entity(world, e, now, &book),
+        Some(_) => WeaponGripStyle::Creature,
+        None => WeaponGripStyle::Unarmed,
+    };
+    let kind = classify_exchange_kind(
+        &c,
+        attacker_grip,
+        defender_grip,
+        world.resource::<CombatLevel>().rounds.as_deref(),
+    );
+    let mut flags = c.flags;
+    if kind == CombatExchangeKind::BlasterDeflect {
+        flags |= EXCHANGE_FLAG_DEFLECTED;
+    }
+    let replicated = CombatExchange {
+        exchange_id: 0,
+        kind,
+        attacker: SimId(c.attacker),
+        defender: opt_sim_id(c.target),
+        swing_row: c.swing_row,
+        answer_row: c.answer_row,
+        attacker_grip,
+        defender_grip,
+        start_tick: tick,
+        start_ms: now,
+        hit_ms: c.hit_ms,
+        duration_ms: duration_ms.min(u32::from(u16::MAX)) as u16,
+        flags,
+        bolt_style: c.bolt_style,
+        bolt_color: c.bolt_color,
+    };
+    world
+        .resource_mut::<ActiveCombatExchanges>()
+        .push(replicated);
+}
+
+fn exec_set_nav_goal(
+    world: &mut World,
+    actors: &BTreeMap<u32, Entity>,
+    mod_index: u32,
+    c: SimCmdSetNavGoal,
+) {
+    let Some(&actor_ent) = actors.get(&c.actor) else {
+        return;
+    };
+    if !world
+        .get::<Fighting>(actor_ent)
+        .is_some_and(|f| f.0.alive())
+    {
+        return;
+    }
+    let mut is_door_object = false;
+    let mut is_object_target = false;
+    let point = if c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID {
+        if let Some(&tgt_ent) = actors.get(&c.target) {
+            if let Some(p) = world.get::<Player>(tgt_ent) {
+                p.0.origin
+            } else if let Some(facts) = world.get::<Object>(tgt_ent).and_then(|o| o.facts.clone()) {
                 is_object_target = true;
-                is_door_object = obj.facts.kind == ObjectKind::Door;
-                let goal_m = obj
-                    .facts
-                    .nearest_use_point(att.pos_m)
-                    .unwrap_or(obj.facts.position);
+                is_door_object = facts.kind == ObjectKind::Door;
+                let att_pos_m = world
+                    .get::<Player>(actor_ent)
+                    .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
+                let goal_m = facts.nearest_use_point(att_pos_m).unwrap_or(facts.position);
                 math::scale(goal_m, 1.0 / UNIT)
             } else {
                 return;
             }
         } else {
-            if !c.point_m.iter().all(|v| v.is_finite()) {
-                return;
-            }
-            math::scale(c.point_m, 1.0 / UNIT)
-        };
-        let mut range_m = if c.range_m.is_finite() {
-            c.range_m.clamp(0.1, 100.0)
-        } else {
-            1.5
-        };
-        if is_door_object && range_m <= 2.5 {
-            range_m = range_m.min(0.8);
+            return;
         }
-        let range = range_m / UNIT;
-        let run = c.flags & nav_flags::RUN != 0;
-        let target =
-            (c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID && !is_object_target)
-                .then_some(SimId(c.target));
-        let face_target = c.flags & nav_flags::FACE_TARGET != 0 || is_object_target;
-        let owner_mod = self.mod_index.min(u32::from(u16::MAX)) as u16;
-        self.facing_goals.0.remove(&c.actor);
-        self.nav_goals.0.insert(
-            c.actor,
-            NavGoalEntry {
-                goal: Goal { point, range, run },
-                target,
-                face_target,
-                owner_mod,
-            },
-        );
+    } else {
+        if !c.point_m.iter().all(|v| v.is_finite()) {
+            return;
+        }
+        math::scale(c.point_m, 1.0 / UNIT)
+    };
+    let mut range_m = if c.range_m.is_finite() {
+        c.range_m.clamp(0.1, 100.0)
+    } else {
+        1.5
+    };
+    if is_door_object && range_m <= 2.5 {
+        range_m = range_m.min(0.8);
     }
+    let range = range_m / UNIT;
+    let run = c.flags & nav_flags::RUN != 0;
+    let target =
+        (c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID && !is_object_target)
+            .then_some(SimId(c.target));
+    let face_target = c.flags & nav_flags::FACE_TARGET != 0 || is_object_target;
+    let owner_mod = mod_index.min(u32::from(u16::MAX)) as u16;
+    world.resource_mut::<ModFacingGoals>().0.remove(&c.actor);
+    world.resource_mut::<ModNavGoals>().0.insert(
+        c.actor,
+        NavGoalEntry {
+            goal: Goal { point, range, run },
+            target,
+            face_target,
+            owner_mod,
+        },
+    );
+}
 
-    fn exec_apply_temp_round_mod(&mut self, c: SimCmdApplyTempRoundMod) {
-        if !self.script_queue.is_empty() {
-            self.script_queue
-                .cmds
-                .push(ClassicScriptCmd::ApplyTempRoundMod {
-                    mod_index: self.mod_index,
-                    cmd: c,
-                });
-            return;
-        }
-        let Some(snap) = self.snap.actors.get(&c.actor) else {
-            return;
-        };
-        if !snap.fighter.alive() {
-            return;
-        }
-        let until = if c.flags & temp_mod_flags::DURATION_MS != 0 {
-            if c.expires_ms == 0 {
-                return;
-            }
-            self.now
-                .saturating_add(c.expires_ms.min(MAX_TEMP_MOD_DURATION_MS))
-        } else {
-            if c.expires_ms <= self.now {
-                return;
-            }
-            c.expires_ms
-                .min(self.now.saturating_add(MAX_TEMP_MOD_DURATION_MS))
-        };
-        let changes: Vec<(Modifies, u8, i16)> = [
-            (Modifies::Defence, 0, c.ac_delta, MAX_TEMP_MOD_DELTA),
-            (Modifies::Attack, 0, c.attack_delta, MAX_TEMP_MOD_DELTA),
-            (Modifies::Save, ALL_SAVES, c.save_delta, MAX_TEMP_MOD_DELTA),
-            (Modifies::Damage, 0, c.damage_delta, MAX_TEMP_MOD_DELTA),
-            (
-                Modifies::Attacks,
-                0,
-                c.attacks_delta,
-                MAX_TEMP_ATTACKS_DELTA,
-            ),
-        ]
-        .into_iter()
-        .filter(|&(_, _, delta, _)| delta != 0)
-        .map(|(modifies, of, delta, most)| (modifies, of, delta.clamp(-most, most)))
-        .collect();
-        let first_id = self.next_effect.0;
-        self.next_effect.0 = first_id.wrapping_add(changes.len() as u32);
-        self.deferred_muts
-            .push(DeferredActorMut::ApplyTempRoundMod {
-                entity: snap.entity,
-                first_id,
-                until,
-                changes,
-                shield_delta: c.shield_delta,
-                flags: c.flags,
-                actor_id: c.actor,
-            });
+fn exec_apply_temp_round_mod(
+    world: &mut World,
+    ops: &ClassicSimOps,
+    actors: &BTreeMap<u32, Entity>,
+    mod_index: u32,
+    c: SimCmdApplyTempRoundMod,
+    now: u64,
+) {
+    let Some(&actor_ent) = actors.get(&c.actor) else {
+        return;
+    };
+    if !world
+        .get::<Fighting>(actor_ent)
+        .is_some_and(|f| f.0.alive())
+    {
+        return;
     }
-
-    fn exec_request_pause(&mut self, c: SimCmdRequestPause, seat_count: u8) {
-        if c.flags & (pause_flags::RESUME | pause_flags::FORCE) != 0 {
+    let until = if c.flags & temp_mod_flags::DURATION_MS != 0 {
+        if c.expires_ms == 0 {
             return;
         }
-        let seat = LEADER_SEAT;
-        let should_set = self.party.paused_by.is_none();
-        if should_set {
-            self.party.paused_by = Some(seat);
-            self.mod_pause.owner_mod = Some(self.mod_index);
-            self.mod_pause.reason_tag = Some(c.reason_tag);
-            let mut payload = Vec::with_capacity(4);
-            payload.extend_from_slice(&c.reason_tag.to_le_bytes());
-            payload.push(seat.0);
-            payload.push(0);
-            self.notice_sink.push(
-                None,
-                self.mod_index.min(u32::from(u16::MAX)) as u16,
-                MOD_NOTICE_TAG_PAUSE_REASON,
-                payload,
-                seat_count,
-            );
+        now.saturating_add(c.expires_ms.min(MAX_TEMP_MOD_DURATION_MS))
+    } else {
+        if c.expires_ms <= now {
+            return;
         }
+        c.expires_ms
+            .min(now.saturating_add(MAX_TEMP_MOD_DURATION_MS))
+    };
+    let changes: Vec<(Modifies, u8, i16)> = [
+        (Modifies::Defence, 0, c.ac_delta, MAX_TEMP_MOD_DELTA),
+        (Modifies::Attack, 0, c.attack_delta, MAX_TEMP_MOD_DELTA),
+        (Modifies::Save, ALL_SAVES, c.save_delta, MAX_TEMP_MOD_DELTA),
+        (Modifies::Damage, 0, c.damage_delta, MAX_TEMP_MOD_DELTA),
+        (
+            Modifies::Attacks,
+            0,
+            c.attacks_delta,
+            MAX_TEMP_ATTACKS_DELTA,
+        ),
+    ]
+    .into_iter()
+    .filter(|&(_, _, delta, _)| delta != 0)
+    .map(|(modifies, of, delta, most)| (modifies, of, delta.clamp(-most, most)))
+    .collect();
+    let first_id = (ops.alloc_effect_ids)(world, changes.len() as u32);
+    let Some(mut fighting) = world.get_mut::<Fighting>(actor_ent) else {
+        return;
+    };
+    let f = &mut fighting.0;
+    for (n, (modifies, of, amount)) in changes.into_iter().enumerate() {
+        let lasting = Lasting {
+            modifies,
+            amount,
+            of,
+            until,
+            spell: MOD_ROUND_SPELL,
+            by: c.actor,
+            id: first_id.wrapping_add(n as u32),
+            at: now,
+            third: mod_index,
+        };
+        f.effects.add(lasting, now);
+    }
+    match c.shield_delta {
+        0 => {}
+        drain if drain < 0 => {
+            if let Some(shield) = f.pack.shield.as_mut() {
+                shield.drain(drain.unsigned_abs());
+            }
+        }
+        more => {
+            let points = more.unsigned_abs().min(MAX_TEMP_SHIELD_POINTS);
+            match f.pack.shield.as_mut() {
+                Some(s) if s.row == MOD_ROUND_SPELL && s.until > now => {
+                    s.left = s.left.saturating_add(points).min(MAX_TEMP_SHIELD_POINTS);
+                    s.until = s.until.max(until);
+                }
+                Some(s) if s.until > now && !s.spent() => {}
+                _ => {
+                    f.pack.shield = Some(Shielded::item(MOD_ROUND_SPELL, u16::MAX, points, until));
+                }
+            }
+        }
+    }
+    if c.flags & (temp_mod_flags::STUN | temp_mod_flags::FEAR) != 0 {
+        f.force.stunned_until = f.force.stunned_until.max(until);
+        f.force.hold = if c.flags & temp_mod_flags::STUN != 0 {
+            sim_world::combat::force::Hold::Stun
+        } else {
+            sim_world::combat::force::Hold::Fear
+        };
+    }
+    if c.flags & temp_mod_flags::KNOCKDOWN != 0 {
+        f.knock_down(now, until.saturating_sub(now));
     }
 }
 
-/// Runs Classic's mode-activation setup inside `Stage::ModModeSwitch`.
-fn on_mode_change_system(
-    mut entities: WorldEntityQuery<'_, '_>,
-    read: ClassicReadResources<'_>,
-    mut write: ClassicWriteResources<'_>,
+fn exec_request_pause(
+    world: &mut World,
+    mod_index: u32,
+    c: SimCmdRequestPause,
+    notice_sink: &mut ModNoticeSink,
+    seat_count: u8,
 ) {
-    if !write.step_view.populated {
+    if c.flags & (pause_flags::RESUME | pause_flags::FORCE) != 0 {
         return;
     }
-    let has_classic_activation = read
-        .modes
-        .transitions
-        .iter()
-        .any(|t| t.mod_index == MOD_INDEX && t.is_active);
-    if !has_classic_activation {
-        return;
+    let seat = LEADER_SEAT;
+    let should_set = world.resource::<PartyState>().paused_by.is_none();
+    if should_set {
+        world.resource_mut::<PartyState>().paused_by = Some(seat);
+        let mut mod_pause = world.resource_mut::<ModPauseState>();
+        mod_pause.owner_mod = Some(mod_index);
+        mod_pause.reason_tag = Some(c.reason_tag);
+        let mut payload = Vec::with_capacity(4);
+        payload.extend_from_slice(&c.reason_tag.to_le_bytes());
+        payload.push(seat.0);
+        payload.push(0);
+        notice_sink.push(
+            None,
+            mod_index.min(u32::from(u16::MAX)) as u16,
+            MOD_NOTICE_TAG_PAUSE_REASON,
+            payload,
+            seat_count,
+        );
     }
-    let now = read.clock.time_ms;
-    let tick = read.clock.tick;
-    let paused = write.party.paused_by.is_some();
-    let game_byte = match read.level.game {
-        Game::K1 => 0,
-        Game::Tsl => 1,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_classic_call(
+    world: &mut World,
+    ops: ClassicSimOps,
+    snap: &EcsSnapshot,
+    now: u64,
+    paused: bool,
+    rules: Rules,
+    pazaak_busy: &[u32],
+    run: impl FnOnce(&mut Host<'_>),
+) {
+    let mut components = world
+        .remove_resource::<ModComponentTables>()
+        .expect("ModComponentTables resource missing");
+    let mut mod_kv = world
+        .remove_resource::<ModKvStore>()
+        .expect("ModKvStore resource missing");
+    let cmds = {
+        let ecs_host = EcsHost::new(
+            now,
+            paused,
+            world,
+            ops,
+            snap,
+            &mut components,
+            &mut mod_kv,
+            pazaak_busy,
+        );
+        let mut host = Host::from_ecs(ecs_host, rules);
+        run(&mut host);
+        host.finish_ecs()
     };
-    let rules = Rules::from_rule_book(&read.book.0);
-    let snap = EcsSnapshot::from_query(&entities, &read, now);
-    let transitions: Vec<_> = read
-        .modes
+    world.insert_resource(components);
+    world.insert_resource(mod_kv);
+    apply_classic_cmds(world, &ops, cmds, u32::from(MOD_INDEX), now, paused);
+}
+
+/// Runs Classic's mode-activation setup inside `Stage::ModModeSwitch`.
+fn on_mode_change_system(world: &mut World) {
+    if !world.resource::<ClassicStepView>().populated {
+        return;
+    }
+    let transitions: Vec<_> = world
+        .resource::<ActiveSimModes>()
         .transitions
         .iter()
         .copied()
         .filter(|t| t.mod_index == MOD_INDEX && t.is_active)
         .collect();
-    let ecs_host = EcsHost::new(now, tick, paused, &snap, &read, &mut write, false);
-    let mut host = Host::from_ecs(ecs_host, rules);
-    for t in transitions {
-        let mut flags = 0u32;
-        if t.is_initial {
-            flags |= mode_change_flags::INITIAL;
-        }
-        if paused {
-            flags |= mode_change_flags::PAUSED;
-        }
-        let ctx = ModeChangeCtx {
-            now_ms: now,
-            tick,
-            mod_index: t.mod_index,
-            is_active: 1,
-            game: game_byte,
-            flags,
-        };
-        on_mode_change(&mut host, &ctx);
+    if transitions.is_empty() {
+        return;
     }
-    let muts = host.finish_ecs();
-    apply_deferred_muts(&mut entities, muts, now, u32::from(MOD_INDEX));
+    let clock = world.resource::<Clock>();
+    let now = clock.time_ms;
+    let tick = clock.tick;
+    let paused = transitions[0].paused;
+    let game_byte = match world.resource::<CombatLevel>().game {
+        Game::K1 => 0,
+        Game::Tsl => 1,
+    };
+    let rules = Rules::from_rule_book(&world.resource::<RuleBookRes>().0);
+    let ops = *world.resource::<ClassicSimOps>();
+    let snap = EcsSnapshot::from_world(world, now);
+    run_classic_call(world, ops, &snap, now, paused, rules, &[], |host| {
+        for t in transitions {
+            let mut flags = 0u32;
+            if t.is_initial {
+                flags |= mode_change_flags::INITIAL;
+            }
+            if t.paused {
+                flags |= mode_change_flags::PAUSED;
+            }
+            let ctx = ModeChangeCtx {
+                now_ms: now,
+                tick,
+                mod_index: t.mod_index,
+                is_active: 1,
+                game: game_byte,
+                flags,
+            };
+            on_mode_change(host, &ctx);
+        }
+    });
 }
 
 /// Runs Classic's pause-safe actions inside `Stage::ModPausedActions`.
-fn paused_actions_system(
-    mut entities: WorldEntityQuery<'_, '_>,
-    read: ClassicReadResources<'_>,
-    mut write: ClassicWriteResources<'_>,
-) {
-    if !write.step_view.populated {
+fn paused_actions_system(world: &mut World) {
+    if !world.resource::<ClassicStepView>().populated {
         return;
     }
-    let classic_actions: Vec<ClassicInputAction> = write
-        .step_view
-        .actions
-        .iter()
-        .filter(|a| match a {
-            ClassicInputAction::Mod(m) => m.mod_index == MOD_INDEX && m.passes_break,
-            ClassicInputAction::UseItem(u) => u.mod_index == MOD_INDEX,
-        })
-        .cloned()
-        .collect();
+    let classic_actions = drain_classic_actions(world, true);
     if classic_actions.is_empty() {
         return;
     }
-    let now = read.clock.time_ms;
-    let tick = read.clock.tick;
-    let rules = Rules::from_rule_book(&read.book.0);
-    let snap = EcsSnapshot::from_query(&entities, &read, now);
-    let ecs_host = EcsHost::new(now, tick, true, &snap, &read, &mut write, false);
-    let mut host = Host::from_ecs(ecs_host, rules);
-    run_staged_actions(&mut host, &snap, &read, &classic_actions, now, true);
-    let muts = host.finish_ecs();
-    apply_deferred_muts(&mut entities, muts, now, u32::from(MOD_INDEX));
+    let now = world.resource::<Clock>().time_ms;
+    let lent = world.resource::<PartyLeader>().0;
+    let rules = Rules::from_rule_book(&world.resource::<RuleBookRes>().0);
+    let ops = *world.resource::<ClassicSimOps>();
+    let snap = EcsSnapshot::from_world(world, now);
+    run_classic_call(world, ops, &snap, now, true, rules, &[], |host| {
+        run_staged_actions(host, &snap, lent, &classic_actions, now, true);
+    });
 }
 
 /// Runs Classic's live actions and combat round step inside `Stage::ModCombat`.
-fn mod_combat_system(
-    mut entities: WorldEntityQuery<'_, '_>,
-    read: ClassicReadResources<'_>,
-    mut write: ClassicWriteResources<'_>,
-) {
-    if !write.step_view.populated {
+fn mod_combat_system(world: &mut World) {
+    if !world.resource::<ClassicStepView>().populated {
         return;
     }
-    let classic_actions: Vec<ClassicInputAction> = write
-        .step_view
-        .actions
-        .iter()
-        .filter(|a| match a {
-            ClassicInputAction::Mod(m) => m.mod_index == MOD_INDEX,
-            ClassicInputAction::UseItem(u) => u.mod_index == MOD_INDEX,
-        })
-        .cloned()
-        .collect();
-    let run_tick = write
-        .step_view
-        .active_builtin_combat_modes
-        .contains(&MOD_INDEX)
-        && !read.scene_held.world
-        && !write.step_view.in_minigame
-        && !write.step_view.all_seats_in_pazaak;
-
+    let classic_actions = drain_classic_actions(world, false);
+    let (run_tick, door_used, pazaak_busy) = {
+        let view = world.resource::<ClassicStepView>();
+        let scene_held = world.resource::<SceneHeld>().world;
+        let run_tick = view.active_builtin_combat_modes.contains(&MOD_INDEX)
+            && !scene_held
+            && !view.all_seats_in_pazaak;
+        let pazaak_busy = if run_tick {
+            view.pazaak_busy.clone()
+        } else {
+            Vec::new()
+        };
+        (run_tick, view.door_used, pazaak_busy)
+    };
     if classic_actions.is_empty() && !run_tick {
         return;
     }
 
-    let now = read.clock.time_ms;
-    let tick = read.clock.tick;
-    let dt_ms = read.clock.msec;
-    let rules = Rules::from_rule_book(&read.book.0);
-
-    let mut snap = EcsSnapshot::from_query(&entities, &read, now);
+    let clock = world.resource::<Clock>();
+    let now = clock.time_ms;
+    let tick = clock.tick;
+    let dt_ms = clock.msec;
+    let rules = Rules::from_rule_book(&world.resource::<RuleBookRes>().0);
+    let ops = *world.resource::<ClassicSimOps>();
 
     // 1. Live actions (and combat `UseItem` forwarded to Classic).
     if !classic_actions.is_empty() {
-        let ecs_host = EcsHost::new(now, tick, false, &snap, &read, &mut write, false);
-        let mut host = Host::from_ecs(ecs_host, rules);
-        run_staged_actions(&mut host, &snap, &read, &classic_actions, now, false);
-        let muts = host.finish_ecs();
-        apply_deferred_muts(&mut entities, muts, now, u32::from(MOD_INDEX));
-        if run_tick {
-            snap = EcsSnapshot::from_query(&entities, &read, now);
-        }
+        let lent = world.resource::<PartyLeader>().0;
+        let snap = EcsSnapshot::from_world(world, now);
+        run_classic_call(world, ops, &snap, now, false, rules, &[], |host| {
+            run_staged_actions(host, &snap, lent, &classic_actions, now, false);
+        });
     }
 
     if !run_tick {
         return;
     }
 
-    // 2. Classic round tick.
-    let game_byte = match read.level.game {
+    // 2. Classic round tick (reads a fresh snapshot after step 1's commands).
+    let snap = EcsSnapshot::from_world(world, now);
+    let game_byte = match world.resource::<CombatLevel>().game {
         Game::K1 => 0,
         Game::Tsl => 1,
     };
-    let taken = read.damage_taken.0;
+    let taken = world.resource::<DamageTaken>().0;
     let difficulty = if taken.party() <= 75 {
         0
     } else if taken.party() >= 150 {
@@ -2498,21 +2421,23 @@ fn mod_combat_system(
     } else {
         1
     };
-    let friendly_fire = match read.level.friendly_fire {
+    let friendly_fire = match world.resource::<CombatLevel>().friendly_fire {
         FriendlyFire::Off => 0,
         FriendlyFire::Area => 1,
         FriendlyFire::Full => 2,
     };
+    let (party_solo, _) = (ops.party_flags)(world);
     let mut ctx_flags = 0u32;
-    if read.in_combat.0 {
+    if world.resource::<InCombat>().0 {
         ctx_flags |= combat_ctx_flags::IN_COMBAT;
     }
-    if write.step_view.party_solo {
+    if party_solo {
         ctx_flags |= combat_ctx_flags::SOLO;
     }
-    if write.step_view.door_used {
+    if door_used {
         ctx_flags |= combat_ctx_flags::DOOR_USED;
     }
+    let conversations = world.resource::<SceneHeld>().world_conversations;
     let ctx = CombatStepCtx {
         now_ms: now,
         tick,
@@ -2524,26 +2449,50 @@ fn mod_combat_system(
         friendly_fire,
         party_damage_pct: taken.party(),
         enemy_damage_pct: taken.enemies(),
-        conversations: read.scene_held.world_conversations,
+        conversations,
         ..CombatStepCtx::default()
     };
 
-    let ecs_host = EcsHost::new(now, tick, false, &snap, &read, &mut write, true);
-    let mut host = Host::from_ecs(ecs_host, rules);
-    combat_tick(&mut host, &ctx);
-    let muts = host.finish_ecs();
-    apply_deferred_muts(&mut entities, muts, now, u32::from(MOD_INDEX));
+    run_classic_call(world, ops, &snap, now, false, rules, &pazaak_busy, |host| {
+        combat_tick(host, &ctx);
+    });
+}
+
+/// Drains Classic's staged inputs out of [`ClassicStepView::actions`] without
+/// cloning payloads, leaving any other built-in mode's actions untouched.
+fn drain_classic_actions(world: &mut World, paused: bool) -> Vec<ClassicInputAction> {
+    let actions = &mut world.resource_mut::<ClassicStepView>().actions;
+    let matches_classic = |action: &ClassicInputAction| match action {
+        ClassicInputAction::Mod(m) => m.mod_index == MOD_INDEX && (!paused || m.passes_break),
+        ClassicInputAction::UseItem(u) => u.mod_index == MOD_INDEX,
+    };
+    if actions.is_empty() {
+        return Vec::new();
+    }
+    if actions.iter().all(matches_classic) {
+        return std::mem::take(actions);
+    }
+    let mut out = Vec::new();
+    let mut rest = Vec::new();
+    for item in std::mem::take(actions) {
+        if matches_classic(&item) {
+            out.push(item);
+        } else {
+            rest.push(item);
+        }
+    }
+    *actions = rest;
+    out
 }
 
 fn run_staged_actions(
     host: &mut Host<'_>,
     snap: &EcsSnapshot,
-    read: &ClassicReadResources<'_>,
+    lent: Option<SimId>,
     staged: &[ClassicInputAction],
     now: u64,
     paused: bool,
 ) {
-    let lent = read.party_leader.0;
     for item in staged {
         match item {
             ClassicInputAction::Mod(m) => {
