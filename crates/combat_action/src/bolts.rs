@@ -7,19 +7,17 @@ use crate::sabers::defence::{
 use bevy_ecs::prelude::*;
 use collision::{Bodies, CollisionWorld as _, Extents, UNIT};
 use sim_core::SimId;
-use sim_world::bolts::{blast, caught_by_blast, lob};
 use sim_world::combat::blows;
-use sim_world::combat::damage::Source;
-use sim_world::combat::{grenades, missiles, passive};
+use sim_world::combat::{missiles, passive};
 use sim_world::math::{self, scale};
 use sim_world::saber::grace;
 use sim_world::{
     Avatar, BODY, BashableRegard, Battering, Blades, Bolt, Casts, Clock, CombatLevel,
-    ConversationHold, FactionReputation, Fighting, Hit, Hits, Id, Missile, Object, ObjectKind,
+    ConversationHold, FactionReputation, Fighting, Hits, Id, Missile, Object, ObjectKind,
     PartyLeader, Placed, Player, PlayerSheet, Reached, Regard, RuleBookRes, Rules, SABER, SHOT,
-    SceneHeld, SceneStrikes, SeatInputs, Sheet, ShootableMines, ShotTraps, Sides, SpellCast, Stage,
-    StageSet, StepReason, Streams, Targets, in_party, object_bodies, object_bulk, object_middle,
-    played, sheet_of, shootable_mine_bodies_with_rules, shot_targets,
+    SceneHeld, SceneStrikes, SeatInputs, Sheet, ShootableMines, ShotTraps, Sides, Stage, StageSet,
+    StepReason, Streams, Targets, in_party, object_bodies, object_bulk, played, sheet_of,
+    shootable_mine_bodies_with_rules, shot_targets,
 };
 
 pub(crate) fn register(schedule: &mut Schedule) {
@@ -130,44 +128,20 @@ pub fn fly(
     for (entity, _, mut bolt) in bolts {
         let bolt = &mut bolt.0;
         if bolt.lob.is_some() {
-            let burst = lob(
+            let met_bodies = shots.met(bolt.owner, targets.met_by(bolt.owner));
+            if sim_world::bolts::step_lob(
                 &level,
                 states.as_deref(),
                 bolt,
-                &shots.met(bolt.owner, targets.met_by(bolt.owner)),
-                now,
-                clock.msec,
+                &met_bodies,
+                placed.iter(),
+                regard,
+                &chests,
+                (now, clock.msec, authority),
+                &mut casts.0,
+                &mut hits.0,
                 rulebook,
-            );
-            if let Some((at, struck)) = burst {
-                let row = bolt.lob.map(|lob| lob.row);
-                let scripted = row.filter(|row| level.has_impact_spell(*row));
-                let bashed: Vec<Reached> = object_bodies(placed.iter(), regard)
-                    .iter()
-                    .map(|body| Reached::point(SimId(body.entity & !BODY), object_middle(body)))
-                    .collect();
-                let states = states.as_deref();
-                match scripted {
-                    Some(row) if authority => {
-                        casts.0.push(SpellCast {
-                            caster: bolt.owner,
-                            row,
-                            target: struck.filter(|_| grenades::homing(row)),
-                            at: scale(at, UNIT),
-                            caught: caught_by_blast(&level, states, &chests, at, rulebook)
-                                .into_iter()
-                                .map(|(id, _)| id)
-                                .collect(),
-                            from_item: true,
-                        });
-                        blast(&level, states, &bashed, bolt, at, &mut hits.0, rulebook);
-                    }
-                    Some(_) => {}
-                    None => {
-                        let caught: Vec<Reached> = chests.iter().chain(&bashed).copied().collect();
-                        blast(&level, states, &caught, bolt, at, &mut hits.0, rulebook);
-                    }
-                }
+            ) {
                 commands.entity(entity).despawn();
             }
             continue;
@@ -396,54 +370,4 @@ pub fn turn(
     }
 }
 
-/// Builds a [`Hit`] for `bolt` striking `target` at `at`.
-pub fn bolt_hit(bolt: &Missile, target: SimId, at: [f32; 3]) -> Hit {
-    let mut direction = bolt.velocity;
-    math::normalize(&mut direction);
-    Hit {
-        attacker: bolt.owner,
-        target,
-        source: bolt_source(bolt),
-        point: Some(at),
-        direction: Some(direction),
-    }
-}
-
-/// Resolves a scripted shot striking `target` at `at` against waiting
-/// `CutsceneAttack` strikes.
-pub fn scripted_hit(
-    strikes: &mut SceneStrikes,
-    bolt: &Missile,
-    target: SimId,
-    at: [f32; 3],
-) -> Option<(Hit, u16)> {
-    let strike = strikes.take_landed(bolt.owner, target)?;
-    let mut direction = bolt.velocity;
-    math::normalize(&mut direction);
-    let hit = Hit {
-        attacker: bolt.owner,
-        target,
-        source: Source::Script {
-            damage: strike.amount,
-            damage_type: None,
-            cast: false,
-            shot: Some(bolt.weapon.delivery),
-            staged: true,
-        },
-        point: Some(at),
-        direction: Some(direction),
-    };
-    Some((hit, strike.answer))
-}
-
-/// Builds the weapon [`Source`] for `bolt`.
-pub fn bolt_source(bolt: &Missile) -> Source {
-    Source::Weapon {
-        weapon: bolt.weapon,
-        cadence_ms: bolt.cadence_ms,
-        share: bolt.share,
-        area: false,
-        second: None,
-        sure: false,
-    }
-}
+pub use sim_world::bolts::{bolt_hit, bolt_source, scripted_hit};

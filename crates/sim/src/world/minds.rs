@@ -1955,8 +1955,21 @@ pub(super) fn think(
                             )
                         } else {
                             mind.walker = None;
-                            let (pitch, yaw) = mind::aim(mind::eye(ps), entry.chest());
-                            mind::looking(ps, pitch, yaw)
+                            let eye_pos = mind::eye(ps);
+                            let chest = entry.chest();
+                            let (pitch, yaw) = mind::turned(
+                                ps,
+                                mind::aim(eye_pos, chest),
+                                rulebook.ai.tempo.gun_turn_rate,
+                                clock.msec,
+                            );
+                            let mut command = mind::looking(ps, pitch, yaw);
+                            if nav.sees(eye_pos, chest)
+                                && mind::turn(ps.view[1], yaw).abs() < mind::FIRE_CONE
+                            {
+                                command.buttons |= buttons::ATTACK;
+                            }
+                            command
                         }
                     }
                     _ if paced_fight => {

@@ -14,6 +14,7 @@
   "areas": {
     "combat": [
       "combat/",
+      "world/cutscene_combat",
       "world/strikes/",
       "world/grapples",
       "world/powers",
@@ -82,7 +83,6 @@
       "world/modes",
       "world/ground_nav",
       "world/sim_v7",
-      "world/cutscene_combat",
       "snapshot",
       "save",
       "replay",
