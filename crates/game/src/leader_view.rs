@@ -50,7 +50,7 @@ impl Plugin for LeaderViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Picked>()
             .init_resource::<SoloAsked>()
-            .add_systems(Update, lead.after(crate::ui_view::Stepped));
+            .add_systems(Update, lead.after(crate::ui_view::HudEventsDispatched));
     }
 }
 

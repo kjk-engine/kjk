@@ -91,7 +91,7 @@ impl Plugin for LootPlugin {
                 Update,
                 (
                     show.before(crate::ui_view::Stepped),
-                    send.after(crate::ui_view::Stepped),
+                    send.after(crate::ui_view::HudEventsDispatched),
                     park_pointer.after(crate::ui_view::Stepped),
                 ),
             );

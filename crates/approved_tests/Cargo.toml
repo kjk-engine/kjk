@@ -90,6 +90,7 @@ rig = [
     "launcher/probes",
     "game/probes",
     "game_action_hud/probes",
+    "game_rtwp_hud/probes",
 ]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]

@@ -20,5 +20,8 @@ session.workspace = true
 sim.workspace = true
 ui.workspace = true
 
+[features]
+probes = ["game/probes", "sim/probes"]
+
 [lints]
 workspace = true

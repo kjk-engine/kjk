@@ -11,8 +11,8 @@ use sim::combat::picks::{Picks, Shown};
 use sim::notice::Notice;
 
 use kjk_game::hud_api::{
-    Actions, BarUse, KeyAction, Outgoing, OwnSeat, PresentedSnapshot, ReplyInput, SceneSwap,
-    Showing, Ui, UiStepped, body_sheet, input_busy, words,
+    Actions, BarUse, HudEventsDispatched, KeyAction, Outgoing, OwnSeat, PresentedSnapshot,
+    ReplyInput, SceneSwap, Showing, Ui, body_sheet, input_busy, words,
 };
 
 use crate::pick_view::{LabelOn, Picking};
@@ -21,7 +21,7 @@ pub struct FeatViewPlugin;
 
 impl Plugin for FeatViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, feat_choice.after(UiStepped));
+        app.add_systems(Update, feat_choice.after(HudEventsDispatched));
     }
 }
 

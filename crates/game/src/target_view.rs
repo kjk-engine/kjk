@@ -1924,6 +1924,7 @@ fn target(
         active_rules,
         mut classic_target,
         mut classic_ctx,
+        native_kotor_hud,
         mut heard,
         mut selection,
     ): (
@@ -1932,6 +1933,7 @@ fn target(
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
         ResMut<ClassicTargetContext>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -2774,9 +2776,13 @@ fn target(
     let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
+    let native_kotor_hud = native_kotor_hud.is_some();
     let bashable_object =
         kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
-    if kotor_hud && hostile && kind == ObjectKind::Creature {
+    let classic_cols = kotor_hud
+        && native_kotor_hud
+        && ((hostile && kind == ObjectKind::Creature) || bashable_object);
+    if kotor_hud && native_kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
         classic_ctx.0 = ClassicTargetKind::HostileCreature {
@@ -2784,7 +2790,7 @@ fn target(
             target_id,
             sheet,
         };
-    } else if kotor_hud && bashable_object {
+    } else if kotor_hud && native_kotor_hud && bashable_object {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
         let assets = ui.assets.as_ref();
@@ -2858,7 +2864,9 @@ fn target(
     } else {
         classic_ctx.0 = ClassicTargetKind::Cleared;
     }
-    let actions = {
+    let actions = if classic_cols {
+        Vec::new()
+    } else {
         let assets = ui.assets.as_ref();
         let say = |strref: u32| {
             assets

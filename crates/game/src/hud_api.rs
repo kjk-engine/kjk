@@ -143,7 +143,7 @@ pub use crate::pad::{ModActions, PadPresses};
 pub use crate::photo_mode::{PhotoMode, off as photo_mode_off};
 pub use crate::play_view::View as PlayView;
 pub use crate::profile::LoadedProfile;
-pub use crate::report::{ExtraReportParts, register_report_part};
+pub use crate::report::register_report_part;
 pub use crate::scene::Headless;
 pub use crate::scripted_input::ScriptedPointer;
 pub use crate::settings::{ActiveModInputs, ModKeyMap, ModPadMap};
@@ -154,7 +154,7 @@ pub use crate::target_view::{
 };
 pub use crate::ui_sounds::{Heard as UiSoundsHeard, UiSoundsPlayed};
 pub use crate::ui_view::{
-    BuiltinUiLayers, Floated as UiFloated, Stepped as UiStepped, Ui, register_builtin_ui_layer,
+    Floated as UiFloated, HudEventsDispatched, Stepped as UiStepped, Ui, register_builtin_ui_layer,
 };
 pub use crate::view_mods::{
     FrameWorld, FrameWorldArgs, HudEvents, IncomingModNotices, LastSceneCamera, ModCursor,

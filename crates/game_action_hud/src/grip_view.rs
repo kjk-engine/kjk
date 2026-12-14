@@ -26,8 +26,9 @@ use ui::intent::Intent;
 use ui::screens::options::PISTOL_GRIP;
 
 use kjk_game::hud_api::{
-    Actions, Busy, Eyes, KeyAction as Key, OwnSeat, PresentedSnapshot, SceneSwap, SettingsApplied,
-    UiIntents, UiStepped, body_sheet, leader_busy as busy, pistol_grip, set_pistol_grip,
+    Actions, Busy, Eyes, HudEventsDispatched, KeyAction as Key, OwnSeat, PresentedSnapshot,
+    SceneSwap, SettingsApplied, UiIntents, body_sheet, leader_busy as busy, pistol_grip,
+    set_pistol_grip,
 };
 
 use crate::pick_view::{LabelOn, Picking};
@@ -36,7 +37,12 @@ pub struct GripViewPlugin;
 
 impl Plugin for GripViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, switch_grip.after(UiStepped).before(SettingsApplied));
+        app.add_systems(
+            Update,
+            switch_grip
+                .after(HudEventsDispatched)
+                .before(SettingsApplied),
+        );
     }
 }
 

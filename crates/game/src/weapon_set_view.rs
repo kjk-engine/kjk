@@ -21,7 +21,7 @@ pub struct WeaponSetViewPlugin;
 
 impl Plugin for WeaponSetViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, swap.after(crate::ui_view::Stepped));
+        app.add_systems(Update, swap.after(crate::ui_view::HudEventsDispatched));
     }
 }
 

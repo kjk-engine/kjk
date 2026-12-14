@@ -606,8 +606,8 @@ impl Plugin for CombatModesPlugin {
                     cycle_classic_target
                         .after(ModesPublished)
                         .before(crate::view_mods::ViewModsStepped),
-                    send_mode_switches.after(crate::ui_view::Stepped),
-                    send_hud_actions.after(crate::ui_view::Stepped),
+                    send_mode_switches.after(crate::ui_view::HudEventsDispatched),
+                    send_hud_actions.after(crate::ui_view::HudEventsDispatched),
                     read_rig_input.after(crate::ui_view::Stepped),
                 ),
             );
@@ -1692,7 +1692,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             app.update();
 
             let gen1 = *app.world().resource::<ModeGeneration>();
-            let (cols_reset, bar_reset) = (true, true);
             let target_reset = *app.world().resource::<ClassicTarget>() == ClassicTarget::default();
             let latch_reset = !app
                 .world_mut()
@@ -1738,8 +1737,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             sim::probe::check(
                 gen1.mode_changed
                     && !gen1.scene_changed
-                    && cols_reset
-                    && bar_reset
                     && target_reset
                     && latch_reset
                     && hud_ev_reset
@@ -1753,7 +1750,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     && scene_reset
                     && gen_jump.mode_changed,
                 format!(
-                    "gen1={gen1:?} cols={cols_reset} bar={bar_reset} target={target_reset} \
+                    "gen1={gen1:?} target={target_reset} \
                      latch={latch_reset} ev={hud_ev_reset} cursor={cursor_reset} \
                      wheel={wheel_reset} rig={rig_reset} next={gen_next:?} scene={gen_scene:?} \
                      jump={gen_jump:?}"
