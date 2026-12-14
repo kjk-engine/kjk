@@ -562,25 +562,9 @@ A fold of each leaf along its middle, by moving the mesh's vertices, was also co
 
 The engine measures what these settings need on the plant's own shape when the kind is built. For each variant of a mesh, each set of blades and each set of cards, it finds the plant's tallest point and its widest reach from its root. Each vertex then keeps its height and its reach as shares of those, how far along the plant it is, and its way out from the plant's middle. A card that lies on the ground or across the plant takes no shading. Pieces that lie on the ground (`lie = true`) keep their own look. Before, a mesh darkened toward its root by a fixed amount, and a card by `ROOT_KEPT`. The kind's `occlusion` now replaces both.
 
-The cost. Each vertex of a plant's shape grows from 32 to 48 bytes, and each kind from 80 to 144 bytes. Each picture gets a relief texture of the same size, or of half the size for a picture wider than 2,048 texels: about 6 MB with its mip levels for a 1,024-texel plant picture, and about 20 MB for Dxun's sheet of 3,840 texels. The relief is made once, when the area's flora is prepared in the background. Every plant of a kind shares these shapes, so there is one copy per kind and not one per plant. The vertex shader reads one more vector per vertex and passes one more vector to the fragment shader. The fragment shader reads its kind's settings, samples the relief texture once, and does about sixty more arithmetic operations. Nothing is computed per frame on the CPU. A perf server measurement on the MacBook Pro (2026-12-13, 402dxn, the flora file `401dxn.shortb-litter.toml`, 6 rounds of 120 frames per view) found no cost above the noise. remaster/main without the shading is "before".
+The cost. Each vertex of a plant's shape grows from 32 to 48 bytes, and each kind from 80 to 144 bytes. Each picture gets a relief texture of the same size, or of half the size for a picture wider than 2,048 texels: about 6 MB with its mip levels for a 1,024-texel plant picture, and about 20 MB for Dxun's sheet of 3,840 texels. The relief is made once, when the area's flora is prepared in the background. Every plant of a kind shares these shapes, so there is one copy per kind and not one per plant. The vertex shader reads one more vector per vertex and passes one more vector to the fragment shader. The fragment shader reads its kind's settings, samples the relief texture once, and does about sixty more arithmetic operations. Nothing is computed per frame on the CPU.
 
-| View | Before, mean (1% low) | With shading, mean (1% low) | GPU busy, before and with |
-|---|---|---|---|
-| fern-bank-third | 259 fps (108) | 259 fps (111) | 3.78 and 3.66 ms |
-| fern-bank-eye | 215 fps (86) | 219 fps (89) | 4.06 and 4.01 ms |
-| jungle-trail | 192 fps (84) | 192 fps (90) | 4.38 and 4.41 ms |
-| wide | 281 fps (109) | 268 fps (96) | 3.12 and 3.27 ms |
-
-The wide view's difference of 0.18 ms a frame is inside its rounds' spread, from −0.28 to +0.77 ms.
-
-The relief, the sheen and the back were measured the same way (2026-12-13, against the shading without them, commit 12ffc82c6). That run was noisy, because another Studio was open on the same Mac: the main thread's time moved by up to 2 ms from one round to the next. The GPU's busy time is the fair measure here. Its difference per round centres near zero on every view, with medians from −0.13 to +0.16 ms and single rounds from −1.0 to +0.9 ms.
-
-| View | GPU busy, before and with the leaves | Mean fps, before and with (1% low) |
-|---|---|---|
-| fern-bank-third | 4.36 and 4.29 ms | 183 (66) and 210 (88) |
-| fern-bank-eye | 4.35 and 4.56 ms | 161 (60) and 173 (63) |
-| jungle-trail | 4.57 and 4.83 ms | 135 (31) and 158 (64) |
-| wide | 3.36 and 3.52 ms | 178 (33) and 211 (61) |
+The cost has not been measured yet.
 
 ### Fronds and leaves that sway on their own, 2026-12-14
 
@@ -609,16 +593,9 @@ Seven settings tune it. They sit in a table named `sway` on the kind, for exampl
 
 The films of the fix are in `kjk-support/dxun-grass/sway-films`: `side-close-bright.mp4` and `side-bank-bright.mp4` put the old motion and the new one side by side. A second reviewer measured them frame by frame and found none of the old faults and no new one. At the bank spot, a calathea blade keeps its shape within 2.4 pixels on average while it rocks by 9 degrees. On the close fern, the frond's tip travels 1.6 times as far as its inner part.
 
-The cost. Each vertex of a plant's shape grows from 48 to 96 bytes, and each kind from 144 to 176 bytes. Finding the fronds takes a few milliseconds per mesh when the flora is prepared in the background. The vertex shader turns each vertex of a mesh plant in the depth prepass and in the main pass. Nothing is computed per frame on the CPU. A perf server measurement on the MacBook Pro (2026-12-14, area 402dxn, the profile `flora-mods` with the flora file `401dxn.shading.toml`, 6 rounds of 120 frames per view) compared remaster/main without the frond sway (commit 118982b2b, "before") with the frond sway. The screenshots show the flora in both. The test bed's flora is very heavy on this machine: the three views in the fern bank already take more than 200 ms a frame before the sway.
+The cost. Each vertex of a plant's shape grows from 48 to 96 bytes, and each kind from 144 to 176 bytes. Finding the fronds takes a few milliseconds per mesh when the flora is prepared in the background. The vertex shader turns each vertex of a mesh plant in the depth prepass and in the main pass. Nothing is computed per frame on the CPU.
 
-| View | Before, mean fps (1% low) | With fronds, mean fps (1% low) | Mean frame, before and with |
-|---|---|---|---|
-| fern-bank-third | 3.7 (2.2) | 3.5 (2.6) | 264 and 283 ms |
-| fern-bank-eye | 4.9 (3.6) | 4.3 (3.3) | 203 and 228 ms |
-| jungle-trail | 3.8 (2.9) | 3.4 (2.6) | 263 and 290 ms |
-| wide | 23.6 (13.7) | 22.6 (13.3) | 41 and 43 ms |
-
-The frond sway costs 8% to 11% of the frame in the three fern bank views and 3% in the wide view. Its rounds all cost more in the fern bank views, by 1 to 52 ms a frame. The main pass takes 15 to 20 ms more and the depth prepass 7 to 10 ms more. Most of that is likely the larger vertex: the plants have very many vertices, and each one is now read with twice the bytes.
+The cost has not been measured yet.
 
 ## Sources
 
