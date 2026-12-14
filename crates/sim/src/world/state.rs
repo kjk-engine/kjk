@@ -1613,8 +1613,6 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(minds::think, Stage::DecideMinds),
         staged(powers::force, Stage::PreForce),
     ));
-    schedule.add_systems(staged(stances::picks, Stage::PreStances));
-    schedule.add_systems(staged(feat_styles::feat_styles, Stage::PreFeatStyles));
     schedule.add_systems((
         staged(move_actors, Stage::MoveActors),
         staged(remote::flight::fly, Stage::MoveRemoteFlight),
