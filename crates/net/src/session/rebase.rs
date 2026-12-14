@@ -184,9 +184,11 @@ pub(super) fn run(job: Job) -> Option<Done> {
             if let Some(id) = job.own_id
                 && let Some(entity) = world.entity_state(id)
             {
-                let comp_hash = world
-                    .mod_components()
-                    .hash_entity_all_peers(id, &job.predicted_motion_mods);
+                let comp_hash = sim::components::hash_entity_all_peers(
+                    world.mod_components(),
+                    id,
+                    &job.predicted_motion_mods,
+                );
                 history.push((tick, entity, Bolts::of_world(&mut world), comp_hash));
             }
         }

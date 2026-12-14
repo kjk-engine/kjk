@@ -649,9 +649,42 @@ pub fn mirror_staggered(
     }
 }
 
+/// 8-byte BLAKE3 digest over a section's encoded row count and rows.
+pub fn section_digest(size: ComponentSize, rows: &[(SimId, Vec<u8>)]) -> [u8; 8] {
+    let raw = encode_rows(size, rows);
+    let full = blake3::hash(&raw);
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&full.as_bytes()[..8]);
+    out
+}
+
+/// Computes a canonical 64-bit BLAKE3 digest over `entity`'s `AllPeers`
+/// rows belonging to any mod in `mod_ids`. Matches [`hash_entity_sections`]
+/// identically so prediction history and authority snapshots can be compared
+/// in O(1) without allocating a full `Snapshot`.
+pub fn hash_entity_all_peers(
+    tables: &ModComponentTables,
+    entity: SimId,
+    mod_ids: &[String],
+) -> u64 {
+    if mod_ids.is_empty() {
+        return 0;
+    }
+    let mut rows: Vec<(&str, &str, &[u8])> = Vec::new();
+    for (idx, desc) in tables.descriptors().iter().enumerate() {
+        if desc.sync != ComponentSync::AllPeers || !mod_ids.iter().any(|id| id == &desc.mod_id) {
+            continue;
+        }
+        if let Some(bytes) = tables.get(idx, entity) {
+            rows.push((desc.mod_id.as_str(), desc.component_id.as_str(), bytes));
+        }
+    }
+    hash_canonical_entity_rows(&mut rows)
+}
+
 /// Computes a canonical 64-bit BLAKE3 digest over `entity`'s rows in `sections`
-/// belonging to any mod in `mod_ids`. Matches
-/// [`ModComponentTables::hash_entity_all_peers`] byte-for-byte.
+/// belonging to any mod in `mod_ids`. Matches [`hash_entity_all_peers`]
+/// byte-for-byte.
 pub fn hash_entity_sections(
     sections: &[ComponentSection],
     entity: SimId,
@@ -674,6 +707,27 @@ pub fn hash_entity_sections(
         }
     }
     hash_canonical_entity_rows(&mut rows)
+}
+
+fn hash_canonical_entity_rows(rows: &mut [(&str, &str, &[u8])]) -> u64 {
+    if rows.is_empty() {
+        return 0;
+    }
+    rows.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-pred-comp-v1\0");
+    for &(mod_id, comp_id, bytes) in rows.iter() {
+        hasher.update(mod_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(comp_id.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(&(bytes.len() as u32).to_le_bytes());
+        hasher.update(bytes);
+    }
+    let digest = hasher.finalize();
+    let mut out = [0u8; 8];
+    out.copy_from_slice(&digest.as_bytes()[..8]);
+    u64::from_le_bytes(out)
 }
 
 type SectionRowTable<'a> = Vec<Vec<(SimId, &'a [u8])>>;

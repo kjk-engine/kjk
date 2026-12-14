@@ -66,7 +66,8 @@ const FORCE_LEAP_HIT_MS: u16 = 100;
 pub use sim_world::ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED,
     FacingGoalEntry, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
-    NavGoalEntry, WeaponGripStyle, classify_exchange_kind, opt_sim_id,
+    NavGoalEntry, WeaponGripStyle, classify_exchange_kind, creature_model, opt_sim_id,
+    walks_or_runs_motion,
 };
 
 /// Hard cap on active `ForceLeap` arcs stored in snapshots.
@@ -166,14 +167,6 @@ impl ActiveForceLeaps {
     pub fn to_snapshot(&self) -> Vec<ForceLeapArc> {
         self.0.values().copied().collect()
     }
-}
-
-/// Returns true when `object` uses a non-humanoid creature model.
-#[inline]
-pub fn creature_model(object: Option<&Object>) -> bool {
-    object
-        .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
 }
 
 /// Active off-mesh navigation link crossings by actor `SimId.0`, mirrored into
@@ -1674,10 +1667,9 @@ fn stand_for_new_mode(ps: &mut MotionState, fighter: &Fighter) {
 /// blow or a shot meets it, because its walk and run clips do not loop
 /// (`CSWCCreature::AddFireForgetAnimation`).
 pub(crate) fn walks_or_runs(world: &World, entity: Entity) -> bool {
-    world.get::<Player>(entity).is_some_and(|player| {
-        let legs = player.0.legs.anim;
-        legs == Anim::BOTH_WALK1 || motion::is_run(legs)
-    })
+    world
+        .get::<Player>(entity)
+        .is_some_and(|player| walks_or_runs_motion(&player.0))
 }
 
 /// Extracts `WeaponGripStyle` for `entity` in `world` (using effective `Sheet`).

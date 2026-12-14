@@ -47,8 +47,8 @@ pub use components::ModComponentTables;
 pub use ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED,
     FacingGoalEntry, Goal, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
-    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind, opt_sim_id,
-    walks_or_runs_motion,
+    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind,
+    creature_model, opt_sim_id, walks_or_runs_motion,
 };
 pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
 pub use hooks::{
