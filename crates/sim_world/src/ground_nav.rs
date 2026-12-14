@@ -602,3 +602,11 @@ pub fn walks_or_runs_motion(ps: &MotionState) -> bool {
     let legs = ps.legs.anim;
     legs == crate::motion::Anim::BOTH_WALK1 || crate::motion::is_run(legs)
 }
+
+/// Returns true when `object` uses a non-humanoid creature model.
+#[inline]
+pub fn creature_model(object: Option<&crate::object::Object>) -> bool {
+    object
+        .and_then(|o| o.facts.as_deref())
+        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
+}

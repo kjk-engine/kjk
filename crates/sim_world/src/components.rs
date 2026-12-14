@@ -114,15 +114,6 @@ pub fn encode_rows(size: ComponentSize, rows: &[(SimId, Vec<u8>)]) -> Vec<u8> {
     buf.0
 }
 
-/// 8-byte BLAKE3 digest over a section's encoded row count and rows.
-pub fn section_digest(size: ComponentSize, rows: &[(SimId, Vec<u8>)]) -> [u8; 8] {
-    let raw = encode_rows(size, rows);
-    let full = blake3::hash(&raw);
-    let mut out = [0u8; 8];
-    out.copy_from_slice(&full.as_bytes()[..8]);
-    out
-}
-
 type CachedSectionSlot = Option<(u64, Arc<EncodedSection>)>;
 
 /// Interior-mutable cache of per-table `Arc<EncodedSection>` entries keyed by
@@ -620,33 +611,6 @@ impl ModComponentTables {
         }
     }
 
-    /// Computes a canonical 64-bit BLAKE3 digest over `entity`'s `AllPeers`
-    /// rows belonging to any mod in `mod_ids`. Matches `hash_entity_sections`
-    /// identically so prediction history and authority snapshots can be compared
-    /// in O(1) without allocating a full `Snapshot`.
-    pub fn hash_entity_all_peers(&self, entity: SimId, mod_ids: &[String]) -> u64 {
-        if mod_ids.is_empty() {
-            return 0;
-        }
-        let mut rows: Vec<(&str, &str, &[u8])> = Vec::new();
-        for (desc, table) in self.descriptors.iter().zip(&self.tables) {
-            if desc.sync != ComponentSync::AllPeers
-                || table.is_empty()
-                || !mod_ids.iter().any(|id| id == &desc.mod_id)
-            {
-                continue;
-            }
-            if let Ok(pos) = table.binary_search_by_key(&entity, |(id, _)| *id) {
-                rows.push((
-                    desc.mod_id.as_str(),
-                    desc.component_id.as_str(),
-                    table[pos].1.as_slice(),
-                ));
-            }
-        }
-        hash_canonical_entity_rows(&mut rows)
-    }
-
     /// Copies rows of `table_idx` into a reusable `out` scratch buffer for
     /// `ComponentTick`, reusing inner `Vec<u8>` allocations across ticks.
     pub fn copy_rows_for_tick_into(&self, table_idx: usize, out: &mut Vec<ComponentRowMut>) {
@@ -744,27 +708,6 @@ impl ModComponentTables {
     pub fn commit_tick_rows(&mut self, table_idx: usize, mut rows: Vec<ComponentRowMut>) {
         self.commit_tick_rows_slice(table_idx, &mut rows);
     }
-}
-
-pub fn hash_canonical_entity_rows(rows: &mut [(&str, &str, &[u8])]) -> u64 {
-    if rows.is_empty() {
-        return 0;
-    }
-    rows.sort_unstable_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.cmp(b.1)));
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kjk-pred-comp-v1\0");
-    for &(mod_id, comp_id, bytes) in rows.iter() {
-        hasher.update(mod_id.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(comp_id.as_bytes());
-        hasher.update(b"\0");
-        hasher.update(&(bytes.len() as u32).to_le_bytes());
-        hasher.update(bytes);
-    }
-    let digest = hasher.finalize();
-    let mut out = [0u8; 8];
-    out.copy_from_slice(&digest.as_bytes()[..8]);
-    u64::from_le_bytes(out)
 }
 
 impl crate::hooks::ComponentRowReader for ModComponentTables {

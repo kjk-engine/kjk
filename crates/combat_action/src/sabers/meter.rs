@@ -6,8 +6,8 @@ use sim_world::saber::duel::{self as standing, Duel};
 use sim_world::saber::{Move, Style};
 
 pub use sim_world::saber::duel::{
-    can_grab, can_grab_with_rules, can_kick, can_kick_with_rules, change, charged_kick,
-    gain as earn, meter, shift_points, spend, started, started_with_rules,
+    can_grab_with_rules, can_kick, can_kick_with_rules, change, charged_kick, gain as earn, meter,
+    shift_points, spend, started, started_with_rules,
 };
 
 /// Returns remaining Force points in percent of `pool`.

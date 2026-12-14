@@ -783,15 +783,15 @@ fn charging_looks(
     sight: impl Fn(u64) -> Sight,
     count: u64,
     clear_way: bool,
-) -> Vec<(Pacing, Keys)> {
+) -> Result<Vec<(Pacing, Keys)>, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .expect("ActionMind stage plugin registered");
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let mut pace = Pacing::default();
     let id = SimId(1);
-    (0..count)
+    Ok((0..count)
         .map(|look| {
             let now = 1000 + look * 100;
             let mut seen = sight(look);
@@ -822,7 +822,7 @@ fn charging_looks(
             );
             (pace, keys)
         })
-        .collect()
+        .collect())
 }
 
 /// A charge stands still for 600 ms and then runs: seat 0 stands 250 units
@@ -926,7 +926,7 @@ fn charge_mark_clears() -> Result<String, String> {
         },
         5,
         true,
-    );
+    )?;
     let (before, now) = (replaced[2].0, replaced[4].0);
     check(
         charged
@@ -1129,8 +1129,8 @@ fn creature_shots_are_seen() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or("no ActionMind stage plugin registered")?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let fired_at = |rules: &str| -> Result<u64, String> {
         let ticks = gun_scene(rules, 400)?;
         let last = ticks.last().ok_or("no ticks")?;
@@ -1199,8 +1199,8 @@ fn chain_limits() -> Result<String, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or("no ActionMind stage plugin registered")?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let pressed = TIERS.map(|tier| action_mind.chain_limit(tier, true, &rules::DEFAULTS));
     let plain = TIERS.map(|tier| action_mind.chain_limit(tier, false, &rules::DEFAULTS));
     let longest = TIERS.map(longest_chain);
@@ -1223,8 +1223,8 @@ fn longest_chain(tier: Tier) -> Result<u8, String> {
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or("no ActionMind stage plugin registered")?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
     let name = format!("{tier:?}").to_lowercase();
     let start = action_mind.chain_limit(tier, true, &rules::DEFAULTS) - 2;
     let tired = "duel 0 points=5\ntick 100\n".repeat(3);

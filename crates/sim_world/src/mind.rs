@@ -309,88 +309,75 @@ pub trait ActionMind: Send + Sync {
         now: u64,
         book: &::rules::RuleBook,
     );
+}
 
+/// Real-time action-combat AI probe helpers registered by `combat_action` when
+/// compiled with its `probes` feature.
+#[cfg(feature = "probes")]
+pub trait ActionMindProbes: Send + Sync {
     /// Runs the first half of a `Pace` think for trace runners and probes.
-    #[cfg(feature = "probes")]
     fn pace_decide(
         &self,
-        _pace: &mut Pace,
-        _sight: &Sight,
-        _now: u64,
-        _dice: &mut Dice,
-        _clear: &dyn Fn(i8, i8) -> bool,
-        _book: &::rules::RuleBook,
-    ) -> (Way, Reaction) {
-        unimplemented!("ActionMind::pace_decide requires combat_action/probes")
-    }
+        pace: &mut Pace,
+        sight: &Sight,
+        now: u64,
+        dice: &mut Dice,
+        clear: &dyn Fn(i8, i8) -> bool,
+        book: &::rules::RuleBook,
+    ) -> (Way, Reaction);
 
     /// Runs the second half of a `Pace` think for trace runners and probes.
-    #[cfg(feature = "probes")]
     #[allow(clippy::too_many_arguments)]
     fn pace_finish(
         &self,
-        _pace: &mut Pace,
-        _keys: Keys,
-        _sight: &Sight,
-        _reaction: Reaction,
-        _now: u64,
-        _dice: &mut Dice,
-        _clear: &dyn Fn(i8, i8) -> bool,
-        _turn: f32,
-        _from_foe: f32,
-        _book: &::rules::RuleBook,
-    ) -> Keys {
-        unimplemented!("ActionMind::pace_finish requires combat_action/probes")
-    }
+        pace: &mut Pace,
+        keys: Keys,
+        sight: &Sight,
+        reaction: Reaction,
+        now: u64,
+        dice: &mut Dice,
+        clear: &dyn Fn(i8, i8) -> bool,
+        turn: f32,
+        from_foe: f32,
+        book: &::rules::RuleBook,
+    ) -> Keys;
 
     /// Returns true when a deflectable bolt from `shooter` is headed at `at`.
-    #[cfg(feature = "probes")]
     fn bolt_headed_at(
         &self,
-        _missiles: &[Missile],
-        _shooter: SimId,
-        _now: u64,
-        _at: Vec3,
-        _book: &::rules::RuleBook,
-    ) -> bool {
-        unimplemented!("ActionMind::bolt_headed_at requires combat_action/probes")
-    }
+        missiles: &[Missile],
+        shooter: SimId,
+        now: u64,
+        at: Vec3,
+        book: &::rules::RuleBook,
+    ) -> bool;
 
     /// Returns the swing chain limit for `tier` when `pressing` a tired target.
-    #[cfg(feature = "probes")]
-    fn chain_limit(&self, _tier: Tier, _pressing: bool, _book: &::rules::RuleBook) -> u8 {
-        unimplemented!("ActionMind::chain_limit requires combat_action/probes")
-    }
+    fn chain_limit(&self, tier: Tier, pressing: bool, book: &::rules::RuleBook) -> u8;
 
     /// Returns true when a gunner at `(origin, eye_height)` has a clear eye and
     /// muzzle path to `chest`.
-    #[cfg(feature = "probes")]
     #[allow(clippy::too_many_arguments)]
     fn shot_clear(
         &self,
-        _nav: &dyn MindNav,
-        _origin: Vec3,
-        _eye_height: f32,
-        _chest: Vec3,
-        _blaster: Blaster,
-        _pair: bool,
-        _book: &::rules::RuleBook,
-    ) -> bool {
-        unimplemented!("ActionMind::shot_clear requires combat_action/probes")
-    }
+        nav: &dyn MindNav,
+        origin: Vec3,
+        eye_height: f32,
+        chest: Vec3,
+        blaster: Blaster,
+        pair: bool,
+        book: &::rules::RuleBook,
+    ) -> bool;
 
     /// Finds a repositioning combat spot for a gunner at `ps` against `target`.
-    #[cfg(feature = "probes")]
     #[allow(clippy::too_many_arguments)]
     fn spot_for(
         &self,
-        _nav: &dyn MindNav,
-        _ps: &MotionState,
-        _target: &TargetView<'_>,
-        _clear: &dyn Fn(Vec3) -> bool,
-        _others: &[Vec3],
-        _book: &::rules::RuleBook,
-    ) -> Option<Vec3> {
-        unimplemented!("ActionMind::spot_for requires combat_action/probes")
-    }
+        nav: &dyn MindNav,
+        ps: &MotionState,
+        target: &TargetView<'_>,
+        clear: &dyn Fn(Vec3) -> bool,
+        others: &[Vec3],
+        book: &::rules::RuleBook,
+    ) -> Option<Vec3>;
 }

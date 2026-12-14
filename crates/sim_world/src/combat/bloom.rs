@@ -189,7 +189,7 @@ pub fn shot_cone(ps: &MotionState, shooting: &Shooting, blaster: Blaster, now: u
 
 /// [`shot_cone`] reading a live [`rules::RuleBook`].
 #[inline]
-pub fn shot_cone_with_rules(
+fn shot_cone_with_rules(
     ps: &MotionState,
     shooting: &Shooting,
     blaster: Blaster,

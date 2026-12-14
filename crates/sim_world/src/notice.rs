@@ -89,7 +89,6 @@ impl ModNoticeSink {
 
     /// Pushes one mod notice for `seat` (or broadcasts to `0..seat_count` when
     /// `seat` is `None`). Enforces payload, per-mod, and per-seat caps.
-    #[inline]
     pub fn push(
         &mut self,
         seat: Option<Seat>,
