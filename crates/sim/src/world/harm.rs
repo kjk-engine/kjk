@@ -77,7 +77,7 @@ pub(super) fn hurt(
     }
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
-    // Pending grapple finishers (set by `grapples::Step::finish` or a mode
+    // Pending grapple finishers (set by `combat_action::grapples` or a mode
     // switch during a grapple): turn each into the grabber's script hit for
     // the HP the victim has left, and clear the field.
     for (id, .., fighting) in actors.iter_mut() {
@@ -899,7 +899,7 @@ pub(super) fn hurt(
             };
             *weapon = set.weapon_with_rules(*weapon, spawn_level, rulebook);
             // A beast's attack deals the beasts' own damage a round
-            // (`strikes::cadence`), scaled or not.
+            // (`combat_action::strikes`), scaled or not.
             if !strike {
                 *cadence_ms = crate::combat::balance::cadence_with_rules(*cadence_ms, rulebook);
             }

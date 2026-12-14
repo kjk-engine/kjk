@@ -576,7 +576,8 @@ pub fn gun_ready(one_handed: bool) -> Anim {
     }
 }
 
-/// Plays `anim` as a reaction on the torso only or on both parts.
+/// Plays `anim` as a reaction from outside the move (a death, a pain, a shot):
+/// on the torso only, or on both parts, over what plays, held for its length.
 #[inline]
 pub fn react(ps: &mut MotionState, anims: &AnimTable, anim: Anim, torso_only: bool) {
     let animator = Animator {
@@ -595,6 +596,19 @@ pub fn react(ps: &mut MotionState, anims: &AnimTable, anim: Anim, torso_only: bo
         anim,
         play_flags::OVER_ANY | play_flags::HOLD_FULL,
     );
+}
+
+/// Plays `anim` on both parts as a reaction, started over when it already
+/// plays.
+#[inline]
+pub fn react_anew(ps: &mut MotionState, anims: &AnimTable, anim: Anim) {
+    let animator = Animator {
+        table: anims,
+        sent_legs: ps.legs.anim,
+        sent_torso: ps.torso.anim,
+    };
+    let set = play_flags::OVER_ANY | play_flags::HOLD_FULL | play_flags::ANEW;
+    animator.play(ps, Parts::WHOLE, anim, set);
 }
 
 /// Starts `anim` on the torso for a weapon shot unless the character is dead

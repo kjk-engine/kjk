@@ -1,7 +1,18 @@
 //! KOTOR lasting effect data types and state predicates carried on `Fighter`.
 
+use super::fighter::Fighter;
 use super::force::{self, Power, immunity};
 use super::gear;
+use super::items;
+use super::sheet::{Ability, Sheet, flags, type_rows};
+
+/// Damage type rows covered by Energy Resistance.
+pub const RESIST_TYPES: [u8; 4] = [
+    type_rows::COLD,
+    type_rows::ELECTRICAL,
+    type_rows::FIRE,
+    type_rows::SONIC,
+];
 
 /// What a lasting script effect changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -539,14 +550,6 @@ impl Effects {
     }
 }
 
-/// Energy Resistance damage type rows (cold, electrical, fire, sonic).
-pub const RESIST_TYPES: [u8; 4] = [
-    crate::combat::sheet::type_rows::COLD,
-    crate::combat::sheet::type_rows::ELECTRICAL,
-    crate::combat::sheet::type_rows::FIRE,
-    crate::combat::sheet::type_rows::SONIC,
-];
-
 /// Returns the timed toggle slot for `spell` when it matches Speed, Protect,
 /// or Absorb.
 #[inline]
@@ -565,14 +568,14 @@ pub fn toggle_slot(
 
 /// Clears active poison and drained abilities on `fighter`.
 #[inline]
-pub fn remove_poison(fighter: &mut crate::combat::Fighter) {
+pub fn remove_poison(fighter: &mut Fighter) {
     fighter.pack.poison = None;
     fighter.pack.drained = ([0; 6], 0);
 }
 
 /// Removes lasting effect `id` (or all lasting effects when `None`) from
 /// `fighter` at `now`.
-pub fn remove(fighter: &mut crate::combat::Fighter, id: Option<u32>, now: u64) {
+pub fn remove(fighter: &mut Fighter, id: Option<u32>, now: u64) {
     let link = fighter.pack.poison.and_then(|poison| poison.link);
     if id.is_none_or(|id| id == POISON_ID) {
         remove_poison(fighter);
@@ -618,29 +621,23 @@ pub fn running(until: u64, level: u8, now: u64) -> usize {
     }
 }
 
-/// Applies active items, gear, Force buffs, and lasting script effects onto
-/// `sheet` at `now`.
+/// `sheet` with every effect, item, and worn bonus active on `fighter` at
+/// `now` applied and clamped to `gear::Caps`.
 #[inline]
-pub fn sheet_now(
-    sheet: crate::combat::Sheet,
-    fighter: &crate::combat::Fighter,
-    now: u64,
-) -> crate::combat::Sheet {
+pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
     sheet_now_with_rules(sheet, fighter, now, &rules::DEFAULTS)
 }
 
 /// [`sheet_now`] reading a live [`rules::RuleBook`].
 #[inline]
 pub fn sheet_now_with_rules(
-    sheet: crate::combat::Sheet,
-    fighter: &crate::combat::Fighter,
+    sheet: Sheet,
+    fighter: &Fighter,
     now: u64,
     book: &rules::RuleBook,
-) -> crate::combat::Sheet {
-    use crate::combat::sheet::Ability;
-
+) -> Sheet {
     let worn = sheet;
-    let mut sheet = crate::combat::items::affected(sheet, &fighter.pack, now);
+    let mut sheet = items::affected(sheet, &fighter.pack, now);
     wear(&mut sheet);
     let force = &fighter.force;
     let effects = &fighter.effects;
@@ -759,7 +756,7 @@ pub fn sheet_now_with_rules(
         *save = save.saturating_add(saves);
     }
     if effects.sum(Modifies::AssuredHit, now) > 0 {
-        sheet.flags |= crate::combat::sheet::flags::ASSURED_HIT;
+        sheet.flags |= flags::ASSURED_HIT;
     }
     let mastery_abs = sheet.mastery_abilities_with_rules(book);
     for (score, add) in sheet.abilities.iter_mut().zip(mastery_abs) {
@@ -777,7 +774,7 @@ pub fn sheet_now_with_rules(
     sheet
 }
 
-fn wear(sheet: &mut crate::combat::Sheet) {
+fn wear(sheet: &mut Sheet) {
     let gear = &mut sheet.gear;
     let moved = |value: u8, by: i8| (i16::from(value) + i16::from(by)).clamp(0, 255) as u8;
     for (score, by) in sheet.abilities.iter_mut().zip(gear.abilities) {
@@ -800,9 +797,9 @@ fn wear(sheet: &mut crate::combat::Sheet) {
     (gear.defence, gear.dex_cap) = (0, 0);
 }
 
-fn capped(worn: &crate::combat::Sheet, now: &mut crate::combat::Sheet) {
-    let caps = crate::combat::gear::Caps::of(worn);
-    let hold = |cap, was: i32, is: i32| was + crate::combat::gear::Caps::hold(cap, is - was);
+fn capped(worn: &Sheet, now: &mut Sheet) {
+    let caps = gear::Caps::of(worn);
+    let hold = |cap, was: i32, is: i32| was + gear::Caps::hold(cap, is - was);
     for (is, was) in now.abilities.iter_mut().zip(worn.abilities) {
         *is = hold(caps.ability, i32::from(was), i32::from(*is)).clamp(1, 255) as u8;
     }
@@ -813,19 +810,18 @@ fn capped(worn: &crate::combat::Sheet, now: &mut crate::combat::Sheet) {
         *is = hold(caps.save, i32::from(was), i32::from(*is)).clamp(-128, 127) as i8;
     }
     constitution_moved(worn, now);
-    now.attack =
-        crate::combat::gear::Caps::hold(caps.attack, i32::from(now.attack)).clamp(-128, 127) as i8;
+    now.attack = gear::Caps::hold(caps.attack, i32::from(now.attack)).clamp(-128, 127) as i8;
     for weapon in now.weapons.iter_mut().flatten() {
-        let bonus = crate::combat::gear::Caps::hold(caps.damage, i32::from(weapon.damage_bonus));
+        let bonus = gear::Caps::hold(caps.damage, i32::from(weapon.damage_bonus));
         weapon.damage_bonus = bonus.clamp(-128, 127) as i8;
     }
 }
 
-/// Adjusts `now.max_hp` for the change in Constitution modifier relative to `was`.
+/// Adjusts `now.max_hp` from `was.max_hp` by the change in Constitution
+/// modifier times character level, keeping at least 1 HP.
 #[inline]
-pub fn constitution_moved(was: &crate::combat::Sheet, now: &mut crate::combat::Sheet) {
-    let con =
-        |sheet: &crate::combat::Sheet| sheet.modifier(crate::combat::sheet::Ability::Constitution);
+pub fn constitution_moved(was: &Sheet, now: &mut Sheet) {
+    let con = |sheet: &Sheet| sheet.modifier(Ability::Constitution);
     let gained = (con(now) - con(was)) * i32::from(was.level.max(1));
     now.max_hp = (i32::from(was.max_hp) + gained).clamp(1, i32::from(u16::MAX)) as u16;
 }
