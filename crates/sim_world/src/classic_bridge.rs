@@ -189,7 +189,7 @@ pub type HostBodyPair = (Option<SimId>, Option<SimId>);
 pub type PartyMemberPredicate<'a> = &'a dyn Fn(u32) -> bool;
 
 /// Returns `(is_talking, script_queue_len, npc_ai_style)` for one actor.
-pub type ActorSummaryInfoFn = fn(&World, u32, u8, HostBodyPair) -> (bool, u8, i32);
+pub type ActorSummaryInfoFn = fn(&World, u32, u8, HostBodyPair) -> (bool, u16, i32);
 
 /// Returns how many grenade deductions on `item_id` can succeed in one call:
 /// `None` when absent, `Some(None)` when unlimited, `Some(Some(n))` when finite.

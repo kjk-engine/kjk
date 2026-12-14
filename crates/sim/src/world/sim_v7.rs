@@ -3731,7 +3731,7 @@ fn classic_actor_summary_info(
     entity_id: u32,
     driver_seat: u8,
     host_bodies: (Option<SimId>, Option<SimId>),
-) -> (bool, u8, i32) {
+) -> (bool, u16, i32) {
     let state = &world.resource::<super::scripts::Scripts>().state;
     let is_talking = if state.talk.conversations.is_empty() {
         false
@@ -3748,7 +3748,7 @@ fn classic_actor_summary_info(
     let queue_len = state
         .actions
         .get(&entity_id)
-        .map_or(0, |q| q.len().min(usize::from(u8::MAX)) as u8);
+        .map_or(0, |q| q.len().min(usize::from(u16::MAX)) as u16);
     let ai_style = state.party.ai_styles.get(&entity_id).copied().unwrap_or(0);
     (is_talking, queue_len, ai_style)
 }
@@ -3857,7 +3857,7 @@ fn classic_find_consumable(
     let catalog = library.items();
     let state = &world.resource::<super::scripts::Scripts>().state;
 
-    let match_item = |item: &crate::inventory::Item| -> Option<(&str, u16, u16, u16, u8)> {
+    let match_item = |item: &crate::inventory::Item| -> Option<(u16, u16, u16, u8)> {
         if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
             return None;
         }
@@ -3877,13 +3877,7 @@ fn classic_find_consumable(
         if kind_filter != consumable_kind::ALL && kind != kind_filter {
             return None;
         }
-        Some((
-            item.template.as_str(),
-            spell_row,
-            facts.base_item,
-            stack_count,
-            kind,
-        ))
+        Some((spell_row, facts.base_item, stack_count, kind))
     };
 
     let make_entry = |item_id: u32,
@@ -3907,13 +3901,13 @@ fn classic_find_consumable(
 
     if target_item_id != 0 {
         if let Some(item) = state.items.get(&target_item_id)
-            && let Some((template, spell_row, base_item, stack_count, kind)) = match_item(item)
+            && let Some((spell_row, base_item, stack_count, kind)) = match_item(item)
         {
             return (
                 true,
                 Some(make_entry(
                     target_item_id,
-                    template,
+                    item.template.as_str(),
                     spell_row,
                     base_item,
                     stack_count,
@@ -3928,12 +3922,12 @@ fn classic_find_consumable(
     // `state.items` is a `BTreeMap` in ascending `item_id` order, so the first
     // matching entry is always the smallest ID.
     for (&item_id, item) in state.items.iter() {
-        if let Some((template, spell_row, base_item, stack_count, kind)) = match_item(item) {
+        if let Some((spell_row, base_item, stack_count, kind)) = match_item(item) {
             return (
                 true,
                 Some(make_entry(
                     item_id,
-                    template,
+                    item.template.as_str(),
                     spell_row,
                     base_item,
                     stack_count,
