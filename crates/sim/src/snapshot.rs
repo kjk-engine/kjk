@@ -606,7 +606,7 @@ pub struct ObjectState {
     /// damage (`world::objects`); what it had is its data's.
     pub damage: u16,
     /// A trap's state the views need (`trap::DISABLED`,
-    /// `trap::PARTY_SEES`); 0 for the rest.
+    /// `trap::PARTY_SEES`, `trap::HOSTILE`); 0 for the rest.
     pub trap: u8,
     /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
     pub hidden: bool,
@@ -628,11 +628,19 @@ pub struct ObjectState {
 pub mod trap {
     /// Disabled (`SetTrapDisabled`): it springs no more and is not drawn.
     pub const DISABLED: u8 = 1;
-    /// The party detected it, or laid it: drawn for the players, and
-    /// theirs to disarm or recover.
+    /// The party sees it: the party detected or laid it, it is flagged, or
+    /// its faction is the party's or friendly to the party. It is drawn for
+    /// the players, and theirs to recover, and to disarm when it also
+    /// carries `HOSTILE`.
     pub const PARTY_SEES: u8 = 2;
+    /// The party sees the trap, and the trap is hostile to the party
+    /// (`crate::traps::hostile`). The sim judges this by the trap's real
+    /// faction. A mine that a character laid or a script made has the
+    /// faction of its maker, which its template does not hold. The party
+    /// may disarm only a trap with this bit.
+    pub const HOSTILE: u8 = 4;
     /// Every bit there is.
-    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES;
+    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES | HOSTILE;
 }
 
 /// `ObjectState::lock`'s values.
@@ -4604,8 +4612,13 @@ fn decode_entity(
             damage: input.u16()?,
             trap: {
                 let at = input.at();
+                let all = if input.since(crate::since::snapshot::BUG_FIXES_2026_12_11) {
+                    trap::ALL
+                } else {
+                    trap::ALL & !trap::HOSTILE
+                };
                 match input.u8()? {
-                    bits if bits & !trap::ALL == 0 => bits,
+                    bits if bits & !all == 0 => bits,
                     _ => return Err(input.invalid("trap", at)),
                 }
             },
