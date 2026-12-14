@@ -179,6 +179,7 @@ impl Shooting {
         self.aim_step_with_rules(held, msec, &rules::DEFAULTS);
     }
 
+    #[inline]
     pub fn aim_step_with_rules(&mut self, held: bool, msec: u32, book: &rules::RuleBook) {
         let full = Self::aim_full(book);
         let aim = &book.weapons.aim;
