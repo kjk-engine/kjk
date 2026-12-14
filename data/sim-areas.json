@@ -83,6 +83,7 @@
       "world/modes",
       "world/ground_nav",
       "world/sim_v7",
+      "world/cutscene_combat",
       "snapshot",
       "save",
       "replay",

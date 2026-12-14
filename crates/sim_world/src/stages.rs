@@ -232,6 +232,14 @@ pub trait StagePlugin: Send + Sync {
         false
     }
 
+    /// Returns true when this plugin supplies the real-time combat stages
+    /// (`CombatFire`, `CombatSabers`, `CombatStrikes`, `CombatGrapples`,
+    /// `CombatBolts`). When no plugin returns true, `sim` registers its
+    /// lightweight cutscene combat and Classic grenade fallback systems.
+    fn provides_action_combat(&self) -> bool {
+        false
+    }
+
     /// Runs cleanup on `world` when a combat mode switches on or off.
     fn on_mode_switch_cleanup(&self, _world: &mut World) {}
 }
