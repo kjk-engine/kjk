@@ -47,6 +47,7 @@ use collision::{Body, Contents, Extents, UNIT};
 
 use super::firing::{held_with_rules, in_hand_with_rules};
 use super::history::{Fence, History, Stand};
+use super::scene::HeldExt as _;
 use super::{
     Avatar, BODY, Bolt, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet,
     Static, StepReason, Streams, Targets, door_states, faction_of, in_hand, in_party, sheet_of,
@@ -72,42 +73,11 @@ use crate::rng::SimRng;
 use crate::skeleton;
 use crate::snapshot::SimId;
 
-pub(super) use sim_world::SABER;
 /// How far a thrown saber's steering looks along its owner's view (units):
 /// beyond any level's reach.
 const VIEW_REACH: f32 = 4096.0;
 
 pub(super) use sim_world::Blades;
-
-pub(super) trait BladesExt {
-    fn bodies_for<'a>(
-        &'a self,
-        owner: SimId,
-        targets: &'a super::firing::Targets,
-        sides: &'a super::firing::Sides,
-    ) -> impl Iterator<Item = Body> + 'a;
-}
-
-impl BladesExt for Blades {
-    fn bodies_for<'a>(
-        &'a self,
-        owner: SimId,
-        targets: &'a super::firing::Targets,
-        sides: &'a super::firing::Sides,
-    ) -> impl Iterator<Item = Body> + 'a {
-        self.0
-            .iter()
-            .filter(move |&&(id, ..)| {
-                id != owner && targets.meets(owner, id) && sides.meets(owner, id)
-            })
-            .map(|&(id, min, max)| Body {
-                entity: id.0 | BODY | SABER,
-                min: scale(min, UNIT),
-                max: scale(max, UNIT),
-                contents: Contents::BODY,
-            })
-    }
-}
 
 /// A character as the blades see it, copied out for the step and written
 /// back at its end.

@@ -27,14 +27,13 @@ use collision::{Bodies, Body, BoxWorld, CollisionWorld, Contents, Extents, Solid
 use crate::action::{Action, Verb};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
 use crate::combat::fighter::Location;
-use crate::combat::saber::defence::BoltFate;
-use crate::combat::saber::{Change, Kit, Move as SaberMove, Style, grace};
+use crate::combat::saber::{Change, Kit, Move as SaberMove, Style};
 use crate::combat::sheet::{Delivery, flags};
 use crate::combat::{
     Fighter, Missile, Sheath, Sheet, death, effects, force, grenades, items, location, mind, pair,
     specials, weapons,
 };
-use crate::combat::{gear, idle, missiles};
+use crate::combat::{gear, idle};
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::install::InstallError;
 use crate::math::{self, scale};
@@ -173,6 +172,7 @@ pub mod tsl_probes;
 pub mod weapon_set_probes;
 #[cfg(feature = "probes")]
 pub mod workshop_probes;
+use scene::HeldExt as _;
 #[cfg(feature = "probes")]
 pub use scene::probes as scene_probes;
 pub(crate) use scene::seat_bodies;
@@ -612,57 +612,8 @@ fn thrown(
 #[derive(Resource, Default)]
 struct Heals(Vec<(SimId, i32)>);
 
-/// The body of character `id` standing as `player` is (metres): what
-/// shots, blades and uses meet. A body whose model JA's animations pose
-/// is JA's player box; any other is met where its model is drawn (`bulk`,
-/// `module::Bulk`), turned to where it faces, its soles at the box's.
-pub fn body(id: SimId, player: &MotionState, bulk: Option<&Bulk>) -> Body {
-    body_with(id, player, bulk, &rules::DEFAULTS)
-}
-
-pub(crate) fn body_with(
-    id: SimId,
-    player: &MotionState,
-    bulk: Option<&Bulk>,
-    rules: &rules::RuleBook,
-) -> Body {
-    let [x, y, z] = player.origin;
-    let sole_z = rules.movement.body.sole_z;
-    let (min, max) = match bulk {
-        Some(bulk) => bulk.placed(scale([x, y, z + sole_z], UNIT), player.view[1]),
-        None => {
-            let half = rules.movement.body.half_width;
-            (
-                scale([x - half, y - half, z + sole_z], UNIT),
-                scale([x + half, y + half, z + player.maxs_z], UNIT),
-            )
-        }
-    };
-    Body {
-        entity: id.0 | BODY,
-        min,
-        max,
-        contents: Contents::BODY,
-    }
-}
-
-/// Where `facts`' model is drawn, if it is not posed as JA's player
-/// (`body`).
-pub fn bulk_of(facts: Option<&ObjectData>) -> Option<&Bulk> {
-    facts?.body.as_ref()?.bulk.as_ref()
-}
-
-/// A character's personal space (metres), read from its facts. It is the
-/// appearance's `perspace` (`ObjectData::personal_space`). A character with
-/// no such value, or with no facts, has a humanoid's personal space.
-pub fn personal_space_of(facts: Option<&ObjectData>) -> f32 {
-    strikes::humanoid_space(facts.map_or(0.0, |facts| facts.personal_space))
-}
-
-/// `bulk_of` an object's facts.
-fn object_bulk(object: Option<&Object>) -> Option<&Bulk> {
-    bulk_of(object?.facts.as_deref())
-}
+pub use sim_world::{body, bulk_of, personal_space_of};
+pub(crate) use sim_world::{body_with, object_bulk};
 
 /// `creaturespeed.2da`'s `PLAYER` and `DEFAULT` rows, as the level's
 /// library has them (none without one).
@@ -1455,6 +1406,10 @@ impl SimWorld {
             clock.reason = reason;
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
+        self.world.resource_mut::<sim_world::SeatInputs>().set_from(
+            input.iter().map(|(seat, command)| (seat, *command)),
+            input.views(),
+        );
         let has_components = !self
             .world
             .resource::<crate::components::ModComponentTables>()
@@ -1616,11 +1571,9 @@ fn door_states(level: &Level, objects: &Query<&Object>) -> Option<Vec<u8>> {
     level.states(objects.iter().map(|object| (object.index, &object.state)))
 }
 
-/// Whether a character is in the party: a player, or a companion of one
-/// (`combat::ai::Mind::leader`).
-fn in_party(avatar: Option<&Avatar>, fighter: &Fighter) -> bool {
-    avatar.is_some() || fighter.mind.leader.is_some()
-}
+pub(crate) use sim_world::{
+    LEADER_SEAT, acting_body, faction_of, in_party, keyed_by, played, sheet_of, side_of,
+};
 
 /// `in_party` for a snapshot's character: with friendly fire off, the
 /// party's shots and blades pass through each other (`Targets::met_by`).
@@ -1641,10 +1594,6 @@ pub fn bodies_pass(level: &Level, mine: bool, theirs: bool) -> bool {
     mine && theirs && level.friendly_fire == FriendlyFire::Off
 }
 
-/// The seat whose player the party table's leader stands for: KOTOR's
-/// party is the first player's.
-pub(crate) const LEADER_SEAT: Seat = Seat(0);
-
 /// The body of the companion leading the party (`SetPartyLeader`, a
 /// portrait click), which its player controls as KOTOR's does, if one does.
 /// It is seat 0's while it leads: no guest drives it (`drivers::assign`).
@@ -1659,40 +1608,6 @@ pub fn lent(party: &crate::script::party::Party) -> Option<SimId> {
         .filter(|npc| party.has(*npc) && party.switched != Some(*npc))
         .and_then(|npc| party.available.get(&npc)?.object)
         .map(SimId)
-}
-
-/// Whether a seat plays the body `id`, which carries `avatar`. A seat
-/// plays it when a seat's commands act through it (`keyed_by`). Those
-/// bodies are a seat's own character, a companion a seat drives or is
-/// switched to, and the companion leading the party (`lent`).
-///
-/// While a companion leads, the leader's own character is not played. Its
-/// mind plays it. A played body acts as its player does. It shoots along
-/// its crosshair line, its bolts break what a player's bolts break, and
-/// its blows on a placeable count as aimed. Every other body is a creature
-/// its mind plays. The views read the same from a snapshot
-/// (`Snapshot::played`).
-fn played(id: SimId, avatar: Option<&Avatar>, lent: Option<SimId>) -> bool {
-    keyed_by(avatar.map(|avatar| avatar.0), id, lent).is_some()
-}
-
-/// The body seat `seat`'s commands act through: its own (`own`: its
-/// avatar, or the companion it drives), or, for the leader's seat, the
-/// companion leading the party (`lent`).
-pub(crate) fn acting_body(seat: Seat, own: SimId, lent: Option<SimId>) -> SimId {
-    lent.filter(|_| seat == LEADER_SEAT).unwrap_or(own)
-}
-
-/// The seat whose commands act through the body `id`, if a seat's do. This
-/// is `acting_body` read the other way. The companion leading the party
-/// (`lent`) answers to the leader's seat. The leader's own character
-/// answers to no seat while a companion leads. Every other body answers to
-/// the seat it carries (`avatar`), if it carries one.
-pub(crate) fn keyed_by(avatar: Option<Seat>, id: SimId, lent: Option<SimId>) -> Option<Seat> {
-    if lent == Some(id) {
-        return Some(LEADER_SEAT);
-    }
-    avatar.filter(|seat| !(*seat == LEADER_SEAT && lent.is_some()))
 }
 
 /// The host's two bodies as the scripts' `View::host` has them, from the
@@ -1770,38 +1685,6 @@ const PREDICT_NEAR: f32 = 640.0;
 /// How far (units, from above) a body goes in a step before its walk counts
 /// as carrying it (`move_actors`): a tenth of a metre a second at 125 Hz.
 const WALKED: f32 = 0.1 / UNIT / crate::TICK_HZ as f32;
-
-/// A character's sheet: a player's own, or one a creature's equipment
-/// changed; else a creature's from its facts (a commoner's when they could
-/// not be read).
-fn sheet_of(sheet: Option<&PlayerSheet>, object: Option<&Object>) -> Sheet {
-    match (sheet, object) {
-        (Some(sheet), _) => sheet.0,
-        (None, Some(object)) => object
-            .facts
-            .as_ref()
-            .and_then(|facts| facts.sheet)
-            .unwrap_or_else(Sheet::commoner),
-        (None, None) => Sheet::commoner(),
-    }
-}
-
-/// The faction a character fights for: the one a script set
-/// (`ChangeToStandardFaction`, any creature's but the player's own; joining
-/// the party sets the player's), else its sheet's
-/// (a player's sheet is the player's faction).
-fn faction_of(fighter: &Fighter, sheet: &Sheet) -> u8 {
-    fighter.faction.unwrap_or(sheet.faction)
-}
-
-/// A character as `module::relation` reads it.
-fn side_of(id: SimId, avatar: Option<&Avatar>, fighter: &Fighter, sheet: &Sheet) -> Side {
-    Side {
-        id: id.0,
-        faction: faction_of(fighter, sheet),
-        party: in_party(avatar, fighter),
-    }
-}
 
 pub(crate) use crate::combat::COMBAT_MS;
 

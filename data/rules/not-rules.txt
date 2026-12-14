@@ -576,11 +576,11 @@ crates/sim/src/script/dialogue/fixes.rs PERSUADE_STRREF  # talk-table strref tha
 crates/sim/src/script/dialogue/fixes.rs REPLY_PERSUADE  # a reply's index in dan14_cutscene.dlg
 crates/sim/src/script/dialogue/fixes.rs REPLY_SILENT  # a reply's index in dan14_cutscene.dlg
 crates/sim_world/src/combat/force.rs ALL  # enum order for the wire encoding
-crates/sim/src/script/effects.rs GUARD  # animation code space offset, an id
-crates/sim/src/script/effects.rs HURT  # animation code space offset, an id
+crates/sim_world/src/combat/blows.rs GUARD  # animation code space offset, an id
+crates/sim_world/src/combat/blows.rs HURT  # animation code space offset, an id
 crates/sim/src/script/effects.rs MOST  # buffer size (weapondischarge.2da's shot columns)
-crates/sim/src/script/effects.rs ROWS  # animation code space bound, an id
-crates/sim/src/script/effects.rs SWING  # animation code space offset, an id
+crates/sim_world/src/combat/blows.rs ROWS  # animation code space bound, an id
+crates/sim_world/src/combat/blows.rs SWING  # animation code space offset, an id
 crates/sim/src/script/engine.rs AI_HOOKS  # event hooks, a list
 crates/sim/src/script/engine.rs AREA  # iterator kind id
 crates/sim/src/script/engine.rs ATTACKER  # a `last` kind id
@@ -811,8 +811,8 @@ crates/sim/src/world/locks.rs SUCCESS  # a talk table strref
 crates/sim/src/world/locks.rs TAKE_20  # a talk table strref
 crates/sim/src/world/movement.rs SUITED  # a talk table strref
 crates/sim/src/world/movement.rs TOUCH  # the trace's surface epsilon twice over: a move's stopping gap, no rule
-crates/sim/src/world/objects.rs DOOR_BODY  # derived from sim::target's pick volumes
-crates/sim/src/world/objects.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
+crates/sim_world/src/world.rs DOOR_BODY  # derived from sim::target's pick volumes
+crates/sim_world/src/world.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
 crates/sim_world/src/step.rs SABER  # a bit flag on a saber's entity number in bolt traces

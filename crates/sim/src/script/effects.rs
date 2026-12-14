@@ -619,44 +619,8 @@ impl Discharge {
 pub const SHOT_GRACE_MS: u64 = rules::force::routines::SHOT_GRACE_MS;
 
 /// The animations a blow plays on bodies (`Acting::animation`): a kind
-/// plus the `animations.2da` row whose own clip the views draw: the
-/// attacker's swing (`SWING`), its target's answer to a hit (`HURT`) or to
-/// a blow turned aside (`GUARD`), the answer's row the round chose
-/// (`combat::rounds::Table::answer`).
-pub mod blows {
-    /// The attacker's swing.
-    pub const SWING: u16 = 1000;
-    /// Its target struck by it.
-    pub const HURT: u16 = 2000;
-    /// Its target parrying or dodging it.
-    pub const GUARD: u16 = 3000;
-    /// Rows are below this.
-    pub const ROWS: u16 = 1000;
-
-    /// What `animation` plays and its row, if it is one of these.
-    pub fn of(animation: u16) -> Option<(u16, u16)> {
-        let kind = animation / ROWS * ROWS;
-        matches!(kind, SWING | HURT | GUARD).then_some((kind, animation - kind))
-    }
-
-    /// The target of a scene's shot, struck at `now` (its bolt landed, or
-    /// its grace over without it): it plays its answer `row` (`HURT`), as
-    /// a melee blow's target does, unless its own attack plays, the blow
-    /// killed it (it plays its death) or the table gives it none.
-    pub fn struck(target: &mut crate::combat::fighter::Fighter, row: u16, now: u64) {
-        let attacking = target.acting.is_some_and(|acting| {
-            acting.playing(now) && of(acting.animation).is_some_and(|(kind, _)| kind == SWING)
-        });
-        if row < ROWS && !attacking && !target.dead() {
-            target.acting = Some(crate::combat::idle::Acting {
-                animation: HURT + row,
-                since: now,
-                ms: (crate::script::actions::ROUND_MS / 2) as u32,
-                origin: crate::combat::idle::ActingOrigin::Combat,
-            });
-        }
-    }
-}
+/// plus the `animations.2da` row whose own clip the views draw.
+pub use sim_world::combat::blows;
 
 impl Strike {
     /// When its swing begins (sim ms): its hit's moment into the swing

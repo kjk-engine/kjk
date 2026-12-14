@@ -1,7 +1,7 @@
 {
   "edges": {
     "combat -> move_ja": 25,
-    "combat -> world_kotor": 17,
+    "combat -> world_kotor": 16,
     "move_ja -> combat": 7,
     "move_ja -> world_kotor": 3,
     "world_kotor -> combat": 43,
@@ -17,7 +17,6 @@
     "script/dialogue/start.rs",
     "script/dialogue/told.rs",
     "world.rs",
-    "world/bolts.rs",
     "world/firing.rs",
     "world/harm.rs",
     "world/interaction.rs",

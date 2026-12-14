@@ -1,7 +1,6 @@
 //! Weapons fired in the characters' move order, and the targets and sides
 //! a shot meets.
 
-use super::sabers::BladesExt as _;
 use super::*;
 use crate::combat::bloom;
 use crate::input::holds;
@@ -933,166 +932,7 @@ pub(super) fn in_hand_with_rules(
     weapon
 }
 
-/// What shots meet: the living bodies, by entity number, and the same
-/// without the party's. With friendly fire off the party's shots pass
-/// through the party (a delegated decision: in JA a teammate's bolt stops
-/// on a teammate and does nothing, which in co-op only wastes shots and
-/// blocks doorways; KOTOR's attacks never meet allies at all).
-pub(super) struct Targets {
-    all: Vec<Body>,
-    outside: Vec<Body>,
-    /// The party's ids, in order.
-    party: Vec<SimId>,
-    friendly_fire: FriendlyFire,
-}
-
-impl Targets {
-    /// From each actor's id, movement, bulk (`world::body`), life and
-    /// party membership (the players, until companions join, I27).
-    pub(super) fn of<'a>(
-        friendly_fire: FriendlyFire,
-        actors: impl Iterator<Item = (SimId, &'a MotionState, Option<&'a Bulk>, bool, bool)>,
-    ) -> Targets {
-        Targets::of_bodies(
-            friendly_fire,
-            actors.map(|(id, player, bulk, alive, party)| {
-                (id, alive.then(|| body(id, player, bulk)), party)
-            }),
-        )
-    }
-
-    /// From each character's id, body (if alive) and party membership.
-    pub(super) fn of_bodies(
-        friendly_fire: FriendlyFire,
-        actors: impl Iterator<Item = (SimId, Option<Body>, bool)>,
-    ) -> Targets {
-        let mut targets = Targets {
-            all: Vec::new(),
-            outside: Vec::new(),
-            party: Vec::new(),
-            friendly_fire,
-        };
-        for (id, body, party) in actors {
-            if party {
-                targets.party.push(id);
-            }
-            if let Some(body) = body {
-                targets.all.push(body);
-                if !party {
-                    targets.outside.push(body);
-                }
-            }
-        }
-        targets.all.sort_by_key(|body| body.entity);
-        targets.outside.sort_by_key(|body| body.entity);
-        targets.party.sort();
-        targets
-    }
-
-    /// Whether `shooter`'s shots may meet `target`'s body or blade.
-    pub(super) fn meets(&self, shooter: SimId, target: SimId) -> bool {
-        !(self.friendly_fire == FriendlyFire::Off
-            && self.party.binary_search(&shooter).is_ok()
-            && self.party.binary_search(&target).is_ok())
-    }
-
-    /// The bodies `shooter`'s shots meet.
-    pub(super) fn met_by(&self, shooter: SimId) -> &[Body] {
-        if self.friendly_fire == FriendlyFire::Off && self.party.binary_search(&shooter).is_ok() {
-            &self.outside
-        } else {
-            &self.all
-        }
-    }
-}
-
-/// What `shooter`'s shot stops on: `creatures`, hostile lit saber boxes (when
-/// `blades` is given), and, when `player` is true, bashable placeables and
-/// (unless `scripted`) shootable `mines`.
-pub(super) fn shot_targets(
-    creatures: &[Body],
-    blades: Option<&sabers::Blades>,
-    (targets, sides): (&Targets, &Sides),
-    shooter: SimId,
-    (player, scripted): (bool, bool),
-    bashable: &[Body],
-    mines: &[Body],
-) -> Vec<Body> {
-    let mut out = creatures.to_vec();
-    if let Some(blades) = blades {
-        out.extend(blades.bodies_for(shooter, targets, sides));
-    }
-    if player {
-        out.extend(bashable.iter().cloned());
-        if !scripted {
-            out.extend(mines.iter().copied());
-        }
-    }
-    out.sort_by_key(|body| body.entity);
-    out
-}
-
-/// Whom a shot may stop on, as KOTOR's attacks reach the one they are made
-/// at and nobody stands in another's line of fire: its shooter's foes, the
-/// one its shooter's mind attacks, and the party's own when friendly fire
-/// lets `Targets::met_by` keep them. An ally or a neutral between a shooter
-/// and its target lets the bolt by (a Sith grenadier on the Leviathan shot
-/// into a service droid in the way, which no shot may harm, for ever).
-pub(super) struct Sides {
-    /// Each character's side and its mind's target, by id.
-    of: Vec<(Side, Option<SimId>)>,
-    /// The pairs of ids hostile to each other now (`module::relation`, the
-    /// module's table as scripts left it), sorted.
-    foes: Vec<(u32, u32)>,
-}
-
-impl Sides {
-    pub(super) fn of(
-        module: Option<&ModuleData>,
-        adjusted: &crate::module::Adjustments,
-        actors: impl Iterator<Item = (Side, Option<SimId>)>,
-    ) -> Sides {
-        let mut of: Vec<_> = actors.collect();
-        of.sort_by_key(|(side, _)| side.id);
-        let standing = module.map(|module| module.repute.with(adjusted));
-        let foes = of
-            .iter()
-            .flat_map(|(a, _)| of.iter().map(move |(b, _)| (*a, *b)))
-            .filter(|(a, b)| crate::module::relation(standing, *a, *b) == Relation::Hostile)
-            .map(|(a, b)| (a.id, b.id))
-            .collect();
-        Sides { of, foes }
-    }
-
-    pub(super) fn side(&self, id: SimId) -> Option<&(Side, Option<SimId>)> {
-        let at = self
-            .of
-            .binary_search_by_key(&id.0, |(side, _)| side.id)
-            .ok()?;
-        Some(&self.of[at])
-    }
-
-    /// Whether `shooter`'s shots may stop on `target`'s body or blade.
-    pub(super) fn meets(&self, shooter: SimId, target: SimId) -> bool {
-        let Some(&(from, aim)) = self.side(shooter) else {
-            return true;
-        };
-        self.side(target).is_none_or(|&(to, _)| {
-            aim == Some(target)
-                || (from.party && to.party)
-                || self.foes.binary_search(&(from.id, to.id)).is_ok()
-        })
-    }
-
-    /// Of `bodies` (`Targets::met_by`'s), those `shooter`'s shot may stop on.
-    pub(super) fn met(&self, shooter: SimId, bodies: &[Body]) -> Vec<Body> {
-        bodies
-            .iter()
-            .filter(|body| self.meets(shooter, SimId(body.entity & !BODY)))
-            .copied()
-            .collect()
-    }
-}
+pub(super) use sim_world::{Sides, Targets, shot_targets};
 
 /// The bodies other than its own that `shooter`'s shots may stop on in
 /// `world` now, by entity number (`SimId`), as `fire` picks them:
@@ -1153,19 +993,11 @@ pub(super) fn sides_of<'a>(
         ),
     >,
 ) -> Sides {
-    Sides::of(
-        level.module.as_deref(),
+    Sides::of_actors(
+        level.module.as_deref().map(|module| &module.repute),
         &scripts.state.reputation,
-        actors.map(|(id, avatar, object, sheet, fighting)| {
-            let fighter = &fighting.0;
-            (
-                side_of(id, avatar, fighter, &sheet_of(sheet, object)),
-                fighter.target,
-            )
-        }),
+        actors,
     )
 }
 
-/// What a shot stops at: the level and bodies (not the containment's
-/// player clip).
-pub const SHOT: Contents = Contents(Contents::SOLID.0 | Contents::BODY.0);
+pub use sim_world::SHOT;

@@ -70,6 +70,7 @@
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 
+use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Hit, Hits, Id, Object, Player, PlayerSheet, Static, StepReason, held,
     in_party, sheet_of,

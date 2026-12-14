@@ -2,6 +2,7 @@
 
 pub mod ai;
 pub mod bar;
+pub mod blows;
 pub mod damage;
 pub mod effects;
 pub mod fighter;

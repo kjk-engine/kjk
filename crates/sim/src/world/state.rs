@@ -351,6 +351,7 @@ impl SimWorld {
                 .state
                 .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
+        world.insert_resource(combat_level(&level));
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
         let game = world.resource::<Static>().0.game();
@@ -676,6 +677,7 @@ impl SimWorld {
                 &snapshot.spawned,
             );
         if !same_level {
+            *self.world.resource_mut::<sim_world::CombatLevel>() = combat_level(level);
             *self.world.resource_mut::<Static>() = Static(level.clone());
         }
         if !same_combat_modes {
@@ -1161,6 +1163,7 @@ fn populate_resources(
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
     world.insert_resource(super::CheatState(snapshot.cheats));
     world.insert_resource(Inputs::default());
+    world.insert_resource(sim_world::SeatInputs::default());
     world.insert_resource(Bumped::default());
     world.insert_resource(GrenadeHolsterKeys::default());
     world.insert_resource(Driven::default());
@@ -1177,7 +1180,32 @@ fn populate_resources(
     scripts
         .state
         .take_told(snapshot, level.module().map(|module| &**module));
-    world.insert_resource(scene::Held::from_snapshot(snapshot, &scripts.state.party));
+    let scene_held = scene::Held::from_snapshot(snapshot, &scripts.state.party);
+    let mut talk_hold = sim_world::ConversationHold::default();
+    let mut party_leader = sim_world::PartyLeader::default();
+    let mut reputation = sim_world::FactionReputation::default();
+    let mut regard_factions = sim_world::BashableRegard::default();
+    let mut shootable_mines = sim_world::ShootableMines::default();
+    let mut scene_strikes = sim_world::SceneStrikes::default();
+    scene::sync_world_views(
+        &snapshot.talk,
+        scene_held.host,
+        &scripts.state,
+        &mut talk_hold,
+        &mut party_leader,
+        &mut reputation,
+        &mut regard_factions,
+        &mut shootable_mines,
+        &mut scene_strikes,
+    );
+    world.insert_resource(scene_held);
+    world.insert_resource(talk_hold);
+    world.insert_resource(party_leader);
+    world.insert_resource(reputation);
+    world.insert_resource(regard_factions);
+    world.insert_resource(shootable_mines);
+    world.insert_resource(scene_strikes);
+    world.insert_resource(sim_world::Casts::default());
     scripts.told_ai_styles = Some(snapshot.ai_styles.clone());
     world.insert_resource(scripts);
     world.insert_resource(scripts::Opened::default());
@@ -1574,5 +1602,31 @@ fn mod_mirror(
             clock.tick,
             period_ticks,
         );
+    }
+}
+
+/// Builds the immutable `Arc`-backed [`sim_world::CombatLevel`] resource from a
+/// [`Level`] without modifying `world/level.rs`.
+pub(super) fn combat_level(level: &Level) -> sim_world::CombatLevel {
+    sim_world::CombatLevel {
+        collision: Arc::clone(&level.collision),
+        anims: Arc::clone(&level.anims),
+        nav: level.nav.clone(),
+        placed: Arc::clone(&level.placed),
+        friendly_fire: level.friendly_fire,
+        game: level.game(),
+        repute: level.module.as_ref().map(|module| module.repute.clone()),
+        traps: level
+            .module
+            .as_ref()
+            .map_or_else(|| Arc::from([]), |module| Arc::from(&module.traps[..])),
+        styles: Arc::clone(&level.styles),
+        style_unlocks: Arc::clone(&level.style_unlocks),
+        impact_spells: Arc::new(
+            level
+                .scripts
+                .as_ref()
+                .map_or_else(Default::default, |library| library.impact_rows()),
+        ),
     }
 }

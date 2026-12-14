@@ -37,6 +37,7 @@ use std::collections::BTreeMap;
 
 use collision::UNIT;
 
+use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
     grapples, held_with_rules, sheet_of,

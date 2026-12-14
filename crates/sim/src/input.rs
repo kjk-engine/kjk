@@ -76,6 +76,11 @@ impl TickInput {
         self.views.get(&seat).copied().unwrap_or(0)
     }
 
+    /// View lags by seat, lowest first.
+    pub(crate) fn views(&self) -> impl Iterator<Item = (Seat, u16)> + '_ {
+        self.views.iter().map(|(&seat, &ms)| (seat, ms))
+    }
+
     /// Adds `seat`'s action after any it already has this tick.
     pub fn act(&mut self, seat: Seat, action: Action) {
         let at = self.actions.partition_point(|(other, _)| *other <= seat);

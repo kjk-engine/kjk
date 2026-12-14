@@ -1,11 +1,31 @@
 //! Bolts in flight, grenades lobbed and their blasts.
 
-use super::*;
+use bevy_ecs::prelude::*;
+use collision::{Bodies, Body, CollisionWorld as _, Contents, Extents, UNIT};
+use sim_world::combat::blows;
+use sim_world::combat::damage::Source;
+use sim_world::combat::{grenades, missiles, passive};
+use sim_world::saber::grace;
+use sim_world::{
+    Avatar, BODY, BashableRegard, Battering, Blades, Bolt, Casts, Clock, CombatLevel,
+    ConversationHold, FactionReputation, Fighting, Hit, Hits, Id, Missile, Object, ObjectKind,
+    PartyLeader, Placed, Player, PlayerSheet, RuleBookRes, Rules, SABER, SHOT, SceneHeld,
+    SceneStrikes, SeatInputs, Sheet, ShootableMines, ShotTraps, Sides, SpellCast, StepReason,
+    Streams, Targets, in_party, math, object_bodies, object_bulk, object_middle, played, sheet_of,
+    shootable_mine_bodies_with_rules, shot_targets,
+};
+
+use super::sabers;
+use crate::combat::saber::defence::BoltFate;
+use crate::math::scale;
+use crate::snapshot::SimId;
+
+pub(super) use sim_world::Reached;
 
 /// Bolts in id order: each traced from where it was a step ago to where it
 /// is, against the level, the living bodies its owner's shots meet
 /// (`Targets`) but the owner's own, and the tick's saber boxes
-/// (`sabers::Blades`); a body it meets is hit, a wall stops it, and it goes
+/// (`Blades`); a body it meets is hit, a wall stops it, and it goes
 /// unseen when its life is out. A bolt that starts inside something is
 /// traced again where it stands, to learn what it is in (JA's
 /// `G_RunMissile`): a body it is in is hit. On the authority a lightsaber
@@ -15,28 +35,34 @@ use super::*;
 /// grace (`missiles::Held`, C19): turned by a late block, or landing when
 /// the hold ends. A bolt of a body a player controls also meets the
 /// bashable placeables and the mines the party has found
-/// (`traps::shootable`). A mine it meets stops it, and the authority
-/// records the mine in `traps::Shot` for the scripts' step.
+/// (`shootable_mine_bodies_with_rules`). A mine it meets stops it, and the
+/// authority records the mine in `ShotTraps` for the scripts' step.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn fly(
     clock: Res<Clock>,
-    level: Res<Static>,
-    inputs: Res<Inputs>,
-    (blades, rules, scene, talking, rulebook): (
-        Res<sabers::Blades>,
-        Res<super::Rules>,
-        Res<super::scene::Held>,
-        Res<super::Talking>,
-        Res<super::RuleBookRes>,
+    level: Res<CombatLevel>,
+    inputs: Res<SeatInputs>,
+    (blades, rules, scene, talk_hold, rulebook): (
+        Res<Blades>,
+        Res<Rules>,
+        Res<SceneHeld>,
+        Res<ConversationHold>,
+        Res<RuleBookRes>,
+    ),
+    (party_leader, reputation, regard_factions, shootable_mines): (
+        Res<PartyLeader>,
+        Res<FactionReputation>,
+        Res<BashableRegard>,
+        Res<ShootableMines>,
     ),
     mut streams: ResMut<Streams>,
-    (mut hits, mut battering, mut shot): (
+    (mut hits, mut battering, mut shot, mut scene_strikes, mut casts): (
         ResMut<Hits>,
-        ResMut<objects::Battering>,
-        ResMut<traps::Shot>,
+        ResMut<Battering>,
+        ResMut<ShotTraps>,
+        ResMut<SceneStrikes>,
+        ResMut<Casts>,
     ),
-    mut scripts: ResMut<scripts::Scripts>,
-    mut casts: ResMut<scripts::Casts>,
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
     mines: Query<(&Id, &Object, &Placed)>,
@@ -54,10 +80,10 @@ pub(super) fn fly(
     let rulebook = &rulebook.0;
     let now = clock.time_ms;
     let authority = clock.reason != StepReason::Predict;
-    let states = door_states(&level.0, &objects);
-    let shots = sides_of(
-        &level.0,
-        &scripts,
+    let states = level.door_states(objects.iter());
+    let shots = Sides::of_actors(
+        level.repute.as_ref(),
+        &reputation.0,
         actors
             .iter()
             .map(|(id, avatar, object, sheet, _, fighting)| {
@@ -65,7 +91,7 @@ pub(super) fn fly(
             }),
     );
     let targets = Targets::of(
-        level.0.friendly_fire,
+        level.friendly_fire,
         actors
             .iter()
             .map(|(id, avatar, object, _, player, fighting)| {
@@ -87,10 +113,10 @@ pub(super) fn fly(
     let find = |id: SimId| origins.binary_search_by_key(&id, |(own, _)| *own).ok();
     // Whether a seat plays each, in the same order: its bolts break what a
     // player's do, and its blade turns bolts as a player's.
-    let lent = super::lent(&scripts.state.party);
+    let lent = party_leader.0;
     let played: Vec<bool> = actors
         .iter()
-        .map(|(id, avatar, ..)| super::played(id.0, *avatar, lent))
+        .map(|(id, avatar, ..)| played(id.0, *avatar, lent))
         .collect();
     // The living's bodies, what a blast reaches.
     let chests: Vec<Reached> = actors
@@ -102,23 +128,23 @@ pub(super) fn fly(
     // their bodies, as a fist does (a footlocker has no brushes to stop a
     // shot: TSL's prologue's, K1's). A door's brushes stop a shot already;
     // a companion's bolts fly at its foes past them, as before.
-    let bashable = objects::bodies(
+    let regard = sim_world::Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
+    let bashable = object_bodies(
         placed
             .iter()
             .filter(|(_, object)| object.kind == ObjectKind::Placeable),
-        objects::Regard::of(&level.0, &scripts.state),
+        regard,
     );
-    // The mines a player's own bolt sets off (`traps::shootable`): their
-    // boxes (`traps::shot_box`) by id, in id order. Other bolts fly through.
-    let mines =
-        traps::shootable_bodies_with_rules(&level.0, &scripts.state, mines.iter(), rulebook);
+    // The mines a player's own bolt sets off: their boxes by id, in id order.
+    // Other bolts fly through.
+    let mines = shootable_mine_bodies_with_rules(&level, &shootable_mines, mines.iter(), rulebook);
     let mut bolts: Vec<_> = bolts.iter_mut().collect();
     bolts.sort_by_key(|(_, id, _)| id.0);
     for (entity, _, mut bolt) in bolts {
         let bolt = &mut bolt.0;
         if bolt.lob.is_some() {
             let burst = lob(
-                &level.0,
+                &level,
                 states.as_deref(),
                 bolt,
                 &shots.met(bolt.owner, targets.met_by(bolt.owner)),
@@ -131,51 +157,37 @@ pub(super) fn fly(
                 // is cast where it bursts, its script deciding whom it
                 // catches and what it does to them; else the native blast.
                 let row = bolt.lob.map(|lob| lob.row);
-                let scripted = row.filter(|row| {
-                    level
-                        .0
-                        .scripts()
-                        .is_some_and(|library| library.impact(*row).is_some())
-                });
+                let scripted = row.filter(|row| level.has_impact_spell(*row));
                 // What may be bashed is caught by any blast (`objects`), its
                 // body's middle: KOTOR's grenade script asks for creatures
                 // alone.
-                let bashed: Vec<Reached> =
-                    objects::bodies(placed.iter(), objects::Regard::of(&level.0, &scripts.state))
-                        .iter()
-                        .map(|body| {
-                            Reached::point(SimId(body.entity & !BODY), objects::middle(body))
-                        })
-                        .collect();
+                let bashed: Vec<Reached> = object_bodies(placed.iter(), regard)
+                    .iter()
+                    .map(|body| Reached::point(SimId(body.entity & !BODY), object_middle(body)))
+                    .collect();
                 let states = states.as_deref();
                 match scripted {
                     Some(row) if authority => {
-                        casts.0.push(crate::script::Cast {
-                            caster: script_ncs::vm::ObjectId(bolt.owner.0),
+                        casts.0.push(SpellCast {
+                            caster: bolt.owner,
                             row,
                             // A launched shot's target is the body it met
                             // (`k_sup_grenade`'s rockets and darts strike
                             // it); a thrown grenade's, none.
-                            target: struck
-                                .filter(|_| grenades::homing(row))
-                                .map_or(script_ncs::vm::ObjectId::INVALID, |id| {
-                                    script_ncs::vm::ObjectId(id.0)
-                                }),
+                            target: struck.filter(|_| grenades::homing(row)),
                             at: scale(at, UNIT),
-                            caught: caught_by_blast(&level.0, states, &chests, at, rulebook)
+                            caught: caught_by_blast(&level, states, &chests, at, rulebook)
                                 .into_iter()
-                                .map(|(id, _)| script_ncs::vm::ObjectId(id.0))
+                                .map(|(id, _)| id)
                                 .collect(),
-                            rolled: Vec::new(),
                             from_item: true,
-                            area_effect: None,
                         });
-                        blast(&level.0, states, &bashed, bolt, at, &mut hits.0, rulebook);
+                        blast(&level, states, &bashed, bolt, at, &mut hits.0, rulebook);
                     }
                     Some(_) => {}
                     None => {
                         let caught: Vec<Reached> = chests.iter().chain(&bashed).copied().collect();
-                        blast(&level.0, states, &caught, bolt, at, &mut hits.0, rulebook);
+                        blast(&level, states, &caught, bolt, at, &mut hits.0, rulebook);
                     }
                 }
                 commands.entity(entity).despawn();
@@ -198,16 +210,16 @@ pub(super) fn fly(
             let sheet = sheet_of(*sheet, *object);
             let at = bolt.base;
             let saw = avatar.is_some_and(|avatar| {
-                inputs.0.get(avatar.0).is_some()
+                inputs.get(avatar.0).is_some()
                     && grace::saw_before(
                         clock.tick,
-                        inputs.0.view_lag(avatar.0),
+                        inputs.view_lag(avatar.0),
                         clock.msec,
                         hold.tick,
                     )
             });
-            // Its target's rules: JA's in a scene (`saber_rules`).
-            let rules = scene.saber_rules(&talking.0, hold.target, rules.0);
+            // Its target's rules: JA's in a scene (`saber_rules_held`).
+            let rules = scene.saber_rules_held(&talk_hold, hold.target, rules.0);
             let fate = saw
                 .then(|| {
                     sabers::bolt_block_with_rules(
@@ -252,7 +264,7 @@ pub(super) fn fly(
         // player's bolt.
         let creatures = shots.met(bolt.owner, targets.met_by(bolt.owner));
         let player = find(bolt.owner).is_some_and(|at| played[at]);
-        let bodies = firing::shot_targets(
+        let bodies = shot_targets(
             &creatures,
             Some(&blades),
             (&targets, &shots),
@@ -262,7 +274,7 @@ pub(super) fn fly(
             &mines,
         );
         let trace = |to: [f32; 3]| {
-            level.0.with(states.as_deref(), |world| {
+            level.with(states.as_deref(), |world| {
                 Bodies::new(world, &bodies)
                     .skipping(bolt.owner.0 | BODY)
                     .trace(scale(from, UNIT), scale(to, UNIT), &extents, SHOT)
@@ -279,19 +291,13 @@ pub(super) fn fly(
         // A script's shot is the script's: no blade turns it, and it lands
         // only its blow, on its target.
         if bolt.scripted {
-            let body = met
-                .entity
-                .filter(|entity| entity & (BODY | sabers::SABER) == BODY);
+            let body = met.entity.filter(|entity| entity & (BODY | SABER) == BODY);
             if let Some(entity_hit) = body.filter(|_| authority)
-                && let Some((hit, row)) = scripted_hit(
-                    &mut scripts.state.strikes,
-                    bolt,
-                    SimId(entity_hit & !BODY),
-                    at,
-                )
+                && let Some((hit, row)) =
+                    scripted_hit(&mut scene_strikes, bolt, SimId(entity_hit & !BODY), at)
             {
                 if let Some(at_target) = find(hit.target) {
-                    crate::script::effects::blows::struck(&mut actors[at_target].5.0, row, now);
+                    blows::struck(&mut actors[at_target].5.0, row, now);
                 }
                 hits.0.push(hit);
             }
@@ -311,8 +317,8 @@ pub(super) fn fly(
             continue;
         }
         if let Some(entity_hit) = met.entity.filter(|entity| entity & BODY != 0) {
-            let on_blade = entity_hit & sabers::SABER != 0;
-            let target = SimId(entity_hit & !(BODY | sabers::SABER));
+            let on_blade = entity_hit & SABER != 0;
+            let target = SimId(entity_hit & !(BODY | SABER));
             // Under the Advanced rules a bolt no blade turns lands on the
             // body behind it; under JA's a blade that turns nothing stops it.
             let mut lands_through_blade = false;
@@ -324,7 +330,7 @@ pub(super) fn fly(
                 });
                 let (_, avatar, object, sheet, player, fighting) = &mut actors[at_target];
                 let sheet = sheet_of(*sheet, *object);
-                let rules = scene.saber_rules(&talking.0, target, rules.0);
+                let rules = scene.saber_rules_held(&talk_hold, target, rules.0);
                 // A blade whose holder cannot defend itself (stunned, held
                 // or knocked down) stops nothing: the bolt lands on the body
                 // under either rule set.
@@ -375,7 +381,7 @@ pub(super) fn fly(
                 // On the body of a remote player who could block it: held
                 // there for its grace.
                 let wait = avatar.map_or(0, |avatar| {
-                    grace::wait(inputs.0.view_lag(avatar.0), clock.msec)
+                    grace::wait(inputs.view_lag(avatar.0), clock.msec)
                 });
                 if !on_blade
                     && wait > 0
@@ -411,7 +417,7 @@ pub(super) fn fly(
 /// What the shooter with `sheet` takes off the deflection bonus of whoever
 /// tries to turn its `bolt`: its Precise Shot's (`passive::deflect_penalty`).
 fn precise(sheet: Sheet, bolt: &Missile, book: &rules::RuleBook) -> i8 {
-    crate::combat::passive::deflect_penalty_with_rules(&sheet.feats, &bolt.weapon, book)
+    passive::deflect_penalty_with_rules(&sheet.feats, &bolt.weapon, book)
 }
 
 /// `bolt` turned at `at` by `blocker` at `now` (`sabers::bolt_block`'s
@@ -457,15 +463,12 @@ pub(super) fn bolt_hit(bolt: &Missile, target: SimId, at: [f32; 3]) -> Hit {
 /// the row its target answers with; none for anyone else, a miss, or a
 /// blow landed already.
 pub(super) fn scripted_hit(
-    strikes: &mut Vec<crate::script::effects::Strike>,
+    strikes: &mut SceneStrikes,
     bolt: &Missile,
     target: SimId,
     at: [f32; 3],
 ) -> Option<(Hit, u16)> {
-    let index = strikes.iter().position(|strike| {
-        strike.by.0 == bolt.owner.0 && strike.target.0 == target.0 && strike.landed
-    })?;
-    let strike = strikes.remove(index);
+    let strike = strikes.take_landed(bolt.owner, target)?;
     let mut direction = bolt.velocity;
     math::normalize(&mut direction);
     let hit = Hit {
@@ -502,7 +505,7 @@ pub(super) fn bolt_source(bolt: &Missile) -> Source {
 /// homing one, `grenades::homing`, bursts there too), and its fuse's end
 /// bursts it where it is. Where it bursts, if it does, and the body it met.
 pub(super) fn lob(
-    level: &Level,
+    level: &CombatLevel,
     states: Option<&[u8]>,
     bolt: &mut Missile,
     bodies: &[Body],
@@ -560,49 +563,12 @@ pub(super) fn lob(
     (now >= bolt.until_ms).then(|| (bolt.at(now), None))
 }
 
-/// What a blast may reach of one thing (units): its chest, what the blast
-/// must see and pushes away, and the height of its body's bottom. The blast
-/// reaches it when any point straight down from the chest to that bottom is
-/// within the radius. KOTOR's grenade script measures from the burst to a
-/// creature's location on the ground, so a rancor whose chest is 3.8 m up
-/// is caught by a grenade at its feet.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Reached {
-    pub id: SimId,
-    pub chest: [f32; 3],
-    pub bottom: f32,
-}
-
-impl Reached {
-    /// A creature's body (`mind::chest_of`): from its soles, or the bottom
-    /// of its model's box (a hovering droid's), up to its chest.
-    pub fn body(id: SimId, player: &MotionState, bulk: Option<&crate::module::Bulk>) -> Reached {
-        let chest = mind::chest_of(player, bulk);
-        let soles = player.origin[2] + motion::SOLE_Z;
-        let bottom = soles + bulk.map_or(0.0, |bulk| bulk.min[2] / UNIT);
-        Reached {
-            id,
-            chest,
-            bottom: bottom.min(chest[2]),
-        }
-    }
-
-    /// A thing reached at one point (a placeable's middle).
-    pub fn point(id: SimId, at: [f32; 3]) -> Reached {
-        Reached {
-            id,
-            chest: at,
-            bottom: at[2],
-        }
-    }
-}
-
 /// Whom a grenade bursting at `at` (units) reaches: each one in `reached`
 /// within its radius (`Reached`) whose chest it sees with nothing solid
 /// between (the thrower too: the friendly-fire rule decides), and the way
 /// from the burst to its chest.
 pub(super) fn caught_by_blast(
-    level: &Level,
+    level: &CombatLevel,
     states: Option<&[u8]>,
     reached: &[Reached],
     at: [f32; 3],
@@ -610,7 +576,7 @@ pub(super) fn caught_by_blast(
 ) -> Vec<(SimId, [f32; 3])> {
     // From a little above where it lies, so a floor does not hide it.
     let centre = [at[0], at[1], at[2] + 8.0];
-    let radius = book.grenades.blast.radius_m / collision::UNIT;
+    let radius = book.grenades.blast.radius_m / UNIT;
     reached
         .iter()
         .filter_map(
@@ -645,7 +611,7 @@ pub(super) fn caught_by_blast(
 /// A grenade's blast at `at`: a hit on every one `caught_by_blast` finds,
 /// pushing it away from the burst.
 pub(super) fn blast(
-    level: &Level,
+    level: &CombatLevel,
     states: Option<&[u8]>,
     reached: &[Reached],
     bolt: &Missile,

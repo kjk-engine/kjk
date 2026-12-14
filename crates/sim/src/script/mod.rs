@@ -2171,6 +2171,22 @@ impl Library {
             .then_some(name.as_str())
     }
 
+    /// All `spells.2da` rows that have a compiled impact script in this
+    /// library (`CombatLevel::impact_spells`).
+    pub(crate) fn impact_rows(&self) -> std::collections::BTreeSet<u16> {
+        self.talents
+            .impacts
+            .iter()
+            .enumerate()
+            .filter_map(|(row, name)| {
+                self.programs
+                    .contains_key(&key(name))
+                    .then(|| u16::try_from(row).ok())
+                    .flatten()
+            })
+            .collect()
+    }
+
     /// This library with the script `name` added, or put in place of the
     /// one of that name, and in its digest: a script written in the level
     /// editor run where nothing names it yet (`kjk try-script`).

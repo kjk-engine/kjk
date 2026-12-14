@@ -8,6 +8,7 @@
 pub mod bulk;
 pub mod combat;
 pub mod input;
+pub mod level;
 pub mod location;
 pub mod math;
 pub mod motion;
@@ -19,6 +20,7 @@ pub mod stages;
 pub mod stances;
 pub mod step;
 pub mod walk;
+pub mod world;
 
 pub use bulk::Bulk;
 pub use combat::{
@@ -26,6 +28,7 @@ pub use combat::{
     Weapon,
 };
 pub use input::{Command, SEATS, Seat, buttons, holds};
+pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
 pub use motion::{MotionState, Player};
 pub use muzzle::{
@@ -38,6 +41,15 @@ pub use stages::{Phase, Stage, StagePlugin, StageSet};
 pub use step::{
     Avatar, BODY, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps, StepReason,
     Streams, humanoid_space, humanoid_space_with_rules,
+};
+pub use world::{
+    BashableRegard, Casts, ConversationHold, DOOR_BODY, FactionReputation, LEADER_SEAT,
+    PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike, SceneStrikes,
+    SeatInputs, ShootableMines, Sides, SpellCast, Targets, acting_body, attackable,
+    bashable_objects, body, body_with, bulk_of, faction_of, in_party, keyed_by, object_bodies,
+    object_bulk, object_middle, personal_space_of, placeable_bodies, played, sheet_of,
+    shootable_mine_bodies_with_rules, shot_targets, side_of, trap_shootable, trap_shot_box,
+    trap_shot_box_with_rules,
 };
 
 pub(crate) fn write_fixed<T>(
