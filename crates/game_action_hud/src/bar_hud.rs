@@ -7,7 +7,7 @@
 use bevy::prelude::*;
 use kjk_game::hud_api::{
     BAR, BarUse, HudShown, OwnSeat, PAD_BAR, PresentedSnapshot, Prompts, SceneSwap, Ui, UiStepped,
-    body_sheet, described_row, item_icon,
+    body_sheet, described_row, hud_installed, item_icon,
 };
 use sim::combat::{force, items};
 use sim::traps::LaidKit;
@@ -24,6 +24,7 @@ impl Plugin for BarHudPlugin {
         app.add_systems(
             Update,
             show_bar
+                .run_if(hud_installed)
                 .after(HudShown)
                 .before(console::ConsoleQueue)
                 .before(UiStepped),
@@ -362,6 +363,13 @@ fn show_bar(
     mut ui: Option<ResMut<Ui>>,
     mut facts: ResMut<console::DumpFacts>,
 ) {
+    let want_bar = ui
+        .as_deref()
+        .is_some_and(|u| u.vm.hud.is_some() && !ui::screens::hud::classic(&u.vm));
+    let want_facts = facts.wanted();
+    if !want_bar && !want_facts {
+        return;
+    }
     let (Some(presented), Some(own), Some(swap)) = (presented, own, swap) else {
         return;
     };
@@ -372,39 +380,38 @@ fn show_bar(
     let Some(fighter) = entity.fighter else {
         return;
     };
-    let library = swap.level.scripts();
-    let (chosen, counts) = chosen_items(
-        snapshot,
-        (entity.id, &sheet, &fighter),
-        library,
-        picking.as_deref(),
-    );
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
-    let (now, devices) = with_bar(snapshot, own.0, &swap.level, |means, _| {
-        (slots_now(means), means.devices.clone())
-    })
-    .unwrap_or(([SlotNow::default(); sim::combat::bar::SLOTS], Vec::new()));
-    let stock = Stock {
-        chosen: &chosen,
-        mine: mine.as_ref(),
-        devices: &devices,
-    };
-    let shown = if prompts.pad() {
-        PAD_BAR
-    } else {
-        sheet.bar.shown()
-    };
-    let keys = BAR[..shown]
-        .iter()
-        .map(|key| {
-            prompts
-                .bound_label(*key)
-                .unwrap_or(ui::vm::KeyLabel::default())
+    if want_bar && let Some(ui) = ui.as_deref_mut() {
+        let library = swap.level.scripts();
+        let (chosen, counts) = chosen_items(
+            snapshot,
+            (entity.id, &sheet, &fighter),
+            library,
+            picking.as_deref(),
+        );
+        let mine =
+            library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+        let (now, devices) = with_bar(snapshot, own.0, &swap.level, |means, _| {
+            (slots_now(means), means.devices.clone())
         })
-        .collect();
-    if let Some(ui) = ui.as_deref_mut()
-        && ui.vm.hud.is_some()
-    {
+        .unwrap_or(([SlotNow::default(); sim::combat::bar::SLOTS], Vec::new()));
+        let stock = Stock {
+            chosen: &chosen,
+            mine: mine.as_ref(),
+            devices: &devices,
+        };
+        let shown = if prompts.pad() {
+            PAD_BAR
+        } else {
+            sheet.bar.shown()
+        };
+        let keys = BAR[..shown]
+            .iter()
+            .map(|key| {
+                prompts
+                    .bound_label(*key)
+                    .unwrap_or(ui::vm::KeyLabel::default())
+            })
+            .collect();
         let (bar, bar_label) = bar_view(
             ui,
             &sheet,
@@ -424,9 +431,7 @@ fn show_bar(
             hud_view.bar_label = bar_label;
         }
     }
-    if facts.wanted()
-        && let Some(hud_fact) = facts.0.get_mut("hud").and_then(|v| v.as_object_mut())
-    {
+    if want_facts && let Some(hud_fact) = facts.0.get_mut("hud").and_then(|v| v.as_object_mut()) {
         let feats_lit: Vec<String> = sheet
             .bar
             .slots()

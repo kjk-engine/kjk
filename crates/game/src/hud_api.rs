@@ -202,7 +202,7 @@ pub use crate::shell::{
     Bodies as ShellBodies, PUSH_M as SHELL_PUSH_M, ShellMaterial, ShellMeshes, ShellParams,
     follow as follow_shells,
 };
-pub use crate::shots::OwnFire;
+pub use crate::shots::{OwnFire, ReticleInput};
 pub use crate::sim_host::{Controls, InHand, Look, PresentedDoors, player_command, view_ms};
 pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;

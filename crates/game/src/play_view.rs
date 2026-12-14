@@ -3216,9 +3216,25 @@ fn draw(
         // Looking around through the own eyes, the crosshair is gone: the
         // gun still aims where the body faces.
         let looking_around = first.is_some() && free_look;
-        fire.reticle_input = own
-            .filter(|_| !looking_around)
-            .map(|(own, ms)| (*own, ms, fov));
+        fire.reticle_input = own.filter(|_| !looking_around).and_then(|(own, ms)| {
+            let ps = own.player?;
+            let now_ms = ms.max(0.0) as u64;
+            let shooting = own
+                .fighter
+                .filter(|fighter| fighter.alive() && !fighter.weapon_away(now_ms))?
+                .shooting;
+            let blaster = match cast::weapon(own, &objects).delivery {
+                sim::combat::Delivery::Blaster(blaster) => blaster,
+                _ => cast::sheet(own, &objects).hybrid_offhand_blaster()?.1,
+            };
+            Some(crate::shots::ReticleInput {
+                ps,
+                shooting,
+                blaster,
+                now_ms,
+                fov,
+            })
+        });
         fire.reticle = None;
     }
     let shaken = camera_turn(
