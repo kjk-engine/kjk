@@ -112,25 +112,30 @@ pub struct Kind {
 
 /// How the fronds and leaves of a kind drawn as a real mesh move in the
 /// wind. Each frond or leaf is found on the mesh when the kind is built: a
-/// connected part of the mesh that rises from the ground is one frond, and
-/// a part that floats, such as a leaf blade apart from its stem, joins the
-/// part nearest to it. Each frond then sways with its own timing and its
-/// own amount, and bends more toward its tip than at its base. Its leaflets
-/// flutter, more toward the frond's tip and its edges. Cards and blades keep
-/// their old motion and do not read these values.
+/// connected part of the mesh is one frond, and a part that floats, such as
+/// a leaf blade apart from its stem, joins the part nearest to it and turns
+/// with it as one stiff blade. Each frond turns about its own root by small
+/// angles that grow toward its tip, so the plant's crown stays still. It
+/// sways from side to side with its own timing and amount, dips a little in
+/// the gusts, and its tip follows its base a moment later. The whole plant
+/// tilts a little downwind in the gusts. Its leaflets flutter slightly
+/// while a gust blows. Cards and blades keep their old motion and do not
+/// read these values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sway {
-    /// How far the whole plant leans with the wind's gusts, as a share of
-    /// the lean every plant had before: 1 the old lean, 0 none.
+    /// How far the whole plant tilts downwind in a full gust, in radians.
     pub lean: f32,
-    /// How far a frond's tip swings, as a share of the frond's length.
+    /// How far a frond turns from side to side at its tip, in radians.
     pub bend: f32,
-    /// How many times a second a frond swings back and forth.
+    /// How far a frond dips at its tip in a full gust, in radians.
+    pub droop: f32,
+    /// How many times a second a frond sways from side to side.
     pub speed: f32,
     /// How much one frond differs from the next in its amount and speed:
     /// 0 all alike, 1 up to half more or less.
     pub spread: f32,
-    /// How far a leaflet flutters, as a share of the plant's height.
+    /// How far a leaflet's edge flutters in a full gust, as a share of the
+    /// plant's height.
     pub flutter: f32,
     /// How many times a second a leaflet flutters.
     pub flutter_speed: f32,
@@ -139,12 +144,13 @@ pub struct Sway {
 impl Default for Sway {
     fn default() -> Sway {
         Sway {
-            lean: 0.25,
+            lean: 0.04,
             bend: 0.12,
-            speed: 0.45,
+            droop: 0.06,
+            speed: 0.35,
             spread: 1.0,
-            flutter: 0.025,
-            flutter_speed: 2.2,
+            flutter: 0.004,
+            flutter_speed: 1.6,
         }
     }
 }
@@ -156,6 +162,7 @@ impl Default for Sway {
 struct SwayToml {
     lean: Option<f32>,
     bend: Option<f32>,
+    droop: Option<f32>,
     speed: Option<f32>,
     spread: Option<f32>,
     flutter: Option<f32>,
@@ -166,11 +173,12 @@ impl SwayToml {
     /// These values over `under`.
     fn over(self, under: Sway) -> Sway {
         Sway {
-            lean: self.lean.unwrap_or(under.lean).clamp(0.0, 2.0),
-            bend: self.bend.unwrap_or(under.bend).clamp(0.0, 0.6),
+            lean: self.lean.unwrap_or(under.lean).clamp(0.0, 0.5),
+            bend: self.bend.unwrap_or(under.bend).clamp(0.0, 0.5),
+            droop: self.droop.unwrap_or(under.droop).clamp(0.0, 0.5),
             speed: self.speed.unwrap_or(under.speed).clamp(0.0, 4.0),
             spread: self.spread.unwrap_or(under.spread).clamp(0.0, 1.0),
-            flutter: self.flutter.unwrap_or(under.flutter).clamp(0.0, 0.2),
+            flutter: self.flutter.unwrap_or(under.flutter).clamp(0.0, 0.05),
             flutter_speed: self
                 .flutter_speed
                 .unwrap_or(under.flutter_speed)
@@ -989,7 +997,7 @@ clear_m = 2
         let text = FILE
             .replace(
                 "vars = [\"pathy",
-                "sway = { bend = 0.2, flutter = 0.05 }\nvars = [\"pathy",
+                "sway = { bend = 0.2, flutter = 0.03 }\nvars = [\"pathy",
             )
             .replace(
                 "scale = 1.6\n",
@@ -998,7 +1006,7 @@ clear_m = 2
         let f = Flora::parse_for_test(&text, 1.0).unwrap();
         let grass = f.kinds[0].sway;
         assert_eq!(grass.bend, 0.2);
-        assert_eq!(grass.flutter, 0.05);
+        assert_eq!(grass.flutter, 0.03);
         assert_eq!(grass.lean, Sway::default().lean);
         let fern = f.kinds[2].sway;
         assert_eq!(fern.bend, 0.2);

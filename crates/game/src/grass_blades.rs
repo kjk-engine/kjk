@@ -125,11 +125,19 @@ struct ShapeVertex {
     /// A real mesh's own normal, in the template's space (Z up).
     normal: Option<Vec3>,
     /// The frond or leaf of a real mesh it belongs to (`find_fronds`): x a
-    /// number from 0 to 1 that the frond's vertices share, y how far along
-    /// the frond it is (0 its root, 1 its farthest point), z how much it
-    /// flutters (0 to 1), w the frond's length as a share of the plant's
-    /// height. All 0 on cards and blades.
+    /// number from 0 to 1 that the frond's vertices share, y how much of
+    /// the frond's turn it takes (0 at its root, 1 at its tip; 1 on a stiff
+    /// blade, which turns about its stalk), z how much it flutters
+    /// (0 to 1), w how far along the frond it is (0 its root, 1 its
+    /// farthest point). All 0 on cards and blades.
     frond: Vec4,
+    /// The root of its frond, in the same space as `place`.
+    root: Vec3,
+    /// On a stiff blade (a floating part), the point of its stem it hangs
+    /// from, in the same space as `place`, and the share of the frond's
+    /// turn that point takes. The blade then follows that point and rocks
+    /// about it. `None` elsewhere.
+    stalk: Option<(Vec3, f32)>,
 }
 
 /// The shapes a tuft can take and how they are drawn.
@@ -393,6 +401,8 @@ fn carpet_card(angle: f32, out: &mut Vec<ShapeVertex>) {
         top: false,
         normal: None,
         frond: Vec4::ZERO,
+        root: Vec3::ZERO,
+        stalk: None,
     };
     out.extend([
         at(0.0, 0.0),
@@ -423,6 +433,8 @@ fn card(angle: f32, width: f32, rows: usize, bow: f32, lean: f32, out: &mut Vec<
                 top: false,
                 normal: None,
                 frond: Vec4::ZERO,
+                root: Vec3::ZERO,
+                stalk: None,
             };
             (at(-1.0, 0.0), at(1.0, 1.0))
         })
@@ -465,6 +477,8 @@ fn blade(
             top: false,
             normal: None,
             frond: Vec4::ZERO,
+            root: Vec3::ZERO,
+            stalk: None,
         };
         pairs.push((v(-1.0), v(1.0)));
     }
@@ -483,6 +497,8 @@ fn blade(
             top: false,
             normal: None,
             frond: Vec4::ZERO,
+            root: Vec3::ZERO,
+            stalk: None,
         },
     ]);
 }
@@ -500,6 +516,8 @@ fn padded(mut templates: Vec<Vec<ShapeVertex>>) -> (usize, Vec<Vec<ShapeVertex>>
             top: false,
             normal: None,
             frond: Vec4::ZERO,
+            root: Vec3::ZERO,
+            stalk: None,
         });
         template.resize(vertices, last);
     }
@@ -586,6 +604,8 @@ fn clumps(path: &std::path::Path) -> Option<Vec<Vec<ShapeVertex>>> {
                         top: false,
                         normal: None,
                         frond: Vec4::ZERO,
+                        root: Vec3::ZERO,
+                        stalk: None,
                     }
                 })
                 .collect()
@@ -641,6 +661,8 @@ fn top_card(angle: f32, out: &mut Vec<ShapeVertex>) {
         top: true,
         normal: None,
         frond: Vec4::ZERO,
+        root: Vec3::ZERO,
+        stalk: None,
     };
     out.extend([
         at(0.0, 0.0),
@@ -714,6 +736,8 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
                                 top: false,
                                 normal: Some(n.unwrap_or(Vec3::Z)),
                                 frond: Vec4::ZERO,
+                                root: Vec3::ZERO,
+                                stalk: None,
                             },
                             point,
                         ))
@@ -753,11 +777,15 @@ fn mesh_variants(path: &std::path::Path, height: f32, lie: bool) -> Option<Vec<V
 }
 
 /// A part of a plant whose lowest point stands higher than this share of
-/// the plant's height floats: it joins the part nearest to it.
+/// the plant's height floats: it joins the part nearest to it, and turns
+/// with it as one stiff blade.
 const FROND_ROOTED: f32 = 0.12;
 /// A floating part is matched to its neighbour by at most this many of its
 /// points.
 const FROND_PROBES: usize = 96;
+/// A stiff blade (a floating part) flutters this share of what a leaflet
+/// does.
+const FROND_BLADE_FLUTTER: f32 = 0.3;
 /// A frond's middle line is found in this many steps from root to tip.
 const FROND_STEPS: usize = 8;
 
@@ -769,9 +797,11 @@ const FROND_STEPS: usize = 8;
 /// `FROND_ROOTED`), such as a leaf blade apart from its stem, joins the part
 /// nearest to it. A frond's root is its lowest point. How far along it a
 /// vertex is is its distance from the root against the frond's farthest
-/// point. A vertex flutters more toward the tip and the further it is from
-/// the frond's middle line, which follows the frond's points in
-/// `FROND_STEPS` steps from root to tip.
+/// point, and it takes that share of the frond's turn. A floating part is
+/// a stiff blade: it follows the corner it hangs from (its stalk) and rocks
+/// about it as one piece. A vertex flutters the further it is from the frond's middle
+/// line, which follows the frond's points in `FROND_STEPS` steps from root
+/// to tip, and not near the root.
 fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
     let n = template.len().min(ids.len());
     if n < 3 {
@@ -821,6 +851,8 @@ fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
             .map(|&c| template[c].place.z)
             .fold(f32::MAX, f32::min)
     };
+    // Each floating part, and the corner of another part it hangs from.
+    let mut hung: Vec<(Vec<usize>, usize)> = Vec::new();
     for part in parts(&mut parent) {
         if lowest(&part) <= FROND_ROOTED * tallest {
             continue;
@@ -839,6 +871,7 @@ fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
         }
         if let (_, Some(c)) = best {
             join(&mut parent, part[0], c);
+            hung.push((part, c));
         }
     }
     for (number, frond) in parts(&mut parent).into_iter().enumerate() {
@@ -890,12 +923,42 @@ fn find_fronds(template: &mut [ShapeVertex], ids: &[usize]) {
             .iter()
             .map(|&c| {
                 let a = along(c);
-                let flutter = (0.35 + 0.65 * off(c) / widest) * smooth(0.15, 0.9, a);
-                (c, Vec4::new(seed, a, flutter, length))
+                let flutter = off(c) / widest * smooth(0.1, 0.6, a);
+                (c, Vec4::new(seed, a, flutter, a))
             })
             .collect();
         for (c, measure) in measured {
             template[c].frond = measure;
+            template[c].root = root;
+        }
+    }
+    // A floating part is a stiff blade: it follows the point of its stem
+    // it hangs from and rocks about it as one piece, and flutters less. A
+    // part may hang from another floating part: it then hangs from that
+    // part's own stalk, passed on until none changes.
+    for (part, from) in &hung {
+        let stalk = (template[*from].place, template[*from].frond.y);
+        for &c in part {
+            template[c].frond.z *= FROND_BLADE_FLUTTER;
+            template[c].frond.y = 1.0;
+            template[c].stalk = Some(stalk);
+        }
+    }
+    for _ in 0..hung.len() {
+        let mut changed = false;
+        for (part, from) in &hung {
+            let Some(stalk) = template[*from].stalk else {
+                continue;
+            };
+            for &c in part {
+                if template[c].stalk != Some(stalk) {
+                    template[c].stalk = Some(stalk);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
         }
     }
 }
@@ -1580,8 +1643,8 @@ impl Shapes {
                 shading.back_bright,
             ]);
             let sway = k.sway;
-            put(&[sway.lean, sway.bend, sway.speed, sway.spread]);
-            put(&[sway.flutter, sway.flutter_speed, 0.0, 0.0]);
+            put(&[sway.lean, sway.bend, sway.droop, sway.speed]);
+            put(&[sway.spread, sway.flutter, sway.flutter_speed, 0.0]);
         }
         for template in &self.templates {
             let measures = plant_measures(template);
@@ -1608,7 +1671,13 @@ impl Shapes {
                     v.frond.y,
                     v.frond.z,
                     v.frond.w,
+                    v.root.x,
+                    v.root.y,
+                    v.root.z,
+                    0.0,
                 ]);
+                let (stalk, share) = v.stalk.unwrap_or((v.root, -1.0));
+                put(&[stalk.x, stalk.y, stalk.z, share]);
             }
         }
         out
@@ -2602,6 +2671,8 @@ mod tests {
             top: false,
             normal: Some(Vec3::Z),
             frond: Vec4::ZERO,
+            root: Vec3::ZERO,
+            stalk: None,
         };
         // Two thin fronds from the ground, as strips of two triangles, and
         // a leaf that floats just past the second frond's tip.
@@ -2638,18 +2709,16 @@ mod tests {
             "the floating leaf joins the frond under it"
         );
         assert!(plant[..6].iter().all(|v| v.frond.x == first.x));
-        assert!(
-            first.y < 0.01 && plant[2].frond.y > 0.95,
-            "root 0, tip near 1: {first:?}"
-        );
-        assert!(leaf.y > 0.6, "the leaf is far along its frond: {leaf:?}");
+        assert!(first.y < 0.01 && plant[2].frond.y > 0.95, "root 0, tip near 1: {first:?}");
+        assert!(plant[..6].iter().all(|v| v.root == Vec3::ZERO), "the root is the lowest point");
+        let stem_tip = plant[6..12].iter().map(|v| v.frond.y).fold(0.0f32, f32::max);
+        let stalk = plant[12].stalk.expect("the leaf hangs from its stem");
+        assert_eq!(stalk.0, Vec3::new(-0.3, 0.0, 0.6), "it hangs from the stem's tip");
+        assert_eq!(stalk.1, stem_tip, "which takes the stem tip's share of the turn");
+        assert!(plant[12..].iter().all(|v| v.stalk == Some(stalk) && v.frond.y == 1.0));
+        assert!(plant[..12].iter().all(|v| v.stalk.is_none()));
+        assert!(leaf.w > 0.6, "the leaf is far along its frond: {leaf:?}");
         assert!(first.z < 0.01, "the root does not flutter: {first:?}");
-        assert!(
-            plant[2].frond.z > 0.3,
-            "the tip flutters: {:?}",
-            plant[2].frond
-        );
-        assert!(first.w > 1.0, "the frond's length: {first:?}");
     }
 
     #[test]
@@ -2663,6 +2732,8 @@ mod tests {
             top: false,
             normal: None,
             frond: Vec4::ZERO,
+            root: Vec3::ZERO,
+            stalk: None,
         };
         let mut ground = at(0.3, 0.0);
         ground.ground = true;
