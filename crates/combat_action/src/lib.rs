@@ -36,6 +36,10 @@ impl StagePlugin for CombatActionPlugin {
         Some(&motion::ActionMotionDriver)
     }
 
+    fn provides_action_combat(&self) -> bool {
+        true
+    }
+
     fn action_mind(&self) -> Option<&dyn sim_world::ActionMind> {
         Some(&mind::ActionMindDriver)
     }

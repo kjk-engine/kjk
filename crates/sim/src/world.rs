@@ -61,6 +61,7 @@ pub mod containers;
 #[cfg(feature = "probes")]
 pub mod coop_items;
 pub mod coop_talk;
+mod cutscene_combat;
 pub mod drivers;
 use crate::script::dialogue::Told;
 use crate::script::effects::Hold;

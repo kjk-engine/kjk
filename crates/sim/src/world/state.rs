@@ -1582,6 +1582,8 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         }
     }
 
+    let has_action_combat = plugins.iter().any(|plugin| plugin.provides_action_combat());
+
     schedule.configure_sets(StageSet(Stage::PreStances).run_if(modes::combat_action_live));
     schedule.configure_sets(StageSet(Stage::PreFeatStyles).run_if(modes::combat_action_live));
     for stage in [
@@ -1589,9 +1591,11 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         Stage::CombatSabers,
         Stage::CombatStrikes,
         Stage::CombatGrapples,
-        Stage::CombatBolts,
     ] {
         schedule.configure_sets(StageSet(stage).in_set(ActionCombatStages));
+    }
+    if has_action_combat {
+        schedule.configure_sets(StageSet(Stage::CombatBolts).in_set(ActionCombatStages));
     }
 
     schedule.add_systems((
@@ -1654,6 +1658,13 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
 
     for plugin in plugins {
         plugin.register_systems(&mut schedule);
+    }
+
+    if !has_action_combat {
+        schedule.add_systems((
+            staged(super::cutscene_combat::fire, Stage::CombatFire),
+            staged(super::cutscene_combat::fly, Stage::CombatBolts),
+        ));
     }
 
     schedule

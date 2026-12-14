@@ -8,11 +8,9 @@ use sim_world::combat::fighter::keep_out;
 use sim_world::input::{buttons, holds};
 use sim_world::math;
 use sim_world::motion::anim::{self, Parts, is_kata, is_kick, is_leap, is_spin, play_flags};
-use sim_world::motion::{Anim, Arms, Ground, MotionState, MotionStepCtx, gun_ready};
+use sim_world::motion::{Anim, Arms, Ground, MotionStepCtx, gun_ready};
 use sim_world::saber::duel::{self, Turn};
-use sim_world::saber::{
-    Block, Blocked, Change, Getup, Hand, Held, Move as SaberMove, SaberState, Style,
-};
+use sim_world::saber::{Block, Change, Held, Move as SaberMove, Style};
 use sim_world::step::BODY;
 
 use super::Step;
@@ -307,8 +305,8 @@ impl Step<'_, '_> {
     }
 
     /// The weapon step after the move.
-    pub(super) fn weapon_step(&mut self, arms: &mut Arms<'_>) {
-        self.armed_step(arms);
+    pub(super) fn weapon_step(&mut self, arms: &mut Arms<'_>, hands_busy: bool) {
+        self.armed_step(arms, hands_busy);
         self.track_turn(arms);
     }
 
@@ -343,31 +341,13 @@ impl Step<'_, '_> {
         }
     }
 
-    fn armed_step(&mut self, arms: &mut Arms) {
+    fn armed_step(&mut self, arms: &mut Arms, hands_busy: bool) {
         let now = self.time_ms;
-        // A left hand emptied some other way than a change of hands (its
-        // weapon taken off in the equip screen, a script's unequip) gives
-        // the fight back to the right hand. Left out, the right hand's gun
-        // fired from the empty hand: with no shot played and its timer run
-        // down twice a step, both here and by the trigger (issue 356).
-        if arms.fighter.hand == 1 && arms.kit.held(1) == Held::Nothing {
-            arms.fighter.hand = 0;
-        }
         let hand = arms.fighter.hand;
         let held = arms.kit.held(hand);
         let gun = matches!(held, Held::Blaster(_));
 
-        if arms.fighter.force.gripped_by.is_some()
-            && arms.kit.blade(hand).is_some_and(|blade| blade.saber)
-        {
-            arms.fighter.saber.on = false;
-        }
-        // Held only while the blade's step finds it may be
-        // (`saber::duel_block`); never under JA, whose rules may have
-        // replaced a duel mode's since.
-        let state = &mut arms.fighter.saber.duel;
-        state.block_held = false;
-        if arms.fighter.force.hand_out(now) || self.hand_state(arms) {
+        if hands_busy {
             // The keys still count while the hands are busy: a kick or an
             // aimed block wants a fresh press once they are free.
             // Under JA's rules the duel state is never touched.
@@ -923,106 +903,6 @@ impl Step<'_, '_> {
             && state.change == Change::None
             && state.thrown.is_none()
             && ((saber && self.dark(arms)) || self.lowered(arms))
-    }
-
-    /// The knockdown's hand state: lying, getting up, and the weapon raised
-    /// once up. Whether the rest of the weapon step is skipped (still down).
-    fn hand_state(&mut self, arms: &mut Arms) -> bool {
-        let now = self.time_ms;
-        let saber = &mut arms.fighter.saber;
-        match saber.hand {
-            Hand::Knockdown if saber.hand_until >= now => {
-                saber.current_move = NONE;
-                saber.blocking = Block::No;
-                saber.blocked = Blocked::None;
-                saber.change = Change::None;
-                arms.fighter.weapon_wait_ms = 0;
-            }
-            Hand::Knockdown if saber.getup == Getup::Down => {
-                self.get_up(arms);
-                arms.fighter.saber.quicker = false;
-            }
-            Hand::Knockdown | Hand::Risen if saber.hand_until < now => {
-                saber.hand = Hand::Risen;
-            }
-            _ => {}
-        }
-
-        let saber = &mut arms.fighter.saber;
-        match saber.hand {
-            Hand::None => false,
-            Hand::Risen => {
-                saber.change = Change::Raising;
-                saber.hand = Hand::None;
-                arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.raise_ms;
-                false
-            }
-            Hand::Knockdown => {
-                // A grapple finisher's victim lies as the finisher left it:
-                // knocked into `BOTH_KNOCKDOWN2`, or fallen from the third
-                // flight (`combat_action::grapples`).
-                let thrown = matches!(self.ps.legs.anim, BOTH_KNOCKDOWN2 | BOTH_PLAYER_PA_3_FLY);
-                let anim = match saber.getup {
-                    Getup::Down if thrown => self.ps.legs.anim,
-                    Getup::Down => BOTH_KNOCKDOWN1,
-                    Getup::Plain => BOTH_GETUP1,
-                    Getup::Force => BOTH_FORCE_GETUP_B1,
-                    Getup::Quick => BOTH_FORCE_GETUP_B3,
-                };
-                let set = play_flags::OVER_ANY | play_flags::HOLD_FULL;
-                self.0.animator.play(self.0.ps, Parts::UPPER, anim, set);
-                self.0.ps.torso.timer = 1;
-                self.0.animator.play(self.0.ps, Parts::LOWER, anim, set);
-                self.ps.legs.timer = 1;
-                true
-            }
-        }
-    }
-
-    /// Lying past the knockdown: how it gets up, by the keys as they came.
-    /// From jump tier 2 the jump's get-up is the acrobatic one (QUIRKS.md
-    /// Q-0043).
-    fn get_up(&mut self, arms: &mut Arms) {
-        let now = self.time_ms;
-        let keys = self.raw;
-        // Under the Advanced rules a tired player cannot use the Force
-        // get-up or the acrobatic get-up (`rules::duel::meters::TIRED`).
-        // A tired player can still roll away from the ground.
-        let weary = arms.rules.block_points() && arms.keyed && arms.fighter.saber.duel.tired();
-        let knockdown = &self.rules.weapons_in_hand.knockdown;
-        let saber = &mut arms.fighter.saber;
-        let acrobatic = |saber: &mut SaberState, ps: &mut MotionState| {
-            saber.getup = Getup::Quick;
-            saber.hand_until = now + knockdown.force_getup_ms;
-            ps.velocity[2] = knockdown.getup_lift;
-        };
-        if (keys.forward != 0) != (keys.right != 0) {
-            let roll = match (keys.forward, keys.right) {
-                (f, _) if f > 0 => BOTH_GETUP_BROLL_F,
-                (f, _) if f < 0 => BOTH_GETUP_BROLL_B,
-                (_, r) if r > 0 => BOTH_GETUP_BROLL_R,
-                _ => BOTH_GETUP_BROLL_L,
-            };
-            self.0.animator.play(
-                self.0.ps,
-                Parts::WHOLE,
-                roll,
-                play_flags::OVER_ANY | play_flags::HOLD_FULL,
-            );
-            saber.hand = Hand::None;
-        } else if !weary && keys.up != 0 && arms.kit.force_jump > 1 {
-            acrobatic(saber, self.ps);
-        } else if !weary && keys.up != 0 {
-            saber.getup = Getup::Force;
-            saber.hand_until = now + knockdown.force_getup_ms;
-        } else if now - saber.hand_until > knockdown.lie_ms {
-            if saber.quicker {
-                acrobatic(saber, self.ps);
-            } else {
-                saber.getup = Getup::Plain;
-                saber.hand_until = now + knockdown.plain_getup_ms;
-            }
-        }
     }
 
     /// A weapon that is not a blade (a blaster's cadence is `fire`'s): its

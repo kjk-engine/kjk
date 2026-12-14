@@ -1421,3 +1421,6 @@ crates/combat_rtwp_types/src/rows.rs TSL  # bit flag in hud_flags indicating KOT
 crates/combat_rtwp_types/src/rows.rs VERSION  # schema version byte (1) of the rtwp_hud_sync binary layout
 crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a walking script move
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
+crates/sim/src/world/sim_v7.rs WASM_USE_CONSUMABLE_TAG  # fixed Sim ABI v7 input tag (14) for use_consumable forwarded to WASM kjk_on_action
+crates/sim/src/world/sim_v7.rs WASM_USE_CONSUMABLE_FREE  # bit flag in the 14-byte WASM use_consumable payload marking inventory item use
+crates/sim/src/world/sim_v7.rs WASM_USE_CONSUMABLE_LEN  # byte length of the fixed 14-byte WASM use_consumable wire payload

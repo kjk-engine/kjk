@@ -1939,8 +1939,29 @@ pub(super) fn think(
                             action.shoot(
                                 mind, id.0, ps, view, gun, now, clock.msec, &others, &nav, rulebook,
                             )
+                        } else if math::flat_distance(entry.ps.origin, ps.origin) > reach {
+                            let profile = if world_held {
+                                collision::nav::NavProfile::Walkmesh
+                            } else {
+                                collision::nav::NavProfile::JaBox
+                            };
+                            mind.walk_to_with_links(
+                                entry.ps.origin,
+                                rulebook.minds.tasks.replan,
+                                has_links,
+                            )
+                            .command_profile_with_rules(
+                                &level.0,
+                                ps,
+                                now,
+                                &combat_ways,
+                                profile,
+                                rulebook,
+                            )
                         } else {
-                            idle
+                            mind.walker = None;
+                            let (pitch, yaw) = mind::aim(mind::eye(ps), entry.chest());
+                            mind::looking(ps, pitch, yaw)
                         }
                     }
                     _ if paced_fight => {
