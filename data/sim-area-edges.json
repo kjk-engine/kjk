@@ -1,6 +1,6 @@
 {
   "edges": {
-    "combat -> move_ja": 25,
+    "combat -> move_ja": 24,
     "combat -> world_kotor": 16,
     "move_ja -> combat": 7,
     "move_ja -> world_kotor": 3,

@@ -187,7 +187,6 @@ pub(crate) mod traps;
 
 // The world's own parts, each a file of its own so parallel changes meet
 // less, their names taken here as they were before the split.
-mod bolts;
 #[cfg(feature = "probes")]
 pub mod cantina_probes;
 #[cfg(feature = "probes")]
@@ -225,13 +224,14 @@ pub(crate) use movement::*;
 pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
 pub use sim_v7::ModSettings;
+pub use sim_world::bolts;
 pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]
 pub use stages::{
     ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
 };
-use {bolts::*, harm::*, state::*};
 pub use {firing::*, interaction::*, level::*};
+use {harm::*, state::*};
 
 use crate::instance::Instances;
 use crate::snapshot::{

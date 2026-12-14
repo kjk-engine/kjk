@@ -269,3 +269,44 @@ impl Turn {
         }
     }
 }
+
+/// Maximum block points for a character of `level` levels.
+#[inline]
+pub fn cap_with_rules(level: u8, book: &::rules::RuleBook) -> u8 {
+    let most =
+        u32::from(book.duel.sheet.base) + u32::from(book.duel.sheet.per_level) * u32::from(level);
+    most.min(u32::from(book.duel.meters.points_max)) as u8
+}
+
+/// Stamina used by a special move: `percent` of `cap`, rounded down, at least 1.
+#[inline]
+pub fn special_cost(percent: i32, cap: u8) -> i32 {
+    (percent * i32::from(cap) / 100).max(1)
+}
+
+/// Current duel block points on `fighter`.
+#[inline]
+pub fn meter(fighter: &crate::combat::Fighter) -> i32 {
+    i32::from(fighter.saber.duel.points)
+}
+
+/// Shifts `duel.points` by `points`, clamped to `0..=cap`.
+#[inline]
+pub fn shift_points(duel: &mut Duel, points: i32, cap: u8) {
+    duel.points = (i32::from(duel.points) + points).clamp(0, i32::from(cap)) as u8;
+}
+
+/// Deducts positive `points` from `fighter`'s duel bar with upper bound `cap`.
+#[inline]
+pub fn spend(fighter: &mut crate::combat::Fighter, points: i32, cap: u8) {
+    if points <= 0 {
+        return;
+    }
+    shift_points(&mut fighter.saber.duel, -points, cap);
+}
+
+/// Adds non-negative `points` to `fighter`'s duel bar with upper bound `cap`.
+#[inline]
+pub fn earn(fighter: &mut crate::combat::Fighter, points: i32, cap: u8) {
+    shift_points(&mut fighter.saber.duel, points.max(0), cap);
+}

@@ -371,3 +371,84 @@ impl Taken {
         i32::try_from(scaled.max(book.combat.damage.least)).unwrap_or(i32::MAX)
     }
 }
+
+/// Whether `sheet` has a lightsaber in its right hand.
+#[inline]
+fn has_right_saber(sheet: &crate::combat::sheet::Sheet) -> bool {
+    matches!(
+        sheet.weapons[0].map(|weapon| weapon.delivery),
+        Some(Delivery::Saber(_))
+    )
+}
+
+/// Active TSL Form for `sheet`, or 0 when none is active.
+#[inline]
+fn active_form(sheet: &crate::combat::sheet::Sheet) -> u16 {
+    combat_rules::forms::active_realtime(sheet.form, has_right_saber(sheet))
+}
+
+/// The weapon in `hand` of `sheet` with Form, Force Redirection, and passive
+/// feat bonuses applied.
+#[inline]
+pub fn in_hand_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> Weapon {
+    let mut weapon = sheet.held(hand);
+    let form = active_form(sheet);
+    let damage = combat_rules::forms::damage_bonus_with_rules(form, book);
+    if damage != 0 {
+        weapon.damage_bonus = weapon.damage_bonus.saturating_add(damage);
+    }
+    let mult = combat_rules::forms::crit_mult_bonus_with_rules(form, book);
+    if mult != 0 {
+        weapon.crit_mult = weapon.crit_mult.saturating_add(mult);
+    }
+    weapon.crit_threat = combat_rules::forms::apply_weapon_threat_realtime_with_rules(
+        form,
+        weapon.crit_threat,
+        book,
+    );
+    let deflect = combat_rules::forms::deflection_with_rules(form, book)
+        .saturating_add(combat_rules::deflect::force_redirection_bonus_with_rules(
+            &sheet.powers,
+            book,
+        ))
+        .saturating_add(if matches!(weapon.delivery, Delivery::Saber(_)) {
+            crate::combat::passive::deflect_bonus_with_rules(sheet, book)
+        } else {
+            0
+        });
+    weapon.deflect = weapon.deflect.saturating_add(deflect);
+    let aim = crate::combat::passive::hand_attack_with_rules(sheet, hand, book);
+    weapon.attack_bonus = (i32::from(weapon.attack_bonus) + aim).clamp(-128, 127) as i8;
+    weapon
+}
+
+/// The weapon in `hand` of `sheet` for `fighter`, including battle stim damage.
+#[inline]
+pub fn fighter_in_hand_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    fighter: &crate::combat::Fighter,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> Weapon {
+    let mut weapon = in_hand_with_rules(sheet, hand, book);
+    let bonus = match fighter.pack.stim() {
+        Some(crate::combat::items::Stim::Battle { bonus, .. }) => bonus as i8,
+        _ => 0,
+    };
+    weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
+    weapon
+}
+
+/// The weapon in `fighter`'s active hand, including battle stim damage.
+#[inline]
+pub fn held_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    fighter: &crate::combat::Fighter,
+    book: &rules::RuleBook,
+) -> Weapon {
+    fighter_in_hand_with_rules(sheet, fighter, fighter.hand, book)
+}

@@ -5,6 +5,7 @@
 //! the `StagePlugin` contract, and small leaf helpers. It contains no tick
 //! systems, no `Snapshot`, no `Level`, and no `scripts::Scripts`.
 
+pub mod bolts;
 pub mod bulk;
 pub mod combat;
 pub mod input;
@@ -32,7 +33,7 @@ pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
 pub use motion::{MotionState, Player};
 pub use muzzle::{
-    AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim_for, chest, chest_of, crosshair, eye,
+    AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
