@@ -16,6 +16,7 @@ fmt_odyssey.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
 sim_core.workspace = true
+sim_world.workspace = true
 
 # The formats' bumps pending on the branch (build.rs).
 [build-dependencies]

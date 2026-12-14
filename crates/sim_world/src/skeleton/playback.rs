@@ -227,3 +227,14 @@ impl Playback {
         (elapsed >= 0.0 && elapsed < length).then(|| (blend, elapsed / length))
     }
 }
+
+/// An animation as the skeleton's playback takes it.
+#[inline]
+pub fn sequence(info: &crate::motion::AnimInfo) -> Sequence {
+    Sequence {
+        first_frame: info.first_frame,
+        frames: info.frames,
+        frame_lerp: info.frame_lerp,
+        looping: info.looping,
+    }
+}

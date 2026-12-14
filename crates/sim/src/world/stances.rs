@@ -20,25 +20,14 @@ use crate::combat::Fighter;
 use crate::combat::saber::SaberRules;
 use crate::skeleton::StanceSets;
 use crate::snapshot::{Kind, Snapshot, Stash};
-use crate::wire::{DecodeError, Reader, Writer};
+use crate::wire::{DecodeError, Reader};
 
-/// A fighter as the sets' table reads it: its template, its tag, and
-/// whether it is a seat's own character.
-pub(crate) type Named<'a> = (&'a str, &'a str, bool);
-
-/// A seat's own character, which has no template and no tag of its own.
-pub(crate) const SEAT: Named<'static> = ("", "", true);
-
-/// A fighter that is neither a seat's own character nor an object.
-const NOBODY: Named<'static> = ("", "", false);
+pub(crate) use sim_world::stances::{NOBODY, Named, SEAT, write_ids};
 
 /// The stance sets the fighters play: the level's under MDA, and none
 /// under JA's rules or in a level without sets.
 fn playing(rules: SaberRules, level: &Level) -> Option<&StanceSets> {
-    level
-        .anims()
-        .stances()
-        .filter(|sets| rules.stance_sets() && !sets.is_empty())
+    sim_world::stances::playing(rules, level.anims())
 }
 
 /// The first frame the stance sets lend to `level`'s skeleton, which is the
@@ -46,11 +35,7 @@ fn playing(rules: SaberRules, level: &Level) -> Option<&StanceSets> {
 /// frames, or that has no skeleton, has no lent frame, and this is
 /// `i32::MAX`.
 fn first_lent(level: &Level) -> i32 {
-    level
-        .anims()
-        .skeleton()
-        .filter(|skeleton| skeleton.frame_count() > skeleton.own_frame_count())
-        .map_or(i32::MAX, |skeleton| skeleton.own_frame_count() as i32)
+    sim_world::stances::first_lent(level.anims())
 }
 
 /// The first frame past `level`'s skeleton's own frames, which is the
@@ -59,10 +44,7 @@ fn first_lent(level: &Level) -> i32 {
 /// at or past it (`Snapshot::fit_stances`), because a save made with sets
 /// may name lent frames that this level's skeleton lacks.
 pub(crate) fn own_frames(level: &Level) -> i32 {
-    level
-        .anims()
-        .skeleton()
-        .map_or(0, |skeleton| skeleton.own_frame_count() as i32)
+    sim_world::stances::own_frames(level.anims())
 }
 
 /// The stance sets a world under `rules` in `level` plays, each by its name
@@ -70,26 +52,12 @@ pub(crate) fn own_frames(level: &Level) -> i32 {
 /// A recorder without a world names the sets with it, from its start's
 /// rules (`Recorder::new`).
 pub fn played_ids(rules: SaberRules, level: &Level) -> Vec<(String, [u8; 32])> {
-    playing(rules, level).map_or_else(Vec::new, StanceSets::ids)
-}
-
-/// Writes the names and digests of stance sets (`played_ids`), as a save
-/// and a recording carry them: their count in a byte, then each name and
-/// digest. A level holds at most `MAX_SETS` sets, which fits the byte.
-pub(crate) fn write_ids(out: &mut Writer, ids: &[(String, [u8; 32])]) {
-    out.u8(u8::try_from(ids.len()).expect("a level holds at most MAX_SETS stance sets"));
-    for (name, digest) in ids {
-        out.string(name);
-        out.bytes(digest);
-    }
+    sim_world::stances::played_ids(rules, level.anims())
 }
 
 /// Reads what `write_ids` wrote.
 pub(crate) fn read_ids(input: &mut Reader) -> Result<Vec<(String, [u8; 32])>, DecodeError> {
-    let count = input.u8()?;
-    (0..count)
-        .map(|_| Ok((input.string()?, input.array()?)))
-        .collect()
+    sim_world::stances::read_ids(input)
 }
 
 /// Object `index` as the sets' table reads it. An object that play made
@@ -109,8 +77,8 @@ fn object(instances: &Instances, index: u32) -> Named<'_> {
 /// The set a fighter named `who` is made with under `rules` in `level`.
 /// Under MDA in a level with sets it is the fighter's table row's set.
 /// Otherwise it is 0.
-pub(crate) fn made_with(rules: SaberRules, level: &Level, (template, tag, player): Named) -> u8 {
-    playing(rules, level).map_or(0, |sets| sets.row_for(template, tag, player))
+pub(crate) fn made_with(rules: SaberRules, level: &Level, named: Named) -> u8 {
+    sim_world::stances::made_with(rules, level.anims(), named)
 }
 
 /// What `SimWorld::restance` does to one fighter. `sets` holds the sets

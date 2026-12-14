@@ -72,9 +72,7 @@ use crate::rng::SimRng;
 use crate::skeleton;
 use crate::snapshot::SimId;
 
-/// A saber entity's entity number in bolt traces: its holder's body's with
-/// this bit too.
-pub(super) const SABER: u32 = 1 << 30;
+pub(super) use sim_world::SABER;
 /// How far a thrown saber's steering looks along its owner's view (units):
 /// beyond any level's reach.
 const VIEW_REACH: f32 = 4096.0;

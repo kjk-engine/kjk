@@ -98,73 +98,7 @@ impl Fallen {
     }
 }
 
-/// Where a hit landed (JA's hit locations; I23 3.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Location {
-    None = 0,
-    Head,
-    Chest,
-    ChestLeft,
-    ChestRight,
-    Back,
-    BackLeft,
-    BackRight,
-    Waist,
-    ArmLeft,
-    ArmRight,
-    HandLeft,
-    HandRight,
-    LegLeft,
-    LegRight,
-    FootLeft,
-    FootRight,
-}
-
-impl Location {
-    /// Every location, in index order.
-    pub const ALL: [Location; 17] = [
-        Location::None,
-        Location::Head,
-        Location::Chest,
-        Location::ChestLeft,
-        Location::ChestRight,
-        Location::Back,
-        Location::BackLeft,
-        Location::BackRight,
-        Location::Waist,
-        Location::ArmLeft,
-        Location::ArmRight,
-        Location::HandLeft,
-        Location::HandRight,
-        Location::LegLeft,
-        Location::LegRight,
-        Location::FootLeft,
-        Location::FootRight,
-    ];
-
-    /// JA's damage multiplier for the location, in thousandths
-    /// (`rules::combat::location`).
-    pub fn per_mille(self) -> i64 {
-        self.per_mille_with_rules(&rules::DEFAULTS)
-    }
-
-    /// [`Self::per_mille`] reading a live [`rules::RuleBook`].
-    pub fn per_mille_with_rules(self, book: &rules::RuleBook) -> i64 {
-        let location = &book.combat.location;
-        match self {
-            Location::Head => location.head,
-            Location::ArmLeft | Location::ArmRight => location.arm,
-            Location::LegLeft | Location::LegRight => location.leg,
-            Location::HandLeft | Location::HandRight => location.hand,
-            Location::FootLeft | Location::FootRight => location.foot,
-            _ => location.body,
-        }
-    }
-
-    fn from_index(index: u8) -> Option<Location> {
-        Location::ALL.get(usize::from(index)).copied()
-    }
-}
+pub use sim_world::location::Location;
 
 /// How a hit ended (KOTOR's attack results, as `GetLastAttackResult`
 /// reads them; I22 section 8).

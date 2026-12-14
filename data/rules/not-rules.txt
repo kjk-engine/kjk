@@ -133,7 +133,7 @@ crates/sim/src/combat/effects.rs RESIST_TYPES  # damage type rows (type_rows), n
 crates/sim/src/combat/effects.rs SLEEP  # TSL executable's state number
 crates/sim/src/combat/effects.rs STUNNED  # TSL executable's state number
 crates/sim/src/combat/effects.rs WHIRLWIND  # a hold's state number
-crates/sim/src/combat/fighter.rs ALL  # every Location, a list
+crates/sim_world/src/location.rs ALL  # every Location, a list
 crates/sim/src/combat/fighter.rs COUNTS  # a snapshot field's width: the plain punches a punch chain's two bits count
 crates/sim/src/combat/fighter.rs EVENTS  # a snapshot ring's size
 crates/sim/src/combat/fighter.rs FINISHERS  # a table's size: the three finisher clips KOTOR 2 has for each unarmed style (`duel::fists::FINISHER_HIT_MS`)
@@ -211,7 +211,7 @@ crates/sim/src/combat/items.rs ELECTRICAL  # a damageflags bit
 crates/sim/src/combat/items.rs FIRE  # a damageflags bit
 crates/sim/src/combat/items.rs INJECT  # a script constant's number (ANIMATION_FIREFORGET_INJECT)
 crates/sim/src/combat/items.rs REDRAW_BIT  # a bit flag in the snapshot's readied-grenade byte
-crates/sim/src/combat/mind.rs AIM_STEP  # Command::aim's wire step
+crates/sim_world/src/muzzle.rs AIM_STEP  # Command::aim's wire step
 crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (input axes)
 crates/sim/src/combat/pace.rs ALL  # every stage of a charge in wire order, a list (an enum's values)
 crates/sim/src/combat/pace.rs BACK  # an index into Pace::holds
@@ -232,7 +232,7 @@ crates/sim/src/combat/rounds.rs UNARMED  # weapon class number: bare hands
 crates/sim/src/combat/saber/blades.rs SABERS  # the skeleton data's saber names (the host loads them by these)
 crates/sim/src/combat/saber/blades.rs SINGLE  # an index into SABERS
 crates/sim/src/combat/saber/blades.rs STAFF  # an index into SABERS
-crates/sim/src/combat/saber/duel.rs ALL  # every saber rules value in number order, a list (an enum's values)
+crates/sim_world/src/saber/rules.rs ALL  # every saber rules value in number order, a list (an enum's values)
 crates/sim/src/combat/saber/grace.rs HELD  # a buffer size: the held hits' slots, in the snapshot
 crates/sim/src/combat/saber/lock.rs ENDS  # a table of the five ends of a new lock block, in list order (an enum's values)
 crates/sim/src/combat/saber/lock.rs KINDS  # a table of the lock kinds (an enum's values)
@@ -249,11 +249,11 @@ crates/sim/src/combat/saber/duel/exchange.rs PLAIN_BLOCK_COST  # a unit: the fac
 crates/sim/src/combat/saber/duel/shots.rs EDGE_SLACK  # the rounding a bolt exactly on an arc's edge may fall short by, not a rule the game plays by
 crates/sim/src/combat/saber/mod.rs ALL  # a table of the blocked states (an enum's values, wire order)
 crates/sim/src/combat/saber/mod.rs REFLEX  # a save's index
-crates/sim/src/combat/saber/moves.rs ALL  # a table of the quadrants (an enum's values)
-crates/sim/src/combat/saber/moves.rs BROKEN_PARRY_AT  # the quadrants of the broken parries, in move order (the table's enumeration)
-crates/sim/src/combat/saber/moves.rs GUARDS  # the five guard quadrants, in move order (the table's enumeration)
-crates/sim/src/combat/saber/moves.rs RING  # the seven ring quadrants (an enum's values)
-crates/sim/src/combat/saber/moves.rs SWINGS  # the seven swings' quadrants, in move order (the table's enumeration)
+crates/sim_world/src/saber/moves.rs ALL  # a table of the quadrants (an enum's values)
+crates/sim_world/src/saber/moves.rs BROKEN_PARRY_AT  # the quadrants of the broken parries, in move order (the table's enumeration)
+crates/sim_world/src/saber/moves.rs GUARDS  # the five guard quadrants, in move order (the table's enumeration)
+crates/sim_world/src/saber/moves.rs RING  # the seven ring quadrants (an enum's values)
+crates/sim_world/src/saber/moves.rs SWINGS  # the seven swings' quadrants, in move order (the table's enumeration)
 crates/sim/src/combat/saber/sweep.rs CONTACTS  # a buffer size: the bodies a swing keeps count of, in the snapshot
 crates/sim/src/combat/saber/throw.rs FLIGHTS  # a table of the flights (an enum's values, wire order)
 crates/combat_rules/src/rows.rs ALL  # every Ability, a list
@@ -397,32 +397,32 @@ crates/sim/src/flight.rs TICKS  # a chunk kind (format)
 crates/sim/src/flight.rs VERSION  # format version
 crates/sim/src/fog.rs COLUMNS  # the AreaMap grid's width where the ARE gives none (the saves' format)
 crates/sim/src/fog.rs MOST_COLUMNS  # the widest AreaMap grid kept (the saves' format)
-crates/sim/src/input.rs AIM  # bit flag: a held command button
-crates/sim/src/input.rs ALT_ATTACK  # bit flag: a command button
-crates/sim/src/input.rs ATTACK  # bit flag: a command button
-crates/sim/src/input.rs BLOCK  # bit flag: a held command button
-crates/sim/src/input.rs EYES  # bit flag: a held command state (the player looks through the character's eyes)
-crates/sim/src/input.rs FEAT  # bit flag: a held command button
-crates/sim/src/input.rs FORCE_DRAIN  # bit flag: a command button
-crates/sim/src/input.rs FORCE_GRIP  # bit flag: a command button
-crates/sim/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
-crates/sim/src/input.rs FORCE_POWER  # bit flag: a command button
-crates/sim/src/input.rs GRAB  # bit flag: a held command button
-crates/sim/src/input.rs GRENADE  # bit flag: a command button
-crates/sim/src/input.rs KEEP_OUT  # bit flag: a held command button
-crates/sim/src/input.rs KICK  # bit flag: a held command button
-crates/sim/src/input.rs LAUNCHER  # bit flag: a held command button
-crates/sim/src/input.rs LAY_MINE  # bit flag: a command button
-crates/sim/src/input.rs LOWERED  # bit flag: a held command state (the player lowered the weapon)
-crates/sim/src/input.rs MEDPAC  # bit flag: a command button
-crates/sim/src/input.rs SABER_STYLE  # bit flag: a command button
-crates/sim/src/input.rs SEATS  # a wire size: the seats a `Seat` can name
-crates/sim/src/input.rs SHIELD  # bit flag: a command button
-crates/sim/src/input.rs STEALTH  # bit flag: a command button
-crates/sim/src/input.rs STIM  # bit flag: a command button
-crates/sim/src/input.rs USE  # bit flag: a command button
-crates/sim/src/input.rs USE_HELD  # bit flag: a command button
-crates/sim/src/input.rs WALKING  # bit flag: a command button
+crates/sim_world/src/input.rs AIM  # bit flag: a held command button
+crates/sim_world/src/input.rs ALT_ATTACK  # bit flag: a command button
+crates/sim_world/src/input.rs ATTACK  # bit flag: a command button
+crates/sim_world/src/input.rs BLOCK  # bit flag: a held command button
+crates/sim_world/src/input.rs EYES  # bit flag: a held command state (the player looks through the character's eyes)
+crates/sim_world/src/input.rs FEAT  # bit flag: a held command button
+crates/sim_world/src/input.rs FORCE_DRAIN  # bit flag: a command button
+crates/sim_world/src/input.rs FORCE_GRIP  # bit flag: a command button
+crates/sim_world/src/input.rs FORCE_LIGHTNING  # bit flag: a command button
+crates/sim_world/src/input.rs FORCE_POWER  # bit flag: a command button
+crates/sim_world/src/input.rs GRAB  # bit flag: a held command button
+crates/sim_world/src/input.rs GRENADE  # bit flag: a command button
+crates/sim_world/src/input.rs KEEP_OUT  # bit flag: a held command button
+crates/sim_world/src/input.rs KICK  # bit flag: a held command button
+crates/sim_world/src/input.rs LAUNCHER  # bit flag: a held command button
+crates/sim_world/src/input.rs LAY_MINE  # bit flag: a command button
+crates/sim_world/src/input.rs LOWERED  # bit flag: a held command state (the player lowered the weapon)
+crates/sim_world/src/input.rs MEDPAC  # bit flag: a command button
+crates/sim_world/src/input.rs SABER_STYLE  # bit flag: a command button
+crates/sim_world/src/input.rs SEATS  # a wire size: the seats a `Seat` can name
+crates/sim_world/src/input.rs SHIELD  # bit flag: a command button
+crates/sim_world/src/input.rs STEALTH  # bit flag: a command button
+crates/sim_world/src/input.rs STIM  # bit flag: a command button
+crates/sim_world/src/input.rs USE  # bit flag: a command button
+crates/sim_world/src/input.rs USE_HELD  # bit flag: a command button
+crates/sim_world/src/input.rs WALKING  # bit flag: a command button
 crates/sim/src/install.rs APART  # arrival placement: the spacing of players' candidate spots
 crates/sim/src/install.rs ARRIVAL_SEARCH_M  # arrival placement: the walkmesh search's depth
 crates/sim/src/install.rs COMPONENT_DIGESTS_SINCE  # format version threshold: install version that added component digests
@@ -489,34 +489,34 @@ crates/sim/src/minigame/rules.rs ENEMIES  # bit flag: a bullet's targets
 crates/sim/src/minigame/rules.rs PLAYER  # bit flag: a bullet's targets
 crates/sim/src/module.rs ALL  # every ObjectKind, an enum's list
 crates/sim/src/module.rs QUARTER_TURN  # geometry: from a model's turn to the way its +Y points
-crates/sim/src/motion/anim.rs ANEW  # bit flag: how an animation is set
-crates/sim/src/motion/anim.rs HOLD_FULL  # bit flag: how an animation is set
-crates/sim/src/motion/anim.rs HOLD_MOVE  # bit flag: how an animation is set
-crates/sim/src/motion/anim.rs LEFT  # a naming table: the left side's quadrant codes and heights in transition names
-crates/sim/src/motion/anim.rs OVER_ANY  # bit flag: how an animation is set
-crates/sim/src/motion/anim.rs RIGHT  # a naming table: the right side's quadrant codes and heights in transition names
-crates/sim/src/motion/anim.rs WHEN_FREE  # bit flag: how an animation is set
-crates/sim/src/motion/mod.rs CARRIED  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs DEAD  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs DUCKED  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs FALL  # bit flag: a step's events
-crates/sim/src/motion/mod.rs JUMP  # bit flag: a step's events
-crates/sim/src/motion/mod.rs JUMPED_BACK  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs JUMP_PRESSED  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs KNOCKBACK_HOLD  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs LAND  # bit flag: a step's events
-crates/sim/src/motion/mod.rs LAND_HOLD  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs NO_POWER  # bit flag: a step's events
+crates/sim_world/src/motion/anim.rs ANEW  # bit flag: how an animation is set
+crates/sim_world/src/motion/anim.rs HOLD_FULL  # bit flag: how an animation is set
+crates/sim_world/src/motion/anim.rs HOLD_MOVE  # bit flag: how an animation is set
+crates/sim_world/src/motion/anim.rs LEFT  # a naming table: the left side's quadrant codes and heights in transition names
+crates/sim_world/src/motion/anim.rs OVER_ANY  # bit flag: how an animation is set
+crates/sim_world/src/motion/anim.rs RIGHT  # a naming table: the right side's quadrant codes and heights in transition names
+crates/sim_world/src/motion/anim.rs WHEN_FREE  # bit flag: how an animation is set
+crates/sim_world/src/motion.rs CARRIED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs DEAD  # bit flag: motion_flags
+crates/sim_world/src/motion.rs DUCKED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs FALL  # bit flag: a step's events
+crates/sim_world/src/motion.rs JUMP  # bit flag: a step's events
+crates/sim_world/src/motion.rs JUMPED_BACK  # bit flag: motion_flags
+crates/sim_world/src/motion.rs JUMP_PRESSED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs KNOCKBACK_HOLD  # bit flag: motion_flags
+crates/sim_world/src/motion.rs LAND  # bit flag: a step's events
+crates/sim_world/src/motion.rs LAND_HOLD  # bit flag: motion_flags
+crates/sim_world/src/motion.rs NO_POWER  # bit flag: a step's events
 crates/sim/src/motion/mod.rs NUDGES  # a search grid: the 27 one-unit nudges' offsets
-crates/sim/src/motion/mod.rs PACED  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs ROLL  # bit flag: a step's events
-crates/sim/src/motion/mod.rs ROLLING  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs RUNNING_BACK  # bit flag: motion_flags
-crates/sim/src/motion/mod.rs SABER_ATTACK  # bit flag: a step's events
-crates/sim/src/motion/mod.rs SABER_ON  # bit flag: a step's events
-crates/sim/src/motion/mod.rs STEP  # bit flag: a step's events
+crates/sim_world/src/motion.rs PACED  # bit flag: motion_flags
+crates/sim_world/src/motion.rs ROLL  # bit flag: a step's events
+crates/sim_world/src/motion.rs ROLLING  # bit flag: motion_flags
+crates/sim_world/src/motion.rs RUNNING_BACK  # bit flag: motion_flags
+crates/sim_world/src/motion.rs SABER_ATTACK  # bit flag: a step's events
+crates/sim_world/src/motion.rs SABER_ON  # bit flag: a step's events
+crates/sim_world/src/motion.rs STEP  # bit flag: a step's events
 crates/sim/src/motion/mod.rs TOUCH_LIMIT  # a buffer's size: the most entities one step records as touched
-crates/sim/src/motion/mod.rs USE_SPENT  # bit flag: motion_flags
+crates/sim_world/src/motion.rs USE_SPENT  # bit flag: motion_flags
 crates/sim/src/motion/saber.rs FROM_QUADRANT  # a table of moves: what a creature swings from each quadrant (game facts)
 crates/sim/src/motion/slide.rs CLEAR  # the slide's slack along a plane; no playtester feels it
 crates/sim/src/motion/slide.rs PLANE_LIMIT  # the slide's bookkeeping: planes one sweep turns along
@@ -698,10 +698,10 @@ crates/sim/src/script/workbench.rs TOO_FEW  # dialog.tlk line
 crates/sim/src/script/workbench.rs TOO_FEW_CHEMICALS  # dialog.tlk line
 crates/sim/src/script/workbench.rs UNSKILLED  # dialog.tlk line
 crates/sim/src/script/workbench.rs UPGRADED  # dialog.tlk line
-crates/sim/src/skeleton/data.rs LOOK_BONES  # bone names
-crates/sim/src/skeleton/data.rs MAX_BONES  # buffer size: a pose on the stack
-crates/sim/src/skeleton/matrix.rs ROOT  # Ghoul2's root matrix: pure math
-crates/sim/src/skeleton/mod.rs MAX_PUSH  # JA's Ghoul2 placement clamp for traced models, no rule a playtest tunes
+crates/sim_world/src/skeleton/data.rs LOOK_BONES  # bone names
+crates/sim_world/src/skeleton/data.rs MAX_BONES  # buffer size: a pose on the stack
+crates/sim_world/src/skeleton/matrix.rs ROOT  # Ghoul2's root matrix: pure math
+crates/sim_world/src/skeleton/mod.rs MAX_PUSH  # JA's Ghoul2 placement clamp for traced models, no rule a playtest tunes
 crates/sim/src/snapshot.rs ACTIVATE  # script constant: ANIMATION_PLACEABLE_* base
 crates/sim/src/snapshot.rs ALL  # every bit or variant, a list
 crates/sim/src/snapshot.rs ANIMLOOP  # snapshot field value
@@ -743,7 +743,7 @@ crates/sim/src/visuals/mod.rs SEEN_MS  # transport: how long a fleeting visual w
 crates/sim/src/walk.rs CONTACT  # derived: two bodies' widths
 crates/sim/src/module.rs NOMOVE  # creaturespeed.2da row: NOMOVE
 crates/sim/src/world.rs ARENA  # the placeholder world's wanderers (no module), a test bed
-crates/sim/src/world.rs BODY  # a bit flag on entity numbers
+crates/sim_world/src/step.rs BODY  # a bit flag on entity numbers
 crates/sim/src/world.rs LIFE_MS  # the placeholder world's wanderers (no module), a test bed
 crates/sim/src/world.rs MAX_SEATS  # the most seats a world and its wire hold
 crates/sim/src/world.rs PREDICT_NEAR  # prediction's culling distance, no rule of the game
@@ -766,7 +766,7 @@ crates/sim/src/world/feats.rs HURT  # a probe's stage: the companion's hit point
 crates/sim/src/world/feats.rs MASTER_TOUGHNESS  # a probe's fixture
 crates/sim/src/world/feats.rs START  # a probe's fixture
 crates/sim/src/world/feats.rs XP  # a probe's fixture
-crates/sim/src/world/firing.rs SIGHTS_REACH  # a clamp on the line the own-eyes view sends, no rule a playtest tunes
+crates/sim_world/src/muzzle.rs SIGHTS_REACH  # a clamp on the line the own-eyes view sends, no rule a playtest tunes
 crates/sim/src/world/galaxy.rs DANTOOINE  # the check's planets.2da row
 crates/sim/src/world/galaxy.rs ENDING  # the check's movie names (a_playgoodmovie's)
 crates/sim/src/world/galaxy.rs LIVE  # the check's live packages and their planetary.2da rows
@@ -816,7 +816,7 @@ crates/sim/src/world/objects.rs DOOR_BODY  # derived from sim::target's pick vol
 crates/sim/src/world/objects.rs PLACEABLE_BODY  # derived from sim::target's pick volumes
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
-crates/sim/src/world/sabers.rs SABER  # a bit flag on a saber's entity number in bolt traces
+crates/sim_world/src/step.rs SABER  # a bit flag on a saber's entity number in bolt traces
 crates/sim/src/world/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
 crates/sim/src/notice.rs ENDING_MOVIES  # TSL's ending movies' names (the executable's own)
 crates/sim/src/world/remote/kit.rs HEALED_VISUAL  # a visualeffects.2da row
@@ -846,9 +846,9 @@ crates/sim/src/action.rs RETURN_TO_SHIP  # a player action's wire tag
 crates/sim/src/action.rs PICK_STANCE  # a player action's wire tag
 crates/sim/src/action.rs BAR  # a player action's wire tag
 crates/sim/src/action.rs FEAT  # a player action's wire tag
-crates/sim/src/world/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
-crates/sim/src/world/stances.rs SEAT  # a name the stance table reads: a seat's own character
-crates/sim/src/world/stages.rs ALL  # the stages in tick order
+crates/sim_world/src/stances.rs NOBODY  # a name the stance table reads: no template, no tag, not a seat's
+crates/sim_world/src/stances.rs SEAT  # a name the stance table reads: a seat's own character
+crates/sim_world/src/stages.rs ALL  # the stages in tick order
 crates/sim/src/notice.rs ALL  # the party screen refusals in their wire order
 crates/sim/src/notice.rs ROSTER_CANCEL  # a party screen flags byte bit
 crates/sim/src/notice.rs ROSTER_OPEN  # a party screen flags byte bit
@@ -870,18 +870,18 @@ crates/sim/src/world/sabers/duel.rs BOUNCES  # a table of moves (game facts: an 
 crates/sim/src/world/sabers/duel.rs STAGGERS  # a table of moves (game facts: the heavy staggers)
 crates/sim/src/world/sabers/duel.rs STUMBLES  # a table of animation ids (the stumbles)
 crates/sim/src/combat/saber/duel.rs LAST_HEALTH  # a unit: one hit point, in the hundredths health is kept in
-crates/sim/src/skeleton/stance.rs GAITS  # a table of animation names (a lit blade's runs and backward walks)
-crates/sim/src/skeleton/stance.rs JA_PARRY  # the played-sequence number of JA's first parry
-crates/sim/src/skeleton/stance.rs MAX_SETS  # a format's size: a fighter's stance set is a u8, and 0 is no set
-crates/sim/src/skeleton/stance.rs PARRIES  # a table of animation names (a held block's parries)
-crates/sim/src/skeleton/stance.rs PERFECT  # a table of animation names (the perfect parries by where the blades met and the weapon)
-crates/sim/src/skeleton/stance.rs QUADRANTS  # a table of animation name endings (the parries' quadrants)
-crates/sim/src/skeleton/stance.rs RUNS  # a table of animation ids (a lit blade's runs)
-crates/sim/src/skeleton/stance.rs SEQUENCES  # a format's size: the sequences of one stance set
-crates/sim/src/skeleton/stance.rs STANDING  # a table of animation names (a held block's standing guards)
-crates/sim/src/skeleton/stance.rs STEPS  # a table of animation name endings (the guards for a moving holder)
-crates/sim/src/skeleton/stance.rs SWAPPED  # a table of animation ids (the stands, fidgets and walks a stance set replaces)
-crates/sim/src/skeleton/stance.rs WALKS  # a table of animation ids (a lit blade's walks)
+crates/sim_world/src/skeleton/stance.rs GAITS  # a table of animation names (a lit blade's runs and backward walks)
+crates/sim_world/src/skeleton/stance.rs JA_PARRY  # the played-sequence number of JA's first parry
+crates/sim_world/src/skeleton/stance.rs MAX_SETS  # a format's size: a fighter's stance set is a u8, and 0 is no set
+crates/sim_world/src/skeleton/stance.rs PARRIES  # a table of animation names (a held block's parries)
+crates/sim_world/src/skeleton/stance.rs PERFECT  # a table of animation names (the perfect parries by where the blades met and the weapon)
+crates/sim_world/src/skeleton/stance.rs QUADRANTS  # a table of animation name endings (the parries' quadrants)
+crates/sim_world/src/skeleton/stance.rs RUNS  # a table of animation ids (a lit blade's runs)
+crates/sim_world/src/skeleton/stance.rs SEQUENCES  # a format's size: the sequences of one stance set
+crates/sim_world/src/skeleton/stance.rs STANDING  # a table of animation names (a held block's standing guards)
+crates/sim_world/src/skeleton/stance.rs STEPS  # a table of animation name endings (the guards for a moving holder)
+crates/sim_world/src/skeleton/stance.rs SWAPPED  # a table of animation ids (the stands, fidgets and walks a stance set replaces)
+crates/sim_world/src/skeleton/stance.rs WALKS  # a table of animation ids (a lit blade's walks)
 crates/sim/src/trace/stances.rs LENT  # a probe's made-up skeleton: the frames each synthetic stance set lends
 crates/sim/src/trace/stances.rs NAMES  # the probe's synthetic stance sets' names
 crates/sim/src/walk.rs BESIDE_SHIFT_M  # where the search for the floor beside a perch starts: a tie-break toward the character, no game rule
@@ -1047,7 +1047,8 @@ crates/mod_abi/src/lib.rs MIN_MAX_SPEED_PERMILLE  # lower host clamp on kjk_move
 crates/mod_abi/src/lib.rs MAX_MAX_SPEED_PERMILLE  # upper host clamp on kjk_move_tick max_speed_permille, a sandbox bound
 crates/mod_abi/src/lib.rs MAX_MOTION_ACCEL  # host clamp on kjk_move_tick acceleration per axis (m/s^2), a sandbox bound
 crates/mod_abi/src/lib.rs MAX_MOTION_IMPULSE  # host clamp on kjk_move_tick instantaneous velocity impulse (m/s), a sandbox bound
-crates/sim/src/combat/saber/mod.rs VANILLA  # ordered list of the five stock lightsaber styles (an enum's stock values)
+crates/sim_world/src/saber/mod.rs ALL  # every lightsaber style in JA number order
+crates/sim_world/src/saber/mod.rs VANILLA  # ordered list of the five stock lightsaber styles (an enum's stock values)
 crates/sim/src/combat/saber/styles.rs MAX_STYLE_UNLOCKS  # u64 bitmask capacity in Kit::unlock_mask for feat-gated style unlocks, an ABI/layout limit
 crates/sim_core/src/cold_cx.rs MAX_KV_KEY_BYTES  # protocol/storage limit on UTF-8 byte length of a single mod KV key
 crates/sim_core/src/cold_cx.rs MAX_KV_VALUE_BYTES  # protocol/storage limit on UTF-8/byte length of a single mod KV value

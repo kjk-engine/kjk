@@ -893,74 +893,7 @@ pub(super) fn raise_to_aim(
     fighter.shooting.aim_step_with_rules(raising, msec, book);
 }
 
-/// Where a shot or a throw leaves a character standing as `ps`: `offsets`
-/// units forward, right and up of its eye along its view
-/// (`CalcMuzzlePoint`), snapped to whole units.
-pub fn muzzle(ps: &MotionState, [f, r, u]: [f32; 3]) -> [f32; 3] {
-    let (forward, right, up) = math::angle_vectors(ps.view);
-    math::add(
-        math::add(math::mad(mind::eye(ps), f, forward), scale(right, r)),
-        scale(up, u),
-    )
-    .map(f32::round_ties_even)
-}
-
-/// Where a shot from `hand` (0 the right, 1 the left) leaves: the left's
-/// muzzle the right's mirrored across the view (`muzzle`).
-pub fn hand_muzzle(ps: &MotionState, [f, r, u]: [f32; 3], hand: u8) -> [f32; 3] {
-    muzzle(ps, [f, if hand == 1 { -r } else { r }, u])
-}
-
-/// How far from the eyes (units, across the view) the crosshair line may
-/// be taken for a raised gun's muzzle (`shot_muzzle`): 0.8 m. The own eyes
-/// stand about 0.2 m from the sim's eye height when the player stands
-/// still. For 0.15 s after a crouch they stand up to 0.8 m from it, while
-/// the first-person eye eases the drop out (`game::first_person`). A line
-/// further off, which no view of the own eyes sends, moves the muzzle no
-/// further than this.
-pub const SIGHTS_REACH: f32 = 32.0;
-
-/// Where a player's shot from `hand` leaves when its gun is `raised` of the
-/// way to the eye, from 0 at the hip to 1 at the eye, while the player
-/// looks through the character's own eyes (`holds::EYES`).
-///
-/// - At 0 the shot leaves from the hip's muzzle (`hand_muzzle` with
-///   `offsets`), below and beside the eyes.
-/// - At 1 it leaves from the crosshair line (`mind::crosshair`), as far in
-///   front of the eyes as the hip's muzzle is. Through the own eyes that
-///   line passes through the camera, and the view holds a raised gun just
-///   under it. So the bolt flies along the line the eye looks along, as the
-///   gun's barrel points.
-/// - Between the two the muzzle moves in a straight line.
-///
-/// The line is taken at most `SIGHTS_REACH` from the eyes. The point is
-/// snapped to whole units, as `muzzle`'s is.
-///
-/// A raised gun's shot from the hip's muzzle would leave 0.15 m right of the
-/// eyes and 0.15 m below them. Seen through the own eyes, its bolt would
-/// leave the raised gun, swing right and down off the sights, and close on
-/// the crosshair again further out.
-pub fn shot_muzzle(ps: &MotionState, offsets: [f32; 3], hand: u8, raised: f32) -> [f32; 3] {
-    let hip = hand_muzzle(ps, offsets, hand);
-    let raised = raised.clamp(0.0, 1.0);
-    if raised == 0.0 {
-        return hip;
-    }
-    let (forward, ..) = math::angle_vectors(ps.view);
-    let eye = mind::eye(ps);
-    // The crosshair line's point level with the eyes along the view.
-    let line = mind::crosshair(ps);
-    let level = math::mad(line, math::dot(math::sub(eye, line), forward), forward);
-    let across = math::sub(level, eye);
-    let off = math::length(across);
-    let across = if off > SIGHTS_REACH {
-        scale(across, SIGHTS_REACH / off)
-    } else {
-        across
-    };
-    let sights = math::mad(math::add(eye, across), offsets[0], forward);
-    std::array::from_fn(|i| (hip[i] + (sights[i] - hip[i]) * raised).round_ties_even())
-}
+pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
 
 /// The weapon a character holds: its sheet's in the hand it has out, else
 /// its main one; a battle stim's damage rides on it.

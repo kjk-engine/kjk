@@ -464,7 +464,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
                 // Where its model is drawn (`module::Bulk`), kept since
                 // this bump; none before (JA's box, as all bodies were).
                 if input.since(crate::since::pack::CLAUDE_BODIES_COLLISION) {
-                    body.bulk = read_fixed(input, &Bulk::BLANK, Bulk::decode, "bulk flag")?;
+                    body.bulk = read_fixed(input, &Bulk::BLANK, |r| Bulk::decode(r), "bulk flag")?;
                 }
                 Some(body)
             }

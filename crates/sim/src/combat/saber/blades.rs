@@ -24,7 +24,7 @@
 use crate::combat::saber::look::{self, Doing};
 use crate::combat::saber::{Kit, SaberState, Style};
 use crate::math::{self, Vec3};
-use crate::motion::{Anim, AnimInfo, AnimTable, MotionState};
+use crate::motion::{Anim, AnimTable, MotionState};
 use crate::skeleton::stance;
 use crate::skeleton::{
     self, Blade, BladeId, Blend, Frames, Hand, Placement, Playback, Played, Pose, Sequence,
@@ -126,15 +126,7 @@ pub struct Posed {
     pub torso: Option<Shown>,
 }
 
-/// An animation as the skeleton's playback takes it.
-pub fn sequence(info: &AnimInfo) -> Sequence {
-    Sequence {
-        first_frame: info.first_frame,
-        frames: info.frames,
-        frame_lerp: info.frame_lerp,
-        looping: info.looping,
-    }
-}
+pub use sim_world::skeleton::sequence;
 
 impl Posed {
     /// Follows the player's parts (`G_UpdateClientAnims`): a part whose

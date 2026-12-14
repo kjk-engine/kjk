@@ -293,6 +293,7 @@ impl SimWorld {
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         let needs_full_prune = !mod_components.is_empty();
+        world.resource_mut::<DespawnedIds>().track = needs_full_prune;
         let mut mod_kv =
             crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone());
         mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
@@ -808,7 +809,7 @@ impl SimWorld {
                 !allow_hybrid,
             );
         }
-        self.world.resource_mut::<DespawnedIds>().0.clear();
+        self.world.resource_mut::<DespawnedIds>().ids.clear();
         // Only sanitize script inventory pairs when restoring a snapshot that
         // actually carries an illegal hybrid weapon pair under the active rules
         // (zero cost on ordinary vanilla client rewinds).

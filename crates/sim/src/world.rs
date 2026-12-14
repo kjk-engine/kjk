@@ -236,21 +236,10 @@ use crate::snapshot::{
     Departing, EntityState, Going, Kind, ObjectState, Place, SimId, Snapshot, Stash, Transition,
 };
 
-/// Why a step runs. All three run the same systems on the same state; only
-/// what the authority alone may do differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StepReason {
-    /// The host's step: its result is the truth clients receive.
-    Authority,
-    /// A client running ahead of the host with its own inputs. Skips what
-    /// only the authority runs (scripts from I16, the placeholder spawner,
-    /// module transitions), and is corrected by the next authority
-    /// snapshot.
-    Predict,
-    /// Re-running recorded authority steps: the same systems as `Authority`,
-    /// so a replay reproduces the recording.
-    Replay,
-}
+pub use sim_world::BODY;
+pub use sim_world::StepReason;
+use sim_world::{Avatar, Clock, DespawnedIds, Id, Placed, Player, Streams};
+pub(crate) use sim_world::{RuleBookRes, Rules};
 
 /// The seats a world can hold, 0 to 63: a trigger or a doorway keeps who
 /// stands in it as one bit per seat (`ObjectState::tenants`).
@@ -322,21 +311,6 @@ const USE_SLACK_M: f32 = rules::interaction::using::SLACK_M;
 const USE_EVERY_MS: u64 = rules::interaction::using::EVERY_MS;
 
 #[derive(Resource)]
-struct Clock {
-    tick: u64,
-    time_ms: u64,
-    /// The current step's length.
-    msec: u32,
-    reason: StepReason,
-}
-
-#[derive(Resource)]
-struct Streams {
-    shared: SimRng,
-    authority: SimRng,
-}
-
-#[derive(Resource)]
 struct NextId(u32);
 
 #[derive(Resource)]
@@ -346,23 +320,6 @@ struct NextCell(u32);
 /// its guests, a body or not.
 #[derive(Resource)]
 struct SeatsHeld(u8);
-
-/// The rules the blades play by (`Snapshot::saber_rules`), the session's,
-/// and whether the session chose targeted blocks
-/// (`Snapshot::targeted_blocks`).
-#[derive(Resource, Default, Clone, Copy)]
-pub(crate) struct Rules(pub(crate) crate::combat::saber::SaberRules, pub(crate) bool);
-
-/// Runtime rulebook resource (`rules::RuleBook`) borrowed once per system.
-#[derive(Resource, Clone)]
-pub(crate) struct RuleBookRes(pub(crate) Arc<rules::RuleBook>);
-
-impl Rules {
-    /// Whether targeted blocks apply (`SaberRules::targeted`).
-    pub(crate) fn targeted(self) -> bool {
-        self.0.targeted(self.1)
-    }
-}
 
 /// The share of the normal damage each side takes, the session's
 /// (`Snapshot::damage_taken`).
@@ -492,33 +449,6 @@ pub(super) struct Driven(pub Vec<SimId>);
 #[derive(Resource, Default)]
 struct TorsoSent(std::collections::BTreeMap<SimId, motion::Anim>);
 
-/// Entities whose `Id` was removed during the current step while mod
-/// components are active, drained at the end of `SimWorld::advance` so
-/// steady-state modded ticks never allocate/scan all live entities.
-#[derive(Resource, Default)]
-struct DespawnedIds(Vec<SimId>);
-
-fn record_despawned_id(
-    mut world: bevy_ecs::world::DeferredWorld,
-    context: bevy_ecs::lifecycle::HookContext,
-) {
-    if world
-        .get_resource::<crate::components::ModComponentTables>()
-        .is_some_and(|tables| !tables.is_empty())
-        && let Some(id) = world.get::<Id>(context.entity).map(|id| id.0)
-        && let Some(mut despawned) = world.get_resource_mut::<DespawnedIds>()
-    {
-        despawned.0.push(id);
-    }
-}
-
-#[derive(Component)]
-#[component(on_remove = record_despawned_id)]
-struct Id(SimId);
-
-#[derive(Component)]
-struct Avatar(Seat);
-
 /// A seat's own character while the seat plays another (`switch`: the
 /// creature `SwitchPlayerCharacter` named): no `Avatar`, out of the party,
 /// still the snapshot's avatar (`Kind::Avatar`). A world restored from a
@@ -533,9 +463,6 @@ struct Benched(Seat);
 /// the view does not draw it (`Snapshot::away`).
 #[derive(Component)]
 struct Away;
-
-#[derive(Component)]
-struct Player(MotionState);
 
 #[derive(Component)]
 struct Wanderer {
@@ -570,10 +497,6 @@ struct Object {
     state: ObjectState,
     facts: Option<Arc<ObjectData>>,
 }
-
-/// Where a module object stands (metres).
-#[derive(Component)]
-struct Placed([f32; 3]);
 
 /// A character's fight: players and creatures.
 #[derive(Component)]
@@ -724,10 +647,6 @@ struct Hits(Vec<Hit>);
 /// an HP; empty between steps.
 #[derive(Resource, Default)]
 struct Heals(Vec<(SimId, i32)>);
-
-/// A body's entity number in traces: its `SimId` with the top bit set,
-/// apart from the level's own entities (the module's object indices).
-pub const BODY: u32 = 1 << 31;
 
 /// The body of character `id` standing as `player` is (metres): what
 /// shots, blades and uses meet. A body whose model JA's animations pose
@@ -1572,6 +1491,11 @@ impl SimWorld {
             clock.reason = reason;
         }
         self.world.resource_mut::<Inputs>().0 = input.clone();
+        let has_components = !self
+            .world
+            .resource::<crate::components::ModComponentTables>()
+            .is_empty();
+        self.world.resource_mut::<DespawnedIds>().track = has_components;
         self.schedule.run(&mut self.world);
         // Drop component rows for despawned entities at the end of every step
         // (rather than inside `snapshot()`) so `advance_only` and `step` keep
@@ -1581,7 +1505,7 @@ impl SimWorld {
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
         if has_components {
-            let mut despawned = std::mem::take(&mut self.world.resource_mut::<DespawnedIds>().0);
+            let mut despawned = std::mem::take(&mut self.world.resource_mut::<DespawnedIds>().ids);
             if self.needs_full_prune {
                 self.live_ids_scratch.clear();
                 self.live_ids_scratch
@@ -1601,7 +1525,7 @@ impl SimWorld {
                     .retain_entities(|id| despawned.binary_search_by_key(&id.0, |e| e.0).is_err());
                 despawned.clear();
             }
-            self.world.resource_mut::<DespawnedIds>().0 = despawned;
+            self.world.resource_mut::<DespawnedIds>().ids = despawned;
         }
         // Authority-only: drain discrete mod notices emitted during this tick's
         // hooks through `ModNoticeSink` (enforcing per-mod and per-seat byte caps)
