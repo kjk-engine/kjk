@@ -489,7 +489,7 @@ pub fn baton_cadence_probe() -> (&'static str, Result<String, String>) {
     let ok = cadences
         .iter()
         .all(|(cadence, interval)| *cadence == u32::from(*interval))
-        && blow_cadence_ms(None, &rules::DEFAULTS) == damage::ROUND_MS as u32;
+        && blow_cadence_ms(None, &rules::DEFAULTS) == sim_world::combat::ROUND_MS as u32;
     let detail = format!("baton cadences and intervals {cadences:?}");
     let result = if ok { Ok(detail) } else { Err(detail) };
     ("baton_hit_paced_by_interval", result)
