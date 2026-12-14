@@ -1,19 +1,20 @@
-//! Thin per-step view and deferred script request queue bridging `sim` and
-//! native ECS combat modes (such as `combat_rtwp`) without exposing `Level`
-//! or `scripts::Scripts` inside `sim_world`.
+//! Thin per-step bridge and function-pointer operations table connecting `sim`
+//! and extracted ECS combat mode plugins (such as `combat_rtwp`) without
+//! exposing `Level` or `scripts::Scripts` inside `sim_world`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
-use bevy_ecs::prelude::Resource;
+use bevy_ecs::prelude::{Entity, Resource, World};
+use sim_core::SimId;
 use sim_core::hooks::{
-    ConsumableEntry, ScriptQueueHead, SimCmdAdvanceScriptAction, SimCmdApplyTempRoundMod,
-    SimCmdFireScriptEvent, SimCmdForceLeap, SimCmdLayMine, SimCmdPlayCombatExchange,
-    SimCmdStartCastPower, SimCmdSwitchWeaponSet, SimCmdUseConsumable,
+    ConsumableEntry, ScriptQueueHead, SimCmdAdvanceScriptAction, SimCmdFireScriptEvent,
+    SimCmdForceLeap, SimCmdLayMine, SimCmdStartCastPower, SimCmdSwitchWeaponSet,
+    SimCmdUseConsumable,
 };
 
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Weapon};
-use crate::ground_nav::CombatExchange;
 use crate::input::Seat;
+use crate::mod_state::Feedback;
 
 /// Maximum valid damage value accepted from `SimCmd::DealCombatBlow`.
 pub const MAX_MOD_BLOW_DAMAGE: i32 = 100_000;
@@ -119,81 +120,42 @@ pub enum ClassicInputAction {
     UseItem(ClassicUseItem),
 }
 
-/// Thin snapshot of script-backed and module-backed state populated by `sim`
-/// immediately before extracted ECS combat mode systems execute.
+/// Minimal per-step routing metadata populated by `sim` right before extracted
+/// ECS combat mode systems execute.
 ///
-/// Only populated when a built-in combat mode is active, transitioning, or
-/// receiving inputs; stays empty during normal real-time ticks.
+/// Script-backed queries (AI styles, careers, perception, NWScript queues,
+/// conversations, and consumables) are read lazily from `&World` through
+/// [`ClassicSimOps`] instead of being cloned here each tick.
 #[derive(Resource, Debug, Clone, Default)]
 pub struct ClassicStepView {
     /// Whether `sim` populated this view for the current stage.
     pub populated: bool,
-    /// Whether a minigame is active.
-    pub in_minigame: bool,
     /// Whether a player opened, unlocked, or bashed a door in this step.
     pub door_used: bool,
-    /// Whether the party is in solo mode (`scripts.state.party.solo`).
-    pub party_solo: bool,
-    /// Whether the party is in restricted suit mode (`scripts.state.party.restrict`).
-    pub party_restrict: bool,
-    /// Main character level (`scripts.state.pc_level()`).
-    pub pc_level: i32,
-    /// Whether the active level has a script library.
-    pub has_script_library: bool,
-    /// Active `items.combat` provider mod index, if any.
-    pub items_combat_provider: Option<u16>,
     /// Active built-in `combat.action` mode indices eligible to tick this step.
     pub active_builtin_combat_modes: Vec<u16>,
-    /// Per-companion AI style (`scripts.state.party.ai_styles`).
-    pub ai_styles: BTreeMap<u32, i32>,
-    /// Per-actor class career entries (`scripts.state.careers`).
-    pub careers: BTreeMap<u32, Vec<(u8, u8)>>,
-    /// Per-observer seen entity sets (`scripts.state.perceived`).
-    pub perceived_seen: BTreeMap<u32, BTreeSet<u32>>,
-    /// Front NWScript action queue entry per actor (`scripts.state.actions`).
-    pub script_heads: BTreeMap<u32, ScriptQueueHead>,
-    /// Actor IDs currently participating in a conversation.
-    pub talking_actors: BTreeSet<u32>,
     /// Actor IDs busy at a Pazaak table (excluded from combat ticks).
     pub pazaak_busy: Vec<u32>,
     /// True when every player-controlled seat is busy at a Pazaak table.
     pub all_seats_in_pazaak: bool,
-    /// Shared unequipped party bag consumables (sorted by `item_id`).
-    pub party_consumables: Vec<ConsumableEntry>,
-    /// Per-actor consumables keyed by actor ID (all items for non-party actors,
-    /// equipped items for party actors; sorted by `item_id`).
-    pub actor_consumables: BTreeMap<u32, Vec<ConsumableEntry>>,
     /// Staged `Action::Mod` and combat `Action::UseItem` inputs in arrival order.
     pub actions: Vec<ClassicInputAction>,
 }
 
 impl ClassicStepView {
+    #[inline]
     pub fn clear(&mut self) {
         self.populated = false;
-        self.in_minigame = false;
         self.door_used = false;
-        self.party_solo = false;
-        self.party_restrict = false;
-        self.pc_level = 0;
-        self.has_script_library = false;
-        self.items_combat_provider = None;
         self.active_builtin_combat_modes.clear();
-        self.ai_styles.clear();
-        self.careers.clear();
-        self.perceived_seen.clear();
-        self.script_heads.clear();
-        self.talking_actors.clear();
         self.pazaak_busy.clear();
         self.all_seats_in_pazaak = false;
-        self.party_consumables.clear();
-        self.actor_consumables.clear();
         self.actions.clear();
     }
 }
 
-/// One script-coupled or spawn-coupled command emitted by an extracted ECS
-/// combat mode during `Stage::ModCombat` and executed by `sim` at the end of
-/// `Stage::ModCombat`.
+/// One script-coupled or spawn-coupled command executed against `&mut World`
+/// through [`ClassicSimOps::exec_script_cmd`] in exact emission order.
 #[derive(Debug, Clone)]
 pub enum ClassicScriptCmd {
     StartCastPower(SimCmdStartCastPower),
@@ -216,38 +178,45 @@ pub enum ClassicScriptCmd {
     ForceLeap(SimCmdForceLeap),
     AdvanceScriptAction(SimCmdAdvanceScriptAction),
     FireScriptEvent(SimCmdFireScriptEvent),
-    /// Replicated exchange preserved in relative order after a preceding cast,
-    /// consumable, grenade, or leap command emitted in the same tick.
-    PushExchange(CombatExchange),
-    /// Temporary round modifier preserved in relative order after a preceding
-    /// cast or grenade command emitted in the same tick.
-    ApplyTempRoundMod {
-        mod_index: u32,
-        cmd: SimCmdApplyTempRoundMod,
-    },
-    /// Combat exchange visual update preserved in relative order when a
-    /// preceding script command modifies `acting` or facing in the same tick.
-    ApplyExchangeVisual {
-        mod_index: u32,
-        cmd: SimCmdPlayCombatExchange,
-    },
 }
 
-/// Queue of deferred script-coupled commands emitted by extracted ECS combat
-/// modes in `Stage::ModCombat` and drained by `sim` before `Stage::CombatBolts`.
-#[derive(Resource, Debug, Clone, Default)]
-pub struct ClassicScriptQueue {
-    pub mod_index: u32,
-    pub cmds: Vec<ClassicScriptCmd>,
-}
-
-impl ClassicScriptQueue {
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.cmds.is_empty()
-    }
-
-    pub fn clear(&mut self) {
-        self.cmds.clear();
-    }
+/// Function-pointer table registered by `sim` so extracted ECS combat modes can
+/// query script-backed state lazily and execute script-coupled commands in exact
+/// emission order without depending on `sim`.
+#[derive(Resource, Clone, Copy)]
+pub struct ClassicSimOps {
+    /// Reads `scripts.state.party.ai_styles` for `entity_id`.
+    pub ai_style: fn(&World, u32) -> Option<i32>,
+    /// Reads up to three `(class_row, level)` entries from `scripts.state.careers`
+    /// for `entity_id`, returning `None` when no career entry exists.
+    pub careers: fn(&World, u32) -> Option<([u8; 3], [u8; 3])>,
+    /// Returns true when `observer` currently perceives `other`.
+    pub is_perceived: fn(&World, u32, u32) -> bool,
+    /// Builds the front NWScript action queue entry for `entity_id`.
+    pub script_queue_head: fn(&World, u32) -> ScriptQueueHead,
+    /// Returns true when `entity_id` (with `driver_seat` and `host_bodies`) is in a conversation.
+    pub is_talking: fn(&World, u32, u8, (Option<SimId>, Option<SimId>)) -> bool,
+    /// Returns `scripts.state.pc_level()`.
+    pub pc_level: fn(&World) -> i32,
+    /// Returns `(scripts.state.party.solo, scripts.state.party.restrict)`.
+    pub party_flags: fn(&World) -> (bool, bool),
+    /// Looks up the raw script-inventory stack count for `item_id` accessible to `actor`.
+    pub consumable_stack: fn(&World, u32, bool, u32, &dyn Fn(u32) -> bool) -> Option<u16>,
+    /// Searches script-inventory consumables lazily without building a full list.
+    /// Returns `(any_script_entry_for_kind, matching_entry)`.
+    pub find_consumable: fn(
+        &World,
+        u32,
+        u8,
+        bool,
+        u32,
+        &BTreeMap<(u32, u32), u16>,
+        &dyn Fn(u32) -> bool,
+    ) -> (bool, Option<ConsumableEntry>),
+    /// Executes one script-coupled command immediately against `&mut World`.
+    pub exec_script_cmd: fn(&mut World, &BTreeMap<u32, Entity>, u32, u64, ClassicScriptCmd),
+    /// Reads and advances `scripts.state.next_effect` by `count`, returning the first ID.
+    pub alloc_effect_ids: fn(&mut World, u32) -> u32,
+    /// Appends floating strref feedback entries into `Progressed::feedback`.
+    pub push_feedback: fn(&mut World, Vec<Feedback>),
 }

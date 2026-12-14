@@ -229,9 +229,10 @@ pub trait StagePlugin: Send + Sync {
         std::any::type_name::<Self>()
     }
 
-    /// Whether this plugin queues deferred script requests into
-    /// [`crate::ClassicScriptQueue`] during [`Stage::ModCombat`] that `sim`
-    /// must flush before [`Stage::CombatBolts`].
+    /// Whether this plugin mutates mod component tables during
+    /// [`Stage::ModCombat`] so `sim` must run the post-plugin
+    /// [`StageFlushSet`] cleanup and `MoveComponents` refresh before
+    /// [`Stage::CombatBolts`].
     fn needs_mod_combat_flush(&self) -> bool {
         false
     }
