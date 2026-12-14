@@ -25,8 +25,6 @@ use collision::{Bodies, Body, BoxWorld, CollisionWorld, Contents, Extents, UNIT}
 
 use crate::math::{self, Vec3, angle_vectors, atan2_deg};
 
-use super::blades::normalize_180;
-
 /// Traces every this many units up the blade.
 pub const STEP: f32 = rules::sabers::sweep::STEP;
 /// The clash test's reach past the blade.
@@ -258,7 +256,4 @@ pub fn closest_on_segment(p: Vec3, a: Vec3, b: Vec3) -> Vec3 {
     math::mad(a, t, ab)
 }
 
-/// The yaw from `from` to `to` in degrees, (−180, 180].
-pub fn yaw_to(from: Vec3, to: Vec3) -> f32 {
-    normalize_180(atan2_deg(to[1] - from[1], to[0] - from[0]))
-}
+pub use sim_world::saber::sweep::yaw_to;

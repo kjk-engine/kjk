@@ -92,6 +92,7 @@ combat-rtwp = ["dep:combat_rtwp", "dep:combat_rtwp_types", "game/combat-rtwp"]
 # builds the game alone.
 probes = [
     "checks",
+    "combat_action/probes",
     "editor_tools",
     "combat_action/probes",
     "game/probes",

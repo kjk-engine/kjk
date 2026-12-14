@@ -5013,6 +5013,7 @@ fn stealth_spot() {
 /// all the same; two runs end the same. The sim alone.
 #[test]
 fn beast_strikes() {
+    approved_tests::init_stage_plugins();
     probed("strike", &sim::strikes::probes(), 8);
 }
 
@@ -5027,6 +5028,7 @@ fn beast_strikes() {
 /// runs end the same. The sim alone.
 #[test]
 fn fight_through_a_hold() {
+    approved_tests::init_stage_plugins();
     probed("hold", &sim::strikes::hold_probes(), 3);
 }
 
@@ -5037,6 +5039,7 @@ fn fight_through_a_hold() {
 /// the snapshot; two runs end the same. The sim alone.
 #[test]
 fn fists_brawl() {
+    approved_tests::init_stage_plugins();
     probed("fists", &sim::strikes::fist_probes(), 7);
 }
 
@@ -5049,6 +5052,7 @@ fn fists_brawl() {
 /// alone.
 #[test]
 fn baton_swings() {
+    approved_tests::init_stage_plugins();
     probed("baton", &sim::strikes::baton_probes(), 7);
 }
 
@@ -5060,6 +5064,7 @@ fn baton_swings() {
 /// The sim alone. (proposed and approved 2026-11-12)
 #[test]
 fn blows_on_a_bystander() {
+    approved_tests::init_stage_plugins();
     probed("bystander", &sim::strikes::bystander_probes(), 3);
 }
 
@@ -5073,6 +5078,7 @@ fn blows_on_a_bystander() {
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
+    approved_tests::init_stage_plugins();
     probed("sheath", &sim::strikes::sheath_probes(), 12);
 }
 
@@ -12164,6 +12170,7 @@ fn door_zero_open_ms_does_not_block() {
 
 #[test]
 fn dual_wield_baton_hits() {
+    approved_tests::init_stage_plugins();
     probed(
         "dual wield baton hits",
         &sim::strikes::dual_wield_baton_probes(),

@@ -175,7 +175,7 @@ const GROUPS: &[Group] = &[
     ("force points", sim::force_points_probes::probes),
     ("min1hp damaged", sim::held_probes::probes),
     ("duel rules", sim::trace::duel_probes::probes),
-    ("grab", sim::combat::grab::grab_probes),
+    ("grab", combat_action::grapples::grab_probes),
     ("grapples", sim::trace::grapple_probes::probes),
     ("grapple contacts", kjk_game::grapple_view::probes),
     ("duelling", sim::trace::duelling_probes::probes),

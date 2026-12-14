@@ -42,8 +42,9 @@ pub use sim_world::combat::damage::{
     Resolved, Second, Source, Taken, WHOLE_CADENCE_MS, attack_bonus, attack_bonus_with_rules,
     chance, chance_with_rules, confirming, confirming_with_rules, critical, damage_range,
     damage_range_with_rules, in_hand, in_hand_with_rules, margin, margin_with_rules,
-    min_weapon_centi, odds, odds_with_rules, pace, pace_with_rules, weapon_damage,
-    weapon_damage_with_rules, weapon_roll, weapon_roll_with_rules, whole_cadence_ms,
+    min_weapon_centi, odds, odds_with_rules, pace, pace_with_rules, share, share_with_rules,
+    strike_relation, weapon_damage, weapon_damage_with_rules, weapon_roll, weapon_roll_with_rules,
+    whole_cadence_ms,
 };
 
 use crate::combat::fighter::{Event, Fighter, FighterSimExt as _, Life, Outcome};
@@ -129,77 +130,6 @@ fn weapon_attack(
         crit,
         row,
         guarded: hurt == 0,
-    }
-}
-
-/// How `attacker` (`attacker_target` if any) stands toward `target` for a
-/// single attack or grab: `module::relation`, except a creature outside the
-/// party attacking or grabbing its own target counts as aimed
-/// (`Relation::Outsider { aimed: true }`), whatever their faction standing
-/// (a script's `ActionAttack` on an ally).
-pub fn strike_relation(
-    standing: Option<crate::module::Standing<'_>>,
-    attacker: crate::module::Side,
-    attacker_target: Option<crate::snapshot::SimId>,
-    target: crate::module::Side,
-) -> Relation {
-    let aimed = !attacker.party && attacker_target == Some(crate::snapshot::SimId(target.id));
-    match crate::module::relation(standing, attacker, target) {
-        Relation::Outsider { .. } => Relation::Outsider { aimed },
-        Relation::Party if aimed => Relation::Outsider { aimed },
-        relation => relation,
-    }
-}
-
-/// Whether the attacker may harm the target, at what share (thousandths)
-/// (C17).
-pub fn share(relation: Relation, source: &Source, target: &Sheet, mode: FriendlyFire) -> i64 {
-    share_with_rules(relation, source, target, mode, &rules::DEFAULTS)
-}
-
-/// [`share`] reading a live [`rules::RuleBook`].
-pub fn share_with_rules(
-    relation: Relation,
-    source: &Source,
-    target: &Sheet,
-    mode: FriendlyFire,
-    book: &rules::RuleBook,
-) -> i64 {
-    let ff = &book.combat.friendly_fire;
-    if matches!(source, Source::Death) {
-        return 1000;
-    }
-    if target.flags & flags::PLOT != 0 {
-        return 0;
-    }
-    // A script's damage hurts whoever it names, friend or foe, but not a
-    // plot creature (as Aurora's `EffectDamage`).
-    if let Source::Script { cast, .. } = source {
-        let friends = matches!(relation, Relation::Party | Relation::Itself);
-        if !(*cast && friends) {
-            return 1000;
-        }
-        return match mode {
-            FriendlyFire::Off => 0,
-            _ if relation == Relation::Itself => ff.own,
-            FriendlyFire::Area => ff.ally_area,
-            FriendlyFire::Full => 1000,
-        };
-    }
-    let area = matches!(
-        source,
-        Source::Weapon { area: true, .. } | Source::Power { area: true, .. } | Source::Blast { .. }
-    );
-    match (relation, mode) {
-        (Relation::Hostile, _) => 1000,
-        (Relation::Outsider { aimed: false }, _) => 0,
-        (Relation::Outsider { aimed: true }, _) if area => 0,
-        (Relation::Outsider { aimed: true }, _) => 1000,
-        (Relation::Party | Relation::Itself, FriendlyFire::Off) => 0,
-        (Relation::Party, FriendlyFire::Area) if !area => 0,
-        (Relation::Party, FriendlyFire::Area) => ff.ally_area,
-        (Relation::Party, FriendlyFire::Full) => 1000,
-        (Relation::Itself, _) => ff.own,
     }
 }
 

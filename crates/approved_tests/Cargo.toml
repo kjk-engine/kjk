@@ -19,7 +19,7 @@ audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
 collision = { workspace = true, features = ["probes"] }
-combat_action.workspace = true
+combat_action = { workspace = true, features = ["probes"] }
 combat_api.workspace = true
 combat_rtwp.workspace = true
 combat_rtwp_types.workspace = true
