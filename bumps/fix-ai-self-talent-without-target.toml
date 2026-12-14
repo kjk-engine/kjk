@@ -1,0 +1,8 @@
+# The sim's hash moves on purpose. A creature outside the party keeps a
+# Force power or an item that its generic combat script uses on the
+# creature itself while the creature fights no one. Before, the engine left
+# that talent to its own chooser, which chooses only for a creature that
+# fights someone, so the talent was never used. A walk that reaches its
+# corner during a sidestep now ends the sidestep there. Before, the rest of
+# the sidestep turned to the other side.
+sim = "a creature outside the party uses a Force power or an item, such as a medpac, that its generic combat script uses on the creature itself while the creature fights no one, as K1 does; the engine's chooser still chooses such a talent for a creature that fights someone. A walk that reaches its corner during a sidestep after a stall ends the sidestep there and walks straight on"

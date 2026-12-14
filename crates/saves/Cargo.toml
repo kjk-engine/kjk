@@ -12,6 +12,7 @@ blake3.workspace = true
 lz4_flex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+script_ncs.workspace = true
 sim.workspace = true
 store.workspace = true
 ui.workspace = true

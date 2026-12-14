@@ -476,10 +476,14 @@ fn wgsl_const(source: &str, name: &str) -> Option<usize> {
 /// The length of the field `field: array<_, N>` in `source`.
 fn wgsl_array(source: &str, field: &str) -> Option<usize> {
     let wanted = format!("{field}: array<");
+    let declared = format!(" {wanted}");
     source.lines().find_map(|line| {
-        let rest = line.trim().strip_prefix(&wanted)?;
+        let line = line.trim();
+        let rest = (line.strip_prefix(&wanted))
+            .or_else(|| line.split_once(&declared).map(|(_, rest)| rest))?;
         let (_, length) = rest.rsplit_once(", ")?;
         length
+            .trim_end_matches(';')
             .trim_end_matches(">,")
             .trim_end_matches('>')
             .parse()
@@ -487,13 +491,15 @@ fn wgsl_array(source: &str, field: &str) -> Option<usize> {
     })
 }
 
-/// The lengths in `odyssey.wesl` that differ from the CPU's, as
-/// "name: shader N, CPU M". A shader that clamps to a longer length than
-/// the CPU wrote would still read past what the CPU meant.
+/// The lengths in `odyssey.wesl` and `odyssey_prepass.wesl` that differ
+/// from the CPU's, as "name: shader N, CPU M". A shader that clamps to a
+/// longer length than the CPU wrote would still read past what the CPU
+/// meant.
 pub fn mismatched_lengths() -> Vec<String> {
     use crate::shadows;
     let source = include_str!("odyssey.wesl");
-    let wanted: [(&str, Option<usize>, usize); 19] = [
+    let prepass = include_str!("odyssey_prepass.wesl");
+    let wanted: [(&str, Option<usize>, usize); 22] = [
         ("CASTERS", wgsl_const(source, "CASTERS"), shadows::CASTERS),
         (
             "NEAR_BOXES",
@@ -530,6 +536,21 @@ pub fn mismatched_lengths() -> Vec<String> {
         (
             "ANIMATED_SLOTS",
             wgsl_const(source, "ANIMATED_SLOTS"),
+            crate::material::ANIMATED_SLOTS,
+        ),
+        (
+            "prepass ANIMATED_SLOTS",
+            wgsl_const(prepass, "ANIMATED_SLOTS"),
+            crate::material::ANIMATED_SLOTS,
+        ),
+        (
+            "animated",
+            wgsl_array(source, "animated"),
+            crate::material::ANIMATED_SLOTS,
+        ),
+        (
+            "prepass animated",
+            wgsl_array(prepass, "animated"),
             crate::material::ANIMATED_SLOTS,
         ),
         (

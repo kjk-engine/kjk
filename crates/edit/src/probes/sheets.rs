@@ -38,15 +38,18 @@ fn character(save: &Save, who: Who) -> Result<Character, String> {
         .ok_or(format!("{who:?} is not listed"))
 }
 
-/// Every feat row granted then taken away, at levels 1, 10 and 20, on a
-/// player and on one away: the save as it was each time, and Toughness's
-/// and Force Sensitive's gifts seen while known (Review Focus 4).
+/// Every feat row is granted and then taken away, at levels 1, 10 and 20,
+/// on a player and on a companion who is away. Taking a feat away must leave
+/// the save exactly as it was. While a character knows Toughness, Force
+/// Sensitive or War Veteran, their maximum HP or Force points must change,
+/// and no other feat may change them (Review Focus 4).
 pub(super) fn learn_unlearn_identity() -> Result<String, String> {
     let catalog = Catalog::new([]);
     let gifts = [
         feats::TOUGHNESS[0],
         feats::TOUGHNESS[1],
         feats::FORCE_SENSITIVE,
+        feats::WAR_VETERAN,
     ];
     let mut undone = 0;
     for level in [1, 10, 20] {

@@ -772,9 +772,9 @@ impl LightList {
 
 /// A slot of `ANIMATED`, over its material's own values: its UV offset
 /// added, its alpha times the tint's, its self-illumination in place of
-/// the material's where a clip keys it. A material tinted through its slot
-/// (`OdysseyMaterial::slot_tint`) takes the slot's rgb as a colour that
-/// multiplies its tint instead.
+/// the material's where a clip keys it, and its alpha on each side. A
+/// material tinted through its slot (`OdysseyMaterial::slot_tint`) takes
+/// the slot's rgb as a colour that multiplies its tint instead.
 #[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
 pub struct GpuAnimated {
     /// rgb: the self-illumination keyed, or the colour that multiplies the
@@ -783,6 +783,10 @@ pub struct GpuAnimated {
     pub illum_alpha: Vec4,
     /// xy: added to the UVs, z: 1 where the self-illumination is keyed.
     pub uv: Vec4,
+    /// x multiplies the alpha of its front faces, and y multiplies the
+    /// alpha of its back faces. A face whose number is 0 is not drawn at
+    /// all. Only a material with `OdysseyMaterial::sided` reads them.
+    pub sides: Vec4,
 }
 
 impl GpuAnimated {
@@ -790,6 +794,7 @@ impl GpuAnimated {
     const NONE: GpuAnimated = GpuAnimated {
         illum_alpha: Vec4::new(0.0, 0.0, 0.0, 1.0),
         uv: Vec4::ZERO,
+        sides: Vec4::new(1.0, 1.0, 0.0, 0.0),
     };
 }
 
@@ -899,6 +904,7 @@ impl Animated {
         let now = GpuAnimated {
             illum_alpha: illum.extend(alpha),
             uv: Vec4::new(slot.uv.x, slot.uv.y, 1.0, 0.0),
+            sides: slot.sides,
         };
         if *slot != now {
             *slot = now;
@@ -929,6 +935,26 @@ impl Animated {
         let illum_alpha = colour.extend(alpha);
         if slot.illum_alpha != illum_alpha {
             slot.illum_alpha = illum_alpha;
+            self.changed = true;
+        }
+        true
+    }
+
+    /// `material`'s front faces drawn at `front` times their alpha and its
+    /// back faces at `back` times theirs (`GpuAnimated::sides`); false when
+    /// no slot was left for it.
+    pub fn sides(
+        &mut self,
+        material: AssetId<OdysseyMaterial>,
+        (front, back): (f32, f32),
+        materials: &mut Assets<OdysseyMaterial>,
+    ) -> bool {
+        let Some(slot) = self.slot(material, materials, |_| {}) else {
+            return false;
+        };
+        let sides = &mut self.slots[slot].sides;
+        if (sides.x, sides.y) != (front, back) {
+            (sides.x, sides.y) = (front, back);
             self.changed = true;
         }
         true
@@ -1719,6 +1745,12 @@ pub struct OdysseyMaterial {
     /// it. Set for every model's mesh but decals (`scene`); effects' cards
     /// and particles are drawn from both sides.
     pub culled: bool,
+    /// Its front and back faces are drawn at alphas of their own
+    /// (`GpuAnimated::sides`), and either side may be left out. Only a
+    /// shield bubble round the main character has it (`fx_model::Drawing::
+    /// sides`). A shader that may leave a side out discards, which costs
+    /// the early depth test, so no other surface takes that shader.
+    pub sided: bool,
     /// An emitter's particles, and their place among their model's
     /// emitters: drawn after every other surface, in that order
     /// (`EMITTERS_LAST`).
@@ -2628,6 +2660,7 @@ impl OdysseyMaterial {
             slot_tint: false,
             surface,
             culled: false,
+            sided: false,
             emitted: None,
             rank: 0.0,
             motion_only: false,
@@ -4175,6 +4208,7 @@ pub struct OdysseyKey {
     blend: Option<BlendState>,
     depth_write: bool,
     culled: bool,
+    sided: bool,
     particles: bool,
     listed_quads: bool,
     /// It discards alpha 0 (`DISCARD_ZERO_ALPHA`) and has a prepass, which
@@ -4267,6 +4301,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             blend: surface_blend,
             depth_write,
             culled: material.culled,
+            sided: material.sided && !material.culled,
             particles,
             listed_quads: material.listed_quads,
             // Only a prepass reads it, and Bevy draws a blended or added
@@ -4631,6 +4666,9 @@ impl Material for OdysseyMaterial {
                 } else if key.cut {
                     fragment.shader_defs.push("CUT_ZERO_ALPHA".into());
                 }
+                if key.sided {
+                    fragment.shader_defs.push("TWO_SIDED".into());
+                }
                 if key.a2c && descriptor.multisample.count > 1 && overdraw_debug() == 0 {
                     fragment.shader_defs.push("A2C_PREPASS".into());
                 }
@@ -4746,6 +4784,9 @@ impl Material for OdysseyMaterial {
             }
             if !key.depth_write && !key.particles {
                 fragment.shader_defs.push("TRANSPARENT_SURFACE".into());
+            }
+            if key.sided {
+                fragment.shader_defs.push("TWO_SIDED".into());
             }
             if key.room_unlit {
                 fragment.shader_defs.push("ROOM_SURFACE".into());
