@@ -7,6 +7,7 @@ pub mod damage;
 pub mod effects;
 pub mod fighter;
 pub mod force;
+pub mod forms;
 pub mod gear;
 pub mod gesture;
 pub mod grab;
@@ -21,6 +22,7 @@ pub mod picks;
 pub mod sheet;
 pub mod specials;
 pub mod spells;
+pub mod strikes;
 pub mod troop;
 
 pub use damage::{

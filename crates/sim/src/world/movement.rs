@@ -2208,15 +2208,7 @@ pub(crate) struct Inside<'b> {
 
 /// A body's round seen from above (units): its box's middle, and half its
 /// width, as a body moving round across meets it (`collision::Bodies`).
-pub(super) fn round_of(body: &Body) -> ([f32; 2], f32) {
-    (
-        [
-            (body.min[0] + body.max[0]) * 0.5 / UNIT,
-            (body.min[1] + body.max[1]) * 0.5 / UNIT,
-        ],
-        (body.max[0] - body.min[0]) * 0.5 / UNIT,
-    )
-}
+pub(super) use sim_world::round_of;
 
 /// Whether a creature no seat moves opens the doors it runs into: only
 /// while it walks a route (KOTOR's open the doors their path goes

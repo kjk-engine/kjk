@@ -94,39 +94,7 @@ pub fn view_of_with_rules(
     })
 }
 
-/// Plays `anim` as a reaction from outside the move (a death, a pain, a
-/// shot): on the torso only, or on both parts, over what plays, held for
-/// its length.
-pub fn react(ps: &mut MotionState, anims: &AnimTable, anim: Anim, torso_only: bool) {
-    let animator = Animator {
-        table: anims,
-        sent_legs: ps.legs.anim,
-        sent_torso: ps.torso.anim,
-    };
-    let parts = if torso_only {
-        Parts::UPPER
-    } else {
-        Parts::WHOLE
-    };
-    animator.play(
-        ps,
-        parts,
-        anim,
-        play_flags::OVER_ANY | play_flags::HOLD_FULL,
-    );
-}
-
-/// `react` on both parts, started over when it already plays: a grab's
-/// clips (`world::grapples`), each its own from the start.
-pub fn react_anew(ps: &mut MotionState, anims: &AnimTable, anim: Anim) {
-    let animator = Animator {
-        table: anims,
-        sent_legs: ps.legs.anim,
-        sent_torso: ps.torso.anim,
-    };
-    let set = play_flags::OVER_ANY | play_flags::HOLD_FULL | play_flags::ANEW;
-    animator.play(ps, Parts::WHOLE, anim, set);
-}
+pub use sim_world::motion::{react, react_anew};
 
 /// Plays a shot's `anim` on the torso: over whatever plays, started over
 /// when it already plays or when the step began in it (`sent`), so each

@@ -292,3 +292,16 @@ impl Trail {
         ])
     }
 }
+
+/// Wraps an angle in degrees into `(-180, 180]` by whole turns.
+#[inline]
+pub fn normalize_180(angle: f32) -> f32 {
+    let mut angle = angle;
+    while angle > 180.0 {
+        angle -= 360.0;
+    }
+    while angle <= -180.0 {
+        angle += 360.0;
+    }
+    angle
+}

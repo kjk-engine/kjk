@@ -592,3 +592,30 @@ impl Pack {
         }
     }
 }
+
+/// `sheet` as active consumable effects on `pack` at `now` change it.
+#[inline]
+pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
+    for (score, lost) in sheet.abilities.iter_mut().zip(pack.drained(now)) {
+        *score = score.saturating_sub(lost).max(1);
+    }
+    match pack.stim() {
+        Some(Stim::Ability(ability, amount)) => {
+            if let Some(score) = sheet.abilities.get_mut(usize::from(ability)) {
+                *score = score.saturating_add(amount);
+            }
+        }
+        Some(Stim::Battle { bonus, .. }) => sheet.attack = sheet.attack.saturating_add(bonus as i8),
+        None => {}
+    }
+    sheet
+}
+
+/// The damage bonus a battle stim adds to every weapon hit.
+#[inline]
+pub fn stim_damage(pack: &Pack) -> i8 {
+    match pack.stim() {
+        Some(Stim::Battle { bonus, .. }) => bonus as i8,
+        _ => 0,
+    }
+}

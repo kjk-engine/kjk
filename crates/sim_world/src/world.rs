@@ -257,6 +257,18 @@ pub fn body_with(
     }
 }
 
+/// The horizontal centre and radius of `body` in JA units.
+#[inline]
+pub fn round_of(body: &Body) -> ([f32; 2], f32) {
+    (
+        [
+            (body.min[0] + body.max[0]) * 0.5 / UNIT,
+            (body.min[1] + body.max[1]) * 0.5 / UNIT,
+        ],
+        (body.max[0] - body.min[0]) * 0.5 / UNIT,
+    )
+}
+
 /// Where `facts`' model is drawn, if it is not posed as JA's player (`body`).
 #[inline]
 pub fn bulk_of(facts: Option<&ObjectData>) -> Option<&Bulk> {

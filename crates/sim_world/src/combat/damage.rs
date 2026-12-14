@@ -6,8 +6,13 @@ use sim_core::hooks::{SourceKind, StatusRequest};
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::combat::ROUND_MS;
-use crate::combat::sheet::{Delivery, Weapon};
+use crate::combat::fighter::Fighter;
+use crate::combat::forms;
+use crate::combat::items;
+use crate::combat::passive;
+use crate::combat::sheet::{Delivery, Sheet, Weapon, flags};
 use crate::location::Location;
+use crate::object::{self, Side, Standing};
 
 /// I22's pace constant P (C2).
 pub const PACE: i64 = rules::combat::damage::PACE;
@@ -369,5 +374,128 @@ impl Taken {
         }
         let scaled = i64::from(damage) * i64::from(percent) / 100;
         i32::try_from(scaled.max(book.combat.damage.least)).unwrap_or(i32::MAX)
+    }
+}
+
+/// The weapon in `hand` (0 right, 1 left) of `sheet`, with its Form, Force
+/// Redirection, Weapon Master Deflect, and hand attack modifiers applied.
+#[inline]
+pub fn in_hand(sheet: &Sheet, hand: u8) -> Weapon {
+    in_hand_with_rules(sheet, hand, &rules::DEFAULTS)
+}
+
+/// [`in_hand`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn in_hand_with_rules(sheet: &Sheet, hand: u8, book: &rules::RuleBook) -> Weapon {
+    let mut weapon = forms::weapon_with_rules(sheet, sheet.held(hand), book);
+    let deflect = forms::deflection_with_rules(sheet, book)
+        .saturating_add(combat_rules::deflect::force_redirection_bonus_with_rules(
+            &sheet.powers,
+            book,
+        ))
+        .saturating_add(if matches!(weapon.delivery, Delivery::Saber(_)) {
+            passive::deflect_bonus_with_rules(sheet, book)
+        } else {
+            0
+        });
+    weapon.deflect = weapon.deflect.saturating_add(deflect);
+    let aim = passive::hand_attack_with_rules(sheet, hand, book);
+    weapon.attack_bonus = (i32::from(weapon.attack_bonus) + aim).clamp(-128, 127) as i8;
+    weapon
+}
+
+/// The weapon in `hand` of `sheet` with `fighter`'s active battle stim damage
+/// bonus added.
+#[inline]
+pub fn held_in_hand_with_rules(
+    sheet: &Sheet,
+    fighter: &Fighter,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> Weapon {
+    let mut weapon = in_hand_with_rules(sheet, hand, book);
+    weapon.damage_bonus = weapon
+        .damage_bonus
+        .saturating_add(items::stim_damage(&fighter.pack));
+    weapon
+}
+
+/// The weapon in `fighter.hand` of `sheet`, with battle stim damage added.
+#[inline]
+pub fn held(sheet: &Sheet, fighter: &Fighter) -> Weapon {
+    held_with_rules(sheet, fighter, &rules::DEFAULTS)
+}
+
+/// [`held`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn held_with_rules(sheet: &Sheet, fighter: &Fighter, book: &rules::RuleBook) -> Weapon {
+    held_in_hand_with_rules(sheet, fighter, fighter.hand, book)
+}
+
+/// How `attacker` (`attacker_target` if any) stands toward `target` for a
+/// single attack or grab.
+#[inline]
+pub fn strike_relation(
+    standing: Option<Standing<'_>>,
+    attacker: Side,
+    attacker_target: Option<SimId>,
+    target: Side,
+) -> Relation {
+    let aimed = !attacker.party && attacker_target == Some(SimId(target.id));
+    match object::relation(standing, attacker, target) {
+        Relation::Outsider { .. } => Relation::Outsider { aimed },
+        Relation::Party if aimed => Relation::Outsider { aimed },
+        relation => relation,
+    }
+}
+
+/// Whether the attacker may harm the target, and at what share in thousandths.
+#[inline]
+pub fn share(relation: Relation, source: &Source, target: &Sheet, mode: FriendlyFire) -> i64 {
+    share_with_rules(relation, source, target, mode, &rules::DEFAULTS)
+}
+
+/// [`share`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn share_with_rules(
+    relation: Relation,
+    source: &Source,
+    target: &Sheet,
+    mode: FriendlyFire,
+    book: &rules::RuleBook,
+) -> i64 {
+    let ff = &book.combat.friendly_fire;
+    if matches!(source, Source::Death) {
+        return 1000;
+    }
+    if target.flags & flags::PLOT != 0 {
+        return 0;
+    }
+    if let Source::Script { cast, .. } = source {
+        let friends = matches!(relation, Relation::Party | Relation::Itself);
+        if !(*cast && friends) {
+            return 1000;
+        }
+        return match mode {
+            FriendlyFire::Off => 0,
+            _ if relation == Relation::Itself => ff.own,
+            FriendlyFire::Area => ff.ally_area,
+            FriendlyFire::Full => 1000,
+        };
+    }
+    let area = matches!(
+        source,
+        Source::Weapon { area: true, .. } | Source::Power { area: true, .. } | Source::Blast { .. }
+    );
+    match (relation, mode) {
+        (Relation::Hostile, _) => 1000,
+        (Relation::Outsider { aimed: false }, _) => 0,
+        (Relation::Outsider { aimed: true }, _) if area => 0,
+        (Relation::Outsider { aimed: true }, _) => 1000,
+        (Relation::Party | Relation::Itself, FriendlyFire::Off) => 0,
+        (Relation::Party, FriendlyFire::Area) if !area => 0,
+        (Relation::Party, FriendlyFire::Area) => ff.ally_area,
+        (Relation::Party, FriendlyFire::Full) => 1000,
+        (Relation::Itself, _) => ff.own,
     }
 }

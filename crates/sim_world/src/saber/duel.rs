@@ -2,6 +2,7 @@
 
 use sim_core::wire::Writer;
 
+use crate::combat::fighter::Fighter;
 use crate::math;
 use crate::saber::{DuelPace, Move};
 
@@ -268,4 +269,58 @@ impl Turn {
             out.u32(up as u32);
         }
     }
+}
+
+/// The maximum block points for a character of `level` levels.
+#[inline]
+pub fn cap(level: u8) -> u8 {
+    cap_with_rules(level, &::rules::DEFAULTS)
+}
+
+/// [`cap`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn cap_with_rules(level: u8, book: &::rules::RuleBook) -> u8 {
+    let most =
+        u32::from(book.duel.sheet.base) + u32::from(book.duel.sheet.per_level) * u32::from(level);
+    most.min(u32::from(book.duel.meters.points_max)) as u8
+}
+
+/// Whether `points` block points are at or below the tired threshold.
+#[inline]
+pub fn tired(points: i32) -> bool {
+    tired_with_rules(points, &::rules::DEFAULTS)
+}
+
+/// [`tired`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn tired_with_rules(points: i32, book: &::rules::RuleBook) -> bool {
+    points <= book.duel.meters.tired
+}
+
+/// Shifts `duel.points` by `points` within `0..=cap`.
+#[inline]
+pub fn shift_points(duel: &mut Duel, points: i32, cap: u8) {
+    duel.points = (i32::from(duel.points) + points).clamp(0, i32::from(cap)) as u8;
+}
+
+/// Subtracts positive `points` from `f.saber.duel.points` within `0..=cap`.
+#[inline]
+pub fn spend(f: &mut Fighter, points: i32, cap: u8) {
+    if points <= 0 {
+        return;
+    }
+    shift_points(&mut f.saber.duel, -points, cap);
+}
+
+/// Subtracts the Advanced-rules Stamina for a bare-handed punch in `style`.
+#[inline]
+pub fn punched_with_rules(f: &mut Fighter, style: usize, cap: u8, book: &::rules::RuleBook) {
+    let cost = book.duel.costs.punch[style.min(2)];
+    spend(f, cost, cap);
+}
+
+/// Subtracts the Advanced-rules Stamina when a bare-handed grab connects.
+#[inline]
+pub fn grab_held_with_rules(f: &mut Fighter, cap: u8, book: &::rules::RuleBook) {
+    spend(f, book.duel.grab.hold_uses, cap);
 }

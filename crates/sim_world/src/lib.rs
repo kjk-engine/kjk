@@ -47,7 +47,7 @@ pub use world::{
     PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike, SceneStrikes,
     SeatInputs, ShootableMines, Sides, SpellCast, Targets, acting_body, attackable,
     bashable_objects, body, body_with, bulk_of, faction_of, in_party, keyed_by, object_bodies,
-    object_bulk, object_middle, personal_space_of, placeable_bodies, played, sheet_of,
+    object_bulk, object_middle, personal_space_of, placeable_bodies, played, round_of, sheet_of,
     shootable_mine_bodies_with_rules, shot_targets, side_of, trap_shootable, trap_shot_box,
     trap_shot_box_with_rules,
 };

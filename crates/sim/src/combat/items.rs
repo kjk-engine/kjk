@@ -219,32 +219,7 @@ fn decode_pack_before_grenade(input: &mut Reader) -> Result<Pack, DecodeError> {
     })
 }
 
-/// `sheet` as what runs on its fighter at `now` changes it: abilities a
-/// poison or a grenade drained, an adrenal's ability, a battle stim's attack bonus (its damage
-/// rides on the weapon, `stim_damage`).
-pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
-    for (score, lost) in sheet.abilities.iter_mut().zip(pack.drained(now)) {
-        *score = score.saturating_sub(lost).max(1);
-    }
-    match pack.stim() {
-        Some(Stim::Ability(ability, amount)) => {
-            if let Some(score) = sheet.abilities.get_mut(usize::from(ability)) {
-                *score = score.saturating_add(amount);
-            }
-        }
-        Some(Stim::Battle { bonus, .. }) => sheet.attack = sheet.attack.saturating_add(bonus as i8),
-        None => {}
-    }
-    sheet
-}
-
-/// The damage a battle stim adds to every weapon hit.
-pub fn stim_damage(pack: &Pack) -> i8 {
-    match pack.stim() {
-        Some(Stim::Battle { bonus, .. }) => bonus as i8,
-        _ => 0,
-    }
-}
+pub use sim_world::combat::items::{affected, stim_damage};
 
 /// What an item button's press did, or a use landing (`press`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
