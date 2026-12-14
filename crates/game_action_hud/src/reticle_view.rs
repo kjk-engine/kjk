@@ -6,7 +6,7 @@
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    OwnFire, PlayViewDrawn, PresentedSnapshot, SceneSwap, TargetUpdated, Ui, UiFloated,
+    OwnFire, PlayViewDrawn, PresentedSnapshot, SceneSwap, TargetViewUpdated, Ui, UiFloated,
     photo_mode_off, sheet as cast_sheet, weapon as cast_weapon,
 };
 use sim::combat::Delivery;
@@ -21,13 +21,13 @@ impl Plugin for ReticleViewPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(
             PostUpdate,
-            compute.after(PlayViewDrawn).before(TargetUpdated),
+            compute.after(PlayViewDrawn).before(TargetViewUpdated),
         )
         .add_systems(
             PostUpdate,
             ease_shown
                 .run_if(photo_mode_off)
-                .after(TargetUpdated)
+                .after(TargetViewUpdated)
                 .before(UiFloated),
         );
     }

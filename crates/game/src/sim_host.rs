@@ -1427,8 +1427,7 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             view_profile.as_deref(),
             level.combat_modes(),
         ));
-        #[cfg(feature = "combat-rtwp")]
-        app.insert_resource(crate::rtwp::kotor_hud_model::KotorHudLayouts::of(
+        app.insert_resource(crate::hud_api::KotorHudLayouts::of(
             view_profile.as_deref(),
             level.combat_modes(),
         ));

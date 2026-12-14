@@ -3,8 +3,8 @@
 
 use bevy_ecs::prelude::*;
 
+pub(super) use sim_world::History;
 pub use sim_world::REWIND_MS;
-pub(super) use sim_world::{Fence, History, Stand};
 
 use super::{Avatar, Clock, Fighting, Id, Object, Player, body, bulk_of, in_party, object_bulk};
 use crate::instance::Instances;

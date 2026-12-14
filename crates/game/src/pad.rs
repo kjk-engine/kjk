@@ -2882,85 +2882,6 @@ fn on_screen_keyboard(
     *shown = typing;
 }
 
-/// Drives Classic KOTOR HUD target-menu navigation from the gamepad (D-pad
-/// Left/Right selects the column, D-pad Up/Down cycles the column's entries,
-/// A or keyboard `R` confirms) while `input.kotor_controls` is provided and no
-/// screen, dialogue, movie, or photo mode holds input (`Part 4.4`).
-#[cfg(feature = "combat-rtwp")]
-#[allow(clippy::too_many_arguments)]
-fn navigate_kotor_hud(
-    presses: Res<PadPresses>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-    (replies, showing): (
-        Option<Res<crate::dialogue_view::ReplyInput>>,
-        Option<Res<crate::movie_view::Showing>>,
-    ),
-    photo: Option<Res<crate::photo_mode::PhotoMode>>,
-    mode_caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
-    mut hud_model: Option<ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>>,
-    mut ui: Option<ResMut<crate::ui_view::Ui>>,
-    presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
-    mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
-    mut outgoing: Option<ResMut<crate::loot::Outgoing>>,
-    mut acted: Option<ResMut<crate::target_view::Acted>>,
-) {
-    let kotor_controls = mode_caps
-        .as_deref()
-        .is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_CONTROLS));
-    if !kotor_controls {
-        return;
-    }
-    let busy = ui.as_deref().is_some_and(|ui| ui.stack.is_open())
-        || showing.is_some_and(|s| s.0)
-        || replies.is_some_and(|r| r.active)
-        || photo.is_some_and(|p| p.is_on());
-    if busy {
-        return;
-    }
-    let left = presses.any(&[GamepadButton::DPadLeft]);
-    let right = presses.any(&[GamepadButton::DPadRight]);
-    let up = presses.any(&[GamepadButton::DPadUp]);
-    let down = presses.any(&[GamepadButton::DPadDown]);
-    let confirm = presses.any(&[GamepadButton::South])
-        || keys
-            .as_deref()
-            .is_some_and(|k| k.just_pressed(KeyCode::KeyR));
-    if !(left || right || up || down || confirm) {
-        return;
-    }
-    let Some(model) = hud_model.as_deref_mut() else {
-        return;
-    };
-    let hud_mod = mode_caps
-        .as_deref()
-        .and_then(|caps| caps.provider(sim::hooks::ModeCaps::KOTOR_HUD))
-        .map(str::to_owned)
-        .or_else(|| ui.as_deref().and_then(|u| u.vm.bus.hud_mod()));
-    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
-    model.handle_gamepad_nav(left, right, up, down, confirm, |name, payload| {
-        if let (Some(inputs), Some(out), Some(mod_id)) = (
-            mod_inputs.as_deref(),
-            outgoing.as_deref_mut(),
-            hud_mod.as_deref(),
-        ) && let Some(resolved) = inputs.0.resolve_action(mod_id, name)
-        {
-            out.0.extend(session::mod_hooks::mod_input_actions(
-                resolved, payload, paused,
-            ));
-        }
-    });
-    if confirm
-        && let Some(menu_idx) = model.selected_engine_choice(model.selected_target_col.min(2))
-        && let Some(acted) = acted.as_deref_mut()
-    {
-        acted.0 = true;
-        acted.1 = Some(menu_idx);
-    }
-    if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
-        model.publish_to_bus(&mut ui.vm.bus, mod_id);
-    }
-}
-
 pub struct PadPlugin;
 
 impl Plugin for PadPlugin {
@@ -2993,8 +2914,6 @@ impl Plugin for PadPlugin {
                     heard,
                 ),
             );
-        #[cfg(feature = "combat-rtwp")]
-        app.add_systems(Update, navigate_kotor_hud.after(crate::ui_view::Stepped));
         #[cfg(feature = "steam")]
         app.add_systems(Update, on_screen_keyboard.after(crate::ui_view::Stepped));
     }

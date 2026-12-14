@@ -10,6 +10,8 @@ pub mod moves;
 pub mod rules;
 pub mod styles;
 pub mod sweep;
+#[cfg(feature = "probes")]
+pub mod tap;
 pub mod throw;
 
 use bevy_ecs::prelude::*;
@@ -21,7 +23,7 @@ use crate::combat::picks::Melee;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Sheet, Weapon, feats};
 use crate::math::Vec3;
 
-pub use duel::{AimSide, Duel, DuelGuard, LAST_HEALTH, Turn, aim_side};
+pub use duel::{AimSide, Duel, DuelGuard, DuelTook, LAST_HEALTH, Turn, aim_side};
 pub use lock::Lock;
 pub use moves::{Block, Hold, Move, MoveData, Quad};
 pub use rules::{DuelPace, Rules, SaberRules};
@@ -957,54 +959,17 @@ pub struct StrikeBlow {
     pub chance: i64,
 }
 
-/// Returns `(block, place)` for a new saber-lock animation.
+/// Returns whether a fighter's held block is parrying an ordinary blow.
 #[inline]
-fn new_lock_place(torso: crate::motion::Anim) -> Option<(usize, usize)> {
-    use crate::motion::Anim::*;
-    let first = BOTH_LK_S_DL_S_B_1_L;
-    torso.between(first, BOTH_LK_ST_ST_T_SB_1_W).then(|| {
-        let at = usize::from(torso.index() - first.index());
-        let size = usize::from(BOTH_LK_S_DL_T_B_1_L.index() - first.index());
-        (at / size, at % size)
-    })
+pub fn parries_held(f: &crate::combat::Fighter) -> bool {
+    f.saber.duel.block_held && f.saber.current_move.parry()
 }
 
+/// Returns whether `torso` is `base` or its counterpart in another style group.
 #[inline]
-fn lock_place_of(anim: crate::motion::Anim) -> usize {
-    usize::from(anim.index() - crate::motion::Anim::BOTH_LK_S_DL_S_B_1_L.index())
-}
-
-/// Returns true when `torso` is one of the eighteen super-break wins.
-#[inline]
-pub fn final_break_won(torso: crate::motion::Anim) -> bool {
-    new_lock_place(torso).is_some_and(|(_, place)| {
-        place == lock_place_of(crate::motion::Anim::BOTH_LK_S_DL_S_SB_1_W)
-    })
-}
-
-/// Returns true when `torso` is any super-break win or loss.
-#[inline]
-pub fn final_break(torso: crate::motion::Anim) -> bool {
-    final_break_won(torso) || final_break_lost(torso)
-}
-
-/// Returns true when `torso` is one of the eighteen super-break losses.
-#[inline]
-pub fn final_break_lost(torso: crate::motion::Anim) -> bool {
-    new_lock_place(torso).is_some_and(|(_, place)| {
-        place == lock_place_of(crate::motion::Anim::BOTH_LK_S_DL_S_SB_1_L)
-    })
-}
-
-/// Returns how far in percent the split kick has played at `timer` ms remaining.
-#[inline]
-pub fn split_pct(anims: &crate::motion::AnimTable, timer: i32, book: &::rules::RuleBook) -> i32 {
-    let anim = crate::motion::Anim::BOTH_A7_KICK_RL;
-    let speed = crate::motion::clip_speed_with_rules(anim, book).max(f32::EPSILON);
-    let total = (anims.get(anim).length_ms() as f32 / speed).round() as i32;
-    if total > 0 {
-        (total - timer) * 100 / total
-    } else {
-        0
-    }
+pub fn attack_anim(torso: crate::motion::Anim, base: crate::motion::Anim) -> bool {
+    let delta = i32::from(base.index()) - i32::from(crate::motion::Anim::BOTH_A1_T__B_.index());
+    Style::ALL
+        .into_iter()
+        .any(|style| torso == style.anim_base().offset(delta))
 }

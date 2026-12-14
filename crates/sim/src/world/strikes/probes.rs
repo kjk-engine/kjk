@@ -499,8 +499,8 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
 fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
     use crate::combat::saber::SaberRules;
     use crate::combat::{Fighter, Sheet};
-    use crate::world::sabers::{StrikeBlow, strike_block};
     use rules::duel::block;
+    use sim_world::StrikeBlow;
 
     let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
     let sheet = Sheet::dev_jedi();
@@ -515,6 +515,7 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
     };
     // The most Stamina the Jedi's level allows.
     let full = crate::combat::saber::duel::standing::cap(sheet.level);
+    let stage_plugins = crate::default_stage_plugins();
     // Whether it was turned and the Stamina it took, for a fighter with
     // `points` of Stamina, block held or not.
     let turned = |rules: SaberRules, (held, points): (bool, u8), blow: StrikeBlow| {
@@ -525,15 +526,18 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
         fighter.saber.duel.points = points;
         let mut rng = crate::rng::SimRng::new(7, 0);
         let player = rules.duel();
-        let turned = strike_block(
-            (rules, player),
-            &mut fighter,
-            &ps,
-            &sheet,
-            blow,
-            1000,
-            &mut rng,
-        );
+        let turned = stage_plugins.iter().any(|plugin| {
+            plugin.strike_block(
+                (rules, player),
+                &mut fighter,
+                &ps,
+                &sheet,
+                blow,
+                1000,
+                &mut rng,
+                &rules::DEFAULTS,
+            )
+        });
         (
             turned,
             i32::from(points) - i32::from(fighter.saber.duel.points),

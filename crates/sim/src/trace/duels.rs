@@ -910,7 +910,6 @@ impl Duel {
     /// frames, the attack held as `pressed`, both facing, the lock's
     /// distance apart along the line); the world made again from it.
     fn lock(&mut self, att: u8, def: u8, kind: Kind2) -> Result<(), String> {
-        use crate::combat::saber::lock;
         let (_, level, last) = self.world.as_mut().ok_or("before begin")?;
         let mut start = last.clone();
         let anims = level.anims().clone();
@@ -926,22 +925,28 @@ impl Duel {
                 .and_then(|f| f.saber.style)
                 .unwrap_or(Style::Medium)
         };
-        let opening = lock::opening(
-            kind.0,
-            style(&start.entities[ia]),
-            style(&start.entities[id]),
-        );
+        let stage_plugins = level.stage_plugins();
+        let (attacker_open, defender_open, distance) = stage_plugins
+            .iter()
+            .find_map(|plugin| {
+                plugin.lock_opening(
+                    kind.0,
+                    style(&start.entities[ia]),
+                    style(&start.entities[id]),
+                )
+            })
+            .ok_or_else(|| "no stage plugin provides lock_opening".to_string())?;
         let now = start.time_ms;
         let ids = (start.entities[ia].id, start.entities[id].id);
         let at = start.entities[ia].player.ok_or("no player")?.origin;
         for (index, (anim, fraction), enemy, yaw) in [
-            (ia, opening.attacker, ids.1, 0.0f32),
-            (id, opening.defender, ids.0, 180.0),
+            (ia, attacker_open, ids.1, 0.0f32),
+            (id, defender_open, ids.0, 180.0),
         ] {
             let entity = &mut start.entities[index];
             let mut ps = entity.player.ok_or("no player")?;
             ps.origin = if index == id {
-                [at[0] + opening.distance, at[1], at[2]]
+                [at[0] + distance, at[1], at[2]]
             } else {
                 at
             };
@@ -950,16 +955,18 @@ impl Duel {
             ps.velocity = [0.0; 3];
             entity.player = Some(ps);
             let f = entity.fighter.as_mut().ok_or("no fighter")?;
+            let info = anims.get(anim);
+            let frame = info.first_frame + (info.frames as f32 * fraction) as i32;
             f.saber.lock = Some(crate::combat::saber::Lock {
                 enemy,
                 anim,
-                frame: lock::first_frame(&anims, anim, fraction),
+                frame,
                 hits: 0,
                 advance: false,
                 pressed: f.last_command.buttons & buttons::ATTACK != 0,
                 checked_ms: now,
             });
-            f.saber.lock_until = now + lock::LOCK_MS;
+            f.saber.lock_until = now + rules::saber_locks::contest::LOCK_MS;
             f.saber.blocked = crate::combat::saber::Blocked::None;
             f.saber.current_move = Move::NONE;
             f.weapon_wait_ms = 0;
@@ -1528,16 +1535,15 @@ fn drive(
             // `lock ATT DEF KIND`: a lock of `KIND` (`top diag_tr diag_tl
             // diag_br diag_bl r l`) started between the two seats.
             "lock" => {
-                use crate::combat::saber::lock::Kind as K;
                 let (att, def): (u8, u8) = (int(word(0)?)?, int(word(1)?)?);
                 let kind = match word(2)? {
-                    "top" => K::Top,
-                    "diag_tr" => K::TopRight,
-                    "diag_tl" => K::TopLeft,
-                    "diag_br" => K::BottomRight,
-                    "diag_bl" => K::BottomLeft,
-                    "r" => K::R,
-                    "l" => K::L,
+                    "top" => 0,
+                    "diag_tr" => 1,
+                    "diag_tl" => 2,
+                    "diag_br" => 3,
+                    "diag_bl" => 4,
+                    "r" => 5,
+                    "l" => 6,
                     other => return Err(at(format!("no lock kind {other}"))),
                 };
                 duel.lock(att, def, Kind2(kind)).map_err(at)?;
@@ -2082,6 +2088,6 @@ pub fn random(seed: u64, n: u64) -> Vec<Scenario> {
     out
 }
 
-/// A lock's kind, as the `lock` directive names it.
+/// A lock's kind index, as the `lock` directive names it.
 #[derive(Clone, Copy)]
-struct Kind2(crate::combat::saber::lock::Kind);
+struct Kind2(u8);

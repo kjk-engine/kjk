@@ -156,8 +156,7 @@ struct Floating {
 
 impl Ui {
     /// Tag of the HUD control currently hovered by the free pointer, if any.
-    #[cfg(feature = "combat-rtwp")]
-    pub(crate) fn hovered_hud_tag(&self) -> Option<String> {
+    pub fn hovered_hud_tag(&self) -> Option<String> {
         self.over.hud.hovered().map(str::to_string)
     }
 
@@ -175,8 +174,7 @@ impl Ui {
     /// Synchronous HUD pointer capture check for the current frame's cursor
     /// position, so view mods and the Classic HUD never see a 1-frame-stale
     /// capture flag.
-    #[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-    pub(crate) fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
+    pub fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
         if !self.floating.shown || self.stack.is_open() {
             return false;
         }
@@ -329,22 +327,7 @@ type InGame<'w> = (
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
 /// pazaak icon or the solo mode button goes.
-#[cfg(feature = "combat-rtwp")]
-type ClassicHudDispatch<'w> = (
-    Option<ResMut<'w, crate::target_view::Acted>>,
-    Option<ResMut<'w, crate::rtwp::kotor_hud_model::KotorHudModel>>,
-    Option<Res<'w, crate::settings::ActiveModInputs>>,
-    Option<ResMut<'w, crate::loot::Outgoing>>,
-    Option<Res<'w, crate::sim_host::OwnSeat>>,
-);
-
-#[cfg(not(feature = "combat-rtwp"))]
-type ClassicHudDispatch<'w> = (
-    Option<ResMut<'w, crate::target_view::Acted>>,
-    Option<Res<'w, crate::settings::ActiveModInputs>>,
-    Option<ResMut<'w, crate::loot::Outgoing>>,
-    Option<Res<'w, crate::sim_host::OwnSeat>>,
-);
+type ClassicHudDispatch<'w> = Option<ResMut<'w, crate::target_view::Acted>>;
 
 type HudPointer<'w, 's> = (
     Option<Res<'w, crate::movie_view::Showing>>,
@@ -515,28 +498,53 @@ impl UiViewPlugin {
     }
 }
 
-fn builtin_ui_layers_for(
-    combat_modes: &sim::CombatModeRegistry,
-) -> Vec<ui::assets::BuiltinUiLayer> {
-    #[cfg(feature = "combat-rtwp")]
-    {
-        if combat_modes
-            .entries()
-            .iter()
-            .any(|entry| entry.description().id == combat_rtwp_types::MOD_ID)
+/// Built-in UI layout layers registered by client HUD plugins.
+#[derive(Resource, Default, Clone, Debug)]
+pub struct BuiltinUiLayers(pub Vec<ui::assets::BuiltinUiLayer>);
+
+/// Registers a built-in UI layer on `app` and applies it immediately if `Ui`
+/// assets are already loaded.
+pub fn register_builtin_ui_layer(app: &mut App, layer: ui::assets::BuiltinUiLayer) {
+    app.init_resource::<BuiltinUiLayers>();
+    let layers = {
+        let mut reg = app.world_mut().resource_mut::<BuiltinUiLayers>();
+        if !reg.0.contains(&layer) {
+            reg.0.push(layer);
+        }
+        reg.0.clone()
+    };
+    if let Some(mut ui) = app.world_mut().get_resource_mut::<Ui>() {
+        let filtered = builtin_ui_layers_for(&ui.combat_modes, &layers);
+        let Ui { assets, stack, .. } = &mut *ui;
+        if let Some(assets) = assets.as_mut()
+            && assets.set_builtin_ui_layers(filtered)
         {
-            return vec![crate::rtwp::ui_data::builtin_ui_layer()];
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
         }
     }
-    #[cfg(not(feature = "combat-rtwp"))]
-    let _ = combat_modes;
-    Vec::new()
+}
+
+fn builtin_ui_layers_for(
+    combat_modes: &sim::CombatModeRegistry,
+    registered: &[ui::assets::BuiltinUiLayer],
+) -> Vec<ui::assets::BuiltinUiLayer> {
+    registered
+        .iter()
+        .filter(|layer| {
+            combat_modes
+                .entries()
+                .iter()
+                .any(|entry| entry.description().id == layer.mod_id)
+        })
+        .cloned()
+        .collect()
 }
 
 fn poll_screens(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
     pending: Option<ResMut<PendingScreens>>,
+    builtin_layers: Option<Res<BuiltinUiLayers>>,
 ) {
     let Some(pending) = pending else {
         return;
@@ -558,7 +566,10 @@ fn poll_screens(
     commands.remove_resource::<PendingScreens>();
     match handle.join() {
         Ok(Ok(mut assets)) => {
-            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes));
+            let registered = builtin_layers
+                .as_deref()
+                .map_or(&[][..], |layers| layers.0.as_slice());
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes, registered));
             ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
             ui.vm.session.campaign = Some(assets.game);
             ui.assets = Some(assets);
@@ -590,9 +601,14 @@ impl Plugin for UiViewPlugin {
                 )
             })
             .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
+        let registered_layers = app
+            .world()
+            .get_resource::<BuiltinUiLayers>()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new);
         let mut stack = Stack::new(ui::screens::open);
         if let Some(assets) = assets.as_mut() {
-            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes));
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes, &registered_layers));
             stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
         }
         let mut vm = ViewModel::default();
@@ -819,7 +835,7 @@ fn requests(
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
-    #[cfg(feature = "combat-rtwp")] (
+    (
         mut overlay,
         mut console_log,
         mut lines,
@@ -832,16 +848,7 @@ fn requests(
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
-        Option<ResMut<crate::rtwp::rtwp_debug::RtwpDebugRequests>>,
-        Option<ResMut<crate::scripted_input::ScriptedPointer>>,
-        Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
-    ),
-    #[cfg(not(feature = "combat-rtwp"))]
-    (mut overlay, mut console_log, mut lines, mut report, mut scripted_ptr, mut scripted_q): (
-        Option<ResMut<crate::console_view::Overlay>>,
-        Option<ResMut<crate::console_view::ConsoleLog>>,
-        Option<ResMut<console::LineRequests>>,
-        Option<ResMut<crate::report::ScriptedReport>>,
+        Option<ResMut<crate::hud_api::RtwpDebugRequests>>,
         Option<ResMut<crate::scripted_input::ScriptedPointer>>,
         Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
@@ -1032,12 +1039,9 @@ fn requests(
                 None => warn!(target: "console", "ui report: this run makes no reports"),
             },
             ["debug", "rtwp", cmd] => {
-                #[cfg(feature = "combat-rtwp")]
                 if let Some(req) = rtwp_debug.as_deref_mut() {
                     req.0.push((*cmd).to_string());
                 }
-                #[cfg(not(feature = "combat-rtwp"))]
-                let _ = cmd;
             }
             words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
                 if let (Some(ptr), Some(q)) =
@@ -1175,76 +1179,6 @@ pub(crate) fn console_input(
     }
 }
 
-/// Handles Classic KOTOR HUD action-bar and hostile 3-column target-menu events
-/// through the unified [`crate::rtwp::kotor_hud_model::KotorHudModel`], returning
-/// `true` when handled.
-#[cfg(feature = "combat-rtwp")]
-#[allow(clippy::too_many_arguments)]
-fn handle_classic_hud_view_event(
-    kind: ui::bus::UiEventKind,
-    (input_id, arg): (&str, i32),
-    hud_mod: Option<&str>,
-    hud_model: Option<&mut crate::rtwp::kotor_hud_model::KotorHudModel>,
-    acted: Option<&mut crate::target_view::Acted>,
-    bus: &mut ui::bus::UiDataBus,
-    presented: Option<&crate::sim_host::PresentedSnapshot>,
-    own_seat: Option<&crate::sim_host::OwnSeat>,
-    mod_inputs: Option<&crate::settings::ActiveModInputs>,
-    mut outgoing: Option<&mut crate::loot::Outgoing>,
-) -> bool {
-    let Some(model) = hud_model else {
-        return false;
-    };
-    let paused = presented.is_some_and(|p| p.0.current().paused_by.is_some());
-    let own_entity = presented
-        .zip(own_seat)
-        .and_then(|(p, seat)| p.0.current().standing(seat.0))
-        .map_or(mod_abi::NO_ID, |e| e.id.0);
-
-    // Clicking a non-combat engine choice column (e.g. Security or Lock Mine)
-    // on a bashable door/placeable dispatches directly to `target_view::Acted`.
-    if kind == ui::bus::UiEventKind::Click
-        && input_id == "rtwp_target_slot"
-        && let Ok(col) = usize::try_from(arg)
-        && let Some(menu_idx) = model.selected_engine_choice(col)
-    {
-        if col < 3 {
-            model.selected_target_col = col;
-        }
-        if let Some(acted) = acted {
-            acted.0 = true;
-            acted.1 = Some(menu_idx);
-        }
-        if let Some(mod_id) = hud_mod {
-            model.publish_to_bus(bus, mod_id);
-        }
-        return true;
-    }
-
-    let send = |name: &str, payload: Vec<u8>| {
-        // `menu_used` exists only to trigger the optional "Auto-Pause: Menu Used"
-        // pause; skipping it while already paused avoids waking the paused sim
-        // for zero-time steps on every target/action arrow click.
-        if paused && name == "menu_used" {
-            return;
-        }
-        if let (Some(inputs), Some(out), Some(hud_mod)) =
-            (mod_inputs, outgoing.as_deref_mut(), hud_mod)
-            && let Some(resolved) = inputs.0.resolve_action(hud_mod, name)
-        {
-            out.0.extend(session::mod_hooks::mod_input_actions(
-                resolved, payload, paused,
-            ));
-        }
-    };
-
-    let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send);
-    if handled && let Some(mod_id) = hud_mod {
-        model.publish_to_bus(bus, mod_id);
-    }
-    handled
-}
-
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn step(
     mut ui: ResMut<Ui>,
@@ -1283,10 +1217,7 @@ fn step(
         classic_dispatch,
     ): HudPointer,
 ) {
-    #[cfg(feature = "combat-rtwp")]
-    let (mut acted, mut hud_model, mod_inputs, mut outgoing, own_seat) = classic_dispatch;
-    #[cfg(not(feature = "combat-rtwp"))]
-    let (mut acted, mod_inputs, outgoing, own_seat) = classic_dispatch;
+    let mut acted = classic_dispatch;
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
         if crumbs.screen.as_deref() != top {
@@ -1661,30 +1592,7 @@ fn step(
                     }
                 }
                 ui::hud_layer::Click::View { input_id, arg } => {
-                    #[cfg(feature = "combat-rtwp")]
-                    let handled = {
-                        let hud_mod = ui.vm.bus.hud_mod();
-                        handle_classic_hud_view_event(
-                            kind,
-                            (&input_id, arg),
-                            hud_mod.as_deref(),
-                            hud_model.as_deref_mut(),
-                            acted.as_deref_mut(),
-                            &mut ui.vm.bus,
-                            presented.as_deref(),
-                            own_seat.as_deref(),
-                            mod_inputs.as_deref(),
-                            outgoing.as_deref_mut(),
-                        )
-                    };
-                    #[cfg(not(feature = "combat-rtwp"))]
-                    let handled = {
-                        let _ = (&mod_inputs, &outgoing, &own_seat);
-                        false
-                    };
-                    if !handled {
-                        hud_events.push_view(kind, input_id, arg);
-                    }
+                    hud_events.push_view(kind, input_id, arg);
                 }
                 ui::hud_layer::Click::ModInput { mod_id, input_id } => {
                     intents

@@ -818,6 +818,13 @@ pub struct View {
     departed: BTreeSet<u32>,
 }
 
+impl View {
+    /// Returns the active scene's character cast.
+    pub fn cast(&self) -> &Cast {
+        &self.cast
+    }
+}
+
 /// A joined player's own character, ahead of the host's snapshots: its
 /// predictions, its independent monotonic render clock, the correction,
 /// and the last one followed.

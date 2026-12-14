@@ -106,6 +106,8 @@ mod saber_styles_probes;
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod trace_m4;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.
@@ -2076,18 +2078,36 @@ fn play_with_context(
     };
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
-    #[cfg(feature = "combat-action")]
     let plugins: Option<runtime::AddPlugins> = match &scene {
-        runtime::Scene::Empty | runtime::Scene::Launch(_) => Some(Box::new(|app| {
-            app.add_plugins(game_action_hud::ActionHudPlugin);
-        })),
-        runtime::Scene::Sim(_) => Some(Box::new(|app| {
-            app.add_plugins(game_action_hud::ActionSimPlugin);
-        })),
+        runtime::Scene::Empty | runtime::Scene::Launch(_) => {
+            #[cfg(any(feature = "combat-action", feature = "combat-rtwp"))]
+            {
+                Some(Box::new(|app: &mut bevy::prelude::App| {
+                    #[cfg(feature = "combat-action")]
+                    app.add_plugins(game_action_hud::ActionHudPlugin);
+                    #[cfg(feature = "combat-rtwp")]
+                    app.add_plugins(game_rtwp_hud::RtwpPlugin);
+                }))
+            }
+            #[cfg(not(any(feature = "combat-action", feature = "combat-rtwp")))]
+            {
+                None
+            }
+        }
+        runtime::Scene::Sim(_) => {
+            #[cfg(feature = "combat-action")]
+            {
+                Some(Box::new(|app: &mut bevy::prelude::App| {
+                    app.add_plugins(game_action_hud::ActionSimPlugin);
+                }))
+            }
+            #[cfg(not(feature = "combat-action"))]
+            {
+                None
+            }
+        }
         _ => None,
     };
-    #[cfg(not(feature = "combat-action"))]
-    let plugins: Option<runtime::AddPlugins> = None;
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),

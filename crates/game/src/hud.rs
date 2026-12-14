@@ -107,6 +107,15 @@ pub fn load(
     HudSetup { icons, dialogue }
 }
 
+/// System set containing the HUD update system (`show`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HudShown;
+
+/// Run condition that is true once a session's HUD resource is installed.
+pub fn hud_installed(hud: Option<Res<Hud>>) -> bool {
+    hud.is_some()
+}
+
 /// Its systems; a session comes in with `install`.
 pub struct HudPlugin;
 
@@ -124,15 +133,13 @@ impl Plugin for HudPlugin {
             crate::net_graph::NetGraphPlugin,
             crate::scripted_input::ScriptedInputPlugin,
         ));
-        #[cfg(feature = "combat-rtwp")]
-        app.add_plugins(crate::rtwp::RtwpPlugin);
         app.init_resource::<crate::progress::Told>()
             .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
             .add_systems(
                 Update,
                 (
                     follow,
-                    show.in_set(crate::hud_api::HudShown)
+                    show.in_set(HudShown)
                         .after(crate::combat_modes::ModesPublished)
                         .before(console::ConsoleQueue),
                     crate::progress::marks.after(show),
@@ -148,7 +155,7 @@ struct Pending(Option<BTreeMap<u16, TextureIr>>);
 
 /// The HUD's parts.
 #[derive(Resource)]
-struct Hud {
+pub struct Hud {
     /// Its camera, drawing into what the scene's camera draws into: the
     /// screens' (`ui_view::UiCamera`), else its own (`own`).
     camera: Entity,
@@ -636,10 +643,6 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
-    #[cfg(feature = "combat-rtwp")] (mut hud_model, hud_layouts): (
-        ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
-        Option<Res<crate::rtwp::kotor_hud_model::KotorHudLayouts>>,
-    ),
     (mut ui, made, kotor, (real, action_duel), mut cameras, scene): KotorSide,
 ) {
     let (Some(hud), Some(own)) = (hud, own) else {
@@ -792,8 +795,6 @@ fn show(
             carried.push(serde_json::json!({"row": item.row, "left": left}));
         }
     }
-    #[cfg(feature = "combat-rtwp")]
-    let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     if let Ok(mut layers) = cameras.get_mut(hud.camera) {
         let drawn = if kotor.is_some_and(|kotor| kotor.0) {
             RenderLayers::layer(LAYER)
@@ -842,32 +843,6 @@ fn show(
                 prompts.label(Action::DuelAltAttack),
             ),
         );
-        #[cfg(feature = "combat-rtwp")]
-        let classic_bar = if ui::screens::hud::classic(&ui.vm) {
-            let tsl = (swap.as_ref())
-                .and_then(|swap| swap.level.module())
-                .is_some_and(|module| module.game == "tsl");
-            let hud_mod = ui.vm.bus.hud_mod();
-            let layout = hud_layouts.as_deref().map_or_else(
-                || crate::rtwp::kotor_hud_model::KotorHudModel::default_layout(tsl),
-                |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
-            );
-            let slots = hud_model.rebuild_bar(
-                ui.assets.as_mut(),
-                snapshot,
-                (entity.id, &sheet, &fighter),
-                library,
-                &layout,
-            );
-            if let Some(mod_id) = hud_mod.as_deref() {
-                hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
-            }
-            slots
-        } else {
-            hud_model.active = false;
-            Vec::new()
-        };
-        #[cfg(not(feature = "combat-rtwp"))]
         let classic_bar = Vec::new();
         let game = if swap
             .as_ref()

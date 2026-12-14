@@ -1792,6 +1792,51 @@ pub fn drawn_targets_probes() -> sim::probe::Checks {
     ]
 }
 
+/// System set containing the target-view update system in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetViewUpdated;
+
+/// System set containing the target-view screen-projection system in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetViewProjected;
+
+/// One non-combat engine action (Security or Lock Mine) forwarded to the
+/// Classic target menu for a bashable door or placeable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassicTargetChoice {
+    pub icon: String,
+    pub label: Vec<u8>,
+    pub menu_idx: usize,
+}
+
+/// Per-frame target state published by `target_view` for the Classic HUD crate.
+#[derive(Clone, Debug, Default)]
+pub enum ClassicTargetKind {
+    /// No active standing actor or no selected target this frame.
+    #[default]
+    Inactive,
+    /// A target is selected, but it does not use the Classic 3-column menu.
+    Cleared,
+    /// A hostile creature is targeted while the Classic HUD is active.
+    HostileCreature {
+        me_id: sim::SimId,
+        target_id: u32,
+        sheet: Option<sim::combat::Sheet>,
+    },
+    /// A bashable door or attackable placeable is targeted while the Classic HUD is active.
+    BashableObject {
+        target_id: u32,
+        sheet: Option<sim::combat::Sheet>,
+        primary_label: Vec<u8>,
+        extra_cols: [Vec<ClassicTargetChoice>; 2],
+        hostile: bool,
+    },
+}
+
+/// Resource written by `target_view::target` and consumed by `game_rtwp_hud`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ClassicTargetContext(pub ClassicTargetKind);
+
 pub struct TargetViewPlugin;
 
 impl Plugin for TargetViewPlugin {
@@ -1801,23 +1846,23 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
             .init_resource::<LookTurn>()
-            .init_resource::<ClassicSelection>();
-        #[cfg(feature = "combat-rtwp")]
-        app.init_resource::<crate::rtwp::kotor_hud_model::KotorHudModel>();
+            .init_resource::<ClassicSelection>()
+            .init_resource::<ClassicTargetContext>();
         add_drawn_targets(app);
         app
             // Photo mode takes the wheel that cycles the targets.
             .add_systems(
                 PostUpdate,
                 target
-                    .in_set(crate::hud_api::TargetUpdated)
+                    .in_set(TargetViewUpdated)
                     .run_if(crate::photo_mode::off)
                     .after(crate::play_view::Drawn),
             )
             .add_systems(
                 PostUpdate,
                 project
-                    .after(target)
+                    .in_set(TargetViewProjected)
+                    .after(TargetViewUpdated)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(crate::ui_view::Floated),
             )
@@ -1873,12 +1918,12 @@ fn target(
         Local<sim::walk::MadeWalls>,
         MessageWriter<crate::pad::Rumble>,
     ),
-    #[cfg(feature = "combat-rtwp")] (
+    (
         mod_cursor,
         modes,
         active_rules,
         mut classic_target,
-        mut hud_model,
+        mut classic_ctx,
         mut heard,
         mut selection,
     ): (
@@ -1886,16 +1931,7 @@ fn target(
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
-        ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
-        Option<ResMut<crate::ui_sounds::Heard>>,
-        ResMut<ClassicSelection>,
-    ),
-    #[cfg(not(feature = "combat-rtwp"))]
-    (mod_cursor, modes, active_rules, mut classic_target, mut heard, mut selection): (
-        Option<Res<crate::view_mods::ModCursor>>,
-        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
-        Option<Res<crate::profile::ActiveRules>>,
-        Option<ResMut<crate::combat_modes::ClassicTarget>>,
+        ResMut<ClassicTargetContext>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -2005,10 +2041,7 @@ fn target(
     let (Some(presented), Some(swap), Some(look), Some((me, ps))) =
         (&presented, &swap, looking, me)
     else {
-        #[cfg(feature = "combat-rtwp")]
-        {
-            hud_model.target_active = false;
-        }
+        classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.hold = Hold::default();
         targeted.object = None;
         targeted.choices.clear();
@@ -2490,10 +2523,7 @@ fn target(
     });
     let (Some(index), Some((kind, name, hp, choices, hostile)), Some(to)) = (object, shown, at)
     else {
-        #[cfg(feature = "combat-rtwp")]
-        {
-            hud_model.target_active = false;
-        }
+        classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.choices.clear();
         targeted.stop();
         ui.vm.target = None;
@@ -2746,164 +2776,89 @@ fn target(
         .flatten();
     let bashable_object =
         kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
-    #[cfg(feature = "combat-rtwp")]
-    let actions = if kotor_hud && hostile && kind == ObjectKind::Creature {
+    if kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
-        let built = hud_model.rebuild_target_cols(
-            ui.assets.as_mut(),
-            snapshot,
-            level,
-            me,
-            sheet,
+        classic_ctx.0 = ClassicTargetKind::HostileCreature {
+            me_id: me.id,
             target_id,
-        );
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        built
+            sheet,
+        };
     } else if kotor_hud && bashable_object {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
-        let (primary_label, extra_cols) = {
-            let assets = ui.assets.as_ref();
-            let say = |strref: u32| {
-                assets
-                    .and_then(|assets| assets.text(Source::Campaign, strref))
-                    .unwrap_or(Vec::new())
-            };
-            let party = Fill::party(snapshot);
-            let item_name = |strref: u32| said(&say(strref), party);
-            let spike_name = spike.as_ref().and_then(|(_, template)| {
-                let name = snapshot.goods.facts(catalog?, template)?.name;
-                (name != u32::MAX).then(|| item_name(name))
-            });
-            let primary_label = if hostile {
-                let text = say(375);
-                if text.is_empty() {
-                    b"Attack".to_vec()
-                } else {
-                    text
-                }
+        let assets = ui.assets.as_ref();
+        let say = |strref: u32| {
+            assets
+                .and_then(|assets| assets.text(Source::Campaign, strref))
+                .unwrap_or(Vec::new())
+        };
+        let party = Fill::party(snapshot);
+        let item_name = |strref: u32| said(&say(strref), party);
+        let spike_name = spike.as_ref().and_then(|(_, template)| {
+            let name = snapshot.goods.facts(catalog?, template)?.name;
+            (name != u32::MAX).then(|| item_name(name))
+        });
+        let primary_label = if hostile {
+            let text = say(375);
+            if text.is_empty() {
+                b"Attack".to_vec()
             } else {
-                let text = say(lines::BASH);
-                if text.is_empty() {
-                    b"Bash".to_vec()
-                } else {
-                    text
-                }
-            };
-            let mut unlock_col = Vec::new();
-            let mut mine_col = Vec::new();
-            for (menu_idx, &at) in menu.iter().enumerate() {
-                let choice = choices[at];
-                match choice {
-                    Choice::Unlock { spike: has_spike } => {
-                        let mut label = say(lines::SECURITY);
-                        if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
-                            label.extend_from_slice(b": ");
-                            label.extend_from_slice(spike);
-                        }
-                        unlock_col.push(crate::rtwp::kotor_hud_model::HudTargetEntry {
-                            icon: icon(choice, kind).into(),
-                            label,
-                            action: crate::rtwp::kotor_hud_model::HudTargetAction::EngineChoice(
-                                menu_idx,
-                            ),
-                            count: None,
-                        });
-                    }
-                    Choice::Mine { kit } => {
-                        let label = match kit {
-                            None => say(lines::SET_MINE),
-                            Some(kit) => {
-                                kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
-                            }
-                        };
-                        mine_col.push(crate::rtwp::kotor_hud_model::HudTargetEntry {
-                            icon: look(choice).map_or_else(
-                                || icon(choice, kind).into(),
-                                |(_, icon, _)| icon.clone(),
-                            ),
-                            label,
-                            action: crate::rtwp::kotor_hud_model::HudTargetAction::EngineChoice(
-                                menu_idx,
-                            ),
-                            count: None,
-                        });
-                    }
-                    _ => {}
-                }
+                text
             }
-            (primary_label, [unlock_col, mine_col])
+        } else {
+            let text = say(lines::BASH);
+            if text.is_empty() {
+                b"Bash".to_vec()
+            } else {
+                text
+            }
         };
-        let built = hud_model.rebuild_object_target_cols(
-            ui.assets.as_mut(),
-            sheet,
+        let mut unlock_col = Vec::new();
+        let mut mine_col = Vec::new();
+        for (menu_idx, &at) in menu.iter().enumerate() {
+            let choice = choices[at];
+            match choice {
+                Choice::Unlock { spike: has_spike } => {
+                    let mut label = say(lines::SECURITY);
+                    if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
+                        label.extend_from_slice(b": ");
+                        label.extend_from_slice(spike);
+                    }
+                    unlock_col.push(ClassicTargetChoice {
+                        icon: icon(choice, kind).into(),
+                        label,
+                        menu_idx,
+                    });
+                }
+                Choice::Mine { kit } => {
+                    let label = match kit {
+                        None => say(lines::SET_MINE),
+                        Some(kit) => {
+                            kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+                        }
+                    };
+                    mine_col.push(ClassicTargetChoice {
+                        icon: look(choice)
+                            .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
+                        label,
+                        menu_idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+        classic_ctx.0 = ClassicTargetKind::BashableObject {
             target_id,
+            sheet,
             primary_label,
-            extra_cols,
+            extra_cols: [unlock_col, mine_col],
             hostile,
-        );
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        built
+        };
     } else {
-        hud_model.target_active = false;
-        hud_model.target_entity = mod_abi::NO_ID;
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        let assets = ui.assets.as_ref();
-        let say = |strref: u32| {
-            assets
-                .and_then(|assets| assets.text(Source::Campaign, strref))
-                .unwrap_or(Vec::new())
-        };
-        let party = Fill::party(snapshot);
-        let item_name = |strref: u32| said(&say(strref), party);
-        let spike_name = spike.as_ref().and_then(|(_, template)| {
-            let name = snapshot.goods.facts(catalog?, template)?.name;
-            (name != u32::MAX).then(|| item_name(name))
-        });
-        menu.iter()
-            .map(|&at| {
-                let choice = choices[at];
-                let mut label = match choice {
-                    Choice::Open => say(lines::OPEN),
-                    Choice::Use => say(lines::USE),
-                    Choice::Close => say(lines::CLOSE),
-                    Choice::Talk => say(lines::DIALOG),
-                    Choice::Bash => say(lines::BASH),
-                    Choice::Unlock { .. } => say(lines::SECURITY),
-                    Choice::Revive => say(lines::TREAT_INJURY),
-                    Choice::Disarm => say(lines::DISARM_MINE),
-                    Choice::Recover => say(lines::RECOVER_MINE),
-                    Choice::Mine { kit: None } => say(lines::SET_MINE),
-                    Choice::Mine { kit: Some(kit) } => {
-                        kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
-                    }
-                    Choice::Item { .. } => {
-                        item_name(look(choice).map_or(u32::MAX, |(.., name)| *name))
-                    }
-                };
-                if let (Choice::Unlock { spike: Some(_) }, Some(spike)) = (choice, &spike_name) {
-                    label.extend_from_slice(b": ");
-                    label.extend_from_slice(spike);
-                }
-                TargetAction {
-                    icon: look(choice)
-                        .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
-                    label,
-                    ..TargetAction::default()
-                }
-            })
-            .collect()
-    };
-    #[cfg(not(feature = "combat-rtwp"))]
+        classic_ctx.0 = ClassicTargetKind::Cleared;
+    }
     let actions = {
-        let _ = bashable_object;
         let assets = ui.assets.as_ref();
         let say = |strref: u32| {
             assets
@@ -2950,11 +2905,6 @@ fn target(
             })
             .collect()
     };
-    #[cfg(feature = "combat-rtwp")]
-    let (classic_columns, selected_target_col) =
-        (hud_model.target_active, hud_model.selected_target_col);
-    #[cfg(not(feature = "combat-rtwp"))]
-    let (classic_columns, selected_target_col) = (false, 0usize);
     ui.vm.target = Some(TargetView {
         name: shown_name(&name, Fill::party(snapshot)),
         hostile,
@@ -2966,19 +2916,16 @@ fn target(
         actions,
         // The column of the chosen choice. A choice that no column lists,
         // such as the default action, leaves every column unhighlighted.
-        selected: match classic_columns {
-            true => selected_target_col,
-            false => (menu.iter())
-                .position(|&at| at == targeted.selected)
-                .unwrap_or(usize::MAX),
-        },
+        selected: (menu.iter())
+            .position(|&at| at == targeted.selected)
+            .unwrap_or(usize::MAX),
         busy: targeted.walk.is_some() || targeted.reviving.is_some(),
         progress,
         point: None,
         reticle: None,
         arrow: None,
         cycle,
-        classic_columns,
+        classic_columns: false,
     });
     targeted.choices = choices;
     let distance = ((to[0] - feet[0]).powi(2) + (to[1] - feet[1]).powi(2)).sqrt();

@@ -214,8 +214,6 @@ pub mod report;
 pub mod report_perf;
 pub mod rt_direct;
 pub mod rt_gi;
-#[cfg(feature = "combat-rtwp")]
-pub mod rtwp;
 mod rulebook_text;
 pub mod scripted_input;
 pub mod splash;

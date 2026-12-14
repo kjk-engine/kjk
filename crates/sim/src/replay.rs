@@ -199,7 +199,10 @@ impl Recorder {
                 stances: Some(stances),
                 profile: Some(level.profile_digest()),
                 profile_legacy_v1: false,
-                combat_modes: Some(level.combat_modes().mode_versions()),
+                // The encoding writes no modes section for an empty list, so
+                // an empty list is kept as `None`, the value decoding gives.
+                combat_modes: Some(level.combat_modes().mode_versions())
+                    .filter(|modes| !modes.is_empty()),
             },
             ticks: Writer::default(),
             count: 0,

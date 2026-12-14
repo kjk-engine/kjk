@@ -1,0 +1,703 @@
+//! Pure unit probes for real-time lightsaber rules (`combat_action::sabers`).
+//!
+//! These checks do not depend on `sim`'s `SimWorld`, `Level`, or `Snapshot`
+//! test harness. They run alongside the in-world saber probes in `sim` through
+//! `launcher::sim_probes` and `approved_tests`.
+
+use sim_core::{SimId, SimRng};
+use sim_world::combat::sheet::{Delivery, SaberShape, Sheet, Weapon, feats};
+use sim_world::combat::{Fighter, Missile};
+use sim_world::math;
+use sim_world::motion::{Anim, AnimInfo, AnimTable, MotionState};
+use sim_world::saber::blades::Posed;
+use sim_world::saber::{DuelPace as Pace, Move};
+use sim_world::skeleton::Met;
+
+use super::defence::{duel_bolt_block_with_rules, shots};
+use super::duel_rules::parry_met;
+use super::exchange::{self, Exchange, Guard, Kicked, PLAIN_BLOCK_COST, Side, Took, resolve};
+use super::kick;
+use super::posed::PosedActionExt as _;
+
+pub type Checks = Vec<(&'static str, Result<String, String>)>;
+
+fn check(ok: bool, detail: String) -> Result<String, String> {
+    if ok { Ok(detail) } else { Err(detail) }
+}
+
+fn rule_rows<I: std::fmt::Debug + Copy, O: std::fmt::Debug + PartialEq>(
+    rows: &[(I, O)],
+    ask: impl Fn(I) -> O,
+) -> (bool, String) {
+    let mut right = true;
+    let mut said = Vec::new();
+    for &(input, ref want) in rows {
+        let got = ask(input);
+        let ok = got == *want;
+        right &= ok;
+        let wrong = if ok {
+            String::new()
+        } else {
+            format!(" (want {want:?})")
+        };
+        said.push(format!("{input:?} -> {got:?}{wrong}"));
+    }
+    (right, said.join("; "))
+}
+
+fn side(points: i32, guard: Guard) -> Side {
+    Side {
+        npc: false,
+        points,
+        chance: 500,
+        critical: false,
+        heavy: false,
+        heavy_break: false,
+        power: 1,
+        attacking: false,
+        faking: false,
+        kata: false,
+        unblockable: false,
+        lunge: false,
+        super_break: false,
+        guard,
+        block_cost_permille: PLAIN_BLOCK_COST,
+    }
+}
+
+fn attack(more: fn(&mut Side)) -> Side {
+    let mut s = Side {
+        attacking: true,
+        ..side(100, Guard::None)
+    };
+    more(&mut s);
+    s
+}
+
+/// Pure unit checks belonging to the `duel rules` probe group.
+pub fn duel_probes() -> Checks {
+    vec![
+        ("arc_by_tier", arc_by_tier()),
+        ("bolt_price_by_tier", bolt_price_by_tier()),
+        ("wild_deflection_is_free", wild_deflection_is_free()),
+        ("unknown_shooter_way", unknown_shooter_way()),
+        ("split_kick_posed_slowed", split_kick_posed_slowed()),
+        ("spin_kick_turns_all_around", spin_kick_turns_all_around()),
+        ("npc_kick_rolls", npc_kick_rolls()),
+        ("npc_kick_guards", npc_kick_guards()),
+        ("critical_doubles_the_cost", critical_doubles_the_cost()),
+    ]
+}
+
+/// Pure unit checks belonging to the `duelling` probe group.
+pub fn duelling_probes() -> Checks {
+    vec![
+        ("late_grace_edges", late_grace_edges()),
+        ("late_press_needs_a_stopped_blow", late_upgradeable()),
+        ("idle_guard_decisions", idle_guard_decisions()),
+        ("empty_block_outcomes", empty_block_outcomes()),
+        (
+            "npc_heavy_parry_exchange_parity",
+            npc_heavy_parry_exchange_parity(),
+        ),
+        ("both_swing_stamina_parity", both_swing_stamina_parity()),
+    ]
+}
+
+/// Pure unit checks belonging to the `stance sets` probe group.
+pub fn stance_probes() -> Checks {
+    vec![("parry_directions", parry_directions())]
+}
+
+fn arc_at((tier, degrees): (u8, i32)) -> bool {
+    let (sin, cos) = math::sin_cos_deg(degrees as f32);
+    shots::in_arc(tier, [1.0, 0.0, 0.0], [cos, sin, 0.0])
+}
+
+fn arc_by_tier() -> Result<String, String> {
+    let mut rows = vec![((0, 0), false)];
+    for (tier, edge) in [(1u8, 60), (2, 90), (3, 120)] {
+        for side in [1, -1] {
+            rows.extend([
+                ((tier, side * (edge - 1)), true),
+                ((tier, side * edge), true),
+                ((tier, side * (edge + 1)), false),
+            ]);
+        }
+        rows.push(((tier, 180), false));
+    }
+    let (right, said) = rule_rows(&rows, arc_at);
+    check(right, format!("advanced: {said}"))
+}
+
+fn bolt_price_by_tier() -> Result<String, String> {
+    let rows = [
+        ((20, 1, 0), 17),
+        ((20, 3, 0), 11),
+        ((20, 3, 3), 8),
+        ((20, 3, 8), 3),
+        ((20, 3, 20), 2),
+        ((1, 3, 0), 1),
+    ];
+    let (right, said) = rule_rows(&rows, |(cost, tier, deflect)| {
+        shots::bolt_price(cost, tier, deflect)
+    });
+    check(right, format!("advanced: {said}"))
+}
+
+fn wild_deflection_is_free() -> Result<String, String> {
+    let saber = Weapon {
+        delivery: Delivery::Saber(SaberShape::Single),
+        ..Weapon::UNARMED
+    };
+    let ps = MotionState::standing([0.0, 0.0, 0.0], 0.0);
+    let bolt = Missile {
+        owner: SimId(1),
+        weapon: Weapon::UNARMED,
+        cadence_ms: 1000,
+        share: 1000,
+        base: [100.0, 0.0, 0.0],
+        from_ms: 0,
+        velocity: [-900.0, 0.0, 0.0],
+        half_size: 2.0,
+        blockable: true,
+        until_ms: 2000,
+        lob: None,
+        held: None,
+        scripted: false,
+        power: false,
+    };
+    let mut rng = SimRng::new(7, 0);
+    let mut results = Vec::new();
+    for &feat in &[feats::JEDI_DEFENSE[0], feats::JEDI_DEFENSE[2]] {
+        let mut sheet = Sheet::commoner();
+        sheet.level = 10;
+        sheet.weapons[0] = Some(saber);
+        sheet.feats = sheet.feats.with(feat);
+        let mut fighter = Fighter::of(&sheet);
+        fighter.saber.on = true;
+        fighter.saber.duel.points = 50;
+        let fate = duel_bolt_block_with_rules(
+            true,
+            &mut fighter,
+            &ps,
+            &sheet,
+            &bolt,
+            [10.0, 0.0, 0.0],
+            true,
+            (Some([100.0, 0.0, 0.0]), 0),
+            (100, 1),
+            &mut rng,
+            &rules::DEFAULTS,
+        );
+        results.push((fate.is_some(), fighter.saber.duel.points));
+    }
+    let right = rules::duel::bolts::WILD == [0, 0] && results == [(true, 50), (true, 50)];
+    check(
+        right,
+        format!(
+            "advanced: wild={:?}, results={results:?}",
+            rules::duel::bolts::WILD
+        ),
+    )
+}
+
+fn unknown_shooter_way() -> Result<String, String> {
+    let rows = [
+        (
+            (Some([300.0, 0.0, 0.0]), [-900.0, 0.0, 0.0]),
+            [1.0, 0.0, 0.0],
+        ),
+        ((None, [-900.0, 0.0, 0.0]), [1.0, 0.0, 0.0]),
+        ((None, [0.0, 450.0, 0.0]), [0.0, -1.0, 0.0]),
+    ];
+    let (right, said) = rule_rows(&rows, |(shooter, velocity)| {
+        let mut way = shots::to_shooter([0.0; 3], shooter, velocity);
+        math::normalize(&mut way);
+        way
+    });
+    check(right, format!("advanced: {said}"))
+}
+
+fn split_kick_posed_slowed() -> Result<String, String> {
+    let table = AnimTable::from_lookup(|_| {
+        Some(AnimInfo {
+            first_frame: 1,
+            frames: 20,
+            frame_lerp: 50,
+            feet: None,
+            looping: false,
+        })
+    });
+    let speeds = |anim| {
+        let mut ps = MotionState::standing([0.0; 3], 0.0);
+        ps.legs.anim = anim;
+        ps.torso.anim = anim;
+        let mut pose = Posed::default();
+        pose.follow(&ps, 1.0, &table, None, 1000);
+        [pose.legs, pose.torso].map(|part| part.map_or(0.0, |s| s.playback.speed))
+    };
+    let side = speeds(Anim::BOTH_A7_KICK_R);
+    let split = speeds(Anim::BOTH_A7_KICK_RL);
+    let want = f32::from(rules::duel::kicks::SPLIT_SPEED_PCT) / 100.0;
+    let slowed = (0..2).all(|i| side[i] > 0.0 && (split[i] / side[i] - want).abs() < 0.01);
+    check(
+        slowed,
+        format!(
+            "the posed split kick plays legs and torso at {split:?}, a side kick at {side:?}; want {want}×"
+        ),
+    )
+}
+
+fn spin_kick_turns_all_around() -> Result<String, String> {
+    let table = AnimTable::from_lookup(|_| {
+        Some(AnimInfo {
+            first_frame: 1,
+            frames: 34,
+            frame_lerp: 50,
+            feet: Some([[0.0, 6.0], [0.0, -6.0]]),
+            looping: false,
+        })
+    });
+    let mut ps = MotionState::standing([0.0; 3], 0.0);
+    ps.legs.anim = Anim::BOTH_A7_KICK_S;
+    let length = table.get(ps.legs.anim).length_ms();
+    let ways: Vec<[f32; 3]> = (0..length)
+        .step_by(20)
+        .filter_map(|played| {
+            ps.legs.timer = length - played;
+            kick::kick(&ps, &table, 0).map(|k| k.direction)
+        })
+        .collect();
+    let toward = |want: [f32; 3]| ways.iter().any(|d| d[0] * want[0] + d[1] * want[1] > 0.9);
+    let around = [
+        [1.0, 0.0, 0.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, -1.0, 0.0],
+    ]
+    .map(toward);
+    check(
+        around == [true; 4],
+        format!("the spin kick strikes ahead, behind, left and right: {around:?}"),
+    )
+}
+
+fn npc_kick_rolls() -> Result<String, String> {
+    use rules::duel::kicks::{DOWN_CHANCE, GUARD_BREAK};
+    type Row = (bool, bool, bool, bool, Option<i32>, Kicked);
+    let (guard, [fresh, tired]) = (Some(GUARD_BREAK), DOWN_CHANCE.map(Some));
+    let rows: [Row; 8] = [
+        (true, true, false, true, None, Kicked::Absorbed),
+        (true, false, true, true, None, Kicked::Absorbed),
+        (false, true, false, true, guard, Kicked::GuardBroken),
+        (false, true, true, false, guard, Kicked::Absorbed),
+        (false, false, false, true, fresh, Kicked::Down),
+        (false, false, false, false, fresh, Kicked::Absorbed),
+        (false, false, true, true, tired, Kicked::Down),
+        (false, false, true, false, tired, Kicked::Absorbed),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|&(kick_guard, guards, tired, forced, asked, want)| {
+            let mut drawn = None;
+            let got = exchange::npc_kicked(kick_guard, guards, tired, |percent| {
+                drawn = Some(percent);
+                forced
+            });
+            ((got, drawn) != (want, asked)).then(|| {
+                format!(
+                    "kick guard {kick_guard}, guarding {guards}, tired {tired}, roll {forced}: \
+                     {got:?} drawn at {drawn:?}"
+                )
+            })
+        })
+        .collect();
+    check(
+        wrong.is_empty() && (GUARD_BREAK, DOWN_CHANCE) == (60, [25, 60]),
+        match wrong.is_empty() {
+            true => format!(
+                "all {} rows: guard break {GUARD_BREAK}%, fresh knockdown {}%, tired knockdown {}%",
+                rows.len(),
+                DOWN_CHANCE[0],
+                DOWN_CHANCE[1]
+            ),
+            false => wrong.join("; "),
+        },
+    )
+}
+
+fn npc_kick_guards() -> Result<String, String> {
+    use rules::duel::kicks::{DOWN_CHANCE, GUARD_BREAK};
+    let rows = [
+        (
+            "fresh, ready",
+            false,
+            Move::READY,
+            GUARD_BREAK,
+            Kicked::GuardBroken,
+        ),
+        (
+            "fresh, swinging",
+            false,
+            Move::A_T2B,
+            DOWN_CHANCE[0],
+            Kicked::Down,
+        ),
+        (
+            "fresh, bouncing",
+            false,
+            Move::B1__R,
+            DOWN_CHANCE[0],
+            Kicked::Down,
+        ),
+        (
+            "fresh, staggered",
+            false,
+            Move::H1_TR,
+            DOWN_CHANCE[0],
+            Kicked::Down,
+        ),
+        (
+            "tired, ready",
+            true,
+            Move::READY,
+            DOWN_CHANCE[1],
+            Kicked::Down,
+        ),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|&(name, tired, mv, asked, want)| {
+            let mut drawn = None;
+            let guards = exchange::guards_kick(true, tired, mv);
+            let got = exchange::npc_kicked(false, guards, tired, |percent| {
+                drawn = Some(percent);
+                true
+            });
+            ((got, drawn) != (want, Some(asked))).then(|| {
+                format!("{name}: {got:?} drawn at {drawn:?}, expected {want:?} at {asked}")
+            })
+        })
+        .collect();
+    check(
+        wrong.is_empty(),
+        match wrong.is_empty() {
+            true => format!("all {} NPCs kicked as expected", rows.len()),
+            false => wrong.join("; "),
+        },
+    )
+}
+
+fn critical_doubles_the_cost() -> Result<String, String> {
+    let plain = exchange::blocked_cost(10, 500, false);
+    let critical = exchange::blocked_cost(10, 500, true);
+    check(
+        critical == 2 * plain,
+        format!("advanced: plain {plain}, critical {critical}"),
+    )
+}
+
+fn late_grace_edges() -> Result<String, String> {
+    let grace = rules::duel::perfect::LATE_GRACE_MS;
+    let rows = [(0, false), (1, true), (grace, true), (grace + 1, false)];
+    let got = rows.map(|(ms, _)| (ms, exchange::in_late_grace(ms)));
+    check(got == rows, format!("late grace edges: {got:?}"))
+}
+
+fn late_upgradeable() -> Result<String, String> {
+    let plain = attack(|_| {});
+    let held = side(100, Guard::Held);
+    let tired = side(rules::duel::meters::TIRED, Guard::Held);
+    let swinging = Side {
+        attacking: true,
+        ..held
+    };
+    let rows = [
+        ("plain at a held block", plain, held, false, true),
+        ("plain at a tired held block", plain, tired, false, true),
+        (
+            "lunge past a tired held block",
+            attack(|s| s.lunge = true),
+            tired,
+            false,
+            false,
+        ),
+        (
+            "lunge at a held block",
+            attack(|s| s.lunge = true),
+            held,
+            false,
+            true,
+        ),
+        ("two swings meet", plain, swinging, true, false),
+        (
+            "unblockable at a held block",
+            attack(|s| s.unblockable = true),
+            held,
+            false,
+            false,
+        ),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|&(name, a, d, met, want)| {
+            let x = resolve(&a, &d, met);
+            let got = exchange::late_upgradeable(&a, &d, met, &x);
+            (got != want).then(|| format!("{name}: {got}, expected {want}"))
+        })
+        .collect();
+    check(
+        wrong.is_empty(),
+        match wrong.is_empty() {
+            true => format!("all {} blocks as expected", rows.len()),
+            false => wrong.join("; "),
+        },
+    )
+}
+
+type Decided = (bool, bool, bool, [Took; 2], [i32; 2]);
+
+fn decided(x: Exchange) -> Decided {
+    (x.passed, x.forced_lock, x.stopped, x.took, x.points)
+}
+
+fn idle_guard_decisions() -> Result<String, String> {
+    use rules::duel::{block, meters};
+    let plain = attack(|_| {});
+    let fake = attack(|s| s.faking = true);
+    let unblockable = attack(|s| s.unblockable = true);
+    let lunge = attack(|s| s.lunge = true);
+    let idle = side(100, Guard::None);
+    let npc = Side { npc: true, ..idle };
+    let swinging = Side {
+        attacking: true,
+        ..idle
+    };
+    let wound_up = Side {
+        unblockable: true,
+        ..idle
+    };
+    let held = side(100, Guard::Held);
+    let tired = side(meters::TIRED, Guard::Held);
+    let (unblocked, knocked) = (-block::UNBLOCKED, -block::UNBLOCKABLE);
+    let nothing = [Took::Nothing; 2];
+    let aside = [Took::Nothing, Took::KnockedAside];
+    let parried = [Took::Bounce(Pace::Parried), Took::Parry];
+    let passed = |points| (true, false, false, nothing, [0, points]);
+    let rows: [(&str, Side, Side, Decided); 11] = [
+        ("plain at a player", plain, idle, passed(unblocked)),
+        (
+            "plain at a player in an unblockable move",
+            plain,
+            wound_up,
+            (
+                true,
+                false,
+                false,
+                [Took::HeavyStagger, Took::Nothing],
+                [0, unblocked],
+            ),
+        ),
+        ("plain at an NPC", plain, npc, passed(unblocked)),
+        ("fake at a player", fake, idle, passed(unblocked)),
+        ("fake at an NPC", fake, npc, passed(unblocked)),
+        (
+            "unblockable at a player",
+            unblockable,
+            idle,
+            (true, false, false, aside, [0, knocked]),
+        ),
+        (
+            "unblockable at a swinging player",
+            unblockable,
+            swinging,
+            (false, false, false, aside, [0, knocked]),
+        ),
+        (
+            "plain at a held block",
+            plain,
+            held,
+            (false, false, true, parried, [-block::BLOCKED, -block::HELD]),
+        ),
+        (
+            "fake at a held block",
+            fake,
+            held,
+            (false, true, false, nothing, [0, 0]),
+        ),
+        (
+            "unblockable at a held block",
+            unblockable,
+            held,
+            (false, false, false, aside, [0, knocked]),
+        ),
+        (
+            "lunge past a tired held block",
+            lunge,
+            tired,
+            (
+                false,
+                false,
+                false,
+                [Took::AttackBounce, Took::Stagger],
+                [-block::BLOCKED, unblocked],
+            ),
+        ),
+    ];
+    let mut right = true;
+    let mut said = Vec::new();
+    for (name, a, d, want) in rows {
+        let got = decided(resolve(&a, &d, true));
+        right &= got == want;
+        let wrong = if got == want {
+            String::new()
+        } else {
+            format!(", expected {want:?}")
+        };
+        said.push(format!("{name}: {got:?}{wrong}"));
+    }
+    check(right, said.join("; "))
+}
+
+fn empty_block_outcomes() -> Result<String, String> {
+    use Took::{Disarm, KnockedDown, Stagger};
+    struct Blow {
+        points: i32,
+        heavy: bool,
+        critical: bool,
+        lunge: bool,
+    }
+    let blow = |points, heavy, critical, lunge| Blow {
+        points,
+        heavy,
+        critical,
+        lunge,
+    };
+    let rows = [
+        (blow(0, false, false, false), true, Some(Stagger)),
+        (blow(3, false, false, false), true, Some(Stagger)),
+        (blow(0, true, false, false), true, Some(KnockedDown)),
+        (blow(0, false, true, false), true, Some(Disarm)),
+        (blow(0, true, true, false), true, Some(Disarm)),
+        (blow(50, false, false, false), true, None),
+        (blow(50, true, false, false), true, None),
+        (blow(50, false, true, false), true, None),
+        (blow(10, false, false, false), true, None),
+        (blow(10, false, false, true), false, None),
+    ];
+    let mut right = true;
+    let mut said = Vec::new();
+    for (blow, stopped, wanted) in rows {
+        let attack = Side {
+            heavy: blow.heavy,
+            critical: blow.critical,
+            lunge: blow.lunge,
+            attacking: true,
+            ..side(100, Guard::None)
+        };
+        let x = resolve(&attack, &side(blow.points, Guard::Held), false);
+        let empty = x.stopped && matches!(x.took[1], Stagger | KnockedDown | Disarm);
+        let got = empty.then_some(x.took[1]);
+        let left = blow.points + x.points[1];
+        let ok = x.stopped == stopped
+            && got == wanted
+            && (wanted.is_none() || left == rules::duel::meters::BROKEN_TO);
+        right &= ok;
+        said.push(format!(
+            "{} Stamina, heavy {}, critical {}, lunge {}: stopped {}, blocker {:?}, left {left}{}",
+            blow.points,
+            blow.heavy,
+            blow.critical,
+            blow.lunge,
+            x.stopped,
+            x.took[1],
+            if ok { "" } else { " (wrong)" }
+        ));
+    }
+    check(right, said.join("; "))
+}
+
+fn npc_heavy_parry_exchange_parity() -> Result<String, String> {
+    let heavy = Side {
+        heavy: true,
+        attacking: true,
+        ..side(100, Guard::None)
+    };
+    let npc = Side {
+        npc: true,
+        ..side(60, Guard::Npc)
+    };
+    let player = side(60, Guard::Held);
+    let (npc_x, player_x) = (resolve(&heavy, &npc, true), resolve(&heavy, &player, true));
+    check(
+        npc_x.points[1] < 0 && npc_x.points[1] == player_x.points[1],
+        format!(
+            "heavy blow vs NPC guard moved Stamina {} (player held {})",
+            npc_x.points[1], player_x.points[1]
+        ),
+    )
+}
+
+fn both_swing_stamina_parity() -> Result<String, String> {
+    let att = Side {
+        attacking: true,
+        ..side(100, Guard::None)
+    };
+    let npc_swing = Side {
+        npc: true,
+        attacking: true,
+        ..side(80, Guard::Npc)
+    };
+    let player_swing = Side {
+        attacking: true,
+        ..side(80, Guard::None)
+    };
+    let npc_x = resolve(&att, &npc_swing, true);
+    let player_x = resolve(&att, &player_swing, true);
+    check(
+        npc_x.points == player_x.points,
+        format!(
+            "both-swing points npc={:?} player={:?}",
+            npc_x.points, player_x.points
+        ),
+    )
+}
+
+fn parry_directions() -> Result<String, String> {
+    const EYE: f32 = 50.0;
+    let rows: [([f32; 3], bool, Met); 11] = [
+        ([20.0, -20.0, 10.0], true, Met::Right),
+        ([20.0, 20.0, 10.0], true, Met::Left),
+        ([20.0, 2.0, 10.0], true, Met::Centre),
+        ([20.0, -4.0, -10.0], true, Met::Right),
+        ([20.0, -1.0, -10.0], true, Met::Centre),
+        ([20.0, 4.0, -10.0], true, Met::Left),
+        ([20.0, 1.0, -30.0], true, Met::LowLeft),
+        ([20.0, 0.0, -30.0], true, Met::LowRight),
+        ([-20.0, -1.0, 0.0], true, Met::Behind),
+        ([-20.0, -1.0, 0.0], false, Met::Centre),
+        ([-20.0, -20.0, 0.0], false, Met::Right),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|&([x, y, height], behind, expected)| {
+            let found = parry_met([0.0; 3], EYE, 0.0, [x, y, EYE + height], behind);
+            (found != expected).then(|| {
+                format!(
+                    "A blow met at {x}, {y}, {height} returned {found:?}, expected {expected:?}."
+                )
+            })
+        })
+        .collect();
+    check(
+        wrong.is_empty(),
+        match wrong.is_empty() {
+            true => format!(
+                "All {} meeting points matched their expected parry direction.",
+                rows.len()
+            ),
+            false => wrong.join("; "),
+        },
+    )
+}

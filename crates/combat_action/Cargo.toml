@@ -15,7 +15,7 @@ sim_core.workspace = true
 sim_world.workspace = true
 
 [features]
-probes = []
+probes = ["sim_world/probes"]
 
 [lints]
 workspace = true
