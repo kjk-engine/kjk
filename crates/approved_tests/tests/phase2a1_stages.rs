@@ -181,22 +181,29 @@ const SYNCS_AFTER: [&str; 5] = [
 /// both with built-in plugins and without real-time combat plugins.
 #[test]
 fn stage_order_matches_table() {
-    assert_eq!(stage_order_with(&action_only_plugins()), Stage::ALL.to_vec());
+    assert_eq!(
+        stage_order_with(&action_only_plugins()),
+        Stage::ALL.to_vec()
+    );
     assert!(Stage::ALL.is_sorted(), "Stage's order is the tick's order");
 
-    let classic_only = stage_order_with(&[]);
-    assert!(
-        classic_only.is_sorted(),
-        "Classic-only schedule preserves Stage::ALL order"
-    );
-    assert!(
-        classic_only.contains(&Stage::CombatFire) && classic_only.contains(&Stage::CombatBolts),
-        "Classic-only schedule keeps cutscene fire and bolt fallback stages"
-    );
-    assert!(
-        !classic_only.contains(&Stage::PreStances) && !classic_only.contains(&Stage::PreFeatStyles),
-        "Classic-only schedule omits real-time stance and feat-style stages"
-    );
+    let classic_plugin: Arc<[Arc<dyn StagePlugin>]> =
+        Arc::from([Arc::new(combat_rtwp::ClassicCombatPlugin) as Arc<dyn StagePlugin>]);
+    for classic_only in [stage_order_with(&[]), stage_order_with(&classic_plugin)] {
+        assert!(
+            classic_only.is_sorted(),
+            "Classic-only schedule preserves Stage::ALL order"
+        );
+        assert!(
+            classic_only.contains(&Stage::CombatFire) && classic_only.contains(&Stage::CombatBolts),
+            "Classic-only schedule keeps cutscene fire and bolt fallback stages"
+        );
+        assert!(
+            !classic_only.contains(&Stage::PreStances)
+                && !classic_only.contains(&Stage::PreFeatStyles),
+            "Classic-only schedule omits real-time stance and feat-style stages"
+        );
+    }
 }
 
 /// Each stage's ID, phase and authority flag are the pinned ones, and each ID
