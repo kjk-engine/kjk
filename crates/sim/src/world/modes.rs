@@ -487,9 +487,8 @@ pub(super) fn transition(
         )
     };
 
-    // 3. Finish every grapple (stores pending finisher on dead-marked victims)
-    //    and run any registered stage plugin mode-switch cleanup.
-    super::grapples::finish_all(world);
+    // 3. Run every registered stage plugin's mode-switch cleanup (finishes
+    //    active grapples and stores pending finishers on dead-marked victims).
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
     for plugin in stage_plugins.iter() {
         plugin.on_mode_switch_cleanup(world);
