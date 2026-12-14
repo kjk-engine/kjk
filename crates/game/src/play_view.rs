@@ -2023,8 +2023,8 @@ impl View {
         let Some(newest) = self.history.last() else {
             return false;
         };
-        let specs = self.level.mods().map_or(&[][..], |mods| mods.sim_modes());
-        sim::ActiveSimModes::new(newest.active_sim_modes.clone(), specs).ground_nav()
+        let specs = self.level.sim_mode_specs();
+        sim::ActiveSimModes::new(newest.active_sim_modes.clone(), &specs).ground_nav()
     }
 
     /// The seat's remote droid: from its own predictions while they come

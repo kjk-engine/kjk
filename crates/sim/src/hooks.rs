@@ -280,11 +280,20 @@ impl Hooks {
         self.pause_actions.contains(&(mod_index, tag))
     }
 
-    /// Merges the metadata (mode specs, component tables, pause-safe action
-    /// tags, and settings defaults) of every registered native combat mode in
-    /// `registry` into `self` without duplicating entries already present for
-    /// the same mode index.
+    /// Replaces the built-in combat mode metadata (mode specs, component
+    /// tables, pause-safe action tags, and settings defaults) in `self` with
+    /// the entries of `registry`. Profile mod entries remain unchanged.
     pub fn merge_combat_modes(&mut self, registry: &CombatModeRegistry) {
+        let is_builtin_u32 = |idx: u32| u16::try_from(idx).is_ok_and(combat_api::is_builtin_index);
+        self.mod_ids.retain(|&idx, _| !is_builtin_u32(idx));
+        self.sim_modes
+            .retain(|spec| !combat_api::is_builtin_index(spec.mod_index));
+        self.components.retain(|c| !is_builtin_u32(c.mod_index));
+        self.component_lifetimes
+            .retain(|&(idx, _), _| !is_builtin_u32(idx));
+        self.pause_actions
+            .retain(|&(idx, _)| !combat_api::is_builtin_index(idx));
+        self.mod_settings.retain(|s| !is_builtin_u32(s.mod_index));
         if registry.is_empty() {
             return;
         }

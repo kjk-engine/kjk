@@ -183,7 +183,7 @@ fn kotor_run(
     anims: Arc<AnimTable>,
     seats: u8,
 ) -> Result<Recorded, String> {
-    let stage = Stage::named(
+    let stage = Stage::named_with_profile_and_modes(
         discovery,
         "end_m01aa",
         Some("wp_player01"),
@@ -191,6 +191,9 @@ fn kotor_run(
         false,
         seats,
         1,
+        None,
+        None,
+        &crate::builtin_combat_modes(),
     )?;
     let installer = stage
         .installer
