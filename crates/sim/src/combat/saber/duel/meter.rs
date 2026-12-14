@@ -119,13 +119,6 @@ pub fn bare_kicked_with_rules(f: &mut Fighter, special: bool, cap: u8, book: &ru
     spend(f, bare_kick_uses(special, book), cap);
 }
 
-/// A bare-handed punch begun under the Advanced rules (`costs.punch` indexed
-/// by style: 0 fast, 1 medium, 2 strong).
-pub fn punched_with_rules(f: &mut Fighter, style: usize, cap: u8, book: &rules::RuleBook) {
-    let cost = book.duel.costs.punch[style.min(2)];
-    spend(f, cost, cap);
-}
-
 /// Whether a character with `points` Stamina may grab
 /// (`rules::duel::grab::MISS_USES`).
 pub fn can_grab(points: i32) -> bool {
@@ -146,12 +139,6 @@ pub fn grabbed(f: &mut Fighter, cap: u8) {
 /// [`grabbed`] reading a live [`rules::RuleBook`].
 pub fn grabbed_with_rules(f: &mut Fighter, cap: u8, book: &rules::RuleBook) {
     spend(f, book.duel.grab.miss_uses, cap);
-}
-
-/// A bare-handed grab that held: the grabber loses `grab::HOLD_USES` more
-/// Stamina (down to 0).
-pub fn grab_held_with_rules(f: &mut Fighter, cap: u8, book: &rules::RuleBook) {
-    spend(f, book.duel.grab.hold_uses, cap);
 }
 
 /// A kick begun under the Advanced rules (`docs/SABER-RULES.md` 9.2). The

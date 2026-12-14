@@ -1,6 +1,13 @@
 //! Grapple hold state carried on `Fighter`.
 
+use collision::UNIT;
 use sim_core::SimId;
+
+use crate::combat::fighter::Fighter;
+use crate::combat::sheet::Sheet;
+use crate::math::{self, Vec3};
+use crate::motion::MotionState;
+use crate::saber::Kit;
 
 /// One side of a grapple: who holds or is held, which finisher plays, when it
 /// began, how many blows have landed, and whether the victim is dead or flying.
@@ -66,7 +73,8 @@ impl Grapple {
     }
 }
 
-/// Returns the grapple finisher selected by movement keys, or `None` without a key.
+/// The finisher a movement key selects: forward is 1, left or right is 2, and
+/// back is 3.
 #[inline]
 pub fn keyed_finisher(forward: i8, right: i8) -> Option<u8> {
     match (forward.signum(), right.signum()) {
@@ -75,4 +83,76 @@ pub fn keyed_finisher(forward: i8, right: i8) -> Option<u8> {
         (_, 0) => Some(1),
         _ => Some(2),
     }
+}
+
+/// How far in JA units a victim `distance` units away may stand above or below
+/// the grabber.
+#[inline]
+pub fn level_within(distance: f32) -> f32 {
+    level_within_with_rules(distance, &rules::DEFAULTS)
+}
+
+/// [`level_within`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn level_within_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
+    let grab = &book.duel.grab;
+    let (sin, cos) = collision::trig::sin_cos_deg(grab.slope_deg);
+    grab.height_units + distance * sin / cos
+}
+
+/// How far apart in JA units finisher `finisher` (1 to 3) places its pair.
+#[inline]
+pub fn gap_units(finisher: u8) -> f32 {
+    gap_units_with_rules(finisher, &rules::DEFAULTS)
+}
+
+/// [`gap_units`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn gap_units_with_rules(finisher: u8, book: &rules::RuleBook) -> f32 {
+    book.duel.grab.gap_m[usize::from(finisher.clamp(1, 3) - 1)] / UNIT
+}
+
+/// The horizontal unit direction from `from` toward `to`.
+#[inline]
+pub fn level_toward(from: Vec3, to: Vec3) -> Vec3 {
+    let mut toward = math::sub(to, from);
+    toward[2] = 0.0;
+    math::normalize(&mut toward);
+    toward
+}
+
+/// Whether `from` stands behind a character facing according to `ps`.
+#[inline]
+pub fn behind(ps: &MotionState, from: Vec3) -> bool {
+    let (forward, ..) = math::angle_vectors([0.0, ps.view[1], 0.0]);
+    math::dot(level_toward(ps.origin, from), forward) < 0.0
+}
+
+/// Whether `f` is reeling from a broken swing or recent pain.
+#[inline]
+pub fn staggered(f: &Fighter, now: u64) -> bool {
+    f.saber.current_move.broken() || f.pain_until > now
+}
+
+/// Whether `f` with `sheet` parries a frontal grab with a ready blade.
+#[inline]
+pub fn blade_ready(
+    f: &Fighter,
+    sheet: &Sheet,
+    tired: bool,
+    now: u64,
+    book: &rules::RuleBook,
+) -> bool {
+    let blade = Kit::of_with_rules(sheet, book).blade(f.hand);
+    blade.is_some_and(|blade| !blade.saber || f.saber.on)
+        && f.saber.thrown.is_none()
+        && !tired
+        && !staggered(f, now)
+        && !f.saber.current_move.attack()
+}
+
+/// Compares `f`'s current HP against `pct` percent of `sheet.max_hp`.
+#[inline]
+pub fn health_vs(f: &Fighter, sheet: &Sheet, pct: i32) -> std::cmp::Ordering {
+    (i64::from(f.hp) * 100).cmp(&(i64::from(sheet.max_hp) * 100 * i64::from(pct)))
 }

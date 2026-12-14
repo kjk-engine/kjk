@@ -69,7 +69,8 @@ pub fn look_at(target: &MotionState, attack: Attack) -> Vec3 {
     }
 }
 
-pub use sim_world::combat::ai::{aim, turn};
+pub use sim_world::combat::ai::turn;
+pub use sim_world::muzzle::aim;
 
 /// A number in [−1, 1] from `time_ms`'s window and `id`: the aim's wander.
 fn wander(time_ms: u64, id: SimId, salt: u64) -> f32 {
