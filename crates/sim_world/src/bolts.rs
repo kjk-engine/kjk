@@ -174,7 +174,7 @@ pub fn step_lob<'a>(
     };
     let row = bolt.lob.map(|lob| lob.row);
     let scripted = row.filter(|row| level.has_impact_spell(*row));
-    let bashed: Vec<Reached> = object_bodies(placed, regard)
+    let bashed: Vec<Reached> = object_bodies(placed.into_iter(), regard)
         .iter()
         .map(|body| Reached::point(SimId(body.entity & !BODY), object_middle(body)))
         .collect();

@@ -10,7 +10,7 @@ pub mod specials;
 use sim_world::combat::weapons;
 
 use bevy_ecs::prelude::*;
-use collision::{Bodies, CollisionWorld, Contents, Extents, UNIT};
+use collision::{Bodies, Contents, Extents, UNIT};
 use sim_core::SimId;
 use sim_core::rng::SimRng;
 use sim_world::combat::damage::{
