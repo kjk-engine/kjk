@@ -254,31 +254,38 @@ fn mode_change_fires_only_on_transitions_and_cleans_up_on_deactivate() {
         }
     }
 
-    let hooks = Hooks {
+    let mut hooks = Hooks {
         sim_modes: vec![combat_mode(0, true)],
         ..Hooks::default()
     };
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("test.mode_change", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_switchable(true),
-        Some(Arc::new(
-            move |_ctx: &CombatStepCtx, _host: &mut dyn SimV7Host| {
-                *ct_clone.lock().unwrap() += 1;
+    hooks
+        .mode_change
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
             },
-        )),
-        Some(Arc::new(RecordMode {
-            log: tr_clone,
-            actor: a,
-        })),
-    );
+            Box::new(RecordMode {
+                log: tr_clone,
+                actor: a,
+            }),
+        )
+        .unwrap();
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(move |_ctx: &CombatStepCtx, _host: &mut dyn SimV7Host| {
+                *ct_clone.lock().unwrap() += 1;
+            }),
+        )
+        .unwrap();
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
 
     let idle = TickInput::default();
     // Inactive ticks: neither mode_change nor combat_tick fires.
@@ -366,31 +373,29 @@ fn non_switchable_mode_fires_initial_mode_change_once() {
     let seen: Arc<Mutex<Vec<(u64, bool, u32)>>> = Arc::new(Mutex::new(Vec::new()));
     let seen_clone = Arc::clone(&seen);
 
-    let hooks = Hooks {
+    let mut hooks = Hooks {
         sim_modes: vec![combat_mode(0, false)],
         ..Hooks::default()
     };
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("test.non_switchable", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_switchable(false),
-        None,
-        Some(Arc::new(
-            move |ctx: &ModeChangeCtx, is_active: bool, _host: &mut dyn SimV7Host| {
-                seen_clone
-                    .lock()
-                    .unwrap()
-                    .push((ctx.tick, is_active, ctx.flags));
+    hooks
+        .mode_change
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
             },
-        )),
-    );
+            Box::new(
+                move |ctx: &ModeChangeCtx, is_active: bool, _host: &mut dyn SimV7Host| {
+                    seen_clone
+                        .lock()
+                        .unwrap()
+                        .push((ctx.tick, is_active, ctx.flags));
+                },
+            ),
+        )
+        .unwrap();
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
 
     let idle = TickInput::default();
     step_at(&mut world, 1, &idle);
@@ -463,17 +468,15 @@ fn sim_v7_queries_rng_first_party_hash_and_component_isolation() {
         mod_index: 0,
         local_index: 0,
     });
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("probe-mod", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_switchable(false),
-        Some(Arc::new(
-            move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                 let mut r = rep_clone.lock().unwrap();
                 if ctx.tick == 1 {
                     host.list_active_combatants(&mut r.combatants);
@@ -495,12 +498,10 @@ fn sim_v7_queries_rng_first_party_hash_and_component_isolation() {
                     r.wrong_mod_err = host.read_component(1, a.0, 0).err();
                 }
                 r.rng_vals.push(host.rng_next_u32(0));
-            },
-        )),
-        None,
-    );
+            }),
+        )
+        .unwrap();
     world_mod.set_hooks(hooks);
-    world_mod.set_combat_modes(&registry);
 
     let idle = TickInput::default();
     let s1_mod = step_at(&mut world_mod, 1, &idle);
@@ -577,24 +578,20 @@ fn sim_v7_queries_rng_first_party_hash_and_component_isolation() {
         mod_index: 0,
         local_index: 0,
     });
-    let registry2 = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("probe-mod", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_switchable(false),
-        Some(Arc::new(
-            move |_ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
-                *rep_rng.lock().unwrap() = host.rng_next_u32(0);
+    hooks2
+        .combat_tick
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
             },
-        )),
-        None,
-    );
+            Box::new(move |_ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+                *rep_rng.lock().unwrap() = host.rng_next_u32(0);
+            }),
+        )
+        .unwrap();
     restored.set_hooks(hooks2);
-    restored.set_combat_modes(&registry2);
     step_at(&mut restored, 2, &idle);
     assert_eq!(*replayed_rng.lock().unwrap(), expected_tick2_rng);
 }
@@ -666,17 +663,15 @@ fn sim_cmds_combat_blow_exchange_temp_mod_queue_events_and_autopause() {
             Box::new(CountDamage(dh_clone)),
         )
         .unwrap();
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("test.cmds", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_switchable(false),
-        Some(Arc::new(
-            move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                 if ctx.tick == 1 {
                     // Hit + Miss + Dodged blows through Source::PreResolved
                     host.emit_sim_cmd(
@@ -899,12 +894,10 @@ fn sim_cmds_combat_blow_exchange_temp_mod_queue_events_and_autopause() {
                     )
                     .unwrap();
                 }
-            },
-        )),
-        None,
-    );
+            }),
+        )
+        .unwrap();
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
 
     let hp_before = world
         .snapshot()
@@ -1016,21 +1009,19 @@ fn fire_script_event_and_nav_goal_move_and_cancel() {
     let fired_nav = Arc::new(Mutex::new(false));
     let fn_clone = Arc::clone(&fired_nav);
 
-    let hooks = Hooks {
+    let mut hooks = Hooks {
         sim_modes: vec![combat_mode(0, false)],
         ..Hooks::default()
     };
-    let registry = approved_tests::single_sim_v7_mode_registry(
-        HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        },
-        combat_api::ModeDescription::new("test.nav", "0.1.0")
-            .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-            .with_switchable(false),
-        Some(Arc::new(
-            move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+    hooks
+        .combat_tick
+        .insert(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                 if ctx.tick == 1 {
                     host.emit_sim_cmd(
                         0,
@@ -1069,12 +1060,10 @@ fn fire_script_event_and_nav_goal_move_and_cancel() {
                     )
                     .unwrap();
                 }
-            },
-        )),
-        None,
-    );
+            }),
+        )
+        .unwrap();
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
 
     let start_pos = snap.body(Seat(0)).unwrap().position;
     let idle = TickInput::default();
@@ -1236,46 +1225,42 @@ fn determinism_and_snapshot_roundtrip_parity() {
                 local_index: 0,
             });
             hooks
+                .combat_tick
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 0,
+                        entry: 0,
+                    },
+                    Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+                        let r = host.rng_next_u32(0);
+                        let prev = host
+                            .read_component(0, a.0, 0)
+                            .ok()
+                            .flatten()
+                            .and_then(|v| v.try_into().ok().map(u32::from_le_bytes))
+                            .unwrap_or(0);
+                        let next = prev.wrapping_add(r ^ (ctx.tick as u32));
+                        host.write_component(0, a.0, 0, Some(&next.to_le_bytes()))
+                            .unwrap();
+                        if ctx.tick.is_multiple_of(5) {
+                            host.emit_sim_cmd(
+                                0,
+                                ValidatedSimCmd::SetFighterTarget(SimCmdSetFighterTarget {
+                                    kind: sim_cmd::SET_FIGHTER_TARGET,
+                                    flags: 0,
+                                    actor: a.0,
+                                    target: b.0,
+                                }),
+                            )
+                            .unwrap();
+                        }
+                    }),
+                )
+                .unwrap();
+            hooks
         };
-        let registry = approved_tests::single_sim_v7_mode_registry(
-            HookKey {
-                priority: 0,
-                mod_index: 0,
-                entry: 0,
-            },
-            combat_api::ModeDescription::new("det-v7", "0.1.0")
-                .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-                .with_switchable(false),
-            Some(Arc::new(
-                move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
-                    let r = host.rng_next_u32(0);
-                    let prev = host
-                        .read_component(0, a.0, 0)
-                        .ok()
-                        .flatten()
-                        .and_then(|v| v.try_into().ok().map(u32::from_le_bytes))
-                        .unwrap_or(0);
-                    let next = prev.wrapping_add(r ^ (ctx.tick as u32));
-                    host.write_component(0, a.0, 0, Some(&next.to_le_bytes()))
-                        .unwrap();
-                    if ctx.tick.is_multiple_of(5) {
-                        host.emit_sim_cmd(
-                            0,
-                            ValidatedSimCmd::SetFighterTarget(SimCmdSetFighterTarget {
-                                kind: sim_cmd::SET_FIGHTER_TARGET,
-                                flags: 0,
-                                actor: a.0,
-                                target: b.0,
-                            }),
-                        )
-                        .unwrap();
-                    }
-                },
-            )),
-            None,
-        );
         world.set_hooks(make_hooks());
-        world.set_combat_modes(&registry);
         let idle = TickInput::default();
         let mut last = world.snapshot();
         for t in 1..=20 {
@@ -1377,22 +1362,18 @@ impl ModDriver {
         let jobs: Arc<Mutex<Vec<HostJob>>> = Arc::default();
         let queued = Arc::clone(&jobs);
         hooks.sim_modes.push(combat_mode(0, false));
-        let registry = approved_tests::single_sim_v7_mode_registry(
-            key(0),
-            combat_api::ModeDescription::new("test.mod_driver", "0.1.0")
-                .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-                .with_switchable(false),
-            Some(Arc::new(
-                move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+        hooks
+            .combat_tick
+            .insert(
+                key(0),
+                Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                     for job in queued.lock().unwrap().drain(..) {
                         job(ctx, host);
                     }
-                },
-            )),
-            None,
-        );
+                }),
+            )
+            .unwrap();
         world.set_hooks(hooks);
-        world.set_combat_modes(&registry);
         let tick = world.snapshot().tick;
         ModDriver { jobs, tick }
     }
@@ -1669,7 +1650,7 @@ fn force_breach_ends_mod_bonuses_but_not_penalties() {
 #[test]
 fn deactivating_a_mode_removes_only_that_mods_bonuses() {
     let (mut world, a, _) = arena_two_fighters();
-    let hooks = Hooks {
+    let mut hooks = Hooks {
         sim_modes: vec![
             combat_mode(0, true),
             SimModeSpec {
@@ -1681,42 +1662,27 @@ fn deactivating_a_mode_removes_only_that_mods_bonuses() {
         ],
         ..Hooks::default()
     };
-    let mut builder = combat_api::CombatModeRegistry::builder();
     for mod_index in [0u16, 1] {
-        let desc = if mod_index == 0 {
-            combat_api::ModeDescription::new("test.purge_0", "0.1.0")
-                .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-                .with_switchable(true)
-        } else {
-            combat_api::ModeDescription::new("test.purge_1", "0.1.0")
-                .with_caps(sim::hooks::ModeCaps::NONE)
-                .with_ground_nav(true)
-                .with_switchable(false)
-        };
-        let mc = Arc::new(
-            move |ctx: &ModeChangeCtx, is_active: bool, host: &mut dyn SimV7Host| {
-                if is_active {
-                    let bonus = 1 + ctx.mod_index as i16;
-                    host.emit_sim_cmd(
-                        u32::from(ctx.mod_index),
-                        temp_mod(a, |c| c.attack_delta = bonus),
-                    )
-                    .unwrap();
-                }
-            },
-        );
-        let _ = builder.register(key(mod_index), move || {
-            Box::new(approved_tests::SimV7ModeAdapter::new(
-                u32::from(mod_index),
-                desc.clone(),
-                None,
-                Some(Arc::clone(&mc) as Arc<dyn ModeChangeHook>),
-            ))
-        });
+        hooks
+            .mode_change
+            .insert(
+                key(mod_index),
+                Box::new(
+                    move |ctx: &ModeChangeCtx, is_active: bool, host: &mut dyn SimV7Host| {
+                        if is_active {
+                            let bonus = 1 + ctx.mod_index as i16;
+                            host.emit_sim_cmd(
+                                u32::from(ctx.mod_index),
+                                temp_mod(a, |c| c.attack_delta = bonus),
+                            )
+                            .unwrap();
+                        }
+                    },
+                ),
+            )
+            .unwrap();
     }
-    let registry = builder.build();
     world.set_hooks(hooks);
-    world.set_combat_modes(&registry);
     let switch = |active| {
         acting(
             Seat(0),
@@ -1749,24 +1715,22 @@ fn switchable_mode_on_at_start_is_initial_and_a_players_switch_is_not() {
         let (mut world, _, _) = arena_two_fighters();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&seen);
-        let hooks = Hooks {
+        let mut hooks = Hooks {
             sim_modes: vec![combat_mode(0, true)],
             ..Hooks::default()
         };
-        let registry = approved_tests::single_sim_v7_mode_registry(
-            key(0),
-            combat_api::ModeDescription::new("test.switch_initial", "0.1.0")
-                .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-                .with_switchable(true),
-            None,
-            Some(Arc::new(
-                move |ctx: &ModeChangeCtx, is_active: bool, _: &mut dyn SimV7Host| {
-                    log.lock().unwrap().push((is_active, ctx.flags));
-                },
-            )),
-        );
+        hooks
+            .mode_change
+            .insert(
+                key(0),
+                Box::new(
+                    move |ctx: &ModeChangeCtx, is_active: bool, _: &mut dyn SimV7Host| {
+                        log.lock().unwrap().push((is_active, ctx.flags));
+                    },
+                ),
+            )
+            .unwrap();
         world.set_hooks(hooks);
-        world.set_combat_modes(&registry);
         if on_at_start {
             let mut snap = world.snapshot();
             snap.active_sim_modes = vec![0];
@@ -2031,7 +1995,9 @@ mod wasm_v7_tests {
         ImportSection, Instruction, MemArg, MemArgTarget, MemorySection, MemoryType, Module,
         TypeSection, ValType,
     };
-    use wasm_host::{CALL_FUEL, Guest, GuestHandle, Host, validate};
+    use wasm_host::{
+        CALL_FUEL, Guest, GuestHandle, Host, WasmCombatTick, WasmModeChange, validate,
+    };
 
     fn mem_arg() -> MemArg {
         MemArg {
@@ -2634,29 +2600,29 @@ mod wasm_v7_tests {
             mod_index: 0,
             local_index: 0,
         });
-        let mut builder = combat_api::CombatModeRegistry::builder();
-        let guest_for_mode = guest.clone();
-        let _ = builder.register(
-            HookKey {
-                priority: 0,
-                mod_index: 0,
-                entry: 0,
-            },
-            move || {
-                Box::new(wasm_host::WasmCombatMode::new(
-                    guest_for_mode.clone(),
-                    0,
-                    combat_api::ModeDescription::new("wasm-v7-e2e", "0.1.0")
-                        .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-                        .with_switchable(true),
-                    true,
-                    true,
-                ))
-            },
-        );
-        let registry = builder.build();
+        hooks
+            .combat_tick
+            .insert(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                Box::new(WasmCombatTick::new(&guest, 0).expect("combat adapter")),
+            )
+            .unwrap();
+        hooks
+            .mode_change
+            .insert(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                Box::new(WasmModeChange::new(&guest, 0).expect("mode adapter")),
+            )
+            .unwrap();
         world.set_hooks(hooks);
-        world.set_combat_modes(&registry);
 
         // Activate on tick 1 -> fires mode_change(1) + combat_tick (deals 9 damage from setting!).
         let s1 = step_at(

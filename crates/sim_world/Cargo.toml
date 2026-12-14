@@ -8,7 +8,9 @@ publish.workspace = true
 
 [dependencies]
 bevy_ecs.workspace = true
+blake3.workspace = true
 collision.workspace = true
+combat_api.workspace = true
 combat_rules.workspace = true
 rules.workspace = true
 sim_core.workspace = true

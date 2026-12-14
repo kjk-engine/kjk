@@ -2034,8 +2034,20 @@ fn launch(
 
 /// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
 pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
-        as std::sync::Arc<dyn sim::StagePlugin>])
+    #[cfg(feature = "combat-rtwp")]
+    {
+        std::sync::Arc::from([
+            std::sync::Arc::new(combat_action::CombatActionPlugin)
+                as std::sync::Arc<dyn sim::StagePlugin>,
+            std::sync::Arc::new(combat_rtwp::ClassicCombatPlugin)
+                as std::sync::Arc<dyn sim::StagePlugin>,
+        ])
+    }
+    #[cfg(not(feature = "combat-rtwp"))]
+    {
+        std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
+            as std::sync::Arc<dyn sim::StagePlugin>])
+    }
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.
@@ -2043,9 +2055,7 @@ pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
     #[cfg(feature = "combat-rtwp")]
     {
         let mut builder = sim::CombatModeRegistry::builder();
-        let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
-            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-        });
+        let _ = builder.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description());
         builder.build()
     }
     #[cfg(not(feature = "combat-rtwp"))]

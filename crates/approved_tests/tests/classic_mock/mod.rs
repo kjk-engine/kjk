@@ -9,7 +9,6 @@ pub use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub use std::path::{Path, PathBuf};
 pub use std::sync::{Arc, OnceLock};
 
-pub use combat_api::{CombatMode, CombatWorld};
 pub use combat_rtwp::ClassicMode;
 pub use mod_abi::NO_ID;
 pub use mod_abi::sim_v7::{
@@ -42,9 +41,7 @@ pub const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
 /// combat mode at its reserved index (`combat_rtwp::MOD_INDEX`).
 pub fn classic_registry() -> sim::CombatModeRegistry {
     let mut builder = sim::CombatModeRegistry::builder();
-    let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
-        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-    });
+    let _ = builder.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description());
     builder.build()
 }
 
@@ -168,7 +165,7 @@ impl MockSimHost {
         }
     }
 
-    pub fn refresh_combatants(&mut self) {
+    fn refresh_combatants(&mut self) {
         self.combatants_cache.clear();
         for (&id, a) in &self.actors {
             self.combatants_cache.push(CombatantEntry {
@@ -195,7 +192,7 @@ impl MockSimHost {
             game,
             flags: 0,
         };
-        guest.0.on_mode_change(&ctx, true, self);
+        guest.0.on_mode_change_v7(&ctx, true, self);
         self.cmds.clear();
     }
 
@@ -232,7 +229,7 @@ impl MockSimHost {
             reserved: ActionCtx::encode_caller(caller_seat, self.paused),
         };
         self.caller_actor = Some(actor);
-        guest.0.on_action(&ctx, payload, self);
+        guest.0.on_action_v7(&ctx, payload, self, None);
         self.caller_actor = None;
     }
 
@@ -271,7 +268,7 @@ impl MockSimHost {
             pad2: 0,
             conversations: self.conversations,
         };
-        guest.0.tick(&ctx, self);
+        guest.0.tick_v7(&ctx, self, None);
     }
 
     sent_cmds! {
@@ -432,133 +429,6 @@ impl SimV7Host for MockSimHost {
 
     fn emit_sim_cmd(&mut self, _: u32, cmd: ValidatedSimCmd) -> Result<(), i32> {
         self.cmds.push(cmd);
-        Ok(())
-    }
-}
-
-impl CombatWorld for MockSimHost {
-    fn is_paused(&self) -> bool {
-        SimV7Host::is_paused(self)
-    }
-
-    fn combatants(&self) -> &[CombatantEntry] {
-        &self.combatants_cache
-    }
-
-    fn actor_summary(&self, id: u32) -> Option<SimActorSummary> {
-        self.read_actor_summary(id)
-    }
-
-    fn combat_sheet(&self, id: u32) -> Option<CombatSheetView> {
-        self.read_combat_sheet(id)
-    }
-
-    fn has_feat(&self, id: u32, row: u16) -> Option<bool> {
-        SimV7Host::has_feat(self, id, row)
-    }
-
-    fn has_power(&self, id: u32, row: u16) -> Option<bool> {
-        SimV7Host::has_power(self, id, row)
-    }
-
-    fn consumables(&self, actor: u32, kind_filter: u8, out: &mut Vec<ConsumableEntry>) {
-        self.query_inventory_consumables(actor, kind_filter, out);
-    }
-
-    fn relation(&self, a: u32, b: u32) -> Option<i32> {
-        self.check_relation(a, b)
-    }
-
-    fn has_los(&self, a: u32, b: u32) -> Option<bool> {
-        SimV7Host::has_los(self, a, b)
-    }
-
-    fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
-        SimV7Host::has_seen(self, observer, other)
-    }
-
-    fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
-        SimV7Host::distance_m(self, a, b)
-    }
-
-    fn round_anim(
-        &self,
-        attacker: u32,
-        target: u32,
-        feat_row: u16,
-        answer: u8,
-        variant_seed: u8,
-    ) -> Option<RoundAnimResult> {
-        self.query_round_anim(attacker, target, feat_row, answer, variant_seed)
-    }
-
-    fn script_queue_head(&self, entity: u32) -> Option<ScriptQueueHead> {
-        self.read_script_queue_head(entity)
-    }
-
-    fn read_component_bytes(&self, entity: u32, comp: u16) -> Result<Option<&[u8]>, i32> {
-        Ok(self.components.get(&(entity, comp)).map(Vec::as_slice))
-    }
-
-    fn write_component_bytes(&mut self, entity: u32, comp: u16, bytes: &[u8]) -> Result<(), i32> {
-        self.write_component(0, entity, comp, Some(bytes))
-    }
-
-    fn remove_component(&mut self, entity: u32, comp: u16) -> Result<(), i32> {
-        self.write_component(0, entity, comp, None)
-    }
-
-    fn rng_next_u32(&mut self) -> u32 {
-        SimV7Host::rng_next_u32(self, 0)
-    }
-
-    fn setting(&self, key: &str) -> Option<&SimSettingValue> {
-        self.settings.get(key)
-    }
-
-    fn may_command(&self, actor: u32) -> bool {
-        SimV7Host::may_command(self, actor)
-    }
-
-    fn emit(&mut self, cmd: ValidatedSimCmd) -> Result<(), i32> {
-        self.emit_sim_cmd(0, cmd)
-    }
-
-    fn start_grenade_throw(
-        &mut self,
-        actor: u32,
-        target: u32,
-        item_id: u32,
-        spell_row: u16,
-        _release_ms: u16,
-    ) -> Result<(), i32> {
-        if self.paused {
-            return Err(mod_abi::wasm::SIM_ERR_PAUSED_FORBIDDEN);
-        }
-        self.cmds.push(ValidatedSimCmd::UseConsumable(
-            mod_abi::sim_v7::SimCmdUseConsumable {
-                kind: mod_abi::sim_v7::sim_cmd::USE_CONSUMABLE,
-                flags: 0,
-                actor,
-                target,
-                item_id,
-                spell_row,
-                pad: 0,
-            },
-        ));
-        Ok(())
-    }
-
-    fn lob_grenade(
-        &mut self,
-        _actor: u32,
-        _target: u32,
-        _target_pos_m: [f32; 3],
-        _spell_row: u16,
-    ) -> Result<(), i32> {
-        if self.paused {
-            return Err(mod_abi::wasm::SIM_ERR_PAUSED_FORBIDDEN);
-        }
         Ok(())
     }
 }

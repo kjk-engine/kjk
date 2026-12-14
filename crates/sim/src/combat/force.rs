@@ -281,71 +281,9 @@ pub fn on_own_side(power: Power) -> bool {
 /// [`sim_world::combat::force::deflection`].
 pub use sim_world::combat::force::deflection;
 
-/// KOTOR's Force power DC for `caster` (the engine's `GetSpellSaveDC`):
-/// base (`force.rolls.dc_base`, or `force.rolls.scream_dc_base_tsl` for TSL
-/// Force Scream rows) + level + WIS + CHA + Force Focus (`feats.force_focus.dc`
-/// in K1, `feats.force_focus.dc_tsl` in TSL).
-pub fn save_dc(caster: &crate::combat::Sheet) -> i32 {
-    save_dc_with_rules(caster, &rules::DEFAULTS)
-}
-
-/// [`save_dc`] reading a live [`rules::RuleBook`].
-pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook) -> i32 {
-    save_dc_for_with_rules(caster, None, book)
-}
-
-/// [`save_dc_with_rules`] for a specific `spells.2da` `row` (so TSL Force
-/// Scream rows use `force.rolls.scream_dc_base_tsl`).
-pub fn save_dc_for_with_rules(
-    caster: &crate::combat::Sheet,
-    row: Option<u16>,
-    book: &rules::RuleBook,
-) -> i32 {
-    use crate::combat::sheet::{Ability, feats, flags};
-    let tsl = caster.flags & flags::TSL != 0;
-    let focus_table = if tsl {
-        book.feats.force_focus.dc_tsl
-    } else {
-        book.feats.force_focus.dc
-    };
-    let focus = feats::FORCE_FOCUS
-        .iter()
-        .zip(focus_table)
-        .filter(|(feat, _)| caster.knows(**feat))
-        .map(|(_, bonus)| bonus)
-        .max()
-        .unwrap_or(0);
-    let base = if tsl && row.is_some_and(|r| book.force.rolls.scream_rows_tsl.contains(&r)) {
-        book.force.rolls.scream_dc_base_tsl
-    } else {
-        book.force.rolls.dc_base
-    };
-    base + i32::from(caster.level)
-        + caster.modifier(Ability::Wisdom)
-        + caster.modifier(Ability::Charisma)
-        + focus
-}
-
-/// One's Force resistance (`ResistForce`; 0 for none): the book's
-/// `force.rolls` base + a share a tier + its level under Resist Force or
-/// Force Immunity (absorb `tier` 1 or 2), or what effects grant it
-/// (`granted`), the higher, capped at `force.rolls.resistance_most`. A caster
-/// breaks it when d20 + its level reaches it.
-pub fn resistance(level: u8, tier: u8, granted: i32) -> i32 {
-    resistance_with_rules(level, tier, granted, &rules::DEFAULTS)
-}
-
-/// [`resistance`] reading a live [`rules::RuleBook`].
-pub fn resistance_with_rules(level: u8, tier: u8, granted: i32, book: &rules::RuleBook) -> i32 {
-    let rolls = &book.force.rolls;
-    let from_absorb = match tier.min(2) {
-        0 => 0,
-        tier => {
-            rolls.resistance_base + rolls.resistance_per_tier * i32::from(tier) + i32::from(level)
-        }
-    };
-    from_absorb.max(granted).clamp(0, rolls.resistance_most)
-}
+pub use sim_world::combat::force::{
+    resistance, resistance_with_rules, save_dc, save_dc_for_with_rules, save_dc_with_rules,
+};
 
 /// The crowd-control rows: which reach an area (the rest the crosshair
 /// target), which frighten (ended by damage, C11), which only droids

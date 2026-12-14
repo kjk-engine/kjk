@@ -99,27 +99,20 @@ struct Hooked(Arc<NavMod>);
 
 impl ModHooks for Hooked {
     fn hooks(&self) -> Hooks {
-        Hooks {
+        let mut hooks = Hooks {
             sim_modes: self.0.specs.clone(),
             ..Hooks::default()
-        }
-    }
-
-    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
-        let spec = self.0.specs[0];
-        approved_tests::single_sim_v7_mode_registry(
-            HookKey {
-                priority: 0,
-                mod_index: 0,
-                entry: 0,
-            },
-            combat_api::ModeDescription::new("test.coop_nav", "0.1.0")
-                .with_caps(spec.caps)
-                .with_ground_nav(spec.ground_nav)
-                .with_switchable(spec.switchable),
-            Some(Arc::new(Emitter(Arc::clone(&self.0)))),
-            None,
-        )
+        };
+        let key = HookKey {
+            priority: 0,
+            mod_index: 0,
+            entry: 0,
+        };
+        hooks
+            .combat_tick
+            .insert(key, Box::new(Emitter(Arc::clone(&self.0))))
+            .unwrap();
+        hooks
     }
 
     fn digest(&self) -> [u8; 32] {
@@ -488,34 +481,30 @@ fn any_seat_resumes() {
                 switchable: false,
             });
             hooks
-        }
-        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
-            approved_tests::single_sim_v7_mode_registry(
-                HookKey {
-                    priority: 0,
-                    mod_index: 0,
-                    entry: 0,
-                },
-                combat_api::ModeDescription::new("test.auto_pause", "0.1.0")
-                    .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
-                    .with_ground_nav(false)
-                    .with_switchable(false),
-                Some(Arc::new(|ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
-                    if ctx.tick == 1 {
-                        let _ = host.emit_sim_cmd(
-                            0,
-                            ValidatedSimCmd::RequestPause(SimCmdRequestPause {
-                                kind: sim_cmd::REQUEST_PAUSE,
-                                flags: 0,
-                                reason_tag: 1,
-                                caller_seat: 0,
-                                pad: 0,
-                            }),
-                        );
-                    }
-                })),
-                None,
-            )
+                .combat_tick
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 0,
+                        entry: 0,
+                    },
+                    Box::new(|ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+                        if ctx.tick == 1 {
+                            let _ = host.emit_sim_cmd(
+                                0,
+                                ValidatedSimCmd::RequestPause(SimCmdRequestPause {
+                                    kind: sim_cmd::REQUEST_PAUSE,
+                                    flags: 0,
+                                    reason_tag: 1,
+                                    caller_seat: 0,
+                                    pad: 0,
+                                }),
+                            );
+                        }
+                    }),
+                )
+                .unwrap();
+            hooks
         }
         fn digest(&self) -> [u8; 32] {
             [0x59; 32]
@@ -870,6 +859,7 @@ fn mod_nav_goals_persist_in_snapshot_and_keep_first_party_hash() {
 /// cancels the goal when Seat 1 presses manual movement.
 #[test]
 fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input() {
+    approved_tests::init_stage_plugins();
     let nav = Arc::new(NavMod {
         specs: vec![SimModeSpec {
             mod_index: 0,
@@ -1027,18 +1017,16 @@ fn pause_policy_resume_from_any_seat() {
 ///   and its built-in HUD layers apply cleanly to stock `mipc28x6` / `mipc28x6_p`.
 #[test]
 fn real_k1_and_tsl_stock_cursors_and_layouts() {
-    use combat_api::{CombatMode, ModeHudSlot};
+    use combat_api::ModeHudSlot;
     use mod_abi::view::cursor_icon;
     use vfs::Game;
 
     let ui_dir = approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data");
-    let desc = combat_rtwp::ClassicMode::default().description();
+    let desc = combat_rtwp::description();
     let registry = {
         let mut b = sim::CombatModeRegistry::builder();
-        b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
-            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-        })
-        .expect("register ClassicMode");
+        b.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description())
+            .expect("register ClassicMode");
         b.build()
     };
 
@@ -1205,9 +1193,7 @@ mod classic_soak {
     fn classic_modes() -> sim::CombatModeRegistry {
         let mut builder = sim::CombatModeRegistry::builder();
         builder
-            .register_builtin_with_rules(RTWP_INDEX, |book| {
-                Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-            })
+            .register_builtin(RTWP_INDEX, combat_rtwp::description())
             .expect("register ClassicMode");
         builder.build()
     }
@@ -1324,6 +1310,7 @@ mod classic_soak {
         .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices));
         let hooks: Arc<dyn ModHooks> = Arc::new(hooks);
 
+        approved_tests::init_stage_plugins();
         let (level, start) = sim::timing::crowd(6, true, 0);
         let level = level.with_combat_modes(classic_modes());
         let mut world =
@@ -1571,6 +1558,7 @@ mod classic_soak {
     ///   (32 B/entity) + wire delta bandwidth well within LAN budget.
     #[test]
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
+        approved_tests::init_stage_plugins();
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
         let (base_level, mut start) = sim::timing::crowd(6, true, 0);
         start.seats_held = 2;
@@ -1988,6 +1976,7 @@ mod classic_soak {
 /// / `has_los` never panics in `collision::Level::with_states`.
 #[test]
 fn sim_v7_door_states_match_collision_slots_on_sparse_module() {
+    approved_tests::init_stage_plugins();
     use sim::module::{ModuleData, ObjectKind, Opens, Spot};
 
     struct ProbeState {
@@ -2033,26 +2022,22 @@ fn sim_v7_door_states_match_collision_slots_on_sparse_module() {
     }
     impl ModHooks for ProbeMods {
         fn hooks(&self) -> Hooks {
-            Hooks {
+            let mut hooks = Hooks {
                 sim_modes: self.specs.clone(),
                 ..Hooks::default()
-            }
-        }
-        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
-            let spec = self.specs[0];
-            approved_tests::single_sim_v7_mode_registry(
-                HookKey {
-                    priority: 0,
-                    mod_index: 0,
-                    entry: 0,
-                },
-                combat_api::ModeDescription::new("test.probe_los", "0.1.0")
-                    .with_caps(spec.caps)
-                    .with_ground_nav(spec.ground_nav)
-                    .with_switchable(spec.switchable),
-                Some(Arc::new(ProbeHook(Arc::clone(&self.state)))),
-                None,
-            )
+            };
+            hooks
+                .combat_tick
+                .insert(
+                    HookKey {
+                        priority: 0,
+                        mod_index: 0,
+                        entry: 0,
+                    },
+                    Box::new(ProbeHook(Arc::clone(&self.state))),
+                )
+                .unwrap();
+            hooks
         }
         fn digest(&self) -> [u8; 32] {
             [0x59; 32]

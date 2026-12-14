@@ -59,7 +59,7 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
 /// and verification of the built-in Classic KOTOR mode's component lifetimes.
 #[test]
 fn manifest_component_lifetimes_parse_and_classic_packages_declare_them() {
-    use combat_api::{CombatMode, ComponentLifetime};
+    use combat_api::ComponentLifetime;
 
     let desc = combat_rtwp::ClassicMode::default().description();
     let lt = |id: &str| {
@@ -803,26 +803,18 @@ mod wasm_tests {
         module.section(&code);
 
         let bytes = module.finish();
-        use combat_api::{CombatMode, ModeDescription};
-        use wasm_host::{Guest, GuestHandle, Host, WasmCombatMode, validate};
+        use wasm_host::{Guest, GuestHandle, Host, WasmCombatTick, validate};
         let wasm_host = Host::with_cache(None).expect("host");
         let validated = validate("test.paging", &bytes).expect("valid paging wasm");
         let guest = Guest::load_with(&wasm_host, &validated, &[]).expect("load paging wasm");
         let handle = GuestHandle::new(guest);
-        let mut mode = WasmCombatMode::new(
-            handle,
-            0,
-            ModeDescription::new("test.paging", "0.1.0"),
-            true,
-            false,
-        );
+        let tick_hook = WasmCombatTick::new(&handle, 0).expect("tick hook");
 
         let mut mock = MockSimHost::new();
         for id in 1u32..=81 {
             mock.actors
                 .insert(id, fighter(id, id == 1, [0.0; 3], melee_weapon(false)));
         }
-        mock.refresh_combatants();
         let ctx = CombatStepCtx {
             now_ms: 100,
             tick: 1,
@@ -830,7 +822,7 @@ mod wasm_tests {
             active_count: 81,
             ..Default::default()
         };
-        mode.tick(&ctx, &mut mock);
+        tick_hook.combat_tick(&ctx, &mut mock);
 
         let out = mock.components.get(&(1, 0)).expect("paging output");
         let u = |off: usize| u32::from_le_bytes(out[off..off + 4].try_into().unwrap());

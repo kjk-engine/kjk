@@ -81,9 +81,7 @@ pub(crate) mod hook {
     pub const SERVICE_CALL: usize = 9;
     #[allow(dead_code)]
     pub const ON_EVENT: usize = 10;
-    #[allow(dead_code)]
     pub const COMBAT_TICK: usize = 11;
-    #[allow(dead_code)]
     pub const ON_MODE_CHANGE: usize = 12;
 }
 

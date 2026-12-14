@@ -78,7 +78,7 @@ fn make_item(template: &str, holder: u32, slot: Option<u8>, stack: u16) -> Item 
 /// 1. K1 (4-slot) and TSL (6-slot) bar layouts declared by `ClassicMode::description`.
 #[test]
 fn k1_and_tsl_bar_layouts_declared_in_manifests() {
-    use combat_api::{CombatMode, ModeHudSlot};
+    use combat_api::ModeHudSlot;
 
     let desc = combat_rtwp::ClassicMode::default().description();
     assert_eq!(desc.hud_slots_k1.as_slice(), ModeHudSlot::K1_DEFAULT);
@@ -275,17 +275,6 @@ impl ModHooks for StubClassicMode {
         [0xE5; 32]
     }
     fn hooks(&self) -> Hooks {
-        let mut h = Hooks::default();
-        h.mod_ids.insert(0, "kjk.kotor.classic_rtwp".into());
-        h.sim_modes = vec![SimModeSpec {
-            mod_index: 0,
-            caps: self.caps,
-            ground_nav: false,
-            switchable: true,
-        }];
-        h
-    }
-    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
         struct EmitOne(Arc<Mutex<Vec<ValidatedSimCmd>>>);
         impl sim::hooks::CombatTickHook for EmitOne {
             fn combat_tick(&self, _ctx: &CombatStepCtx, host: &mut dyn SimV7Host) {
@@ -295,19 +284,25 @@ impl ModHooks for StubClassicMode {
                 }
             }
         }
-        approved_tests::single_sim_v7_mode_registry(
-            sim::hooks::HookKey {
-                priority: 0,
-                mod_index: 0,
-                entry: 0,
-            },
-            combat_api::ModeDescription::new("kjk.kotor.classic_rtwp", "0.1.0")
-                .with_caps(self.caps)
-                .with_ground_nav(false)
-                .with_switchable(true),
-            Some(Arc::new(EmitOne(self.pending_cmds.clone()))),
-            None,
-        )
+        let mut h = Hooks::default();
+        h.mod_ids.insert(0, "kjk.kotor.classic_rtwp".into());
+        h.sim_modes = vec![SimModeSpec {
+            mod_index: 0,
+            caps: self.caps,
+            ground_nav: false,
+            switchable: true,
+        }];
+        h.combat_tick
+            .insert(
+                sim::hooks::HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                Box::new(EmitOne(self.pending_cmds.clone())),
+            )
+            .expect("insert combat tick");
+        h
     }
 }
 

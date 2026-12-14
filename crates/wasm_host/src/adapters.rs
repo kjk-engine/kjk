@@ -27,8 +27,9 @@ use mod_abi::{
     ModeChangeCtx, MotionCtx, MotionOut, MoveActor, MoveMod, StatDelta, StatusEntry, TacticBids,
 };
 use sim_core::hooks::{
-    AiTactic, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook, ModAction,
-    MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host, StatusEffect,
+    AiTactic, CombatTickHook, CompRowRef, CompWrite, ComponentRowMut, ComponentTick, DamageHook,
+    ModAction, ModeChangeHook, MotionHook, PendingModNotice, PowerEffect, SaberMove, SimV7Host,
+    StatusEffect,
 };
 
 use crate::fault::ModFault;
@@ -385,6 +386,56 @@ impl WasmModAction {
     }
 }
 
+/// A `CombatTickHook` that calls `kjk_combat_tick(ctx_ptr, dt_ms)` under
+/// `COMBAT_TICK_FUEL` (ABI v7).
+pub struct WasmCombatTick {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmCombatTick {
+    pub fn new(handle: &GuestHandle, mod_index: u32) -> Result<WasmCombatTick, ModFault> {
+        let export = HOOK_EXPORTS[hook::COMBAT_TICK];
+        handle.with(|guest| {
+            if guest.has_hook(export) {
+                Ok(WasmCombatTick {
+                    handle: handle.clone(),
+                    mod_index,
+                })
+            } else {
+                Err(ModFault::invalid(
+                    guest.mod_id(),
+                    format!("it does not export the hook function `{export}`"),
+                ))
+            }
+        })
+    }
+}
+
+/// A `ModeChangeHook` that calls `kjk_on_mode_change(ctx_ptr, is_active)` (ABI v7).
+pub struct WasmModeChange {
+    handle: GuestHandle,
+    mod_index: u32,
+}
+
+impl WasmModeChange {
+    pub fn new(handle: &GuestHandle, mod_index: u32) -> Result<WasmModeChange, ModFault> {
+        let export = HOOK_EXPORTS[hook::ON_MODE_CHANGE];
+        handle.with(|guest| {
+            if guest.has_hook(export) {
+                Ok(WasmModeChange {
+                    handle: handle.clone(),
+                    mod_index,
+                })
+            } else {
+                Err(ModFault::invalid(
+                    guest.mod_id(),
+                    format!("it does not export the hook function `{export}`"),
+                ))
+            }
+        })
+    }
+}
 adapter!(
     /// A `ComponentTick` that calls `kjk_component_tick` in batches fitting
     /// inside `IO_BYTES`.
@@ -646,107 +697,6 @@ impl SaberMove for WasmSaberMove {
     }
 }
 
-struct ActionCall<'a> {
-    ctx: &'a ActionCtx,
-    payload: &'a [u8],
-    comp_rows: &'a [CompRowRef<'a>],
-}
-
-fn invoke_mod_action(
-    handle: &GuestHandle,
-    mod_index: u32,
-    call: ActionCall<'_>,
-    out: &mut EffectCmds,
-    comp_writes: &mut Vec<CompWrite>,
-    host: Option<&mut dyn SimV7Host>,
-) -> bool {
-    const CTX: usize = size_of::<ActionCtx>();
-    let slice = &call.payload[..call.payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
-    let ctx = ActionCtx {
-        payload_len: slice.len() as u16,
-        ..*call.ctx
-    };
-    let comp_rows = call.comp_rows;
-    let payload_padded = align4(slice.len());
-    let base_in_len = CTX + payload_padded;
-    let base_out_len = out.size();
-    let result = handle.with(|guest| {
-        let v4 = guest.abi_version() >= 4;
-        let v5 = guest.abi_version() >= 5;
-        let v7 = guest.abi_version() >= 7;
-        let (comp_count, comp_bytes) = if !v5 || comp_rows.is_empty() {
-            (0, 0)
-        } else {
-            let comp_budget = IO_BYTES
-                .saturating_sub(base_in_len + base_out_len + 512 + NOTICE_TRAILER_RESERVE + 16)
-                .min(1024);
-            pack_comp_rows(comp_rows, comp_budget)
-        };
-        let in_len = if comp_count > 0 {
-            base_in_len + comp_bytes
-        } else {
-            CTX + slice.len()
-        };
-        let out_avail = IO_BYTES.saturating_sub(output_offset(in_len));
-        let trailer_cap = if v5 {
-            512 + NOTICE_TRAILER_RESERVE
-        } else if v4 {
-            NOTICE_TRAILER_RESERVE
-        } else {
-            0
-        };
-        let output_len = out_avail.min(base_out_len + trailer_cap).max(base_out_len);
-        let write_fn = |input: &mut [u8], output: &mut [u8]| {
-            ctx.put(&mut input[..CTX]);
-            input[CTX..CTX + slice.len()].copy_from_slice(slice);
-            if comp_count > 0 {
-                write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
-            }
-            out.put(&mut output[..base_out_len]);
-        };
-        let read_fn = |output: &[u8]| {
-            let written = EffectCmds::take(&output[..base_out_len]);
-            if !written.valid() {
-                return Err(format!(
-                    "`{}` wrote a list longer than its limit",
-                    HOOK_EXPORTS[hook::ACTION]
-                ));
-            }
-            let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
-                parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-            Ok((written, parsed_writes, parsed_notices))
-        };
-        if v7 && let Some(v7_host) = host {
-            guest.call_at_v7(
-                hook::ACTION,
-                mod_index,
-                v7_host,
-                in_len,
-                output_len,
-                write_fn,
-                read_fn,
-            )
-        } else {
-            guest.call_at(hook::ACTION, in_len, output_len, write_fn, read_fn)
-        }
-    });
-    match result {
-        Ok((written, parsed_writes, parsed_notices)) => {
-            *out = written.settled();
-            comp_writes.extend(parsed_writes);
-            handle.record_notices(parsed_notices);
-            true
-        }
-        Err(fault) => {
-            handle.report(fault);
-            false
-        }
-    }
-}
-
 impl WasmModAction {
     fn invoke_action(
         &self,
@@ -757,18 +707,87 @@ impl WasmModAction {
         comp_writes: &mut Vec<CompWrite>,
         host: Option<&mut dyn SimV7Host>,
     ) {
-        let _ = invoke_mod_action(
-            &self.handle,
-            self.mod_index,
-            ActionCall {
-                ctx,
-                payload,
-                comp_rows,
-            },
-            out,
-            comp_writes,
-            host,
-        );
+        const CTX: usize = size_of::<ActionCtx>();
+        let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+        let ctx = ActionCtx {
+            payload_len: slice.len() as u16,
+            ..*ctx
+        };
+        let payload_padded = align4(slice.len());
+        let base_in_len = CTX + payload_padded;
+        let base_out_len = out.size();
+        let mod_index = self.mod_index;
+        let result = self.handle.with(|guest| {
+            let v4 = guest.abi_version() >= 4;
+            let v5 = guest.abi_version() >= 5;
+            let v7 = guest.abi_version() >= 7;
+            let (comp_count, comp_bytes) = if !v5 || comp_rows.is_empty() {
+                (0, 0)
+            } else {
+                let comp_budget = IO_BYTES
+                    .saturating_sub(base_in_len + base_out_len + 512 + NOTICE_TRAILER_RESERVE + 16)
+                    .min(1024);
+                pack_comp_rows(comp_rows, comp_budget)
+            };
+            let in_len = if comp_count > 0 {
+                base_in_len + comp_bytes
+            } else {
+                CTX + slice.len()
+            };
+            let out_avail = IO_BYTES.saturating_sub(output_offset(in_len));
+            let trailer_cap = if v5 {
+                512 + NOTICE_TRAILER_RESERVE
+            } else if v4 {
+                NOTICE_TRAILER_RESERVE
+            } else {
+                0
+            };
+            let output_len = out_avail.min(base_out_len + trailer_cap).max(base_out_len);
+            let write_fn = |input: &mut [u8], output: &mut [u8]| {
+                ctx.put(&mut input[..CTX]);
+                input[CTX..CTX + slice.len()].copy_from_slice(slice);
+                if comp_count > 0 {
+                    write_comp_rows(comp_rows, comp_count, &mut input[base_in_len..]);
+                }
+                out.put(&mut output[..base_out_len]);
+            };
+            let read_fn = |output: &[u8]| {
+                let written = EffectCmds::take(&output[..base_out_len]);
+                if !written.valid() {
+                    return Err(format!(
+                        "`{}` wrote a list longer than its limit",
+                        HOOK_EXPORTS[hook::ACTION]
+                    ));
+                }
+                let (parsed_writes, parsed_notices) = if output.len() > base_out_len {
+                    parse_comp_writes_and_notices(&output[base_out_len..], v5, v4)
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                Ok((written, parsed_writes, parsed_notices))
+            };
+            if v7 && let Some(v7_host) = host {
+                guest.call_at_v7(
+                    hook::ACTION,
+                    mod_index,
+                    v7_host,
+                    in_len,
+                    output_len,
+                    write_fn,
+                    read_fn,
+                )
+            } else {
+                guest.call_at(hook::ACTION, in_len, output_len, write_fn, read_fn)
+            }
+        });
+        match result {
+            Ok((written, parsed_writes, parsed_notices)) => {
+                *out = written.settled();
+                comp_writes.extend(parsed_writes);
+                self.handle.record_notices(parsed_notices);
+            }
+            Err(fault) => self.handle.report(fault),
+        }
     }
 }
 
@@ -806,313 +825,24 @@ impl ModAction for WasmModAction {
     }
 }
 
-/// Bridges a mode-scoped [`combat_api::CombatWorld`] into the [`SimV7Host`]
-/// interface used by WASM Sim ABI v7 guests.
-struct CombatWorldSimV7Bridge<'a> {
-    world: &'a mut dyn combat_api::CombatWorld,
-    mod_index: u32,
-}
-
-impl SimV7Host for CombatWorldSimV7Bridge<'_> {
-    fn is_paused(&self) -> bool {
-        self.world.is_paused()
-    }
-
-    fn list_active_combatants(&self, out: &mut Vec<mod_abi::sim_v7::CombatantEntry>) {
-        out.clear();
-        out.extend_from_slice(self.world.combatants());
-    }
-
-    fn read_actor_summary(&self, entity_id: u32) -> Option<mod_abi::sim_v7::SimActorSummary> {
-        self.world.actor_summary(entity_id)
-    }
-
-    fn read_combat_sheet(&self, entity_id: u32) -> Option<mod_abi::sim_v7::CombatSheetView> {
-        self.world.combat_sheet(entity_id)
-    }
-
-    fn has_feat(&self, entity_id: u32, feat_row: u16) -> Option<bool> {
-        self.world.has_feat(entity_id, feat_row)
-    }
-
-    fn has_power(&self, entity_id: u32, spell_row: u16) -> Option<bool> {
-        self.world.has_power(entity_id, spell_row)
-    }
-
-    fn query_inventory_consumables(
-        &self,
-        entity_id: u32,
-        kind_filter: u8,
-        out: &mut Vec<mod_abi::sim_v7::ConsumableEntry>,
-    ) {
-        self.world.consumables(entity_id, kind_filter, out);
-    }
-
-    fn check_relation(&self, a: u32, b: u32) -> Option<i32> {
-        self.world.relation(a, b)
-    }
-
-    fn has_los(&self, a: u32, b: u32) -> Option<bool> {
-        self.world.has_los(a, b)
-    }
-
-    fn has_seen(&self, observer: u32, other: u32) -> Option<bool> {
-        self.world.has_seen(observer, other)
-    }
-
-    fn distance_m(&self, a: u32, b: u32) -> Option<f32> {
-        self.world.distance_m(a, b)
-    }
-
-    fn query_round_anim(
-        &self,
-        attacker: u32,
-        target: u32,
-        feat_row: u16,
-        answer: u8,
-        variant_seed: u8,
-    ) -> Option<mod_abi::sim_v7::RoundAnimResult> {
-        self.world
-            .round_anim(attacker, target, feat_row, answer, variant_seed)
-    }
-
-    fn read_script_queue_head(&self, entity_id: u32) -> Option<mod_abi::sim_v7::ScriptQueueHead> {
-        self.world.script_queue_head(entity_id)
-    }
-
-    fn read_component(
-        &self,
-        mod_index: u32,
-        entity_id: u32,
-        comp_index: u16,
-    ) -> Result<Option<Vec<u8>>, i32> {
-        if mod_index != self.mod_index {
-            return Err(mod_abi::wasm::SIM_ERR_PERMISSION);
-        }
-        self.world
-            .read_component_bytes(entity_id, comp_index)
-            .map(|opt| opt.map(<[u8]>::to_vec))
-    }
-
-    fn write_component(
-        &mut self,
-        mod_index: u32,
-        entity_id: u32,
-        comp_index: u16,
-        bytes: Option<&[u8]>,
-    ) -> Result<(), i32> {
-        if mod_index != self.mod_index {
-            return Err(mod_abi::wasm::SIM_ERR_PERMISSION);
-        }
-        match bytes {
-            Some(bytes) => self
-                .world
-                .write_component_bytes(entity_id, comp_index, bytes),
-            None => self.world.remove_component(entity_id, comp_index),
-        }
-    }
-
-    fn rng_next_u32(&mut self, _mod_index: u32) -> u32 {
-        self.world.rng_next_u32()
-    }
-
-    fn read_mod_setting(
-        &self,
-        _mod_index: u32,
-        key: &str,
-    ) -> Option<sim_core::hooks::SimSettingValue> {
-        self.world.setting(key).cloned()
-    }
-
-    fn may_command(&self, actor: u32) -> bool {
-        self.world.may_command(actor)
-    }
-
-    fn emit_sim_cmd(
-        &mut self,
-        _mod_index: u32,
-        cmd: sim_core::hooks::ValidatedSimCmd,
-    ) -> Result<(), i32> {
-        self.world.emit(cmd)
-    }
-}
-
-/// Input tag for fixed 14-byte `use_consumable` payloads sent to `kjk_on_action`.
-const WASM_USE_CONSUMABLE_TAG: u16 = 14;
-/// Flag bit marking a consumable used from the inventory screen.
-const WASM_USE_CONSUMABLE_FREE: u8 = 1 << 0;
-
-/// A [`combat_api::CombatMode`] adapter wrapping a WASM Sim ABI v7 module.
-///
-/// Each call translates the simulation's [`combat_api::CombatWorld`] into the
-/// guest's `"kjk_sim"` ABI v7 imports so WASM modes run through the same mode
-/// dispatch path as native modes.
-pub struct WasmCombatMode {
-    handle: Option<GuestHandle>,
-    mod_index: u32,
-    description: combat_api::ModeDescription,
-    has_combat_tick: bool,
-    has_mode_change: bool,
-    has_action: bool,
-}
-
-impl WasmCombatMode {
-    /// Creates an adapter for `handle` at `mod_index` with the given metadata
-    /// and declared ABI v7 mode hook exports.
-    pub fn new(
-        handle: GuestHandle,
-        mod_index: u32,
-        description: combat_api::ModeDescription,
-        has_combat_tick: bool,
-        has_mode_change: bool,
-    ) -> Self {
-        let has_action = handle.with(|guest| guest.has_hook(HOOK_EXPORTS[hook::ACTION]));
-        Self {
-            handle: Some(handle),
-            mod_index,
-            description,
-            has_combat_tick,
-            has_mode_change,
-            has_action,
-        }
-    }
-
-    /// Sets whether this mode forwards combat item use to `kjk_on_action`.
-    pub fn with_action(mut self, has_action: bool) -> Self {
-        self.has_action = has_action;
-        self
-    }
-
-    /// Creates a disabled placeholder mode when guest instantiation fails.
-    pub fn disabled(description: combat_api::ModeDescription) -> Self {
-        Self {
-            handle: None,
-            mod_index: 0,
-            description,
-            has_combat_tick: false,
-            has_mode_change: false,
-            has_action: false,
-        }
-    }
-}
-
-impl combat_api::CombatMode for WasmCombatMode {
-    fn description(&self) -> combat_api::ModeDescription {
-        self.description.clone()
-    }
-
-    fn tick(&mut self, ctx: &CombatStepCtx, world: &mut dyn combat_api::CombatWorld) {
-        if !self.has_combat_tick {
-            return;
-        }
-        let Some(handle) = &self.handle else {
-            return;
-        };
-        let mut bridge = CombatWorldSimV7Bridge {
-            world,
-            mod_index: self.mod_index,
-        };
-        let result = handle.with(|guest| guest.call_combat_tick(self.mod_index, ctx, &mut bridge));
+impl CombatTickHook for WasmCombatTick {
+    fn combat_tick(&self, ctx: &CombatStepCtx, host: &mut dyn SimV7Host) {
+        let result = self
+            .handle
+            .with(|guest| guest.call_combat_tick(self.mod_index, ctx, host));
         if let Err(fault) = result {
-            handle.report(fault);
+            self.handle.report(fault);
         }
     }
+}
 
-    fn on_use_item(
-        &mut self,
-        ctx: &ActionCtx,
-        item: combat_api::UseItemRequest,
-        world: &mut dyn combat_api::CombatWorld,
-    ) -> bool {
-        if !self.has_action {
-            return false;
-        }
-        let Some(handle) = &self.handle else {
-            return false;
-        };
-        let mut payload = [0u8; 14];
-        payload[0] = item.kind;
-        payload[1] = WASM_USE_CONSUMABLE_FREE;
-        payload[2..6].copy_from_slice(&item.target.to_le_bytes());
-        payload[6..10].copy_from_slice(&item.item_id.to_le_bytes());
-        payload[10..14].copy_from_slice(&item.actor.to_le_bytes());
-        let action_ctx = ActionCtx {
-            tag: WASM_USE_CONSUMABLE_TAG,
-            payload_len: payload.len() as u16,
-            ..*ctx
-        };
-        let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
-        for comp in &self.description.components {
-            for &eid in &[ctx.actor, ctx.target] {
-                if eid == mod_abi::NO_ID || (eid == ctx.target && ctx.target == ctx.actor) {
-                    continue;
-                }
-                if let Ok(Some(bytes)) = world.read_component_bytes(eid, comp.local_index) {
-                    owned_rows.push((eid, comp.local_index, bytes.to_vec()));
-                }
-            }
-        }
-        let comp_rows: Vec<CompRowRef<'_>> = owned_rows
-            .iter()
-            .map(|(entity, comp_index, bytes)| CompRowRef {
-                entity: *entity,
-                comp_index: *comp_index,
-                bytes: bytes.as_slice(),
-            })
-            .collect();
-        let mut out = EffectCmds::default();
-        let mut comp_writes = Vec::new();
-        let handled = {
-            let mut bridge = CombatWorldSimV7Bridge {
-                world,
-                mod_index: self.mod_index,
-            };
-            invoke_mod_action(
-                handle,
-                self.mod_index,
-                ActionCall {
-                    ctx: &action_ctx,
-                    payload: &payload,
-                    comp_rows: &comp_rows,
-                },
-                &mut out,
-                &mut comp_writes,
-                Some(&mut bridge),
-            )
-        };
-        for write in &comp_writes {
-            match write {
-                CompWrite::Set { comp_index, bytes } => {
-                    let _ = world.write_component_bytes(ctx.actor, *comp_index, bytes);
-                }
-                CompWrite::Remove { comp_index } => {
-                    let _ = world.remove_component(ctx.actor, *comp_index);
-                }
-            }
-        }
-        handled
-    }
-
-    fn on_mode_change(
-        &mut self,
-        ctx: &ModeChangeCtx,
-        is_active: bool,
-        world: &mut dyn combat_api::CombatWorld,
-    ) {
-        if !self.has_mode_change {
-            return;
-        }
-        let Some(handle) = &self.handle else {
-            return;
-        };
-        let mut bridge = CombatWorldSimV7Bridge {
-            world,
-            mod_index: self.mod_index,
-        };
-        let result = handle
-            .with(|guest| guest.call_mode_change(self.mod_index, ctx, is_active, &mut bridge));
+impl ModeChangeHook for WasmModeChange {
+    fn on_mode_change(&self, ctx: &ModeChangeCtx, is_active: bool, host: &mut dyn SimV7Host) {
+        let result = self
+            .handle
+            .with(|guest| guest.call_mode_change(self.mod_index, ctx, is_active, host));
         if let Err(fault) = result {
-            handle.report(fault);
+            self.handle.report(fault);
         }
     }
 }
