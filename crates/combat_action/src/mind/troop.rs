@@ -1,11 +1,23 @@
 //! Real-time gunner pacing (`combat_action::mind::troop`).
 //!
-//! The `Troop` snapshot struct and shared blaster spread helper live in
-//! [`sim_world::combat::troop`].
+//! The `Troop` snapshot struct lives in [`sim_world::combat::troop`].
 
 use sim_world::combat::pace::Dice;
 use sim_world::combat::sheet::Blaster;
-pub use sim_world::combat::troop::{Troop, spread, spread_with_rules};
+pub use sim_world::combat::troop::Troop;
+
+/// Returns a creature shot spread in degrees each way on pitch and yaw at `aim`.
+#[inline]
+pub fn spread(aim: i8) -> f32 {
+    spread_with_rules(aim, &rules::DEFAULTS)
+}
+
+/// [`spread`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn spread_with_rules(aim: i8, book: &rules::RuleBook) -> f32 {
+    let s = &book.ai.gunners.spread;
+    (s.base + f32::from(s.par - aim) * s.per_aim).max(s.floor)
+}
 
 /// How a creature's gun is spaced and bursted under `book`.
 pub fn spacing_with_rules(blaster: Blaster, book: &rules::RuleBook) -> (u64, Option<(u8, u8)>) {

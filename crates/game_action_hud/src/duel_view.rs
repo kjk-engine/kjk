@@ -27,7 +27,7 @@ use kjk_game::hud_api::{
     HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SHELL_PUSH_M as PUSH_M, SWAY,
     SceneCamera, SceneSwap, ShellBodies as Bodies, ShellMaterial, ShellMeshes, ShellParams,
     Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, follow_shells, game_to_bevy, gauges,
-    hostility, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+    hostility, hud_installed, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
 };
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
@@ -126,6 +126,7 @@ impl Plugin for DuelViewPlugin {
             .add_systems(
                 Update,
                 own_bar
+                    .run_if(hud_installed)
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .before(HudShown),
             )
@@ -164,6 +165,10 @@ fn own_bar(
     mut duel_bar: ResMut<ActionDuelBar>,
 ) {
     let snapshot = presented.0.current();
+    if !snapshot.saber_rules.block_points() {
+        duel_bar.0 = None;
+        return;
+    }
     duel_bar.0 = own
         .as_ref()
         .zip(swap.as_ref())

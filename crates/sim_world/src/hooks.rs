@@ -81,7 +81,7 @@ impl MoveComponents {
 
     /// Appends one `all_peers` component table for `(mod_index, comp_index)`.
     /// Rows are kept sorted by entity id so lookups binary-search each table.
-    pub fn push_table<'a>(
+    pub(crate) fn push_table<'a>(
         &mut self,
         mod_index: u32,
         comp_index: u16,
@@ -111,7 +111,7 @@ impl MoveComponents {
     }
 
     /// Groups pushed tables by `mod_index` while preserving per-mod descriptor order.
-    pub fn finish(&mut self) {
+    pub(crate) fn finish(&mut self) {
         if self
             .tables
             .windows(2)

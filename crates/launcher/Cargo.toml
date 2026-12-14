@@ -95,7 +95,7 @@ probes = [
     "checks",
     "combat-action",
     "editor_tools",
-    "combat_action/probes",
+    "combat_builtin/probes",
     "game/probes",
     "game_action_hud?/probes",
     "game_rtwp_hud?/probes",

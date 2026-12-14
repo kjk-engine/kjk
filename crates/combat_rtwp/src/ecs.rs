@@ -201,7 +201,7 @@ impl EcsSnapshot {
                     faction,
                     party: actor_in_party,
                 };
-                let creature_model = is_creature_model(object);
+                let creature_model = sim_world::ground_nav::creature_model(object);
                 let controlling_seat = keyed_by(avatar.map(|a| a.0), id.0, lent);
                 let manual_move = controlling_seat.is_some_and(|seat| {
                     seat_inputs
@@ -285,13 +285,6 @@ impl EcsSnapshot {
             host_bodies,
         }
     }
-}
-
-#[inline]
-fn is_creature_model(object: Option<&Object>) -> bool {
-    object
-        .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
 }
 
 /// One command emitted during a Classic call and applied in emission order
@@ -1920,7 +1913,10 @@ fn grip_of_entity(
         Some(f) => effects::sheet_now_with_rules(worn, &f.0, now, book),
         None => worn,
     };
-    WeaponGripStyle::from_sheet(&effective, is_creature_model(world.get::<Object>(entity)))
+    WeaponGripStyle::from_sheet(
+        &effective,
+        sim_world::ground_nav::creature_model(world.get::<Object>(entity)),
+    )
 }
 
 fn exec_play_combat_exchange(

@@ -12,12 +12,18 @@ use sim_world::saber::{Move, Style};
 
 pub use crate::sabers::duel_rules::{side_switch_ms, side_switch_ms_with_rules};
 pub use sim_world::combat::pace::{
-    ActiveEscape, Arms, Charge, Danger, Dice, Escape, FENCER, Keys, Pace, RANK, Reaction, Sight,
-    Skip, Special, SpecialWhy, THINK_MS, TIP, Tier, Told, WALK_WITHIN, Way, elite, found_tier,
-    guard_delay_ms, guard_delay_ms_with_rules, guard_is_down, guard_is_down_with_rules,
-    hit_lock_ms, hit_lock_ms_with_rules, is_boss_tag, is_skilled_tag, lifted_tier, tier, veteran,
+    ActiveEscape, Arms, Charge, Danger, Dice, Escape, Keys, Pace, Reaction, Sight, Skip, Special,
+    SpecialWhy, THINK_MS, TIP, Tier, Told, WALK_WITHIN, Way, elite, found_tier, guard_delay_ms,
+    guard_delay_ms_with_rules, guard_is_down, guard_is_down_with_rules, hit_lock_ms,
+    hit_lock_ms_with_rules, is_boss_tag, is_skilled_tag, lifted_tier, tier, veteran,
     veteran_with_rules,
 };
+
+/// Rank number of a fencer in Jedi Academy blade pacing.
+pub const FENCER: u8 = 3;
+
+/// Blade pacing rank configured in the rulebook.
+pub const RANK: u8 = ::rules::ai::blades::RANK;
 
 /// Rank number of a lieutenant, one above a fencer: up to it, a parrying
 /// creature does not close in.

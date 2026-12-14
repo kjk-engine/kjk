@@ -15,16 +15,3 @@ pub struct Troop {
     pub pace_ms: u32,
     pub sees: bool,
 }
-
-/// A creature shot's spread in degrees each way on pitch and yaw at `aim`.
-#[inline]
-pub fn spread(aim: i8) -> f32 {
-    spread_with_rules(aim, &rules::DEFAULTS)
-}
-
-/// [`spread`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn spread_with_rules(aim: i8, book: &rules::RuleBook) -> f32 {
-    let s = &book.ai.gunners.spread;
-    (s.base + f32::from(s.par - aim) * s.per_aim).max(s.floor)
-}

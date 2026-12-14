@@ -8,12 +8,27 @@ use sim_world::saber::{Duel, Move, Style};
 use sim_world::skeleton;
 
 pub use sim_world::saber::duel::{
-    AimSide, DuelGuard, DuelTook, LAST_HEALTH, Near, Turn, aim_side, aim_sides,
-    aim_sides_with_rules, aimed, in_front, in_front_with_rules, play_speed, play_speed_with_rules,
-    runs_blocking, runs_blocking_with_rules, swing_side, swing_side_with_rules, swing_speed,
-    swing_speed_with_rules, swinging, threat, threat_range, threat_range_with_rules, unblockable,
+    AimSide, DuelGuard, DuelTook, Near, Turn, aim_side, aim_sides, aim_sides_with_rules, aimed,
+    in_front, in_front_with_rules, play_speed, play_speed_with_rules, swing_side,
+    swing_side_with_rules, swing_speed, swing_speed_with_rules, swinging, threat, threat_range,
+    threat_range_with_rules, unblockable,
 };
 pub use sim_world::saber::{DuelPace as Pace, SaberRules};
+
+/// A fighter's last hit point (hundredths): at this level a saber user cannot block.
+pub const LAST_HEALTH: i32 = 100;
+
+/// Returns true when a block remains active while running under default rules.
+#[inline]
+pub fn runs_blocking(meter: i32) -> bool {
+    runs_blocking_with_rules(meter, &rules::DEFAULTS)
+}
+
+/// [`runs_blocking`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn runs_blocking_with_rules(meter: i32, book: &rules::RuleBook) -> bool {
+    meter >= book.duel.meters.run_least
+}
 
 /// Returns the base perfect block window in milliseconds for the active difficulty.
 #[inline]

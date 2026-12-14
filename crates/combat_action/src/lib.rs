@@ -44,6 +44,11 @@ impl StagePlugin for CombatActionPlugin {
         Some(&mind::ActionMindDriver)
     }
 
+    #[cfg(feature = "probes")]
+    fn action_mind_probes(&self) -> Option<&dyn sim_world::ActionMindProbes> {
+        Some(&mind::ActionMindDriver)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn strike_block(
         &self,

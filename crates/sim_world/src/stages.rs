@@ -247,6 +247,12 @@ pub trait StagePlugin: Send + Sync {
         None
     }
 
+    /// Returns the real-time combat AI probe helpers, when this plugin provides them.
+    #[cfg(feature = "probes")]
+    fn action_mind_probes(&self) -> Option<&dyn crate::mind::ActionMindProbes> {
+        None
+    }
+
     /// Runs the pre-damage blade block check for a creature strike inside `hit.hurt`.
     #[allow(clippy::too_many_arguments)]
     fn strike_block(

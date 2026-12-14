@@ -224,7 +224,6 @@ impl ModKvStore {
     /// Draws the next deterministic 32-bit random number for `mod_id` keyed by
     /// `(world_seed, blake3(mod_id), draw_counter++)`, completely isolated from
     /// every other mod and from core sim RNG streams.
-    #[inline]
     pub fn next_rng_u32(&mut self, mod_id: &str) -> u32 {
         let ns = self.namespaces.entry(mod_id.to_string()).or_default();
         let draw = ns.rng_counter;
@@ -283,7 +282,6 @@ impl ModKvStore {
 }
 
 /// Deterministic per-mod isolated RNG draw: `blake3("kjk-mod-rng-v1\0" || seed || blake3(mod_id) || counter)`.
-#[inline]
 pub fn mod_rng_draw(world_seed: u64, mod_id: &str, counter: u64) -> u32 {
     let mod_hash = blake3::hash(mod_id.as_bytes());
     let mut hasher = blake3::Hasher::new();

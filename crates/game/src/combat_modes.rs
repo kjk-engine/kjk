@@ -604,11 +604,30 @@ impl Plugin for CombatModesPlugin {
             .init_resource::<HostCameraRig>()
             .init_resource::<ClassicTarget>()
             .init_resource::<StealthToggleLatch>()
+            .init_resource::<crate::hud_api::BarUse>()
+            .configure_sets(
+                PreUpdate,
+                (
+                    crate::hud_api::ModActionsDispatched
+                        .in_set(crate::hud_api::BarUsed)
+                        .after(crate::hud_api::Picked)
+                        .after(crate::pad::Sampled),
+                    crate::hud_api::ActionBarUsed
+                        .in_set(crate::hud_api::BarUsed)
+                        .after(crate::hud_api::ModActionsDispatched),
+                ),
+            )
             .add_systems(
                 PreUpdate,
-                classic_controls
-                    .in_set(crate::pad::Sampled)
-                    .after(crate::photo_mode::take_keys),
+                (
+                    classic_controls
+                        .in_set(crate::pad::Sampled)
+                        .after(crate::photo_mode::take_keys),
+                    dispatch_mod_actions.in_set(crate::hud_api::ModActionsDispatched),
+                    remote_droid_stim
+                        .in_set(crate::hud_api::BarUsed)
+                        .after(crate::hud_api::ActionBarUsed),
+                ),
             )
             .add_systems(
                 Update,
@@ -629,6 +648,109 @@ impl Plugin for CombatModesPlugin {
                     read_rig_input.after(crate::ui_view::Stepped),
                 ),
             );
+    }
+}
+
+/// Dispatches pressed mod action inputs (`ResolvedModInputKind::Action`) to
+/// `Outgoing` while play has keyboard focus and the power wheel is closed.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn dispatch_mod_actions(
+    actions: Option<Res<crate::pad::Actions>>,
+    (mod_actions, mod_keys): (
+        Option<Res<crate::pad::ModActions>>,
+        Option<Res<crate::settings::ModKeyMap>>,
+    ),
+    (ui, replies, showing, wheel): (
+        Option<Res<Ui>>,
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::movie_view::Showing>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
+    ),
+    presented: Option<Res<PresentedSnapshot>>,
+    mut outgoing: Option<ResMut<Outgoing>>,
+) {
+    if actions.is_none() {
+        return;
+    }
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
+    if closed {
+        return;
+    }
+    let (Some(mod_actions), Some(mod_keys), Some(outgoing)) = (
+        mod_actions.as_deref(),
+        mod_keys.as_deref(),
+        outgoing.as_deref_mut(),
+    ) else {
+        return;
+    };
+    let paused = presented
+        .as_ref()
+        .is_some_and(|presented| presented.0.current().paused_by.is_some());
+    for &idx in &mod_actions.pressed {
+        if let Some((entry, _)) = mod_keys.entries.get(idx)
+            && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
+                entry.kind
+        {
+            outgoing.0.extend(session::mod_hooks::mod_input_actions(
+                (entry.mod_index, tag, pause_policy),
+                Vec::new(),
+                paused,
+            ));
+        }
+    }
+}
+
+/// Fires the remote droid's Stim Dart (`sim::buttons::MEDPAC`) from slot 1
+/// (`BAR[0]`) when the seat has no living body and flies a remote droid.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn remote_droid_stim(
+    actions: Option<Res<crate::pad::Actions>>,
+    (ui, replies, showing, wheel): (
+        Option<Res<Ui>>,
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::movie_view::Showing>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
+    ),
+    (presented, own): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
+    mut bar_use: ResMut<crate::hud_api::BarUse>,
+    (mut kept, mut fired): (Local<crate::pad::Bits>, Local<bool>),
+) {
+    let Some(actions) = actions else {
+        if *fired {
+            bar_use.buttons &= !sim::buttons::MEDPAC;
+            if bar_use.held == Some(0) {
+                bar_use.held = None;
+            }
+            *fired = false;
+        }
+        return;
+    };
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let closed = busy || wheel.as_ref().is_some_and(|wheel| wheel.open);
+    let slot0 = crate::settings::BAR[0];
+    let bit = crate::pad::bit(slot0);
+    let held_in = if actions.held(slot0) { bit } else { 0 };
+    let pressed_in = if actions.pressed(slot0) { bit } else { 0 };
+    let (held, _) = crate::pad::gate_keys(closed.then_some(0), &mut kept, held_in, pressed_in);
+    let is_remote = presented
+        .as_ref()
+        .zip(own.as_ref())
+        .is_some_and(|(presented, own)| {
+            let snapshot = presented.0.current();
+            snapshot.body(own.0).is_none() && snapshot.remote(own.0).is_some()
+        });
+    let want_stim = is_remote && held != 0 && bar_use.held.is_none_or(|slot| slot == 0);
+    if want_stim {
+        bar_use.held = Some(0);
+        bar_use.buttons |= sim::buttons::MEDPAC;
+        *fired = true;
+    } else if *fired {
+        bar_use.buttons &= !sim::buttons::MEDPAC;
+        if bar_use.held == Some(0) {
+            bar_use.held = None;
+        }
+        *fired = false;
     }
 }
 

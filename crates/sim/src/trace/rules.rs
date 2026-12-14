@@ -293,8 +293,8 @@ fn duel(
     let stage_plugins = crate::default_stage_plugins();
     let action_mind = stage_plugins
         .iter()
-        .find_map(|plugin| plugin.action_mind())
-        .ok_or_else(|| "no ActionMind stage plugin registered".to_string())?;
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or_else(|| "no ActionMindProbes stage plugin registered".to_string())?;
     let mut first_gap = None;
     let mut kept: Option<(u64, u8)> = None;
     for k in 0..thinks {

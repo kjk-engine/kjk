@@ -23,7 +23,7 @@ use crate::combat::picks::Melee;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Sheet, Weapon, feats};
 use crate::math::Vec3;
 
-pub use duel::{AimSide, Duel, DuelGuard, DuelTook, LAST_HEALTH, Turn, aim_side};
+pub use duel::{AimSide, Duel, DuelGuard, DuelTook, Turn, aim_side};
 pub use lock::Lock;
 pub use moves::{Block, Hold, Move, MoveData, Quad};
 pub use rules::{DuelPace, Rules, SaberRules};

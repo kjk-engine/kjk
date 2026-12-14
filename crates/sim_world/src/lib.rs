@@ -47,8 +47,8 @@ pub use components::ModComponentTables;
 pub use ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_DEFLECTED,
     FacingGoalEntry, Goal, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS, MAX_REPLICATED_EXCHANGES,
-    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind, opt_sim_id,
-    walks_or_runs_motion,
+    ModFacingGoals, ModNavGoals, NavGoalEntry, WeaponGripStyle, classify_exchange_kind,
+    creature_model, opt_sim_id, walks_or_runs_motion,
 };
 pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
 pub use hooks::{
@@ -58,6 +58,8 @@ pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use kv::ModKvStore;
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
+#[cfg(feature = "probes")]
+pub use mind::ActionMindProbes;
 pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
 pub use mod_state::{
     DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,

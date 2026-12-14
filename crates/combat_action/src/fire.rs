@@ -18,7 +18,7 @@ use sim_world::combat::damage::{
 };
 use sim_world::combat::sheet::Delivery;
 use sim_world::combat::{
-    Fighter, Fighting, Hit, Hits, Missile, Source, effects, gear, grenades, items, troop,
+    Fighter, Fighting, Hit, Hits, Missile, Source, effects, gear, grenades, items,
 };
 use sim_world::input::{buttons, holds};
 use sim_world::level::CombatLevel;
@@ -604,7 +604,7 @@ pub fn fire(
                     view[1] += yaw;
                 }
                 if creature && troop.rated != 0 && !scripted {
-                    let wide = troop::spread_with_rules(troop.aim, rulebook);
+                    let wide = crate::mind::troop::spread_with_rules(troop.aim, rulebook);
                     let mut off =
                         SimRng::new(clock.tick, u64::from(id.0.0) << 8 | 0x80 | u64::from(shard));
                     view[0] += off.range(-wide, wide);

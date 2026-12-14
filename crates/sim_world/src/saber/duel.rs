@@ -11,8 +11,6 @@ use crate::math::{self, Vec3};
 use crate::motion::MotionState;
 use crate::saber::{DuelPace, Move, Quad, Style};
 
-/// A fighter's last hit point (hundredths): at it a saber user blocks no more.
-pub const LAST_HEALTH: i32 = 100;
 /// The block cost factor in thousandths that leaves a block's cost unchanged.
 pub const PLAIN_BLOCK_COST: u32 = 1000;
 
@@ -354,18 +352,6 @@ pub fn in_front_with_rules(origin: Vec3, yaw: f32, from: Vec3, book: &::rules::R
     way[2] = 0.0;
     math::normalize(&mut way);
     math::dot(way, forward) > book.duel.block.cone
-}
-
-/// Returns true when a block remains active while running under default rules.
-#[inline]
-pub fn runs_blocking(meter: i32) -> bool {
-    runs_blocking_with_rules(meter, &::rules::DEFAULTS)
-}
-
-/// [`runs_blocking`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn runs_blocking_with_rules(meter: i32, book: &::rules::RuleBook) -> bool {
-    meter >= book.duel.meters.run_least
 }
 
 /// Returns the duel swing speed multiplier for `style` under default rules.
@@ -726,13 +712,7 @@ pub fn can_kick_with_rules(points: i32, book: &::rules::RuleBook) -> bool {
     points >= book.duel.kicks.uses
 }
 
-/// Returns true when `points` is enough to attempt a grapple.
-#[inline]
-pub fn can_grab(points: i32) -> bool {
-    can_grab_with_rules(points, &::rules::DEFAULTS)
-}
-
-/// [`can_grab`] reading a live [`rules::RuleBook`].
+/// Returns true when `points` is enough to attempt a grapple under `book`.
 #[inline]
 pub fn can_grab_with_rules(points: i32, book: &::rules::RuleBook) -> bool {
     points >= book.duel.grab.miss_uses
