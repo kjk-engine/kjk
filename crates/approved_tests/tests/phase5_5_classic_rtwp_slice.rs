@@ -456,6 +456,7 @@ fn manifest_package_and_no_change_while_off() {
     }
 
     // While the mode is off, nothing differs from a game without the mode.
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut plain = Run::crowd(&level, &start, false);
     let mut modded = Run::crowd(&level, &start, true);
@@ -473,6 +474,7 @@ fn manifest_package_and_no_change_while_off() {
 /// only the queues: no time passes and no character moves.
 #[test]
 fn paused_queue_edits_take_no_time() {
+    approved_tests::init_stage_plugins();
     let (level, mut start) = sim::timing::crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -539,6 +541,7 @@ fn paused_queue_edits_take_no_time() {
 /// goes on exactly as the one it was saved from.
 #[test]
 fn rounds_roll_d20_and_replay_deterministically() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut a = Run::crowd(&level, &start, true);
     let mut b = Run::crowd(&level, &start, true);
@@ -617,6 +620,7 @@ fn rounds_roll_d20_and_replay_deterministically() {
 /// character that the script names, in rounds that come from its script.
 #[test]
 fn script_queue_drives_hostile_rounds() {
+    approved_tests::init_stage_plugins();
     let (level, mut start) = sim::timing::crowd(7, true, 0);
     let (party, hostiles) = sides(&start);
     let companion = hostiles[2];
@@ -888,6 +892,7 @@ fn classic_hud_cursor_clicks_and_reticle() {
 /// the mode is off and when it is on.
 #[test]
 fn engine_pause_and_retired_toggle_pause_tag() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, true);
 
@@ -925,6 +930,7 @@ fn engine_pause_and_retired_toggle_pause_tag() {
 /// the module removes its rows and the game's own combat goes on.
 #[test]
 fn live_switch_between_game_combat_and_classic_combat() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut run = Run::crowd(&level, &start, true);
     let fighting = loop {
