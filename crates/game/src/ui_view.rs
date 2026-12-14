@@ -556,10 +556,11 @@ impl Plugin for UiViewPlugin {
             stack.palette = ui::paint::Palette::of(assets.game);
         }
         let mut vm = ViewModel::default();
+        let stamp = crate::build_stamp();
         vm.session.version = format!(
             "kjk {} ({})",
-            env!("KJK_VERSION"),
-            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
+            stamp.version,
+            &stamp.git_sha[..8.min(stamp.git_sha.len())]
         );
         // NVIDIA's DLSS licence: the SDK credited where the game names itself.
         if cfg!(dlss) {

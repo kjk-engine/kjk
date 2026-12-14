@@ -1022,6 +1022,7 @@ pub fn parse_global_bake(args: &[&str]) -> Result<Option<std::path::PathBuf>, St
 /// [`run`] without process-wide startup side effects, for tests verifying that
 /// `--profile` reaches every command handler in `lib.rs` and `verbs.rs`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
+    init_build_stamp();
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
         .map(String::from)
@@ -1158,8 +1159,17 @@ fn linux_environment() {
     }
 }
 
+/// Supplies this binary's compile-time release tag and git commit to `kjk_game`.
+fn init_build_stamp() {
+    kjk_game::set_build_stamp(kjk_game::BuildStamp {
+        version: env!("KJK_VERSION"),
+        git_sha: env!("KJK_GIT_SHA"),
+    });
+}
+
 /// Parses the command line and runs what it asks for.
 pub fn run() -> ExitCode {
+    init_build_stamp();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),

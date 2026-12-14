@@ -824,8 +824,9 @@ fn make(world: &mut World) {
             info!(target: "report", path = %path.display(), bytes = zipped.len(), "report made");
             if player {
                 show_file(&path);
-                let version = concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")");
-                open_page(&issue_url(&note, version, &me));
+                let stamp = crate::build_stamp();
+                let version = format!("{} ({})", stamp.version, stamp.git_sha);
+                open_page(&issue_url(&note, &version, &me));
             }
             format!(
                 "The report is saved as {}. Drag it onto the issue's box opened in your browser.",

@@ -1,7 +1,7 @@
-//! The commit stamp both crates' build scripts write (`KJK_GIT_SHA`): the
-//! commit, with `-dirty` when the working tree had changes at build time;
-//! and the release (`KJK_VERSION`).
-//! `launcher/build.rs` reads this file by path.
+//! The commit stamp written by `launcher/build.rs` and `save_editor/build.rs`
+//! (`KJK_GIT_SHA`: the commit, with `-dirty` when the working tree had
+//! changes at build time; and the release `KJK_VERSION`).
+//! `save_editor/build.rs` reads this file by path.
 
 use std::path::Path;
 use std::process::Command;

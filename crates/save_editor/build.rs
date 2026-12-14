@@ -1,4 +1,4 @@
-#[path = "../game/stamp.rs"]
+#[path = "../launcher/stamp.rs"]
 mod stamp;
 
 /// Stamps the release the editor is from (`KJK_VERSION`) and its commit

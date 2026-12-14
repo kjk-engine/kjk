@@ -907,7 +907,9 @@ pub(crate) fn advance(
             ClientEvent::SaveCopy(copy) => {
                 let kept = crate::save_view::folder()
                     .ok_or_else(|| "no folder for saves here".to_string())
-                    .and_then(|root| saves::copies::receive(&root, &copy, env!("KJK_GIT_SHA")));
+                    .and_then(|root| {
+                        saves::copies::receive(&root, &copy, crate::build_stamp().git_sha)
+                    });
                 match &kept {
                     Ok(id) => info!(target: "saves", id, bytes = copy.len(), "copy kept"),
                     Err(why) => warn!(target: "saves", "copy refused: {why}"),

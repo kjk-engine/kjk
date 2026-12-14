@@ -26,11 +26,13 @@ Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
 and up, every target), so both show as before.
 
-Both stamp the commit as `KJK_GIT_SHA` (`crates/game/stamp.rs`). The
-binary's stamp watches every crate; the game's watches every crate but
-`launcher` and `approved_tests`, so a change to a verb does not rebuild the
-game, and a tree dirty only in a verb is stamped `-dirty` in the game's
-stamp (the one the network handshake compares) once the game next builds.
+The launcher stamps the commit as `KJK_GIT_SHA` and the release tag as
+`KJK_VERSION` (`crates/launcher/stamp.rs`), and passes them to `game` at
+startup (`kjk_game::set_build_stamp`). `launcher/build.rs` watches every
+crate except the editors and test suite (`approved_tests`, `edit`,
+`save_editor`, `studio_core`, `studio`); `game/build.rs` does not watch
+git state or sibling crates, so editing unrelated crates or making a
+commit never rebuilds `game`.
 
 Once per clone, install the pre-commit hook:
 

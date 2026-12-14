@@ -153,10 +153,11 @@ pub fn facts() -> String {
     let learned = LEARNED
         .lock()
         .map_or_else(|_| String::new(), |learned| learned.clone());
+    let stamp = crate::build_stamp();
     format!(
         "kjk {} ({})\nos {} {}\n{learned}",
-        env!("KJK_VERSION"),
-        env!("KJK_GIT_SHA"),
+        stamp.version,
+        stamp.git_sha,
         std::env::consts::OS,
         std::env::consts::ARCH,
     )

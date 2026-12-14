@@ -21,6 +21,31 @@ macro_rules! outln {
 
 pub(crate) use sim::pending;
 
+/// The build's release tag and git commit, supplied once at startup by the
+/// binary (`launcher`) so `game`'s build script does not watch git state or
+/// sibling crates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildStamp {
+    pub version: &'static str,
+    pub git_sha: &'static str,
+}
+
+static BUILD_STAMP: std::sync::OnceLock<BuildStamp> = std::sync::OnceLock::new();
+
+/// Sets the process's build stamp. Called once at startup by the launcher.
+pub fn set_build_stamp(stamp: BuildStamp) {
+    let _ = BUILD_STAMP.set(stamp);
+}
+
+/// The process's build stamp, or a placeholder (`dev` / `unknown`) when a
+/// test or tool runs `kjk_game` without the launcher.
+pub fn build_stamp() -> BuildStamp {
+    BUILD_STAMP.get().copied().unwrap_or(BuildStamp {
+        version: "dev",
+        git_sha: "unknown",
+    })
+}
+
 pub mod acting;
 pub mod aim_assist;
 mod aim_fx;

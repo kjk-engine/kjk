@@ -198,7 +198,7 @@ pub fn run(options: RunOptions) -> AppExit {
         .insert_resource(player)
         .insert_resource(Manifest(serde_json::json!({
             "run": folder.file_name().map(|name| name.to_string_lossy().into_owned()),
-            "git": env!("KJK_GIT_SHA"),
+            "git": crate::build_stamp().git_sha,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "headless": options.headless,
             "script": options.script,
@@ -833,8 +833,8 @@ fn back_saves_up() -> Result<(), String> {
         return Ok(());
     };
     let backups = folder.join(saves::safety::BACKUPS);
-    let made =
-        saves::backup_on_new_version(&root, &backups, env!("KJK_VERSION"), env!("KJK_GIT_SHA"))?;
+    let stamp = crate::build_stamp();
+    let made = saves::backup_on_new_version(&root, &backups, stamp.version, stamp.git_sha)?;
     if let Some(made) = made {
         eprintln!("the saves were kept in {}", made.display());
     }
@@ -1010,7 +1010,7 @@ pub fn write_facts(facts: serde_json::Value) -> Option<std::path::PathBuf> {
 
 /// Writes `facts` to `facts.json` in `folder`, and says where.
 pub fn write_facts_in(folder: &Path, mut facts: serde_json::Value) {
-    facts["git"] = env!("KJK_GIT_SHA").into();
+    facts["git"] = crate::build_stamp().git_sha.into();
     let path = folder.join("facts.json");
     let text = serde_json::to_string_pretty(&facts).expect("json values serialize");
     match std::fs::write(&path, text) {
