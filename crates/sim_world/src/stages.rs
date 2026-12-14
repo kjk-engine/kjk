@@ -210,6 +210,22 @@ pub trait StagePlugin: Send + Sync {
         None
     }
 
+    /// Runs the pre-damage blade block check for a creature strike inside `hit.hurt`.
+    #[allow(clippy::too_many_arguments)]
+    fn strike_block(
+        &self,
+        _rules: (crate::saber::SaberRules, bool),
+        _fighter: &mut crate::combat::Fighter,
+        _ps: &crate::motion::MotionState,
+        _sheet: &crate::combat::Sheet,
+        _blow: crate::saber::StrikeBlow,
+        _now: u64,
+        _rng: &mut sim_core::SimRng,
+        _book: &::rules::RuleBook,
+    ) -> bool {
+        false
+    }
+
     /// Runs cleanup on `world` when a combat mode switches on or off.
     fn on_mode_switch_cleanup(&self, _world: &mut World) {}
 }

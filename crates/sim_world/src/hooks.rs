@@ -1,6 +1,10 @@
 //! Lightsaber move hook site and read-only mod component row view shared
 //! below `sim`.
 
+use std::ops::Deref;
+use std::sync::Arc;
+
+use bevy_ecs::prelude::Resource;
 use sim_core::SimId;
 use sim_core::hooks::{
     CompRowRef, HookKey, HookList, ModInputRange, MoveActor, MoveMod, SaberMove,
@@ -8,6 +12,84 @@ use sim_core::hooks::{
 
 use crate::saber::styles::{Bound, StyleUnlock, StyleUnlocks};
 use crate::saber::{Kit, Move, Style};
+
+/// Shared handle to a [`HookList<dyn SaberMove>`] that allows mutation during
+/// setup before sharing across `sim` and extracted combat crates.
+#[derive(Clone, Default)]
+pub struct SharedSaberMoves(Arc<HookList<dyn SaberMove>>);
+
+impl SharedSaberMoves {
+    /// Creates an empty shared saber-move hook list.
+    #[inline]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Inserts a hook while this handle is uniquely owned during world setup.
+    pub fn insert(&mut self, key: HookKey, hook: Box<dyn SaberMove>) -> Result<(), HookKey> {
+        Arc::get_mut(&mut self.0)
+            .expect("saber move hooks are only inserted before sharing")
+            .insert(key, hook)
+    }
+}
+
+impl Deref for SharedSaberMoves {
+    type Target = HookList<dyn SaberMove>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Saber move hooks and input ranges shared with extracted combat stages.
+#[derive(Resource, Default, Clone)]
+pub struct SaberMoveHooks {
+    pub hooks: SharedSaberMoves,
+    pub input_ranges: Vec<ModInputRange>,
+}
+
+/// Cached `all_peers` mod component rows for saber-move hooks, populated only
+/// when [`SaberMoveHooks::hooks`] is non-empty.
+#[derive(Resource, Default)]
+pub struct MoveComponents {
+    rows: Vec<(u32, SimId, u16, Vec<u8>)>,
+}
+
+impl MoveComponents {
+    /// Clears all cached rows without releasing backing capacity.
+    #[inline]
+    pub fn clear(&mut self) {
+        self.rows.clear();
+    }
+
+    /// Appends one `all_peers` row copy for `(mod_index, entity, comp_index)`.
+    #[inline]
+    pub fn push(&mut self, mod_index: u32, entity: SimId, comp_index: u16, bytes: &[u8]) {
+        self.rows
+            .push((mod_index, entity, comp_index, bytes.to_vec()));
+    }
+}
+
+impl ComponentRowReader for MoveComponents {
+    fn collect_all_peers_rows<'a>(
+        &'a self,
+        mod_index: u32,
+        entity: SimId,
+        out: &mut Vec<CompRowRef<'a>>,
+    ) {
+        out.clear();
+        for (row_mod, row_entity, comp_index, bytes) in &self.rows {
+            if *row_mod == mod_index && *row_entity == entity {
+                out.push(CompRowRef {
+                    entity: row_entity.0,
+                    comp_index: *comp_index,
+                    bytes: bytes.as_slice(),
+                });
+            }
+        }
+    }
+}
 
 /// Read-only access to `all_peers` mod component rows for one entity, used by
 /// [`MoveSite`] without depending on `sim`'s `ModComponentTables`.

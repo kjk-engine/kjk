@@ -239,12 +239,7 @@ pub fn affected(mut sheet: Sheet, pack: &Pack, now: u64) -> Sheet {
 }
 
 /// The damage a battle stim adds to every weapon hit.
-pub fn stim_damage(pack: &Pack) -> i8 {
-    match pack.stim() {
-        Some(Stim::Battle { bonus, .. }) => bonus as i8,
-        _ => 0,
-    }
-}
+pub use sim_world::combat::items::stim_damage;
 
 /// What an item button's press did, or a use landing (`press`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

@@ -307,6 +307,12 @@ impl SimWorld {
             level.combat_modes(),
             world.resource::<super::RuleBookRes>().0.as_ref(),
         );
+        let saber_move_hooks = sim_world::SaberMoveHooks {
+            hooks: hooks.saber_move.clone(),
+            input_ranges: hooks.input_ranges.clone(),
+        };
+        world.insert_resource(saber_move_hooks);
+        world.insert_resource(sim_world::MoveComponents::default());
         world.insert_resource(hooks);
         world.insert_resource(native_combat_modes);
         world.insert_resource(mod_settings);
@@ -428,6 +434,13 @@ impl SimWorld {
         self.world
             .resource_mut::<modes::ActiveSimModes>()
             .refresh(&hooks.sim_modes);
+        let saber_move_hooks = sim_world::SaberMoveHooks {
+            hooks: hooks.saber_move.clone(),
+            input_ranges: hooks.input_ranges.clone(),
+        };
+        self.world.insert_resource(saber_move_hooks);
+        self.world
+            .insert_resource(sim_world::MoveComponents::default());
         self.world.insert_resource(hooks);
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
@@ -1242,9 +1255,9 @@ fn populate_resources(
     world.insert_resource(Driven::default());
     world.insert_resource(TorsoSent::default());
     if let Some(mut history) = world.get_resource_mut::<history::History>() {
-        history.reset_starting(snapshot, instances);
+        history::reset_starting(&mut history, snapshot, instances);
     } else {
-        world.insert_resource(history::History::starting(snapshot, instances));
+        world.insert_resource(history::starting(snapshot, instances));
     }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
@@ -1700,6 +1713,14 @@ pub(super) fn combat_level(level: &Level) -> sim_world::CombatLevel {
                 .scripts
                 .as_ref()
                 .map_or_else(Default::default, |library| library.impact_rows()),
+        ),
+        force_items: level.module.as_ref().map_or_else(
+            || Arc::from([]),
+            |module| Arc::from(&module.force_items[..]),
+        ),
+        force_costs: level.module.as_ref().map_or_else(
+            || Arc::from([]),
+            |module| Arc::from(&module.force_costs[..]),
         ),
     }
 }

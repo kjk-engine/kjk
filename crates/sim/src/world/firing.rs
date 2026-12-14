@@ -925,11 +925,7 @@ pub(super) fn in_hand_with_rules(
     hand: u8,
     book: &rules::RuleBook,
 ) -> crate::combat::Weapon {
-    let mut weapon = crate::combat::damage::in_hand_with_rules(sheet, hand, book);
-    weapon.damage_bonus = weapon
-        .damage_bonus
-        .saturating_add(items::stim_damage(&fighter.pack));
-    weapon
+    sim_world::combat::damage::weapon_in_hand_with_rules(sheet, fighter, hand, book)
 }
 
 pub(super) use sim_world::{Sides, Targets, shot_targets};

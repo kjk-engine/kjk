@@ -187,7 +187,7 @@ pub struct Hooks {
     pub status: HookList<dyn StatusEffect>,
     pub power: HookList<dyn PowerEffect>,
     pub tactic: HookList<dyn AiTactic>,
-    pub saber_move: HookList<dyn SaberMove>,
+    pub saber_move: sim_world::SharedSaberMoves,
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
     pub motion: HookList<dyn MotionHook>,

@@ -239,6 +239,19 @@ pub struct SpellCast {
 #[derive(Resource, Default, Debug, Clone, PartialEq)]
 pub struct Casts(pub Vec<SpellCast>);
 
+/// One spell-cast-at notification emitted by powers or thrown sabers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpellAt {
+    pub caster: SimId,
+    pub target: SimId,
+    pub row: u16,
+    pub harmful: bool,
+}
+
+/// Authority-only spell-cast-at notifications consumed by `StoryScripts`.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct SpellsAt(pub Vec<SpellAt>);
+
 /// The body of character `id` standing as `player` is (metres): what shots,
 /// blades and uses meet.
 #[inline]

@@ -69,26 +69,7 @@ pub fn look_at(target: &MotionState, attack: Attack) -> Vec3 {
     }
 }
 
-/// The pitch and yaw (degrees; pitch positive looking down) that look from
-/// `from` at `to`.
-pub fn aim(from: Vec3, to: Vec3) -> (f32, f32) {
-    let d = math::sub(to, from);
-    let flat = math::flat_length(d);
-    (math::atan2_deg(-d[2], flat), math::atan2_deg(d[1], d[0]))
-}
-
-/// `a` − `b` in degrees, in (−180, 180] (by whole turns: the sim's
-/// floats keep to + − × ÷).
-pub fn turn(a: f32, b: f32) -> f32 {
-    let mut d = a - b;
-    while d > 180.0 {
-        d -= 360.0;
-    }
-    while d <= -180.0 {
-        d += 360.0;
-    }
-    d
-}
+pub use sim_world::combat::ai::{aim, turn};
 
 /// A number in [−1, 1] from `time_ms`'s window and `id`: the aim's wander.
 fn wander(time_ms: u64, id: SimId, salt: u64) -> f32 {

@@ -592,3 +592,12 @@ impl Pack {
         }
     }
 }
+
+/// The damage a battle stim adds to every weapon hit.
+#[inline]
+pub fn stim_damage(pack: &Pack) -> i8 {
+    match pack.stim() {
+        Some(Stim::Battle { bonus, .. }) => bonus as i8,
+        _ => 0,
+    }
+}

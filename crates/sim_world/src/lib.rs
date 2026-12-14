@@ -7,6 +7,7 @@
 
 pub mod bulk;
 pub mod combat;
+pub mod history;
 pub mod hooks;
 pub mod input;
 pub mod level;
@@ -28,7 +29,10 @@ pub use combat::{
     Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
     Weapon,
 };
-pub use hooks::{ComponentRowReader, MoveSite, mod_inputs_for};
+pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
+pub use hooks::{
+    ComponentRowReader, MoveComponents, MoveSite, SaberMoveHooks, SharedSaberMoves, mod_inputs_for,
+};
 pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
@@ -38,7 +42,7 @@ pub use muzzle::{
     hand_muzzle, muzzle, shot_muzzle,
 };
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
-pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, Style};
+pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
 pub use stages::{Phase, Stage, StagePlugin, StageSet};
 pub use stances::InstanceNames;
 pub use step::{
@@ -48,11 +52,11 @@ pub use step::{
 pub use world::{
     BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,
     LEADER_SEAT, PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike,
-    SceneStrikes, SeatActions, SeatInputs, ShootableMines, Sides, SpellCast, Targets, acting_body,
-    attackable, bashable_objects, body, body_with, bulk_of, faction_of, in_party, keyed_by,
-    object_bodies, object_bulk, object_middle, personal_space_of, placeable_bodies, played,
-    sheet_of, shootable_mine_bodies_with_rules, shot_targets, side_of, trap_shootable,
-    trap_shot_box, trap_shot_box_with_rules,
+    SceneStrikes, SeatActions, SeatInputs, ShootableMines, Sides, SpellAt, SpellCast, SpellsAt,
+    Targets, acting_body, attackable, bashable_objects, body, body_with, bulk_of, faction_of,
+    in_party, keyed_by, object_bodies, object_bulk, object_middle, personal_space_of,
+    placeable_bodies, played, sheet_of, shootable_mine_bodies_with_rules, shot_targets, side_of,
+    trap_shootable, trap_shot_box, trap_shot_box_with_rules,
 };
 
 pub(crate) fn write_fixed<T>(

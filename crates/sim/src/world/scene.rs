@@ -152,22 +152,25 @@ pub(super) fn sync_world_views(
         }));
 }
 
+type WorldViews<'w> = (
+    Res<'w, Talking>,
+    Res<'w, super::scripts::Scripts>,
+    Res<'w, Held>,
+    ResMut<'w, ConversationHold>,
+    ResMut<'w, PartyLeader>,
+    ResMut<'w, FactionReputation>,
+    ResMut<'w, BashableRegard>,
+    ResMut<'w, ShootableMines>,
+    ResMut<'w, SceneStrikes>,
+);
+
 /// Brings the combat views of the script state up to date between steps.
 /// Loading a save or a replay sets the script state after the world is
 /// built, and entering a module clears its strikes and conversations. Both
 /// happen outside the schedule, so `hold` has not yet run for the new state.
 pub(super) fn resync_world_views(world: &mut World) {
-    let mut views: bevy_ecs::system::SystemState<(
-        Res<Talking>,
-        Res<super::scripts::Scripts>,
-        Res<Held>,
-        ResMut<ConversationHold>,
-        ResMut<PartyLeader>,
-        ResMut<FactionReputation>,
-        ResMut<BashableRegard>,
-        ResMut<ShootableMines>,
-        ResMut<SceneStrikes>,
-    )> = bevy_ecs::system::SystemState::new(world);
+    let mut views: bevy_ecs::system::SystemState<WorldViews<'static>> =
+        bevy_ecs::system::SystemState::new(world);
     let Ok((
         talking,
         scripts,

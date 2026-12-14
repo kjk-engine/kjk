@@ -379,10 +379,11 @@ pub(super) fn ready_grenades(
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
     (module, clock): (Res<Module>, Res<Clock>),
-    (inputs, grenade_keys, hooks, mut mod_components, modes): (
+    (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
         Res<crate::hooks::Hooks>,
+        Res<sim_world::SaberMoveHooks>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
     ),
@@ -1304,10 +1305,10 @@ pub(super) fn move_actors(
             targeted,
             id: id.0,
             moves: crate::hooks::MoveSite {
-                hooks: &hooks.saber_move,
+                hooks: &saber_move_hooks.hooks,
                 styles: level.0.styles(),
                 unlocks: level.0.style_unlocks(),
-                input_ranges: &hooks.input_ranges,
+                input_ranges: &saber_move_hooks.input_ranges,
                 components: Some(&*mod_components),
             },
             motion_out,

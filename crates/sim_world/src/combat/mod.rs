@@ -7,6 +7,7 @@ pub mod damage;
 pub mod effects;
 pub mod fighter;
 pub mod force;
+pub mod forms;
 pub mod gear;
 pub mod gesture;
 pub mod grab;

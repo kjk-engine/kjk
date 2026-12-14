@@ -946,6 +946,16 @@ impl Kit {
     }
 }
 
+/// Details of a creature melee strike checked against a blade guard.
+#[derive(Debug, Clone, Copy)]
+pub struct StrikeBlow {
+    pub from: Vec3,
+    pub at: Vec3,
+    pub stronger: i32,
+    pub critical: bool,
+    pub chance: i64,
+}
+
 /// Returns `(block, place)` for a new saber-lock animation.
 #[inline]
 fn new_lock_place(torso: crate::motion::Anim) -> Option<(usize, usize)> {

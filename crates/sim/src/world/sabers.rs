@@ -250,13 +250,13 @@ pub(super) fn sabers(
     mut spells: ResMut<super::scripts::SpellsAt>,
     mut cache: ResMut<Blades>,
     scripts: Res<super::scripts::Scripts>,
-    (scene, talking, rules, rulebook, hooks, mod_components): (
+    (scene, talking, rules, rulebook, saber_move_hooks, move_components): (
         Res<super::scene::Held>,
         Res<super::Talking>,
         Res<super::Rules>,
         Res<super::RuleBookRes>,
-        Res<crate::hooks::Hooks>,
-        Res<crate::components::ModComponentTables>,
+        Res<sim_world::SaberMoveHooks>,
+        Res<sim_world::MoveComponents>,
     ),
     objects: Query<&Object>,
     placed: Query<(&Id, &Object)>,
@@ -375,11 +375,11 @@ pub(super) fn sabers(
         targeted: rules.targeted(),
         book: &rulebook.0,
         moves: crate::hooks::MoveSite {
-            hooks: &hooks.saber_move,
+            hooks: &saber_move_hooks.hooks,
             styles: level.0.styles(),
             unlocks: level.0.style_unlocks(),
-            input_ranges: &hooks.input_ranges,
-            components: Some(&*mod_components),
+            input_ranges: &saber_move_hooks.input_ranges,
+            components: Some(&*move_components),
         },
     };
     step.pose();
