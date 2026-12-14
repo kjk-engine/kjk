@@ -156,6 +156,7 @@ pub(super) fn sync_world_views(
 /// Loading a save or a replay sets the script state after the world is
 /// built, and entering a module clears its strikes and conversations. Both
 /// happen outside the schedule, so `hold` has not yet run for the new state.
+#[allow(clippy::type_complexity)]
 pub(super) fn resync_world_views(world: &mut World) {
     let mut views: bevy_ecs::system::SystemState<(
         Res<Talking>,
