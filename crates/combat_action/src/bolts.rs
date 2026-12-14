@@ -8,7 +8,7 @@ use sim_world::combat::blows;
 use sim_world::combat::damage::Source;
 use sim_world::combat::{grenades, missiles, passive};
 use sim_world::math::{self, scale};
-use sim_world::saber::defence::{
+use crate::sabers::defence::{
     BoltFate, bolt_block_with_rules, could_turn_with_rules, creature_fate_with_rules,
     overwhelmed_with_rules,
 };

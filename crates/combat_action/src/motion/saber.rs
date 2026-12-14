@@ -11,9 +11,10 @@ use sim_world::motion::anim::{
     is_slope_stance, is_special_move, is_spin, play_flags, roll_playing, standing,
 };
 use sim_world::motion::{Anim, Arms, Ground, Other, events, motion_flags};
+use crate::sabers::{power, throw};
 use sim_world::saber::duel;
 use sim_world::saber::moves::{self as table, Quad};
-use sim_world::saber::{Blade, Blocked, Change, Hold, Move as SaberMove, Style, Thrown, throw};
+use sim_world::saber::{Blade, Blocked, Change, Hold, Move as SaberMove, Style, Thrown};
 
 use super::Step;
 
@@ -331,7 +332,7 @@ impl Step<'_, '_> {
             arms.fighter.saber.current_move = NONE;
             return;
         }
-        if sim_world::saber::final_break(self.ps.torso.anim) && self.ps.torso.timer > 0 {
+        if power::final_break(self.ps.torso.anim) && self.ps.torso.timer > 0 {
             return;
         }
         if is_kick(self.ps.legs.anim) || is_kick(self.ps.torso.anim) {
