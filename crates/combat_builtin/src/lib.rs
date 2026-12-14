@@ -27,10 +27,10 @@ pub const ACTION_MODE_VERSION: &str = "1.0.0";
 pub fn stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
     static PLUGINS: OnceLock<Arc<[Arc<dyn StagePlugin>]>> = OnceLock::new();
     Arc::clone(PLUGINS.get_or_init(|| {
-        #[allow(unused_mut)]
-        let mut plugins: Vec<Arc<dyn StagePlugin>> = Vec::new();
-        #[cfg(feature = "combat-action")]
-        plugins.push(Arc::new(combat_action::CombatActionPlugin));
+        let plugins: Vec<Arc<dyn StagePlugin>> = vec![
+            #[cfg(feature = "combat-action")]
+            Arc::new(combat_action::CombatActionPlugin),
+        ];
         Arc::from(plugins)
     }))
 }
