@@ -7,14 +7,6 @@ use sim_world::combat::pace::Dice;
 use sim_world::combat::sheet::Blaster;
 pub use sim_world::combat::troop::{Troop, spread, spread_with_rules};
 
-/// How near its enemy a spot it moves to may be (units).
-pub const AVOID: f32 = rules::ai::gunners::spots::AVOID;
-
-/// How a creature's gun is fired under default rules.
-pub fn spacing(blaster: Blaster) -> (u64, Option<(u8, u8)>) {
-    spacing_with_rules(blaster, &rules::DEFAULTS)
-}
-
 /// How a creature's gun is spaced and bursted under `book`.
 pub fn spacing_with_rules(blaster: Blaster, book: &rules::RuleBook) -> (u64, Option<(u8, u8)>) {
     let gunners = &book.ai.gunners;
@@ -35,11 +27,8 @@ fn paced_with_rules(every_ms: u64, book: &rules::RuleBook) -> u32 {
 }
 
 /// Real-time gunner pacing methods on [`Troop`].
-#[allow(dead_code)]
 pub(crate) trait TroopActionExt {
-    fn rate(&mut self, foe: u32, ally: bool, dice: &mut Dice);
     fn rate_with_rules(&mut self, foe: u32, ally: bool, dice: &mut Dice, book: &rules::RuleBook);
-    fn adjust_aim(&mut self, change: i8, now: u64, dice: &mut Dice);
     fn adjust_aim_with_rules(
         &mut self,
         change: i8,
@@ -47,7 +36,6 @@ pub(crate) trait TroopActionExt {
         dice: &mut Dice,
         book: &rules::RuleBook,
     );
-    fn fire(&mut self, weapon: (Blaster, bool), refire_ms: u32, now: u64, dice: &mut Dice) -> bool;
     fn fire_with_rules(
         &mut self,
         weapon: (Blaster, bool),
@@ -60,10 +48,6 @@ pub(crate) trait TroopActionExt {
 }
 
 impl TroopActionExt for Troop {
-    fn rate(&mut self, foe: u32, ally: bool, dice: &mut Dice) {
-        self.rate_with_rules(foe, ally, dice, &rules::DEFAULTS)
-    }
-
     fn rate_with_rules(&mut self, foe: u32, ally: bool, dice: &mut Dice, book: &rules::RuleBook) {
         if self.rated == foe + 1 {
             return;
@@ -81,10 +65,6 @@ impl TroopActionExt for Troop {
         self.aim_at = 0;
     }
 
-    fn adjust_aim(&mut self, change: i8, now: u64, dice: &mut Dice) {
-        self.adjust_aim_with_rules(change, now, dice, &rules::DEFAULTS)
-    }
-
     fn adjust_aim_with_rules(
         &mut self,
         change: i8,
@@ -100,16 +80,6 @@ impl TroopActionExt for Troop {
             let [low, high] = a.every_ms;
             self.aim_at = now + dice.ms(low, high);
         }
-    }
-
-    fn fire(
-        &mut self,
-        (blaster, pair): (Blaster, bool),
-        refire_ms: u32,
-        now: u64,
-        dice: &mut Dice,
-    ) -> bool {
-        self.fire_with_rules((blaster, pair), refire_ms, now, dice, &rules::DEFAULTS)
     }
 
     fn fire_with_rules(

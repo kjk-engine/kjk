@@ -5,12 +5,9 @@
 use crate::wire::{DecodeError, Reader, Writer};
 
 pub use sim_world::combat::pace::{
-    ActiveEscape, Approach, Arms, BACKING_MS, Breaker, Charge, Danger, Dice, Ending, Escape,
-    FENCER, Fallback, Keys, LEAD_MS, LIEUTENANT, Pace, RANK, Reach, Reaction, SPECIAL_KEEP, Sight,
-    Skip, Special, SpecialWhy, THINK_MS, TIP, TURN_RATE, Tier, Told, WALK_WITHIN, Way, elite,
-    found_tier, guard_delay_ms, guard_delay_ms_with_rules, guard_is_down, guard_is_down_with_rules,
-    hit_lock_ms, hit_lock_ms_with_rules, is_boss_tag, is_skilled_tag, lifted_tier, side_switch_ms,
-    side_switch_ms_with_rules, tier, tip_with_rules, veteran, veteran_with_rules,
+    ActiveEscape, Arms, Charge, Dice, Escape, Keys, Pace, Sight, Special, SpecialWhy, THINK_MS,
+    TIP, Tier, Told, WALK_WITHIN, Way, elite, found_tier, guard_delay_ms, guard_is_down,
+    hit_lock_ms, lifted_tier, veteran_with_rules,
 };
 
 pub(crate) trait PaceWire {

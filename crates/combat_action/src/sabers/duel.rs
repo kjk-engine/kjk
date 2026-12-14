@@ -468,7 +468,7 @@ impl Step<'_> {
             if let (Some(prev), Some(next)) = (last_parry_side, incoming_side)
                 && prev != next
             {
-                delay = delay.saturating_add(pace::side_switch_ms_with_rules(tier, book));
+                delay = delay.saturating_add(duel::side_switch_ms_with_rules(tier, book));
             }
             Some((self.now.saturating_sub(began), delay))
         });

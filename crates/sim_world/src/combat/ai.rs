@@ -129,7 +129,7 @@ pub const FIRE_CONE: f32 = ::rules::ai::hands::FIRE_CONE;
 
 /// A number in [−1, 1] from a window's number, `id` and `salt`.
 #[inline]
-fn hash(window: u64, id: SimId, salt: u64) -> f32 {
+pub fn hash(window: u64, id: SimId, salt: u64) -> f32 {
     sim_core::rng::hashed(window, id.0, salt) * 2.0 - 1.0
 }
 

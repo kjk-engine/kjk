@@ -750,6 +750,7 @@ pub fn save_dc_with_rules(caster: &crate::combat::Sheet, book: &rules::RuleBook)
 }
 
 /// [`save_dc_with_rules`] for a specific `spells.2da` `row`.
+#[inline]
 pub fn save_dc_for_with_rules(
     caster: &crate::combat::Sheet,
     row: Option<u16>,

@@ -1,18 +1,105 @@
-//! Real-time lightsaber duel meter refill, hit rewards, and hilt wear.
-//!
-//! Shared leaf meter helpers remain in [`sim_world::saber::duel`].
+//! Real-time lightsaber duel meter refill, hit rewards, Stamina deductions, and hilt wear.
 
 use sim_world::combat::Fighter;
 use sim_world::motion::{MotionState, anim};
-use sim_world::saber::Style;
 use sim_world::saber::duel::{self as standing, Duel};
+use sim_world::saber::{Move, Style};
 
 pub use sim_world::saber::duel::{
-    bare_kick_uses, can_bare_kick_with_rules, can_grab, can_grab_with_rules, can_kick,
-    can_kick_with_rules, change, charged_kick, creature_blocked, creature_blocked_with_rules,
-    force, gain as earn, grab_held_with_rules, grabbed, grabbed_with_rules, kicked,
-    kicked_with_rules, meter, punched_with_rules, shift_points, spend, started, started_with_rules,
+    can_grab, can_grab_with_rules, can_kick, can_kick_with_rules, change, charged_kick,
+    gain as earn, meter, shift_points, spend, started, started_with_rules,
 };
+
+/// Returns remaining Force points in percent of `pool`.
+#[inline]
+pub fn force(f: &Fighter, pool: u16) -> i32 {
+    (f.fp / i32::from(pool.max(1))).max(0)
+}
+
+/// Returns the Stamina required for a bare-handed kick.
+#[inline]
+pub fn bare_kick_uses(special: bool, book: &rules::RuleBook) -> i32 {
+    match special {
+        true => book.duel.kicks.special_uses,
+        false => book.duel.kicks.bare_uses,
+    }
+}
+
+/// Returns true when `points` is enough for a bare-handed kick.
+#[inline]
+pub fn can_bare_kick_with_rules(points: i32, special: bool, book: &rules::RuleBook) -> bool {
+    points >= bare_kick_uses(special, book)
+}
+
+/// Deducts Stamina for starting a bare-handed kick.
+#[inline]
+pub fn bare_kicked_with_rules(f: &mut Fighter, special: bool, cap: u8, book: &rules::RuleBook) {
+    spend(f, bare_kick_uses(special, book), cap);
+}
+
+/// Deducts Stamina for starting a bare-handed punch.
+#[inline]
+pub fn punched_with_rules(f: &mut Fighter, style: usize, cap: u8, book: &rules::RuleBook) {
+    let cost = book.duel.costs.punch[style.min(2)];
+    spend(f, cost, cap);
+}
+
+/// Deducts Stamina when attempting a grapple.
+#[inline]
+pub fn grabbed(f: &mut Fighter, cap: u8) {
+    grabbed_with_rules(f, cap, &rules::DEFAULTS);
+}
+
+/// [`grabbed`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn grabbed_with_rules(f: &mut Fighter, cap: u8, book: &rules::RuleBook) {
+    spend(f, book.duel.grab.miss_uses, cap);
+}
+
+/// Deducts additional Stamina when a grapple connects.
+#[inline]
+pub fn grab_held_with_rules(f: &mut Fighter, cap: u8, book: &rules::RuleBook) {
+    spend(f, book.duel.grab.hold_uses, cap);
+}
+
+/// Deducts Stamina when starting a weapon kick.
+#[inline]
+pub fn kicked(f: &mut Fighter, cap: u8) {
+    kicked_with_rules(f, cap, &rules::DEFAULTS);
+}
+
+/// [`kicked`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn kicked_with_rules(f: &mut Fighter, cap: u8, book: &rules::RuleBook) {
+    spend(f, book.duel.kicks.uses, cap);
+}
+
+/// Deducts Stamina when a creature enters a parry or knockaway move.
+#[inline]
+pub fn creature_blocked(f: &mut Fighter, style: Option<Style>, current: Move, next: Move, cap: u8) {
+    creature_blocked_with_rules(f, style, current, next, cap, &rules::DEFAULTS);
+}
+
+/// [`creature_blocked`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn creature_blocked_with_rules(
+    f: &mut Fighter,
+    style: Option<Style>,
+    current: Move,
+    next: Move,
+    cap: u8,
+    book: &rules::RuleBook,
+) {
+    if next == current {
+        return;
+    }
+    let two_blades = matches!(style, Some(Style::Dual | Style::Staff));
+    if next.knockaway() && two_blades {
+        spend(f, book.duel.costs.pair_knockaway, cap);
+    } else if next.knockaway() || next.parry() {
+        spend(f, book.duel.costs.parry, cap);
+    }
+}
 
 /// How a fighter moves while its block points come back
 /// (`refill::BY_STANCE`, in the order of that table).

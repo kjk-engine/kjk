@@ -1,5 +1,6 @@
 //! Bare-handed grabs, Fortitude save checks, and grapple finishers (`Stage::CombatGrapples`).
 
+use crate::sabers::sweep;
 use crate::strikes::feat_line_with_rules;
 use bevy_ecs::prelude::*;
 use collision::{Contents, Extents, UNIT};
@@ -14,7 +15,7 @@ use sim_world::location::Location;
 use sim_world::math;
 use sim_world::motion::{self, Anim, MotionState};
 use sim_world::object::{Side, Standing};
-use sim_world::saber::{Blocked, Move, SaberRules, blades, duel, sweep};
+use sim_world::saber::{Blocked, Move, SaberRules, blades, duel};
 use sim_world::{
     Avatar, Clock, CombatLevel, FactionReputation, Fighter, Fighting, Hit, Hits, Id, Object,
     PartyLeader, Player, PlayerSheet, RuleBookRes, Rules, Stage, StageSet, Streams, chest_of,
@@ -22,9 +23,21 @@ use sim_world::{
 };
 
 use sim_world::combat::grab::{
-    Grapple, behind, blade_ready, gap_units_with_rules, health_vs, keyed_finisher, level_toward,
+    Grapple, behind, blade_ready, gap_units_with_rules, health_vs, level_toward,
     level_within_with_rules, staggered,
 };
+
+/// Returns the grapple finisher selected by movement keys: forward is 1, left or
+/// right is 2, and back is 3.
+#[inline]
+pub fn keyed_finisher(forward: i8, right: i8) -> Option<u8> {
+    match (forward.signum(), right.signum()) {
+        (0, 0) => None,
+        (-1, 0) => Some(3),
+        (_, 0) => Some(1),
+        _ => Some(2),
+    }
+}
 
 /// Returns the grapple finisher selected by the reach-time keys, falling back
 /// to the start-time key `began` and then finisher 1.

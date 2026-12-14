@@ -4,7 +4,7 @@
 
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
-pub use sim_world::combat::troop::{Troop, spread, spread_with_rules};
+pub use sim_world::combat::troop::Troop;
 
 pub(crate) trait TroopWire {
     fn encode(&self, out: &mut Writer);

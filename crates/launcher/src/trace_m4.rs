@@ -1,7 +1,6 @@
 //! `m4`: the real-time saber rules equivalence trace (`kjk trace m4`).
 //!
-//! Calls `combat_action::sabers` pure functions directly so `sim` does not
-//! depend on `combat_action`.
+//! Exercises the pure functions in `combat_action::sabers`.
 
 use std::path::Path;
 

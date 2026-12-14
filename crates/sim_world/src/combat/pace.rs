@@ -10,31 +10,13 @@ use crate::saber::Style;
 
 /// How often a fencer thinks (ms).
 pub const THINK_MS: u64 = ::rules::ai::tempo::THINK_MS;
-/// How fast a fencer turns to face its foe.
-pub const TURN_RATE: f32 = ::rules::ai::tempo::TURN_RATE;
-/// Rank number of a lieutenant, one above a fencer: up to it, a parrying
-/// creature does not close in.
-pub const LIEUTENANT: u8 = 4;
 /// How far out a blade's tip is, centre to centre (units), summed left to
 /// right.
 pub const TIP: f32 = ::rules::ai::blades::BLADE_LENGTH
     + ::rules::ai::blades::TIP_WIDTHS * HALF_WIDTH
     + ::rules::ai::blades::TIP_MARGIN;
-/// How far ahead a fencer judges where its foe will be (ms).
-pub const LEAD_MS: f32 = ::rules::ai::blades::LEAD_MS;
-/// The Stamina a creature keeps after a special move it starts.
-pub const SPECIAL_KEEP: i32 = ::rules::ai::duelling::SPECIAL_KEEP;
 /// How close (units) to a target a creature walks instead of running.
 pub const WALK_WITHIN: f32 = ::rules::ai::duelling::WALK_WITHIN;
-/// How long (ms) a target moves away before a creature runs after it.
-pub const BACKING_MS: u64 = ::rules::ai::duelling::BACKING_MS;
-
-/// [`TIP`] reading a live [`::rules::RuleBook`].
-#[inline]
-pub fn tip_with_rules(book: &::rules::RuleBook) -> f32 {
-    let blades = &book.ai.blades;
-    blades.blade_length + blades.tip_widths * HALF_WIDTH + blades.tip_margin
-}
 
 /// What a creature with a melee weapon can start, by who it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -160,6 +142,7 @@ impl Special {
         Some(Special::ALL[at])
     }
 
+    #[inline]
     pub fn mark(self) -> u8 {
         Special::ALL
             .iter()
@@ -167,6 +150,7 @@ impl Special {
             .map_or(0, |at| at as u8 + 1)
     }
 
+    #[inline]
     pub fn of_mark(mark: u8) -> Option<Special> {
         usize::from(mark)
             .checked_sub(1)
@@ -174,10 +158,12 @@ impl Special {
             .copied()
     }
 
+    #[inline]
     pub fn long_for(self, style: Option<Style>) -> bool {
         self.long_for_with_rules(style, &rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn long_for_with_rules(self, style: Option<Style>, book: &rules::RuleBook) -> bool {
         let specials = &book.ai.choices.specials;
         let ms = match self {
@@ -192,6 +178,7 @@ impl Special {
         ms >= specials.long_from_ms
     }
 
+    #[inline]
     pub fn long(self) -> bool {
         self.long_for_with_rules(None, &rules::DEFAULTS)
     }
@@ -344,32 +331,10 @@ impl Pace {
         }
     }
 
-    /// When the ready pose ends, while it is held (else 0).
-    #[inline]
-    pub fn windup_until(&self) -> u64 {
-        if self.charge == Charge::Windup {
-            self.charge_until
-        } else {
-            0
-        }
-    }
-
-    /// The run or its ending attack is under way.
-    #[inline]
-    pub fn charging(&self) -> bool {
-        matches!(self.charge, Charge::Run | Charge::Strike | Charge::Swing)
-    }
-
     /// Whom the charge, or its wind-up, is at.
     #[inline]
     pub fn charging_at(&self) -> Option<SimId> {
         (self.charge != Charge::None).then(|| SimId(self.charge_foe.wrapping_sub(1)))
-    }
-
-    /// The run or its ending has gone on past its time.
-    #[inline]
-    pub fn charge_late(&self, now: u64) -> bool {
-        self.charge > Charge::Windup && now >= self.charge_until
     }
 }
 
@@ -402,53 +367,6 @@ pub enum Reaction {
     /// A boss stays where it is with its guard up while its target winds up
     /// a kata or a spin.
     Guard,
-}
-
-/// What breaks a block that has been held for long.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Breaker {
-    Kick,
-    Push,
-    Special,
-}
-
-/// How a fighter can get at a target that stands off the walkable floor.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Reach {
-    /// The target stands on the floor.
-    Floor,
-    /// Its weapon reaches the target from the floor.
-    Blade,
-    /// A plain jump puts it on the target's perch.
-    Jump,
-    /// A Force jump puts it there.
-    ForceJump,
-    /// It cannot get at the target.
-    Not,
-}
-
-/// What a fighter that cannot get at its target does instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fallback {
-    Push,
-    Ranged,
-    Hide,
-}
-
-/// What ends a charge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Ending {
-    Lunge,
-    RunningSwing,
-}
-
-/// How a creature with a melee weapon closes on a target with a blaster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Approach {
-    /// A walk with its guard up, standing while bolts come.
-    WalkGuarded,
-    Run,
-    Charge,
 }
 
 /// What a mind knows on a think.
@@ -696,19 +614,6 @@ pub fn hit_lock_ms(tier: Tier) -> u64 {
 #[inline]
 pub fn hit_lock_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
     book.ai.duelling.tiers.hit_lock_ms[tier as usize]
-}
-
-/// Returns extra guard delay in milliseconds when a creature of `tier` faces a
-/// follow-up swing from a different side within `switch_window_ms`.
-#[inline]
-pub fn side_switch_ms(tier: Tier) -> u64 {
-    side_switch_ms_with_rules(tier, &::rules::DEFAULTS)
-}
-
-/// [`side_switch_ms`] reading a live [`::rules::RuleBook`].
-#[inline]
-pub fn side_switch_ms_with_rules(tier: Tier, book: &::rules::RuleBook) -> u64 {
-    book.ai.duelling.tiers.side_switch_ms[tier as usize]
 }
 
 /// Returns true when a creature's guard is down due to hit lockout or swing reaction delay.

@@ -89,11 +89,13 @@ impl Balance {
 
     /// How many times over the dice of a weapon hit count for a main
     /// character of `pc_level`.
+    #[inline]
     pub fn damage_times(&self, pc_level: i32) -> u8 {
         self.damage_times_with_rules(pc_level, &rules::DEFAULTS)
     }
 
     /// [`Self::damage_times`] reading a live [`rules::RuleBook`].
+    #[inline]
     pub fn damage_times_with_rules(&self, pc_level: i32, book: &rules::RuleBook) -> u8 {
         let times = 1 + share(
             (pc_level - book.encounters.balance.damage_from).max(0),
@@ -104,11 +106,13 @@ impl Balance {
 
     /// `weapon` as a scaled creature hits with it: its own dice so many
     /// times over (`damage_times`), its bonus dice and bonuses as they were.
+    #[inline]
     pub fn weapon(&self, weapon: Weapon, pc_level: i32) -> Weapon {
         self.weapon_with_rules(weapon, pc_level, &rules::DEFAULTS)
     }
 
     /// [`Self::weapon`] reading a live [`rules::RuleBook`].
+    #[inline]
     pub fn weapon_with_rules(
         &self,
         mut weapon: Weapon,

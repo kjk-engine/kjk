@@ -82,12 +82,14 @@ pub struct ModNoticeSink {
 }
 
 impl ModNoticeSink {
+    #[inline]
     pub fn new() -> Self {
         Self::default()
     }
 
     /// Pushes one mod notice for `seat` (or broadcasts to `0..seat_count` when
     /// `seat` is `None`). Enforces payload, per-mod, and per-seat caps.
+    #[inline]
     pub fn push(
         &mut self,
         seat: Option<Seat>,
@@ -145,11 +147,13 @@ impl ModNoticeSink {
     }
 
     /// How many notices were dropped due to payload, per-mod, or per-seat caps.
+    #[inline]
     pub fn dropped(&self) -> usize {
         self.dropped
     }
 
     /// Drains all accepted notices and resets per-tick counters.
+    #[inline]
     pub fn drain(&mut self) -> Vec<(Seat, ModNotice)> {
         self.per_mod.clear();
         self.per_seat.clear();

@@ -350,7 +350,7 @@ impl Bot {
             block_at = Some(at);
             self.tries.blocks += 1;
             if self.chance(self.skill.perfect) {
-                let half = duel::window() as f64 / 2.0;
+                let half = combat_action::sabers::duel_rules::window() as f64 / 2.0;
                 let press = seen as f64 + self.impact_ms - half + self.normal(self.skill.timing);
                 press_at = Some((press.max(at as f64)) as u64);
                 self.tries.perfect_presses += 1;
