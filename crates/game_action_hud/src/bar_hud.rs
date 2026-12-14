@@ -356,7 +356,9 @@ fn show_bar(
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
     prompts: Prompts,
-    (picking, bar_use, real): (Option<Res<Picking>>, Option<Res<BarUse>>, Res<Time<Real>>),
+    picking: Option<Res<Picking>>,
+    bar_use: Option<Res<BarUse>>,
+    real: Res<Time<Real>>,
     mut ui: Option<ResMut<Ui>>,
     mut facts: ResMut<console::DumpFacts>,
 ) {

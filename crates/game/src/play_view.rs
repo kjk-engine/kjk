@@ -3211,7 +3211,7 @@ fn draw(
         let looking_around = first.is_some() && free_look;
         fire.reticle_input = own
             .filter(|_| !looking_around)
-            .map(|(own, ms)| (own.clone(), ms, fov));
+            .map(|(own, ms)| (*own, ms, fov));
         fire.reticle = None;
     }
     let shaken = camera_turn(

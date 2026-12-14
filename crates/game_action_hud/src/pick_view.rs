@@ -566,10 +566,8 @@ fn bar_slot_keys() -> Result<String, String> {
     let mut bar = Bar::default();
     bar.put(2, Content::Item(Shelf::Grenade));
     bar.put(0, Content::Item(Shelf::Medpac));
-    let mut picking = ScriptedPlayInput {
-        shelf_keys: keys(&bar),
-        ..ScriptedPlayInput::default()
-    };
+    let mut picking = ScriptedPlayInput::default();
+    picking.shelf_keys = keys(&bar);
     let want = [Some(BAR[0]), None, None, Some(BAR[2]), None];
     let commands: [&[&str]; 4] = [
         &["key", "hold", "grenade"],

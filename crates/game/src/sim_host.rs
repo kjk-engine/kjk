@@ -1719,12 +1719,14 @@ pub(crate) struct PlayerInput<'w, 's> {
     lock: Option<Res<'w, crate::hud_api::ActionLockState>>,
     time: Option<Res<'w, Time>>,
     /// Aim assist for a controller with a gun in hand (`aim_assist`).
-    aim: (
-        Option<Res<'w, crate::hud_api::AimLock>>,
-        Option<Res<'w, crate::hud_api::AimAssistTune>>,
-        Option<Res<'w, crate::hud_api::AimAssistApply>>,
-    ),
+    aim: AimAssistParams<'w>,
 }
+
+type AimAssistParams<'w> = (
+    Option<Res<'w, crate::hud_api::AimLock>>,
+    Option<Res<'w, crate::hud_api::AimAssistTune>>,
+    Option<Res<'w, crate::hud_api::AimAssistApply>>,
+);
 
 /// A frame's `PlayerInput`.
 pub(crate) struct Read {

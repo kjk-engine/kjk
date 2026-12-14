@@ -1082,6 +1082,10 @@ pub fn probes() -> sim::probe::Checks {
 #[cfg(feature = "probes")]
 mod probes {
     use super::*;
+    use kjk_game::hud_api::{
+        LOCK_GIVE_PITCH_DEG as GIVE_PITCH_DEG, LOCK_PULSE_MS as PULSE_MS,
+        LOCK_PULSE_OUT_MS as PULSE_OUT_MS, lock_follow as follow, lock_swap_pulse as swap_pulse,
+    };
     use sim::probe::{Checks, check};
 
     /// The Dot style's pulse after a swap: at rest at once, full after

@@ -106,10 +106,7 @@ pub fn mode_gate_probes() -> sim::probe::Checks {
             let caps = ActiveModeCapabilities::of(&[full_spec(0)], &[0], &ids);
             let mut actions = Actions::default();
             actions.set_held(KeyAction::Wheel, true);
-            let wheel = wheel_view::Wheel {
-                open: true,
-                ..wheel_view::Wheel::default()
-            };
+            let wheel = wheel_view::Wheel::opened();
             app.insert_resource(caps)
                 .insert_resource(actions)
                 .insert_resource(wheel)

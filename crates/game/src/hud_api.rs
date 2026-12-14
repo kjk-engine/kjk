@@ -192,7 +192,7 @@ pub struct ActionLockState {
 }
 
 /// How long the Dot style's lock-on ring takes to swell out after a swap (ms).
-const LOCK_PULSE_OUT_MS: f32 = 70.0;
+pub const LOCK_PULSE_OUT_MS: f32 = 70.0;
 
 /// How long the Dot style's lock-on ring pulse lasts (ms).
 pub const LOCK_PULSE_MS: f32 = 260.0;
@@ -217,11 +217,13 @@ pub fn lock_torso(candidate: &sim::target::Candidate) -> [f32; 3] {
     candidate.up(0.6)
 }
 
+/// Pitch dead-zone (degrees) for `lock_follow`.
+pub const LOCK_GIVE_PITCH_DEG: f32 = 2.0;
+
 /// The turn (degrees: x to the right, y down) that brings `view` toward `aim`
 /// while locked on, matching `game_action_hud::lock_on::follow`.
 #[inline]
 pub fn lock_follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
-    const GIVE_PITCH_DEG: f32 = 2.0;
     const YAW_RATE: f32 = 12.0;
     const CATCH_RATE: f32 = 7.0;
     const DRIFT_RATE: f32 = 0.6;
@@ -232,5 +234,5 @@ pub fn lock_follow(view: Vec2, aim: Vec2, seconds: f32) -> Vec2 {
     };
     let yaw = sim::combat::mind::turn(aim.y, view.y);
     let pitch = aim.x - view.x;
-    Vec2::new(-yaw * eased(YAW_RATE), along(pitch, GIVE_PITCH_DEG))
+    Vec2::new(-yaw * eased(YAW_RATE), along(pitch, LOCK_GIVE_PITCH_DEG))
 }
