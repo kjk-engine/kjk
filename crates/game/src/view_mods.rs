@@ -7,13 +7,11 @@
 //! returns immediately without allocating.
 
 use std::collections::BTreeMap;
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 use std::collections::BTreeSet;
 #[cfg(feature = "wasm-mods")]
 use std::collections::VecDeque;
 #[cfg(feature = "wasm-mods")]
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 use std::sync::OnceLock;
 #[cfg(feature = "wasm-mods")]
 use std::sync::atomic::AtomicU32;
@@ -26,7 +24,6 @@ use mod_abi::view::{
     MAX_AUDIO_CLIP_CACHE_BYTES, MAX_BURST_PARTICLES, MAX_LIGHT_PULSES_PER_FRAME, ViewEntityExt,
     ViewFrameInfo, ViewInputState, frame_flags, is_safe_mod_rel_path,
 };
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 use mod_abi::view::{ViewEntity, entity_flags};
 
 pub use session::mod_hooks::{ModCameraPose, apply_mod_camera, mod_audio_clip_key};
@@ -131,7 +128,7 @@ impl IncomingModNotices {
     }
 
     /// Takes any notices drained earlier in the same frame by `step_view_mods`.
-    pub(crate) fn take_drained(&mut self) -> Vec<sim::notice::ModNotice> {
+    pub fn take_drained(&mut self) -> Vec<sim::notice::ModNotice> {
         std::mem::take(&mut self.drained)
     }
 }
@@ -843,6 +840,26 @@ impl ViewModRuntime {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ViewModsStepped;
 
+/// System set containing only the core `step_view_mods` system inside
+/// [`ViewModsStepped`], so native HUD systems can run directly after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ViewModsBaseStepped;
+
+/// Returns the mod ID of an active mode that provides `ui.kotor_hud` natively
+/// without mounting a `[view_wasm]` guest.
+pub fn active_native_hud_mod<'a>(
+    caps: Option<&'a crate::combat_modes::ActiveModeCapabilities>,
+    view_runtime: Option<&ViewModRuntime>,
+) -> Option<&'a str> {
+    let mod_id = caps?.provider(sim::hooks::ModeCaps::KOTOR_HUD)?;
+    let has_view_wasm = view_runtime.is_some_and(|rt| {
+        rt.mounted_mod_ids()
+            .iter()
+            .any(|mounted| mounted.eq_ignore_ascii_case(mod_id))
+    });
+    (!has_view_wasm).then_some(mod_id)
+}
+
 /// Plugin wiring `ViewModRuntime`, `IncomingModNotices`, and `ModCameraCommand`
 /// into `Update.before(crate::ui_view::Stepped)`.
 pub struct ViewModPlugin;
@@ -865,6 +882,7 @@ impl Plugin for ViewModPlugin {
                 Update,
                 step_view_mods
                     .in_set(ViewModsStepped)
+                    .in_set(ViewModsBaseStepped)
                     .after(crate::combat_modes::ModesPublished)
                     .before(crate::ui_view::Stepped),
             )
@@ -1314,7 +1332,6 @@ pub struct FrameInputArgs<'a> {
 
 /// How large a world pick takes each kind of object to be: its radius and
 /// its height, in metres.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 fn pick_size(object_kind: u32) -> (f32, f32) {
     use mod_abi::view::pick_object_kind;
     match object_kind {
@@ -1328,7 +1345,6 @@ fn pick_size(object_kind: u32) -> (f32, f32) {
 /// The `mod_abi::view::pick_kind` and `pick_object_kind` of an entity a
 /// world pick can hit, or none for one it never hits (a waypoint, a sound
 /// or a bolt in flight).
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 fn pick_kinds(kind: &sim::Kind) -> Option<(u32, u32)> {
     use mod_abi::view::{pick_kind, pick_object_kind};
     use sim::module::ObjectKind;
@@ -1390,8 +1406,7 @@ pub fn look_steer_permitted(
 
 /// Inputs for building [`FrameWorld`], shared between the native Classic HUD
 /// and `[view_wasm]` hosts.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) struct FrameWorldArgs<'a> {
+pub struct FrameWorldArgs<'a> {
     pub current: &'a sim::Snapshot,
     pub prev: &'a sim::Snapshot,
     pub alpha: f32,
@@ -1406,8 +1421,7 @@ pub(crate) struct FrameWorldArgs<'a> {
 
 /// Per-frame privacy-filtered world state, world picker, screen projector and
 /// lazy LOS checker shared by the native Classic HUD and `[view_wasm]` mods.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) struct FrameWorld {
+pub struct FrameWorld {
     pub own_entity: u32,
     pub target_entity: u32,
     pub tsl: bool,
@@ -1428,22 +1442,21 @@ pub(crate) struct FrameWorld {
     pub held_hover: Option<u32>,
 }
 
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 impl FrameWorld {
-    pub(crate) fn entity(&self, id: u32) -> Option<ViewEntity> {
+    pub fn entity(&self, id: u32) -> Option<ViewEntity> {
         let idx = self.entities.binary_search_by_key(&id, |e| e.id).ok()?;
         Some(self.entities[idx])
     }
 
-    pub(crate) fn reticle_point(&self, id: u32) -> Option<[f32; 3]> {
+    pub fn reticle_point(&self, id: u32) -> Option<[f32; 3]> {
         self.reticle_points.get(&id).copied()
     }
 
-    pub(crate) fn project(&self, point: [f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> {
+    pub fn project(&self, point: [f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> {
         self.camera?.project(point)
     }
 
-    pub(crate) fn has_los(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+    pub fn has_los(&self, a: [f32; 3], b: [f32; 3]) -> bool {
         let Some(lvl) = self.level.as_ref() else {
             return true;
         };
@@ -1455,12 +1468,7 @@ impl FrameWorld {
         trace.fraction >= 1.0 && !trace.start_solid
     }
 
-    pub(crate) fn pick_world(
-        &self,
-        x: f32,
-        y: f32,
-        max_m: f32,
-    ) -> Option<mod_abi::view::WorldPickResult> {
+    pub fn pick_world(&self, x: f32, y: f32, max_m: f32) -> Option<mod_abi::view::WorldPickResult> {
         let camera = self.camera?;
         Some(pick_world_with(
             camera,
@@ -1476,7 +1484,6 @@ impl FrameWorld {
     }
 }
 
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn pick_world_with(
     camera: session::view_rig::ViewCamera,
@@ -1532,8 +1539,7 @@ pub(crate) fn pick_world_with(
 
 /// Converts [`LastSceneCamera`] into a [`session::view_rig::ViewCamera`] when
 /// its viewport has positive extent.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) fn view_camera_of(last_cam: &LastSceneCamera) -> Option<session::view_rig::ViewCamera> {
+pub fn view_camera_of(last_cam: &LastSceneCamera) -> Option<session::view_rig::ViewCamera> {
     (last_cam.viewport_w >= 1.0 && last_cam.viewport_h >= 1.0).then_some(
         session::view_rig::ViewCamera {
             pos: last_cam.pos,
@@ -1547,8 +1553,7 @@ pub(crate) fn view_camera_of(last_cam: &LastSceneCamera) -> Option<session::view
 
 /// Resolves the target object number from `classic_target` first, falling back
 /// to `targeted`.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) fn resolve_targeted_object(
+pub fn resolve_targeted_object(
     current: &sim::Snapshot,
     classic_target: Option<&crate::combat_modes::ClassicTarget>,
     targeted: Option<&crate::target_view::Targeted>,
@@ -1562,8 +1567,7 @@ pub(crate) fn resolve_targeted_object(
 
 /// Builds the privacy-filtered entities, pick targets, reticle points and LOS
 /// context for one frame.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
+pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
     let FrameWorldArgs {
         current,
         prev,
@@ -2174,15 +2178,13 @@ pub(crate) fn wheel_notches(scroll: &bevy::input::mouse::AccumulatedMouseScroll)
 
 /// How far the cursor moves while a button is held, in pixels, before the
 /// hold counts as a drag.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
 const DRAG_START_PX: f32 = 4.0;
 
 /// The mouse this frame for the view mods and the Classic HUD. `ui_captured` is
 /// true when a HUD control or an open screen is under the cursor.
 /// `drag_from` keeps where the cursor was when the left or right button
 /// went down.
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) fn pointer_state(
+pub fn pointer_state(
     window: Option<(&Window, &bevy::window::CursorOptions)>,
     scripted: Option<&crate::scripted_input::ScriptedPointer>,
     buttons: Option<&ButtonInput<MouseButton>>,
@@ -2256,8 +2258,7 @@ pub(crate) fn pointer_state(
 
 /// Samples all currently held `kind = "view"` input tag bitmasks per mod ID
 /// across keyboard (`ModActions`) and gamepad (`ModPadMap` / default bindings).
-#[cfg(any(feature = "combat-rtwp", feature = "wasm-mods"))]
-pub(crate) fn sample_held_view_inputs(
+pub fn sample_held_view_inputs(
     mod_keys: Option<&crate::settings::ModKeyMap>,
     mod_actions: Option<&crate::pad::ModActions>,
     mod_pads: Option<&crate::settings::ModPadMap>,
@@ -2378,7 +2379,7 @@ pub(crate) fn step_view_mods(
         Res<crate::combat_modes::ActiveCombatModes>,
         Local<Option<[f32; 2]>>,
     ),
-    #[cfg(feature = "combat-rtwp")] (
+    (
         mut hud_events,
         mut mod_cursor,
         mut mod_rig,
@@ -2387,32 +2388,17 @@ pub(crate) fn step_view_mods(
         scripted_ptr,
         mode_gen,
         active_caps,
+        native_hud,
     ): (
         ResMut<HudEvents>,
         ResMut<ModCursor>,
         ResMut<ModRigCamera>,
         Option<Res<crate::combat_modes::ClassicTarget>>,
-        Option<Res<crate::rtwp::rtwp_debug::RtwpDebug>>,
+        Option<Res<crate::hud_api::RtwpDebugOverlayActive>>,
         Option<Res<crate::scripted_input::ScriptedPointer>>,
         Option<Res<crate::combat_modes::ModeGeneration>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
-    ),
-    #[cfg(not(feature = "combat-rtwp"))] (
-        mut hud_events,
-        mut mod_cursor,
-        mut mod_rig,
-        classic_target,
-        scripted_ptr,
-        mode_gen,
-        active_caps,
-    ): (
-        ResMut<HudEvents>,
-        ResMut<ModCursor>,
-        ResMut<ModRigCamera>,
-        Option<Res<crate::combat_modes::ClassicTarget>>,
-        Option<Res<crate::scripted_input::ScriptedPointer>>,
-        Option<Res<crate::combat_modes::ModeGeneration>>,
-        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
     ),
 ) {
     mod_camera.0 = None;
@@ -2426,14 +2412,8 @@ pub(crate) fn step_view_mods(
         input_tracker.prev_held.clear();
         *drag_from = None;
     }
-    #[cfg(feature = "combat-rtwp")]
-    let classic_active =
-        crate::rtwp::active_native_hud_mod(active_caps.as_deref(), Some(&runtime)).is_some();
-    #[cfg(not(feature = "combat-rtwp"))]
-    let classic_active = {
-        let _ = &active_caps;
-        false
-    };
+    let classic_active = native_hud.is_some()
+        && active_native_hud_mod(active_caps.as_deref(), Some(&runtime)).is_some();
     hud_events.wanted = !runtime.guests.is_empty() || classic_active;
     // Zero-alloc fast path when no `[view_wasm]` mods are mounted.
     if runtime.guests.is_empty() {
@@ -2626,8 +2606,7 @@ pub(crate) fn step_view_mods(
         drawn: drawn.as_deref(),
         held_hover,
     });
-    #[cfg(feature = "combat-rtwp")]
-    if rtwp_debug.is_some_and(|d| d.on) {
+    if rtwp_debug.is_some_and(|d| d.0) {
         std::sync::Arc::make_mut(&mut input_val).info.flags |=
             mod_abi::view::frame_flags::DEBUG_OVERLAY;
     }
@@ -3008,13 +2987,22 @@ pub(crate) fn step_view_mods(
     mut mod_camera: ResMut<ModCameraCommand>,
     mut mod_look_steer: ResMut<ModLookSteer>,
     mut mod_world_markers: ResMut<ModWorldMarkers>,
-    (mut mod_cursor, mut mod_rig, mut hud_events, mut input_tracker, mode_gen, active_caps): (
+    (
+        mut mod_cursor,
+        mut mod_rig,
+        mut hud_events,
+        mut input_tracker,
+        mode_gen,
+        active_caps,
+        native_hud,
+    ): (
         ResMut<ModCursor>,
         ResMut<ModRigCamera>,
         ResMut<HudEvents>,
         ResMut<ViewInputTracker>,
         Option<Res<crate::combat_modes::ModeGeneration>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
     ),
 ) {
     mod_camera.0 = None;
@@ -3028,13 +3016,8 @@ pub(crate) fn step_view_mods(
     {
         input_tracker.prev_held.clear();
     }
-    #[cfg(feature = "combat-rtwp")]
-    let classic_active = crate::rtwp::active_native_hud_mod(active_caps.as_deref(), None).is_some();
-    #[cfg(not(feature = "combat-rtwp"))]
-    let classic_active = {
-        let _ = &active_caps;
-        false
-    };
+    let classic_active =
+        native_hud.is_some() && active_native_hud_mod(active_caps.as_deref(), None).is_some();
     hud_events.wanted = classic_active;
     if !classic_active {
         if mod_cursor.mode.is_some() {

@@ -882,7 +882,7 @@ mod wasm_tests {
     #[cfg(feature = "rig")]
     #[test]
     fn tsl_bit_selects_k1_and_tsl_hostile_cursor() {
-        use kjk_game::rtwp::{ClassicFrameInput, RtwpHudState};
+        use game_rtwp_hud::{ClassicFrameInput, RtwpHudState};
         use mod_abi::view::ViewPointerState;
         use ui::bus::UiDataBus;
 
@@ -1051,7 +1051,7 @@ mod wasm_tests {
 #[cfg(feature = "rig")]
 mod hud_model_tests {
     use super::*;
-    use kjk_game::rtwp::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
+    use game_rtwp_hud::kotor_hud_model::{HudTargetAction, HudTargetEntry, KotorHudModel};
     use sim::combat::Fighter;
     use ui::bus::UiEventKind;
 
@@ -1321,14 +1321,22 @@ mod hud_model_tests {
         // Confirming col 0 emits `queue_push` targeting the door entity.
         let (name, payload) = model.confirm_target_col(0).expect("confirm Bash");
         assert_eq!(name, "queue_push");
-        let pushed = decode_queue_push(&payload).expect("decode queue_push");
+        let Some(ClassicAction::QueuePush(pushed)) =
+            ClassicAction::decode(tag::QUEUE_PUSH, &payload)
+        else {
+            panic!("decode queue_push");
+        };
         assert_eq!(pushed.target, 901);
 
         // Cycling col 0 selects a melee feat and confirms via `use_feat`.
         assert!(model.cycle_target(0, 1));
         let (feat_name, feat_payload) = model.confirm_target_col(0).expect("confirm melee feat");
         assert_eq!(feat_name, "use_feat");
-        let feat = decode_use_feat(&feat_payload).expect("decode use_feat");
+        let Some(ClassicAction::UseFeat(feat)) =
+            ClassicAction::decode(tag::USE_FEAT, &feat_payload)
+        else {
+            panic!("decode use_feat");
+        };
         assert_eq!(feat.target, 901);
 
         // Col 1 is an EngineChoice(1) (Security): confirm_target_col returns None,

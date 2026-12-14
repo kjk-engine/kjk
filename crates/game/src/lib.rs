@@ -148,6 +148,7 @@ pub mod holdings;
 pub mod holo_view;
 pub mod holster_view;
 mod hud;
+pub mod hud_api;
 pub mod import_verbs;
 pub mod installs;
 mod ja_footsteps;
@@ -225,8 +226,6 @@ pub mod report_perf;
 pub mod reticle_view;
 pub mod rt_direct;
 pub mod rt_gi;
-#[cfg(feature = "combat-rtwp")]
-pub mod rtwp;
 mod rulebook_text;
 pub mod scripted_input;
 pub mod splash;
