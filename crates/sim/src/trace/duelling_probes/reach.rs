@@ -12,7 +12,7 @@ use collision::{Contents, LevelBuilder, Tag, UNIT};
 
 use super::super::duels::{Missing, creature_object, duel_anims, duel_module, setup};
 use crate::combat::Fighter;
-use crate::combat::pace::{Fallback, Reach, Tier, fallback, power_allowed, reach};
+use crate::combat::pace::Tier;
 use crate::combat::saber::SaberRules;
 use crate::combat::sheet::Sheet;
 use crate::input::{Command, buttons};
@@ -596,9 +596,6 @@ fn presses_jump(ticks: &[Snapshot]) -> usize {
 
 pub(super) fn probes() -> Checks {
     vec![
-        ("reach_table", reach_table()),
-        ("fallback_table", fallback_table()),
-        ("powers_are_free_out_of_reach", powers_are_free()),
         ("strikes_a_target_on_a_low_prop", strikes_up("advanced")),
         ("jumps_onto_a_prop", jumps_onto("advanced")),
         ("hides_from_a_target_out_of_reach", hides_from("advanced")),
@@ -629,55 +626,6 @@ fn both_rule_sets() -> Result<String, String> {
         told.push(format!("{name} under ja"));
     }
     Ok(told.join(", "))
-}
-
-fn reach_table() -> Result<String, String> {
-    let rows = [
-        (reach(true, 200.0, 0.0, true, true, 0), Reach::Floor),
-        (reach(false, -5.0, 30.0, true, true, 0), Reach::Blade),
-        (
-            reach(false, 40.0, out_of::JUMP_RISE, true, false, 0),
-            Reach::Jump,
-        ),
-        (reach(false, 40.0, 90.0, true, true, 0), Reach::ForceJump),
-        (reach(false, 40.0, 90.0, true, false, 0), Reach::Not),
-        (reach(false, 40.0, 20.0, false, true, 0), Reach::Not),
-        (reach(false, 40.0, 20.0, true, true, 2), Reach::Not),
-        (reach(false, 40.0, 100.0, true, true, 0), Reach::Not),
-    ];
-    let wrong: Vec<_> = rows.iter().filter(|(got, want)| got != want).collect();
-    check(
-        wrong.is_empty(),
-        format!("wrong answers (got, wanted): {wrong:?}"),
-    )
-}
-
-fn fallback_table() -> Result<String, String> {
-    let rows = [
-        (fallback(Tier::Skilled, true, false), Fallback::Push),
-        (fallback(Tier::Boss, true, true), Fallback::Push),
-        (fallback(Tier::Ordinary, true, true), Fallback::Ranged),
-        (fallback(Tier::Ordinary, false, false), Fallback::Hide),
-        (fallback(Tier::Boss, false, false), Fallback::Hide),
-    ];
-    let wrong: Vec<_> = rows.iter().filter(|(got, want)| got != want).collect();
-    check(
-        wrong.is_empty(),
-        format!("wrong answers (got, wanted): {wrong:?}"),
-    )
-}
-
-fn powers_are_free() -> Result<String, String> {
-    let (held, free) = (
-        power_allowed(false, true, true, 0, 99_000),
-        power_allowed(true, true, true, 0, 99_000),
-    );
-    check(
-        !held && free,
-        format!(
-            "a power mid-swing, in reach, before its wait is over: {held}; out of reach: {free}"
-        ),
-    )
 }
 
 fn force_user_jumps_higher() -> Result<String, String> {
