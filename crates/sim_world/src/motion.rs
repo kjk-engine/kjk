@@ -3,8 +3,16 @@
 pub mod anim;
 
 use bevy_ecs::prelude::*;
+use collision::{CollisionWorld, Contents, Extents, Shape};
+use sim_core::SimId;
+use sim_core::hooks::MotionOut;
+use sim_core::rng::SimRng;
 
-use crate::math::{self, Vec3};
+use crate::combat::fighter::Fighter;
+use crate::hooks::MoveSite;
+use crate::input::Command;
+use crate::math::{self, Vec3, scale};
+use crate::saber::{Duel, Kit, Move as SaberMove, SaberRules, SaberState, Style, TransitionPace};
 
 pub use anim::{
     Anim, AnimInfo, AnimTable, Animator, Part, Parts, clip_speed, clip_speed_with_rules,
@@ -218,3 +226,334 @@ impl MotionState {
 /// A moving character's kinematics component.
 #[derive(Component)]
 pub struct Player(pub MotionState);
+
+/// Another character as seen by a saber move's trace checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Other {
+    pub entity: u32,
+    pub legs: Anim,
+}
+
+/// Result of a box trace during a motion step.
+#[derive(Debug, Clone, Copy)]
+pub struct MotionHit {
+    pub fraction: f32,
+    pub end: Vec3,
+    pub normal: Vec3,
+    pub all_solid: bool,
+    pub ground: Ground,
+    pub contents: Contents,
+}
+
+/// Borrowed weapon-step inputs passed into `move_body` and `carry`.
+pub struct Arms<'a> {
+    pub fighter: &'a mut Fighter,
+    pub kit: &'a Kit,
+    /// True for a player's body or a leader under duel rules.
+    pub player: bool,
+    /// True when a seat's keys act through this body.
+    pub keyed: bool,
+    /// Sorted by entity number.
+    pub others: &'a [Other],
+    /// Returns true when `entity` from `others` is hostile to this actor.
+    pub is_hostile: &'a dyn Fn(u32) -> bool,
+    pub rng: &'a mut SimRng,
+    /// Current enemy's eye position in JA units, when one is targeted.
+    pub enemy: Option<Vec3>,
+    /// True when a party member is in a scene and not fighting.
+    pub at_rest: bool,
+    /// True when the player's draw/holster key drew the weapon this step.
+    pub drew: bool,
+    /// Active saber rules for this body.
+    pub rules: SaberRules,
+    /// True when targeted blocks apply to this body.
+    pub targeted: bool,
+    /// Actor's entity ID seen by lightsaber move hooks.
+    pub id: SimId,
+    /// Move hook and mod-style evaluator.
+    pub moves: MoveSite<'a>,
+    /// Optional per-tick motion override produced by `kjk_move_tick` hooks.
+    pub motion_out: Option<MotionOut>,
+    /// Real-time weapon and saber motion driver from [`crate::stages::StagePlugin`].
+    pub action: Option<&'a dyn ActionMotion>,
+}
+
+/// Borrowed per-step motion state passed from `sim::motion::Move` into [`ActionMotion`].
+pub struct MotionStepCtx<'a> {
+    pub ps: &'a mut MotionState,
+    pub cmd: &'a mut Command,
+    pub raw: Command,
+    pub angles_before: [i16; 3],
+    pub animator: Animator<'a>,
+    pub collision: &'a dyn CollisionWorld,
+    pub rules: &'a ::rules::RuleBook,
+    pub time_ms: u64,
+    pub ms: i32,
+    pub seconds: f32,
+    pub mins: Vec3,
+    pub maxs: Vec3,
+}
+
+impl MotionStepCtx<'_> {
+    /// Sweeps a box or upright body against `collision` with `mask`.
+    #[inline]
+    pub fn trace_masked(
+        &self,
+        start: Vec3,
+        end: Vec3,
+        mins: Vec3,
+        maxs: Vec3,
+        mask: Contents,
+    ) -> MotionHit {
+        let metres = |v: Vec3| scale(v, UNIT);
+        let extents = Extents {
+            mins: metres(mins),
+            maxs: metres(maxs),
+        };
+        let shape = if mins == self.mins && maxs == self.maxs {
+            Shape::Upright(extents)
+        } else {
+            Shape::Box(extents)
+        };
+        let trace = self
+            .collision
+            .sweep(metres(start), metres(end), &shape, mask);
+        let end = if trace.all_solid || trace.fraction <= 0.0 {
+            start
+        } else if trace.fraction >= 1.0 {
+            end
+        } else {
+            std::array::from_fn(|i| start[i] + trace.fraction * (end[i] - start[i]))
+        };
+        MotionHit {
+            fraction: trace.fraction,
+            end,
+            normal: trace.plane.normal,
+            all_solid: trace.all_solid,
+            ground: trace.entity.map_or(Ground::World, Ground::Entity),
+            contents: trace.contents,
+        }
+    }
+
+    /// Sweeps a box or upright body against player-solid geometry.
+    #[inline]
+    pub fn trace(&self, start: Vec3, end: Vec3, mins: Vec3, maxs: Vec3) -> MotionHit {
+        self.trace_masked(start, end, mins, maxs, Contents::PLAYER_SOLID)
+    }
+
+    /// Records the jump takeoff height without ever storing exact zero.
+    #[inline]
+    pub fn set_jump_start(&mut self, z: f32) {
+        self.ps.takeoff_z = z;
+        if self.ps.takeoff_z == 0.0 {
+            self.ps.takeoff_z = z - 0.1;
+        }
+    }
+
+    /// Sets the torso animation from the legs once the torso timer expires.
+    #[inline]
+    pub fn torso_follows_legs(&mut self) {
+        if self.ps.torso.timer > 0 {
+            return;
+        }
+        let legs = self.ps.legs.anim;
+        if anim::is_slope_stance(legs) {
+            self.animator.play(
+                self.ps,
+                Parts::UPPER,
+                Anim::BOTH_STAND1,
+                play_flags::OVER_ANY,
+            );
+        } else if self.ps.torso.anim != legs {
+            self.animator
+                .play(self.ps, Parts::UPPER, legs, play_flags::OVER_ANY);
+        }
+    }
+
+    /// Returns true when the legs are locked in a knockdown or getup clip.
+    #[inline]
+    pub fn floor_anim_held(&self) -> bool {
+        anim::is_knockdown(self.ps.legs.anim) && self.ps.legs.timer != 0
+    }
+
+    /// Zeroes all directional movement axes on the working command.
+    #[inline]
+    pub fn still(&mut self) {
+        self.cmd.forward = 0;
+        self.cmd.right = 0;
+        self.cmd.up = 0;
+    }
+
+    /// Launches the body upward at `speed` units per second.
+    #[inline]
+    pub fn hop(&mut self, speed: f32) {
+        self.ps.velocity[2] = speed;
+        self.set_jump_start(self.ps.origin[2]);
+        self.ps.events |= events::JUMP;
+    }
+}
+
+/// Real-time weapon and saber motion steps invoked from `sim::motion::Move`.
+pub trait ActionMotion: Send + Sync {
+    /// Adjusts command keys for active weapon and saber moves before movement.
+    fn weapon_keys(&self, ctx: &mut MotionStepCtx<'_>, arms: &Arms<'_>) -> bool;
+
+    /// Adjusts command keys for leaping or special saber moves before movement.
+    fn special_move_keys(&self, ctx: &mut MotionStepCtx<'_>, arms: &Arms<'_>) -> bool;
+
+    /// Scales movement speed while a weapon or saber attack is active.
+    fn saber_speed(&self, ctx: &MotionStepCtx<'_>, arms: &Arms<'_>, speed: f32) -> f32;
+
+    /// Runs the post-movement weapon, saber, kick, grapple, and turn step.
+    fn weapon_step(&self, ctx: &mut MotionStepCtx<'_>, arms: &mut Arms<'_>);
+}
+
+/// Returns the torso ready pose for a one-handed or two-handed blaster.
+#[inline]
+pub fn gun_ready(one_handed: bool) -> Anim {
+    if one_handed {
+        Anim::TORSO_WEAPONREADY2
+    } else {
+        Anim::TORSO_WEAPONREADY3
+    }
+}
+
+/// Returns the torso shot animation for a one-handed or two-handed blaster.
+#[inline]
+pub fn gun_shot(one_handed: bool) -> Anim {
+    if one_handed {
+        Anim::BOTH_ATTACK2
+    } else {
+        Anim::BOTH_ATTACK3
+    }
+}
+
+/// Returns true when the actor's current animation ignores pain flinches.
+#[inline]
+pub fn shrugs_off_pain(ps: &MotionState) -> bool {
+    use Anim::*;
+    let legs = ps.legs.anim;
+    anim::is_spin(legs)
+        || anim::is_grapple(legs)
+        || anim::is_special_move(ps.torso.anim)
+        || (anim::is_knockdown(legs) && ps.legs.timer != 0)
+        || anim::is_roll(legs)
+        || (anim::is_flip(legs)
+            && !matches!(
+                legs,
+                BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT | BOTH_CARTWHEEL_LEFT | BOTH_CARTWHEEL_RIGHT
+            ))
+}
+
+/// Returns true when the body is rolling, flipping, or cartwheeling.
+#[inline]
+pub fn tumbles(ps: &MotionState) -> bool {
+    let legs = ps.legs.anim;
+    anim::roll_playing(ps, legs) || anim::is_flip(legs) || anim::is_cartwheel(legs)
+}
+
+/// Returns true when walking or standing overrides the current legs animation.
+#[inline]
+pub fn gait_overrides(legs: Anim, running: bool) -> bool {
+    use Anim::*;
+    (anim::is_saber_swing_anim(legs) && !anim::is_spin(legs))
+        || matches!(
+            legs,
+            BOTH_SPINATTACK6
+                | BOTH_SPINATTACK7
+                | BOTH_A1_SPECIAL
+                | BOTH_SABERFAST_STANCE
+                | BOTH_SABERSLOW_STANCE
+                | BOTH_SABERDESANN_STANCE
+                | BOTH_SABERTAVION_STANCE
+                | BOTH_SABERDUAL_STANCE
+                | BOTH_SABERSTAFF_STANCE
+                | BOTH_STAND1
+                | BOTH_STAND1TO2
+                | BOTH_STAND2
+                | BOTH_STAND2TO1
+                | BOTH_S1_S6
+                | BOTH_S6_S1
+                | BOTH_S1_S7
+                | BOTH_S7_S1
+        )
+        || (running && matches!(legs, BOTH_PAIN1 | BOTH_PAIN2 | BOTH_PAIN3))
+        || anim::is_landing(legs)
+}
+
+/// Returns the standing animation for a blade given its lit state and style.
+#[inline]
+pub fn blade_stance(saber: &SaberState, pair: bool) -> Anim {
+    if !saber.on {
+        return Anim::BOTH_STAND1;
+    }
+    if pair && !saber.second_off {
+        return Anim::BOTH_SABERDUAL_STANCE;
+    }
+    match saber.style {
+        Some(style) => style.ready_stance(),
+        None => Anim::BOTH_STAND2,
+    }
+}
+
+/// Returns the single-blade transition playback speed for `style` and `anim`.
+#[inline]
+pub fn play_speed_with_rules(style: Option<Style>, anim: Anim, rules: &::rules::RuleBook) -> f32 {
+    if !anim::single_transition(anim) {
+        return 1.0;
+    }
+    match style.map(Style::spec) {
+        Some(spec) => match spec.transition_pace {
+            TransitionPace::Fast => rules.saber_moves.styles.fast_transitions,
+            TransitionPace::Strong => rules.saber_moves.styles.strong_transitions,
+            TransitionPace::Normal => 1.0,
+        },
+        None => 1.0,
+    }
+}
+
+/// Returns the Flurry speed factor for winding up or transitioning `next`.
+#[inline]
+fn flurry_speed(
+    kit: &Kit,
+    style: Option<Style>,
+    next: SaberMove,
+    rules: &::rules::RuleBook,
+) -> f32 {
+    let swinging = next.start() || next.transition() || next.ret();
+    match style {
+        Some(style) if swinging => f32::from(kit.attack_speed_with_rules(style, rules)) / 1000.0,
+        _ => 1.0,
+    }
+}
+
+/// Returns the total saber move playback speed under default rules.
+#[inline]
+pub fn move_speed(
+    duel: Option<&Duel>,
+    kit: &Kit,
+    style: Option<Style>,
+    anim: Anim,
+    next: SaberMove,
+    now: u64,
+) -> f32 {
+    move_speed_with_rules(duel, kit, style, anim, next, now, &::rules::DEFAULTS)
+}
+
+/// Returns the total saber move playback speed under `rules`.
+#[inline]
+pub fn move_speed_with_rules(
+    duel: Option<&Duel>,
+    kit: &Kit,
+    style: Option<Style>,
+    anim: Anim,
+    next: SaberMove,
+    now: u64,
+    rules: &::rules::RuleBook,
+) -> f32 {
+    play_speed_with_rules(style, anim, rules)
+        * flurry_speed(kit, style, next, rules)
+        * duel.map_or(1.0, |d| {
+            crate::saber::duel::play_speed_with_rules(d, style, next, now, rules)
+        })
+}

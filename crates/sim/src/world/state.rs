@@ -1235,6 +1235,8 @@ fn populate_resources(
     world.insert_resource(super::CheatState(snapshot.cheats));
     world.insert_resource(Inputs::default());
     world.insert_resource(sim_world::SeatInputs::default());
+    world.insert_resource(sim_world::SeatActions::default());
+    world.insert_resource(instances.to_instance_names());
     world.insert_resource(Bumped::default());
     world.insert_resource(GrenadeHolsterKeys::default());
     world.insert_resource(Driven::default());

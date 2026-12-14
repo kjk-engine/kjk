@@ -7,6 +7,7 @@
 
 pub mod bulk;
 pub mod combat;
+pub mod hooks;
 pub mod input;
 pub mod level;
 pub mod location;
@@ -27,10 +28,11 @@ pub use combat::{
     Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
     Weapon,
 };
+pub use hooks::{ComponentRowReader, MoveSite, mod_inputs_for};
 pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
-pub use motion::{MotionState, Player};
+pub use motion::{ActionMotion, Arms, MotionHit, MotionState, MotionStepCtx, Other, Player};
 pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
@@ -38,18 +40,19 @@ pub use muzzle::{
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, Style};
 pub use stages::{Phase, Stage, StagePlugin, StageSet};
+pub use stances::InstanceNames;
 pub use step::{
-    Avatar, BODY, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps, StepReason,
-    Streams, humanoid_space, humanoid_space_with_rules,
+    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps,
+    StepReason, Streams, humanoid_space, humanoid_space_with_rules,
 };
 pub use world::{
-    BashableRegard, Casts, ConversationHold, DOOR_BODY, FactionReputation, LEADER_SEAT,
-    PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike, SceneStrikes,
-    SeatInputs, ShootableMines, Sides, SpellCast, Targets, acting_body, attackable,
-    bashable_objects, body, body_with, bulk_of, faction_of, in_party, keyed_by, object_bodies,
-    object_bulk, object_middle, personal_space_of, placeable_bodies, played, sheet_of,
-    shootable_mine_bodies_with_rules, shot_targets, side_of, trap_shootable, trap_shot_box,
-    trap_shot_box_with_rules,
+    BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,
+    LEADER_SEAT, PLACEABLE_BODY, PartyLeader, Reached, Regard, SHOT, SceneHeld, SceneStrike,
+    SceneStrikes, SeatActions, SeatInputs, ShootableMines, Sides, SpellCast, Targets, acting_body,
+    attackable, bashable_objects, body, body_with, bulk_of, faction_of, in_party, keyed_by,
+    object_bodies, object_bulk, object_middle, personal_space_of, placeable_bodies, played,
+    sheet_of, shootable_mine_bodies_with_rules, shot_targets, side_of, trap_shootable,
+    trap_shot_box, trap_shot_box_with_rules,
 };
 
 pub(crate) fn write_fixed<T>(

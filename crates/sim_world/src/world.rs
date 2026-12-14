@@ -98,6 +98,23 @@ impl SeatInputs {
     }
 }
 
+/// Action-bar combat actions consumed by extracted pre-motion combat stages.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatAction {
+    PickStance {
+        whom: SimId,
+        set: u8,
+    },
+    Feat {
+        hand: u8,
+        line: crate::combat::bar::FeatLine,
+    },
+}
+
+/// Per-tick combat actions from seats, synced from `Inputs` at step start.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct SeatActions(pub Vec<(Seat, CombatAction)>);
+
 /// Thin conversation-participant view synced from `Talking` in `scene::hold`,
 /// so combat stages below `sim` can test scene participation without depending
 /// on `script::dialogue::Told`.

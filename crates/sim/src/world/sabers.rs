@@ -379,7 +379,7 @@ pub(super) fn sabers(
             styles: level.0.styles(),
             unlocks: level.0.style_unlocks(),
             input_ranges: &hooks.input_ranges,
-            components: Some(&mod_components),
+            components: Some(&*mod_components),
         },
     };
     step.pose();

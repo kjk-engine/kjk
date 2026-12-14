@@ -387,17 +387,17 @@ impl Hooks {
     }
 }
 
-/// Extracts the `held` input bits for `mod_index` from `extra`, shifted down
-/// to bit 0 so a mod never sees another mod's inputs.
-#[inline]
-pub fn mod_inputs_for(ranges: &[ModInputRange], mod_index: u32, extra: u64) -> u64 {
-    if extra == 0 || ranges.is_empty() {
-        return 0;
+pub use sim_world::hooks::{ComponentRowReader, MoveSite, mod_inputs_for};
+
+impl ComponentRowReader for crate::components::ModComponentTables {
+    fn collect_all_peers_rows<'a>(
+        &'a self,
+        mod_index: u32,
+        entity: SimId,
+        out: &mut Vec<CompRowRef<'a>>,
+    ) {
+        self.collect_rows_for_mod(mod_index, &[entity], true, out);
     }
-    ranges
-        .iter()
-        .find(|range| range.mod_index == mod_index)
-        .map_or(0, |range| range.extract(extra))
 }
 
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
@@ -456,158 +456,6 @@ pub trait ModHooks: Send + Sync {
     /// Native combat modes provided by this profile.
     fn combat_modes(&self) -> CombatModeRegistry {
         CombatModeRegistry::new()
-    }
-}
-
-/// The empty lightsaber move list, for a site that runs no hooks.
-static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
-
-static NO_STYLE_UNLOCKS: crate::combat::saber::styles::StyleUnlocks =
-    crate::combat::saber::styles::StyleUnlocks::new();
-
-/// What scales a character's lightsaber moves: the code hooks `hooks`,
-/// the level's mod styles `styles` (`Level::styles`), and feat-gated
-/// style unlocks (`Level::style_unlocks`).
-#[derive(Clone, Copy)]
-pub struct MoveSite<'a> {
-    pub hooks: &'a HookList<dyn SaberMove>,
-    pub styles: &'a [crate::combat::saber::styles::Bound],
-    pub unlocks: &'a crate::combat::saber::styles::StyleUnlocks,
-    pub input_ranges: &'a [ModInputRange],
-    pub components: Option<&'a crate::components::ModComponentTables>,
-}
-
-impl MoveSite<'static> {
-    /// A site that runs no hooks.
-    pub fn none() -> MoveSite<'static> {
-        MoveSite {
-            hooks: &NO_MOVE_HOOKS,
-            styles: &[],
-            unlocks: &NO_STYLE_UNLOCKS,
-            input_ranges: &[],
-            components: None,
-        }
-    }
-}
-
-impl MoveSite<'_> {
-    /// Whether nothing would scale a move. A site asks this first and does
-    /// nothing else when it is true.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.styles.is_empty() && self.unlocks.is_empty()
-    }
-
-    /// Evaluates move hooks and mod styles, including feat-gated style
-    /// multipliers whose unlock bit is set in `kit.unlock_mask`, all in strict
-    /// ascending [`HookKey`] order.
-    pub fn eval_for_kit(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-        kit: &crate::combat::saber::Kit,
-    ) -> Option<MoveMod> {
-        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, kit.unlock_mask)
-    }
-
-    /// What the hooks and the styles make of the move `saber_move` of the
-    /// character `id`, who fights in `style` and stands in stance set
-    /// `stance_set`. `extra` is the character's `Command::extra` bits; each
-    /// hook receives only its own mod's bits shifted down to bit 0.
-    pub fn eval(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-    ) -> Option<MoveMod> {
-        self.eval_with_unlock_mask(id, style, stance_set, saber_move, extra, 0)
-    }
-
-    fn eval_with_unlock_mask(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-        unlock_mask: u64,
-    ) -> Option<MoveMod> {
-        if self.hooks.is_empty() && self.styles.is_empty() && unlock_mask == 0 {
-            return None;
-        }
-        let base_actor = MoveActor {
-            id: id.0,
-            saber_move: saber_move.index(),
-            stance_set,
-            style: style.map_or(0, |style| style as u8),
-            inputs: 0,
-        };
-        let mut out = MoveMod::default();
-        let mut styles = self.styles.iter().peekable();
-        let mut unlocks = self.unlocks.entries().iter().enumerate().peekable();
-        let mut comp_rows = Vec::new();
-        let drain_before = |limit: Option<HookKey>,
-                            styles: &mut std::iter::Peekable<
-            std::slice::Iter<'_, crate::combat::saber::styles::Bound>,
-        >,
-                            unlocks: &mut std::iter::Peekable<
-            std::iter::Enumerate<std::slice::Iter<'_, crate::combat::saber::styles::StyleUnlock>>,
-        >,
-                            out: &mut MoveMod| {
-            loop {
-                let next_style = styles
-                    .peek()
-                    .filter(|s| limit.is_none_or(|k| s.key < k))
-                    .map(|s| s.key);
-                let next_unlock = unlocks
-                    .peek()
-                    .filter(|(_, u)| limit.is_none_or(|k| u.key < k))
-                    .map(|(_, u)| u.key);
-                match (next_style, next_unlock) {
-                    (Some(sk), Some(uk)) if sk <= uk => {
-                        let bound = styles.next().expect("peeked style");
-                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
-                        *out = out.bounded();
-                    }
-                    (Some(_), None) => {
-                        let bound = styles.next().expect("peeked style");
-                        bound.eval_with_unlock_mask(&base_actor, unlock_mask, out);
-                        *out = out.bounded();
-                    }
-                    (_, Some(_)) => {
-                        let (idx, _) = unlocks.next().expect("peeked unlock");
-                        if let Some(active) = style {
-                            self.unlocks.apply_entry(idx, active, unlock_mask, out);
-                            *out = out.bounded();
-                        }
-                    }
-                    (None, None) => break,
-                }
-            }
-        };
-        for (key, hook) in self.hooks.keyed() {
-            drain_before(Some(key), &mut styles, &mut unlocks, &mut out);
-            let actor = MoveActor {
-                inputs: mod_inputs_for(self.input_ranges, key.mod_index, extra),
-                ..base_actor
-            };
-            if let Some(tables) = self.components {
-                // SaberMove also runs in client prediction, so it sees only
-                // `all_peers` rows of its own mod.
-                tables.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
-            } else {
-                comp_rows.clear();
-            }
-            hook.eval_move_with_components(&actor, &comp_rows, &mut out);
-            out = out.bounded();
-        }
-        drain_before(None, &mut styles, &mut unlocks, &mut out);
-        (!out.is_plain()).then_some(out)
     }
 }
 
