@@ -1181,7 +1181,9 @@ mod classic_soak {
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
     use net::{NetTime, Peer};
+    #[cfg(feature = "wasm")]
     use record::{ModManifest, SolvedMod};
+    #[cfg(feature = "wasm")]
     use session::mod_hooks;
     use sim::TickRate;
     #[cfg(feature = "wasm")]

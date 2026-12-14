@@ -2980,7 +2980,8 @@ fn deduct_consumable_item(
                 }
                 Some(spell.cost())
             });
-            let remove_item = if let Some(mut item) = scripts.state.items.get_mut(&item_id) {
+            let remove_item = {
+                let mut item = scripts.state.items.get_mut(&item_id)?;
                 match cost {
                     Some(crate::inventory::Cost::Free) => false,
                     Some(crate::inventory::Cost::Charges(per_use)) => {
@@ -3011,8 +3012,6 @@ fn deduct_consumable_item(
                         }
                     }
                 }
-            } else {
-                return None;
             };
             if remove_item {
                 scripts.state.items.remove(&item_id);

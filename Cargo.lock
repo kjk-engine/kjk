@@ -290,6 +290,7 @@ dependencies = [
  "collision_odyssey",
  "combat_api",
  "combat_rtwp",
+ "combat_rtwp_types",
  "commands",
  "console",
  "edit",
@@ -8144,6 +8145,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "collision",
+ "combat_api",
  "mod_abi",
  "sim_core",
  "store",

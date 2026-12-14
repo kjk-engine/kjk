@@ -1594,8 +1594,7 @@ impl ModHooks for ProfileMods {
                     .mod_records
                     .iter()
                     .find(|record| record.id == id)
-                    .map(|record| record.version.clone())
-                    .unwrap_or_default();
+                    .map_or_else(String::new, |record| record.version.clone());
                 let mut description = combat_api::ModeDescription::new(id, version);
                 if let Some(spec) = self
                     .sim_modes
