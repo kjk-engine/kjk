@@ -508,6 +508,7 @@ impl Due {
     }
 
     /// What the use is of.
+    #[cfg(feature = "probes")]
     pub fn content(&self) -> Content {
         self.content
     }

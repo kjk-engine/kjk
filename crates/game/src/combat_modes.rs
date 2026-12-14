@@ -714,8 +714,7 @@ fn remote_droid_stim(
     let bit = crate::pad::bit(slot0);
     let held_in = if actions.held(slot0) { bit } else { 0 };
     let pressed_in = if actions.pressed(slot0) { bit } else { 0 };
-    let (held, _) =
-        crate::pad::gate_keys(if closed { 0 } else { bit }, &mut kept, held_in, pressed_in);
+    let (held, _) = crate::pad::gate_keys(closed.then_some(0), &mut kept, held_in, pressed_in);
     let is_remote = presented
         .as_ref()
         .zip(own.as_ref())

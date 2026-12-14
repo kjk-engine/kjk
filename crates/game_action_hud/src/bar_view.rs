@@ -376,6 +376,7 @@ pub fn mod_cast_step(
 /// `power_label`, running the same path as an action bar slot holding that
 /// power (`slot_use`). Returns `None` if `power_label` is not in `spells.2da`
 /// or `seat` has no living fighter body.
+#[cfg(feature = "probes")]
 pub fn mod_cast_use(
     snapshot: &Snapshot,
     seat: Seat,

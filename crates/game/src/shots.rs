@@ -214,7 +214,7 @@ pub fn fired_bolts(now: &Snapshot, me: SimId) -> Vec<Missile> {
 #[derive(Debug, Clone, Copy)]
 pub struct ReticleInput {
     pub ps: sim::motion::MotionState,
-    pub shooting: sim::combat::Shooting,
+    pub shooting: sim::combat::specials::Shooting,
     pub blaster: Blaster,
     pub now_ms: u64,
     pub fov: f32,
