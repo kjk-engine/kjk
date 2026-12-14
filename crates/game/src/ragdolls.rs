@@ -20,8 +20,8 @@ use std::sync::Arc;
 use asset_odyssey::model::ModelIr;
 use bevy::prelude::*;
 use collision::{Contents, UNIT};
-use ragdoll::{Frame, Material, Muscles, Side, SlicePlane, Solid, Template};
-use sim::combat::fighter::Outcome;
+use ragdoll::{Frame, Group, Material, Muscles, Side, SlicePlane, Solid, Template};
+use sim::combat::fighter::{Location, Outcome};
 use sim::combat::saber::Move;
 use sim::combat::{Delivery, Fighter};
 use sim::{SimId, Snapshot};
@@ -94,6 +94,16 @@ fn blow(weapon: Option<Delivery>) -> f32 {
 /// severed half is put ahead for being seen late (s).
 const PASS_MS: f64 = 250.0;
 const PASS_NEAR: f32 = 0.65;
+/// Maximum surface distance (m) from a vibroblade's swept pass to an arm, leg,
+/// or head solid when the sim hit landed on the torso or a different limb:
+/// only severs a limb/head that the blade genuinely crossed.
+const BLADE_LIMB_NEAR: f32 = 0.12;
+/// Edged melee (vibroblade/sword) dismemberment chance (%) in `Full` and
+/// `Classic` modes (arms, legs, and head only — never torso), plus a modest
+/// bonus on dramatic/multi-kills instead of a lightsaber-style 100% guarantee.
+const BLADE_CHANCE_FULL: u64 = 25;
+const BLADE_CHANCE_CLASSIC: u64 = 16;
+const BLADE_DRAMATIC_BONUS: u64 = 15;
 const AHEAD: f64 = 0.03;
 /// Minimum blade sweep speed (m/s) required for a genuine slashing cut.
 const MIN_SWING_SPEED: f32 = 1.15;
@@ -109,6 +119,7 @@ pub const KEPT_MS: f64 = PASS_MS + 100.0;
 #[derive(Debug, Clone, Copy)]
 struct SwingPass {
     ms: f64,
+    part: usize,
     point: Vec3,
     blade: Vec3,
     velocity: Vec3,
@@ -190,6 +201,7 @@ fn blade_to_solid(hilt: Vec3, tip: Vec3, solid: &Solid, place: Frame) -> (f32, V
 /// Extends snapshot blade tracking (`blade_fx::blade_segments`) across every
 /// solid of the victim's body, interpolating between the two snapshots around
 /// the closest pass for smooth, co-op-deterministic swing-plane reconstruction.
+#[allow(clippy::too_many_arguments)]
 fn find_swing_pass(
     history: &[Arc<Snapshot>],
     level: &sim::Level,
@@ -197,6 +209,10 @@ fn find_swing_pass(
     (template, places): (&Template, &[Frame]),
     hit_ms: f64,
     prefer_part: usize,
+    allowed_parts: Option<&[bool]>,
+    prefer_group: Option<Group>,
+    max_dist: f32,
+    other_group_max_dist: f32,
 ) -> Option<SwingPass> {
     // Collect striker's blade segments over `[hit_ms - PASS_MS, hit_ms + 30 ms]`, grouped by blade slot.
     let mut by_slot: BTreeMap<usize, Vec<(f64, Vec3, Vec3)>> = BTreeMap::new();
@@ -246,9 +262,16 @@ fn find_swing_pass(
                     continue;
                 }
                 for (pi, (part, &place)) in template.parts.iter().zip(places).enumerate() {
+                    if allowed_parts.is_some_and(|m| !m.get(pi).copied().unwrap_or(false)) {
+                        continue;
+                    }
+                    let limit = match prefer_group {
+                        Some(g) if part.group != g => other_group_max_dist,
+                        _ => max_dist,
+                    };
                     let (surf_dist, solid_pt, along) =
                         blade_to_solid(hilt, tip, &part.solid, place);
-                    if surf_dist > PASS_NEAR {
+                    if surf_dist > limit {
                         continue;
                     }
                     // Multi-snapshot chord velocity at `along` to eliminate single-frame jitter.
@@ -274,6 +297,7 @@ fn find_swing_pass(
                     let score = surf_dist + time_penalty + loc_penalty;
                     let candidate = SwingPass {
                         ms,
+                        part: pi,
                         point: solid_pt,
                         blade,
                         velocity: vel,
@@ -383,6 +407,323 @@ fn build_slice_plane(
     Some((SlicePlane::new(point, normal), blade_axis, swing_vel))
 }
 
+/// Which parts of `template` an edged melee weapon (vibroblade/sword) may
+/// sever:
+/// - Humanoids: ONLY arms, legs, and head (`Group::ArmLeft`, `ArmRight`,
+///   `LegLeft`, `LegRight`, `Head`) — NEVER `Group::Core` (pelvis, belly, chest).
+/// - Auto-fitted beasts/droids (`Template::auto`, all `Group::Core`): never
+///   root part `0`, and only peripheral appendages whose subtree carries at
+///   most 35% of total body mass.
+fn blade_severable_parts(template: &Template) -> Vec<bool> {
+    let n = template.parts.len();
+    let has_limb_groups = template.parts.iter().any(|p| p.group != Group::Core);
+    if has_limb_groups {
+        return template
+            .parts
+            .iter()
+            .map(|p| p.group != Group::Core)
+            .collect();
+    }
+    // `Template::auto`: accumulate subtree mass bottom-up (parts are parents-first).
+    let mut subtree_mass: Vec<f32> = template.parts.iter().map(|p| p.mass).collect();
+    for i in (0..n).rev() {
+        if let Some(p) = template.parts[i].parent {
+            subtree_mass[p] += subtree_mass[i];
+        }
+    }
+    (0..n).map(|i| i != 0 && subtree_mass[i] <= 0.35).collect()
+}
+
+/// Maps an explicit limb or head sim hit [`Location`] to an allowed part index
+/// for a vibroblade cut. Torso locations (`Chest`, `Back`, `Waist`, `ChestLeft`,
+/// `ChestRight`, `BackLeft`, `BackRight`, `None`) return `None` so torso hits
+/// only sever a limb if the swept blade actually crossed one within
+/// `BLADE_LIMB_NEAR`.
+fn blade_hit_part(template: &Template, location: Location, severable: &[bool]) -> Option<usize> {
+    let name = match location {
+        Location::Head => "head",
+        Location::ArmLeft => "upper arm left",
+        Location::ArmRight => "upper arm right",
+        Location::HandLeft => "forearm left",
+        Location::HandRight => "forearm right",
+        Location::LegLeft => "thigh left",
+        Location::LegRight => "thigh right",
+        Location::FootLeft => "shin left",
+        Location::FootRight => "shin right",
+        Location::None
+        | Location::Chest
+        | Location::Back
+        | Location::Waist
+        | Location::ChestLeft
+        | Location::BackLeft
+        | Location::ChestRight
+        | Location::BackRight => return None,
+    };
+    template
+        .parts
+        .iter()
+        .position(|p| p.name == name)
+        .filter(|&i| severable.get(i).copied().unwrap_or(false))
+}
+
+/// Promotes a foot hit up to its parent shin so low vibroblade leg cuts sever
+/// cleanly across the lower leg rather than clipping only a boot tip.
+fn blade_primary_part(template: &Template, part: usize, severable: &[bool]) -> usize {
+    if matches!(template.parts[part].name, "foot left" | "foot right")
+        && let Some(parent) = template.parts[part].parent
+        && severable.get(parent).copied().unwrap_or(false)
+    {
+        return parent;
+    }
+    part
+}
+
+/// Builds a part mask covering `root_part` and all of its severable descendants
+/// (strictly excluding `Group::Core` torso and all other limbs).
+fn part_subtree_mask(template: &Template, root_part: usize, severable: &[bool]) -> Vec<bool> {
+    let n = template.parts.len();
+    let mut mask = vec![false; n];
+    for (i, slot) in mask.iter_mut().enumerate() {
+        if !severable.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let mut cur = Some(i);
+        while let Some(idx) = cur {
+            if idx == root_part {
+                *slot = true;
+                break;
+            }
+            cur = template.parts[idx].parent;
+        }
+    }
+    mask
+}
+
+/// World-space proximal joint anchor, distal bone axis, bone length, and
+/// conservative cross-sectional radius of `part` at `place`.
+fn blade_part_frame(part: &ragdoll::Part, place: Frame) -> Option<(Vec3, Vec3, f32, f32)> {
+    let prox = part
+        .joint
+        .map_or(place.translation, |j| place.point(j.on_child.translation));
+    let (dist, radius) = match part.solid {
+        Solid::Capsule {
+            ends: [a, b],
+            radius,
+        } => {
+            let wa = place.point(a);
+            let wb = place.point(b);
+            let far = if wa.distance_squared(prox) >= wb.distance_squared(prox) {
+                wa
+            } else {
+                wb
+            };
+            let dir = (far - prox)
+                .try_normalize()
+                .or_else(|| (wb - wa).try_normalize())
+                .unwrap_or(Vec3::Z);
+            (far + dir * radius, radius)
+        }
+        Solid::Cuboid { centre, turn, half } => {
+            let wc = place.point(centre);
+            let dir = (wc - prox).try_normalize().unwrap_or(Vec3::Z);
+            let ext = ((place.rotation * turn).inverse() * dir).abs().dot(half);
+            (wc + dir * ext, half.max_element())
+        }
+    };
+    let bone_vec = dist - prox;
+    let bone_len = bone_vec.length();
+    if bone_len < 0.08 {
+        return None;
+    }
+    Some((prox, bone_vec / bone_len, bone_len, radius))
+}
+
+/// Thickness-aware check that a vibroblade cut plane `(point, normal)` clears
+/// `prox` across the full cross-section of radius `1.5 * radius`, so a tilted
+/// plane cannot cross back into the torso/shoulder/hip weight seam and create
+/// a gap between the mesh cut rim and the flat wound cap.
+fn blade_joint_clears(
+    prox: Vec3,
+    bone_axis: Vec3,
+    radius: f32,
+    point: Vec3,
+    normal: Vec3,
+    is_head: bool,
+) -> bool {
+    let align = normal.dot(bone_axis);
+    if is_head {
+        align >= 0.85 && (point - prox).dot(normal) >= 0.010
+    } else {
+        if align < 0.55 {
+            return false;
+        }
+        let sin_tilt = (1.0 - align * align).max(0.0).sqrt();
+        let needed = radius * 1.5 * sin_tilt + 0.015;
+        (point - prox).dot(normal) >= needed
+    }
+}
+
+/// Rebuilds a world-space [`SlicePlane`] for a deferred vibroblade cut from
+/// its target-local `(local_pt, local_n)` and the target part's live frame,
+/// re-verifying proximal joint clearance so a moving limb never gets cut by a
+/// stale world plane.
+fn resolve_blade_local_plane(
+    template: &Template,
+    live_places: &[Frame],
+    target: usize,
+    local_pt: Vec3,
+    local_n: Vec3,
+) -> Option<SlicePlane> {
+    let part = template.parts.get(target)?;
+    let place = *live_places.get(target)?;
+    let (prox, bone_axis, _, radius) = blade_part_frame(part, place)?;
+    let point = place.point(local_pt);
+    let normal = (place.rotation * local_n).try_normalize()?;
+    if !blade_joint_clears(
+        prox,
+        bone_axis,
+        radius,
+        point,
+        normal,
+        part.group == Group::Head,
+    ) {
+        return None;
+    }
+    Some(SlicePlane::new(point, normal))
+}
+
+/// Builds a limb/head-scoped [`SlicePlane`] for a vibroblade (`Edge::Blade`)
+/// cut through `target_part` so ONLY the targeted arm, leg, or head severs
+/// cleanly while the torso (`Group::Core`) and every other limb stay intact.
+fn build_blade_slice_plane(
+    template: &Template,
+    places: &[Frame],
+    pass: Option<SwingPass>,
+    target_part: usize,
+    part_mask: &[bool],
+    way: Vec3,
+    (id, tick): (SimId, u64),
+) -> Option<(SlicePlane, Vec3, Vec3)> {
+    let part = template.parts.get(target_part)?;
+    let place = *places.get(target_part)?;
+    let (prox, bone_axis, bone_len, radius) = blade_part_frame(part, place)?;
+
+    let (swing_normal, blade_axis, swing_vel) = match pass {
+        Some(p) => {
+            if p.speed < MIN_SWING_SPEED {
+                return None;
+            }
+            let vel_dir = p.velocity / p.speed;
+            let cross = p.blade.cross(vel_dir);
+            if cross.length() < MIN_SLASH_CROSS {
+                // Pure stab/thrust along blade axis — do not dismember.
+                return None;
+            }
+            let mut n = cross.normalize();
+            if n.dot(bone_axis) < 0.0 {
+                n = -n;
+            }
+            (Some(n), p.blade, p.velocity)
+        }
+        None => {
+            let side = way.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X);
+            let blade = way.try_normalize().unwrap_or(Vec3::Y);
+            (None, blade, side * 5.0)
+        }
+    };
+
+    let is_head = part.group == Group::Head;
+    let point = if is_head {
+        // Slice cleanly just above `head_g` (integrated head) or `headhook`
+        // (hung head) so the entire head severs intact and the chest stays `-`.
+        prox + bone_axis * (0.015f32.min(bone_len * 0.15))
+    } else {
+        let t_raw = pass.map_or(0.42, |p| (p.point - prox).dot(bone_axis) / bone_len);
+        let t = t_raw.clamp(0.26, 0.62);
+        prox + bone_axis * (t * bone_len)
+    };
+
+    let mut normal = match swing_normal {
+        Some(sn) => {
+            let min_align = if is_head { 0.85 } else { 0.55 };
+            if sn.dot(bone_axis) >= min_align {
+                sn
+            } else {
+                let w_swing = if is_head { 0.25 } else { 0.45 };
+                (bone_axis * 0.85 + sn * w_swing).normalize()
+            }
+        }
+        None => {
+            let roll = crate::view_rng::mix64(
+                u64::from(id.0)
+                    .wrapping_mul(crate::view_rng::GOLDEN_64)
+                    .wrapping_add(tick),
+            );
+            let tilt_scale = if is_head { 0.14 } else { 0.22 };
+            let tilt = (((roll & 0xff) as f32 / 255.0) - 0.5) * 2.0 * tilt_scale;
+            let perp = bone_axis
+                .cross(way.try_normalize().unwrap_or(Vec3::Y))
+                .try_normalize()
+                .unwrap_or_else(|| bone_axis.any_orthonormal_vector());
+            (bone_axis + perp * tilt).normalize()
+        }
+    };
+
+    // Enforce thickness-aware proximal joint clearance; if a steep tilt would
+    // graze the shoulder/hip/neck seam, progressively straighten toward
+    // `bone_axis` until the full limb cross-section clears `prox`.
+    if !blade_joint_clears(prox, bone_axis, radius, point, normal, is_head) {
+        let raw_n = normal;
+        let mut straightened = bone_axis;
+        for step in 1..=8 {
+            let w = step as f32 / 8.0;
+            let cand = raw_n.lerp(bone_axis, w).normalize_or_zero();
+            if cand.length_squared() > 0.5
+                && blade_joint_clears(prox, bone_axis, radius, point, cand, is_head)
+            {
+                straightened = cand;
+                break;
+            }
+        }
+        normal = straightened;
+        if !blade_joint_clears(prox, bone_axis, radius, point, normal, is_head) {
+            return None;
+        }
+    }
+
+    // Anti-sliver guard across the scoped subtree: ensure enough distal limb/head
+    // solid lies on `Side::Pos`.
+    let mut d_max = f32::MIN;
+    for (pi, (p_item, &p_place)) in template.parts.iter().zip(places).enumerate() {
+        if !part_mask.get(pi).copied().unwrap_or(false) {
+            continue;
+        }
+        match p_item.solid {
+            Solid::Capsule {
+                ends: [a, b],
+                radius,
+            } => {
+                for end in [a, b] {
+                    let d = (p_place.point(end) - point).dot(normal);
+                    d_max = d_max.max(d + radius);
+                }
+            }
+            Solid::Cuboid { centre, turn, half } => {
+                for corner in 0..8 {
+                    let s = |bit: i32| if corner & bit == 0 { -1.0 } else { 1.0 };
+                    let q = p_place.point(centre + turn * (Vec3::new(s(1), s(2), s(4)) * half));
+                    d_max = d_max.max((q - point).dot(normal));
+                }
+            }
+        }
+    }
+    if d_max < MIN_HALF_EXTENT {
+        return None;
+    }
+
+    Some((SlicePlane::new(point, normal), blade_axis, swing_vel))
+}
+
 /// Checks whether the striker's current attack move/animation is a thrust/stab.
 fn is_stab_attack(striker: Option<&sim::EntityState>) -> bool {
     let Some(f) = striker.and_then(|e| e.fighter) else {
@@ -448,6 +789,11 @@ struct PendingSlice {
     blade_axis: Vec3,
     swing_vel: Vec3,
     edge: severing::Edge,
+    part_mask: Option<Vec<bool>>,
+    /// For deferred vibroblade cuts: `(target_part, local_point, local_normal)`
+    /// in `places[target_part]`'s frame so the cut plane tracks the moving limb
+    /// when it fires up to `DEFER_MAX_MS` later.
+    blade_local: Option<(usize, Vec3, Vec3)>,
     striker: Option<SimId>,
     hit_tick: u64,
     own_player: bool,
@@ -907,37 +1253,78 @@ impl Ragdolls {
                 }
             } else if let Some(fall) = self.falls.get_mut(&d.id) {
                 // Check if a deferred blade-crossing slice is now ready to fire.
-                let fire = fall.pending_slice.as_ref().is_some_and(|p| {
-                    ms >= p.deadline_ms
-                        || newest.is_some_and(|s| {
-                            p.striker
-                                .and_then(|st| cast::entity(s, st))
-                                .is_some_and(|st_ent| {
-                                    let objects = sim::Instances::in_snapshot(level, s);
-                                    crate::blade_fx::blade_segments(
-                                        st_ent,
-                                        (&objects, s.time_ms),
-                                        level,
-                                    )
-                                    .into_iter()
-                                    .any(|(_, hilt, tip)| {
-                                        let h = hilt * UNIT;
-                                        let t = tip * UNIT;
-                                        let dh = p.plane.signed_distance(h);
-                                        let dt = p.plane.signed_distance(t);
-                                        (dh * dt <= 0.0 || dh.abs().min(dt.abs()) < 0.14)
-                                            && h.lerp(t, 0.5).distance(p.plane.point) < 0.85
-                                    })
-                                })
-                        })
+                let live_places = fall
+                    .pending_slice
+                    .as_ref()
+                    .and_then(|_| self.world.places(fall.id));
+                let live_plane = fall.pending_slice.as_ref().map(|p| {
+                    if let (Some((target, lp, ln)), Some(w)) =
+                        (p.blade_local, live_places.as_deref())
+                    {
+                        resolve_blade_local_plane(&fall.doll.template, w, target, lp, ln)
+                            .unwrap_or(p.plane)
+                    } else {
+                        p.plane
+                    }
                 });
-                if fire && let Some(slice) = fall.pending_slice.take() {
-                    let pre_pose = self
-                        .world
-                        .places(fall.id)
-                        .map(|w| pose_from_world_parts(&fall.doll, fall.root, &w))
-                        .unwrap_or_else(|| d.pose.clone());
-                    ready_slices.push((d.id, slice, pre_pose, 0.0));
+                let fire =
+                    fall.pending_slice
+                        .as_ref()
+                        .zip(live_plane)
+                        .is_some_and(|(p, check_plane)| {
+                            ms >= p.deadline_ms
+                                || newest.is_some_and(|s| {
+                                    p.striker.and_then(|st| cast::entity(s, st)).is_some_and(
+                                        |st_ent| {
+                                            let objects = sim::Instances::in_snapshot(level, s);
+                                            crate::blade_fx::blade_segments(
+                                                st_ent,
+                                                (&objects, s.time_ms),
+                                                level,
+                                            )
+                                            .into_iter()
+                                            .any(
+                                                |(_, hilt, tip)| {
+                                                    let h = hilt * UNIT;
+                                                    let t = tip * UNIT;
+                                                    let dh = check_plane.signed_distance(h);
+                                                    let dt = check_plane.signed_distance(t);
+                                                    (dh * dt <= 0.0
+                                                        || dh.abs().min(dt.abs()) < 0.14)
+                                                        && h.lerp(t, 0.5)
+                                                            .distance(check_plane.point)
+                                                            < 0.85
+                                                },
+                                            )
+                                        },
+                                    )
+                                })
+                        });
+                if fire && let Some(mut slice) = fall.pending_slice.take() {
+                    let valid = if let Some((target, lp, ln)) = slice.blade_local {
+                        if let Some(w) = live_places.as_deref()
+                            && let Some(rebuilt) =
+                                resolve_blade_local_plane(&fall.doll.template, w, target, lp, ln)
+                        {
+                            slice.plane = rebuilt;
+                            true
+                        } else {
+                            debug!(
+                                victim = d.id.0,
+                                "deferred blade cut dropped: moved limb failed joint clearance"
+                            );
+                            false
+                        }
+                    } else {
+                        true
+                    };
+                    if valid {
+                        let pre_pose = live_places
+                            .as_deref()
+                            .map(|w| pose_from_world_parts(&fall.doll, fall.root, w))
+                            .unwrap_or_else(|| d.pose.clone());
+                        ready_slices.push((d.id, slice, pre_pose, 0.0));
+                    }
                 }
             }
 
@@ -970,13 +1357,15 @@ impl Ragdolls {
             let Some(fall) = self.falls.get_mut(&victim) else {
                 continue;
             };
-            let Some(res) = self.world.slice(
+            let Some(res) = self.world.slice_parts(
                 fall.id,
                 slice.plane,
                 slice.blade_axis,
                 slice.swing_vel,
                 ahead,
+                slice.part_mask.as_deref(),
             ) else {
+                debug!(victim = victim.0, edge = ?slice.edge, "slice_parts returned None");
                 continue;
             };
             if res.separated_pelvis_from_chest {
@@ -1001,6 +1390,7 @@ impl Ragdolls {
                     cut_root: fall.root,
                     cut_pose,
                     slice_result: res,
+                    part_mask: slice.part_mask,
                     post_body_frames: Vec::new(),
                     post_rider_frames: Vec::new(),
                     floor_z: fall.root.translation.z,
@@ -1122,9 +1512,11 @@ impl Ragdolls {
             cast::sheet(striker, &sim::Instances::in_snapshot(level, newest))
         });
         let Some(edge) = severing::edge(hit, sheet.as_ref()) else {
+            debug!(victim = d.id.0, weapon = ?hit.weapon, "cut skipped: no cutting edge");
             return StrikeCut::None;
         };
         if is_stab_attack(striker) {
+            debug!(victim = d.id.0, edge = ?edge, "cut skipped: stab attack");
             return StrikeCut::None;
         }
 
@@ -1133,29 +1525,134 @@ impl Ragdolls {
             .by
             .and_then(|st| self.last_cut_by.get(&st))
             .is_some_and(|&prev| ms - prev <= 280.0);
+        let blade_bonus = if dramatic || multi_kill {
+            BLADE_DRAMATIC_BONUS
+        } else {
+            0
+        };
         let should_cut = match self.dismember_mode {
             DismemberMode::Off => false,
             DismemberMode::Full => match edge {
                 severing::Edge::Saber => true,
                 severing::Edge::Blade => {
-                    dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 50
+                    severing::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_FULL + blade_bonus
                 }
             },
-            DismemberMode::Classic => {
-                dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 33
-            }
+            DismemberMode::Classic => match edge {
+                severing::Edge::Saber => {
+                    dramatic || multi_kill || severing::roll_percent(d.id, hit.tick, 1) < 33
+                }
+                severing::Edge::Blade => {
+                    severing::roll_percent(d.id, hit.tick, 1) < BLADE_CHANCE_CLASSIC + blade_bonus
+                }
+            },
         };
         if !should_cut {
+            debug!(victim = d.id.0, edge = ?edge, "cut skipped: chance roll");
             return StrikeCut::None;
         }
 
-        let pass = hit
-            .by
-            .and_then(|by| find_swing_pass(history, level, by, (template, places), hit_ms, part));
-        let Some((plane, blade_axis, swing_vel)) =
-            build_slice_plane(template, places, pass, part, way, (d.id, hit.tick))
-        else {
-            return StrikeCut::None;
+        let (pass, plane, blade_axis, swing_vel, part_mask, blade_local) = match edge {
+            severing::Edge::Saber => {
+                let pass = hit.by.and_then(|by| {
+                    find_swing_pass(
+                        history,
+                        level,
+                        by,
+                        (template, places),
+                        hit_ms,
+                        part,
+                        None,
+                        None,
+                        PASS_NEAR,
+                        PASS_NEAR,
+                    )
+                });
+                let Some((plane, blade_axis, swing_vel)) =
+                    build_slice_plane(template, places, pass, part, way, (d.id, hit.tick))
+                else {
+                    return StrikeCut::None;
+                };
+                (pass, plane, blade_axis, swing_vel, None, None)
+            }
+            severing::Edge::Blade => {
+                let severable = blade_severable_parts(template);
+                if !severable.iter().any(|&b| b) {
+                    debug!(
+                        victim = d.id.0,
+                        "blade cut skipped: no severable limb/head parts"
+                    );
+                    return StrikeCut::None;
+                }
+                let hit_limb = blade_hit_part(template, hit.location, &severable);
+                let prefer_group = hit_limb.map(|hl| template.parts[hl].group);
+                let max_dist = if hit_limb.is_some() {
+                    PASS_NEAR
+                } else {
+                    BLADE_LIMB_NEAR
+                };
+                let prefer = hit_limb.unwrap_or(part);
+                let pass = hit.by.and_then(|by| {
+                    find_swing_pass(
+                        history,
+                        level,
+                        by,
+                        (template, places),
+                        hit_ms,
+                        prefer,
+                        Some(&severable),
+                        prefer_group,
+                        max_dist,
+                        BLADE_LIMB_NEAR,
+                    )
+                });
+                let Some(raw_target) = pass.map(|p| p.part).or(hit_limb) else {
+                    debug!(
+                        victim = d.id.0,
+                        location = ?hit.location,
+                        "blade cut skipped: torso hit without limb/head pass"
+                    );
+                    return StrikeCut::None;
+                };
+                let target = blade_primary_part(template, raw_target, &severable);
+                let mask = part_subtree_mask(template, target, &severable);
+                let Some((plane, blade_axis, swing_vel)) = build_blade_slice_plane(
+                    template,
+                    places,
+                    pass,
+                    target,
+                    &mask,
+                    way,
+                    (d.id, hit.tick),
+                ) else {
+                    debug!(
+                        victim = d.id.0,
+                        location = ?hit.location,
+                        target = template.parts[target].name,
+                        has_pass = pass.is_some(),
+                        "blade cut skipped: build_blade_slice_plane returned None"
+                    );
+                    return StrikeCut::None;
+                };
+                let inv_target = places[target].inverse();
+                let local_pt = inv_target.point(plane.point);
+                let local_n = (inv_target.rotation * plane.normal).normalize_or_zero();
+                debug!(
+                    victim = d.id.0,
+                    location = ?hit.location,
+                    target = template.parts[target].name,
+                    has_pass = pass.is_some(),
+                    "blade cut queued"
+                );
+                (
+                    pass,
+                    plane,
+                    blade_axis,
+                    swing_vel,
+                    Some(mask),
+                    Some((target, local_pt, local_n)),
+                )
+            }
         };
 
         let own_player = hit.by.is_some() && hit.by == self.own_player;
@@ -1164,6 +1661,8 @@ impl Ragdolls {
             blade_axis,
             swing_vel,
             edge,
+            part_mask,
+            blade_local,
             striker: hit.by,
             hit_tick: hit.tick,
             own_player,
@@ -1300,4 +1799,296 @@ pub(crate) fn pose_from_world_parts(doll: &Doll, root: Frame, places: &[Frame]) 
     model_space(&doll.rest, |index, above, rest_local| {
         overrides[index].map_or(rest_local, |model| above.inverse().then(model))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_humanoid_template() -> Template {
+        let raw: &[(&str, Option<usize>, [f32; 3])] = &[
+            ("pelvis_g", None, [0.0, 0.0, 0.95]),
+            ("torso_g", Some(0), [0.0, 0.0, 1.08]),
+            ("torsoupr_g", Some(1), [0.0, 0.0, 1.36]),
+            ("neck_g", Some(2), [0.0, 0.0, 1.48]),
+            ("head_g", Some(3), [0.0, 0.0, 1.54]),
+            ("lbicep_g", Some(2), [-0.20, 0.0, 1.38]),
+            ("lforearm_g", Some(5), [-0.24, 0.0, 1.10]),
+            ("lhand_g", Some(6), [-0.25, 0.0, 0.85]),
+            ("rbicep_g", Some(2), [0.20, 0.0, 1.38]),
+            ("rforearm_g", Some(8), [0.24, 0.0, 1.10]),
+            ("rhand_g", Some(9), [0.25, 0.0, 0.85]),
+            ("lthigh_g", Some(0), [-0.11, 0.0, 0.92]),
+            ("lshin_g", Some(11), [-0.11, 0.0, 0.50]),
+            ("lfoot_g", Some(12), [-0.11, 0.0, 0.08]),
+            ("rthigh_g", Some(0), [0.11, 0.0, 0.92]),
+            ("rshin_g", Some(14), [0.11, 0.0, 0.50]),
+            ("rfoot_g", Some(15), [0.11, 0.0, 0.08]),
+        ];
+        let nodes: Vec<ragdoll::Node> = raw
+            .iter()
+            .map(|&(name, parent, pos)| ragdoll::Node {
+                name: name.into(),
+                parent,
+                rest: Frame::new(Vec3::from_array(pos), Quat::IDENTITY),
+            })
+            .collect();
+        let skel = ragdoll::Skeleton {
+            nodes: &nodes,
+            skin: &[],
+        };
+        Template::fit(&ragdoll::humanoid::PLAN, &skel).expect("humanoid template fits")
+    }
+
+    #[test]
+    fn vibroblade_excludes_torso_and_targets_arms_legs_head_only() {
+        let template = Arc::new(test_humanoid_template());
+        let places: Vec<Frame> = template.parts.iter().map(|p| p.rest).collect();
+        let severable = blade_severable_parts(&template);
+
+        // Core parts (pelvis, belly, chest) are NEVER severable by vibroblade.
+        for (i, part) in template.parts.iter().enumerate() {
+            assert_eq!(
+                severable[i],
+                part.group != Group::Core,
+                "part '{}' ({:?}) severable mismatch",
+                part.name,
+                part.group
+            );
+        }
+
+        // Torso hit locations (including chest/back sides) map to None so they
+        // only dismember when a swept blade genuinely crosses a limb/head.
+        for torso_loc in [
+            Location::None,
+            Location::Chest,
+            Location::Back,
+            Location::Waist,
+            Location::ChestLeft,
+            Location::ChestRight,
+            Location::BackLeft,
+            Location::BackRight,
+        ] {
+            assert_eq!(
+                blade_hit_part(&template, torso_loc, &severable),
+                None,
+                "torso location {torso_loc:?} must not map to a vibroblade cut part"
+            );
+        }
+
+        // Every arm, leg, and head location builds a valid limb-scoped cut that
+        // severs ONLY that limb/head while keeping torso 100% intact.
+        for limb_loc in [
+            Location::Head,
+            Location::ArmLeft,
+            Location::ArmRight,
+            Location::HandLeft,
+            Location::HandRight,
+            Location::LegLeft,
+            Location::LegRight,
+            Location::FootLeft,
+            Location::FootRight,
+        ] {
+            let raw_target = blade_hit_part(&template, limb_loc, &severable)
+                .unwrap_or_else(|| panic!("{limb_loc:?} should map to a limb/head part"));
+            let target = blade_primary_part(&template, raw_target, &severable);
+            let mask = part_subtree_mask(&template, target, &severable);
+            let (plane, blade_axis, swing_vel) = build_blade_slice_plane(
+                &template,
+                &places,
+                None,
+                target,
+                &mask,
+                Vec3::Y,
+                (SimId(42), 100),
+            )
+            .unwrap_or_else(|| panic!("{limb_loc:?}: build_blade_slice_plane must succeed"));
+
+            let mut world = ragdoll::World::new();
+            let id = world.spawn(template.clone(), &places, Vec3::ZERO, false);
+            let res = world
+                .slice_parts(id, plane, blade_axis, swing_vel, 0.0, Some(&mask))
+                .unwrap_or_else(|| panic!("{limb_loc:?}: World::slice_parts must succeed"));
+            assert!(
+                !res.separated_pelvis_from_chest,
+                "{limb_loc:?}: torso must never separate"
+            );
+            for (i, part) in template.parts.iter().enumerate() {
+                if part.group == Group::Core {
+                    assert_eq!(
+                        res.part_split[i],
+                        ragdoll::PartSplit::Neg,
+                        "{limb_loc:?}: core part '{}' must stay intact",
+                        part.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn vibroblade_steep_swing_pass_clears_joint_with_thickness() {
+        let template = test_humanoid_template();
+        let places: Vec<Frame> = template.parts.iter().map(|p| p.rest).collect();
+        let severable = blade_severable_parts(&template);
+
+        for (name, lean_cos) in [
+            ("upper arm left", 0.50f32),
+            ("upper arm left", 0.55f32),
+            ("thigh right", 0.55f32),
+            ("head", 0.72f32),
+            ("head", 0.85f32),
+        ] {
+            let target = template
+                .parts
+                .iter()
+                .position(|p| p.name == name)
+                .expect("part exists");
+            let mask = part_subtree_mask(&template, target, &severable);
+            let (prox, bone_axis, bone_len, radius) =
+                blade_part_frame(&template.parts[target], places[target]).expect("frame");
+            let perp = bone_axis.any_orthonormal_vector();
+            let sin_a = (1.0 - lean_cos * lean_cos).max(0.0).sqrt();
+            let desired_normal = (bone_axis * lean_cos + perp * sin_a).normalize();
+            let blade = desired_normal.any_orthonormal_vector();
+            let velocity = desired_normal.cross(blade).normalize() * 5.0;
+            let pass = SwingPass {
+                ms: 100.0,
+                part: target,
+                // Worst case: pass right near proximal end (`t = 0.26` clamp).
+                point: prox + bone_axis * (bone_len * 0.20),
+                blade,
+                velocity,
+                speed: 5.0,
+            };
+            let (plane, _, _) = build_blade_slice_plane(
+                &template,
+                &places,
+                Some(pass),
+                target,
+                &mask,
+                Vec3::Y,
+                (SimId(7), 200),
+            )
+            .unwrap_or_else(|| panic!("{name} (cos={lean_cos}): plane must build"));
+            assert!(
+                blade_joint_clears(
+                    prox,
+                    bone_axis,
+                    radius,
+                    plane.point,
+                    plane.normal,
+                    template.parts[target].group == Group::Head,
+                ),
+                "{name} (cos={lean_cos}): plane must clear proximal joint including limb thickness"
+            );
+        }
+    }
+
+    #[test]
+    fn vibroblade_deferred_local_plane_tracks_moved_limb() {
+        let template = Arc::new(test_humanoid_template());
+        let places: Vec<Frame> = template.parts.iter().map(|p| p.rest).collect();
+        let severable = blade_severable_parts(&template);
+        let target = template
+            .parts
+            .iter()
+            .position(|p| p.name == "upper arm left")
+            .expect("upper arm left");
+        let mask = part_subtree_mask(&template, target, &severable);
+        let (plane, blade_axis, swing_vel) = build_blade_slice_plane(
+            &template,
+            &places,
+            None,
+            target,
+            &mask,
+            Vec3::Y,
+            (SimId(9), 300),
+        )
+        .expect("initial plane");
+        let inv = places[target].inverse();
+        let local_pt = inv.point(plane.point);
+        let local_n = (inv.rotation * plane.normal).normalize();
+
+        // Simulate 150 ms of knockback + spin so the whole body & arm moved far
+        // from the original strike-time world plane.
+        let delta = Frame::new(Vec3::new(0.45, -0.35, 0.15), Quat::from_rotation_z(0.65));
+        let moved_places: Vec<Frame> = places.iter().map(|&f| delta.then(f)).collect();
+
+        let rebuilt =
+            resolve_blade_local_plane(&template, &moved_places, target, local_pt, local_n)
+                .expect("resolved local plane must remain valid after limb moves");
+        let mut world = ragdoll::World::new();
+        let id = world.spawn(template.clone(), &moved_places, Vec3::ZERO, false);
+        let res = world
+            .slice_parts(id, rebuilt, blade_axis, swing_vel, 0.0, Some(&mask))
+            .expect("moved limb must still sever cleanly");
+        assert!(!res.separated_pelvis_from_chest);
+        assert_ne!(
+            res.part_split[target],
+            ragdoll::PartSplit::Neg,
+            "moved target arm must sever cleanly"
+        );
+    }
+
+    #[test]
+    fn vibroblade_auto_template_excludes_root_and_heavy_subtrees() {
+        // Synthetic Template::auto creature: heavy core (node 0), heavy thorax
+        // child (node 1, >35% mass), and two light outer limbs (nodes 2 & 3).
+        let nodes = vec![
+            ragdoll::Node {
+                name: "root".into(),
+                parent: None,
+                rest: Frame::new(Vec3::new(0.0, 0.0, 0.8), Quat::IDENTITY),
+            },
+            ragdoll::Node {
+                name: "thorax".into(),
+                parent: Some(0),
+                rest: Frame::new(Vec3::new(0.0, 0.5, 0.9), Quat::IDENTITY),
+            },
+            ragdoll::Node {
+                name: "claw_l".into(),
+                parent: Some(1),
+                rest: Frame::new(Vec3::new(-0.4, 0.6, 0.7), Quat::IDENTITY),
+            },
+            ragdoll::Node {
+                name: "tail".into(),
+                parent: Some(0),
+                rest: Frame::new(Vec3::new(0.0, -0.5, 0.7), Quat::IDENTITY),
+            },
+        ];
+        let mut skin = Vec::new();
+        let add_box = |skin: &mut Vec<ragdoll::Vertex>, node: usize, c: Vec3, r: f32| {
+            for dx in [-1.0f32, 0.0, 1.0] {
+                for dy in [-1.0f32, 1.0] {
+                    for dz in [-1.0f32, 0.0, 1.0] {
+                        skin.push(ragdoll::Vertex::rigid(c + Vec3::new(dx, dy, dz) * r, node));
+                    }
+                }
+            }
+        };
+        add_box(&mut skin, 0, Vec3::new(0.0, 0.0, 0.8), 0.30);
+        add_box(&mut skin, 1, Vec3::new(0.0, 0.5, 0.9), 0.28);
+        add_box(&mut skin, 2, Vec3::new(-0.4, 0.6, 0.7), 0.11);
+        add_box(&mut skin, 3, Vec3::new(0.0, -0.5, 0.7), 0.11);
+
+        let skel = ragdoll::Skeleton {
+            nodes: &nodes,
+            skin: &skin,
+        };
+        let tmpl = Template::auto(&skel, Material::Flesh).expect("auto template");
+        let sev = blade_severable_parts(&tmpl);
+        assert!(!sev[0], "auto root part 0 must never be severable");
+        for (i, part) in tmpl.parts.iter().enumerate() {
+            if i == 0 {
+                assert!(!sev[i]);
+            } else if part.mass > 0.35 {
+                assert!(!sev[i], "heavy non-root part {i} must not be severable");
+            }
+        }
+        assert!(
+            sev.iter().any(|&b| b),
+            "light peripheral appendages on Template::auto should remain severable"
+        );
+    }
 }
