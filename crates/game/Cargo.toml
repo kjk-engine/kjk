@@ -130,16 +130,24 @@ dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
 fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
-# the game alone. `launcher`'s own `probes` turns it on.
+# the game alone. `launcher`'s own `probes` turns it on. It also turns on
+# the probes of the layers that only the approved tests run (`audio`,
+# `bink` through `movie`, `loose`, `vfs`). The tests' build of the game then
+# has the same features as `kjk`'s, and `cargo test -p approved_tests -p
+# launcher` reuses `kjk`'s build instead of compiling the game again.
 probes = [
+    "audio/probes",
     "collision/probes",
     "collision_odyssey/probes",
+    "loose/probes",
+    "movie/probes",
     "net/probes",
     "ragdoll/probes",
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
     "ui/probes",
+    "vfs/probes",
 ]
 
 [lints]
