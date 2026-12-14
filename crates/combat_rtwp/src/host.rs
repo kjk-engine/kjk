@@ -418,11 +418,13 @@ impl<'a> Host<'a> {
                     host.emit_sim_cmd(
                         *mod_index,
                         ValidatedSimCmd::UseConsumable(mod_abi::sim_v7::SimCmdUseConsumable {
+                            kind: mod_abi::sim_v7::sim_cmd::USE_CONSUMABLE,
+                            flags: 0,
                             actor,
                             target,
                             item_id,
                             spell_row,
-                            flags: 0,
+                            pad: 0,
                         }),
                     )
                 }

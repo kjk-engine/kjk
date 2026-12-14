@@ -36,9 +36,9 @@ use sim_world::classic_bridge::{
     MAX_TEMP_SHIELD_POINTS, delivery_to_u8, u8_to_delivery, weapon_reach_m,
 };
 use sim_world::combat::blows;
-use sim_world::combat::damage::{FriendlyFire, PreResolved, Relation, Source};
+use sim_world::combat::damage::{FriendlyFire, Outcome, PreResolved, Relation, Source};
 use sim_world::combat::effects::{self, ALL_SAVES, Lasting, MOD_ROUND_SPELL, Modifies};
-use sim_world::combat::fighter::{Life, Outcome};
+use sim_world::combat::fighter::Life;
 use sim_world::combat::force as sim_force;
 use sim_world::combat::gear;
 use sim_world::combat::idle::{Acting, ActingOrigin};
