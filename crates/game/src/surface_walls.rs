@@ -42,6 +42,17 @@
 //! # their direction takes a small `turn`.
 //! hex = true
 //! turn = 1.0
+//! # How many repeats of the picture a hexagon is across (default 1).
+//! hex_size = 1.0
+//! # Optional: a large picture, many metres to a repeat, that lays a cliff's
+//! # big joints, ledges and stains over the rock. Its colour is light and
+//! # dark around a mean of 0.5, which scales the rock's colour by up to
+//! # `macro_colour` (default 0.6); its normal's tilt adds to the rock's by
+//! # `macro_relief` (default 1). Packed like `picture` and `pbr`, the same
+//! # size.
+//! macro_picture = "rock/cliff_macro.png"
+//! macro_pbr = "rock/cliff_macro_pbr.png"
+//! macro_tile_m = 10.0
 //! ```
 //!
 //! Only the first rock of the file is drawn for now.
@@ -86,6 +97,18 @@ struct RockToml {
     variation: f32,
     #[serde(default = "default_hex")]
     hex: bool,
+    #[serde(default = "default_hex_size")]
+    hex_size: f32,
+    #[serde(default)]
+    macro_picture: Option<String>,
+    #[serde(default)]
+    macro_pbr: Option<String>,
+    #[serde(default = "default_macro_tile")]
+    macro_tile_m: f32,
+    #[serde(default = "default_macro_colour")]
+    macro_colour: f32,
+    #[serde(default = "default_macro_relief")]
+    macro_relief: f32,
     #[serde(default = "default_turn")]
     turn: f32,
 }
@@ -95,6 +118,22 @@ fn default_hex() -> bool {
 }
 
 fn default_turn() -> f32 {
+    1.0
+}
+
+fn default_hex_size() -> f32 {
+    1.0
+}
+
+fn default_macro_tile() -> f32 {
+    10.0
+}
+
+fn default_macro_colour() -> f32 {
+    0.6
+}
+
+fn default_macro_relief() -> f32 {
     1.0
 }
 
@@ -126,6 +165,14 @@ pub struct Rock {
     pub hex: bool,
     /// How far a hexagon may turn, from 0 (not at all) to 1 (any angle).
     pub turn: f32,
+    /// How many repeats of the picture a hexagon is across.
+    pub hex_size: f32,
+    /// The large picture laid over the rock, and its pbr picture.
+    pub macro_picture: Option<PathBuf>,
+    pub macro_pbr: Option<PathBuf>,
+    pub macro_tile_m: f32,
+    pub macro_colour: f32,
+    pub macro_relief: f32,
 }
 
 /// The file of rock materials.
@@ -169,6 +216,12 @@ impl Materials {
                     variation: r.variation.clamp(0.0, 1.0),
                     hex: r.hex,
                     turn: r.turn.clamp(0.0, 1.0),
+                    hex_size: r.hex_size.clamp(0.1, 4.0),
+                    macro_picture: r.macro_picture.as_deref().map(|p| folder.join(p)),
+                    macro_pbr: r.macro_pbr.as_deref().map(|p| folder.join(p)),
+                    macro_tile_m: r.macro_tile_m.clamp(1.0, 200.0),
+                    macro_colour: r.macro_colour.clamp(0.0, 1.0),
+                    macro_relief: r.macro_relief.clamp(0.0, 4.0),
                     name: r.name,
                 })
             })
@@ -183,6 +236,8 @@ impl Materials {
 /// The rock an area draws: its material and its pictures.
 pub struct AreaWalls {
     pub rock: Rock,
+    /// Whether the rock has its large picture (the second surface).
+    pub has_macro: bool,
     pub surfaces: Surfaces,
 }
 
@@ -208,8 +263,15 @@ impl AreaWalls {
         };
         let colour = read(&rock.picture)?;
         let pbr = read(&rock.pbr)?;
+        let big = match (&rock.macro_picture, &rock.macro_pbr) {
+            (Some(c), Some(p)) => Some((read(c)?, read(p)?)),
+            _ => None,
+        };
         let size = colour.width();
-        for p in [&colour, &pbr] {
+        for p in [&colour, &pbr]
+            .into_iter()
+            .chain(big.iter().flat_map(|(c, p)| [c, p]))
+        {
             if p.width() != size || p.height() != size {
                 return Err(format!(
                     "rock `{}`: its pictures must be square and the same size",
@@ -218,14 +280,33 @@ impl AreaWalls {
             }
         }
         let mips = size.max(1).ilog2() + 1;
+        let layers = if big.is_some() { 2 } else { 1 };
+        let (big_colour, big_pbr) = big.map_or((None, None), |(c, p)| (Some(c), Some(p)));
         Ok(Some(AreaWalls {
             rock: rock.clone(),
+            has_macro: layers == 2,
             surfaces: Surfaces {
                 size,
                 mips,
-                layers: 1,
-                colour: crate::ground::with_mips(vec![Some(colour)], size, mips, [128; 4]),
-                pbr: crate::ground::with_mips(vec![Some(pbr)], size, mips, [128, 128, 224, 255]),
+                layers,
+                colour: crate::ground::with_mips(
+                    [Some(colour), big_colour]
+                        .into_iter()
+                        .take(layers as usize)
+                        .collect(),
+                    size,
+                    mips,
+                    [128; 4],
+                ),
+                pbr: crate::ground::with_mips(
+                    [Some(pbr), big_pbr]
+                        .into_iter()
+                        .take(layers as usize)
+                        .collect(),
+                    size,
+                    mips,
+                    [128, 128, 224, 255],
+                ),
             },
         }))
     }
@@ -253,6 +334,13 @@ impl AreaWalls {
             ..GroundParams::default()
         };
         params.tiles[0] = 1.0 / self.rock.tile_m;
+        params.tiles[1] = 1.0 / self.rock.macro_tile_m;
+        params.wall_macro = Vec4::new(
+            if self.has_macro { 1.0 } else { 0.0 },
+            self.rock.macro_colour,
+            self.rock.macro_relief,
+            self.rock.hex_size,
+        );
         params
     }
 }

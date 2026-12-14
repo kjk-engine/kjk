@@ -506,7 +506,11 @@ fn fog_colour_now() -> vec3<f32> {
 // first surface is projected from the world's three axes in place of the
 // mask's layers, y how sharply the three projections part, z how much
 // their heights decide where one gives way to another, w how far each hex
-// tile may turn (`wall_hex`; under 0 without hex tiling).
+// tile may turn (`wall_hex`; under 0 without hex tiling). wall_macro: x 1
+// when a large picture (the second surface, `tiles.y` repeats a metre) lies
+// over the rock, y how much its light and dark scale the colour, z how much
+// its tilt adds to the normal, w how many of the rock's repeats its hex
+// tiles are across.
 struct GroundParams {
     bounds: vec4<f32>,
     info: vec4<f32>,
@@ -519,6 +523,7 @@ struct GroundParams {
     cover_levels: vec4<f32>,
     cover_look: vec4<f32>,
     wall: vec4<f32>,
+    wall_macro: vec4<f32>,
 }
 // Where the view ray met the ground's relief (`ground_parallax`): game X
 // and Y, its height in metres over the face (under it for the surfaces'
@@ -675,50 +680,30 @@ fn ground_surface(world: vec3<f32>, lit: f32, bias: f32, face: vec3<f32>, eye: v
     out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
 }
-// A rock wall's surface at `world` (`surface_walls.rs`): the first
-// surface's picture projected along the world's three axes, each seen
-// straight on, so the face's own UVs never stretch it. The projections
+// A rock wall's surface at `world` (`surface_walls.rs`): the rock's
+// picture (the first surface) projected along the world's three axes, each
+// seen straight on, so the face's own UVs never stretch it. The projections
 // part by the face's slope, sharpened by `wall.y`, and where two meet the
-// one whose rock stands higher there wins (`wall.z`). Each projection's
-// UVs are turned so its normal map points the way the face does.
+// one whose rock stands higher wins (`wall.z`). A second, large picture
+// (`wall_macro`), many metres to a repeat, lays the cliff's big joints,
+// ledges and stains over the rock: its light and dark scale the colour and
+// its tilt adds to the normal.
 fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
-    let t = ground.tiles.x;
-    let p = world * t;
     let sharp = exp2(bias);
-    let dx = dpdx(p) * sharp;
-    let dy = dpdy(p) * sharp;
+    let dx = dpdx(world) * sharp;
+    let dy = dpdy(world) * sharp;
     let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
-    let uv_x = vec2<f32>(-s.x * p.z, -p.y);
-    let uv_y = vec2<f32>(p.x, s.y * p.z);
-    let uv_z = vec2<f32>(s.z * p.x, -p.y);
-    let gx = array<vec2<f32>, 2>(vec2<f32>(-s.x * dx.z, -dx.y), vec2<f32>(-s.x * dy.z, -dy.y));
-    let gy = array<vec2<f32>, 2>(vec2<f32>(dx.x, s.y * dx.z), vec2<f32>(dy.x, s.y * dy.z));
-    let gz = array<vec2<f32>, 2>(vec2<f32>(s.z * dx.x, -dx.y), vec2<f32>(s.z * dy.x, -dy.y));
-    let tx = wall_hex(uv_x, gx[0], gx[1]);
-    let ty = wall_hex(uv_y + vec2<f32>(0.37, 0.71), gy[0], gy[1]);
-    let tz = wall_hex(uv_z + vec2<f32>(0.53, 0.19), gz[0], gz[1]);
-    let cx = tx.colour;
-    let cy = ty.colour;
-    let cz = tz.colour;
-    let px = tx.pbr;
-    let py = ty.pbr;
-    let pz = tz.pbr;
-    var w = pow(abs(face), vec3<f32>(ground.wall.y));
-    w *= exp2(ground.wall.z * vec3<f32>(cx.a, cy.a, cz.a));
-    w /= max(w.x + w.y + w.z, 1.0e-5);
-    var out = GroundPixel(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0);
-    out.colour = cx.rgb * w.x + cy.rgb * w.y + cz.rgb * w.z;
-    out.roughness = px.b * w.x + py.b * w.y + pz.b * w.z;
-    out.occlusion = px.a * w.x + py.a * w.y + pz.a * w.z;
-    // Each normal map's tilt, carried into Bevy space by its projection,
-    // added to the face's own normal.
-    let nx = wall_tangent_normal(px);
-    let ny = wall_tangent_normal(py);
-    let nz = wall_tangent_normal(pz);
-    let bent_x = vec3<f32>(s.x * nx.z, nx.y, -s.x * nx.x) - vec3<f32>(s.x, 0.0, 0.0) * nx.z;
-    let bent_y = vec3<f32>(ny.x, s.y * ny.z, -s.y * ny.y) - vec3<f32>(0.0, s.y, 0.0) * ny.z;
-    let bent_z = vec3<f32>(s.z * nz.x, nz.y, s.z * nz.z) - vec3<f32>(0.0, 0.0, s.z) * nz.z;
-    wall_hit_normal = normalize(face + bent_x * w.x + bent_y * w.y + bent_z * w.z);
+    let slope = pow(abs(face), vec3<f32>(ground.wall.y));
+    let rock = wall_layer(world, dx, dy, s, slope, 0, ground.tiles.x, ground.wall_macro.w, ground.wall.w);
+    var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
+    var bent = rock.bent;
+    if ground.wall_macro.x > 0.5 {
+        let big = wall_layer(world, dx, dy, s, slope, 1, ground.tiles.y, 1.0, 0.1 * ground.wall.w);
+        out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, ground.wall_macro.y);
+        out.occlusion *= mix(1.0, big.occlusion, ground.wall_macro.y);
+        bent += big.bent * ground.wall_macro.z;
+    }
+    wall_hit_normal = normalize(face + bent);
     // Over tens of metres the colour and the roughness wander, so the
     // repeats do not line up far away.
     let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
@@ -729,25 +714,60 @@ fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>) -> GroundPixel {
     out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
     return out;
 }
+// One picture of a rock wall projected along the three axes: its colour,
+// roughness, occlusion, and its normal map's tilt in Bevy space.
+struct WallLayer {
+    colour: vec3<f32>,
+    roughness: f32,
+    occlusion: f32,
+    bent: vec3<f32>,
+}
+// Picture `layer` at `tile` repeats a metre, projected along the world's
+// three axes with weights `slope`, each projection hex tiled with hexagons
+// `hex` repeats across that turn up to `turn` of a full turn. Each
+// projection's UVs are turned so its normal map points the way the face
+// does.
+fn wall_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, s: vec3<f32>, slope: vec3<f32>, layer: i32, tile: f32, hex: f32, turn: f32) -> WallLayer {
+    let p = world * tile;
+    let dx = wdx * tile;
+    let dy = wdy * tile;
+    let tx = wall_hex(vec2<f32>(-s.x * p.z, -p.y), vec2<f32>(-s.x * dx.z, -dx.y), vec2<f32>(-s.x * dy.z, -dy.y), layer, hex, turn);
+    let ty = wall_hex(vec2<f32>(p.x, s.y * p.z) + vec2<f32>(0.37, 0.71), vec2<f32>(dx.x, s.y * dx.z), vec2<f32>(dy.x, s.y * dy.z), layer, hex, turn);
+    let tz = wall_hex(vec2<f32>(s.z * p.x, -p.y) + vec2<f32>(0.53, 0.19), vec2<f32>(s.z * dx.x, -dx.y), vec2<f32>(s.z * dy.x, -dy.y), layer, hex, turn);
+    var w = slope * exp2(ground.wall.z * vec3<f32>(tx.colour.a, ty.colour.a, tz.colour.a));
+    w /= max(w.x + w.y + w.z, 1.0e-5);
+    var out: WallLayer;
+    out.colour = tx.colour.rgb * w.x + ty.colour.rgb * w.y + tz.colour.rgb * w.z;
+    out.roughness = tx.pbr.b * w.x + ty.pbr.b * w.y + tz.pbr.b * w.z;
+    out.occlusion = tx.pbr.a * w.x + ty.pbr.a * w.y + tz.pbr.a * w.z;
+    let nx = wall_tangent_normal(tx.pbr);
+    let ny = wall_tangent_normal(ty.pbr);
+    let nz = wall_tangent_normal(tz.pbr);
+    let bent_x = vec3<f32>(0.0, nx.y, -s.x * nx.x);
+    let bent_y = vec3<f32>(ny.x, 0.0, -s.y * ny.y);
+    let bent_z = vec3<f32>(s.z * nz.x, nz.y, 0.0);
+    out.bent = bent_x * w.x + bent_y * w.y + bent_z * w.z;
+    return out;
+}
 // A rock picture's colour and pbr texels at one place.
 struct WallTexel {
     colour: vec4<f32>,
     pbr: vec4<f32>,
 }
-// The rock's picture at `uv` with hex tiling (Mikkelsen, "Practical
-// Real-Time Hex-Tiling", JCGT 2022), so its repeats do not line up: the
-// picture is cut into hexagons a little under a third of a repeat across,
-// each shifted and turned by its own random amount (up to `wall.w` of a
-// full turn), and where hexagons meet, the rock standing higher wins. The
-// normal map's tilt is turned back with its hexagon. `wall.w` under 0
-// samples the picture plainly.
-fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> WallTexel {
-    if ground.wall.w < 0.0 {
+// Picture `layer` at `uv` with hex tiling (Mikkelsen, "Practical Real-Time
+// Hex-Tiling", JCGT 2022), so its repeats do not line up: the picture is
+// cut into hexagons `hex` repeats apart, each shifted and turned by its own
+// random amount (up to `turn` of a full turn), and where hexagons meet, the
+// rock standing higher wins. The normal map's tilt is turned back with its
+// hexagon. `turn` under 0 samples the picture plainly.
+fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: i32, hex: f32, turn: f32) -> WallTexel {
+    if turn < 0.0 {
         return WallTexel(
-            textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, 0, ddx, ddy),
-            textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, 0, ddx, ddy));
+            textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy),
+            textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy));
     }
-    let g = uv * 3.4641016;
+    let k = 1.0 / max(hex, 0.05);
+    let g = uv * k;
     let skewed = vec2<f32>(g.x, -0.57735027 * g.x + 1.15470054 * g.y);
     let base = floor(skewed);
     var f = vec3<f32>(fract(skewed), 0.0);
@@ -761,13 +781,13 @@ fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> WallTexel {
     var heights = vec3<f32>(0.0);
     for (var i = 0; i < 3; i++) {
         let v = verts[i];
-        let centre = vec2<f32>(v.x, 0.5 * v.x + 0.8660254 * v.y) / 3.4641016;
+        let centre = vec2<f32>(v.x, 0.5 * v.x + 0.8660254 * v.y) / k;
         var angle = abs(v.x * v.y) + abs(v.x + v.y) + 3.14159265;
         angle = angle - 6.2831853 * floor(angle / 6.2831853);
         if angle > 3.14159265 {
             angle -= 6.2831853;
         }
-        angle *= ground.wall.w;
+        angle *= turn;
         let cs = cos(angle);
         let sn = sin(angle);
         let shift = fract(sin(vec2<f32>(dot(v, vec2<f32>(127.1, 311.7)), dot(v, vec2<f32>(269.5, 183.3)))) * 43758.5453);
@@ -775,8 +795,8 @@ fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> WallTexel {
         let st = vec2<f32>(q.x * cs + q.y * sn, -q.x * sn + q.y * cs) + centre + shift;
         let dx1 = vec2<f32>(ddx.x * cs + ddx.y * sn, -ddx.x * sn + ddx.y * cs);
         let dy1 = vec2<f32>(ddy.x * cs + ddy.y * sn, -ddy.x * sn + ddy.y * cs);
-        colours[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, st, 0, dx1, dy1);
-        var p = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, st, 0, dx1, dy1);
+        colours[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, st, layer, dx1, dy1);
+        var p = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, st, layer, dx1, dy1);
         let n = p.rg * 2.0 - 1.0;
         p = vec4<f32>(vec2<f32>(cs * n.x - sn * n.y, sn * n.x + cs * n.y) * 0.5 + 0.5, p.ba);
         pbrs[i] = p;

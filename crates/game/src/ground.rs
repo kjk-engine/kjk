@@ -934,6 +934,11 @@ pub struct GroundParams {
     /// one gives way to another, w how far each hex tile may turn (under 0
     /// without hex tiling). All 0 on floors.
     pub wall: Vec4,
+    /// A rock wall's large picture (the second surface, `tiles.y` repeats a
+    /// metre): x 1 when it has one, y how much its light and dark scale the
+    /// colour, z how much its tilt adds to the normal; w how many of the
+    /// rock's repeats its hex tiles are across. All 0 on floors.
+    pub wall_macro: Vec4,
 }
 
 /// How the floors the ground takes over are drawn.
