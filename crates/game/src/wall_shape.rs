@@ -8,7 +8,7 @@
 //! The wall is only ever pushed in, never out, so the paths, the walkmesh
 //! and what stops a character stay where they were. Where a rock wall
 //! meets any other room face (the floor, a wall of another texture) it
-//! does not move, and the push fades in over `FADE_M` from that face, so
+//! does not move, and the push fades in over `FOOT_M` from that face, so
 //! no gap opens between the wall and what it meets. That holds too where
 //! KOTOR's wall goes on below the floor, which it often does: the floor's
 //! edge would otherwise stand in the air in front of the moved wall.
@@ -24,8 +24,13 @@ use std::collections::HashMap;
 
 use bevy::math::{Mat4, Vec3};
 
-/// Over how many metres from a corner that stays put the push fades in.
+/// The size of the cells that sort the faces a wall stays on, in metres:
+/// no fade reaches farther.
 const FADE_M: f32 = 1.0;
+/// Over how many metres from another face the push fades in. A longer fade
+/// left a smooth band at the foot of every wall, which read as a plinth the
+/// rock stood on, not as rock running into the floor.
+const FOOT_M: f32 = 0.3;
 /// Corners closer than this, in metres, are the same corner.
 const WELD_M: f32 = 0.005;
 /// How much the beds rise per metre along the game's X and Y.
@@ -158,7 +163,7 @@ impl AreaShape {
 
     /// How far from 0 to 1 the push has faded in at `p`.
     fn fade(&self, p: Vec3) -> f32 {
-        let t = (self.pinned.nearest(p) / FADE_M).clamp(0.0, 1.0);
+        let t = (self.pinned.nearest(p) / FOOT_M).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
 
