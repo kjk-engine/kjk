@@ -3240,6 +3240,29 @@ pub(super) fn items_combat_provider(
         .map(|spec| spec.mod_index)
 }
 
+/// Input tag for fixed 14-byte `use_consumable` payloads sent to WASM `kjk_on_action`.
+const WASM_USE_CONSUMABLE_TAG: u16 = 14;
+/// Flag bit marking a combat consumable used from the inventory screen.
+const WASM_USE_CONSUMABLE_FREE: u8 = 1 << 0;
+/// Byte length of the fixed `use_consumable` payload sent to WASM `kjk_on_action`.
+const WASM_USE_CONSUMABLE_LEN: usize = 14;
+
+/// Encodes a non-plot, non-mine `Action::UseItem` into the fixed 14-byte
+/// `Action::Mod` payload expected by WASM `items.combat` mods (`kjk_on_action`).
+fn translate_wasm_use_item(mod_index: u16, kind: u8, who: u32, item: u32, target: u32) -> Action {
+    let mut payload = [0u8; WASM_USE_CONSUMABLE_LEN];
+    payload[0] = kind;
+    payload[1] = WASM_USE_CONSUMABLE_FREE;
+    payload[2..6].copy_from_slice(&target.to_le_bytes());
+    payload[6..10].copy_from_slice(&item.to_le_bytes());
+    payload[10..14].copy_from_slice(&who.to_le_bytes());
+    Action::Mod {
+        mod_index,
+        tag: WASM_USE_CONSUMABLE_TAG,
+        payload: payload.to_vec(),
+    }
+}
+
 /// Returns the consumable category (`consumable_kind`) for a non-plot,
 /// non-mine combat consumable item, or `None` when the engine should handle
 /// the item use directly.
@@ -3908,19 +3931,25 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                 }
                 Action::UseItem { who, item, target } => {
                     if let Some(mod_index) = items_provider
-                        && combat_api::is_builtin_index(mod_index)
                         && let Some(kind) = combat_use_item_kind(level, &scripts.state, *item)
                     {
-                        let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
-                        builtin_acts.push(ClassicInputAction::UseItem(ClassicUseItem {
-                            seat: *seat,
-                            mod_index,
-                            kind,
-                            actor: *who,
-                            item_id: *item,
-                            target: *target,
-                            mod_inputs: hooks.mod_inputs(u32::from(mod_index), extra),
-                        }));
+                        if combat_api::is_builtin_index(mod_index) {
+                            let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                            builtin_acts.push(ClassicInputAction::UseItem(ClassicUseItem {
+                                seat: *seat,
+                                mod_index,
+                                kind,
+                                actor: *who,
+                                item_id: *item,
+                                target: *target,
+                                mod_inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+                            }));
+                        } else if has_wasm_action {
+                            wasm_acts.push((
+                                *seat,
+                                translate_wasm_use_item(mod_index, kind, *who, *item, *target),
+                            ));
+                        }
                     }
                 }
                 _ => {}
@@ -4256,19 +4285,28 @@ pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action
                 }
                 Action::UseItem { who, item, target } => {
                     if let Some(mod_index) = items_provider
-                        && combat_api::is_builtin_index(mod_index)
                         && let Some(kind) = combat_use_item_kind(level, &scripts.state, *item)
                     {
-                        let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
-                        builtin_acts.push(ClassicInputAction::UseItem(ClassicUseItem {
-                            seat: *seat,
-                            mod_index,
-                            kind,
-                            actor: *who,
-                            item_id: *item,
-                            target: *target,
-                            mod_inputs: hooks.mod_inputs(u32::from(mod_index), extra),
-                        }));
+                        if combat_api::is_builtin_index(mod_index) {
+                            let extra = inputs.get(*seat).map_or(0, |cmd| cmd.extra);
+                            builtin_acts.push(ClassicInputAction::UseItem(ClassicUseItem {
+                                seat: *seat,
+                                mod_index,
+                                kind,
+                                actor: *who,
+                                item_id: *item,
+                                target: *target,
+                                mod_inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+                            }));
+                        } else if has_wasm_action
+                            && !hooks.pause_actions.is_empty()
+                            && hooks.action_passes_break(mod_index, WASM_USE_CONSUMABLE_TAG)
+                        {
+                            wasm_acts.push((
+                                *seat,
+                                translate_wasm_use_item(mod_index, kind, *who, *item, *target),
+                            ));
+                        }
                     }
                 }
                 _ => {}
