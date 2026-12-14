@@ -180,34 +180,39 @@ fn target_changed_and_menu_used_pauses() {
     assert!(failed.is_empty(), "failed cases: {failed:?}");
 }
 
-/// Both Classic packages declare the two inputs and the two settings, with
-/// K1's defaults. The sim module's own defaults match them.
+/// The built-in Classic mode declares the two inputs and the two settings, with
+/// K1's defaults. The mode's own defaults match them.
 #[test]
 fn both_packages_declare_the_pauses() {
-    for root in [tsl_mod_root(), k1_mod_root()] {
-        let manifest = ModManifest::from_file(&root.join("mod.toml")).expect("manifest");
-        for (id, tag) in [
-            ("target_changed", TAG_TARGET_CHANGED),
-            ("menu_used", TAG_MENU_USED),
-        ] {
-            let input = (manifest.inputs.iter())
-                .find(|i| i.id == id)
-                .unwrap_or_else(|| panic!("{} has no input {id}", root.display()));
-            assert!(
-                matches!(input.kind, record::ModInputKind::Action { tag: t, .. } if t == tag),
-                "{id}: {:?}",
-                input.kind
-            );
-        }
-        for (key, on) in [
-            ("autopause_target_changed", true),
-            ("autopause_menu_used", false),
-        ] {
-            let setting = (manifest.settings.iter())
-                .find(|s| s.key == key)
-                .unwrap_or_else(|| panic!("{} has no setting {key}", root.display()));
-            assert_eq!(setting.default, record::ModSettingValue::Bool(on), "{key}");
-        }
+    use combat_api::{CombatMode, ModeInputKind, ModeSettingKind};
+
+    let desc = combat_rtwp::ClassicMode::default().description();
+    for (id, tag) in [
+        ("target_changed", TAG_TARGET_CHANGED),
+        ("menu_used", TAG_MENU_USED),
+    ] {
+        let input = (desc.inputs.iter())
+            .find(|i| i.input_id == id)
+            .unwrap_or_else(|| panic!("ClassicMode has no input {id}"));
+        assert!(
+            matches!(input.kind, ModeInputKind::Action { tag: t, .. } if t == tag),
+            "{id}: {:?}",
+            input.kind
+        );
+    }
+    for (key, on) in [
+        ("autopause_target_changed", true),
+        ("autopause_menu_used", false),
+    ] {
+        let setting = (desc.settings.iter())
+            .find(|s| s.key == key)
+            .unwrap_or_else(|| panic!("ClassicMode has no setting {key}"));
+        assert_eq!(setting.kind, ModeSettingKind::Bool, "{key}");
+        assert_eq!(
+            setting.default,
+            sim_core::hooks::SimSettingValue::Bool(on),
+            "{key}"
+        );
     }
 }
 

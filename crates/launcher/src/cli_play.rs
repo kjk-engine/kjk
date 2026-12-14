@@ -100,6 +100,10 @@ pub(crate) struct PlayArgs {
     /// Academy's) or `advanced` (kjk's Advanced rules; docs/SABER-RULES.md)
     #[arg(long, value_parser = parse_saber_rules)]
     saber_rules: Option<sim::combat::saber::SaberRules>,
+    /// The combat mode this run starts in, over the setting: `classic`, `ja`,
+    /// `advanced`, or a registered combat mode id
+    #[arg(long)]
+    combat_mode: Option<String>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -347,6 +351,7 @@ pub(crate) fn run(
         seat,
         aim,
         saber_rules,
+        combat_mode,
     } = args;
     let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
@@ -373,6 +378,27 @@ pub(crate) fn run(
     let stage = stage.unwrap_or_else(|| "course".to_string());
     if let Some(rules) = saber_rules {
         kjk_game::settings::hold_saber_rules(rules);
+    }
+    if let Some(requested) = combat_mode {
+        let modes = crate::builtin_combat_modes();
+        let resolved = if requested.eq_ignore_ascii_case("classic") {
+            let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(
+                profile.as_deref(),
+                &modes,
+            ) else {
+                eprintln!(
+                    "--combat-mode classic: this build has no built-in Classic combat mode and no profile mode provides it"
+                );
+                return ExitCode::from(2);
+            };
+            mode
+        } else if requested.eq_ignore_ascii_case("ja") || requested.eq_ignore_ascii_case("advanced")
+        {
+            requested.to_ascii_lowercase()
+        } else {
+            requested
+        };
+        kjk_game::settings::hold_combat_mode(resolved);
     }
     if walk {
         kjk_game::walk::hold();

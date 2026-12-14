@@ -798,16 +798,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
             let game = Game::from_key(&options.game).ok_or("use k1 or tsl")?;
             let goals = parse(&options.route)?;
             let (anims, _) = crate::stage::anims(discovery);
-            let installer = if options.hybrid {
-                let path = format!("profiles/classic-{}.toml", options.game);
-                let profile = kjk_game::profile::LoadedProfile::from_file(Path::new(&path))
-                    .map_err(|error| format!("--hybrid: {path}: {error}"))?;
-                Installer::open_with_profile(discovery, game, Arc::new(anims), true, Some(&profile))?
-                    .with_combat_modes(crate::builtin_combat_modes())
-            } else {
-                Installer::new(discovery, game, Arc::new(anims))?
-                    .with_combat_modes(crate::builtin_combat_modes())
-            };
+            let installer = Installer::new(discovery, game, Arc::new(anims))?
+                .with_combat_modes(crate::builtin_combat_modes());
             let kept = kept_base_items(installer.base_resolver()?)?;
             let build = options
                 .build

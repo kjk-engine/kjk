@@ -56,26 +56,22 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> SimId {
 }
 
 /// Manifest parsing of `[components.<name>].lifetime` (`entity`, `area`, `game`)
-/// and verification of both Classic KOTOR packages.
+/// and verification of the built-in Classic KOTOR mode's component lifetimes.
 #[test]
 fn manifest_component_lifetimes_parse_and_classic_packages_declare_them() {
-    let ws = approved_tests::workspace();
-    for rel in [
-        "mods/kotor-classic-rtwp/mod.toml",
-        "mods/kotor-classic-rtwp-k1/mod.toml",
-    ] {
-        let m = ModManifest::from_file(&ws.join(rel)).expect("classic manifest parses");
-        let lt = |id: &str| {
-            m.components
-                .iter()
-                .find(|c| c.id == id)
-                .map(|c| c.lifetime)
-                .unwrap_or_else(|| panic!("{rel} missing component {id}"))
-        };
-        assert_eq!(lt("rtwp_actor"), ModComponentLifetime::Entity, "{rel}");
-        assert_eq!(lt("rtwp_hud_sync"), ModComponentLifetime::Entity, "{rel}");
-        assert_eq!(lt("rtwp_party"), ModComponentLifetime::Area, "{rel}");
-    }
+    use combat_api::{CombatMode, ComponentLifetime};
+
+    let desc = combat_rtwp::ClassicMode::default().description();
+    let lt = |id: &str| {
+        desc.components
+            .iter()
+            .find(|c| c.component_id == id)
+            .map(|c| c.lifetime)
+            .unwrap_or_else(|| panic!("ClassicMode missing component {id}"))
+    };
+    assert_eq!(lt("rtwp_actor"), ComponentLifetime::Entity);
+    assert_eq!(lt("rtwp_hud_sync"), ComponentLifetime::Entity);
+    assert_eq!(lt("rtwp_party"), ComponentLifetime::Area);
 
     let ok_toml = r#"
 [mod]
@@ -817,49 +813,10 @@ mod wasm_tests {
     /// nor delayed (5s door delay), because `rtwp_party` has `lifetime = "area"`.
     #[test]
     fn enemy_sighted_after_area_change_is_neither_skipped_nor_delayed() {
-        let k1_root = k1_mod_root();
-        let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&k1_root.join("mod.toml")).expect("k1 manifest"),
-            root: k1_root.clone(),
-            profile_index: None,
-        }];
-        let indices = record::sim_mod_indices(&solved);
-        let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-        let components =
-            mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-        let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-        let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-        let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(k1_root.join("rules/rtwp.toml")).expect("rules"),
-            MOD_ID,
-        )
-        .expect("apply rules");
-        let compiled: Arc<dyn ModHooks> = Arc::new(
-            mod_hooks::hooks_of_full(
-                &book,
-                &modules,
-                &|_, _| None,
-                [0xF9; 32],
-                &inputs,
-                &components,
-            )
-            .expect("hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-        );
-
-        let classic_modes = {
-            let mut b = sim::CombatModeRegistry::builder();
-            let _ = b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
-                Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-            });
-            b.build()
-        };
-        let level_a = area_level("area_a", false, true, Some(compiled.clone()))
-            .with_combat_modes(classic_modes.clone());
-        let level_b =
-            area_level("area_b", false, true, Some(compiled)).with_combat_modes(classic_modes);
+        let classic_modes = classic_mock::classic_registry();
+        let level_a =
+            area_level("area_a", false, true, None).with_combat_modes(classic_modes.clone());
+        let level_b = area_level("area_b", false, true, None).with_combat_modes(classic_modes);
         let mut world = SimWorld::new(WorldConfig::one_seat(), level_a).expect("world A");
         let pc = seat_body_in(&world.snapshot(), Seat(0));
 

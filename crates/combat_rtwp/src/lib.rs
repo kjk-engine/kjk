@@ -483,7 +483,7 @@ impl Rules {
 ///
 /// Carries the mode's rule numbers with no process-global or thread-local
 /// state so multiple worlds can run in the same process.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ClassicMode {
     rules: Rules,
 }

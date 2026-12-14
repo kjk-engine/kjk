@@ -261,8 +261,7 @@ pub(crate) enum Verb {
         /// Network conditions between host and guest under `--coop`
         #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
         coop_netem: String,
-        /// Play with the Classic KOTOR combat mod loaded
-        /// (`profiles/classic-GAME.toml`). The player's party fights every
+        /// Play with the built-in Classic KOTOR combat mode. The player's party fights every
         /// other fight in classic real time with pause and the rest in the
         /// action combat, and a few fights switch mode halfway through
         /// (`playthrough::hybrid`). Checkpoints are kept under

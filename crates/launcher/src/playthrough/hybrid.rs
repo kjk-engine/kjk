@@ -1,5 +1,5 @@
-//! `--hybrid`: a route played with the Classic KOTOR combat mod loaded
-//! (`profiles/classic-GAME.toml`), the party's fights alternating between
+//! `--hybrid`: a route played with the built-in Classic KOTOR combat mode,
+//! the party's fights alternating between
 //! the mod's real time with pause and the action combat, as a player who
 //! presses the Switch Combat Mode key between fights.
 //!

@@ -542,41 +542,6 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 
 #[test]
 fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_companion() {
-    use record::{ModManifest, SolvedMod};
-    use session::mod_hooks;
-
-    let root = approved_tests::workspace().join("mods/kotor-classic-rtwp");
-    let solved = vec![SolvedMod {
-        manifest: ModManifest::from_file(&root.join("mod.toml")).expect("manifest"),
-        root: root.clone(),
-        profile_index: None,
-    }];
-    let indices = record::sim_mod_indices(&solved);
-    let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-    let components =
-        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-    let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("mods");
-    let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-    let mut book = rules::RuleBook::defaults();
-    book.apply_mod_toml(
-        &std::fs::read_to_string(root.join("rules/rtwp.toml")).expect("rules"),
-        "kjk.kotor.classic_rtwp",
-    )
-    .expect("rules");
-    let hooks: Arc<dyn ModHooks> = Arc::new(
-        mod_hooks::hooks_of_full(
-            &book,
-            &modules,
-            &|_, _| None,
-            [0xD2; 32],
-            &inputs,
-            &components,
-        )
-        .expect("mount wasm")
-        .with_state_metadata(kv, Vec::new())
-        .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-    );
-
     let classic_modes = {
         let mut b = sim::CombatModeRegistry::builder();
         let _ = b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
@@ -587,7 +552,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
     let level = coop_party_level(
         &[(0, [2.0, 0.0, 0.0]), (1, [4.0, 0.0, 0.0])],
         &[[10.0, 0.0, 0.0]],
-        Some(hooks),
+        None,
     )
     .with_combat_modes(classic_modes);
     let mut world = SimWorld::new_with_rules(
@@ -596,7 +561,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             ..WorldConfig::one_seat()
         },
         level,
-        Arc::new(book),
+        Arc::new(rules::RuleBook::defaults()),
     )
     .expect("world");
     let (host_pc, comps, foes) = attach_party(&mut world, &[0, 1]);

@@ -1012,30 +1012,34 @@ fn pause_policy_resume_from_any_seat() {
 ///   resolves directly or through `cursor_icon::fallback` to a real readable
 ///   texture in BOTH K1 and TSL (including `gui_mp_attacku` -> `gui_mp_killu`
 ///   in TSL, and `gui_mp_mineu` / `gui_mp_trapu` -> `gui_mp_dismineu`).
-/// - Both `mods/kotor-classic-rtwp` (TSL) and `mods/kotor-classic-rtwp-k1` (K1)
-///   manifests carry the aligned spec §3.2 gamepad defaults and their HUD
-///   layers apply cleanly to stock `mipc28x6` / `mipc28x6_p`.
+/// - The built-in Classic mode carries the aligned spec §3.2 gamepad defaults
+///   and its built-in HUD layers apply cleanly to stock `mipc28x6` / `mipc28x6_p`.
 #[test]
 fn real_k1_and_tsl_stock_cursors_and_layouts() {
+    use combat_api::{CombatMode, ModeHudSlot};
     use mod_abi::view::cursor_icon;
-    use record::ModManifest;
     use vfs::Game;
 
-    let root = approved_tests::workspace();
-    let tsl_root = root.join("mods/kotor-classic-rtwp");
-    let k1_root = root.join("mods/kotor-classic-rtwp-k1");
+    let ui_dir = approved_tests::workspace().join("crates/game/src/rtwp/ui_data");
+    let desc = combat_rtwp::ClassicMode::default().description();
+    let registry = {
+        let mut b = sim::CombatModeRegistry::builder();
+        b.register_builtin_with_rules(combat_rtwp::MOD_INDEX, |book| {
+            Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
+        })
+        .expect("register ClassicMode");
+        b.build()
+    };
 
-    // Verify aligned gamepad bindings & action-bar layouts in both manifests.
-    for (manifest_path, is_tsl) in [
-        (tsl_root.join("mod.toml"), true),
-        (k1_root.join("mod.toml"), false),
-    ] {
-        let manifest = ModManifest::from_file(&manifest_path).expect("manifest parses");
+    // Verify aligned gamepad bindings & action-bar layouts for both TSL and K1.
+    for is_tsl in [true, false] {
+        let mut inputs = session::mod_hooks::ModInputs::default();
+        inputs.merge_combat_modes(&registry, is_tsl);
         let pad_of = |id: &str| {
-            manifest
-                .inputs
+            inputs
+                .entries
                 .iter()
-                .find(|i| i.id == id)
+                .find(|i| i.input_id == id)
                 .and_then(|i| i.default_gamepad.as_deref())
         };
         assert_eq!(pad_of("pad_target_prev"), Some("LT"));
@@ -1050,11 +1054,11 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
         assert_eq!(pad_of("queue_clear"), Some("X"));
         assert_eq!(pad_of("swap_weapons"), is_tsl.then_some("Y"));
         assert_eq!(
-            manifest.client_hud_slots.as_slice(),
+            desc.hud_slots(is_tsl),
             if is_tsl {
-                record::HudSlotKind::TSL_DEFAULT
+                ModeHudSlot::TSL_DEFAULT
             } else {
-                record::HudSlotKind::K1_DEFAULT
+                ModeHudSlot::K1_DEFAULT
             }
         );
     }
@@ -1064,7 +1068,7 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
     ui_tokens
         .apply_override_json(
             "kjk.kotor.classic_rtwp",
-            &std::fs::read_to_string(tsl_root.join("ui/tokens.json")).expect("tokens"),
+            &std::fs::read_to_string(ui_dir.join("tokens.json")).expect("tokens"),
             &mut BTreeMap::new(),
             &mut Vec::new(),
         )
@@ -1072,12 +1076,8 @@ fn real_k1_and_tsl_stock_cursors_and_layouts() {
 
     let mut checked_games = 0usize;
     for (game, layout_resref, layer_path) in [
-        (Game::Kotor1, "mipc28x6", k1_root.join("ui/mipc28x6.toml")),
-        (
-            Game::Kotor2,
-            "mipc28x6_p",
-            tsl_root.join("ui/mipc28x6.toml"),
-        ),
+        (Game::Kotor1, "mipc28x6", ui_dir.join("mipc28x6_k1.toml")),
+        (Game::Kotor2, "mipc28x6_p", ui_dir.join("mipc28x6_tsl.toml")),
     ] {
         if discovery.get(game).is_none() {
             continue;
@@ -1207,7 +1207,6 @@ mod classic_soak {
 
     #[cfg(feature = "wasm")]
     struct BuiltStack {
-        rtwp_root: PathBuf,
         bleed_root: PathBuf,
         bleed_hud_wasm: Vec<u8>,
     }
@@ -1242,16 +1241,12 @@ mod classic_soak {
                 let bleed_sim = approved_tests::sith_bleed_module(env!("CARGO_TARGET_TMPDIR"))?;
                 let bleed_hud = approved_tests::sith_bleed_hud_module(env!("CARGO_TARGET_TMPDIR"))?;
 
-                let rtwp_root = scratch.join("mod-rtwp");
-                copy_tree(&ws.join("mods/kotor-classic-rtwp"), &rtwp_root);
-
                 let bleed_root = scratch.join("mod-sith-bleed");
                 copy_tree(&ws.join("samples/mods/sith-bleed"), &bleed_root);
                 std::fs::write(bleed_root.join("sith_bleed.wasm"), &bleed_sim)
                     .expect("write bleed sim wasm");
 
                 Some(BuiltStack {
-                    rtwp_root,
                     bleed_root,
                     bleed_hud_wasm: bleed_hud,
                 })
@@ -1266,7 +1261,7 @@ mod classic_soak {
         payload
     }
 
-    /// Loads `mods/kotor-classic-rtwp` TOGETHER with `samples/mods/sith-bleed`
+    /// Stacks the built-in Classic combat mode TOGETHER with `samples/mods/sith-bleed`
     /// and steps `sith_bleed_hud.wasm` alongside `ui::rtwp::publish`:
     /// - Zero stage, component, input, or UI bus conflicts.
     /// - `sith-bleed`'s `kjk_on_damage` scales RTwP lightsaber `DealCombatBlow`
@@ -1279,22 +1274,14 @@ mod classic_soak {
             return;
         };
 
-        let solved = vec![
-            SolvedMod {
-                manifest: ModManifest::from_file(&stack.rtwp_root.join("mod.toml"))
-                    .expect("rtwp manifest"),
-                root: stack.rtwp_root.clone(),
-                profile_index: None,
-            },
-            SolvedMod {
-                manifest: ModManifest::from_file(&stack.bleed_root.join("mod.toml"))
-                    .expect("bleed manifest"),
-                root: stack.bleed_root.clone(),
-                profile_index: None,
-            },
-        ];
+        let solved = vec![SolvedMod {
+            manifest: ModManifest::from_file(&stack.bleed_root.join("mod.toml"))
+                .expect("bleed manifest"),
+            root: stack.bleed_root.clone(),
+            profile_index: None,
+        }];
         let indices = record::sim_mod_indices(&solved);
-        assert_eq!(indices.len(), 2, "both mods get distinct sim mod indices");
+        assert_eq!(indices.len(), 1, "sith-bleed gets its own sim mod index");
         let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices)
             .expect("inputs stack cleanly");
         let components = mod_hooks::resolve_components_with_indices(&solved, &indices)
@@ -1304,11 +1291,6 @@ mod classic_soak {
         let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv specs");
 
         let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(stack.rtwp_root.join("rules/rtwp.toml")).expect("rtwp rules"),
-            RTWP_ID,
-        )
-        .expect("rtwp rules");
         book.apply_mod_toml(
             &std::fs::read_to_string(stack.bleed_root.join("rules/balance.toml"))
                 .expect("bleed rules"),
@@ -1566,7 +1548,7 @@ mod classic_soak {
 
     /// 2-Player Co-op RTwP Full Session Soak:
     /// - Host (Seat 0, `net::Server`) + Guest (Seat 1, `net::Client`) running
-    ///   the real compiled `mods/kotor-classic-rtwp` WASM module.
+    ///   the built-in Classic combat mode.
     /// - Pause replicated via `Message::Hold`, Guest queues zero-dt paused
     ///   combat actions, Guest's Resume ends Host's pause, and Host's Resume
     ///   ends Guest's pause.
@@ -1576,44 +1558,10 @@ mod classic_soak {
     ///   (32 B/entity) + wire delta bandwidth well within LAN budget.
     #[test]
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
-        let rtwp_root = approved_tests::workspace().join("mods/kotor-classic-rtwp");
-
-        let solved = vec![SolvedMod {
-            manifest: ModManifest::from_file(&rtwp_root.join("mod.toml")).expect("rtwp manifest"),
-            root: rtwp_root.clone(),
-            profile_index: None,
-        }];
-        let indices = record::sim_mod_indices(&solved);
-        let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-        let components =
-            mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-        let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("modules");
-        let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-        let mut book = rules::RuleBook::defaults();
-        book.apply_mod_toml(
-            &std::fs::read_to_string(rtwp_root.join("rules/rtwp.toml")).expect("rules"),
-            RTWP_ID,
-        )
-        .expect("rules");
-        let hooks: Arc<dyn ModHooks> = Arc::new(
-            mod_hooks::hooks_of_full(
-                &book,
-                &modules,
-                &|_, _| None,
-                [0x77; 32],
-                &inputs,
-                &components,
-            )
-            .expect("rtwp hooks")
-            .with_state_metadata(kv, Vec::new())
-            .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-        );
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
         let (base_level, mut start) = sim::timing::crowd(6, true, 0);
         start.seats_held = 2;
-        let level = base_level
-            .with_mods(Some(Arc::clone(&hooks)))
-            .with_combat_modes(classic_modes());
+        let level = base_level.with_combat_modes(classic_modes());
         let mut host_world = SimWorld::from_snapshot(&start, level.clone()).expect("host world");
         let hud_sync_table = host_world
             .mod_components()

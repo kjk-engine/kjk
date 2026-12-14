@@ -57,29 +57,14 @@ pub const TAG_USE_POWER: u16 = 9;
 pub const TAG_USE_FEAT: u16 = 10;
 pub const TAG_MINE_SIGHTED: u16 = 11;
 
-pub const MOD_FILES: [&str; 6] = [
-    "mod.toml",
-    "rules/rtwp.toml",
-    "text/strings.toml",
-    "ui/mipc28x6.toml",
-    "ui/tokens.json",
-    "scripts/rtwp_events.rhai",
-];
-
-pub fn tsl_mod_root() -> PathBuf {
-    approved_tests::workspace().join("mods/kotor-classic-rtwp")
-}
-
-pub fn k1_mod_root() -> PathBuf {
-    approved_tests::workspace().join("mods/kotor-classic-rtwp-k1")
+pub fn ui_data_dir() -> PathBuf {
+    approved_tests::workspace().join("crates/game/src/rtwp/ui_data")
 }
 
 pub struct SimGuest(pub ClassicMode);
 
 pub fn load_sim_guest() -> SimGuest {
-    SimGuest(ClassicMode::from_numbers(&[
-        3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
-    ]))
+    SimGuest(ClassicMode::from_rule_book(&rules::RuleBook::defaults()))
 }
 
 #[derive(Clone)]
