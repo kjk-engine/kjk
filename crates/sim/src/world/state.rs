@@ -303,12 +303,7 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
-        let saber_move_hooks = sim_world::SaberMoveHooks {
-            hooks: hooks.saber_move.clone(),
-            input_ranges: hooks.input_ranges.clone(),
-        };
-        world.insert_resource(saber_move_hooks);
-        world.insert_resource(sim_world::MoveComponents::default());
+        install_saber_move_hooks(&mut world, &hooks);
         world.insert_resource(hooks);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
@@ -430,13 +425,7 @@ impl SimWorld {
         self.world
             .resource_mut::<modes::ActiveSimModes>()
             .refresh(&hooks.sim_modes);
-        let saber_move_hooks = sim_world::SaberMoveHooks {
-            hooks: hooks.saber_move.clone(),
-            input_ranges: hooks.input_ranges.clone(),
-        };
-        self.world.insert_resource(saber_move_hooks);
-        self.world
-            .insert_resource(sim_world::MoveComponents::default());
+        install_saber_move_hooks(&mut self.world, &hooks);
         self.world.insert_resource(hooks);
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
@@ -745,6 +734,7 @@ impl SimWorld {
             let kv_specs = hooks.kv_specs.clone();
             let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
             mod_settings.register_mod_ids(&hooks.mod_ids);
+            install_saber_move_hooks(&mut self.world, &hooks);
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
             self.world.insert_resource(mod_settings);
             {
@@ -1120,6 +1110,18 @@ impl SimWorld {
             .find(|stashed| stashed.place.cell == cell)
             .map(|stashed| stashed.place.module.as_str())
     }
+}
+
+/// Copies the saber-move hooks of `hooks` into the world and empties the
+/// copied mod rows, so the saber code reads the hooks of the mods now
+/// loaded. A new world, `set_hooks` and a restore onto a level with other
+/// mods all call it.
+fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
+    world.insert_resource(sim_world::SaberMoveHooks {
+        hooks: hooks.saber_move.clone(),
+        input_ranges: hooks.input_ranges.clone(),
+    });
+    world.insert_resource(sim_world::MoveComponents::default());
 }
 
 fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, InstallError> {

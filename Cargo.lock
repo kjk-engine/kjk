@@ -6863,6 +6863,7 @@ dependencies = [
  "blake3",
  "bumps",
  "collision",
+ "combat_action",
  "combat_api",
  "combat_rules",
  "fmt_odyssey",
