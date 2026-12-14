@@ -18,6 +18,11 @@ script_ncs.workspace = true
 sim_core.workspace = true
 sim_world.workspace = true
 
+# The `trace` example chooses the real-time combat stages, as the launcher
+# does.
+[dev-dependencies]
+combat_action.workspace = true
+
 # The formats' bumps pending on the branch (build.rs).
 [build-dependencies]
 bumps.workspace = true

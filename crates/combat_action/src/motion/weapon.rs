@@ -607,8 +607,8 @@ impl Step<'_, '_> {
     /// Whether a kick may start now: on its feet (or in the air with bare
     /// hands), not kicking, locked or down, its weapon timer out (unless it
     /// is the `spin` kick out of a punch), and, under the Advanced rules,
-    /// with Stamina enough for it (`duel::can_kick`, or
-    /// `duel::can_bare_kick` with a `special` kick's own).
+    /// with Stamina enough for it (`duel::can_kick_with_rules`, or
+    /// `duel::can_bare_kick_with_rules` with a `special` kick's own).
     fn kick_can_start(&self, arms: &Arms, special: bool, spin: bool, airborne: bool) -> bool {
         let saber = &arms.fighter.saber;
         let points = i32::from(saber.duel.points);
@@ -708,8 +708,8 @@ impl Step<'_, '_> {
 
     /// Whether a kick now is the spin kick out of a punch: the hands
     /// empty, a punch begun (`Fighter::punched_at`), and now between its
-    /// blow and `kicks::SPIN_WINDOW_MS` past its end, as its style plays it
-    /// (`strikes::punch_timing_of`).
+    /// blow and the rule book's `duel.kicks.spin_window_ms` past its end, as
+    /// its style plays it (`blows::punch_timing_of`).
     pub(super) fn spin_combo(&self, arms: &Arms) -> bool {
         let fighter = &*arms.fighter;
         if fighter.punched_at == 0 || arms.kit.blade(fighter.hand).is_some() {
