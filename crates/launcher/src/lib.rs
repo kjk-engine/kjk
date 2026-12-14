@@ -2067,6 +2067,17 @@ fn play_with_context(
     };
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
+    #[cfg(feature = "combat-action")]
+    let plugins: Option<runtime::AddPlugins> = {
+        let with_action_hud = matches!(scene, runtime::Scene::Empty | runtime::Scene::Launch(_));
+        with_action_hud.then(|| -> runtime::AddPlugins {
+            Box::new(|app| {
+                app.add_plugins(game_action_hud::ActionHudPlugin);
+            })
+        })
+    };
+    #[cfg(not(feature = "combat-action"))]
+    let plugins: Option<runtime::AddPlugins> = None;
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),
@@ -2074,7 +2085,7 @@ fn play_with_context(
         size,
         games: Box::new(|| games_manifest(&discover())),
         scene,
-        plugins: None,
+        plugins,
         asks_before_closing: false,
         tool_window: None,
         sound: false,

@@ -48,7 +48,6 @@ pub fn build_stamp() -> BuildStamp {
 
 pub mod acting;
 pub mod aim_assist;
-mod aim_fx;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
@@ -67,8 +66,6 @@ pub mod battle_music;
 pub mod blade_fx;
 mod blaster_view;
 mod blasts;
-pub mod block_reticle_view;
-pub mod block_verdict;
 pub mod body_marks;
 pub mod bolt_hits;
 pub mod by_hand;
@@ -93,7 +90,6 @@ mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
-pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
 mod executors;
@@ -143,11 +139,11 @@ pub mod head_look_probes;
 pub mod headgear;
 mod heat_haze;
 pub mod hilt_stow;
-pub mod hitmarker_view;
 pub mod holdings;
 pub mod holo_view;
 pub mod holster_view;
 mod hud;
+pub mod hud_api;
 pub mod import_verbs;
 pub mod installs;
 mod ja_footsteps;

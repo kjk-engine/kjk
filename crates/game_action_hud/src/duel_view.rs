@@ -22,14 +22,13 @@ use sim::combat::{Delivery, Fighter};
 use sim::{Instances, SimId, Snapshot};
 use ui::vm::{Bar, DuelBars, OverheadView};
 
-use crate::battle_music::Body;
-use crate::cast::{BodyHeads, BodyHeights, BodyRoots};
-use crate::lifecycle_view::SceneCamera;
-use crate::settings::DuelOptions;
-use crate::shell::{Bodies, ShellMeshes};
-use crate::shell::{PUSH_M, ShellMaterial, ShellParams};
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-use crate::ui_view::Ui;
+use kjk_game::hud_api::{
+    ActionDuelBar, ActiveModeCapabilities, Body, BodyHeads, BodyHeights, BodyRoots, DuelOptions,
+    HEAD_M, HudShown, OwnSeat, PlayViewDrawn, PresentedSnapshot, SHELL_PUSH_M as PUSH_M, SWAY,
+    SceneCamera, SceneSwap, ShellBodies as Bodies, ShellMaterial, ShellMeshes, ShellParams,
+    Targeted, Ui, UiFloated, bodies_and_blows, body_sheet, follow_shells, game_to_bevy, gauges,
+    hostility, me as own_me, sheet as cast_sheet, weapon as cast_weapon,
+};
 
 /// The Stamina bar's colours, from few points to many (`hud::GAUGE_BANDS`
 /// between them). All four are shades of gray, brighter with more Stamina.
@@ -91,7 +90,7 @@ pub(crate) fn bars(fighter: &Fighter, level: u8, now_ms: f64) -> DuelBars {
 /// Only such a character can block.
 pub(crate) fn blade_user(entity: &sim::EntityState, objects: &Instances) -> bool {
     matches!(
-        crate::cast::weapon(entity, objects).delivery,
+        cast_weapon(entity, objects).delivery,
         Delivery::Saber(_) | Delivery::Melee
     )
 }
@@ -103,7 +102,7 @@ pub(crate) fn blade_user(entity: &sim::EntityState, objects: &Instances) -> bool
 /// grabs. Gunners, stun-baton wielders and beasts do not spend Stamina.
 pub(crate) fn uses_stamina(entity: &sim::EntityState, objects: &Instances) -> bool {
     uses_stamina_for(
-        crate::cast::weapon(entity, objects).delivery,
+        cast_weapon(entity, objects).delivery,
         objects
             .of_entity(entity)
             .is_some_and(|object| object.strike.is_some()),
@@ -123,6 +122,13 @@ pub struct DuelViewPlugin;
 impl Plugin for DuelViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Warned>()
+            .init_resource::<ActionDuelBar>()
+            .add_systems(
+                Update,
+                own_bar
+                    .run_if(resource_exists::<PresentedSnapshot>)
+                    .before(HudShown),
+            )
             .add_systems(
                 Update,
                 facts
@@ -137,7 +143,7 @@ impl Plugin for DuelViewPlugin {
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<DuelOptions>)
                     .after(bevy::transform::TransformSystems::Propagate)
-                    .before(crate::ui_view::Floated),
+                    .before(UiFloated),
             )
             .add_systems(
                 PostUpdate,
@@ -145,9 +151,29 @@ impl Plugin for DuelViewPlugin {
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<DuelOptions>)
                     .run_if(resource_exists::<BodyRoots>)
-                    .after(crate::play_view::Drawn),
+                    .after(PlayViewDrawn),
             );
     }
+}
+
+/// Computes the player's own Advanced-rules Stamina bar for `hud::show`.
+fn own_bar(
+    presented: Res<PresentedSnapshot>,
+    (own, swap): (Option<Res<OwnSeat>>, Option<Res<SceneSwap>>),
+    real: Res<Time<Real>>,
+    mut duel_bar: ResMut<ActionDuelBar>,
+) {
+    let snapshot = presented.0.current();
+    duel_bar.0 = own
+        .as_ref()
+        .zip(swap.as_ref())
+        .and_then(|(own, swap)| body_sheet(snapshot, own.0, &swap.level))
+        .and_then(|(entity, sheet)| {
+            let fighter = entity.fighter?;
+            gauges(snapshot.saber_rules, &sheet)
+                .stamina
+                .then(|| bars(&fighter, sheet.level, real.elapsed_secs_f64() * 1000.0))
+        });
 }
 
 /// One standing fighter's duel meters, for `dump`: its Stamina and its
@@ -258,10 +284,10 @@ impl Fight {
         me: Option<SimId>,
         aimed: Option<u32>,
     ) -> Fight {
-        let (bodies, _) = crate::battle_music::bodies_and_blows(snapshot, objects);
+        let (bodies, _) = bodies_and_blows(snapshot, objects);
         let me_entity = me.and_then(|me| snapshot.entities.iter().find(|entity| entity.id == me));
         let true_seeing_gear = me_entity.is_some_and(|entity| {
-            crate::cast::sheet(entity, objects)
+            cast_sheet(entity, objects)
                 .gear
                 .has(sim::combat::gear::traits::TRUE_SEEING)
         });
@@ -355,12 +381,7 @@ fn drawn(
         .get(&entity.id)
         .and_then(|root| places.get(*root).ok())
         .map_or_else(
-            || {
-                (
-                    crate::scene::game_to_bevy() * Vec3::from_array(entity.position),
-                    1.0,
-                )
-            },
+            || (game_to_bevy() * Vec3::from_array(entity.position), 1.0),
             |root| (root.translation(), root.to_scale_rotation_translation().0.y),
         )
 }
@@ -380,9 +401,9 @@ fn on_screen(at: Vec3, (place, camera): (&GlobalTransform, &Camera)) -> Option<[
 fn overhead(
     presented: Res<PresentedSnapshot>,
     options: Res<DuelOptions>,
-    combat_modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+    combat_modes: Option<Res<ActiveModeCapabilities>>,
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
-    targeted: Option<Res<crate::target_view::Targeted>>,
+    targeted: Option<Res<Targeted>>,
     (roots, heights, heads): (Res<BodyRoots>, Res<BodyHeights>, Res<BodyHeads>),
     mut followed: Local<BTreeMap<SimId, f32>>,
     places: Query<&GlobalTransform>,
@@ -403,10 +424,10 @@ fn overhead(
         ui.vm.overhead.clear();
         return;
     };
-    let me = crate::cast::me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
+    let me = own_me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
     let objects = Instances::in_snapshot(&swap.level, snapshot);
     let standing = swap.level.module().map(|module| snapshot.standings(module));
-    let hostile = crate::battle_music::hostility(standing);
+    let hostile = hostility(standing);
     let fight = Fight::of(
         snapshot,
         &objects,
@@ -423,13 +444,9 @@ fn overhead(
             if !fight.shows_bars(entity.id, fighter, &hostile) {
                 return None;
             }
-            let sheet = crate::cast::sheet(entity, &objects);
+            let sheet = cast_sheet(entity, &objects);
             let (feet, scale) = drawn(entity, &roots, &places);
-            let height = heights
-                .0
-                .get(&entity.id)
-                .copied()
-                .unwrap_or(crate::cast::HEAD_M);
+            let height = heights.0.get(&entity.id).copied().unwrap_or(HEAD_M);
             let alpha = 1.0 - ((eye.distance(feet) - NEAR_M) / (FAR_M - NEAR_M)).clamp(0.0, 1.0);
             if alpha <= 0.0 {
                 return None;
@@ -475,7 +492,7 @@ pub struct Warned {
 fn warning(
     presented: Res<PresentedSnapshot>,
     options: Res<DuelOptions>,
-    combat_modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+    combat_modes: Option<Res<ActiveModeCapabilities>>,
     seat: Option<Res<OwnSeat>>,
     roots: Res<BodyRoots>,
     children: Query<&'static Children>,
@@ -485,7 +502,7 @@ fn warning(
 ) {
     let snapshot = presented.0.current();
     let seat = seat.map_or(sim::Seat(0), |seat| seat.0);
-    let me = crate::cast::me(snapshot, seat);
+    let me = own_me(snapshot, seat);
     let classic_mode = combat_modes.as_deref().is_some_and(|modes| {
         modes.has(sim::hooks::ModeCaps::KOTOR_HUD) || modes.has(sim::hooks::ModeCaps::COMBAT_ACTION)
     });
@@ -520,7 +537,7 @@ fn warning(
                     push: Vec4::new(PUSH_M, 0.0, 0.0, 0.0),
                 },
                 texture: None,
-                sway: crate::dangly::SWAY,
+                sway: SWAY,
             })
         })
         .clone();
@@ -529,7 +546,7 @@ fn warning(
         children: &children,
         meshes: &meshes,
     };
-    crate::shell::follow(&mut warned.by, &swinging, &material, &bodies, &mut commands);
+    follow_shells(&mut warned.by, &swinging, &material, &bodies, &mut commands);
 }
 
 /// The bar's colours and flashes (`kjk sim probes --only "duel bars"`):
@@ -582,8 +599,8 @@ pub fn probes() -> sim::probe::Checks {
     let wrong: Vec<&str> = holders
         .iter()
         .filter(|(_, sheet)| {
-            crate::hud::gauges(SaberRules::DuelAdvanced, sheet)
-                != crate::hud::Gauges {
+            gauges(SaberRules::DuelAdvanced, sheet)
+                != kjk_game::hud_api::Gauges {
                     second: false,
                     stamina: true,
                 }
@@ -599,7 +616,7 @@ pub fn probes() -> sim::probe::Checks {
     let bars: Vec<_> = rows
         .iter()
         .map(|(rules, sheet, _)| {
-            let gauges = crate::hud::gauges(*rules, sheet);
+            let gauges = gauges(*rules, sheet);
             (gauges.second, gauges.stamina)
         })
         .collect();
@@ -958,7 +975,7 @@ fn real_fight() -> Result<String, String> {
         let tick = world.tick() + 1;
         snapshot = sim::step(&mut world, tick, &input, 8, StepReason::Authority);
     }
-    let me = crate::cast::me(&snapshot, Seat(0)).ok_or("no player")?;
+    let me = own_me(&snapshot, Seat(0)).ok_or("no player")?;
     let objects = Instances::in_snapshot(&level, &snapshot);
     // The proving ground has no reputation table, so sides stand hostile
     // when their factions differ.

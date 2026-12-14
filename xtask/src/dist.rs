@@ -280,19 +280,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-rtwp,editor_tools,fsr",
+            "wasm-mods,combat-action,combat-rtwp,editor_tools,fsr",
         ]
     } else if dlss {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-rtwp,dlss,fsr",
+            "wasm-mods,combat-action,combat-rtwp,dlss,fsr",
         ]
     } else {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-rtwp,fsr",
+            "wasm-mods,combat-action,combat-rtwp,fsr",
         ]
     };
     // Each program of the package and the features it is built (and its

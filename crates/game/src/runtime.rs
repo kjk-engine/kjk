@@ -431,7 +431,6 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::script_fx::ScriptFxPlugin,
                 crate::blaster_view::BlasterViewPlugin,
                 crate::grenade_view::GrenadeViewPlugin,
-                crate::aim_fx::AimFxPlugin,
                 crate::remote_view::RemoteViewPlugin,
                 // KOTOR's own opening logo movies (`leclogo`, `biologo`,
                 // `legal`) are skipped at startup; `SplashPlugin` plays kjk's
@@ -486,9 +485,6 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::arena::ArenaPlugin,
                 crate::console_view::ConsoleViewPlugin,
                 crate::floaty_view::FloatyViewPlugin,
-                crate::duel_view::DuelViewPlugin,
-                crate::hitmarker_view::HitmarkerViewPlugin,
-                crate::block_reticle_view::BlockReticlePlugin,
                 crate::message_log::MessageLogPlugin,
             ),
             crate::party_calls::PartyCallsPlugin,

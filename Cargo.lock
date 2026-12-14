@@ -3811,6 +3811,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "game_action_hud"
+version = "0.0.0"
+dependencies = [
+ "asset_ja",
+ "bevy",
+ "collision",
+ "console",
+ "fmt_odyssey",
+ "game",
+ "rules",
+ "serde_json",
+ "sim",
+ "ui",
+ "vfs",
+]
+
+[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4615,6 +4632,7 @@ dependencies = [
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_action_hud",
  "golden",
  "image",
  "level_data",

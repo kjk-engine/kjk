@@ -132,7 +132,8 @@ impl Plugin for HudPlugin {
                 Update,
                 (
                     follow,
-                    show.after(crate::combat_modes::ModesPublished)
+                    show.in_set(crate::hud_api::HudShown)
+                        .after(crate::combat_modes::ModesPublished)
                         .before(console::ConsoleQueue),
                     crate::progress::marks.after(show),
                 )
@@ -886,7 +887,7 @@ fn remote_view(
 
 /// Which of the bars under the character's health the HUD draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Gauges {
+pub struct Gauges {
     /// The older second bar: Force points for a Force user, and stamina
     /// for any other character under Jedi Academy's rules.
     pub second: bool,
@@ -898,7 +899,7 @@ pub(crate) struct Gauges {
 /// Academy's rules the second bar is always drawn. Under the Advanced rules
 /// every character has Stamina, whatever they hold in their hands, and the
 /// second bar is drawn only for a Force user, as Force points.
-pub(crate) fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
+pub fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
     let advanced = rules.block_points();
     Gauges {
         second: !advanced || sheet.max_fp > 0,
@@ -980,6 +981,7 @@ type KotorSide<'w, 's> = (
         Option<Res<'w, crate::pick_view::Picking>>,
         Res<'w, Time<Real>>,
         Option<Res<'w, crate::bar_view::BarUse>>,
+        Option<Res<'w, crate::hud_api::ActionDuelBar>>,
     ),
     Query<'w, 's, &'static mut RenderLayers>,
     Option<Res<'w, crate::scene::SceneContent>>,
@@ -1007,7 +1009,7 @@ fn show(
         ResMut<crate::rtwp::kotor_hud_model::KotorHudModel>,
         Option<Res<crate::rtwp::kotor_hud_model::KotorHudLayouts>>,
     ),
-    (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
+    (mut ui, made, kotor, (picking, real, bar_use, action_duel), mut cameras, scene): KotorSide,
 ) {
     let (Some(hud), Some(own)) = (hud, own) else {
         return;
@@ -1128,7 +1130,8 @@ fn show(
     );
     let duel = gauges
         .stamina
-        .then(|| crate::duel_view::bars(&fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
+        .then(|| action_duel.as_ref().and_then(|bar| bar.0.clone()))
+        .flatten();
     let row = duel.as_ref().map(|duel| duel.points);
     let (shade, part) = hud.duel;
     set(shade, None, None, row.is_some());

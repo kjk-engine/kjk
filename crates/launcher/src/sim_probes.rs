@@ -143,7 +143,8 @@ const GROUPS: &[Group] = &[
     ("loading hold", kjk_game::sim_host::loading_hold_probes),
     ("sim worker queue", kjk_game::sim_worker::queue_probes),
     ("view clock", kjk_game::sim_host::view_clock_probes),
-    ("duel bars", kjk_game::duel_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("duel bars", game_action_hud::duel_view::probes),
     ("report", kjk_game::report::probes),
     ("report verbs", crate::report_verbs::probes),
     ("minigame", sim::minigame::probes::probes),
@@ -198,14 +199,16 @@ const GROUPS: &[Group] = &[
     ("computer camera feeds", kjk_game::terminal::feed_probes),
     ("debug terminal menu", kjk_game::debug_terminal::probes),
     ("commands", commands::probes::probes),
-    ("block reticle view", kjk_game::block_reticle_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("block reticle view", game_action_hud::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),
     (
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),
     ("interaction stepping", kjk_game::target_view::stepping_probes),
-    ("hitmarkers", kjk_game::hitmarker_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("hitmarkers", game_action_hud::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
     ("bulks", sim::bulk_probes::probes),
     ("instances", sim::instance_probes::probes),
