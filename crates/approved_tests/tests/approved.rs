@@ -12606,25 +12606,50 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
 
     let rest_rot = [0.0, -0.7069, -0.7073, 0.0];
     let child_rest = [0.0, 0.0, 0.0, 1.0];
+    // Both `teethUa` and `rbicep_g` rest turned from the supermodel's, and
+    // `hip` is an interior rigid joint with animated child `lthigh` (as on
+    // `l_drdprot` under `c_drdprot`). Only the leaf rigid `teethUa` is held.
     let parent = model(
         "s_male02",
         vec![
             node("teethUa", rest_rot),
             node("head_g", child_rest),
             node("rbicep_g", rest_rot),
+            node("hip", rest_rot),
+            NodeIr {
+                parent: Some(3),
+                ..node("lthigh", child_rest)
+            },
+            NodeIr {
+                parent: Some(4),
+                ..node("lleg", child_rest)
+            },
         ],
         Vec::new(),
     );
-    // Both nodes rest turned from the supermodel's. Only the teeth carry a
-    // rigid mesh. The arm is a bone of a skinned mesh.
     let child = model(
         "n_admoffh",
         vec![
             node("teethUa", child_rest),
             node("head_g", child_rest),
             node("rbicep_g", child_rest),
+            node("hip", child_rest),
+            NodeIr {
+                parent: Some(3),
+                ..node("lthigh", rest_rot)
+            },
+            NodeIr {
+                parent: Some(4),
+                ..node("lleg", child_rest)
+            },
         ],
-        vec![mesh(0, false), mesh(2, true)],
+        vec![
+            mesh(0, false),
+            mesh(2, true),
+            mesh(3, false),
+            mesh(4, false),
+            mesh(5, false),
+        ],
     );
     let anim = AnimationIr {
         name: "nodno".into(),
@@ -12650,6 +12675,11 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
                 positions: vec![],
                 orientations: vec![(0.0, rest_rot), (1.0, rest_rot)],
             },
+            NodeTrack {
+                node: "hip".into(),
+                positions: vec![],
+                orientations: vec![(0.0, rest_rot), (1.0, rest_rot)],
+            },
         ],
         settings: vec![],
         events: vec![],
@@ -12658,7 +12688,7 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
     assert_eq!(turns.len(), 1);
     assert!(turns.contains_key("teethua"));
     let held = clip_holding_rigid_rest(&anim, &turns).expect("the teeth are held");
-    assert_eq!(held.tracks.len(), 3);
+    assert_eq!(held.tracks.len(), 4);
     assert_eq!(held.tracks[0].node, "teethUa");
     assert!(held.tracks[0].orientations.is_empty());
     let (_, turn) = held.local(Some(0), ([0.0; 3], child_rest), 1.0, 0.5);
@@ -12667,6 +12697,8 @@ fn rigid_rest_keys_hold_only_rigid_nodes() {
     assert_eq!(held.tracks[1].orientations.len(), 2);
     assert_eq!(held.tracks[2].node, "rbicep_g");
     assert_eq!(held.tracks[2].orientations.len(), 2);
+    assert_eq!(held.tracks[3].node, "hip");
+    assert_eq!(held.tracks[3].orientations.len(), 2);
     assert!(rigid_rest_turns(&parent, &parent).is_empty());
 }
 
@@ -13297,6 +13329,56 @@ fn borrowed_clip_rigid_mesh_compatibility() {
             .is_some_and(|t| !t.orientations.is_empty()),
         "body track orientation keys must stay intact after stripping unsafe rigid eye tracks"
     );
+
+    // 6. Articulated rigid-mesh droid (`l_drdprot` under `c_drdprot`): interior
+    // joints with cancelling rest rotations (+120°/-120° shoulder, 180°/180°
+    // hip and thigh) must keep all borrowed limb tracks intact.
+    let c_drdprot = model(
+        "c_drdprot",
+        vec![
+            node("c_drdprot", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("torso", Some(1), rot_z(0.0), true),
+            node("r_cyl", Some(2), rot_z(0.0), true),
+            node("r_shldr", Some(3), rot_z(0.0), true),
+            node("r4rm", Some(4), rot_z(0.0), true),
+            node("hip", Some(1), rot_z(0.0), true),
+            node("l_jnt", Some(6), rot_z(0.0), true),
+            node("lthigh", Some(7), rot_z(0.0), true),
+            node("lleg", Some(8), rot_z(0.0), true),
+        ],
+        Vec::new(),
+    );
+    let l_drdprot = model(
+        "l_drdprot",
+        vec![
+            node("l_drdprot", None, rot_z(0.0), false),
+            node("rootdummy", Some(0), rot_z(0.0), true),
+            node("torso", Some(1), rot_z(0.0), true),
+            node("r_cyl", Some(2), rot_z(120.0), true),
+            node("r_shldr", Some(3), rot_z(-120.0), true),
+            node("r4rm", Some(4), rot_z(0.0), true),
+            node("hip", Some(1), rot_z(180.0), true),
+            node("l_jnt", Some(6), rot_z(0.0), true),
+            node("lthigh", Some(7), rot_z(180.0), true),
+            node("lleg", Some(8), rot_z(0.0), true),
+        ],
+        vec![
+            mesh(2, false),
+            mesh(4, false),
+            mesh(5, false),
+            mesh(6, false),
+            mesh(7, false),
+            mesh(8, false),
+            mesh(9, false),
+        ],
+    );
+    let cwalk = clip(
+        "cwalk",
+        &["torso", "r_cyl", "r_shldr", "r4rm", "hip", "lthigh", "lleg"],
+    );
+    assert!(unsafe_rigid_nodes(&l_drdprot, &c_drdprot).is_empty());
+    assert!(clip_fits_model(&l_drdprot, &c_drdprot, &cwalk));
 }
 
 /// Saber combat overhaul (2026-12): verifies all eight combat improvements
