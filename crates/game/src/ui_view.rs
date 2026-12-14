@@ -520,6 +520,24 @@ impl UiViewPlugin {
     }
 }
 
+fn builtin_ui_layers_for(
+    combat_modes: &sim::CombatModeRegistry,
+) -> Vec<ui::assets::BuiltinUiLayer> {
+    #[cfg(feature = "combat-rtwp")]
+    {
+        if combat_modes
+            .entries()
+            .iter()
+            .any(|entry| entry.description().id == combat_rtwp_types::MOD_ID)
+        {
+            return vec![crate::rtwp::ui_data::builtin_ui_layer()];
+        }
+    }
+    #[cfg(not(feature = "combat-rtwp"))]
+    let _ = combat_modes;
+    Vec::new()
+}
+
 fn poll_screens(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
@@ -544,8 +562,9 @@ fn poll_screens(
     drop(guard);
     commands.remove_resource::<PendingScreens>();
     match handle.join() {
-        Ok(Ok(assets)) => {
-            ui.stack.palette = ui::paint::Palette::of(assets.game);
+        Ok(Ok(mut assets)) => {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes));
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
             ui.vm.session.campaign = Some(assets.game);
             ui.assets = Some(assets);
         }
@@ -561,24 +580,10 @@ fn poll_screens(
 
 impl Plugin for UiViewPlugin {
     fn build(&self, app: &mut App) {
-        let assets = self.assets.lock().expect("the UI's assets lock").take();
+        let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
-        }
-        let mut stack = Stack::new(ui::screens::open);
-        if let Some(assets) = &assets {
-            stack.palette = ui::paint::Palette::of(assets.game);
-        }
-        let mut vm = ViewModel::default();
-        vm.session.version = format!(
-            "kjk {} ({})",
-            env!("KJK_VERSION"),
-            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
-        );
-        // NVIDIA's DLSS licence: the SDK credited where the game names itself.
-        if cfg!(dlss) {
-            vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
         let (run_profile, combat_modes) = app
             .world()
@@ -590,6 +595,21 @@ impl Plugin for UiViewPlugin {
                 )
             })
             .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
+        let mut stack = Stack::new(ui::screens::open);
+        if let Some(assets) = assets.as_mut() {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes));
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
+        }
+        let mut vm = ViewModel::default();
+        vm.session.version = format!(
+            "kjk {} ({})",
+            env!("KJK_VERSION"),
+            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
+        );
+        // NVIDIA's DLSS licence: the SDK credited where the game names itself.
+        if cfg!(dlss) {
+            vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
+        }
         vm.combat = crate::combat_modes::combat_options_view_with_modes(
             run_profile.as_deref(),
             &combat_modes,

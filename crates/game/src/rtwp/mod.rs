@@ -9,6 +9,7 @@ pub mod cursor_pick;
 pub mod kotor_hud_model;
 pub mod rows;
 pub mod rtwp_debug;
+pub mod ui_data;
 
 use bevy::prelude::*;
 use mod_abi::view::{
