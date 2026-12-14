@@ -821,3 +821,30 @@ impl Taken {
         i32::try_from(scaled.max(book.combat.damage.least)).unwrap_or(i32::MAX)
     }
 }
+
+/// The weapon in `hand` of `sheet` for `fighter`, including battle stim damage.
+#[inline]
+pub fn fighter_in_hand_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    fighter: &crate::combat::Fighter,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> Weapon {
+    let mut weapon = in_hand_with_rules(sheet, hand, book);
+    let bonus = match fighter.pack.stim() {
+        Some(crate::combat::items::Stim::Battle { bonus, .. }) => bonus as i8,
+        _ => 0,
+    };
+    weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
+    weapon
+}
+
+/// The weapon in `fighter`'s active hand, including battle stim damage.
+#[inline]
+pub fn held_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    fighter: &crate::combat::Fighter,
+    book: &rules::RuleBook,
+) -> Weapon {
+    fighter_in_hand_with_rules(sheet, fighter, fighter.hand, book)
+}

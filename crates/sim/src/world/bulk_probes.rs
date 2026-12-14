@@ -19,7 +19,6 @@
 
 use collision::{BoxWorld, CollisionWorld, Contents, Extents, UNIT};
 
-use super::bolts::{Reached, caught_by_blast, lob};
 use super::{Level, body};
 use crate::combat::{Missile, Sheet, grenades, mind, spells};
 use crate::math::{Vec3, scale};
@@ -27,6 +26,8 @@ use crate::module::Bulk;
 use crate::motion::MotionState;
 use crate::probe::{Checks, check};
 use crate::snapshot::SimId;
+use sim_world::Reached;
+use sim_world::bolts::{caught_by_blast, lob};
 
 /// The probe droid's and the rancor's boxes, round K1's census
 /// (`kjk combat bodies k1`).

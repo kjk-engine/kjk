@@ -5,6 +5,7 @@
 //! the `StagePlugin` contract, and small leaf helpers. It contains no tick
 //! systems, no `Snapshot`, no `Level`, and no `scripts::Scripts`.
 
+pub mod bolts;
 pub mod bulk;
 pub mod combat;
 pub mod history;
@@ -38,7 +39,7 @@ pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
 pub use motion::{ActionMotion, Arms, MotionHit, MotionState, MotionStepCtx, Other, Player};
 pub use muzzle::{
-    AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim_for, chest, chest_of, crosshair, eye,
+    AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
@@ -46,8 +47,9 @@ pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, StrikeBlow, Style};
 pub use stages::{Phase, Stage, StagePlugin, StageSet};
 pub use stances::InstanceNames;
 pub use step::{
-    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps,
-    StepReason, Streams, humanoid_space, humanoid_space_with_rules,
+    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
+    SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
+    humanoid_space_with_rules,
 };
 pub use world::{
     BashableRegard, Casts, CombatAction, ConversationHold, DOOR_BODY, FactionReputation,

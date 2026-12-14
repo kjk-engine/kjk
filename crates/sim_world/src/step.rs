@@ -1,11 +1,13 @@
 //! Core step resources, identity components, and geometric bitflags/helpers.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
 use sim_core::{SimId, SimRng};
 
 use crate::input::Seat;
+use crate::motion::Anim;
 
 /// Why a step runs. All three run the same systems on the same state; only
 /// what the authority alone may do differs.
@@ -88,10 +90,28 @@ pub struct Away;
 #[derive(Component)]
 pub struct Placed(pub [f32; 3]);
 
-/// Mines that players' bolts met this step (`world::bolts`, `world::firing`),
-/// detonated in the scripts' step (`world::traps::shot`).
+/// Mines that players' bolts met this step (`combat_action::bolts`,
+/// `combat_action::fire`), detonated in the scripts' step (`world::traps::shot`).
 #[derive(Resource, Default)]
 pub struct ShotTraps(pub Vec<SimId>);
+
+/// Next entity number allocated for spawned bolts, wanderers, and objects.
+#[derive(Resource)]
+pub struct NextId(pub u32);
+
+/// Torso animation each character showed at the start of the step, for
+/// restarting repeated shot animations (`motion::begin_torso`).
+#[derive(Resource, Default)]
+pub struct TorsoSent(pub BTreeMap<SimId, Anim>);
+
+/// Pending squad-stim heals queued during `combat.fire` and applied in
+/// `hit.hurt`: `(target_id, hp_hundredths)`.
+#[derive(Resource, Default)]
+pub struct Heals(pub Vec<(SimId, i32)>);
+
+/// Item rows spent during combat this step: `(actor_id, spells.2da row)`.
+#[derive(Resource, Default)]
+pub struct Spent(pub Vec<(SimId, u16)>);
 
 /// A body's entity number in traces: its `SimId` with the top bit set,
 /// apart from the level's own entities (the module's object indices).

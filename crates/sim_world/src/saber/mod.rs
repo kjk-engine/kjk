@@ -1,6 +1,7 @@
 //! Lightsaber and melee data types shared below `sim`.
 
 pub mod blades;
+pub mod defence;
 pub mod duel;
 pub mod grace;
 pub mod lock;

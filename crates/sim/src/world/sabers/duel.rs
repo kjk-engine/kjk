@@ -21,17 +21,22 @@
 use super::Hit;
 use super::{Man, Step};
 use crate::combat::damage::Source;
-use crate::combat::fighter::{Event, Location, Outcome};
+use crate::combat::fighter::Outcome;
 use crate::combat::saber::clash::{self, roll_between};
-use crate::combat::saber::defence::{self, BoltFate};
+use crate::combat::saber::defence;
+#[cfg(feature = "probes")]
+use crate::combat::saber::defence::BoltFate;
 use crate::combat::saber::duel::exchange::{self, Guard, Kicked, Side, Took};
-use crate::combat::saber::duel::{self, Pace, aim, meter, shots};
-use crate::combat::saber::{Blocked, Change, Kit, Move, Style, Thrown, kick, moves, power};
+use crate::combat::saber::duel::{self, Pace, aim, meter};
+use crate::combat::saber::{Blocked, Change, Move, Style, Thrown, kick, moves, power};
 use crate::combat::sheet::flags;
+#[cfg(feature = "probes")]
 use crate::combat::{Fighter, Sheet};
 use crate::combat::{mind, pace};
 use crate::math::{self, Vec3};
-use crate::motion::{self, MotionState};
+use crate::motion;
+#[cfg(feature = "probes")]
+use crate::motion::MotionState;
 use crate::rng::SimRng;
 
 /// The heavy staggers a fighter is thrown into, one at random.
@@ -585,7 +590,7 @@ impl Step<'_> {
     /// Advanced rules.
     fn duel_odds(&mut self, a: usize, d: usize) -> (i64, bool) {
         use crate::combat::damage;
-        use crate::world::firing::in_hand_with_rules;
+        use crate::world::in_hand_with_rules;
         let book = self.book;
         let (att, def) = (&self.men[a], &self.men[d]);
         let game = self.level.game();
@@ -1235,6 +1240,7 @@ pub(crate) fn bolt_block(
 }
 
 /// [`bolt_block`] reading a live [`rules::RuleBook`].
+#[cfg(feature = "probes")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn bolt_block_with_rules(
     player: bool,
@@ -1244,115 +1250,14 @@ pub(crate) fn bolt_block_with_rules(
     bolt: &crate::combat::Missile,
     at: Vec3,
     on_blade: bool,
-    (shooter, penalty): (Option<Vec3>, i8),
-    (now, tick): (u64, u64),
+    shot: (Option<Vec3>, i8),
+    step: (u64, u64),
     rng: &mut SimRng,
     book: &rules::RuleBook,
 ) -> Option<BoltFate> {
-    let kit = Kit::of_with_rules(sheet, book);
-    if !bolt.blockable || !fighter.alive() || !shots::lit_lightsaber(&kit, fighter) {
-        return None;
-    }
-    let state = fighter.saber.duel;
-    let current = fighter.saber.current_move;
-    let tier = kit.jedi_defense;
-    let top = crate::combat::sheet::feats::JEDI_DEFENSE.len() as u8;
-    let top_tier = tier >= top;
-    let cap = duel::standing::cap_with_rules(sheet.level, book);
-    let running = motion::anim::is_run(ps.legs.anim);
-    let moving = math::flat_length(ps.velocity) > 0.0;
-    let blocker = shots::Blocker {
-        player,
-        speeding: fighter.force.speed_until > now,
-        running,
-        airborne: ps.ground.is_none(),
-        walking: !running && moving,
-        broken: current.broken(),
-        kicking: current.kick(),
-        pair: fighter.saber.style == Some(Style::Dual),
-        held_long: state.aimed && now >= state.aimed_at + book.duel.perfect.held_long_ms,
-    };
-    let aimed = player && state.aimed;
-    let deflect =
-        crate::world::firing::in_hand_with_rules(sheet, fighter, fighter.hand, book).deflect;
-    let deflect = crate::combat::passive::deflect_after(deflect, penalty);
-    let cost = shots::bolt_price_with_rules(
-        shots::cost_with_rules(&blocker, aimed, book),
-        tier,
-        deflect,
-        book,
-    );
-    let left = meter::meter(fighter);
-    let steady = !(current.broken() || current.kick() || fighter.saber.floored())
-        && !(running && blocker.speeding);
-    let (forward, ..) = math::angle_vectors(ps.view);
-    let to_shooter = shots::to_shooter(ps.origin, shooter, bolt.velocity);
-    let covers = shots::in_arc_with_rules(tier, forward, to_shooter, book);
-    let from_ahead = shots::in_arc_with_rules(top, forward, to_shooter, book);
-    // Neither a player nor a creature turns a bolt with less of the bar
-    // than the block takes.
-    let blocking = covers && left >= cost && (!player || (state.block_held && steady));
-    let back = math::sub(math::scale(at, 2.0), ps.origin);
-    let toward = shooter.unwrap_or(back);
-    let swinging = !current.idle();
-    let way = if blocking {
-        meter::spend(fighter, cost.min(left), cap);
-        // A turned bolt uses the press of attack that is not yet paid for, as
-        // a perfect block does, so the press costs nothing
-        // (`perfect::MISS_COST`).
-        if player {
-            fighter.saber.duel.perfect_until = 0;
-        }
-        let aim = match (player, aimed, shooter) {
-            (true, false, _) | (_, _, None) => shots::Aim::Crosshair {
-                forward,
-                back: fighter.last_command.forward < 0,
-            },
-            (true, true, Some(_)) => shots::Aim::Shooter { head: true },
-            (false, _, Some(_)) => shots::Aim::Shooter { head: false },
-        };
-        shots::aim_with_rules(aim, (at, toward), left, swinging, rng, book)
-    } else if on_blade && from_ahead {
-        let [wild, master_wild] = book.duel.bolts.wild;
-        let wild = if top_tier { master_wild } else { wild };
-        meter::spend(fighter, wild.min(left), cap);
-        let mut way = if player {
-            forward
-        } else {
-            math::sub(toward, at)
-        };
-        math::normalize(&mut way);
-        shots::aim_with_rules(
-            shots::Aim::Wild { way },
-            (at, toward),
-            left,
-            swinging,
-            rng,
-            book,
-        )
-    } else {
-        return None;
-    };
-    if blocking && fighter.weapon_wait_ms <= 0 {
-        let [aside, well] = book.duel.bolts.bands;
-        let left = meter::meter(fighter);
-        if left >= aside {
-            fighter.saber.blocked = defence::parry_for_with_rules(ps, at, left >= well, book);
-        }
-    }
-    fighter.record(Event {
-        sequence: 0,
-        tick,
-        by: Some(bolt.owner),
-        result: Outcome::Deflected,
-        location: Location::None,
-        damage: 0,
-        weapon: Some(bolt.weapon.delivery),
-        at: Some(Event::units(at)),
-        visual: None,
-        wild: !blocking,
-    });
-    Some(BoltFate::Turned(way))
+    sim_world::saber::defence::duel_bolt_block_with_rules(
+        player, fighter, ps, sheet, bolt, at, on_blade, shot, step, rng, book,
+    )
 }
 
 /// How long a fighter knocked down by a kick guards against the next kicks

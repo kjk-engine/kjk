@@ -198,17 +198,27 @@ pub struct SceneStrike {
     pub landed: bool,
 }
 
-/// Pending scripted strikes visible to `combat.bolts`. Indices removed during
-/// `combat.bolts` are recorded in `removed` (in removal order) so `sim`
+/// Pending scripted strikes and passive cutscene-attack intents visible to
+/// extracted combat stages (`combat.fire`, `combat.bolts`). Indices removed
+/// during `combat.bolts` are recorded in `removed` (in removal order) so `sim`
 /// replays the exact same removals onto `scripts.state.strikes` before scripts
 /// run.
 #[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
 pub struct SceneStrikes {
     pub entries: Vec<SceneStrike>,
     pub removed: Vec<usize>,
+    /// Entity IDs whose `scripts.state.intents` entry has `passive == true`.
+    pub passive_intents: BTreeSet<SimId>,
 }
 
 impl SceneStrikes {
+    /// Whether `id` is executing a passive cutscene attack or has a waiting
+    /// scripted strike.
+    #[inline]
+    pub fn is_scripted_shooter(&self, id: SimId) -> bool {
+        self.passive_intents.contains(&id) || self.entries.iter().any(|strike| strike.by == id)
+    }
+
     /// Removes the first landed strike matching `(by, target)` and returns it,
     /// recording its index for replay onto `scripts.state.strikes`.
     pub fn take_landed(&mut self, by: SimId, target: SimId) -> Option<SceneStrike> {

@@ -1622,11 +1622,9 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(modes::pre_combat_reset, Stage::PreCombatReset),
         staged(modes::mod_combat, Stage::ModCombat),
     ));
-    schedule.add_systems(staged(fire, Stage::CombatFire));
     schedule.add_systems(staged(sabers::sabers, Stage::CombatSabers));
     schedule.add_systems(staged(strikes::strikes, Stage::CombatStrikes));
     schedule.add_systems(staged(grapples::grapples, Stage::CombatGrapples));
-    schedule.add_systems(staged(fly, Stage::CombatBolts));
     schedule.add_systems((
         staged(hurt, Stage::HitHurt),
         staged(objects::objects, Stage::HitObjects),

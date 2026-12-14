@@ -276,18 +276,6 @@ pub fn usable(items: &[Option<Carried>; KINDS], launcher: bool) -> [Option<Carri
     items.map(|carried| carried.filter(|carried| launcher || !needs_launcher(carried.row)))
 }
 
-pub fn homing_speed(distance: f32) -> f32 {
-    homing_speed_with_rules(distance, &rules::DEFAULTS)
-}
-
-pub fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
-    let metres = (distance * collision::UNIT).max(1.0);
-    let launched = &book.grenades.launched;
-    (launched.speed_per_log * collision::trig::ln(metres) + launched.speed_base)
-        * launched.homing_times
-        / collision::UNIT
-}
-
 pub const LAUNCH_REACH: f32 = rules::grenades::launched::REACH_M / collision::UNIT;
 
 #[inline]

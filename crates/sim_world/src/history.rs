@@ -1,4 +1,4 @@
-//! Lag compensation pose and blade history shared below `sim`.
+//! Lag compensation pose history (`History`, `Fence`, `Stand`).
 
 use std::collections::BTreeMap;
 
@@ -13,19 +13,23 @@ use crate::world::Targets;
 
 /// Ticks of poses kept (512 ms at 125 Hz).
 pub const HISTORY: usize = 64;
-
-/// Maximum rewind duration in milliseconds.
-pub const REWIND_MS: u64 = ::rules::sabers::lag::REWIND_MS;
+/// Maximum rewind window in milliseconds.
+pub const REWIND_MS: u64 = rules::sabers::lag::REWIND_MS;
 
 /// A character's blades and guard at the end of a tick's blades step.
 #[derive(Debug, Clone, Copy)]
 pub struct Fence {
+    /// Each blade's place that tick, with its place a tick before.
     pub blades: [Option<Sweep>; 2],
+    /// Whether its blades stopped others' (`Step::solid`).
     pub solid: bool,
+    /// Its block by state against blades except for the arc, if it could block
+    /// then.
     pub guard: Option<Stand>,
 }
 
-/// A guard ready to block: its defence level against blades, origin, and yaw.
+/// A guard ready to block: its defence level against blades, and where it
+/// stood and looked (the arc's centre).
 #[derive(Debug, Clone, Copy)]
 pub struct Stand {
     pub level: u8,
@@ -33,6 +37,8 @@ pub struct Stand {
     pub yaw: f32,
 }
 
+/// A character at a tick: its body if it was alive, whether it was in the
+/// party (for shots that pass through the party), and its fence.
 #[derive(Debug, Clone, Copy)]
 struct Pose {
     tick: u64,
@@ -41,44 +47,39 @@ struct Pose {
     fence: Option<Fence>,
 }
 
-/// Authority lag-compensation pose and fence ring buffer.
+/// Rolling per-character pose and blade history for lag compensation.
 #[derive(Resource, Default)]
 pub struct History {
+    /// The earliest tick a rewind may reach.
     first_tick: u64,
+    /// Each character's poses, in slots by tick modulo `HISTORY`.
     poses: BTreeMap<SimId, [Option<Pose>; HISTORY]>,
 }
 
 impl History {
-    /// Creates a new history seeded at `first_tick` with initial character bodies.
-    pub fn from_entries(
-        first_tick: u64,
-        entries: impl IntoIterator<Item = (SimId, Option<Body>, bool)>,
-    ) -> History {
-        let mut history = History {
+    /// Creates an empty history whose earliest rewind tick is `first_tick`.
+    #[inline]
+    pub fn new(first_tick: u64) -> History {
+        History {
             first_tick,
             poses: BTreeMap::new(),
-        };
-        for (id, body, party) in entries {
-            history.record(first_tick, id, body, party);
         }
-        history
     }
 
-    /// Resets `self` in place to match [`History::from_entries`] while reusing
-    /// existing `BTreeMap` slots.
-    pub fn reset_entries(
-        &mut self,
-        first_tick: u64,
-        entries: impl IntoIterator<Item = (SimId, Option<Body>, bool)>,
-    ) {
+    /// Clears all stored pose slots in place and sets `first_tick`, reusing
+    /// existing `BTreeMap` entries.
+    #[inline]
+    pub fn clear_for(&mut self, first_tick: u64) {
         self.first_tick = first_tick;
         for slots in self.poses.values_mut() {
             slots.fill(None);
         }
-        for (id, body, party) in entries {
-            self.record(first_tick, id, body, party);
-        }
-        let slot_idx = (first_tick % HISTORY as u64) as usize;
+    }
+
+    /// Drops any entity whose slot at `tick` is empty.
+    #[inline]
+    pub fn prune_to_slot(&mut self, tick: u64) {
+        let slot_idx = (tick % HISTORY as u64) as usize;
         self.poses.retain(|_, slots| slots[slot_idx].is_some());
     }
 
@@ -96,7 +97,7 @@ impl History {
         slot.as_mut().expect("just filled")
     }
 
-    /// Records `id`'s body and party flag at `tick`.
+    /// Records `id`'s body and party membership at `tick`.
     #[inline]
     pub fn record(&mut self, tick: u64, id: SimId, body: Option<Body>, party: bool) {
         let pose = self.slot(tick, id);
@@ -110,6 +111,7 @@ impl History {
         self.slot(tick, id).fence = Some(fence);
     }
 
+    #[inline]
     fn at(&self, tick: u64, id: SimId) -> Option<&Pose> {
         self.poses.get(&id)?[(tick % HISTORY as u64) as usize]
             .as_ref()
@@ -122,21 +124,24 @@ impl History {
         self.at(tick, id)?.fence.as_ref()
     }
 
-    /// Computes the rewound tick seen by a player with `lag_ms` view lag.
+    /// Returns the tick seen `lag_ms` behind `now`, bounded by
+    /// `book.sabers.lag.rewind_ms` and `first_tick`, or `None` when no rewind
+    /// applies.
     #[inline]
     pub fn view_tick(
         &self,
         now: u64,
         lag_ms: u16,
         msec: u32,
-        book: &::rules::RuleBook,
+        book: &rules::RuleBook,
     ) -> Option<u64> {
         let back = u64::from(lag_ms).min(book.sabers.lag.rewind_ms) / u64::from(msec.max(1));
         let view = now.saturating_sub(back).max(self.first_tick);
         (view < now).then_some(view)
     }
 
-    /// Builds [`Targets`] from everyone's recorded bodies at `tick`.
+    /// Reconstructs [`Targets`] as they stood at `tick`.
+    #[inline]
     pub fn targets_at(&self, tick: u64, friendly_fire: FriendlyFire) -> Targets {
         Targets::of_bodies(
             friendly_fire,

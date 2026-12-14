@@ -5090,6 +5090,7 @@ fn holster_weapon() {
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
+    approved_tests::init_stage_plugins();
     probed("dual pistols", &sim::pair_probes::probes(), 18);
 }
 
@@ -5132,6 +5133,7 @@ fn dual_pistols() {
 /// The sim alone. (proposed 2026-11-17, awaiting approval)
 #[test]
 fn aim() {
+    approved_tests::init_stage_plugins();
     probed("aim", &sim::aim_probes::probes(), 40);
 }
 
@@ -6529,6 +6531,7 @@ fn companions_do_not_shove_players() {
 /// on 2026-11-16).
 #[test]
 fn force_deflection_turns_bolts() {
+    approved_tests::init_stage_plugins();
     probed("deflection", &sim::trace::deflection_probes::probes(), 7);
 }
 
@@ -7916,6 +7919,7 @@ fn feat_choices() {
 /// approval)
 #[test]
 fn special_choices() {
+    approved_tests::init_stage_plugins();
     probed("special choices", &sim::special_choice_probes::probes(), 15);
 }
 
@@ -11936,6 +11940,7 @@ fn cut_clip_separates_body_29_from_camera_39() {
 
 #[test]
 fn airborne_shotgun_spread_stays_fixed() {
+    approved_tests::init_stage_plugins();
     probed(
         "airborne shotgun spread",
         &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
@@ -12058,7 +12063,7 @@ fn range_falloff_uses_inverse_distance_curve() {
 
 #[test]
 fn shotgun_aim_and_crouch_narrow_pellets_while_jump_adds_sway() {
-    use sim::combat::bloom::shot_spread_and_sway_with_rules;
+    use combat_action::fire::bloom::shot_spread_and_sway_with_rules;
     use sim::combat::sheet::Blaster;
     use sim::combat::specials::Shooting;
     use sim::combat::weapons::primary;

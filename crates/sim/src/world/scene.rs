@@ -150,6 +150,12 @@ pub(super) fn sync_world_views(
             answer: strike.answer,
             landed: strike.landed,
         }));
+    scene_strikes.passive_intents.clear();
+    for (&id, intent) in &state.intents {
+        if intent.passive {
+            scene_strikes.passive_intents.insert(SimId(id));
+        }
+    }
 }
 
 type WorldViews<'w> = (
