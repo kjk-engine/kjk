@@ -1049,6 +1049,31 @@ fn under_tufts(
         .collect()
 }
 
+/// The way the room's light around a tuft at `at` (game space) mostly
+/// comes from, packed for the leaves' sheen (`grass_blades::light_way_bits`):
+/// its probes' six sides (Bevy's axes) weighed against each other. Its
+/// length is how much brighter the brightest side is than the mean, so a
+/// tuft lit evenly from all sides gets a short way and little sheen from
+/// it. Zero where no probe is near.
+fn probe_light_way(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> u32 {
+    let probe_pos = Vec3::from_array(at) + Vec3::Z * 0.6;
+    let Some(sample) = loaded.probes.rooms.get(room).and_then(|rp| rp.blend(probe_pos)) else {
+        return crate::grass_blades::light_way_bits([0.0; 3]);
+    };
+    let level: Vec<f32> = sample
+        .light
+        .iter()
+        .map(|side| side.dot(Vec3::new(0.299, 0.587, 0.114)).max(0.0))
+        .collect();
+    let way = Vec3::new(level[0] - level[1], level[2] - level[3], level[4] - level[5]);
+    let mean = level.iter().sum::<f32>() / 6.0;
+    if mean <= 1e-4 || way.length_squared() <= 1e-10 {
+        return crate::grass_blades::light_way_bits([0.0; 3]);
+    }
+    let share = (way.length() / (2.0 * mean)).clamp(0.0, 1.0);
+    crate::grass_blades::light_way_bits((way.normalize() * share).to_array())
+}
+
 /// Linear HDR irradiance for a tuft in a room without a lightmap, sampled from
 /// `AreaProbes` (or room ambient fallback when no probe is near).
 fn unlightmapped_tuft_color(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> [f32; 4] {
@@ -1614,6 +1639,10 @@ fn spawn(
                             .map(|tuft| unlightmapped_tuft_color(loaded, patch.room, tuft.position))
                             .collect()
                     });
+                    let light_ways: Vec<u32> = tufts
+                        .iter()
+                        .map(|tuft| probe_light_way(loaded, patch.room, tuft.position))
+                        .collect();
                     let tuft_list = buffers.add(ShaderBuffer::new(
                         shapes.tuft_bytes(
                             &tufts,
@@ -1621,6 +1650,7 @@ fn spawn(
                             blade_colors.as_deref(),
                             drawn.as_deref(),
                             tuft_floor.as_deref(),
+                            Some(&light_ways),
                         ),
                         RenderAssetUsages::RENDER_WORLD,
                     ));
@@ -1754,6 +1784,24 @@ impl PartialEq for Prepared {
     fn eq(&self, other: &Prepared) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// Where the plants of `grass`'s flora stand (game space, seen from above),
+/// from the kinds `prepared` chose: every plant of a layer above the first,
+/// the one that carpets the ground.
+pub fn standing_plants(grass: &SceneGrass, prepared: &PreparedFlora) -> Vec<Vec2> {
+    let mut out = Vec::new();
+    for (patch, kinds) in grass.patches.iter().zip(&prepared.flora_kinds) {
+        let (Some(blades), Some(kinds)) = (&patch.blades, kinds) else {
+            continue;
+        };
+        for (i, tuft) in blades.tufts.iter().enumerate() {
+            if blades.layer[i] > 0 && kinds[i] != crate::flora::NONE {
+                out.push(Vec2::new(tuft.position[0], tuft.position[1]));
+            }
+        }
+    }
+    out
 }
 
 /// The shapes and the chosen kinds of `grass`'s flora, using `textures` for

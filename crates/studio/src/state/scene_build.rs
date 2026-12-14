@@ -256,6 +256,7 @@ pub(super) fn proving_ground_scene(
         fitted_lights: None,
         water_sdf: None,
         rain_map: None,
+        ground: None,
         look: None,
         surroundings: None,
         runoff: None,
@@ -1124,9 +1125,11 @@ pub(crate) fn apply_flora(
     scene: Option<ResMut<SceneContent>>,
     mut redraw: ResMut<kjk_game::grass::FloraRedraw>,
     mut view: ResMut<kjk_game::grass::FloraView>,
+    mut ground_view: ResMut<kjk_game::ground::GroundView>,
     mut running: Local<Option<FloraTask>>,
 ) {
     view.set_if_neq(state.flora_view);
+    ground_view.set_if_neq(state.ground_view);
     let Some(mut scene) = scene else {
         return;
     };
@@ -1163,10 +1166,9 @@ pub(crate) fn apply_flora(
         *running = None;
         return;
     }
-    let Some(done) = running
-        .as_mut()
-        .and_then(|r| bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut r.task)))
-    else {
+    let Some(done) = running.as_mut().and_then(|r| {
+        bevy::tasks::block_on(bevy::tasks::futures_lite::future::poll_once(&mut r.task))
+    }) else {
         return;
     };
     let FloraTask { data, started, .. } = running.take().expect("checked above");

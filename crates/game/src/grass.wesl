@@ -261,6 +261,10 @@ struct Vertex {
     // The way out from the plant's middle, in the tuft's space, for a kind
     // shaded by `KIND_SHADED`; 0 otherwise.
     rounded: vec3<f32>,
+    // The way the room's light around the tuft mostly comes from (the
+    // world's), its length how much of the light comes that way
+    // (`grass::probe_light_way`); 0 when unknown.
+    light_way: vec3<f32>,
     // The floor's colour under the tuft (rgb), and the share of it this
     // vertex takes (`grass_blades::KindGpu::floor`).
     floor: vec4<f32>,
@@ -581,6 +585,13 @@ fn flat_corner(c: u32) -> vec2<f32> {
     }
 }
 
+/// The way packed by `grass_blades::light_way_bits`: three 10-bit numbers
+/// from -1 to 1.
+fn light_way_of(bits: u32) -> vec3<f32> {
+    let tenths = vec3<u32>(bits & 1023u, (bits >> 10u) & 1023u, (bits >> 20u) & 1023u);
+    return vec3<f32>(tenths) / 1023.0 * 2.0 - vec3<f32>(1.0);
+}
+
 fn vertex_of(a: Attributes) -> Vertex {
     let n = a.vertex_index - mesh[a.instance_index].first_vertex_index;
     let per = max(shape_list.counts.x, 1u);
@@ -760,6 +771,7 @@ fn vertex_of(a: Attributes) -> Vertex {
     v.uv_b = tuft.place.xy;
     v.base = tuft.base_yaw.xyz;
     v.color = tuft.colour;
+    v.light_way = light_way_of(bitcast<u32>(tuft.colour.w));
     v.ground = tuft.ground.rgb;
     let vary = select(1.0, kind.vary.x, (flags & KIND_SHADED) != 0u);
     let dry = TUFT_DRY * vary * smoothstep(TUFT_DRY_FROM, 1.0, dice.w);
@@ -815,6 +827,7 @@ struct Varyings {
     @if(GRASS_SHAPED) @location(11) normal: vec3<f32>,
     @if(GRASS_SHAPED) @location(12) floor: vec4<f32>,
     @if(GRASS_SHAPED) @location(13) rounded: vec3<f32>,
+    @if(GRASS_SHAPED) @location(14) @interpolate(flat) light_way: vec3<f32>,
 }
 }
 
@@ -1116,6 +1129,7 @@ fn vertex(attributes: Attributes) -> Varyings {
     out.normal = (world_from_local * vec4<f32>(vertex.normal, 0.0)).xyz;
     out.floor = vertex.floor;
     out.rounded = (world_from_local * vec4<f32>(vertex.rounded, 0.0)).xyz;
+    out.light_way = vertex.light_way;
 }
 @if(GRASS_CONTACT) {
     out.sway = vertex.sway;
@@ -1380,12 +1394,12 @@ fn glow(seen: vec3<f32>, eye_way: vec3<f32>, share: f32) -> f32 {
 // How far the relief tilts a leaf's normal at its steepest
 // (`flora::Shading::relief` 1), against 1 for the normal itself.
 const RELIEF_TILT: f32 = 1.0;
-// The sheen's soft lobe toward the sky (its power, and its share against
-// the sun's) and its narrow lobe toward the sun. A leaf seen edge-on
-// catches up to `SHEEN_GRAZE` times more.
-const SHEEN_SKY_POWER: f32 = 32.0;
-const SHEEN_SKY: f32 = 1.0;
+// The sheen's lobes: how narrow the highlight of a lamp, of the sun and of
+// the room's light around the tuft is (the probes' strongest way). A leaf
+// seen edge-on catches up to `SHEEN_GRAZE` times more.
+const SHEEN_LAMP_POWER: f32 = 24.0;
 const SHEEN_SUN_POWER: f32 = 48.0;
+const SHEEN_ROOM_POWER: f32 = 32.0;
 const SHEEN_GRAZE: f32 = 1.5;
 
 /// The normal `seen` tilted by the relief's `slope` (across and up the
@@ -1409,17 +1423,47 @@ fn relief_normal(
     return normalize(seen - tilt * (amount * RELIEF_TILT));
 }
 
-/// The sheen of a leaf facing `normal` seen along `eye_way`: a soft lobe
-/// where its reflection looks at the sky, and a narrow one where it looks
-/// at the sun, brighter when the leaf is seen edge-on.
-fn sheen(normal: vec3<f32>, eye_way: vec3<f32>) -> f32 {
+/// The sheen of a leaf facing `normal` at `world` (its room's origin
+/// `origin`), seen along `eye_way`: where its mirror way looks at one of
+/// the area's lamps, at the sun, or the way the room's light around it
+/// mostly comes from (`light_way`). rgb is the lamps' light at the
+/// highlight, a stored level as `list_light` gives. w is a share of the
+/// light the leaf takes, for the sun and the room's light, whose levels
+/// are already in the leaf's colour. Both grow when the leaf is seen
+/// edge-on, and both move as the camera and the lights move.
+fn sheen(normal: vec3<f32>, eye_way: vec3<f32>, world: vec3<f32>, origin: vec3<f32>, light_way: vec3<f32>) -> vec4<f32> {
     let bounced = reflect(eye_way, normal);
-    var lobe = SHEEN_SKY * pow(saturate(bounced.y), SHEEN_SKY_POWER);
+    var lamps = vec3<f32>(0.0);
+    let count = min(lights.count, MAX_LIGHTS);
+    for (var i = 0u; i < count; i++) {
+        let light = lights.lights[i];
+        if light.kind.x != 0u {
+            continue;
+        }
+        let at = light.position_radius.xyz;
+        let radius = light.position_radius.w;
+        let reach = 1.0 - smoothstep(0.9 * radius, radius, length(at - origin));
+        if reach <= 0.0 {
+            continue;
+        }
+        let to_light = at - world;
+        let distance = length(to_light);
+        let way = to_light / max(1e-4, distance);
+        let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
+        let lobe = pow(saturate(dot(bounced, way)), SHEEN_LAMP_POWER);
+        lamps = lamps + (reach * light.color_multiplier.w * falloff * lobe) * light.color_multiplier.rgb;
+    }
+    var own = 0.0;
     if probes.sun_way.w >= 0.5 {
-        lobe = lobe + pow(saturate(dot(bounced, normalize(probes.sun_way.xyz))), SHEEN_SUN_POWER);
+        own = own + pow(saturate(dot(bounced, normalize(probes.sun_way.xyz))), SHEEN_SUN_POWER);
+    }
+    let room_share = length(light_way);
+    if room_share > 1e-3 {
+        own = own + room_share * pow(saturate(dot(bounced, light_way / room_share)), SHEEN_ROOM_POWER);
     }
     let edge_on = 1.0 - saturate(dot(-eye_way, normal));
-    return lobe * (1.0 + (SHEEN_GRAZE - 1.0) * edge_on * edge_on * edge_on);
+    let graze = 1.0 + (SHEEN_GRAZE - 1.0) * edge_on * edge_on * edge_on;
+    return vec4<f32>(lamps, own) * graze;
 }
 }
 
@@ -1538,7 +1582,7 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     var spread = 1.0;
     var bend = 1.0;
     var through_share = 0.0;
-    var sheen_share = 0.0;
+    var sheen_light = vec4<f32>(0.0);
 @if(GRASS_SHAPED) {
     // A kind shaded by its `flora::Shading`: its spread of colours, how
     // far its normals bend out, and the light through its leaves. Its
@@ -1596,7 +1640,8 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // The leaf's sheen (`flora::Shading::sheen`), as a share of the light
     // it takes.
     if shaded && shading_kind.leaf.y > 0.0 {
-        sheen_share = shading_kind.leaf.y * sheen(leaf_normal, eye_way);
+        sheen_light = shading_kind.leaf.y
+            * sheen(leaf_normal, eye_way, in.world_position, in.origin, in.light_way);
     }
     if in.floor.w > 0.0 {
         albedo = mix(albedo, in.floor.rgb, in.floor.w);
@@ -1656,12 +1701,15 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
         }
     }
 @if(GRASS_SHAPED) {
-    // The sheen is white: the light the leaf takes (its colour over its
-    // albedo, by brightness), times its share.
-    if sheen_share > 0.0 {
+    // The sheen: the lamps' light at the highlight, and a share of the
+    // light the leaf takes (its colour over its albedo, by brightness) for
+    // the sun and the room's light. It is white, not the leaf's colour.
+    if any(sheen_light > vec4<f32>(0.0)) {
         let base = select(albedo, decode_22(albedo), linear_main);
         let grey = vec3<f32>(0.299, 0.587, 0.114);
-        colour = colour + vec3<f32>(sheen_share * dot(colour, grey) / max(dot(base, grey), 0.02));
+        let lamps = select(sheen_light.rgb, decode_22(sheen_light.rgb), linear_main);
+        colour = colour + lamps
+            + vec3<f32>(sheen_light.w * dot(colour, grey) / max(dot(base, grey), 0.02));
     }
 }
 @if(GRASS_CONTACT && DEPTH_PREPASS) {

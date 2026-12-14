@@ -401,6 +401,8 @@ pub struct EditorState {
     pub(crate) flora_asked: bool,
     /// How the flora is drawn (`flora view`).
     pub(crate) flora_view: kjk_game::grass::FloraView,
+    /// How the floors the area's ground takes over are drawn (`ground view`).
+    pub(crate) ground_view: kjk_game::ground::GroundView,
     pub(crate) nav_facts: Option<NavFacts>,
     /// A gizmo is being dragged: the scene is not drawn again until it is
     /// let go.
@@ -592,6 +594,7 @@ impl EditorState {
             reload_asked: false,
             flora_asked: false,
             flora_view: kjk_game::grass::FloraView::Plants,
+            ground_view: kjk_game::ground::GroundView::Off,
             light_view: kjk_game::fitted_lights::Mode::Off,
             bake: None,
             show_lights: false,

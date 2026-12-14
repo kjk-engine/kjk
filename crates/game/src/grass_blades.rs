@@ -1695,6 +1695,7 @@ impl Shapes {
         colours: Option<&[[f32; 4]]>,
         kinds: Option<&[u8]>,
         floor: Option<&[[f32; 4]]>,
+        light_ways: Option<&[u32]>,
     ) -> Vec<u8> {
         let mut out = Vec::with_capacity(tufts.len() * 80);
         let templates = self.templates.len().max(1) as u32;
@@ -1739,7 +1740,12 @@ impl Shapes {
                 c[0],
                 c[1],
                 c[2],
-                c[3],
+                f32::from_bits(
+                    light_ways
+                        .and_then(|w| w.get(index))
+                        .copied()
+                        .unwrap_or_else(|| light_way_bits([0.0; 3])),
+                ),
                 f[0],
                 f[1],
                 f[2],
@@ -1757,6 +1763,14 @@ impl Shapes {
 fn slope_bits(normal: [f32; 3]) -> u32 {
     let half = |c: f32| u32::from((c.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16);
     half(normal[0]) | (half(normal[1]) << 16)
+}
+
+/// The way the strongest of a probe's light comes from (Bevy's space), its
+/// length how much of the light comes that way (0 to 1), as three 10-bit
+/// numbers from -1 to 1, as the grass's `light_way_of` reads them.
+pub fn light_way_bits(way: [f32; 3]) -> u32 {
+    let tenth = |c: f32| (((c.clamp(-1.0, 1.0) * 0.5 + 0.5) * 1023.0).round() as u32) & 1023;
+    tenth(way[0]) | (tenth(way[1]) << 10) | (tenth(way[2]) << 20)
 }
 
 /// How much of the way a prototype's new art is turned toward the area's
@@ -1992,121 +2006,195 @@ fn under_water(pools: &[[[f32; 3]; 3]], p: [f32; 3]) -> bool {
     })
 }
 
+/// The area's walkmesh seen as distance fields (`Fields`): the grids of its
+/// water, obstacles, paths, walkable faces and gates, which a measure can be
+/// asked at any point (`FieldMap::fields_at`). The flora asks them at each
+/// tuft (`place_fields`), the ground on a regular grid (`ground`).
+pub struct FieldMap {
+    water: PointGrid,
+    obstacle: PointGrid,
+    path: PointGrid,
+    walkable: PointGrid,
+    gate: PointGrid,
+    zones: Vec<Vec<Vec2>>,
+    pools: Vec<[[f32; 3]; 3]>,
+    walkmesh: FaceGrid,
+    edges_of: SegmentGrid,
+    bare_faces: SegmentGrid,
+}
+
+impl FieldMap {
+    /// The fields of every room's walkmesh faces (game space, with their
+    /// materials). The walkmesh's open edges, where no other face continues
+    /// it, count as obstacles: rocks, trees and walls are often holes in it.
+    pub fn new(
+        faces: &[(u32, [[f32; 3]; 3])],
+        surfaces: Option<&collision_odyssey::Surfaces>,
+        gates: &[Gate],
+    ) -> FieldMap {
+        let key = |p: [f32; 3]| ((p[0] * 50.0).round() as i64, (p[1] * 50.0).round() as i64);
+        // Each edge by its two corners: how many faces share it, and its ends.
+        type Corner = (i64, i64);
+        let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2)> =
+            Default::default();
+        let mut water = PointGrid(Default::default());
+        let mut obstacle = PointGrid(Default::default());
+        let mut path = PointGrid(Default::default());
+        let mut walkable = PointGrid(Default::default());
+        let mut gate = PointGrid(Default::default());
+        // The track's exact edges: the bare ground's triangles, and the edges
+        // of grass and obstacle faces (`track_field`).
+        let mut edges_of = SegmentGrid::default();
+        let mut bare_faces = SegmentGrid::default();
+        let mut walkmesh = FaceGrid::default();
+        for (material, corners) in faces {
+            let ground = ground_of(surfaces, *material);
+            if *material != DRAWN_WATER {
+                walkmesh.add(*corners);
+                if surfaces
+                    .and_then(|s| s.rows.get(*material as usize))
+                    .is_some_and(|row| row.walk)
+                {
+                    let flat = corners.map(|c| Vec2::new(c[0], c[1]));
+                    for i in 0..3 {
+                        walkable.add_segment(flat[i], flat[(i + 1) % 3]);
+                    }
+                    walkable.add((flat[0] + flat[1] + flat[2]) / 3.0);
+                }
+            }
+            let flat = corners.map(|c| Vec2::new(c[0], c[1]));
+            let grid = match ground {
+                Ground::Water => Some(&mut water),
+                Ground::Obstacle => Some(&mut obstacle),
+                Ground::Path => Some(&mut path),
+                _ => None,
+            };
+            if let Some(grid) = grid {
+                for i in 0..3 {
+                    grid.add_segment(flat[i], flat[(i + 1) % 3]);
+                }
+                grid.add((flat[0] + flat[1] + flat[2]) / 3.0);
+            }
+            match ground {
+                Ground::Grass | Ground::Obstacle => {
+                    for i in 0..3 {
+                        edges_of.add(flat[i], flat[(i + 1) % 3]);
+                    }
+                }
+                Ground::Path => bare_faces.add_triangle(flat),
+                _ => {}
+            }
+            if *material == DRAWN_WATER {
+                continue;
+            }
+            for i in 0..3 {
+                let (a, b) = (key(corners[i]), key(corners[(i + 1) % 3]));
+                let edge = if a < b { (a, b) } else { (b, a) };
+                edges.entry(edge).and_modify(|e| e.0 += 1).or_insert((
+                    1,
+                    flat[i],
+                    flat[(i + 1) % 3],
+                ));
+            }
+        }
+        let mut labels: std::collections::BTreeMap<String, usize> = Default::default();
+        for (material, _) in faces {
+            let label = if *material == DRAWN_WATER {
+                "drawn water".to_string()
+            } else {
+                surfaces.map_or("?", |s| s.label(*material)).to_string()
+            };
+            *labels.entry(label).or_default() += 1;
+        }
+        bevy::log::info!("grass fields: walkmesh faces by surface {labels:?}");
+        for (count, a, b) in edges.values() {
+            if *count == 1 {
+                obstacle.add_segment(*a, *b);
+                edges_of.add(*a, *b);
+            }
+        }
+        let mut zones: Vec<Vec<Vec2>> = Vec::new();
+        for g in gates {
+            match g {
+                Gate::Door(at) => gate.add(Vec2::new(at[0], at[1])),
+                Gate::Zone(outline) => {
+                    let flat: Vec<Vec2> = outline.iter().map(|c| Vec2::new(c[0], c[1])).collect();
+                    for i in 0..flat.len() {
+                        gate.add_segment(flat[i], flat[(i + 1) % flat.len()]);
+                    }
+                    zones.push(flat);
+                }
+            }
+        }
+        let pools: Vec<[[f32; 3]; 3]> = faces
+            .iter()
+            .filter(|(material, _)| *material == DRAWN_WATER)
+            .map(|(_, corners)| *corners)
+            .collect();
+        FieldMap {
+            water,
+            obstacle,
+            path,
+            walkable,
+            gate,
+            zones,
+            pools,
+            walkmesh,
+            edges_of,
+            bare_faces,
+        }
+    }
+
+    /// The distance from the middle line of the bare ground, on a grid of
+    /// `TRACK_CELL_M` over the cells of `points` (`track_field`).
+    pub fn track(&self, points: &[Vec2]) -> TrackField {
+        track_field(points, &self.edges_of, &self.bare_faces)
+    }
+
+    /// The measures at `at` (game space), on ground as upright as `up`,
+    /// with `track` from a `TrackField` that holds its cell.
+    pub fn fields_at(&self, at: [f32; 3], up: f32, track: &TrackField) -> Fields {
+        let flat = Vec2::new(at[0], at[1]);
+        Fields {
+            water: self.water.nearest(flat),
+            obstacle: self.obstacle.nearest(flat),
+            path: self.path.nearest(flat),
+            up,
+            walk: self.walkable.nearest(flat),
+            track: track.at(flat),
+            gate: if self.zones.iter().any(|z| inside(z, flat)) {
+                0.0
+            } else {
+                self.gate.nearest(flat)
+            },
+            submerged: under_water(&self.pools, at),
+            over_walk: self.walkmesh.covers(at),
+        }
+    }
+
+    /// The bare ground's triangles (seen from above) in the grid's cells,
+    /// for the log.
+    fn bare_triangle_cells(&self) -> usize {
+        self.bare_faces.triangles.values().map(Vec::len).sum()
+    }
+}
+
 /// Each shaped tuft's `Fields`, from every room's walkmesh faces (game
-/// space, with their materials). The walkmesh's open edges, where no other
-/// face continues it, count as obstacles: rocks, trees and walls are often
-/// holes in it.
+/// space, with their materials), as `FieldMap::new` reads them.
 pub fn place_fields(
     patches: &mut [crate::viewer::GrassPatch],
     faces: &[(u32, [[f32; 3]; 3])],
     surfaces: Option<&collision_odyssey::Surfaces>,
     gates: &[Gate],
 ) {
-    let key = |p: [f32; 3]| ((p[0] * 50.0).round() as i64, (p[1] * 50.0).round() as i64);
-    // Each edge by its two corners: how many faces share it, and its ends.
-    type Corner = (i64, i64);
-    let mut edges: std::collections::HashMap<(Corner, Corner), (u32, Vec2, Vec2)> =
-        Default::default();
-    let mut water = PointGrid(Default::default());
-    let mut obstacle = PointGrid(Default::default());
-    let mut path = PointGrid(Default::default());
-    let mut walkable = PointGrid(Default::default());
-    let mut gate = PointGrid(Default::default());
-    // The track's exact edges: the bare ground's triangles, and the edges
-    // of grass and obstacle faces (`track_field`).
-    let mut edges_of = SegmentGrid::default();
-    let mut bare_faces = SegmentGrid::default();
-    let mut walkmesh = FaceGrid::default();
-    for (material, corners) in faces {
-        let ground = ground_of(surfaces, *material);
-        if *material != DRAWN_WATER {
-            walkmesh.add(*corners);
-            if surfaces
-                .and_then(|s| s.rows.get(*material as usize))
-                .is_some_and(|row| row.walk)
-            {
-                let flat = corners.map(|c| Vec2::new(c[0], c[1]));
-                for i in 0..3 {
-                    walkable.add_segment(flat[i], flat[(i + 1) % 3]);
-                }
-                walkable.add((flat[0] + flat[1] + flat[2]) / 3.0);
-            }
-        }
-        let flat = corners.map(|c| Vec2::new(c[0], c[1]));
-        let grid = match ground {
-            Ground::Water => Some(&mut water),
-            Ground::Obstacle => Some(&mut obstacle),
-            Ground::Path => Some(&mut path),
-            _ => None,
-        };
-        if let Some(grid) = grid {
-            for i in 0..3 {
-                grid.add_segment(flat[i], flat[(i + 1) % 3]);
-            }
-            grid.add((flat[0] + flat[1] + flat[2]) / 3.0);
-        }
-        match ground {
-            Ground::Grass | Ground::Obstacle => {
-                for i in 0..3 {
-                    edges_of.add(flat[i], flat[(i + 1) % 3]);
-                }
-            }
-            Ground::Path => bare_faces.add_triangle(flat),
-            _ => {}
-        }
-        if *material == DRAWN_WATER {
-            continue;
-        }
-        for i in 0..3 {
-            let (a, b) = (key(corners[i]), key(corners[(i + 1) % 3]));
-            let edge = if a < b { (a, b) } else { (b, a) };
-            edges
-                .entry(edge)
-                .and_modify(|e| e.0 += 1)
-                .or_insert((1, flat[i], flat[(i + 1) % 3]));
-        }
-    }
-    let mut labels: std::collections::BTreeMap<String, usize> = Default::default();
-    for (material, _) in faces {
-        let label = if *material == DRAWN_WATER {
-            "drawn water".to_string()
-        } else {
-            surfaces.map_or("?", |s| s.label(*material)).to_string()
-        };
-        *labels.entry(label).or_default() += 1;
-    }
-    bevy::log::info!("grass fields: walkmesh faces by surface {labels:?}");
-    for (count, a, b) in edges.values() {
-        if *count == 1 {
-            obstacle.add_segment(*a, *b);
-            edges_of.add(*a, *b);
-        }
-    }
-    let mut zones: Vec<Vec<Vec2>> = Vec::new();
-    for g in gates {
-        match g {
-            Gate::Door(at) => gate.add(Vec2::new(at[0], at[1])),
-            Gate::Zone(outline) => {
-                let flat: Vec<Vec2> = outline.iter().map(|c| Vec2::new(c[0], c[1])).collect();
-                for i in 0..flat.len() {
-                    gate.add_segment(flat[i], flat[(i + 1) % flat.len()]);
-                }
-                zones.push(flat);
-            }
-        }
-    }
-    let pools: Vec<[[f32; 3]; 3]> = faces
-        .iter()
-        .filter(|(material, _)| *material == DRAWN_WATER)
-        .map(|(_, corners)| *corners)
-        .collect();
+    let map = FieldMap::new(faces, surfaces, gates);
     let all: Vec<Vec2> = patches
         .iter()
         .filter_map(|patch| patch.blades.as_ref())
         .flat_map(|blades| blades.tufts.iter())
         .map(|tuft| Vec2::new(tuft.position[0], tuft.position[1]))
         .collect();
-    let track = track_field(&all, &edges_of, &bare_faces);
+    let track = map.track(&all);
     // A test (`KJK_FLORA_LOG`): how the tufts' track values spread.
     if std::env::var_os("KJK_FLORA_LOG").is_some() {
         let mut bins = [0usize; 4];
@@ -2122,7 +2210,7 @@ pub fn place_fields(
                 3
             }] += 1;
         }
-        let path_triangles: usize = bare_faces.triangles.values().map(Vec::len).sum();
+        let path_triangles = map.bare_triangle_cells();
         bevy::log::info!(
             "grass fields: track under 0.3 m {}, 0.3 to 0.9 m {}, more on bare ground {}, off bare ground {}; {path_triangles} bare triangle cells",
             bins[0],
@@ -2138,24 +2226,7 @@ pub fn place_fields(
         blades.fields = blades
             .tufts
             .iter()
-            .map(|tuft| {
-                let at = Vec2::new(tuft.position[0], tuft.position[1]);
-                Fields {
-                    water: water.nearest(at),
-                    obstacle: obstacle.nearest(at),
-                    path: path.nearest(at),
-                    up: tuft.up,
-                    walk: walkable.nearest(at),
-                    track: track.at(at),
-                    gate: if zones.iter().any(|z| inside(z, at)) {
-                        0.0
-                    } else {
-                        gate.nearest(at)
-                    },
-                    submerged: under_water(&pools, tuft.position),
-                    over_walk: walkmesh.covers(tuft.position),
-                }
-            })
+            .map(|tuft| map.fields_at(tuft.position, tuft.up, &track))
             .collect();
     }
     let submerged: usize = patches
@@ -2261,7 +2332,7 @@ const TRACK_REACH_M: f32 = 4.0;
 /// Each cell's distance from the middle line of the bare ground (the
 /// tufts' `Fields::track`), on a grid of `TRACK_CELL_M` over the cells
 /// that hold tufts and those within `TRACK_REACH_M` of them.
-struct TrackField(std::collections::HashMap<(i32, i32), f32>);
+pub struct TrackField(std::collections::HashMap<(i32, i32), f32>);
 
 impl TrackField {
     fn cell(p: Vec2) -> (i32, i32) {
@@ -2271,7 +2342,7 @@ impl TrackField {
         )
     }
 
-    fn at(&self, p: Vec2) -> f32 {
+    pub fn at(&self, p: Vec2) -> f32 {
         self.0.get(&Self::cell(p)).copied().unwrap_or(FIELD_REACH_M)
     }
 }
@@ -2737,12 +2808,26 @@ mod tests {
         };
         let mut ground = at(0.3, 0.0);
         ground.ground = true;
-        let plant = [at(0.0, 0.0), at(0.0, 1.0), at(0.5, 0.3), at(-0.25, 0.5), ground];
+        let plant = [
+            at(0.0, 0.0),
+            at(0.0, 1.0),
+            at(0.5, 0.3),
+            at(-0.25, 0.5),
+            ground,
+        ];
         let m = plant_measures(&plant);
-        assert!(m[0].up < 0.01 && m[0].reach < 0.01 && m[0].tip < 0.01, "{:?}", m[0]);
+        assert!(
+            m[0].up < 0.01 && m[0].reach < 0.01 && m[0].tip < 0.01,
+            "{:?}",
+            m[0]
+        );
         assert!(m[1].up > 0.99 && m[1].out.z > 0.99, "{:?}", m[1]);
         assert!(m[2].reach > 0.99 && m[2].tip > 0.99, "{:?}", m[2]);
-        assert!((m[3].up - 0.5).abs() < 0.01 && (m[3].reach - 0.5).abs() < 0.01, "{:?}", m[3]);
+        assert!(
+            (m[3].up - 0.5).abs() < 0.01 && (m[3].reach - 0.5).abs() < 0.01,
+            "{:?}",
+            m[3]
+        );
         assert!(m[3].out.x < 0.0, "{:?}", m[3]);
         assert!(m[0].out.z < 0.0, "the base faces down: {:?}", m[0]);
         assert_eq!((m[4].up, m[4].reach), (1.0, 1.0));

@@ -38,6 +38,7 @@ use bevy::render::render_resource::{
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingResources, BindingType, BlendComponent,
     BlendFactor, BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction,
     OwnedBindingResource, OwnedData, PipelineCache, PreparedBindGroup, RenderPipelineDescriptor,
+    SamplerBindingType,
     ShaderStages, ShaderType, SpecializedMeshPipelineError, TextureSampleType,
     TextureViewDimension, UnpreparedBindingResource,
 };
@@ -1202,6 +1203,7 @@ impl Plugin for OdysseyMaterialPlugin {
                 crate::shader_data::buffer_of(&crate::rain::RainMapParams::unweathered()),
             );
         crate::dangly::init_sway(app);
+        app.add_plugins(crate::ground::GroundPlugin);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
             .add_systems(Last, upload_animated)
@@ -1699,6 +1701,9 @@ pub struct OdysseyMaterial {
     /// sets the area's fog or rain. None in every other area. Boxed, as the
     /// maps are.
     pub weather: Option<Box<WeatherParams>>,
+    /// A floor face of a texture the area's ground takes over
+    /// (`ground`, `GroundBound`), drawn under Enhanced lighting only.
+    pub ground: bool,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -1863,6 +1868,28 @@ pub struct WeatherBound {
     rain_map_params: Handle<ShaderBuffer>,
 }
 
+/// What a floor face the area's ground takes over binds besides
+/// `OdysseyBound` (`OdysseyMaterial::ground`): the area's mask and its
+/// params. Its bindings are in the layout of such a material alone
+/// (`extended`).
+#[derive(AsBindGroup)]
+pub struct GroundBound {
+    #[texture(39)]
+    #[sampler(40)]
+    mask: Handle<Image>,
+    #[storage(41, read_only)]
+    params: Handle<ShaderBuffer>,
+    #[texture(42, dimension = "2d_array")]
+    #[sampler(43)]
+    surfaces: Handle<Image>,
+    #[texture(44, dimension = "2d_array")]
+    surfaces_pbr: Handle<Image>,
+    #[texture(45, dimension = "2d_array")]
+    cover: Handle<Image>,
+    #[texture(46, dimension = "2d_array")]
+    cover_data: Handle<Image>,
+}
+
 /// How an area's weather draws on a material (`odyssey.wesl`'s
 /// `WeatherParams`), from its look file (`look_file::AreaLook`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
@@ -1897,11 +1924,12 @@ impl WeatherParams {
 
 /// The layout of a material with maps, with weather, or with both:
 /// `material`'s, the material layout every other material has, with
-/// `MapsBound`'s and `WeatherBound`'s bindings added.
+/// `MapsBound`'s, `WeatherBound`'s and `GroundBound`'s bindings added.
 fn extended(
     material: &BindGroupLayoutDescriptor,
     maps: bool,
     weather: bool,
+    ground: bool,
 ) -> BindGroupLayoutDescriptor {
     let mut entries = material.entries.clone();
     if maps {
@@ -1910,15 +1938,83 @@ fn extended(
     if weather {
         entries.extend(weather_entries());
     }
+    if ground {
+        entries.extend(ground_entries());
+    }
     BindGroupLayoutDescriptor {
-        label: match (maps, weather) {
-            (true, true) => "OdysseyMaterial maps weather",
-            (true, false) => "OdysseyMaterial maps",
-            _ => "OdysseyMaterial weather",
+        label: match (maps, weather, ground) {
+            (true, true, false) => "OdysseyMaterial maps weather",
+            (true, false, false) => "OdysseyMaterial maps",
+            (false, true, false) => "OdysseyMaterial weather",
+            (false, false, true) => "OdysseyMaterial ground",
+            (true, false, true) => "OdysseyMaterial maps ground",
+            (false, true, true) => "OdysseyMaterial weather ground",
+            _ => "OdysseyMaterial maps weather ground",
         }
         .into(),
         entries,
     }
+}
+
+/// `GroundBound`'s bindings, read by the fragment stage alone.
+fn ground_entries() -> [BindGroupLayoutEntry; 8] {
+    let array = |binding| BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Texture {
+            sample_type: TextureSampleType::Float { filterable: true },
+            view_dimension: TextureViewDimension::D2Array,
+            multisampled: false,
+        },
+        count: None,
+    };
+    [
+        BindGroupLayoutEntry {
+            binding: 39,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 40,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 41,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Storage { read_only: true },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 42,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Texture {
+                sample_type: TextureSampleType::Float { filterable: true },
+                view_dimension: TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        },
+        BindGroupLayoutEntry {
+            binding: 43,
+            visibility: ShaderStages::FRAGMENT,
+            ty: BindingType::Sampler(SamplerBindingType::Filtering),
+            count: None,
+        },
+        array(44),
+        array(45),
+        array(46),
+    ]
 }
 
 /// `MapsBound`'s bindings, read by the fragment stage alone.
@@ -2059,6 +2155,17 @@ impl OdysseyMaterial {
         })
     }
 
+    fn ground_bound(&self) -> Option<GroundBound> {
+        self.ground.then_some(GroundBound {
+            mask: crate::ground::GROUND_MASK,
+            params: crate::ground::GROUND_PARAMS,
+            surfaces: crate::ground::GROUND_SURFACES,
+            surfaces_pbr: crate::ground::GROUND_SURFACES_PBR,
+            cover: crate::ground::GROUND_COVER,
+            cover_data: crate::ground::GROUND_COVER_DATA,
+        })
+    }
+
     fn weather_bound(&self) -> Option<WeatherBound> {
         Some(WeatherBound {
             params: *self.weather.as_deref()?,
@@ -2148,7 +2255,11 @@ impl AsBindGroup for OdysseyMaterial {
         force_no_bindless: bool,
         output: &mut BindGroupBuilder,
     ) -> Result<(), AsBindGroupError> {
-        if crate::ray_structures::available() || self.maps.is_some() || self.weather.is_some() {
+        if crate::ray_structures::available()
+            || self.maps.is_some()
+            || self.weather.is_some()
+            || self.ground
+        {
             return Err(AsBindGroupError::CreateBindGroupDirectly);
         }
         self.bound()
@@ -2166,11 +2277,13 @@ impl AsBindGroup for OdysseyMaterial {
     ) -> Result<PreparedBindGroup, AsBindGroupError> {
         let maps = self.maps_bound();
         let weather = self.weather_bound();
-        let layout = if maps.is_some() || weather.is_some() {
+        let ground = self.ground_bound();
+        let layout = if maps.is_some() || weather.is_some() || ground.is_some() {
             cache.get_bind_group_layout(&extended(
                 layout_descriptor,
                 maps.is_some(),
                 weather.is_some(),
+                ground.is_some(),
             ))
         } else {
             cache.get_bind_group_layout(layout_descriptor)
@@ -2183,6 +2296,9 @@ impl AsBindGroup for OdysseyMaterial {
         }
         if let Some(weather) = weather {
             weather.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        }
+        if let Some(ground) = ground {
+            ground.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
         // card yet, and makes the bind group anew once it is. This bind
@@ -2428,6 +2544,13 @@ impl OdysseyMaterial {
         self
     }
 
+    /// Draws it as a floor face the area's ground takes over
+    /// (`GroundBound`), or as before.
+    pub fn ground(mut self, ground: bool) -> OdysseyMaterial {
+        self.ground = ground;
+        self
+    }
+
     /// Draws it with its area's weather (`WeatherBound`), or as before with
     /// none.
     pub fn weather(mut self, weather: Option<WeatherParams>) -> OdysseyMaterial {
@@ -2563,6 +2686,7 @@ impl OdysseyMaterial {
             dir_lightmap: None,
             maps: None,
             weather: None,
+            ground: false,
             slot_tint: false,
             surface,
             culled: false,
@@ -2664,6 +2788,7 @@ impl OdysseyMaterial {
         self.dir_lightmap = None;
         self.maps = None;
         self.weather = None;
+        self.ground = false;
         self.surface = Surface::Opaque;
         self.culled = true;
         self
@@ -2726,6 +2851,7 @@ impl OdysseyMaterial {
         self.dir_lightmap = None;
         self.maps = None;
         self.weather = None;
+        self.ground = false;
         self.motion_only = true;
         self
     }
@@ -4147,6 +4273,9 @@ pub struct OdysseyKey {
     /// take the layout with weather (`extended`), and its fog follows the
     /// weather (`MATERIAL_WEATHER`).
     weather: bool,
+    /// Binds `GroundBound` (`OdysseyMaterial::ground`) and draws the
+    /// ground's layers (`GROUND_LAYERS`), under Enhanced lighting alone.
+    ground: bool,
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
@@ -4237,6 +4366,7 @@ impl From<&OdysseyMaterial> for OdysseyKey {
                 && material.params.flags & HAS_PBR_RM != 0
                 && material.maps.as_ref().is_some_and(|m| m.coat),
             weather: material.weather.is_some(),
+            ground: enhanced && !particles && material.ground,
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             slot_tint: material.slot_tint,
         }
@@ -4508,11 +4638,11 @@ impl Material for OdysseyMaterial {
         // A material with maps binds the layout with maps, so its pipelines
         // must take it where they take the material's layout. A depth-only
         // prepass that reads no material takes an empty layout instead.
-        if (key.maps || key.weather)
+        if (key.maps || key.weather || key.ground)
             && let Some(material) = descriptor.layout.get_mut(3)
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
-            *material = extended(material, key.maps, key.weather);
+            *material = extended(material, key.maps, key.weather, key.ground);
         }
         let defs = &descriptor.vertex.shader_defs;
         let prepass = defs.contains(&"PREPASS_PIPELINE".into());
@@ -4675,6 +4805,9 @@ impl Material for OdysseyMaterial {
             }
             if key.maps {
                 fragment.shader_defs.push("MATERIAL_MAPS".into());
+            }
+            if key.ground {
+                fragment.shader_defs.push("GROUND_LAYERS".into());
             }
             if key.slot_tint {
                 fragment.shader_defs.push("SLOT_TINT".into());
