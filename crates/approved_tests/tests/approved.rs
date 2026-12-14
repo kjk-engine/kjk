@@ -5353,7 +5353,11 @@ fn companion_talents() {
 
 /// The talents an enemy's combat scripts queue (`kjk sim probes --only
 /// "enemy talents"`). A Force power and a medpac that an enemy's generic
-/// combat script queues are dropped, because the engine chooses them. A
+/// combat script queues are dropped, because the engine chooses them. The
+/// medpac case's enemy fights the player. A hurt enemy that fights no one
+/// keeps the medpac it uses on itself and uses it, because the engine
+/// chooses only for an enemy that fights someone (changed 2026-12-13,
+/// awaiting approval). A
 /// feat from the same script becomes an attack on the feat's target,
 /// because the engine chooses the enemy's feat line (changed 2026-11-20).
 /// A feat the same script uses at a location becomes an attack on the
@@ -5370,7 +5374,7 @@ fn enemy_talents() {
     probed(
         "enemy talents",
         &sim::companion_talent_probes::enemy_probes(),
-        14,
+        15,
     );
 }
 
@@ -6417,10 +6421,13 @@ fn dialogue_coop() {
 /// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
 /// FALSE stops any creature from turning (`not_reorienting_no_turn`,
 /// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
-/// Exile's body on the Ebon Hawk's medbay bed), await approval.
+/// Exile's body on the Ebon Hawk's medbay bed), await approval. The check
+/// that a walk which reaches its corner during a sidestep walks straight on
+/// (`sidestep_ends_at_the_corner`, a walk west of the elevator in the Sith
+/// base on Taris) awaits approval.
 #[test]
 fn scene_mode() {
-    probed("scene", &sim::scene_probes::all(), 164);
+    probed("scene", &sim::scene_probes::all(), 165);
 }
 
 /// The party's calls (I31): `sim::party::probes`, among them in combat,

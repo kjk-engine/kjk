@@ -1932,6 +1932,14 @@ impl Engine<'_> {
     /// (`generic_combat_script`). A boss's own script is not in that list,
     /// so the boss still casts its set pieces.
     ///
+    /// The chooser chooses only for a creature that fights someone
+    /// (`world::minds`). So a creature outside the party keeps a Force power
+    /// or an item that its AI uses on the creature itself (`on_itself`),
+    /// such as a medpac, while it fights no one. K1 queues such a talent
+    /// whatever the creature fights. The Jedi of the Endar Spire's duel,
+    /// loaded at 1 hit point, picks a medpac every round and never attacks
+    /// until the medpac is used.
+    ///
     /// A feat is left to the chooser only when it belongs to one of the six
     /// feat lines the chooser picks (`FeatLine`), such as Flurry or Rapid
     /// Shot. A creature its scripts set to attack with its weapon only
@@ -1944,7 +1952,7 @@ impl Engine<'_> {
     /// fight as it does anywhere else. So the fighters of a scripted duel,
     /// such as the Jedi and the Sith Apprentice on the Endar Spire, use the
     /// powers that their own AI script picks.
-    fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use) -> bool {
+    fn leaves_talent_to_chooser(&self, who: ObjectId, talent: Use, on_itself: bool) -> bool {
         use crate::combat::bar::FeatLine;
         use crate::combat::{items, spells};
         if self.view.combat_ai_replaced || self.view.held {
@@ -1959,6 +1967,7 @@ impl Engine<'_> {
             return false;
         }
         let party = self.character(who).is_some_and(|c| c.party);
+        let fights_no_one = self.character(who).is_some_and(|c| c.target.is_none());
         let generic = || (self.event.ai_script.as_deref()).is_some_and(generic_combat_script);
         match talent {
             Use::Feat(row) => FeatLine::of(row).is_some() && (party || generic()),
@@ -1973,7 +1982,7 @@ impl Engine<'_> {
                         Some(items::Use::Heal { .. } | items::Use::Squad { .. })
                     )
                 } else {
-                    generic()
+                    generic() && !(on_itself && fights_no_one)
                 }
             }
         }
@@ -3088,7 +3097,13 @@ impl Engine<'_> {
                     // that target with the line the engine chose. A feat
                     // used at a location, or on the character itself, is
                     // used on whom it fights, so it attacks that one.
-                    Some(talent) if self.leaves_talent_to_chooser(caller, talent) => {
+                    Some(talent)
+                        if self.leaves_talent_to_chooser(
+                            caller,
+                            talent,
+                            bound == ActionUseTalentOnObject && target == caller,
+                        ) =>
+                    {
                         self.log_own_talent(caller, talent, false);
                         let fought = || self.character(caller).and_then(|c| c.target);
                         let on = Some(target)
