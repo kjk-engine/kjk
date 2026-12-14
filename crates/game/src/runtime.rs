@@ -190,6 +190,17 @@ pub fn run(options: RunOptions) -> AppExit {
     if let Some(backup) = backup {
         app.insert_resource(backup);
     }
+    // Read before the plugins are added: the rain's material plugins are
+    // added only when the profile has a look file with rain.
+    let rain = crate::atmosphere::rain_materials_wanted(
+        options.profile.as_ref().map(|(_, loaded)| &**loaded),
+        match &options.scene {
+            Scene::Loaded(scene) => Some(&**scene),
+            _ => None,
+        },
+        options.tool_window.is_some(),
+    );
+    app.insert_resource(crate::atmosphere::RainInProfile(rain));
     app.insert_resource(RunFolder(folder.clone()))
         .insert_resource(crate::session_flow::RunContext {
             profile: options.profile,

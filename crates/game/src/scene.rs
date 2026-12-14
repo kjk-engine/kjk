@@ -498,6 +498,7 @@ impl Plugin for ScenePlugin {
                 crate::detail_normals::DetailNormalsPlugin,
                 crate::surroundings::SurroundingsPlugin,
             ))
+            .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
             .add_systems(
@@ -509,6 +510,7 @@ impl Plugin for ScenePlugin {
                     update_water_sdf,
                     spawn_scene,
                     clear_to_fog,
+                    area_far_plane,
                     crate::warmup::start,
                 )
                     .chain()
@@ -1036,12 +1038,42 @@ pub(crate) fn camera_view() -> impl Bundle {
     )
 }
 
-/// The scene camera's clip planes (`NEAR_M`, Bevy's far), which a view that
-/// set its own (a minigame's) puts back when it gives the camera up.
+/// The scene camera's clip planes (`NEAR_M`, and the area's far plane), which
+/// a view that set its own (a minigame's) puts back when it gives the
+/// camera up.
 pub(crate) fn view_clip() -> PerspectiveProjection {
     PerspectiveProjection {
         near: NEAR_M,
+        far: f32::from_bits(AREA_FAR.load(std::sync::atomic::Ordering::Relaxed)),
         ..default()
+    }
+}
+
+/// The loaded area's far plane, in metres: Bevy's 1,000 m, unless the
+/// area's look file sets its own (`look_file::Look::view_far`).
+static AREA_FAR: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1000.0_f32.to_bits());
+
+/// Gives the scene cameras the new area's far plane. A look file's sky may
+/// stand farther than 1,000 m, such as the Refugee Landing Pad's sky dome
+/// at about 1,105 m.
+fn area_far_plane(
+    scene: Res<SceneContent>,
+    mut cameras: Query<&mut Projection, crate::lifecycle_view::SceneCamera>,
+) {
+    let far = scene
+        .0
+        .look
+        .as_deref()
+        .and_then(|look| look.view_far)
+        .unwrap_or(PerspectiveProjection::default().far);
+    AREA_FAR.store(far.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    for mut projection in &mut cameras {
+        if matches!(&*projection, Projection::Perspective(p) if p.far != far)
+            && let Projection::Perspective(perspective) = &mut *projection
+        {
+            perspective.far = far;
+        }
     }
 }
 
@@ -2187,6 +2219,9 @@ pub(crate) struct Spawner<'t> {
     rest_box: Option<(Vec3, Vec3)>,
     /// The glow maps, height maps and paint coats of its materials.
     pub(crate) maps: crate::material_maps::AreaMaps,
+    /// Its area's look file, when it has one: the materials take its
+    /// weather (`weather_of`).
+    pub(crate) look: Option<Arc<crate::look_file::Look>>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2216,6 +2251,9 @@ pub struct SharedImages {
     /// (`material_maps::AreaMaps::of_area`). Everything spawned in the area
     /// later draws its maps with them too.
     maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
+    /// The area's look file. Everything spawned in the area later takes its
+    /// weather too.
+    look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -2454,6 +2492,45 @@ pub(crate) fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
     rescaled
 }
 
+/// The weather a material of the area takes (`material::WeatherParams`),
+/// or none in an area without a look file. A room's floor takes the
+/// puddles. A room's surface, or one with a `_rm` map, gets wet. Water
+/// takes neither.
+fn weather_of(
+    look: Option<&crate::look_file::AreaLook>,
+    is_room: bool,
+    not_water: bool,
+    has_rm: bool,
+) -> Option<crate::material::WeatherParams> {
+    let look = look?;
+    let water = if is_room && not_water {
+        look.water_amount
+    } else {
+        0.0
+    };
+    let wet = if not_water && (is_room || has_rm) {
+        look.wet
+    } else {
+        Vec4::ZERO
+    };
+    let rain = if look.rain.is_some() && wet != Vec4::ZERO {
+        Vec4::new(look.rain_amount(), 1.0, 0.0, 0.0)
+    } else {
+        Vec4::ZERO
+    };
+    Some(crate::material::WeatherParams {
+        area: Vec4::new(
+            water,
+            look.dry_floor_roughness,
+            look.height_fog_density,
+            look.height_fog_floor_y,
+        ),
+        wet,
+        rain,
+        sky: look.sky_fog.extend(look.puddle_band),
+    })
+}
+
 impl<'t> Spawner<'t> {
     /// Images for `textures` (each flip-book's frames too).
     pub fn new(
@@ -2486,6 +2563,11 @@ impl<'t> Spawner<'t> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .share();
+        spawner.look = shared
+            .look
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         spawner
     }
 
@@ -2532,6 +2614,7 @@ impl<'t> Spawner<'t> {
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
             maps: crate::material_maps::AreaMaps::default(),
+            look: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -3289,6 +3372,12 @@ impl<'t> Spawner<'t> {
                     .opaque_texture(opaque)
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
+                    .weather(weather_of(
+                        crate::look_file::Look::area(self.look.as_deref()),
+                        is_room,
+                        water_opt.is_none(),
+                        rm_handle.is_some(),
+                    ))
                     .pbr_rm(rm_handle)
                     .maps(maps)
                     .dir_lightmap(dir_handle)
@@ -4050,7 +4139,13 @@ fn update_water_sdf(
 /// room the VIS leaves out beyond an open door, a gap in a wall) shows as
 /// the far fog does.
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
-    let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    let mut rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    // An area's look file may set its own fog colour.
+    if let Some(colour) =
+        crate::look_file::Look::area(scene.0.look.as_deref()).and_then(|look| look.fog_color)
+    {
+        rgb = colour;
+    }
     commands.insert_resource(AreaFogColor(rgb));
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
@@ -4089,6 +4184,11 @@ pub(crate) fn spawn_scene(
     };
     queries.reset(&culling.bounds);
     let (images, mut stores) = assets.split();
+    *loaded
+        .images
+        .look
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
     let mut spawner = Spawner::sharing(
         &loaded.textures,
         loaded.area_light(),
@@ -4097,7 +4197,7 @@ pub(crate) fn spawn_scene(
     );
     if !loaded.name.is_empty() {
         spawner.maps = crate::material_maps::AreaMaps::of_area(
-            loaded.look.as_deref(),
+            loaded.look.as_deref().map(|look| &look.table),
             &loaded.models,
             &loaded.textures,
             |aux| images.add(material_image(aux)),

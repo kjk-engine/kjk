@@ -32,6 +32,10 @@ pub enum Command {
     /// Moves the camera along a path on the film clock (`path FILE`), or
     /// lets it go (`path off`).
     Path(Option<crate::path::CameraPath>),
+    /// Sets how hard it rains on the film clock, going from one intensity to
+    /// another over a time (`rain 0 1 30 8`: from 0 to 1 over 30 s, 8 s in),
+    /// or hands the rain back to the weather (`rain off`).
+    Rain(Option<crate::rain::RainRamp>),
     /// Writes the runtime's state to `<name>.json` in the run folder.
     Dump(String),
     /// Puts the camera at a point (game space, metres) looking along a yaw
@@ -127,6 +131,8 @@ const CLIP_USAGE: &str = "clip takes a name, seconds of game time and fps";
 /// captures while the game runs.
 const CLIP_FPS: u32 = 12;
 
+const RAIN_USAGE: &str =
+    "rain takes from, to, seconds and a start in seconds (rain 0 1 30 8), or off";
 const CAMERA_USAGE: &str = "camera takes five or six numbers: x y z yaw pitch [fov]";
 const SIZE_USAGE: &str =
     "size takes a width and a height in pixels, each from 1 to 8192, or 0 0 for a minimized window";
@@ -168,6 +174,12 @@ impl fmt::Display for Command {
                 )
             }
             Command::Path(None) => f.write_str("path off"),
+            Command::Rain(Some(ramp)) => write!(
+                f,
+                "rain {} {} {} {}",
+                ramp.from, ramp.to, ramp.seconds, ramp.start
+            ),
+            Command::Rain(None) => f.write_str("rain off"),
             Command::Dump(name) => write!(f, "dump {name}"),
             Command::Camera(pose) => {
                 write!(
@@ -446,6 +458,21 @@ fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
                 ))
             }
             ("path", _) => return Err(error("path takes a file of keys, or off")),
+            ("rain", ["off"]) => Command::Rain(None),
+            ("rain", [from, to, seconds, start @ ..]) if start.len() <= 1 => {
+                let number = |word: &str| word.parse::<f32>().ok().filter(|v| v.is_finite());
+                let ramp = (|| {
+                    Some(crate::rain::RainRamp {
+                        from: number(from)?.clamp(0.0, 1.0),
+                        to: number(to)?.clamp(0.0, 1.0),
+                        seconds: number(seconds)?.max(0.0),
+                        start: start.first().map_or(Some(0.0), |start| number(start))?,
+                    })
+                })()
+                .ok_or_else(|| error(RAIN_USAGE))?;
+                Command::Rain(Some(ramp))
+            }
+            ("rain", _) => return Err(error(RAIN_USAGE)),
             ("dump", []) => {
                 dumps += 1;
                 Command::Dump(format!("dump-{dumps}"))
