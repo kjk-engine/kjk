@@ -27,12 +27,11 @@ use sim::combat::Delivery;
 use sim::combat::specials::Special;
 use sim::{Instances, SimId, Snapshot};
 
-use crate::blaster_view::{BlasterShots, Held};
-use crate::cast::{self, Guns};
-use crate::combat_fx::{FightDrawn, gun_muzzle};
-use crate::scene::game_to_bevy;
-use crate::shots::OwnFire;
-use crate::sim_host::{PresentedDoors, PresentedSnapshot, SceneSwap, view_ms};
+use kjk_game::hud_api::{
+    BlasterShots, Eyes, FLASH_SCALE, FightDrawn, Guns, HeldBlasterFx as Held, OwnFire,
+    PresentedDoors, PresentedSnapshot, SceneSwap, blaster_feat_row, game_to_bevy, gun_muzzle,
+    sheet, view_ms, weapon,
+};
 
 const UNIT: f32 = asset_ja::UNIT;
 /// How far under the muzzle the laser leaves (metres).
@@ -81,7 +80,7 @@ struct Since {
 fn draw(
     presented: Option<Res<PresentedSnapshot>>,
     swap: Option<Res<SceneSwap>>,
-    (guns, fire, eyes): (Res<Guns>, Res<OwnFire>, Res<crate::first_person::Eyes>),
+    (guns, fire, eyes): (Res<Guns>, Res<OwnFire>, Res<Eyes>),
     places: Query<&GlobalTransform>,
     mut since: Local<Since>,
     (mut shots, doors): (ResMut<BlasterShots>, Res<PresentedDoors>),
@@ -119,11 +118,7 @@ fn draw(
     // A charge before the eyes the camera looks through plays as small as
     // the own muzzle flashes there; the sight keeps its length.
     let charge_scale = |by: SimId| {
-        if eyes.0 == Some(by) {
-            crate::first_person::FLASH_SCALE
-        } else {
-            1.0
-        }
+        if eyes.0 == Some(by) { FLASH_SCALE } else { 1.0 }
     };
     for gunner in gunners(current, &objects, &fire) {
         // Where the shot would go (metres, game space), as far as a
@@ -230,12 +225,12 @@ fn charge_row(special: Special) -> Option<u16> {
         Special::PowerBlast(tier) => tier.max(2),
         _ => 2,
     };
-    crate::blaster_view::feat_row(Special::PowerBlast(tier))
+    blaster_feat_row(Special::PowerBlast(tier))
 }
 
 /// The laser sight: KOTOR's first Sniper Shot's row, the sight alone.
 fn sight_row() -> Option<u16> {
-    crate::blaster_view::feat_row(Special::SniperShot(1))
+    blaster_feat_row(Special::SniperShot(1))
 }
 
 /// Which way `who`'s gun in `hand` points as drawn (game space): from its
@@ -280,8 +275,8 @@ fn gunners(current: &Snapshot, objects: &Instances, fire: &OwnFire) -> Vec<Gunne
             if !holds_feat(&shooting) {
                 return None;
             }
-            let sheet = cast::sheet(entity, objects);
-            let Delivery::Blaster(blaster) = cast::weapon(entity, objects).delivery else {
+            let sheet = sheet(entity, objects);
+            let Delivery::Blaster(blaster) = weapon(entity, objects).delivery else {
                 return None;
             };
             Some(Gunner {

@@ -190,12 +190,7 @@ impl Ui {
 
     /// The screens of `stack`, drawn from `assets` and showing `vm`, before
     /// their first frame. `headless` says that the run has no window.
-    pub(crate) fn new(
-        stack: Stack,
-        assets: Option<GuiAssets>,
-        vm: ViewModel,
-        headless: bool,
-    ) -> Ui {
+    pub fn new(stack: Stack, assets: Option<GuiAssets>, vm: ViewModel, headless: bool) -> Ui {
         Ui {
             stack,
             assets,
@@ -311,6 +306,12 @@ struct ScreensCamera;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Stepped;
 
+/// Runs after [`Stepped`] and before `Outgoing` action senders so external
+/// HUD plugins can dispatch click events in the same relative order as clicks
+/// handled inside `ui_view::step`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HudEventsDispatched;
+
 /// The floating target block and the floating words are placed with the
 /// frame's camera and drawn (`float_layers`). What projects their points
 /// onto the screen runs before this set.
@@ -331,9 +332,7 @@ type InGame<'w> = (
 
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
-/// pazaak icon or the solo mode button goes.
-type ClassicHudDispatch<'w> = Option<ResMut<'w, crate::target_view::Acted>>;
-
+/// pazaak icon, the solo mode button, or a target action goes.
 type HudPointer<'w, 's> = (
     Option<Res<'w, crate::movie_view::Showing>>,
     Option<Res<'w, crate::splash::SplashShowing>>,
@@ -344,7 +343,7 @@ type HudPointer<'w, 's> = (
         ResMut<'w, crate::leader_view::SoloAsked>,
         ResMut<'w, crate::view_mods::HudEvents>,
     ),
-    ClassicHudDispatch<'w>,
+    Option<ResMut<'w, crate::target_view::Acted>>,
 );
 
 /// Quads that share a texture, in draw order: positions, texture
@@ -505,7 +504,7 @@ impl UiViewPlugin {
 
 /// Built-in UI layout layers registered by client HUD plugins.
 #[derive(Resource, Default, Clone, Debug)]
-pub struct BuiltinUiLayers(pub Vec<ui::assets::BuiltinUiLayer>);
+pub(crate) struct BuiltinUiLayers(pub(crate) Vec<ui::assets::BuiltinUiLayer>);
 
 /// Registers a built-in UI layer on `app` and applies it immediately if `Ui`
 /// assets are already loaded.
@@ -663,42 +662,44 @@ impl Plugin for UiViewPlugin {
         if let Some(pending) = pending {
             app.insert_resource(PendingScreens(std::sync::Mutex::new(Some(pending))));
         }
-        app.add_systems(
-            Update,
-            (
-                poll_screens,
-                requests,
-                step,
-                draw,
-                sync_switch,
-                sync_campaign_mod_inputs,
-                rest_screens,
-                rest_scene,
-                shift_scene,
-                datapad_art,
+        app.configure_sets(Update, HudEventsDispatched.after(Stepped))
+            .add_systems(
+                Update,
+                (
+                    poll_screens,
+                    requests,
+                    step,
+                    draw,
+                    sync_switch,
+                    sync_campaign_mod_inputs,
+                    rest_screens,
+                    rest_scene,
+                    shift_scene,
+                    datapad_art,
+                )
+                    .chain()
+                    .in_set(Stepped)
+                    .after(console::ConsoleQueue),
             )
-                .chain()
-                .in_set(Stepped)
-                .after(console::ConsoleQueue),
-        )
-        .add_systems(
-            PostUpdate,
-            // After the scene's camera has its place for the frame. Before
-            // the renderer learns of the changed meshes and of what shows,
-            // so the frame draws the layers as placed here.
-            (float_layers, draw.run_if(floated), rest_screens)
-                .chain()
-                .in_set(Floated)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::asset::AssetEventSystems)
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        )
-        .add_systems(
-            PostUpdate,
-            host_composite.after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-        )
-        .add_systems(Last, unclaimed);
+            .add_systems(
+                PostUpdate,
+                // After the scene's camera has its place for the frame. Before
+                // the renderer learns of the changed meshes and of what shows,
+                // so the frame draws the layers as placed here.
+                (float_layers, draw.run_if(floated), rest_screens)
+                    .chain()
+                    .in_set(Floated)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            )
+            .add_systems(
+                PostUpdate,
+                host_composite
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(Last, unclaimed);
     }
 }
 
@@ -830,13 +831,13 @@ fn requests(
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
         Option<ResMut<crate::dialogue_view::Called>>,
         ResMut<crate::pazaak_view::WatchAsked>,
-        ResMut<crate::pick_view::Picking>,
+        ResMut<crate::scripted_input::ScriptedPlayInput>,
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
     (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
-        ResMut<crate::wheel_view::Wheel>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
         Option<ResMut<crate::stim_fx::StimFx>>,
     ),
@@ -915,7 +916,11 @@ fn requests(
                 }
             }
             ["powerwheel", ..] => {
-                if !power_wheel.script(&words) {
+                if let Some(wheel) = power_wheel.as_deref_mut() {
+                    wheel
+                        .scripted_commands
+                        .push(words.iter().map(|word| (*word).to_string()).collect());
+                } else {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
                 }
             }
@@ -1547,17 +1552,6 @@ fn step(
                     (ui::bus::UiEventKind::Click, "rtwp_target_slot" | "rtwp_action_slot") => {
                         ui::intent::GuiSound::ActionMenuUse
                     }
-                    (
-                        ui::bus::UiEventKind::RightClick
-                        | ui::bus::UiEventKind::WheelUp
-                        | ui::bus::UiEventKind::WheelDown,
-                        "rtwp_target_slot" | "rtwp_action_slot",
-                    )
-                    | (
-                        ui::bus::UiEventKind::Click,
-                        "rtwp_target_up" | "rtwp_target_down" | "rtwp_action_up"
-                        | "rtwp_action_down",
-                    ) => ui::intent::GuiSound::Clicked,
                     _ => ui::intent::GuiSound::Clicked,
                 },
                 ui::hud_layer::Click::Solo

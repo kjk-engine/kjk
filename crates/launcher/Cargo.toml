@@ -18,6 +18,7 @@ path = "src/kjk.rs"
 
 [dependencies]
 game.workspace = true
+game_action_hud = { workspace = true, optional = true }
 game_rtwp_hud = { workspace = true, optional = true }
 loose_wear.workspace = true
 bevy.workspace = true
@@ -78,10 +79,12 @@ sha2 = { version = "0.10", optional = true }
 embed-resource = "3.0.12"
 
 [features]
-default = ["checks", "combat-rtwp", "editor_tools", "steam", "wasm-mods"]
+default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "steam", "wasm-mods"]
 # Headless playthrough and campaign chain verification (`kjk chain`,
 # `kjk playthrough`) without compiling the layers' probe code.
 checks = ["game/checks"]
+# Built-in real-time action combat views and HUD (`game_action_hud`).
+combat-action = ["dep:game_action_hud"]
 # Built-in Classic KOTOR combat mode (`combat_rtwp` and `game_rtwp_hud`).
 combat-rtwp = ["dep:combat_rtwp", "dep:combat_rtwp_types", "dep:game_rtwp_hud"]
 # The verbs that check and measure rather than play (`kjk sim`, `kjk
@@ -92,8 +95,9 @@ probes = [
     "checks",
     "combat_action/probes",
     "editor_tools",
-    "combat_action/probes",
     "game/probes",
+    "game_action_hud?/probes",
+    "game_rtwp_hud?/probes",
     "commands/probes",
     "dep:original_hook",
     "dep:sha2",

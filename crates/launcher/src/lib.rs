@@ -2088,15 +2088,36 @@ fn play_with_context(
     };
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
-    #[cfg(feature = "combat-rtwp")]
-    let plugins: Option<runtime::AddPlugins> =
-        matches!(&scene, runtime::Scene::Empty | runtime::Scene::Launch(_)).then(|| {
-            Box::new(|app: &mut bevy::prelude::App| {
-                app.add_plugins(game_rtwp_hud::RtwpPlugin);
-            }) as runtime::AddPlugins
-        });
-    #[cfg(not(feature = "combat-rtwp"))]
-    let plugins: Option<runtime::AddPlugins> = None;
+    let plugins: Option<runtime::AddPlugins> = match &scene {
+        runtime::Scene::Empty | runtime::Scene::Launch(_) => {
+            #[cfg(any(feature = "combat-action", feature = "combat-rtwp"))]
+            {
+                Some(Box::new(|app: &mut bevy::prelude::App| {
+                    #[cfg(feature = "combat-action")]
+                    app.add_plugins(game_action_hud::ActionHudPlugin);
+                    #[cfg(feature = "combat-rtwp")]
+                    app.add_plugins(game_rtwp_hud::RtwpPlugin);
+                }))
+            }
+            #[cfg(not(any(feature = "combat-action", feature = "combat-rtwp")))]
+            {
+                None
+            }
+        }
+        runtime::Scene::Sim(_) => {
+            #[cfg(feature = "combat-action")]
+            {
+                Some(Box::new(|app: &mut bevy::prelude::App| {
+                    app.add_plugins(game_action_hud::ActionSimPlugin);
+                }))
+            }
+            #[cfg(not(feature = "combat-action"))]
+            {
+                None
+            }
+        }
+        _ => None,
+    };
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),

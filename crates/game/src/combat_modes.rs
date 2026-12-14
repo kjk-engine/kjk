@@ -606,8 +606,8 @@ impl Plugin for CombatModesPlugin {
                     cycle_classic_target
                         .after(ModesPublished)
                         .before(crate::view_mods::ViewModsStepped),
-                    send_mode_switches.after(crate::ui_view::Stepped),
-                    send_hud_actions.after(crate::ui_view::Stepped),
+                    send_mode_switches.after(crate::ui_view::HudEventsDispatched),
+                    send_hud_actions.after(crate::ui_view::HudEventsDispatched),
                     read_rig_input.after(crate::ui_view::Stepped),
                 ),
             );
@@ -658,8 +658,8 @@ pub(crate) fn reset_mode_client_state(
         Option<ResMut<crate::view_mods::ModCursor>>,
     ),
     (mut wheel, mut picking, mut rig, mut view_runtime): (
-        Option<ResMut<crate::wheel_view::Wheel>>,
-        Option<ResMut<crate::pick_view::Picking>>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
+        Option<ResMut<crate::hud_api::ActionPickState>>,
         ResMut<HostCameraRig>,
         Option<ResMut<crate::view_mods::ViewModRuntime>>,
     ),
@@ -912,7 +912,7 @@ fn send_mode_switches(
     let pressed = actions
         .as_deref()
         .is_some_and(|actions| actions.pressed(crate::settings::Action::SwitchCombatMode));
-    let busy = crate::pick_view::busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
 
     // Notify the player once whenever a pending mode switch becomes active.
     if snapshot.pending_mode_switch != *last_pending {
@@ -1614,8 +1614,8 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             .insert_resource(crate::target_view::ClassicSelection::default())
             .insert_resource(crate::view_mods::HudEvents::default())
             .insert_resource(crate::view_mods::ModCursor::default())
-            .insert_resource(crate::wheel_view::Wheel::default())
-            .insert_resource(crate::pick_view::Picking::default())
+            .insert_resource(crate::hud_api::ActionWheelState::default())
+            .insert_resource(crate::hud_api::ActionPickState::default())
             .insert_resource(crate::view_mods::ViewModRuntime::default())
             .insert_resource(crate::loot::Outgoing::default())
             .insert_resource(crate::ui_view::UiIntents::default())
@@ -1680,7 +1680,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 .resource_mut::<crate::view_mods::ModCursor>()
                 .mode = Some(mod_abi::view::cursor_mode::FREE);
             app.world_mut()
-                .resource_mut::<crate::wheel_view::Wheel>()
+                .resource_mut::<crate::hud_api::ActionWheelState>()
                 .open = true;
             app.world_mut().resource_mut::<HostCameraRig>().pan = 0.75;
             app.world_mut().resource_mut::<HostCameraRig>().pan_smoothed = 0.5;
@@ -1692,7 +1692,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             app.update();
 
             let gen1 = *app.world().resource::<ModeGeneration>();
-            let (cols_reset, bar_reset) = (true, true);
             let target_reset = *app.world().resource::<ClassicTarget>() == ClassicTarget::default();
             let latch_reset = !app
                 .world_mut()
@@ -1707,7 +1706,10 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 .resource::<crate::view_mods::ModCursor>()
                 .mode
                 .is_none();
-            let wheel_reset = !app.world().resource::<crate::wheel_view::Wheel>().open;
+            let wheel_reset = !app
+                .world()
+                .resource::<crate::hud_api::ActionWheelState>()
+                .open;
             let rig_reset = !app.world().resource::<HostCameraRig>().active
                 && app.world().resource::<HostCameraRig>().pan == 0.0
                 && app.world().resource::<HostCameraRig>().pan_smoothed == 0.0;
@@ -1735,8 +1737,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             sim::probe::check(
                 gen1.mode_changed
                     && !gen1.scene_changed
-                    && cols_reset
-                    && bar_reset
                     && target_reset
                     && latch_reset
                     && hud_ev_reset
@@ -1750,7 +1750,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                     && scene_reset
                     && gen_jump.mode_changed,
                 format!(
-                    "gen1={gen1:?} cols={cols_reset} bar={bar_reset} target={target_reset} \
+                    "gen1={gen1:?} target={target_reset} \
                      latch={latch_reset} ev={hud_ev_reset} cursor={cursor_reset} \
                      wheel={wheel_reset} rig={rig_reset} next={gen_next:?} scene={gen_scene:?} \
                      jump={gen_jump:?}"
@@ -1973,30 +1973,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
         },
     ));
 
-    // 5. wheel_view::steer refuses opening and clears state while force.cast is replaced.
-    checks.push((
-        "wheel_view::steer refuses opening and resets while force.cast is replaced",
-        {
-            let mut app = App::new();
-            let mut ids = CombatModeIds::default();
-            ids.0.insert(0, TEST_MOD.to_string());
-            let caps = ActiveModeCapabilities::of(&[full_spec(0)], &[0], &ids);
-            let mut actions = crate::pad::Actions::default();
-            actions.set_held(crate::settings::Action::Wheel, true);
-            let mut wheel = crate::wheel_view::Wheel::default();
-            wheel.open = true;
-            app.insert_resource(caps)
-                .insert_resource(actions)
-                .insert_resource(wheel)
-                .insert_resource(Time::<Real>::default())
-                .add_message::<bevy::input::mouse::MouseWheel>()
-                .add_systems(Update, crate::wheel_view::steer);
-            app.update();
-            let open_after = app.world().resource::<crate::wheel_view::Wheel>().open;
-            sim::probe::check(!open_after, format!("wheel.open={open_after}"))
-        },
-    ));
-
     // 6. pad::classic_mode_suppressed covers all keyboard + gamepad real-time combat keys.
     checks.push((
         "pad::classic_mode_suppressed suppresses bar 1-10, form, saber style, and JA combat keys",
@@ -2084,69 +2060,6 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
             sim::probe::check(
                 pos == Some(Vec2::new(15.0, 25.0)),
                 format!("cursor_position={pos:?}"),
-            )
-        },
-    ));
-
-    // 8. bar_view::use_bar refuses powers under force.cast and items under items.combat.
-    checks.push((
-        "bar_view::use_bar refuses powers under force.cast and items under items.combat",
-        {
-            let mut app = App::new();
-            let mut ids = CombatModeIds::default();
-            ids.0.insert(0, TEST_MOD.to_string());
-            let caps = ActiveModeCapabilities::of(&[full_spec(0)], &[0], &ids);
-            let mut snap = make_snapshot(vec![0], 0);
-            if let Some(sheet) = snap.entities[0].sheet.as_mut() {
-                sheet.bar.put(0, sim::combat::bar::Content::Power(1));
-                sheet.bar.put(
-                    1,
-                    sim::combat::bar::Content::Item(sim::combat::items::Shelf::Medpac),
-                );
-            }
-            let mut actions = crate::pad::Actions::default();
-            actions.set_held(crate::settings::Action::Bar1, true);
-            actions.set_pressed(crate::settings::Action::Bar1);
-            app.insert_resource(caps)
-                .insert_resource(actions)
-                .insert_resource(OwnSeat(Seat(0)))
-                .insert_resource(crate::sim_host::SceneSwap {
-                    generation: 1,
-                    body: None,
-                    level: sim::Level::arena(),
-                    scene: false,
-                })
-                .insert_resource(PresentedSnapshot(
-                    sim::Presented::shared(Arc::new(snap)),
-                    Vec::new(),
-                ))
-                .insert_resource(Outgoing::default())
-                .insert_resource(crate::bar_view::BarUse::default())
-                .add_systems(Update, crate::bar_view::use_bar);
-            app.update();
-            let power_buttons = app.world().resource::<crate::bar_view::BarUse>().buttons;
-            let power_actions = app.world().resource::<Outgoing>().0.clone();
-
-            // Try slot 1 (Medpac) under items.combat.
-            {
-                let mut actions = app.world_mut().resource_mut::<crate::pad::Actions>();
-                *actions = crate::pad::Actions::default();
-                actions.set_held(crate::settings::Action::Bar2, true);
-                actions.set_pressed(crate::settings::Action::Bar2);
-            }
-            app.update();
-            let item_buttons = app.world().resource::<crate::bar_view::BarUse>().buttons;
-            let item_actions = app.world().resource::<Outgoing>().0.clone();
-
-            sim::probe::check(
-                power_buttons == 0
-                    && power_actions.is_empty()
-                    && item_buttons == 0
-                    && item_actions.is_empty(),
-                format!(
-                    "power=({power_buttons}, {power_actions:?}) \
-                     item=({item_buttons}, {item_actions:?})"
-                ),
             )
         },
     ));

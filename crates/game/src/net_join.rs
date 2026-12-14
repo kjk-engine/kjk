@@ -741,7 +741,7 @@ pub(crate) fn advance(
     (mut autopilot, camera_aim, bar_use, picture): (
         Option<ResMut<crate::target_view::Autopilot>>,
         Res<crate::sim_host::CameraAim>,
-        Option<Res<crate::bar_view::BarUse>>,
+        Option<Res<crate::hud_api::BarUse>>,
         Option<Res<crate::lifecycle_view::Picture>>,
     ),
     (
@@ -1138,7 +1138,7 @@ pub(crate) fn advance(
     let bar = bar_use
         .as_deref()
         .cloned()
-        .unwrap_or(crate::bar_view::BarUse::default());
+        .unwrap_or(crate::hud_api::BarUse::default());
     if let Some(power) = bar.force {
         selected.0 = power;
     }

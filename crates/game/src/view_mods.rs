@@ -1426,23 +1426,27 @@ pub struct FrameWorld {
     pub target_entity: u32,
     pub tsl: bool,
     #[cfg(feature = "wasm-mods")]
-    pub full_ff: bool,
-    pub entities: Vec<ViewEntity>,
+    full_ff: bool,
+    entities: Vec<ViewEntity>,
     #[cfg(feature = "wasm-mods")]
-    pub entities_ext: Vec<ViewEntityExt>,
+    entities_ext: Vec<ViewEntityExt>,
     #[cfg(feature = "wasm-mods")]
-    pub visible_ids: BTreeSet<u32>,
-    pub reticle_points: BTreeMap<u32, [f32; 3]>,
-    pub pick_targets: Vec<session::view_rig::PickTarget>,
-    pub heads: Vec<(usize, [f32; 3])>,
-    pub camera: Option<session::view_rig::ViewCamera>,
-    pub level: Option<sim::Level>,
-    pub door_states: Option<Vec<u8>>,
+    visible_ids: BTreeSet<u32>,
+    reticle_points: BTreeMap<u32, [f32; 3]>,
+    pick_targets: Vec<session::view_rig::PickTarget>,
+    heads: Vec<(usize, [f32; 3])>,
+    camera: Option<session::view_rig::ViewCamera>,
+    level: Option<sim::Level>,
+    door_states: Option<Vec<u8>>,
     sight_states: OnceLock<Option<Vec<u8>>>,
-    pub held_hover: Option<u32>,
+    held_hover: Option<u32>,
 }
 
 impl FrameWorld {
+    pub fn entities(&self) -> &[ViewEntity] {
+        &self.entities
+    }
+
     pub fn entity(&self, id: u32) -> Option<ViewEntity> {
         let idx = self.entities.binary_search_by_key(&id, |e| e.id).ok()?;
         Some(self.entities[idx])

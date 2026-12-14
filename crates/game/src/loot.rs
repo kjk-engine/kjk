@@ -91,7 +91,7 @@ impl Plugin for LootPlugin {
                 Update,
                 (
                     show.before(crate::ui_view::Stepped),
-                    send.after(crate::ui_view::Stepped),
+                    send.after(crate::ui_view::HudEventsDispatched),
                     park_pointer.after(crate::ui_view::Stepped),
                 ),
             );
@@ -198,10 +198,35 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
         GameAction::StopWatching => Action::Watch { player: u32::MAX },
         GameAction::Bar { who, edit } => Action::Bar {
             who,
-            edit: crate::bar_setup_view::edit_of(edit)?,
+            edit: bar_edit_of(edit)?,
         },
         // Resolved against `ActiveModInputs` in `send` (requires profile context).
         GameAction::ModInput { .. } => return None,
+    })
+}
+
+/// Translates a bar setup screen edit into a sim action.
+fn bar_edit_of(edit: ui::intent::BarEdit) -> Option<sim::action::BarEdit> {
+    use sim::combat::bar::{Content, FeatLine};
+    use sim::combat::items::Shelf;
+    use ui::intent::{BarContent, BarEdit};
+    let content_of = |content: BarContent| -> Option<Content> {
+        Some(match content {
+            BarContent::Power(row) => Content::Power(row),
+            BarContent::Item(at) => Content::Item(*Shelf::ALL.get(usize::from(at))?),
+            BarContent::Mine => Content::Mine,
+            BarContent::Feat(at) => Content::Feat(*FeatLine::ALL.get(usize::from(at))?),
+            BarContent::Stealth => Content::Stealth,
+            BarContent::Device(row) => Content::Device(row),
+        })
+    };
+    Some(match edit {
+        BarEdit::Put { slot, content } => sim::action::BarEdit::Put {
+            slot,
+            content: content_of(content)?,
+        },
+        BarEdit::Clear { slot } => sim::action::BarEdit::Clear { slot },
+        BarEdit::Hide { row, hide } => sim::action::BarEdit::Hide { row, hide },
     })
 }
 

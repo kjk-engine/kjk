@@ -626,11 +626,11 @@ fn ready_table() -> Result<String, String> {
 /// forward key held and lays a mine: the command leaves out the forward
 /// key. Without a mine being laid, the forward key runs as before.
 fn mine_stops_run() -> Result<String, String> {
-    let mut actions = crate::pad::Actions::default();
+    let mut actions = kjk_game::hud_api::Actions::default();
     actions.set_held(Key::Forward, true);
     let mine = crate::bar_view::slot_use(Content::Mine, &[], true, true, true, 0, None);
     let forward = |bar: &BarUse| {
-        let hand = || crate::sim_host::InHand {
+        let hand = || kjk_game::hud_api::InHand {
             rules: sim::combat::saber::SaberRules::default(),
             blade: false,
             blaster: false,
@@ -638,12 +638,12 @@ fn mine_stops_run() -> Result<String, String> {
             bare: true,
             single_blade: false,
         };
-        let look = crate::sim_host::Look {
+        let look = kjk_game::hud_api::Look {
             pitch: 0.0,
             yaw: 0.0,
         };
-        let controls = crate::sim_host::Controls::default();
-        crate::sim_host::player_command(&actions, look, (&controls, bar), hand).forward
+        let controls = kjk_game::hud_api::Controls::default();
+        kjk_game::hud_api::player_command(&actions, look, (&controls, bar), hand).forward
     };
     let seen = [forward(&mine), forward(&BarUse::default())];
     check(

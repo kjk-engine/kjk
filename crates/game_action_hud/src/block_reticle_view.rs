@@ -29,8 +29,9 @@ use sim::combat::saber::duel::{self, aim};
 use sim::{EntityState, Instances, Snapshot, math};
 use ui::vm::{BlockReticleView, Side, Swing};
 
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
-use crate::ui_view::Ui;
+use kjk_game::hud_api::{
+    CameraTaken, OwnSeat, PresentedSnapshot, SceneSwap, Ui, UiStepped, bodies_and_blows, hostility,
+};
 
 pub struct BlockReticlePlugin;
 
@@ -40,7 +41,7 @@ impl Plugin for BlockReticlePlugin {
         app.add_systems(
             Update,
             show.run_if(resource_exists::<PresentedSnapshot>)
-                .before(crate::ui_view::Stepped),
+                .before(UiStepped),
         );
     }
 }
@@ -55,7 +56,7 @@ fn show(
     presented: Res<PresentedSnapshot>,
     (swap, seat): (Option<Res<SceneSwap>>, Option<Res<OwnSeat>>),
     mut verdicts: ResMut<crate::block_verdict::Verdicts>,
-    taken: Option<Res<crate::play_view::CameraTaken>>,
+    taken: Option<Res<CameraTaken>>,
     mut ui: ResMut<Ui>,
 ) {
     let snapshot = presented.0.current();
@@ -70,8 +71,8 @@ fn show(
         .and_then(|(swap, own)| {
             let objects = Instances::in_snapshot(&swap.level, snapshot);
             let standing = swap.level.module().map(|module| snapshot.standings(module));
-            let hostile = crate::battle_music::hostility(standing);
-            let (bodies, _) = crate::battle_music::bodies_and_blows(snapshot, &objects);
+            let hostile = hostility(standing);
+            let (bodies, _) = bodies_and_blows(snapshot, &objects);
             let by_id: HashMap<u32, _> = bodies.iter().map(|body| (body.id, body)).collect();
             let mine = by_id.get(&own.id.0)?;
             let foes: Vec<&EntityState> = snapshot

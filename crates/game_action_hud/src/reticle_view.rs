@@ -4,11 +4,65 @@
 //! The spread widens on the screen at once, so it never shows less than a
 //! shot has, and narrows over `NARROW_MS`, so it doesn't twitch.
 
+use bevy::prelude::*;
+use kjk_game::hud_api::{
+    OwnFire, PlayViewDrawn, PresentedSnapshot, SceneSwap, TargetViewUpdated, Ui, UiFloated,
+    photo_mode_off, sheet as cast_sheet, weapon as cast_weapon,
+};
 use sim::combat::Delivery;
 use sim::combat::sheet::Blaster;
 use sim::{EntityState, Instances};
 use ui::screens::hud::Family;
 use ui::vm::ReticleView;
+
+pub struct ReticleViewPlugin;
+
+impl Plugin for ReticleViewPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(
+            PostUpdate,
+            compute.after(PlayViewDrawn).before(TargetViewUpdated),
+        )
+        .add_systems(
+            PostUpdate,
+            ease_shown
+                .run_if(photo_mode_off)
+                .after(TargetViewUpdated)
+                .before(UiFloated),
+        );
+    }
+}
+
+/// Computes the raw blaster spread crosshair from the inputs written by `play_view`.
+fn compute(
+    presented: Option<Res<PresentedSnapshot>>,
+    swap: Option<Res<SceneSwap>>,
+    fire: Option<ResMut<OwnFire>>,
+) {
+    let (Some(presented), Some(swap), Some(mut fire)) = (presented, swap, fire) else {
+        return;
+    };
+    let Some((own, ms, fov)) = fire.reticle_input.as_ref() else {
+        fire.reticle = None;
+        return;
+    };
+    let objects = Instances::in_snapshot(&swap.level, presented.0.current());
+    fire.reticle = of(own, &objects, *ms, *fov);
+}
+
+/// Eases the shown blaster reticle spread after `target_view::target` decides
+/// whether the reticle is visible.
+fn ease_shown(ui: Option<ResMut<Ui>>, time: Res<Time<Real>>, mut spread: Local<Option<f32>>) {
+    let Some(mut ui) = ui else {
+        return;
+    };
+    let dt_ms = time.delta_secs() * 1000.0;
+    ui.vm.reticle = ui.vm.reticle.map(|reticle| ReticleView {
+        cone: spread.map_or(reticle.cone, |was| ease(was, reticle.cone, dt_ms)),
+        ..reticle
+    });
+    *spread = ui.vm.reticle.map(|reticle| reticle.cone);
+}
 
 /// How long the crosshair takes to narrow most of the way (ms).
 pub const NARROW_MS: f32 = 60.0;
@@ -51,9 +105,9 @@ pub fn of(own: &EntityState, objects: &Instances, own_ms: f64, fov: f32) -> Opti
     let ps = own.player?;
     let now = own_ms.max(0.0) as u64;
     let shooting = own.fighter.filter(|fighter| drawn(fighter, now))?.shooting;
-    let blaster = match crate::cast::weapon(own, objects).delivery {
+    let blaster = match cast_weapon(own, objects).delivery {
         Delivery::Blaster(blaster) => blaster,
-        _ => crate::cast::sheet(own, objects).hybrid_offhand_blaster()?.1,
+        _ => cast_sheet(own, objects).hybrid_offhand_blaster()?.1,
     };
     if blaster == Blaster::Disruptor && shooting.steadying {
         return None;
