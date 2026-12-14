@@ -1355,13 +1355,8 @@ pub(super) fn pre_combat_reset(
 ) {
     spent.0.clear();
     active_exchanges.prune_expired(clock.time_ms);
-    if !saber_move_hooks.hooks.is_empty() {
-        let mod_indices: std::collections::BTreeSet<u32> = saber_move_hooks
-            .hooks
-            .keys()
-            .map(|key| key.mod_index)
-            .collect();
-        mod_components.fill_move_components(&mod_indices, &mut move_components);
+    if !saber_move_hooks.mod_indices.is_empty() {
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
     } else {
         move_components.clear();
     }
@@ -1369,7 +1364,20 @@ pub(super) fn pre_combat_reset(
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
 /// live `Action::Mod` inputs and invokes `kjk_combat_tick` for active mods
-/// replacing `"combat.action"`.
+/// replacing `"combat.action"`. Refreshes `sim_world::MoveComponents` right
+/// afterwards so `CombatSabers` reads any rows `ModCombat` changed.
 pub(super) fn mod_combat(world: &mut World) {
     super::sim_v7::run_mod_combat_stage(world);
+    let has_hooks = !world
+        .resource::<sim_world::SaberMoveHooks>()
+        .mod_indices
+        .is_empty();
+    if has_hooks {
+        let mut move_components =
+            std::mem::take(&mut *world.resource_mut::<sim_world::MoveComponents>());
+        let saber_move_hooks = world.resource::<sim_world::SaberMoveHooks>();
+        let mod_components = world.resource::<crate::components::ModComponentTables>();
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
+        *world.resource_mut::<sim_world::MoveComponents>() = move_components;
+    }
 }

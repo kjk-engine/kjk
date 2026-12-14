@@ -1439,11 +1439,11 @@ impl ModComponentTables {
         }
     }
 
-    /// Copies all `AllPeers` rows belonging to `mod_indices` into `out` for
-    /// extracted combat stages that run lightsaber move hooks.
+    /// Copies all `AllPeers` rows belonging to sorted `mod_indices` into `out`
+    /// for extracted combat stages that run lightsaber move hooks.
     pub fn fill_move_components(
         &self,
-        mod_indices: &std::collections::BTreeSet<u32>,
+        mod_indices: &[u32],
         out: &mut sim_world::MoveComponents,
     ) {
         out.clear();
@@ -1453,7 +1453,7 @@ impl ModComponentTables {
         for (desc, table) in self.descriptors.iter().zip(&self.tables) {
             if desc.sync != ComponentSync::AllPeers
                 || table.is_empty()
-                || !mod_indices.contains(&desc.mod_index)
+                || mod_indices.binary_search(&desc.mod_index).is_err()
             {
                 continue;
             }

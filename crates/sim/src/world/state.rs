@@ -1133,9 +1133,17 @@ impl SimWorld {
 /// loaded. A new world, `set_hooks` and a restore onto a level with other
 /// mods all call it.
 fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
+    let mut mod_indices: Vec<u32> = hooks
+        .saber_move
+        .keys()
+        .map(|key| key.mod_index)
+        .collect();
+    mod_indices.sort_unstable();
+    mod_indices.dedup();
     world.insert_resource(sim_world::SaberMoveHooks {
         hooks: hooks.saber_move.clone(),
         input_ranges: hooks.input_ranges.clone(),
+        mod_indices,
     });
     world.insert_resource(sim_world::MoveComponents::default());
 }
@@ -1268,7 +1276,7 @@ fn populate_resources(
     }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
-    world.insert_resource(sabers::Blades::default());
+    world.insert_resource(sim_world::Blades::default());
     let mut scripts = scripts::Scripts::default();
     scripts
         .state
@@ -1619,7 +1627,6 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(modes::pre_combat_reset, Stage::PreCombatReset),
         staged(modes::mod_combat, Stage::ModCombat),
     ));
-    schedule.add_systems(staged(sabers::sabers, Stage::CombatSabers));
     schedule.add_systems(staged(strikes::strikes, Stage::CombatStrikes));
     schedule.add_systems(staged(grapples::grapples, Stage::CombatGrapples));
     schedule.add_systems((
