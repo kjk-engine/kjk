@@ -99,7 +99,8 @@ const CHOOSE: u8 = 17;
 const READY: u8 = 18;
 const START: u8 = 19;
 const CLOSED: u8 = 20;
-// Tags 21..=23 are reserved for PR #883 (Multi-PC co-op lobby messages).
+const SUBMIT_CHARACTER: u8 = 21;
+const CREATING: u8 = 22;
 const MOD_NOTICES: u8 = 24;
 const CLIENT_MODS: u8 = 25;
 
@@ -331,6 +332,10 @@ pub enum Message<'a> {
     },
     /// Client-only mod display IDs sent reliably after join for the lobby.
     ClientMods(Vec<String>),
+    /// A player submitted their custom character in the lobby.
+    SubmitCharacter(Box<::session::lobby::LobbyCharacter>),
+    /// Whether a player is currently inside character creation in the lobby.
+    Creating(bool),
 }
 
 impl Message<'_> {
@@ -432,6 +437,10 @@ impl Message<'_> {
                 match pick {
                     ::session::lobby::Pick::Hero => out.push(0),
                     ::session::lobby::Pick::Companion(npc) => out.extend_from_slice(&[1, *npc]),
+                    ::session::lobby::Pick::CustomPc(pc_slot) => {
+                        out.extend_from_slice(&[2, *pc_slot])
+                    }
+                    ::session::lobby::Pick::NewPc => out.push(3),
                 }
                 out.push(u8::from(*swap));
             }
@@ -468,6 +477,11 @@ impl Message<'_> {
                     put_text(out, id);
                 }
             }
+            Message::SubmitCharacter(character) => {
+                out.push(SUBMIT_CHARACTER);
+                super::lobby::put_lobby_character(out, character);
+            }
+            Message::Creating(on) => out.extend_from_slice(&[CREATING, u8::from(*on)]),
         }
     }
 
@@ -594,6 +608,8 @@ impl Message<'_> {
                 pick: match input.u8("pick")? {
                     0 => ::session::lobby::Pick::Hero,
                     1 => ::session::lobby::Pick::Companion(input.u8("npc")?),
+                    2 => ::session::lobby::Pick::CustomPc(input.u8("pc slot")?),
+                    3 => ::session::lobby::Pick::NewPc,
                     _ => return Err(WireError::Invalid { what: "pick" }),
                 },
                 swap: input.u8("swap")? != 0,
@@ -631,6 +647,10 @@ impl Message<'_> {
                 }
                 Message::ClientMods(mods)
             }
+            SUBMIT_CHARACTER => {
+                Message::SubmitCharacter(Box::new(super::lobby::read_lobby_character(&mut input)?))
+            }
+            CREATING => Message::Creating(input.u8("creating")? != 0),
             got => {
                 return Err(WireError::Kind {
                     what: "message",

@@ -205,6 +205,10 @@ pub(super) fn sync(world: &mut World) {
             _ => {}
         }
     }
+
+    // The guests' characters hidden while the first seat plays another
+    // (`co_pcs::hide`).
+    super::co_pcs::hide(world, body.is_some());
 }
 
 impl super::SimWorld {

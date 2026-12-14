@@ -2616,6 +2616,14 @@ pub struct View<'a> {
     /// Whether the active level's navigation mesh carries off-mesh links
     /// (enabling height-aware move arrival on stacked storeys, Finding 22).
     pub has_nav_links: bool,
+    /// Whether the session is a multi-PC one (`Snapshot::multi_pc`): only
+    /// then does what scripts do to the protagonist reach the guests'
+    /// characters (alignment, feats, powers, second classes, gear, looks).
+    pub multi_pc: bool,
+    /// The guests' characters standing in the area, in slot order. They are
+    /// not in `party`, so `GetFirstPC` and `GetNextPC` never give them;
+    /// `GetIsPC` and the checks of a conversation one of them started do.
+    pub co_pcs: &'a [CoPc],
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -2627,6 +2635,25 @@ pub struct AreaEffectCast {
     pub stored_dc: i32,
     pub last_power: Option<u16>,
     pub level: u8,
+}
+
+/// A guest's character standing in the area, as the scripts see it
+/// (`View::co_pcs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoPc {
+    pub id: ObjectId,
+    /// The seat bound to it, if any (`PcEntry::seat`).
+    pub seat: Option<u8>,
+    pub slot: u8,
+    /// The second classes it may still pick (`PcEntry::pending_tier`).
+    pub pending_tier: u8,
+}
+
+impl View<'_> {
+    /// The guest's character `id`, if it is one standing in the area.
+    pub fn co_pc(&self, id: ObjectId) -> Option<&CoPc> {
+        self.co_pcs.iter().find(|pc| pc.id == id)
+    }
 }
 
 /// A power cast this step (`world::powers`), for its impact script (I22
@@ -3178,6 +3205,22 @@ pub enum Change {
     Place { object: ObjectId, to: [f32; 3] },
     /// `who` out of stealth mode (a conversation began with it).
     Unstealth { who: ObjectId },
+    /// Mirror Protagonist's new `good_evil` (0..=100) to all Guest Co-PCs (including `Away`).
+    MirrorAlignment { good_evil: u8 },
+    /// Mirror a story-granted feat on Protagonist to all Guest Co-PCs (including `Away`).
+    MirrorFeat { feat: u16 },
+    /// Mirror a story-granted Force power on Protagonist to all Guest Co-PCs (including `Away`).
+    MirrorSpell { row: u16 },
+    /// Protagonist unlocked Jedi / Prestige multiclass: bump `pending_tier` on all Guest Co-PCs.
+    PcTierUnlock,
+    /// Consume one `pending_tier` on Guest Co-PC `slot` after `Action::PickMulticlass`.
+    ConsumePcTier { slot: u8 },
+    /// Grant one basic non-plot saber and/or Jedi robe per Guest Co-PC into `PARTY`.
+    MirrorPcGear { saber: bool, robe: bool },
+    /// A party conversation's script walked the protagonist to `to` (metres),
+    /// facing `yaw`: active in-world Guest Co-PCs come along beside it (not in
+    /// a TSL formal duel, `party.forfeit == 0`), matching `Change::Jump`.
+    MirrorMove { to: [f32; 3], yaw: f32 },
 }
 
 /// Who a conversation brings to it as it begins (`Change::Gather`).
@@ -4054,6 +4097,16 @@ impl Step<'_> {
                                         ..=self.book.walking.searches.floor_below_m)
                                         .contains(&(thing.position[2] - at[2]))) =>
                         {
+                            if self.view.multi_pc
+                                && self.view.party.first() == Some(&who)
+                                && (self.state.talk.party().is_some() || force_ms.is_some())
+                                && self.state.party.forfeit == 0
+                            {
+                                self.out.changes.push(Change::MirrorMove {
+                                    to: thing.position,
+                                    yaw: thing.yaw,
+                                });
+                            }
                             self.moved(thing, started, Ended::Arrived, at);
                             true
                         }
@@ -4061,6 +4114,16 @@ impl Step<'_> {
                             if !starting
                                 && thing.character.as_ref().is_some_and(|c| c.arrived_beside) =>
                         {
+                            if self.view.multi_pc
+                                && self.view.party.first() == Some(&who)
+                                && (self.state.talk.party().is_some() || force_ms.is_some())
+                                && self.state.party.forfeit == 0
+                            {
+                                self.out.changes.push(Change::MirrorMove {
+                                    to: thing.position,
+                                    yaw: thing.yaw,
+                                });
+                            }
                             self.moved(thing, started, Ended::ArrivedBeside, at);
                             true
                         }
@@ -4158,6 +4221,16 @@ impl Step<'_> {
                                 && now >= started + self.book.scripts.moves.grace_ms
                                 && thing.character.as_ref().is_some_and(|c| c.stuck) =>
                         {
+                            if self.view.multi_pc
+                                && self.view.party.first() == Some(&who)
+                                && self.state.talk.party().is_some()
+                                && self.state.party.forfeit == 0
+                            {
+                                self.out.changes.push(Change::MirrorMove {
+                                    to: thing.position,
+                                    yaw: thing.yaw,
+                                });
+                            }
                             self.moved(thing, started, Ended::GaveUp, at);
                             true
                         }
@@ -5799,7 +5872,11 @@ pub(crate) fn forfeit_equip(
     who: ObjectId,
     (item, slot): (u32, u8),
 ) {
-    if state.party.forfeit == 0 || !in_party(view, state, who) {
+    if state.party.forfeit == 0
+        || !in_party(view, state, who)
+        || view.co_pc(who).is_some()
+        || view.seat_of(who).is_some_and(|seat| seat != 0)
+    {
         return;
     }
     let broken = state

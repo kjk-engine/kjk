@@ -633,6 +633,17 @@ impl Scenes {
     pub(super) fn has_before(&self, index: u32, since: u64) -> bool {
         self.played.get(&index).is_some_and(|(at, _)| *at < since)
     }
+
+    /// Whether trigger `index`'s scene was set off before the `say` lines
+    /// that still wait for a conversation were queued (`waiting`, when they
+    /// were queued, from `says_waiting`). Those lines are for a new
+    /// conversation of the trigger, so the `to` walks into it again instead
+    /// of taking the old scene. In co-op, a guest set off the greeting of
+    /// Nar Shaddaa's TT32Talk during a goal before, and the route's lines
+    /// for T3's droid shield wait for the second conversation.
+    pub(super) fn stale(&self, index: u32, waiting: Option<u64>) -> bool {
+        waiting.is_some_and(|queued| self.played.get(&index).is_some_and(|(at, _)| *at < queued))
+    }
 }
 
 /// Whether the world stands settled for a condition to be read (`if`,

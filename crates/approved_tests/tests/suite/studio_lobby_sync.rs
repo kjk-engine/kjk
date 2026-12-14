@@ -437,6 +437,7 @@ fn studio_mod_syncs_in_lobby() {
         }],
         name: "host".to_string(),
         reconnect: None,
+        player: 1,
         client_mods: ClientModsSummary::default(),
     };
     let guest_creds = Credentials {
@@ -451,6 +452,7 @@ fn studio_mod_syncs_in_lobby() {
         }],
         name: "guest".to_string(),
         reconnect: None,
+        player: 2,
         client_mods: ClientModsSummary::default(),
     };
     let req_mods = vec!["studio-coop-arena".to_string()];
@@ -790,6 +792,7 @@ fn copied_room_never_synced() {
         }],
         name: "host".to_string(),
         reconnect: None,
+        player: 1,
         client_mods: ClientModsSummary::default(),
     };
     let peer_creds = Credentials {
@@ -804,6 +807,7 @@ fn copied_room_never_synced() {
         }],
         name: "guest".to_string(),
         reconnect: None,
+        player: 2,
         client_mods: ClientModsSummary::default(),
     };
     assert!(matches!(
@@ -866,6 +870,7 @@ mod rig {
             }],
             name: name.to_string(),
             reconnect: None,
+            player: 0,
             client_mods: ClientModsSummary::from_ids(install.client_only_mods()),
         }
     }
