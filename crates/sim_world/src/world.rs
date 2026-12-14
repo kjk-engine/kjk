@@ -71,6 +71,7 @@ impl SeatInputs {
     }
 
     /// Inserts or updates a seat's command in canonical seat order.
+    #[inline]
     pub fn insert(&mut self, seat: Seat, command: Command) {
         match self.commands.binary_search_by_key(&seat, |(s, _)| *s) {
             Ok(at) => self.commands[at].1 = command,

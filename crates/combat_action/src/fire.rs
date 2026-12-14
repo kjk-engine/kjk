@@ -7,7 +7,7 @@ pub mod bloom_probes;
 pub mod pair;
 pub mod specials;
 
-pub use sim_world::combat::weapons;
+use sim_world::combat::weapons;
 
 use bevy_ecs::prelude::*;
 use collision::{Bodies, CollisionWorld, Contents, Extents, UNIT};
@@ -43,14 +43,8 @@ pub(crate) fn register(schedule: &mut Schedule) {
     schedule.add_systems(fire.in_set(StageSet(Stage::CombatFire)));
 }
 
-/// Speed (units per second) of a wrist-launched dart or rocket over `distance`
-/// using the default rulebook.
-#[inline]
-pub fn homing_speed(distance: f32) -> f32 {
-    homing_speed_with_rules(distance, &rules::DEFAULTS)
-}
-
-/// [`homing_speed`] reading a live [`rules::RuleBook`].
+/// Speed (units per second) of a wrist-launched dart or rocket over `distance`,
+/// read from `book`.
 #[inline]
 pub fn homing_speed_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
     let metres = (distance * UNIT).max(1.0);

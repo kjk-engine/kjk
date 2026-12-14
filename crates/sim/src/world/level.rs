@@ -249,6 +249,17 @@ impl Level {
         self.combat_modes.same_as(&other.combat_modes)
     }
 
+    /// Whether this level and `other` run the same stage plugins, in the same
+    /// order, and so build the same tick schedule.
+    pub fn same_stage_plugins(&self, other: &Level) -> bool {
+        let (ours, theirs) = (self.stage_plugins(), other.stage_plugins());
+        ours.len() == theirs.len()
+            && ours
+                .iter()
+                .zip(theirs.iter())
+                .all(|(a, b)| a.name() == b.name())
+    }
+
     /// The mods of the profile the level was built with (`with_mods`).
     pub fn mods(&self) -> Option<&Arc<dyn crate::hooks::ModHooks>> {
         self.mods.as_ref()

@@ -205,6 +205,12 @@ pub trait StagePlugin: Send + Sync {
     /// Adds this plugin's systems to `schedule`, each placed in its [`StageSet`].
     fn register_systems(&self, schedule: &mut Schedule);
 
+    /// The plugin's type name. Two plugin lists build the same schedule when
+    /// they hold the same names in the same order.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Returns the real-time weapon and saber motion driver, when this plugin provides one.
     fn action_motion(&self) -> Option<&dyn crate::motion::ActionMotion> {
         None

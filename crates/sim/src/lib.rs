@@ -127,7 +127,6 @@ pub use world::armour_force_probes;
 pub use world::arrival_probes;
 #[cfg(feature = "probes")]
 pub use world::bloom_shot_probes;
-pub use world::bolts;
 #[cfg(feature = "probes")]
 pub use world::bulk_probes;
 #[cfg(feature = "probes")]

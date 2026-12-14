@@ -30,6 +30,7 @@ const FEAT_LINES: [Line; Special::LINES] = [
 impl Special {
     pub const LINES: usize = 3;
 
+    #[inline]
     pub fn of(sheet: &Sheet, blaster: Blaster) -> Option<Special> {
         sheet
             .picks
@@ -82,10 +83,12 @@ impl Special {
         (known.len() > 1).then(|| known[(at + 1) % known.len()])
     }
 
+    #[inline]
     pub fn shot(self, weapon: Weapon) -> Weapon {
         self.shot_with_rules(weapon, &rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn shot_with_rules(self, mut weapon: Weapon, book: &rules::RuleBook) -> Weapon {
         match self {
             Special::PowerBlast(tier) => {
@@ -105,6 +108,7 @@ impl Special {
         weapon
     }
 
+    #[inline]
     pub fn exposure_with_rules(self, book: &rules::RuleBook) -> (i8, i8) {
         match self {
             Special::PowerBlast(_) => (0, 0),
@@ -119,6 +123,7 @@ impl Special {
         }
     }
 
+    #[inline]
     pub fn burst_with_rules(self, book: &rules::RuleBook) -> u8 {
         let rapid_shot = &book.feats.specials.rapid_shot;
         match self {
@@ -128,10 +133,12 @@ impl Special {
     }
 }
 
+#[inline]
 pub fn cost(sheet: &Sheet) -> i32 {
     cost_with_rules(sheet, &rules::DEFAULTS)
 }
 
+#[inline]
 pub fn cost_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i32 {
     if sheet.max_fp > 0 {
         return 0;
@@ -225,6 +232,7 @@ impl Shooting {
         }
     }
 
+    #[inline]
     pub fn interrupt(&mut self) {
         self.charging_from = None;
         self.burst = 0;
@@ -236,12 +244,14 @@ impl Shooting {
         self.clear_bloom();
     }
 
+    #[inline]
     pub fn lower(&mut self) {
         self.aim = 0;
         self.aiming = false;
         self.drop_steadying();
     }
 
+    #[inline]
     pub fn drop_steadying(&mut self) {
         if self.steadying {
             self.steadying = false;
@@ -249,16 +259,19 @@ impl Shooting {
         }
     }
 
+    #[inline]
     pub fn clear_bloom(&mut self) {
         self.bloom_mdeg = 0;
         self.kick_mdeg = [0; 2];
         self.fired_at = 0;
     }
 
+    #[inline]
     pub fn lower_defence(&mut self, by: i8, now: u64) {
         self.lower_defence_with_rules(by, now, &rules::DEFAULTS);
     }
 
+    #[inline]
     pub fn lower_defence_with_rules(&mut self, by: i8, now: u64, book: &rules::RuleBook) {
         let (attack, _) = self.exposed(now);
         self.exposed = (attack, -by, now + book.combat.timing.round_ms);

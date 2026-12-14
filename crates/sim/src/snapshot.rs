@@ -1959,7 +1959,7 @@ impl Snapshot {
     }
 
     /// Whether a shot that `shooter` fires may stop on `target`'s body, as
-    /// the sim decides it for its shots (`world::firing`): its crosshair's
+    /// the sim decides it for its shots (`combat_action::fire`): its crosshair's
     /// line passes through every other body. With friendly fire off, a
     /// party member's shot passes through the party (`Targets::met_by`).
     /// A shot stops on a character only if the shooter's mind attacks it,

@@ -380,7 +380,7 @@ fn move_actors_cycles_desann_and_tavion_in_live_world() {
     use sim::buttons;
     use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
     use sim::hooks::{HookKey, MoveMod};
-    use sim::{Command, Level, Seat, SimWorld, StepReason, TickInput, WorldConfig};
+    use sim::{Command, Seat, SimWorld, StepReason, TickInput, WorldConfig};
 
     const DESANN_FEAT: u16 = 300;
     const TAVION_FEAT: u16 = 301;
@@ -418,7 +418,7 @@ fn move_actors_cycles_desann_and_tavion_in_live_world() {
         },
     ]);
 
-    let level = Level::arena().with_styles(&mod_styles);
+    let level = approved_tests::arena().with_styles(&mod_styles);
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("arena builds");
 
     // Equip a single lightsaber + Desann/Tavion feats on seat 0 via snapshot restore.

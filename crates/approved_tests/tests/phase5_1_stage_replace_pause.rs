@@ -721,7 +721,7 @@ struct Pair {
 
 impl Pair {
     fn new(hooks: Hooks) -> Pair {
-        let level = Level::arena();
+        let level = approved_tests::arena();
         let mut world = SimWorld::new(
             WorldConfig {
                 seed: 7,
@@ -950,7 +950,7 @@ void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
         Talents::default(),
     );
 
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     let mut sheet = sim::combat::Sheet::commoner();
     sheet.feats.insert(FLURRY);
@@ -1069,7 +1069,7 @@ fn paused_zero_dt_equip_and_weapon_swap_update_sheet_and_goods_without_moving_ti
     let library =
         Library::new(Catalog::default(), BTreeMap::new(), Talents::default()).with_items(items);
 
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     let mut ally = ObjectData::unknown("probe_ally", [1.5, 0.0, 0.0], 0.0);
     ally.sheet = Some(sim::combat::Sheet::commoner());

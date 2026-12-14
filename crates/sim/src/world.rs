@@ -223,7 +223,6 @@ pub(crate) use sabers::parries_held;
 pub use sabers::seen_cuts;
 pub use sim_v7::ModSettings;
 pub use sim_world::SHOT;
-pub use sim_world::bolts;
 pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
 pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]

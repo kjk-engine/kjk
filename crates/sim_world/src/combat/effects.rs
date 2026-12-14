@@ -421,6 +421,7 @@ impl Effects {
             .map(|l| l.amount as u16)
     }
 
+    #[inline]
     pub fn assured_deflection(&self, now: u64) -> Option<i16> {
         self.running(now)
             .filter(|l| l.modifies == Modifies::AssuredDeflection)
@@ -629,6 +630,7 @@ pub fn sheet_now(
 }
 
 /// [`sheet_now`] reading a live [`rules::RuleBook`].
+#[inline]
 pub fn sheet_now_with_rules(
     sheet: crate::combat::Sheet,
     fighter: &crate::combat::Fighter,

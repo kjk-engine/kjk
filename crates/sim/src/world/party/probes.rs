@@ -1110,7 +1110,7 @@ fn kept_by_party() -> Result<String, String> {
 
 /// The view's rule for what a shot stops on, which aims the drawn barrel
 /// (`Snapshot::shot_stops_on`), against the shot system's own
-/// (`world::firing::stopped_by`). The ground holds two players, the
+/// (`world::stopped_by`). The ground holds two players, the
 /// hostile, and a creature of the neutral faction. With friendly fire off
 /// and with it full, each player's two rules agree on every other body.
 /// A player's shot stops on the hostile and passes through the neutral.

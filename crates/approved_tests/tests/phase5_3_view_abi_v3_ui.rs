@@ -1419,8 +1419,8 @@ default = "classic"
         None,
     );
 
-    let mut world =
-        sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena world");
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), approved_tests::arena())
+        .expect("arena world");
     world.set_hooks(hooks);
     world.set_combat_modes(&registry);
 
@@ -1899,8 +1899,8 @@ fn mod_combat_log_and_floating_feedback_bridge() {
         None,
     );
 
-    let mut world =
-        sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena world");
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), approved_tests::arena())
+        .expect("arena world");
     world.set_hooks(hooks);
     world.set_combat_modes(&registry);
 

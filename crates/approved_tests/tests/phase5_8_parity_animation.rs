@@ -36,8 +36,8 @@ use sim::hooks::{
 use sim::motion::{Anim, MotionState, motion_flags};
 use sim::script::effects::blows;
 use sim::{
-    Command, Level, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput,
-    WorldConfig, step,
+    Command, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, WorldConfig,
+    step,
 };
 
 const DT_MS: u32 = 16;
@@ -565,7 +565,7 @@ fn arena_world(seats: u8, on: bool) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     let config = WorldConfig {
         seats,
         spawn: [-15.0, -10.0, 0.0],

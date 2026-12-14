@@ -123,6 +123,7 @@ pub fn use_of(row: u16) -> Option<Use> {
     use_of_with_rules(row, &rules::DEFAULTS)
 }
 
+#[inline]
 pub fn use_of_with_rules(row: u16, book: &rules::RuleBook) -> Option<Use> {
     use crate::combat::sheet::damage_types as t;
     const ELECTRICAL: u16 = 128;
@@ -779,6 +780,7 @@ fn begin_with_rules(
 }
 
 /// Cancels any item use in progress on `fighter` at `now`.
+#[inline]
 pub fn break_off(fighter: &mut crate::combat::Fighter, now: u64) {
     fighter.pack.ordered = false;
     fighter.pack.landed = false;
@@ -860,6 +862,7 @@ fn land_with_rules(
 }
 
 /// Removes the active energy shield on `fighter` and its linked lasting visual.
+#[inline]
 pub fn drop_shield(fighter: &mut crate::combat::Fighter, now: u64) {
     if let Some(shield) = fighter.pack.shield.take()
         && shield.id != NO_EFFECT

@@ -3324,11 +3324,11 @@ fn exec_set_nav_goal(
 
 fn exec_advance_script_action(world: &mut World, c: sim_core::hooks::SimCmdAdvanceScriptAction) {
     let mut scripts = world.resource_mut::<super::scripts::Scripts>();
-    match c.status {
+    let dropped_intent = match c.status {
         advance_status::CLEAR_ALL => {
             scripts.state.actions.remove(&c.actor);
             scripts.state.goals.remove(&c.actor);
-            scripts.state.intents.remove(&c.actor);
+            scripts.state.intents.remove(&c.actor).is_some()
         }
         advance_status::COMPLETED | advance_status::FAILED => {
             let empty = if let Some(queue) = scripts.state.actions.get_mut(&c.actor) {
@@ -3343,9 +3343,17 @@ fn exec_advance_script_action(world: &mut World, c: sim_core::hooks::SimCmdAdvan
                 scripts.state.actions.remove(&c.actor);
             }
             scripts.state.goals.remove(&c.actor);
-            scripts.state.intents.remove(&c.actor);
+            scripts.state.intents.remove(&c.actor).is_some()
         }
-        _ => {}
+        _ => false,
+    };
+    if dropped_intent {
+        // `combat.fire` reads the passive intents from this view later in
+        // the same tick, after the view was refreshed in `InputSceneHold`.
+        world
+            .resource_mut::<sim_world::SceneStrikes>()
+            .passive_intents
+            .remove(&SimId(c.actor));
     }
 }
 
