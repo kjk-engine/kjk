@@ -810,6 +810,9 @@ pub(crate) struct View {
     head_drops: std::sync::Mutex<std::collections::HashMap<SimId, (f32, f32, f64)>>,
     /// Cutscene stunt clips taken out of their models, by model and clip.
     stunt_clips: std::sync::Mutex<StuntClips>,
+    /// The copies of stunt clips that a hung head plays
+    /// (`stunt_head_clip`), by stunt model, clip and head model.
+    stunt_head_clips: std::sync::Mutex<StuntHeadClips>,
     /// How far each participant's stunt clip was heard (`stage_stunts`).
     stunts_heard: StuntsHeard,
     /// The staged line shown last frame (`staged_line`).
@@ -871,7 +874,11 @@ fn own_contacts(
     let (Some(was), Some(is)) = (cast::entity(before, me), cast::entity(now, me)) else {
         return Vec::new();
     };
-    let (Some(old), Some(f), Some(ps)) = (was.fighter, is.fighter, is.player) else {
+    let (Some(old), Some(f), Some(ps)) = (
+        was.fighter.as_ref(),
+        is.fighter.as_ref(),
+        is.player.as_ref(),
+    ) else {
         return Vec::new();
     };
     let same_swing = old.swing.saber_move == f.swing.saber_move && old.swing.flip == f.swing.flip;
@@ -887,7 +894,7 @@ fn own_contacts(
         return Vec::new();
     }
     let sheet = cast::sheet(is, &Instances::in_snapshot(level, now));
-    let cuts = sim::seen_cuts(level, doors, (&ps, &sheet), &old, &f, now.time_ms, &bodies);
+    let cuts = sim::seen_cuts(level, doors, (ps, &sheet), old, f, now.time_ms, &bodies);
     let mut contacts = Vec::new();
     for (victim, point, _) in cuts {
         if cut.contains(&victim) {
@@ -1181,6 +1188,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             own: OwnTimeline::default(),
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
+            stunt_head_clips: std::sync::Mutex::default(),
             stunts_heard: StuntsHeard::default(),
             staged: None,
             departed: BTreeSet::new(),
@@ -2240,7 +2248,9 @@ pub(crate) fn camera_subject(
         let party: Vec<SimId> = snapshot
             .entities
             .iter()
-            .filter(|entity| snapshot.in_party(entity) && entity.fighter.is_some_and(|f| f.alive()))
+            .filter(|entity| {
+                snapshot.in_party(entity) && entity.fighter.as_ref().is_some_and(|f| f.alive())
+            })
             .map(|entity| entity.id)
             .collect();
         (!party.is_empty()).then(|| party[follow % party.len()])
@@ -2682,7 +2692,8 @@ fn draw(
             .walking(redress.gait)
             .with_acted(redress.acted)
             .wearing(redress.loose)
-            .with_head_arc_v(redress.head_arc_v);
+            .with_head_arc_v(redress.head_arc_v)
+            .holding_head(redress.head_rigid);
         let rig = Arc::new(rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
@@ -4452,6 +4463,11 @@ pub(crate) const ANGLE_PLACED: u8 = 6;
 /// has no such clip).
 type StuntClips = BTreeMap<(String, String), Option<Arc<AnimationIr>>>;
 
+/// By stunt model, clip and head model: the copy of the clip that holds the
+/// head's rigid nodes at the head's own rest, or `None` when the head plays
+/// the clip as it is.
+type StuntHeadClips = BTreeMap<(String, String, String), Option<Arc<AnimationIr>>>;
+
 /// A camera's place (game space, metres), view angles and vertical field
 /// of view (degrees).
 pub type TalkShot = ([f32; 3], [f32; 3], f32);
@@ -5508,12 +5524,17 @@ fn stage_stunts(
                 .get(&stunt_name)
                 .map(|model| (stunt_name, model.as_ref()))
         };
-        let Some(StuntMark {
-            clip,
-            at_clip,
-            place,
-            turn,
-        }) = resolved.and_then(|(key, model)| stunt_mark(&key, model, line, tag, clip_of, seconds))
+        let Some((
+            StuntMark {
+                clip,
+                at_clip,
+                place,
+                turn,
+            },
+            source,
+        )) = resolved.and_then(|(key, model)| {
+            stunt_mark(&key, model, line, tag, clip_of, seconds).map(|mark| (mark, model))
+        })
         else {
             continue;
         };
@@ -5561,7 +5582,9 @@ fn stage_stunts(
             scene.models.get(index).is_some_and(|placed| {
                 let staged = on_mark((placed, body.root, nodes), mark, transforms);
                 if staged && let Some(head) = head {
-                    face_on_mark(head, mark, transforms);
+                    let held = stunt_head_clip(&view.stunt_head_clips, (&clip, source), head.0);
+                    let clip = held.as_ref().unwrap_or(&clip);
+                    face_on_mark(head, (place, turn, clip, at_clip), transforms);
                 }
                 staged
             })
@@ -5765,6 +5788,34 @@ fn on_mark(
             .with_rotation(Quat::from_xyzw(x, y, z, w));
     }
     true
+}
+
+/// The stunt clip `clip` of the stunt model `source`, as the hung head `head`
+/// plays it. Rigid nodes of the head that the clip keys only at `source`'s
+/// rest are held at the head's own rest
+/// (`asset_odyssey::anim::clip_holding_rigid_rest`), as `Face::new` holds
+/// them for the body's own clips. Returns `None` when the head plays the
+/// clip as it is. The answer is worked out once for each stunt model, clip
+/// and head, and kept in `cache`.
+fn stunt_head_clip(
+    cache: &std::sync::Mutex<StuntHeadClips>,
+    (clip, source): (&Arc<AnimationIr>, &ModelIr),
+    head: &crate::viewer::Placed,
+) -> Option<Arc<AnimationIr>> {
+    let key = (
+        source.name.to_ascii_lowercase(),
+        clip.name.clone(),
+        head.ir.name.to_ascii_lowercase(),
+    );
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_insert_with(|| {
+            let turns = asset_odyssey::anim::rigid_rest_turns(&head.ir, source);
+            asset_odyssey::anim::clip_holding_rigid_rest(clip, &turns).map(Arc::new)
+        })
+        .clone()
 }
 
 /// The stunt clip a body plays on its mark (`on_mark`), on the face of the

@@ -345,6 +345,18 @@ pub(crate) const MINE_ICON: &str = "g_i_trapkit001";
 /// mode slot shows.
 const STEALTH_ICON: &str = "i_mistealth";
 
+/// The kit the character whose own sheet is `sheet` lays next, as the lay
+/// picks it (`sim::next_mine_kit`), under the session's rule book.
+pub(crate) fn laid_kit(
+    snapshot: &sim::Snapshot,
+    level: &sim::Level,
+    sheets: (&sim::combat::Sheet, &sim::combat::Fighter),
+    active: Option<&crate::profile::ActiveRules>,
+) -> Option<sim::traps::LaidKit> {
+    let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
+    sim::next_mine_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
+}
+
 /// The icon of the first of `templates` that names an item.
 pub(crate) fn item_icon<'a>(
     assets: &mut ui::assets::GuiAssets,
@@ -1004,9 +1016,10 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut hud_model, hud_layouts): (
+    (mut hud_model, hud_layouts, active_rules): (
         ResMut<crate::kotor_hud_model::KotorHudModel>,
         Option<Res<crate::kotor_hud_model::KotorHudLayouts>>,
+        Option<Res<crate::profile::ActiveRules>>,
     ),
     (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
 ) {
@@ -1045,7 +1058,7 @@ fn show(
         }
         return;
     };
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return;
     };
     // The power used last, among those its sheet knows.
@@ -1091,7 +1104,7 @@ fn show(
     };
     // The bars count the most as effects and worn items leave it, as the
     // sim holds the points to it (Master Valor's Constitution raises both).
-    let most = sim::combat::effects::sheet_now(sheet, &fighter, snapshot.time_ms);
+    let most = sim::combat::effects::sheet_now(sheet, fighter, snapshot.time_ms);
     let health = fighter.hp as f32 / (f32::from(most.max_hp) * 100.0);
     set(
         hud.hp,
@@ -1129,7 +1142,7 @@ fn show(
     );
     let duel = gauges
         .stamina
-        .then(|| crate::duel_view::bars(&fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
+        .then(|| crate::duel_view::bars(fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
     let row = duel.as_ref().map(|duel| duel.points);
     let (shade, part) = hud.duel;
     set(shade, None, None, row.is_some());
@@ -1162,11 +1175,14 @@ fn show(
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     let (chosen, counts) = chosen_items(
         snapshot,
-        (entity.id, &sheet, &fighter),
+        (entity.id, &sheet, fighter),
         library,
         picking.as_deref(),
     );
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let mine = swap.as_ref().and_then(|swap| {
+        let rules = active_rules.as_deref();
+        laid_kit(snapshot, &swap.level, (&sheet, fighter), rules)
+    });
     // How each bar slot stands, from what the character can use now, and
     // the devices the party carries.
     let (now, devices) = swap
@@ -1253,7 +1269,7 @@ fn show(
         let feat = feat_slot(
             ui,
             &sheet,
-            &fighter,
+            fighter,
             (
                 prompts.label(Action::NextFeat),
                 prompts.label(Action::DuelAltAttack),
@@ -1271,7 +1287,7 @@ fn show(
             let slots = hud_model.rebuild_bar(
                 ui.assets.as_mut(),
                 snapshot,
-                (entity.id, &sheet, &fighter),
+                (entity.id, &sheet, fighter),
                 library,
                 &layout,
             );
@@ -1306,7 +1322,7 @@ fn show(
             ..kotor_view(
                 ui,
                 &most,
-                &fighter,
+                fighter,
                 bar,
                 (
                     sim::persona::of(&snapshot.personas, own.0),
@@ -1341,7 +1357,7 @@ fn show(
                 "feats_lit": sheet.bar.slots().iter().flatten()
                     .filter_map(|content| match content {
                         sim::combat::bar::Content::Feat(line)
-                            if crate::bar_view::lit(*content, &sheet, &fighter) =>
+                            if crate::bar_view::lit(*content, &sheet, fighter) =>
                         {
                             Some(format!("{line:?}"))
                         }

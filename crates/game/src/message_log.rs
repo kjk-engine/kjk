@@ -69,12 +69,15 @@ fn combat(
         }
     };
     for entity in &snapshot.entities {
-        let Some(fighter) = entity.fighter else {
+        let Some(fighter) = entity.fighter.as_ref() else {
             continue;
         };
         // A character first seen has seen its ring already.
         let before = *seen.entry(entity.id).or_insert(fighter.next_event);
         let fresh = fighter.next_event.wrapping_sub(before);
+        if fresh == 0 {
+            continue;
+        }
         seen.insert(entity.id, fighter.next_event);
         let mut events: Vec<_> = fighter
             .events

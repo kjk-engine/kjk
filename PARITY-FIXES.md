@@ -2505,6 +2505,63 @@ Tests:
   - The Dantooine runs are in `20261210-070616-86384` (Classic on, then off), `20261210-070620-86412` (Classic never on) and `20261210-071023-90340` (weapons drawn in the Classic mode).
   - The run from the report's save is in `20261210-070437-83935`.
 
+## Edge of Darkness reports (13 December 2026)
+
+The mod author of KotOR IV: Edge of Darkness (EoD) sent two in-game bug reports from kjk v0.25.0 on Windows, in the Discord thread about the mod. Both come from module 091EBO, EoD's Ebon Hawk. EoD is a TSL mod, so both causes were checked in the Mac TSL binary, which keeps its symbol names. These two fixes are made on branch `fix/eod-hawk-dialogs-upcrystals`.
+
+### E1. Two conversations on the Ebon Hawk never start (kjk-report-20261213-204922)
+
+#### 1. Reported problem
+
+The player talks to Darth Tyrus, an NPC with a Sith head, and nothing happens. His conversation `dtyrus.dlg` should start. The mod author says that a second NPC on the Hawk has the same problem.
+
+#### 2. What we think the problem is
+
+Darth Tyrus is placed from EoD's `dtyrus.utc`. It is a copy of Kreia's template, with tag `dtyrus`, conversation `dtyrus` and TSL's own `k_hen_kreiadlg` as its dialogue script. That script checks whether `GetModuleName()` is "003EBO" and the global `262TEL_Escape_Telos` is 0. If both are true, it starts Kreia's conversation `003Kreia`. Otherwise it starts the creature's own conversation.
+
+EoD's module 091EBO reuses 003EBO's `module.ifo`. Its `Mod_Name` is talk table line 75791, which reads "003EBO". kjk's `GetModuleName` answered with `Mod_Name` in both games (`crates/sim/src/script/engine.rs`). So the script took the Kreia branch, and `003kreia.dlg` does not exist in 091EBO, so nothing started. EoD never sets `262TEL_Escape_Telos` before this point.
+
+The second NPC is Titus (`titus.utc`, tag `Atton`). His dialogue script is TSL's own `k_hen_attondlg`, which has the same check and asks for `003Atton` instead.
+
+The same cause explains the 13 December report of a player stuck on the Ravager after the Nihilus scene (TSLRCM traveled to a module the script built from `GetModuleName`).
+
+#### 3. How the original game does it
+
+- K1's `GetModuleName` answers with the module's localized `Mod_Name`. K1's `GetModuleFileName` answers with the module's resref.
+- TSL's `GetModuleName` asks `CServerExoApp::GetModuleName`, which reads the module name kept in the server info object. `CSWSModule::LoadModuleStart` sets that name from its own argument, which is the file name the module was loaded by. So TSL's routine answers with the file name, here "091EBO", and the script starts `dtyrus.dlg`.
+- TSL's script engine compares strings without regard to case (`CExoString::CompareNoCase`), as kjk's does.
+
+#### 4. How kjk does it now
+
+`GetModuleName` answers with the module's file name in TSL and with `Mod_Name` in K1. kjk keeps the file name in lower case, which makes no difference to a comparison. The probe `module_name_by_game` in the "mod routines" group runs a module whose IFO names another module, in each game.
+
+### E2. The workbench lists only some of EoD's lightsaber hilts (kjk-report-20261213-205242)
+
+#### 1. Reported problem
+
+The player opens the workbench with DupliSaber hilts in the inventory. The mod author says that the hilt list is shorter than EoD's `upcrystals.2da` allows, as if kjk does not read the whole table.
+
+#### 2. What we think the problem is
+
+kjk reads all 469 rows of EoD's `upcrystals.2da`. A console in EoD's DupliSaber adds hilt items to the player's inventory. Each hilt has a row whose three columns (`shortmdlvar`, `longmdlvar`, `doublemdlvar`) all name the same lightsaber. That lightsaber may be short, regular or double-bladed.
+
+kjk's `Catalog::recolour` (`crates/sim/src/inventory.rs`) looked for a template in the crystal's row with the same base item as the lightsaber on the bench. A hilt that makes a lightsaber of another kind never matched, so the workbench never listed it and a fit was refused.
+
+#### 3. How the original game does it
+
+K1 (`CSWGuiUpgrade::OnSlotSelected` and `OnUpgradeSelected` in the decompilation) and TSL (the same functions in the Mac binary) work the same way:
+- The colour slot lists every colour crystal in the party's inventory that has an `upcrystals.2da` row, except the one already fitted. Neither game checks what the row's columns name.
+- A fit picks the column by the bench lightsaber's base item `itemtype`. Type 39 picks `doublemdlvar`, 40 picks `shortmdlvar` and 41 picks `longmdlvar`. The game makes the item that column names and moves the upgrades across. It does not check the new item's base item.
+- TSL's `CSWGuiUpgradeItemSelect::FinishUpgrading` then checks with `CSWSCreature::CanEquipItem` whether the wearer may still equip the new item in its slot. If not, the item goes into the party's inventory.
+
+#### 4. How kjk does it now
+
+- `ItemFacts::hilt` tells the three kinds apart by the base item's `weaponwield` and `weaponsize`, which match `itemtype` 39, 40 and 41 in both games' `baseitems.2da`. Only items with those item types count as lightsabers.
+- A crystal's templates keep their column's place, with an empty string for a blank column.
+- `Catalog::recolour` returns the template in the column for the lightsaber's kind, with no check of its base item. The workbench lists every carried crystal for which it returns a template other than the lightsaber's own.
+- If the new lightsaber is of another base item and its wearer may no longer hold it in that hand, it goes back to the party. A new main hand lightsaber that the off hand's weapon no longer goes with sends that weapon back to the party, as an equip does. The original's own `CanEquipItem` check was not traced further, so this second part follows kjk's equip rules.
+- The probes `hilt_makes_double_in_main_hand` and `hilt_double_leaves_off_hand` in the item uses group cover both hands.
+
 ## Talents that a creature uses on itself (V1)
 
 This section covers one problem, V1. The work on importing original K1 saves

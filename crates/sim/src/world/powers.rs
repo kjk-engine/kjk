@@ -185,7 +185,21 @@ impl Scene<'_> {
     /// within `range`, with where (units): among the bodies as the caster
     /// saw them, if it is a player behind the authority. A body whose box
     /// the line starts in is met where it starts (`Bodies::shot`).
+    ///
+    /// For a player-ordered caster, the trace runs first along the
+    /// third-person crosshair line (`mind::crosshair`) and falls back to
+    /// `from` (`mind::eye`), matching interaction and ranged targeting.
     fn aimed(&self, caster: usize, from: Vec3, range: f32) -> Option<(usize, Vec3)> {
+        let me = &self.people[caster];
+        if me.ordered
+            && let Some(hit) = self.aimed_from(caster, mind::crosshair(&me.ps), range)
+        {
+            return Some(hit);
+        }
+        self.aimed_from(caster, from, range)
+    }
+
+    fn aimed_from(&self, caster: usize, from: Vec3, range: f32) -> Option<(usize, Vec3)> {
         let me = &self.people[caster];
         let end = math::mad(from, range, me.forward());
         let targets = self.views[caster].as_ref().unwrap_or(&self.targets);
@@ -289,7 +303,12 @@ impl Scene<'_> {
 
     /// Nearest hostile placeable aimed at by `caster` from `from` within `range`
     /// (JA units), returning `(id, centre_units, hit_distance_units)`.
-    fn aimed_placeable(&self, caster: usize, from: Vec3, range: f32) -> Option<(SimId, Vec3, f32)> {
+    fn aimed_placeable_from(
+        &self,
+        caster: usize,
+        from: Vec3,
+        range: f32,
+    ) -> Option<(SimId, Vec3, f32)> {
         if !self.people[caster].party {
             return None;
         }
@@ -865,22 +884,32 @@ impl Cast<'_, '_> {
         self.reached_id(at, self.person(them).id, harmful);
     }
 
-    /// Nearest creature or hostile placeable along `at`'s aim from `eye`
-    /// within `reach` (JA units).
+    /// Nearest creature or hostile placeable along `at`'s aim within `reach`
+    /// (JA units), checking the crosshair line first for player-ordered
+    /// casters before falling back to `eye`.
     fn aimed_creature_or_placeable(&self, at: usize, eye: Vec3, reach: f32) -> Option<AimTarget> {
-        let creature = self
-            .scene
-            .aimed(at, eye, reach)
-            .map(|(them, hit)| (them, math::length(math::sub(hit, eye))));
-        let placeable = self.scene.aimed_placeable(at, eye, reach);
-        match (creature, placeable) {
-            (Some((_, cd)), Some((oid, pos, pd))) if pd < cd => {
-                Some(AimTarget::Placeable(oid, pos))
+        let from_origin = |origin: Vec3| -> Option<AimTarget> {
+            let creature = self
+                .scene
+                .aimed_from(at, origin, reach)
+                .map(|(them, hit)| (them, math::length(math::sub(hit, origin))));
+            let placeable = self.scene.aimed_placeable_from(at, origin, reach);
+            match (creature, placeable) {
+                (Some((_, cd)), Some((oid, pos, pd))) if pd < cd => {
+                    Some(AimTarget::Placeable(oid, pos))
+                }
+                (Some((them, _)), _) => Some(AimTarget::Creature(them)),
+                (None, Some((oid, pos, _))) => Some(AimTarget::Placeable(oid, pos)),
+                (None, None) => None,
             }
-            (Some((them, _)), _) => Some(AimTarget::Creature(them)),
-            (None, Some((oid, pos, _))) => Some(AimTarget::Placeable(oid, pos)),
-            (None, None) => None,
+        };
+        let me = self.person(at);
+        if me.ordered
+            && let Some(hit) = from_origin(mind::crosshair(&me.ps))
+        {
+            return Some(hit);
         }
+        from_origin(eye)
     }
 
     /// A power's hit from `from` on `to` of `points` JA points (and up to

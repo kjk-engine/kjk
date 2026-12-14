@@ -2400,7 +2400,21 @@ impl Engine<'_> {
             // wider than `GetFirstPC`, which names main characters only.
             GetIsPC => truth(self.is_pc(object(args, 0))),
             GetModule => Value::Object(MODULE),
-            GetModuleName => string(view.module.title.as_str()),
+            // K1 answers with the module's name as the IFO writes it
+            // (`Mod_Name`). TSL answers with the module's file name, the
+            // name the module was loaded by. In TSL's own modules the two
+            // are usually the same (101PER's IFO reads "101PER"), so mostly
+            // a mod tells them apart. Edge of Darkness's 091EBO reuses
+            // 003EBO's IFO, so its `Mod_Name` reads "003EBO", and companion
+            // scripts that check for 003EBO then ask for a conversation the
+            // module lacks. kjk keeps the file name in lower case. That
+            // makes no difference to a comparison, because NWScript
+            // compares strings without regard to case.
+            GetModuleName => string(if view.module.game == TSL {
+                view.module.name.as_str()
+            } else {
+                view.module.title.as_str()
+            }),
             GetTimeHour | GetTimeMinute | GetTimeSecond | GetTimeMillisecond => {
                 Value::Int(clock(view.now_ms, view.module.minutes_per_hour, bound))
             }
@@ -2908,7 +2922,8 @@ impl Engine<'_> {
                     .and_then(|_| self.instance(object(args, 0)))
                     .map_or(0.0, |facts| facts.challenge),
             ),
-            // The module's resref (`GetModuleName` is its title).
+            // The module's resref (`GetModuleName` is K1's title, and the
+            // resref too in TSL).
             GetModuleFileName => string(view.module.name.as_str()),
             // KOTOR's Xbox Live packages: K1's PC and Mac releases ship the
             // first, Yavin Station (`liv_m99aa`, `planetary.2da` row 11),

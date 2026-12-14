@@ -459,6 +459,10 @@ pub struct Seen {
     pub ready: bool,
     /// The snapshot's time (sim ms).
     pub now_ms: u64,
+    /// The channel currently running for this use's power, if one started.
+    pub channel: Option<sim::combat::force::Power>,
+    /// The player pressed an action that should release a wheel-held channel.
+    pub interrupt: bool,
 }
 
 /// A use on its way, from the wheel or from an action bar slot. It first
@@ -550,7 +554,24 @@ impl Due {
             }
             self.down = Some(seen.now_ms);
         }
-        if self.up.is_none() && self.down.is_some_and(|down| seen.now_ms <= down) {
+        let holding = self.up.is_none()
+            && self.down.is_some_and(|down| {
+                if seen.now_ms <= down {
+                    return true;
+                }
+                if seen.interrupt {
+                    return false;
+                }
+                use sim::combat::force::Power;
+                match seen.channel {
+                    Some(Power::Grip) => true,
+                    Some(Power::Lightning | Power::Drain) => {
+                        seen.now_ms < down + rules::DEFAULTS.force.channel.run_ms
+                    }
+                    _ => false,
+                }
+            });
+        if holding {
             let mut used = slot_use(
                 self.content,
                 &self.choices,
@@ -814,11 +835,22 @@ fn let_go(
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
+    actions: Option<Res<Actions>>,
     time: Res<Time<Real>>,
 ) {
+    let wheel_open = wheel.open;
     let Some(due) = wheel.queue.front_mut() else {
         return;
     };
+    let interrupt = wheel_open
+        || bar_use.buttons != 0
+        || actions.as_deref().is_some_and(|actions| {
+            actions.pressed(Key::Attack)
+                || actions.pressed(Key::AltAttack)
+                || actions.pressed(Key::Block)
+                || actions.pressed(Key::Jump)
+                || actions.pressed(Key::Crouch)
+        });
     let seen = presented
         .as_ref()
         .zip(own.as_ref())
@@ -831,10 +863,18 @@ fn let_go(
                 .fighter
                 .as_ref()
                 .is_some_and(|fighter| ready(due.content, fighter, snapshot.time_ms));
+            let channel = body
+                .fighter
+                .as_ref()
+                .and_then(|fighter| fighter.force.channel)
+                .filter(|channel| Content::Power(channel.row) == due.content)
+                .map(|channel| channel.power);
             Some(Seen {
                 confirmed: due.pick.is_some_and(|(_, row)| picked == Some(row)),
                 ready,
                 now_ms: snapshot.time_ms,
+                channel,
+                interrupt,
             })
         });
     let Some(seen) = seen else {
@@ -860,13 +900,13 @@ fn entries(
     wheel: &Wheel,
     listed: &Listed,
     (means, snapshot): (&Means, &Snapshot),
-    library: Option<&sim::script::Library>,
+    (level, active): (&sim::Level, Option<&crate::profile::ActiveRules>),
 ) -> (Vec<ui::vm::WheelEntry>, Vec<ui::vm::WheelEntry>) {
     let chosen: crate::hud::Chosen = Shelf::ALL.map(|shelf| {
         let at = shelf as usize;
         listed.chosen[at].and_then(|chosen| listed.kinds[at].get(chosen).cloned())
     });
-    let mine = library.and_then(|library| sim::traps::laid_kit(&snapshot.goods, library.items()));
+    let mine = crate::hud::laid_kit(snapshot, level, (&means.sheet, means.fighter), active);
     let stock = crate::hud::Stock {
         chosen: &chosen,
         mine: mine.as_ref(),
@@ -930,10 +970,11 @@ fn show(
         Option<Res<SceneSwap>>,
         Option<Res<Picking>>,
     ),
-    (actions, pad_map, mut facts): (
+    (actions, pad_map, mut facts, active): (
         Option<Res<Actions>>,
         Option<Res<crate::pad::PadMap>>,
         ResMut<console::DumpFacts>,
+        Option<Res<crate::profile::ActiveRules>>,
     ),
 ) {
     let Some(mut ui) = ui else {
@@ -969,8 +1010,8 @@ fn show(
     let library = swap.level.scripts();
     let shown = with_bar(snapshot, own.0, &swap.level, |means, rules| {
         let listed = Listed::new(snapshot, (means, rules), library, picking.as_deref());
-        let library = library.map(|library| &**library);
-        entries(ui, &wheel, &listed, (means, snapshot), library)
+        let level = (&swap.level, active.as_deref());
+        entries(ui, &wheel, &listed, (means, snapshot), level)
     });
     ui.vm.wheel = shown.map(|(entries, arc)| ui::vm::WheelView {
         entries,

@@ -253,6 +253,8 @@ pub(super) fn proving_ground_scene(
         stored_lightmaps: BTreeMap::new(),
         fitted_lights: None,
         water_sdf: None,
+        surroundings: None,
+        look: None,
         entry: Some(([0.0, 0.0, 0.0], [0.0, 1.0])),
         missing_models: Vec::new(),
         rooms: Vec::new(),

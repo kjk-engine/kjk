@@ -459,6 +459,7 @@ impl Plugin for ScenePlugin {
             );
         }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,
@@ -492,6 +493,10 @@ impl Plugin for ScenePlugin {
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
                 crate::entity_cull::EntityCullPlugin,
+            ))
+            .add_plugins((
+                crate::detail_normals::DetailNormalsPlugin,
+                crate::surroundings::SurroundingsPlugin,
             ))
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
@@ -2112,6 +2117,9 @@ pub(crate) struct Spawner<'t> {
     pub textures: BTreeMap<&'t str, Handle<Image>>,
     irs: &'t BTreeMap<String, TextureIr>,
     shared: Option<&'t SharedImages>,
+    /// The area's default environment map (`are.DefaultEnvMap`), used when a
+    /// texture's TXI specifies `envmaptexture DEFAULT`.
+    pub default_envmap: Option<&'t str>,
     /// True when `irs` belongs to `SceneContent` (area meshes can look up stock
     /// textures in `SceneContent` lazily instead of storing a fallback `Arc`).
     in_scene_textures: bool,
@@ -2177,6 +2185,8 @@ pub(crate) struct Spawner<'t> {
     /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
     mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
     rest_box: Option<(Vec3, Vec3)>,
+    /// The glow maps, height maps and paint coats of its materials.
+    pub(crate) maps: crate::material_maps::AreaMaps,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -2202,6 +2212,10 @@ pub struct SharedImages {
     /// Cut-out images that spawns reserved and a material uses. The
     /// `build_cutouts` system builds them before the frame is drawn.
     cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+    /// The area's look of the maps and its prepared height maps
+    /// (`material_maps::AreaMaps::of_area`). Everything spawned in the area
+    /// later draws its maps with them too.
+    maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -2466,7 +2480,13 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        Self::with_images(textures, handles, area, images, Some(shared))
+        let mut spawner = Self::with_images(textures, handles, area, images, Some(shared));
+        spawner.maps = shared
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .share();
+        spawner
     }
 
     fn with_images(
@@ -2485,6 +2505,7 @@ impl<'t> Spawner<'t> {
             textures: handles,
             irs: textures,
             shared,
+            default_envmap: None,
             in_scene_textures: false,
             cutouts: Cutouts::default(),
             small_tex: BTreeMap::new(),
@@ -2510,6 +2531,7 @@ impl<'t> Spawner<'t> {
             stunt_nodes: std::collections::HashSet::new(),
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
+            maps: crate::material_maps::AreaMaps::default(),
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2700,6 +2722,11 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
+        let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
+            crate::room_flat_light::light(&placed.ir, &placed.ir.meshes, self.irs)
+        } else {
+            Vec::new()
+        };
         for (part_index, part) in placed.ir.meshes.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -2719,6 +2746,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
+            let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
                 dynamic: &dyn_nodes,
@@ -3045,11 +3073,30 @@ impl<'t> Spawner<'t> {
         } else {
             0.0
         };
+        let own_glow = material::decal_glow(part.self_illum, diffuse);
+        // In a room, `light` is the bake's light that `room_flat_light`
+        // found for a mesh without a lightmap. A mesh that has a look of its
+        // own keeps it instead (`room_flat_light::takes_light`). A mesh that
+        // takes the light shows it in place of its dim grey glow, which
+        // would only add to it.
+        let light = light.filter(|_| {
+            !is_room
+                || crate::room_flat_light::takes_light(
+                    own_glow,
+                    switched > 0.0,
+                    [classic_surface, enhanced_surface]
+                        .iter()
+                        .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten)),
+                )
+        });
+        let flat_lit = is_room && light.is_some();
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
+            } else if flat_lit {
+                [0.0; 3]
             } else {
-                material::decal_glow(part.self_illum, diffuse)
+                own_glow
             },
             ambient: part.ambient,
             diffuse: part.diffuse,
@@ -3067,7 +3114,17 @@ impl<'t> Spawner<'t> {
         // The env map named by any of the mesh's textures (xoreos takes
         // the last one that names one): a cube map, else a flat texture
         // sphere-mapped (`sphere_envmap`).
-        let envmap_name = facts.iter().rev().find_map(|facts| facts.envmap.as_deref());
+        let envmap_name = facts
+            .iter()
+            .rev()
+            .find_map(|facts| facts.envmap.as_deref())
+            .and_then(|name| {
+                if name.eq_ignore_ascii_case("default") {
+                    self.default_envmap
+                } else {
+                    Some(name)
+                }
+            });
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
         let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
         let envmap = envmap.map(|(name, _)| name.as_str());
@@ -3147,7 +3204,7 @@ impl<'t> Spawner<'t> {
                     let (bump_handle, bump_is_normal, bump_scale) = if water_opt.is_none() {
                         let scale = diffuse.and_then(|facts| facts.bump_scale);
                         if let Some((normal_handle, normal_ir)) = texture.and_then(|name| {
-                            let companion = format!("{}_n", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_n");
                             Some((
                                 textures.get(companion.as_str()).cloned()?,
                                 self.irs.get(companion.as_str()),
@@ -3176,7 +3233,7 @@ impl<'t> Spawner<'t> {
                     };
                     let rm_handle = if water_opt.is_none() {
                         texture.and_then(|name| {
-                            let companion = format!("{}_rm", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_rm");
                             textures.get(companion.as_str()).cloned()
                         })
                     } else {
@@ -3185,6 +3242,34 @@ impl<'t> Spawner<'t> {
                     let dir_handle = lightmap.and_then(|name| {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
+                    });
+                    // Water, including the opaque water and the shore that
+                    // modern water draws, has its own surface and none of the
+                    // maps. A surface whose texels' alpha cuts holes in it
+                    // takes no height map: the depth prepass cuts the holes
+                    // where the texture lies, not where the height map
+                    // shifts it. A mesh that fades and whose animation
+                    // brings its alpha back to 1 is drawn whole with the
+                    // same maps, so its whole surface counts too.
+                    let any_water = water_opt.is_some()
+                        || material::is_opaque_water(texture, diffuse)
+                        || material::is_shore_water(texture, diffuse);
+                    let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
+                    let holes = !opaque
+                        && [Some(surface), whole, keyed_whole]
+                            .into_iter()
+                            .flatten()
+                            .any(|surface| {
+                                matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
+                            });
+                    let maps = texture.filter(|_| !any_water).and_then(|name| {
+                        self.maps.of(
+                            name,
+                            rm_handle.is_some(),
+                            !holes,
+                            |companion| textures.get(companion).cloned(),
+                            self.irs,
+                        )
                     });
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
@@ -3205,6 +3290,7 @@ impl<'t> Spawner<'t> {
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
                     .pbr_rm(rm_handle)
+                    .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
@@ -3446,7 +3532,21 @@ impl<'t> Spawner<'t> {
                 let (parent_entity, local_xform) =
                     node_parent(model_root, nodes, rest_xforms, part.node);
                 for piece in &pieces {
-                    let mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    if let Some(light) = &light {
+                        // The piece's vertices, in the order `odyssey_mesh`
+                        // numbers them.
+                        let mut seen = std::collections::BTreeSet::new();
+                        let colours: Vec<[f32; 4]> = (piece.iter())
+                            .filter(|&&corner| seen.insert(corner))
+                            .map(|&corner| {
+                                light
+                                    .get(corner as usize)
+                                    .map_or([1.0; 4], |[r, g, b]| [*r, *g, *b, 1.0])
+                            })
+                            .collect();
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+                    }
                     let child = commands
                         .spawn((
                             Mesh3d(stores.meshes.add(mesh)),
@@ -3460,6 +3560,7 @@ impl<'t> Spawner<'t> {
                     commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
+                tally.vertex_lit += usize::from(light.is_some());
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
                 return Vec::new();
@@ -3994,7 +4095,21 @@ pub(crate) fn spawn_scene(
         images,
         &loaded.images,
     );
+    if !loaded.name.is_empty() {
+        spawner.maps = crate::material_maps::AreaMaps::of_area(
+            loaded.look.as_deref(),
+            &loaded.models,
+            &loaded.textures,
+            |aux| images.add(material_image(aux)),
+        );
+        *loaded
+            .images
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
+    }
     spawner.in_scene_textures = true;
+    spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the

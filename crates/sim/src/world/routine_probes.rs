@@ -10,6 +10,8 @@
 //!   and C's `atof` work them;
 //! - a script calling each of them reads what the routine gives (bound,
 //!   its arguments in their order);
+//! - `GetModuleName` is K1's IFO name and TSL's file name, on a module
+//!   whose IFO names another module (`module_name_by_game`);
 //! - in a world of three creatures (two of one faction, challenge ratings 2
 //!   and 5; one of another): the faction's leader is the higher rated, its
 //!   members walk in order, none of them a player's; `ChangeFaction` moves
@@ -305,6 +307,7 @@ pub fn probes() -> Checks {
     checks.extend(left_checks());
     checks.extend(k1_checks());
     checks.push(("door_found_by_both_tags", door_found_by_both_tags()));
+    checks.push(("module_name_by_game", module_name_by_game()));
     checks.push((
         "strings_and_maths_scripted",
         ran("probe_strings_maths").and_then(|snapshot| {
@@ -380,6 +383,53 @@ fn door_found_by_both_tags() -> Result<String, String> {
     check(
         read == ["elevator", "elevator", "0"],
         format!("tokens {read:?}"),
+    )
+}
+
+/// `GetModuleName` and `GetModuleFileName` on a module whose IFO names
+/// another module, as Edge of Darkness's 091EBO reuses 003EBO's IFO. K1's
+/// `GetModuleName` answers with the IFO's `Mod_Name` ("003EBO"), and TSL's
+/// with the module's file name ("091ebo"). `GetModuleFileName` answers
+/// with the file name in both games. Tokens 1 and 2 hold the two answers.
+fn module_name_by_game() -> Result<String, String> {
+    const NAMES: &str = r#"
+// 0
+void SetCustomToken(int nCustomTokenNumber, string sTokenValue);
+// 1
+string GetModuleName();
+// 2
+string GetModuleFileName();
+"#;
+    let names = |game: &str| -> Result<Vec<String>, String> {
+        let ground = crate::determinism::proving_ground();
+        let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
+        data.game = game.into();
+        data.name = "091ebo".into();
+        data.title = "003EBO".into();
+        let mut asm = Asm::default();
+        token(&mut asm, 1, &[call(1, 0)]);
+        token(&mut asm, 2, &[call(2, 0)]);
+        asm.op(Op::Retn);
+        let library = crate::probe::library(NAMES, [("probe_module_name", asm.build())]);
+        let snapshot = ran_on(
+            ground.with_module(data).with_scripts(library),
+            "probe_module_name",
+        )?;
+        (1..=2)
+            .map(|n| {
+                snapshot
+                    .talk
+                    .tokens
+                    .get(&n)
+                    .cloned()
+                    .ok_or_else(|| format!("{game}: token {n} was not set"))
+            })
+            .collect()
+    };
+    let (k1, tsl) = (names("k1")?, names("tsl")?);
+    check(
+        k1 == ["003EBO", "091ebo"] && tsl == ["091ebo", "091ebo"],
+        format!("K1 {k1:?}, TSL {tsl:?}"),
     )
 }
 

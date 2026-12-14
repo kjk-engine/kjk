@@ -29,6 +29,11 @@ pub fn probes() -> Checks {
         ("uses wait for a free hand", ready_table()),
         ("the centre uses nothing", centre_cancels()),
         ("wrist_launcher_arc_and_use", wrist_launcher_arc_and_use()),
+        ("grip_held_through_channel", grip_held_through_channel()),
+        (
+            "lightning_held_for_channel_run",
+            lightning_held_for_channel_run(),
+        ),
     ]
 }
 
@@ -38,6 +43,8 @@ const SEEN: Seen = Seen {
     confirmed: false,
     ready: true,
     now_ms: 0,
+    channel: None,
+    interrupt: false,
 };
 
 /// A use of `content` that the character can make, with the arc item
@@ -715,6 +722,7 @@ fn wrist_launcher_arc_and_use() -> Result<String, String> {
             confirmed: true,
             ready: true,
             now_ms: 16,
+            ..SEEN
         },
         0.01,
     );
@@ -731,6 +739,152 @@ fn wrist_launcher_arc_and_use() -> Result<String, String> {
             && second.1.buttons == 0,
         format!(
             "arc {ARC_SHOWN} wins ({win_start}, {win_end}), first {first:?}, second {second:?}"
+        ),
+    )
+}
+
+/// A Grip power (`Wound`/`Choke`/`Kill`/`Crush`) selected from the power wheel
+/// keeps holding `buttons::FORCE_POWER` while the sim's Grip channel is active,
+/// and releases immediately once the channel ends or the player interrupts.
+fn grip_held_through_channel() -> Result<String, String> {
+    use sim::combat::force::Power;
+    let kill = sim::combat::spells::FORCE_POWER_KILL;
+    let mut queued = Due {
+        choices: vec![kill],
+        ..due(Content::Power(kill), None)
+    };
+    let (_, press) = queued.step(
+        Seen {
+            now_ms: 100,
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, held) = queued.step(
+        Seen {
+            now_ms: 116,
+            channel: Some(Power::Grip),
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, still_held) = queued.step(
+        Seen {
+            now_ms: 2000,
+            channel: Some(Power::Grip),
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, ended) = queued.step(
+        Seen {
+            now_ms: 2016,
+            channel: None,
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, after) = queued.step(
+        Seen {
+            now_ms: 2032,
+            channel: None,
+            ..SEEN
+        },
+        0.016,
+    );
+    // Interrupting mid-channel releases immediately.
+    let mut interrupted = Due {
+        choices: vec![kill],
+        ..due(Content::Power(kill), None)
+    };
+    let _ = interrupted.step(
+        Seen {
+            now_ms: 100,
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, cut) = interrupted.step(
+        Seen {
+            now_ms: 116,
+            channel: Some(Power::Grip),
+            interrupt: true,
+            ..SEEN
+        },
+        0.016,
+    );
+    check(
+        press.buttons == sim::buttons::FORCE_POWER
+            && held.buttons == sim::buttons::FORCE_POWER
+            && still_held.buttons == sim::buttons::FORCE_POWER
+            && ended.buttons == 0
+            && after.buttons == 0
+            && queued.done()
+            && cut.buttons == 0,
+        format!(
+            "press={}, held={}, still_held={}, ended={}, done={}, cut={}",
+            press.buttons,
+            held.buttons,
+            still_held.buttons,
+            ended.buttons,
+            queued.done(),
+            cut.buttons
+        ),
+    )
+}
+
+/// Lightning or Drain selected from the power wheel holds `buttons::FORCE_POWER`
+/// through `force.channel.run_ms` so the burst completes, then releases cleanly.
+fn lightning_held_for_channel_run() -> Result<String, String> {
+    use sim::combat::force::Power;
+    let lightning = sim::combat::spells::FORCE_POWER_LIGHTNING;
+    let run_ms = rules::DEFAULTS.force.channel.run_ms;
+    let mut queued = Due {
+        choices: vec![lightning],
+        ..due(Content::Power(lightning), None)
+    };
+    let (_, press) = queued.step(
+        Seen {
+            now_ms: 100,
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, mid) = queued.step(
+        Seen {
+            now_ms: 100 + run_ms - 16,
+            channel: Some(Power::Lightning),
+            ..SEEN
+        },
+        0.016,
+    );
+    let (_, end) = queued.step(
+        Seen {
+            now_ms: 100 + run_ms,
+            channel: Some(Power::Lightning),
+            ..SEEN
+        },
+        0.016,
+    );
+    let _ = queued.step(
+        Seen {
+            now_ms: 100 + run_ms + 16,
+            channel: None,
+            ..SEEN
+        },
+        0.016,
+    );
+    check(
+        press.buttons == sim::buttons::FORCE_POWER
+            && mid.buttons == sim::buttons::FORCE_POWER
+            && end.buttons == 0
+            && queued.done(),
+        format!(
+            "press={}, mid={}, end={}, done={}",
+            press.buttons,
+            mid.buttons,
+            end.buttons,
+            queued.done()
         ),
     )
 }

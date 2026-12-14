@@ -99,6 +99,7 @@ save_editor = { path = "crates/save_editor", default-features = false }
 # without task pools, reflection and backtraces.
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 console = { path = "crates/console" }
+perf_job = { path = "crates/perf_job" }
 commands = { path = "crates/commands" }
 golden = { path = "crates/golden" }
 serde = { version = "1", features = ["derive"] }

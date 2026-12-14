@@ -41,11 +41,11 @@ fn keep(values: &mut VecDeque<f32>, value: f32) {
 
 /// Runs before `First`: a frame's main schedules start.
 #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
-pub(crate) struct FrameStart;
+pub struct FrameStart;
 
 /// Runs after `Last`: a frame's main schedules are done.
 #[derive(ScheduleLabel, Debug, Hash, PartialEq, Eq, Clone)]
-pub(crate) struct FrameEnd;
+pub struct FrameEnd;
 
 /// The CPU (ms) each frame's main schedules took, since the last dump,
 /// and when this frame's started.

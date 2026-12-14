@@ -271,6 +271,7 @@ The review tools are not on this branch. These are the picture harness, its shot
 - Every benchmark waits for the owner's go. The approved tests run in the pull request, not locally. Other sessions and the owner's own game share the machine.
 - This machine's frame rate is bimodal, about two times apart between runs. Headless GPU times read about three times too high, because the card idles at 60 frames a second. GPU costs are read from windowed runs. GPU savings count even where this machine shows no frame-rate gain.
 - A model's light is measured as its mean brightness over the floor just below it. `KJK_MODEL_LIGHT=mask` paints probed models magenta to find their pixels. Two launches of one build differ by about 1 in mean value, so smaller differences are not changes.
+- One area lamp now lights a model with at most twice its colour, under Classic and Enhanced lighting. A room's mesh keeps its lamps as they are. Nar Shaddaa's docks (`303narb`) hang a lamp of radius 200 and multiplier 100 about 150 metres up. It reached a character at about 21 times its colour, so faces showed hard-edged white and black patches (issue 1189). Lighting each vertex, as the original game does, was tried and kept the patches. The owner chose the cap on 12 December 2026. Ordinary lamps rarely reach twice their colour at a model, and the Telos hangar looked the same with the cap.
 
 ## Rebuilding the shipped bakes
 
