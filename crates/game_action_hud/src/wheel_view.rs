@@ -69,9 +69,9 @@ use ui::screens::wheel::{
 
 use kjk_game::hud_api::{
     ActionWheelState, Actions, ActiveModeCapabilities, BarUse, BarUsed, KeyAction as Key,
-    ModeGeneration, MouseFeel, Outgoing, OwnSeat, PadMap, PadSampled, Picked, PresentedSnapshot,
-    ReplyInput, SceneSwap, Showing, Targeted, Ui, UiStepped, WheelReleased as Released, body_sheet,
-    item_icon, wheel_badges, wheel_turned,
+    MouseFeel, Outgoing, OwnSeat, PadMap, PadSampled, Picked, PresentedSnapshot, ReplyInput,
+    SceneSwap, Showing, Targeted, Ui, UiStepped, WheelReleased as Released, body_sheet, item_icon,
+    wheel_badges, wheel_turned,
 };
 
 use crate::bar_hud::{Chosen, SHELF_ICONS, Stock, bar_entry};
@@ -697,22 +697,15 @@ pub(crate) fn steer(
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
     ),
-    (picking, targeted, mode_caps, mode_gen): (
+    (picking, targeted, mode_caps): (
         Option<Res<Picking>>,
         Option<Res<Targeted>>,
         Option<Res<ActiveModeCapabilities>>,
-        Option<Res<ModeGeneration>>,
     ),
     (mut wheel, mut wheel_state): (ResMut<Wheel>, Option<ResMut<ActionWheelState>>),
     time: Res<Time<Real>>,
 ) {
     let wheel = &mut *wheel;
-    if mode_gen
-        .as_deref()
-        .is_some_and(|mode_gen| mode_gen.scene_changed || mode_gen.mode_changed)
-    {
-        *wheel = Wheel::default();
-    }
     if let Some(state) = wheel_state.as_deref_mut() {
         for command in std::mem::take(&mut state.scripted_commands) {
             let words: Vec<&str> = command.iter().map(String::as_str).collect();
@@ -942,7 +935,7 @@ fn entries(
 
 /// Fills the view-model's wheel while the wheel is open.
 #[allow(clippy::type_complexity)]
-fn show(
+pub(crate) fn show(
     wheel: Res<Wheel>,
     ui: Option<ResMut<Ui>>,
     (presented, own, swap, picking): (
