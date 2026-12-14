@@ -1,13 +1,13 @@
-//! The 13 Classic KOTOR combat actions and their wire encodings.
+//! The 12 Classic KOTOR combat actions and their wire encodings.
 //!
-//! Each tag and byte layout matches `mod_abi::kotor_hud` exactly so senders
-//! using either representation exchange identical bytes over `Action::Mod`.
+//! Each tag and byte layout matches `Action::Mod` payloads expected by
+//! `combat_rtwp`.
 
 use sim_core::hooks::NO_ID;
 
 use crate::rows::kind;
 
-/// Action tags for the 13 Classic KOTOR combat actions.
+/// Action tags for the 12 Classic KOTOR combat actions.
 pub mod tag {
     pub const QUEUE_PUSH: u16 = 1;
     pub const QUEUE_CANCEL: u16 = 2;
@@ -15,8 +15,6 @@ pub mod tag {
     pub const CLICK_MOVE: u16 = 4;
     pub const SET_TARGET: u16 = 5;
     pub const SWAP_WEAPONS: u16 = 7;
-    /// Legacy variable-length `use_consumable` tag kept for older callers.
-    pub const USE_CONSUMABLE_LEGACY: u16 = 8;
     pub const USE_POWER: u16 = 9;
     pub const USE_FEAT: u16 = 10;
     pub const MINE_SIGHTED: u16 = 11;
@@ -24,6 +22,13 @@ pub mod tag {
     pub const MENU_USED: u16 = 13;
     /// Fixed 14-byte `use_consumable` tag carrying exact `item_id` and `actor`.
     pub const USE_CONSUMABLE: u16 = 14;
+}
+
+/// Client-side view input tags for Classic KOTOR gamepad target/cancel bindings.
+pub mod view_tag {
+    pub const TARGET_PREV: u8 = 0;
+    pub const TARGET_NEXT: u8 = 1;
+    pub const CANCEL: u8 = 7;
 }
 
 /// Bit flags in [`UseConsumable::flags`].
@@ -45,8 +50,7 @@ pub const CLICK_MOVE_LEN: usize = 12;
 /// Byte length of the base `set_target` payload before the optional 4-byte actor.
 pub const SET_TARGET_LEN: usize = 4;
 
-/// Payload of `use_consumable` (`tag::USE_CONSUMABLE`, 14 bytes) and
-/// `use_consumable_legacy` (`tag::USE_CONSUMABLE_LEGACY`, 2 to 10 bytes).
+/// Payload of `use_consumable` (`tag::USE_CONSUMABLE`, 14 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UseConsumable {
     pub kind: u8,
@@ -84,7 +88,7 @@ pub struct QueuePush {
     pub actor: u32,
 }
 
-/// One of the 13 actions accepted by the Classic KOTOR combat mode.
+/// One of the 12 actions accepted by the Classic KOTOR combat mode.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ClassicAction {
     QueuePush(QueuePush),
@@ -93,7 +97,6 @@ pub enum ClassicAction {
     ClickMove { point: [f32; 3], actor: u32 },
     SetTarget { target: u32, actor: u32 },
     SwapWeapons { actor: u32 },
-    UseConsumableLegacy(UseConsumable),
     UsePower(UsePower),
     UseFeat(UseFeat),
     MineSighted { mine_id: u32 },
@@ -126,13 +129,31 @@ impl ClassicAction {
             Self::ClickMove { .. } => tag::CLICK_MOVE,
             Self::SetTarget { .. } => tag::SET_TARGET,
             Self::SwapWeapons { .. } => tag::SWAP_WEAPONS,
-            Self::UseConsumableLegacy(_) => tag::USE_CONSUMABLE_LEGACY,
             Self::UsePower(_) => tag::USE_POWER,
             Self::UseFeat(_) => tag::USE_FEAT,
             Self::MineSighted { .. } => tag::MINE_SIGHTED,
             Self::TargetChanged => tag::TARGET_CHANGED,
             Self::MenuUsed => tag::MENU_USED,
             Self::UseConsumable(_) => tag::USE_CONSUMABLE,
+        }
+    }
+
+    /// Returns the input identifier corresponding to this action.
+    #[inline]
+    pub const fn input_name(&self) -> &'static str {
+        match self {
+            Self::QueuePush(_) => "queue_push",
+            Self::QueueCancel { .. } => "queue_cancel",
+            Self::QueueClear { .. } => "queue_clear",
+            Self::ClickMove { .. } => "click_move",
+            Self::SetTarget { .. } => "set_target",
+            Self::SwapWeapons { .. } => "swap_weapons",
+            Self::UsePower(_) => "use_power",
+            Self::UseFeat(_) => "use_feat",
+            Self::MineSighted { .. } => "mine_sighted",
+            Self::TargetChanged => "target_changed",
+            Self::MenuUsed => "menu_used",
+            Self::UseConsumable(_) => "use_consumable",
         }
     }
 
@@ -195,18 +216,6 @@ impl ClassicAction {
                 out.extend_from_slice(&target.to_le_bytes());
                 if actor != NO_ID {
                     out.extend_from_slice(&actor.to_le_bytes());
-                }
-                out
-            }
-            Self::UseConsumableLegacy(v) => {
-                let mut out = Vec::with_capacity(10);
-                out.push(v.kind);
-                out.push(v.flags);
-                if v.actor != NO_ID {
-                    out.extend_from_slice(&v.target.to_le_bytes());
-                    out.extend_from_slice(&v.actor.to_le_bytes());
-                } else if v.target != NO_ID {
-                    out.extend_from_slice(&v.target.to_le_bytes());
                 }
                 out
             }
@@ -324,18 +333,6 @@ impl ClassicAction {
             tag::SWAP_WEAPONS => Some(Self::SwapWeapons {
                 actor: u32_le(payload, 0).unwrap_or(NO_ID),
             }),
-            tag::USE_CONSUMABLE_LEGACY => {
-                if payload.len() < 2 {
-                    return None;
-                }
-                Some(Self::UseConsumableLegacy(UseConsumable {
-                    kind: payload[0],
-                    flags: payload[1],
-                    target: u32_le(payload, 2).unwrap_or(NO_ID),
-                    item_id: 0,
-                    actor: u32_le(payload, 6).unwrap_or(NO_ID),
-                }))
-            }
             tag::USE_POWER => {
                 if payload.len() < USE_POWER_LEN {
                     return None;

@@ -192,6 +192,7 @@ pub fn run(options: RunOptions) -> AppExit {
     if let Some(backup) = backup {
         app.insert_resource(backup);
     }
+    let combat_modes = options.combat_modes.clone();
     app.insert_resource(RunFolder(folder.clone()))
         .insert_resource(crate::session_flow::RunContext {
             profile: options.profile,
@@ -450,6 +451,15 @@ pub fn run(options: RunOptions) -> AppExit {
         .init_resource::<crate::bolt_hits::BoltHits>();
     }
     if let Some(start) = screens {
+        if !combat_modes.is_empty()
+            && !app
+                .world()
+                .contains_resource::<crate::settings::ActiveModInputs>()
+        {
+            let mut mod_inputs = session::mod_hooks::ModInputs::default();
+            mod_inputs.merge_combat_modes(&combat_modes, true);
+            app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        }
         app.add_plugins((
             crate::settings::SettingsPlugin,
             crate::display::DisplayPlugin,

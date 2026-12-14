@@ -11,17 +11,14 @@
 //!   are published from this model.
 //! - Mouse clicks (`ui_view.rs`) and gamepad navigation (`pad.rs`) both move
 //!   through and confirm entries in this model with the exact same handler and
-//!   shared `mod_abi::kotor_hud` payloads.
+//!   typed `combat_rtwp_types::ClassicAction` payloads.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy::prelude::*;
+use combat_rtwp_types::{ClassicAction, UseConsumable, UseFeat, UsePower};
 use mod_abi::NO_ID;
-use mod_abi::kotor_hud::{
-    UseConsumable, encode_attack, encode_queue_cancel, encode_use_consumable, encode_use_feat,
-    encode_use_power,
-};
 use mod_abi::sim_v7::consumable_kind;
 use record::HudSlotKind;
 use sim::combat::bar::FeatLine;
@@ -313,7 +310,7 @@ impl KotorHudModel {
     }
 
     /// Produces the `(input_name, payload)` for confirming action bar `slot`
-    /// using the shared `mod_abi::kotor_hud` encoders.
+    /// using [`ClassicAction`].
     pub fn confirm_bar_slot(
         &self,
         slot: usize,
@@ -323,71 +320,71 @@ impl KotorHudModel {
             return None;
         }
         let entry = self.selected_bar(slot)?;
-        match entry.action {
-            HudBarAction::Power(row) => Some((
-                "use_power",
-                encode_use_power(row, own_entity, [0.0; 3]).to_vec(),
-            )),
+        let action = match entry.action {
+            HudBarAction::Power(row) => ClassicAction::UsePower(UsePower {
+                row,
+                target: own_entity,
+                point: [0.0; 3],
+                actor: NO_ID,
+            }),
             HudBarAction::Consumable { kind, item_id, .. } => {
                 let target = if kind == consumable_kind::GRENADE && self.target_active {
                     self.target_entity
                 } else {
                     own_entity
                 };
-                Some((
-                    "use_consumable",
-                    encode_use_consumable(UseConsumable {
-                        kind,
-                        flags: 0,
-                        target,
-                        item_id,
-                        actor: NO_ID,
-                    })
-                    .to_vec(),
-                ))
-            }
-            HudBarAction::Mine { item_id, .. } => Some((
-                "use_consumable",
-                encode_use_consumable(UseConsumable {
-                    kind: consumable_kind::MINE,
+                ClassicAction::UseConsumable(UseConsumable {
+                    kind,
                     flags: 0,
-                    target: own_entity,
+                    target,
                     item_id,
                     actor: NO_ID,
                 })
-                .to_vec(),
-            )),
-        }
+            }
+            HudBarAction::Mine { item_id, .. } => ClassicAction::UseConsumable(UseConsumable {
+                kind: consumable_kind::MINE,
+                flags: 0,
+                target: own_entity,
+                item_id,
+                actor: NO_ID,
+            }),
+        };
+        Some((action.input_name(), action.encode_payload()))
     }
 
     /// Produces the `(input_name, payload)` for confirming target column `col`
-    /// using the shared `mod_abi::kotor_hud` encoders.
+    /// using [`ClassicAction`].
     pub fn confirm_target_col(&self, col: usize) -> Option<(&'static str, Vec<u8>)> {
         if !self.target_active || self.target_entity == NO_ID {
             return None;
         }
         let entry = self.selected_target(col)?;
         let target = self.target_entity;
-        match entry.action {
-            HudTargetAction::Attack => Some(("queue_push", encode_attack(target).to_vec())),
-            HudTargetAction::Feat(row) => Some(("use_feat", encode_use_feat(row, target).to_vec())),
-            HudTargetAction::Power(row) => Some((
-                "use_power",
-                encode_use_power(row, target, [0.0; 3]).to_vec(),
-            )),
-            HudTargetAction::Grenade { item_id, .. } => Some((
-                "use_consumable",
-                encode_use_consumable(UseConsumable {
+        let action = match entry.action {
+            HudTargetAction::Attack => ClassicAction::attack(target),
+            HudTargetAction::Feat(row) => ClassicAction::UseFeat(UseFeat {
+                row,
+                target,
+                actor: NO_ID,
+            }),
+            HudTargetAction::Power(row) => ClassicAction::UsePower(UsePower {
+                row,
+                target,
+                point: [0.0; 3],
+                actor: NO_ID,
+            }),
+            HudTargetAction::Grenade { item_id, .. } => {
+                ClassicAction::UseConsumable(UseConsumable {
                     kind: consumable_kind::GRENADE,
                     flags: 0,
                     target,
                     item_id,
                     actor: NO_ID,
                 })
-                .to_vec(),
-            )),
-            HudTargetAction::EngineChoice(_) => None,
-        }
+            }
+            HudTargetAction::EngineChoice(_) => return None,
+        };
+        Some((action.input_name(), action.encode_payload()))
     }
 
     /// Unified mouse / HUD UI event handler (`ui_view.rs`). Returns `true`
@@ -430,7 +427,8 @@ impl KotorHudModel {
                 }
                 (UiEventKind::Click, "rtwp_queue_cancel") => {
                     if let Ok(slot) = u8::try_from(arg) {
-                        send("queue_cancel", encode_queue_cancel(slot).to_vec());
+                        let action = ClassicAction::QueueCancel { slot, actor: NO_ID };
+                        send(action.input_name(), action.encode_payload());
                     }
                     return true;
                 }

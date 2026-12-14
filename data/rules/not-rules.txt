@@ -1419,7 +1419,9 @@ crates/combat_rtwp_types/src/actions.rs SET_TARGET_LEN  # byte length of the bas
 crates/combat_rtwp_types/src/actions.rs SWAP_WEAPONS  # wire action tag for swap_weapons
 crates/combat_rtwp_types/src/actions.rs TARGET_CHANGED  # wire action tag for target_changed
 crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE  # wire action tag for use_consumable
-crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE_LEGACY  # wire action tag for use_consumable_legacy
+crates/combat_rtwp_types/src/actions.rs TARGET_PREV  # view input tag for pad_target_prev
+crates/combat_rtwp_types/src/actions.rs TARGET_NEXT  # view input tag for pad_target_next
+crates/combat_rtwp_types/src/actions.rs CANCEL  # view input tag for pad_cancel
 crates/combat_rtwp_types/src/actions.rs USE_CONSUMABLE_LEN  # byte length of the fixed use_consumable action payload
 crates/combat_rtwp_types/src/actions.rs USE_FEAT  # wire action tag for use_feat
 crates/combat_rtwp_types/src/actions.rs USE_FEAT_LEN  # byte length of the base use_feat action payload

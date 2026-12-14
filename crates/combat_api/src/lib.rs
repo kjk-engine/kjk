@@ -17,7 +17,8 @@ pub use mod_abi::sim_v7::{
 };
 pub use mode::{
     BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatMode, ModeAnimDriver, ModeComponentSpec,
-    ModeDescription, ModeHudSlot, ModeSettingKind, ModeSettingSpec, is_builtin_index,
+    ModeDescription, ModeHudSlot, ModeInputKind, ModeInputSpec, ModeSettingKind, ModeSettingSpec,
+    is_builtin_index,
 };
 pub use registry::{CombatModeRegistry, CombatModeRegistryBuilder, RegisteredMode};
 pub use sim_core::ComponentRow;

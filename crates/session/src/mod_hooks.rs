@@ -159,13 +159,14 @@ impl ModInputs {
         })
     }
 
-    /// Merges the `[sim]` mode specs and pause-safe action tags of every
-    /// registered built-in combat mode in `registry` into `self`.
+    /// Merges the `[sim]` mode specs, pause-safe action tags, and declared
+    /// inputs of every registered built-in combat mode in `registry` into
+    /// `self`.
     ///
     /// If a transitional profile manifest also declared entries under the same
-    /// mode id at a profile mod index, those entries are remapped onto the
-    /// built-in mode's reserved index and its stale `SimModeSpec` is replaced.
-    pub fn merge_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
+    /// mode id, those entries are superseded so the built-in mode owns its
+    /// reserved index and bindings without duplicates.
+    pub fn merge_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry, tsl: bool) {
         if registry.is_empty() {
             return;
         }
@@ -175,19 +176,30 @@ impl ModInputs {
                 continue;
             };
             let desc = entry.description();
-            let mut remapped_old = Vec::new();
-            for input in &mut self.entries {
+            let mut old_indices = Vec::new();
+            for input in &self.entries {
                 if input.mod_id.eq_ignore_ascii_case(&desc.id)
                     && input.mod_index != u16::MAX
                     && input.mod_index != mod_index
+                    && !old_indices.contains(&input.mod_index)
                 {
-                    if !remapped_old.contains(&input.mod_index) {
-                        remapped_old.push(input.mod_index);
-                    }
-                    input.mod_index = mod_index;
+                    old_indices.push(input.mod_index);
                 }
             }
-            for old in remapped_old {
+            if !desc.inputs.is_empty() {
+                self.entries
+                    .retain(|input| !input.mod_id.eq_ignore_ascii_case(&desc.id));
+            } else {
+                for input in &mut self.entries {
+                    if input.mod_id.eq_ignore_ascii_case(&desc.id)
+                        && input.mod_index != u16::MAX
+                        && input.mod_index != mod_index
+                    {
+                        input.mod_index = mod_index;
+                    }
+                }
+            }
+            for old in old_indices {
                 self.sim_modes.retain(|spec| spec.mod_index != old);
                 self.pause_actions.retain(|&(idx, _)| idx != old);
                 modes_changed = true;
@@ -209,6 +221,49 @@ impl ModInputs {
                 if !self.pause_actions.contains(&(mod_index, tag)) {
                     self.pause_actions.push((mod_index, tag));
                 }
+            }
+            for spec in &desc.inputs {
+                let (entry_index, kind) = match spec.kind {
+                    combat_api::ModeInputKind::Action {
+                        tag,
+                        pause_run_zero_dt,
+                    } => {
+                        let pause_policy = if pause_run_zero_dt {
+                            record::ActionPausePolicy::RunZeroDt
+                        } else {
+                            record::ActionPausePolicy::ResumeAndStep
+                        };
+                        if pause_run_zero_dt && !self.pause_actions.contains(&(mod_index, tag)) {
+                            self.pause_actions.push((mod_index, tag));
+                        }
+                        (
+                            mod_index,
+                            ResolvedModInputKind::Action { tag, pause_policy },
+                        )
+                    }
+                    combat_api::ModeInputKind::View { tag } => (
+                        u16::MAX,
+                        ResolvedModInputKind::View {
+                            tag: u16::from(tag),
+                        },
+                    ),
+                };
+                let (default_key, default_gamepad) = if spec.tsl_only_defaults && !tsl {
+                    (None, None)
+                } else {
+                    (spec.default_key.clone(), spec.default_gamepad.clone())
+                };
+                self.entries.push(ResolvedModInput {
+                    mod_id: desc.id.clone(),
+                    mod_name: desc.name.clone(),
+                    mod_index: entry_index,
+                    input_id: spec.input_id.clone(),
+                    setting_key: format!("modkey.{}.{}", desc.id, spec.input_id),
+                    name: spec.name.clone(),
+                    default_key,
+                    default_gamepad,
+                    kind,
+                });
             }
         }
         if modes_changed {

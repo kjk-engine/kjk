@@ -151,6 +151,79 @@ impl ModeSettingSpec {
     }
 }
 
+/// How an input declared by a native combat mode is dispatched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModeInputKind {
+    /// Simulation action sent as `Action::Mod { mod_index, tag, payload }`.
+    Action {
+        tag: u16,
+        /// When true, the action runs while paused in a zero-time step
+        /// (`run_zero_dt`). Otherwise it resumes before running.
+        pause_run_zero_dt: bool,
+    },
+    /// Client-side view input sampled into the view pressed bitmask.
+    View { tag: u8 },
+}
+
+/// One player-facing or UI-triggered input declared by a native combat mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeInputSpec {
+    pub input_id: String,
+    pub name: String,
+    pub kind: ModeInputKind,
+    pub default_key: Option<String>,
+    pub default_gamepad: Option<String>,
+    /// When true, default key and gamepad bindings apply only in KOTOR 2 (TSL).
+    pub tsl_only_defaults: bool,
+}
+
+impl ModeInputSpec {
+    /// Declares a pause-safe (`run_zero_dt`) simulation action input.
+    pub fn action(input_id: impl Into<String>, name: impl Into<String>, tag: u16) -> Self {
+        Self {
+            input_id: input_id.into(),
+            name: name.into(),
+            kind: ModeInputKind::Action {
+                tag,
+                pause_run_zero_dt: true,
+            },
+            default_key: None,
+            default_gamepad: None,
+            tsl_only_defaults: false,
+        }
+    }
+
+    /// Declares a client-side view input.
+    pub fn view(input_id: impl Into<String>, name: impl Into<String>, tag: u8) -> Self {
+        Self {
+            input_id: input_id.into(),
+            name: name.into(),
+            kind: ModeInputKind::View { tag },
+            default_key: None,
+            default_gamepad: None,
+            tsl_only_defaults: false,
+        }
+    }
+
+    /// Sets the default keyboard binding string (for example `"Backspace"`).
+    pub fn with_default_key(mut self, key: impl Into<String>) -> Self {
+        self.default_key = Some(key.into());
+        self
+    }
+
+    /// Sets the default gamepad chord string (for example `"X"` or `"LT"`).
+    pub fn with_default_gamepad(mut self, pad: impl Into<String>) -> Self {
+        self.default_gamepad = Some(pad.into());
+        self
+    }
+
+    /// Restricts default key/gamepad bindings to KOTOR 2 (TSL).
+    pub fn tsl_only_defaults(mut self) -> Self {
+        self.tsl_only_defaults = true;
+        self
+    }
+}
+
 /// Static identity, capability, component, input, and settings metadata for a
 /// native combat mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -180,6 +253,8 @@ pub struct ModeDescription {
     pub components: Vec<ModeComponentSpec>,
     /// Action tags that run while the game is paused (`run_zero_dt`).
     pub pause_action_tags: Vec<u16>,
+    /// Inputs and default key/gamepad bindings declared by this mode.
+    pub inputs: Vec<ModeInputSpec>,
     /// Player-facing settings and their defaults.
     pub settings: Vec<ModeSettingSpec>,
 }
@@ -201,6 +276,7 @@ impl ModeDescription {
             hud_slots_tsl: Vec::new(),
             components: Vec::new(),
             pause_action_tags: Vec::new(),
+            inputs: Vec::new(),
             settings: Vec::new(),
         }
     }
@@ -267,6 +343,12 @@ impl ModeDescription {
     /// Sets the action tags that run while the game is paused (`run_zero_dt`).
     pub fn with_pause_action_tags(mut self, tags: &[u16]) -> Self {
         self.pause_action_tags = tags.to_vec();
+        self
+    }
+
+    /// Sets the inputs and default key/gamepad bindings declared by this mode.
+    pub fn with_inputs(mut self, inputs: Vec<ModeInputSpec>) -> Self {
+        self.inputs = inputs;
         self
     }
 

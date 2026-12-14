@@ -1419,8 +1419,9 @@ pub fn install(app: &mut World, setup: SimSetup) -> Result<(), String> {
             mod_inputs,
             view_profile,
         } = setup;
+        let tsl = level.module().is_some_and(|m| m.game == "tsl");
         let mut mod_inputs = mod_inputs;
-        mod_inputs.merge_combat_modes(level.combat_modes());
+        mod_inputs.merge_combat_modes(level.combat_modes(), tsl);
         app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
         app.insert_resource(LiveRules(Arc::clone(&rulebook)));
         app.insert_resource(crate::combat_modes::CombatModeIds::of(

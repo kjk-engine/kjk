@@ -11,8 +11,8 @@
 //! - Left click on the selected hostile queues a basic attack.
 //! - Hovering a detected mine reports it once for Mine Sighted autopause.
 
+use combat_rtwp_types::{ClassicAction, view_tag};
 use mod_abi::NO_ID;
-use mod_abi::kotor_hud;
 use mod_abi::view::{ViewEntity, pick_kind, pointer_buttons, pointer_flags, ui_event_kind};
 
 use super::cursor_pick::{self, Pointer};
@@ -20,9 +20,9 @@ use super::{ClassicFrameHost, ClassicFrameInput};
 
 /// View input bitmasks matching `pad_target_prev` (tag 0), `pad_target_next`
 /// (tag 1) and `pad_cancel` (tag 7).
-pub const BIT_TARGET_PREV: u64 = 1 << 0;
-pub const BIT_TARGET_NEXT: u64 = 1 << 1;
-pub const BIT_CANCEL: u64 = 1 << 7;
+pub const BIT_TARGET_PREV: u64 = 1 << view_tag::TARGET_PREV;
+pub const BIT_TARGET_NEXT: u64 = 1 << view_tag::TARGET_NEXT;
+pub const BIT_CANCEL: u64 = 1 << view_tag::CANCEL;
 
 /// How many reported mines the client remembers.
 const SEEN_MINES: usize = 16;
@@ -82,10 +82,8 @@ fn handle_ui_events(events: &[(u16, String, i32)], send: &mut impl FnMut(&str, V
             && id == "rtwp_queue_cancel"
             && let Ok(slot) = u8::try_from(*arg)
         {
-            send(
-                "queue_cancel",
-                kotor_hud::encode_queue_cancel(slot).to_vec(),
-            );
+            let action = ClassicAction::QueueCancel { slot, actor: NO_ID };
+            send(action.input_name(), action.encode_payload());
         }
     }
 }
@@ -107,7 +105,11 @@ fn handle_gamepad_inputs(
         cycle_hostile_target(input, st, host, 1, send);
     }
     if pressed & BIT_CANCEL != 0 {
-        send("queue_cancel", kotor_hud::encode_queue_cancel(0).to_vec());
+        let action = ClassicAction::QueueCancel {
+            slot: 0,
+            actor: NO_ID,
+        };
+        send(action.input_name(), action.encode_payload());
     }
 }
 
@@ -130,7 +132,10 @@ fn handle_pointer(
     {
         st.seen_mines[st.next_mine] = pick.entity_id;
         st.next_mine = (st.next_mine + 1) % SEEN_MINES;
-        send("mine_sighted", pick.entity_id.to_le_bytes().to_vec());
+        let action = ClassicAction::MineSighted {
+            mine_id: pick.entity_id,
+        };
+        send(action.input_name(), action.encode_payload());
     }
     let state = &pointer.state;
     if !state.pressed(pointer_buttons::LEFT)
@@ -141,10 +146,8 @@ fn handle_pointer(
     }
     if cursor_pick::hostile(&pick) && pick.entity_id == input.target_entity {
         st.soft_target = pick.entity_id;
-        send(
-            "queue_push",
-            kotor_hud::encode_attack(pick.entity_id).to_vec(),
-        );
+        let action = ClassicAction::attack(pick.entity_id);
+        send(action.input_name(), action.encode_payload());
     }
 }
 
@@ -180,7 +183,8 @@ fn cycle_hostile_target(
     delta: i32,
     send: &mut impl FnMut(&str, Vec<u8>),
 ) {
-    send("target_changed", Vec::new());
+    let changed = ClassicAction::TargetChanged;
+    send(changed.input_name(), changed.encode_payload());
     let own_pos = host.entity(input.own_entity).map(|e| e.pos);
     let mut ids = [NO_ID; 32];
     let mut len = 0usize;
@@ -212,5 +216,9 @@ fn cycle_hostile_target(
     };
     let chosen = ids[next_idx];
     st.soft_target = chosen;
-    send("set_target", kotor_hud::encode_set_target(chosen).to_vec());
+    let action = ClassicAction::SetTarget {
+        target: chosen,
+        actor: NO_ID,
+    };
+    send(action.input_name(), action.encode_payload());
 }

@@ -1188,7 +1188,8 @@ pub fn load_for(
         .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
             loaded.inputs.clone()
         });
-    mod_inputs.merge_combat_modes(level.combat_modes());
+    let tsl = level.module().is_some_and(|m| m.game == "tsl");
+    mod_inputs.merge_combat_modes(level.combat_modes(), tsl);
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {

@@ -25,7 +25,7 @@ mod state;
 
 use combat_api::{
     CombatMode, CombatWorld, ComponentLifetime, ComponentSize, ComponentSync, ModeAnimDriver,
-    ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot, ModeSettingSpec,
+    ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
 };
 use combat_rtwp_types::{
     ACTOR_BYTES, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
@@ -554,7 +554,6 @@ impl CombatMode for ClassicMode {
                 tag::CLICK_MOVE,
                 tag::SET_TARGET,
                 tag::SWAP_WEAPONS,
-                tag::USE_CONSUMABLE_LEGACY,
                 tag::USE_POWER,
                 tag::USE_FEAT,
                 tag::MINE_SIGHTED,
@@ -562,6 +561,7 @@ impl CombatMode for ClassicMode {
                 tag::MENU_USED,
                 tag::USE_CONSUMABLE,
             ])
+            .with_inputs(classic_inputs())
             .with_settings(classic_settings())
     }
 
@@ -587,6 +587,54 @@ impl CombatMode for ClassicMode {
         let mut host = Host::new(world, self.rules);
         on_mode_change(&mut host, ctx);
     }
+}
+
+/// The 12 simulation actions and 3 client-side view inputs of Classic KOTOR
+/// combat, with their default keyboard and gamepad bindings.
+fn classic_inputs() -> Vec<ModeInputSpec> {
+    use combat_rtwp_types::{tag, view_tag};
+    vec![
+        ModeInputSpec::action("queue_push", "Queue Action", tag::QUEUE_PUSH),
+        ModeInputSpec::action("queue_cancel", "Cancel Queued Action", tag::QUEUE_CANCEL)
+            .with_default_key("Backspace"),
+        ModeInputSpec::action("queue_clear", "Clear Action Queue", tag::QUEUE_CLEAR)
+            .with_default_key("Delete")
+            .with_default_gamepad("X"),
+        ModeInputSpec::action("click_move", "Move to Point", tag::CLICK_MOVE),
+        ModeInputSpec::action("set_target", "Select Target", tag::SET_TARGET),
+        ModeInputSpec::action("swap_weapons", "Swap Weapon Set", tag::SWAP_WEAPONS)
+            .with_default_key("KeyB")
+            .with_default_gamepad("Y")
+            .tsl_only_defaults(),
+        ModeInputSpec::action("use_consumable", "Use Item", tag::USE_CONSUMABLE),
+        ModeInputSpec::action("use_power", "Use Force Power", tag::USE_POWER),
+        ModeInputSpec::action("use_feat", "Use Combat Feat", tag::USE_FEAT),
+        ModeInputSpec::action(
+            "mine_sighted",
+            "Mine Sighted Autopause Signal",
+            tag::MINE_SIGHTED,
+        ),
+        ModeInputSpec::action(
+            "target_changed",
+            "Target Changed Autopause Signal",
+            tag::TARGET_CHANGED,
+        ),
+        ModeInputSpec::action("menu_used", "Menu Used Autopause Signal", tag::MENU_USED),
+        ModeInputSpec::view(
+            "pad_target_prev",
+            "Previous Combat Target",
+            view_tag::TARGET_PREV,
+        )
+        .with_default_gamepad("LT"),
+        ModeInputSpec::view(
+            "pad_target_next",
+            "Next Combat Target",
+            view_tag::TARGET_NEXT,
+        )
+        .with_default_gamepad("RT"),
+        ModeInputSpec::view("pad_cancel", "Cancel Front Queued Action", view_tag::CANCEL)
+            .with_default_gamepad("B"),
+    ]
 }
 
 /// The 14 player-facing settings of Classic KOTOR combat (9 autopauses,
