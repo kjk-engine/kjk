@@ -3621,7 +3621,7 @@ pub(crate) fn dispatch_mode_changes(
 
 /// Populates [`ClassicStepView`] when `Stage::ModModeSwitch` recorded an
 /// activation for any built-in ECS combat mode.
-pub(crate) fn stage_builtin_mode_transitions(world: &mut World, now: u64) {
+pub(crate) fn stage_builtin_mode_transitions(world: &mut World) {
     let has_builtin_activation = world
         .resource::<super::modes::ActiveSimModes>()
         .transitions
@@ -3630,7 +3630,7 @@ pub(crate) fn stage_builtin_mode_transitions(world: &mut World, now: u64) {
     if !has_builtin_activation {
         return;
     }
-    populate_classic_step_view(world, now, Vec::new(), Vec::new(), false, Vec::new(), false);
+    populate_classic_step_view(world, Vec::new(), Vec::new(), false, Vec::new(), false);
 }
 
 /// Whether a seat opened, unlocked or bashed a door in this step's input
@@ -3713,14 +3713,12 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
 /// script-coupled commands in exact emission order without depending on `sim`.
 pub(crate) fn classic_sim_ops() -> ClassicSimOps {
     ClassicSimOps {
-        ai_style: classic_ai_style,
+        actor_summary_info: classic_actor_summary_info,
         careers: classic_careers,
         is_perceived: classic_is_perceived,
         script_queue_head: classic_script_queue_head,
-        is_talking: classic_is_talking,
-        pc_level: classic_pc_level,
-        party_flags: classic_party_flags,
-        consumable_stack: classic_consumable_stack,
+        party_info: classic_party_info,
+        grenade_deduction_limit: classic_grenade_deduction_limit,
         find_consumable: classic_find_consumable,
         exec_script_cmd: classic_exec_script_cmd,
         alloc_effect_ids: classic_alloc_effect_ids,
@@ -3728,14 +3726,31 @@ pub(crate) fn classic_sim_ops() -> ClassicSimOps {
     }
 }
 
-fn classic_ai_style(world: &World, entity_id: u32) -> Option<i32> {
-    world
-        .resource::<super::scripts::Scripts>()
-        .state
-        .party
-        .ai_styles
+fn classic_actor_summary_info(
+    world: &World,
+    entity_id: u32,
+    driver_seat: u8,
+    host_bodies: (Option<SimId>, Option<SimId>),
+) -> (bool, u16, i32) {
+    let state = &world.resource::<super::scripts::Scripts>().state;
+    let is_talking = if state.talk.conversations.is_empty() {
+        false
+    } else {
+        let obj_id = ObjectId(entity_id);
+        let pair = [
+            host_bodies.0.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+            host_bodies.1.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+        ];
+        state.talk.conversations.iter().any(|c| {
+            c.takes_part(obj_id, pair) || c.asker == obj_id || (c.party && driver_seat != u8::MAX)
+        })
+    };
+    let queue_len = state
+        .actions
         .get(&entity_id)
-        .copied()
+        .map_or(0, |q| q.len().min(usize::from(u16::MAX)) as u16);
+    let ai_style = state.party.ai_styles.get(&entity_id).copied().unwrap_or(0);
+    (is_talking, queue_len, ai_style)
 }
 
 fn classic_careers(world: &World, entity_id: u32) -> Option<([u8; 3], [u8; 3])> {
@@ -3767,33 +3782,9 @@ fn classic_script_queue_head(world: &World, entity_id: u32) -> ScriptQueueHead {
     build_script_queue_head(state, entity_id)
 }
 
-fn classic_is_talking(
-    world: &World,
-    entity_id: u32,
-    driver_seat: u8,
-    host_bodies: (Option<SimId>, Option<SimId>),
-) -> bool {
+fn classic_party_info(world: &World) -> (bool, bool, i32) {
     let state = &world.resource::<super::scripts::Scripts>().state;
-    if state.talk.conversations.is_empty() {
-        return false;
-    }
-    let obj_id = ObjectId(entity_id);
-    let pair = [
-        host_bodies.0.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
-        host_bodies.1.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
-    ];
-    state.talk.conversations.iter().any(|c| {
-        c.takes_part(obj_id, pair) || c.asker == obj_id || (c.party && driver_seat != u8::MAX)
-    })
-}
-
-fn classic_pc_level(world: &World) -> i32 {
-    world.resource::<super::scripts::Scripts>().state.pc_level()
-}
-
-fn classic_party_flags(world: &World) -> (bool, bool) {
-    let party = &world.resource::<super::scripts::Scripts>().state.party;
-    (party.solo, party.restrict)
+    (state.party.solo, state.party.restrict, state.pc_level())
 }
 
 fn item_accessible_to_actor(
@@ -3811,30 +3802,45 @@ fn item_accessible_to_actor(
     in_party_bag || on_self || on_party_bag
 }
 
-fn classic_consumable_stack(
+fn classic_grenade_deduction_limit(
     world: &World,
-    entity_id: u32,
-    in_party: bool,
     item_id: u32,
-    is_party_member: &dyn Fn(u32) -> bool,
-) -> Option<u16> {
-    let library = world.resource::<Static>().0.scripts()?;
+    mut spell_row: u16,
+) -> Option<Option<u16>> {
+    let level = &world.resource::<Static>().0;
     let state = &world.resource::<super::scripts::Scripts>().state;
-    let item = state.items.get(&item_id)?;
-    if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
-        return None;
+    if let Some(item) = state.items.get(&item_id) {
+        let cost = level.scripts().and_then(|library| {
+            let facts = state.item_facts(library.items(), &item.template)?;
+            let spell = facts.spell?;
+            if spell_row == 0 {
+                spell_row = spell.row;
+            }
+            Some(spell.cost())
+        });
+        if spell_row == 0 {
+            return None;
+        }
+        return Some(match cost {
+            Some(crate::inventory::Cost::Free) => None,
+            Some(crate::inventory::Cost::Charges(per_use)) => {
+                Some(u16::from(item.charges / per_use.max(1)))
+            }
+            _ => {
+                if item.infinite {
+                    None
+                } else {
+                    Some(item.stack.max(1))
+                }
+            }
+        });
     }
-    let facts = state.item_facts(library.items(), &item.template)?;
-    let (kind, _) = classify_item_consumable(facts)?;
-    if kind == consumable_kind::MINE && item.slot.is_some() {
-        return None;
-    }
-    let stack = if kind == consumable_kind::MINE {
-        item.stack
+    let synthetic_item = item_id == 0 || (item_id & 0x8000_0000) != 0;
+    if synthetic_item && spell_row != 0 {
+        Some(None)
     } else {
-        item.uses(facts)
-    };
-    Some(stack)
+        None
+    }
 }
 
 fn classic_find_consumable(
@@ -3843,7 +3849,6 @@ fn classic_find_consumable(
     kind_filter: u8,
     in_party: bool,
     target_item_id: u32,
-    reserved: &BTreeMap<(u32, u32), u16>,
     is_party_member: &dyn Fn(u32) -> bool,
 ) -> (bool, Option<ConsumableEntry>) {
     let Some(library) = world.resource::<Static>().0.scripts() else {
@@ -3851,83 +3856,87 @@ fn classic_find_consumable(
     };
     let catalog = library.items();
     let state = &world.resource::<super::scripts::Scripts>().state;
-    let mut any_script_entry = false;
-    let mut best: Option<(u32, &str, u16, u16, u16, u8)> = None;
 
-    for (&item_id, item) in state.items.iter() {
+    let match_item = |item: &crate::inventory::Item| -> Option<(u16, u16, u16, u8)> {
         if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
-            continue;
+            return None;
         }
-        let Some(facts) = state.item_facts(catalog, &item.template) else {
-            continue;
-        };
-        let Some((kind, spell_row)) = classify_item_consumable(facts) else {
-            continue;
-        };
+        let facts = state.item_facts(catalog, &item.template)?;
+        let (kind, spell_row) = classify_item_consumable(facts)?;
         if kind == consumable_kind::MINE && item.slot.is_some() {
-            continue;
+            return None;
         }
-        let raw_stack = if kind == consumable_kind::MINE {
+        let stack_count = if kind == consumable_kind::MINE {
             item.stack
         } else {
             item.uses(facts)
         };
-        if raw_stack == 0 {
-            continue;
+        if stack_count == 0 {
+            return None;
         }
         if kind_filter != consumable_kind::ALL && kind != kind_filter {
-            continue;
+            return None;
         }
-        any_script_entry = true;
-        let spent = reserved.get(&(0, item_id)).copied().unwrap_or(0);
-        let stack_count = if raw_stack == u16::MAX {
-            u16::MAX
-        } else {
-            raw_stack.saturating_sub(spent)
-        };
-        if stack_count == 0 {
-            continue;
+        Some((spell_row, facts.base_item, stack_count, kind))
+    };
+
+    let make_entry = |item_id: u32,
+                      template: &str,
+                      spell_row: u16,
+                      base_item: u16,
+                      stack_count: u16,
+                      kind: u8| {
+        let hash = blake3::hash(template.as_bytes());
+        let label_hash = u32::from_le_bytes(hash.as_bytes()[..4].try_into().unwrap());
+        ConsumableEntry {
+            item_id,
+            label_hash,
+            spell_row,
+            base_item,
+            stack_count,
+            kind,
+            dc: 0,
         }
-        if target_item_id != 0 {
-            if item_id == target_item_id {
-                best = Some((
+    };
+
+    if target_item_id != 0 {
+        if let Some(item) = state.items.get(&target_item_id)
+            && let Some((spell_row, base_item, stack_count, kind)) = match_item(item)
+        {
+            return (
+                true,
+                Some(make_entry(
+                    target_item_id,
+                    item.template.as_str(),
+                    spell_row,
+                    base_item,
+                    stack_count,
+                    kind,
+                )),
+            );
+        }
+        let any_script_entry = state.items.values().any(|item| match_item(item).is_some());
+        return (any_script_entry, None);
+    }
+
+    // `state.items` is a `BTreeMap` in ascending `item_id` order, so the first
+    // matching entry is always the smallest ID.
+    for (&item_id, item) in state.items.iter() {
+        if let Some((spell_row, base_item, stack_count, kind)) = match_item(item) {
+            return (
+                true,
+                Some(make_entry(
                     item_id,
                     item.template.as_str(),
                     spell_row,
-                    facts.base_item,
+                    base_item,
                     stack_count,
                     kind,
-                ));
-                break;
-            }
-        } else if best.is_none_or(|(best_id, ..)| item_id < best_id) {
-            best = Some((
-                item_id,
-                item.template.as_str(),
-                spell_row,
-                facts.base_item,
-                stack_count,
-                kind,
-            ));
+                )),
+            );
         }
     }
-
-    let found = best.map(
-        |(item_id, template, spell_row, base_item, stack_count, kind)| {
-            let hash = blake3::hash(template.as_bytes());
-            let label_hash = u32::from_le_bytes(hash.as_bytes()[..4].try_into().unwrap());
-            ConsumableEntry {
-                item_id,
-                label_hash,
-                spell_row,
-                base_item,
-                stack_count,
-                kind,
-                dc: 0,
-            }
-        },
-    );
-    (any_script_entry, found)
+    (false, None)
 }
 
 fn classic_exec_script_cmd(
@@ -4015,7 +4024,6 @@ fn classic_push_feedback(world: &mut World, feedback: Vec<sim_world::Feedback>) 
 /// always see the current party leader even outside `RunningStages`.
 fn populate_classic_step_view(
     world: &mut World,
-    _now: u64,
     staged_actions: Vec<ClassicInputAction>,
     active_builtin_combat_modes: Vec<u16>,
     door_used_flag: bool,
@@ -4270,7 +4278,6 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
         let used_door = !active_builtin_combat_modes.is_empty() && !all_busy && door_used(world);
         populate_classic_step_view(
             world,
-            now,
             builtin_actions,
             active_builtin_combat_modes,
             used_door,
@@ -4387,15 +4394,7 @@ pub(crate) fn run_paused_mod_actions(world: &mut World, actions: &[(Seat, Action
     }
 
     if !builtin_actions.is_empty() {
-        populate_classic_step_view(
-            world,
-            now,
-            builtin_actions,
-            Vec::new(),
-            false,
-            Vec::new(),
-            false,
-        );
+        populate_classic_step_view(world, builtin_actions, Vec::new(), false, Vec::new(), false);
     }
 }
 
