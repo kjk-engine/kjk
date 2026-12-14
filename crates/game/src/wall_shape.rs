@@ -164,14 +164,23 @@ impl AreaShape {
     fn depth(&self, p: Vec3) -> f32 {
         let s = self.shape;
         let bulge = fbm(p / s.size, 4);
-        // Layers: each recedes towards its top and the next one stands out
-        // above it, so the wall steps like stacked beds. Their lines wander
-        // a little, as real beds do.
-        let bed = p.z / s.layer + 0.8 * (fbm(p / (2.5 * s.size) + Vec3::splat(17.3), 3) - 0.5);
-        let t = bed - bed.floor();
-        let step = t * (1.0 - smooth(0.82, 1.0, t));
-        let beds = step * (0.4 + 0.6 * fbm(p / s.size + Vec3::splat(5.1), 2));
-        s.depth * (0.55 * bulge + 0.45 * beds) * self.fade(p)
+        // Layers like stacked beds of rock, from about half to about one
+        // and a half times `layer` high: the height is warped by a slow
+        // noise of the height itself, which never turns it back. Their
+        // lines wander a little across the wall, as real beds do.
+        let wander = 0.8 * (fbm(p / (2.5 * s.size) + Vec3::splat(17.3), 3) - 0.5);
+        let bed = p.z / s.layer + 0.5 * (value(Vec3::new(p.z / (1.7 * s.layer), 3.7, 9.1)) - 0.5) + wander;
+        let k = bed.floor();
+        let t = bed - k;
+        // Each layer recedes towards its top, and the next one stands out
+        // above it, so it casts a shadow on this one.
+        let lip = smooth(0.82, 1.0, t);
+        let slope = t * (1.0 - lip);
+        // Vertical joints cut each layer into blocks 1 to 3 m long, every
+        // layer's at other places, and each block stands at its own depth.
+        let block = blocks(p, k) * (1.0 - lip) + blocks(p, k + 1.0) * lip;
+        let beds = 0.45 * block + 0.55 * slope * (0.5 + 0.5 * fbm(p / s.size + Vec3::splat(5.1), 2));
+        s.depth * (0.35 * bulge + 0.65 * beds) * self.fade(p)
     }
 
     /// `part` (in its node's space, `to_game` taking it to the game's) cut
@@ -405,6 +414,28 @@ fn value(p: Vec3) -> f32 {
         lerp(lerp(corner(0, 0, 1), corner(1, 0, 1), u.x), lerp(corner(0, 1, 1), corner(1, 1, 1), u.x), u.y),
         u.z,
     )
+}
+
+/// How far a block of layer `layer` at `p` stands back, from 0 to 1. The
+/// blocks are cells of a grid in the ground plane, 2 m on average, its
+/// cells wandering in size, shifted for every layer. Inside a block the
+/// value holds; it changes over the last 10 cm to the next block.
+fn blocks(p: Vec3, layer: f32) -> f32 {
+    const JOINT_M: f32 = 2.0;
+    const EDGE: f32 = 0.05;
+    let shift = Vec3::new(hash(layer as i32, 7, 1), hash(layer as i32, 7, 2), 0.0) * 4.0;
+    let q = (Vec3::new(p.x, p.y, 0.0) + shift) / JOINT_M;
+    // Cells of 1 to 3 m: the place is warped along the ground by a slow
+    // noise before the grid cuts it.
+    let q = q + Vec3::new(value(q * 0.37 + Vec3::splat(2.0)), value(q * 0.37 + Vec3::splat(8.0)), 0.0) - 0.5;
+    let c = q - Vec3::splat(0.5);
+    let i = c.floor();
+    let f = c - i;
+    let u = Vec3::new(smooth(0.5 - EDGE, 0.5 + EDGE, f.x), smooth(0.5 - EDGE, 0.5 + EDGE, f.y), 0.0);
+    let (x, y, z) = (i.x as i32, i.y as i32, layer as i32);
+    let corner = |dx: i32, dy: i32| hash(x + dx, y + dy, z * 31 + 5);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    lerp(lerp(corner(0, 0), corner(1, 0), u.x), lerp(corner(0, 1), corner(1, 1), u.x), u.y)
 }
 
 /// Octaves of `value`, each twice as fine and half as strong, from 0 to 1.
