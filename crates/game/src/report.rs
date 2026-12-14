@@ -824,7 +824,7 @@ fn make(world: &mut World) {
             info!(target: "report", path = %path.display(), bytes = zipped.len(), "report made");
             if player {
                 show_file(&path);
-                let version = concat!(env!("KJK_VERSION"), " (", env!("KJK_GIT_SHA"), ")");
+                let version = crate::stamp::long_version();
                 open_page(&issue_url(&note, version, &me));
             }
             format!(

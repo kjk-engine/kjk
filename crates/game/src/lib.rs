@@ -298,6 +298,7 @@ pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
 mod speed_blur;
 pub mod stage;
+pub mod stamp;
 mod stance;
 pub mod stance_sets;
 mod stealth_view;

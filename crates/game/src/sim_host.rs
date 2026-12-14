@@ -2824,8 +2824,8 @@ fn store(
         character: made.character,
         party: made.party,
         played: made.played,
-        build: Some(env!("KJK_GIT_SHA").into()),
-        version: Some(env!("KJK_VERSION").into()),
+        build: Some(crate::stamp::git_sha().into()),
+        version: Some(crate::stamp::version().into()),
         game: snapshot
             .place
             .as_ref()
@@ -3327,7 +3327,7 @@ fn send_copies(solo: &mut Solo, host: String, id: &str, meta: &saves::Meta, worl
             .filter(|name| !name.is_empty())
             .map_or_else(|| solo.name(), str::to_string),
         slot: id.to_string(),
-        build: env!("KJK_GIT_SHA").to_string(),
+        build: crate::stamp::git_sha().to_string(),
     };
     let copy = saves::copies::pack(meta, world, &received);
     match solo.save_copy(&copy) {

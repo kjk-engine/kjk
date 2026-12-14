@@ -1,27 +1,14 @@
-#[path = "../game/stamp.rs"]
+#[path = "stamp.rs"]
 mod stamp;
 
 use std::path::{Path, PathBuf};
 
-/// Stamps the commit into the binary as `KJK_GIT_SHA` (`game/stamp.rs`),
-/// stamped again when any crate's source changes except the editors
-/// (`edit`, `save_editor`, `studio_core`, `studio`: kjk is not built of
-/// them, so editing them never rebuilds it); on Windows, builds in the icon
-/// (`kjk.rc`); with Steam, puts Steam's library beside the binary.
+/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`), stamped
+/// again when the commit moves or a crate `kjk` is built from changes; on
+/// Windows, builds in the icon (`kjk.rc`); with Steam, puts Steam's library
+/// beside the binary.
 fn main() {
-    let sources: Vec<PathBuf> = std::fs::read_dir("..")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            !matches!(
-                entry.file_name().to_str(),
-                Some("edit" | "save_editor" | "studio_core" | "studio")
-            )
-        })
-        .map(|entry| entry.path())
-        .collect();
-    stamp::git_sha(&sources);
+    stamp::git_sha("launcher");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=kjk.ico");
         embed_resource::compile("kjk.rc", embed_resource::NONE)

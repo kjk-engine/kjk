@@ -155,8 +155,8 @@ pub fn facts() -> String {
         .map_or_else(|_| String::new(), |learned| learned.clone());
     format!(
         "kjk {} ({})\nos {} {}\n{learned}",
-        env!("KJK_VERSION"),
-        env!("KJK_GIT_SHA"),
+        crate::stamp::version(),
+        crate::stamp::git_sha(),
         std::env::consts::OS,
         std::env::consts::ARCH,
     )

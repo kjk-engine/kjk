@@ -139,6 +139,7 @@ fn attach_console() {
 }
 
 fn main() -> ExitCode {
+    kjk_game::stamp::set(env!("KJK_GIT_SHA"), env!("KJK_VERSION"));
     #[cfg(all(windows, not(debug_assertions)))]
     attach_console();
     let cli = Cli::parse();
