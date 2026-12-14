@@ -1,6 +1,7 @@
 //! Lightsaber and melee data types shared below `sim`.
 
 pub mod blades;
+pub mod defence;
 pub mod duel;
 pub mod grace;
 pub mod lock;
@@ -943,5 +944,67 @@ impl Kit {
     pub fn cost_with_rules(&self, percent: u16, book: &::rules::RuleBook) -> Option<i32> {
         let pool = self.charged_pool_with_rules(book);
         (pool > 0).then(|| i32::from(pool) * i32::from(percent))
+    }
+}
+
+/// Details of a creature melee strike checked against a blade guard.
+#[derive(Debug, Clone, Copy)]
+pub struct StrikeBlow {
+    pub from: Vec3,
+    pub at: Vec3,
+    pub stronger: i32,
+    pub critical: bool,
+    pub chance: i64,
+}
+
+/// Returns `(block, place)` for a new saber-lock animation.
+#[inline]
+fn new_lock_place(torso: crate::motion::Anim) -> Option<(usize, usize)> {
+    use crate::motion::Anim::*;
+    let first = BOTH_LK_S_DL_S_B_1_L;
+    torso.between(first, BOTH_LK_ST_ST_T_SB_1_W).then(|| {
+        let at = usize::from(torso.index() - first.index());
+        let size = usize::from(BOTH_LK_S_DL_T_B_1_L.index() - first.index());
+        (at / size, at % size)
+    })
+}
+
+#[inline]
+fn lock_place_of(anim: crate::motion::Anim) -> usize {
+    usize::from(anim.index() - crate::motion::Anim::BOTH_LK_S_DL_S_B_1_L.index())
+}
+
+/// Returns true when `torso` is one of the eighteen super-break wins.
+#[inline]
+pub fn final_break_won(torso: crate::motion::Anim) -> bool {
+    new_lock_place(torso).is_some_and(|(_, place)| {
+        place == lock_place_of(crate::motion::Anim::BOTH_LK_S_DL_S_SB_1_W)
+    })
+}
+
+/// Returns true when `torso` is any super-break win or loss.
+#[inline]
+pub fn final_break(torso: crate::motion::Anim) -> bool {
+    final_break_won(torso) || final_break_lost(torso)
+}
+
+/// Returns true when `torso` is one of the eighteen super-break losses.
+#[inline]
+pub fn final_break_lost(torso: crate::motion::Anim) -> bool {
+    new_lock_place(torso).is_some_and(|(_, place)| {
+        place == lock_place_of(crate::motion::Anim::BOTH_LK_S_DL_S_SB_1_L)
+    })
+}
+
+/// Returns how far in percent the split kick has played at `timer` ms remaining.
+#[inline]
+pub fn split_pct(anims: &crate::motion::AnimTable, timer: i32, book: &::rules::RuleBook) -> i32 {
+    let anim = crate::motion::Anim::BOTH_A7_KICK_RL;
+    let speed = crate::motion::clip_speed_with_rules(anim, book).max(f32::EPSILON);
+    let total = (anims.get(anim).length_ms() as f32 / speed).round() as i32;
+    if total > 0 {
+        (total - timer) * 100 / total
+    } else {
+        0
     }
 }

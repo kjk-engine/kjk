@@ -5,7 +5,7 @@ use sim::determinism::GROUND;
 use sim::{CellId, Level, Save, SimWorld, TickRate, WorldConfig};
 
 fn named_module_level(name: &str) -> Level {
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut module = (**base.module().expect("ground has a module")).clone();
     module.name = name.to_string();
     base.with_module(module)

@@ -665,8 +665,8 @@ fn per_entry_and_batched_hooks_agree() {
 #[test]
 fn hooks_survive_restore_from() {
     let setup = sim::determinism::Setup::pinned();
-    let arena = sim::Level::arena();
-    let proving = sim::determinism::proving_ground();
+    let arena = approved_tests::arena();
+    let proving = approved_tests::proving_ground();
     let mut world = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
     let hooks = || {
         let mut hooks = Hooks::default();

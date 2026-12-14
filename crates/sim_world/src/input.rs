@@ -187,6 +187,6 @@ pub mod holds {
     /// while it does (`game::play_view`). A gun raised to the eye then fires
     /// from the line through the middle of the screen, under which the view
     /// holds the gun, rather than from beside the eyes
-    /// (`world::firing::shot_muzzle`).
+    /// (`sim_world::muzzle::shot_muzzle`).
     pub const EYES: u16 = 1 << 10;
 }

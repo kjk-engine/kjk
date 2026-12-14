@@ -1,5 +1,6 @@
 //! Stance-set metadata and ID codec helpers shared across `sim` and combat crates.
 
+use bevy_ecs::prelude::Resource;
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::motion::AnimTable;
@@ -78,4 +79,29 @@ pub fn read_ids(input: &mut ByteReader) -> Result<Vec<(String, [u8; 32])>, Decod
 #[inline]
 pub fn made_with(rules: SaberRules, anims: &AnimTable, (template, tag, player): Named) -> u8 {
     playing(rules, anims).map_or(0, |sets| sets.row_for(template, tag, player))
+}
+
+/// Lightweight template lookup for dynamically spawned objects without
+/// exposing `sim::Instances` to extracted combat crates.
+#[derive(Resource, Default, Debug, Clone, PartialEq, Eq)]
+pub struct InstanceNames {
+    pub placed_len: usize,
+    pub made_templates: Vec<String>,
+}
+
+impl InstanceNames {
+    /// Returns `(template, tag, false)` for an object entity using its facts
+    /// when present or its spawned template fallback when absent.
+    #[inline]
+    pub fn object_named<'a>(&'a self, object: &'a crate::object::Object) -> Named<'a> {
+        if let Some(facts) = object.facts.as_deref() {
+            (facts.template.as_str(), facts.tag.as_str(), false)
+        } else if let Some(at) = (object.index as usize).checked_sub(self.placed_len)
+            && let Some(template) = self.made_templates.get(at)
+        {
+            (template.as_str(), template.as_str(), false)
+        } else {
+            ("", "", false)
+        }
+    }
 }

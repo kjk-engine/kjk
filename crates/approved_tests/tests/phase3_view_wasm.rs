@@ -1834,7 +1834,7 @@ fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
     use sim::combat::{Fighter, Sheet, sheet::factions};
     use sim::module::ObjectKind;
     use sim::motion::{Anim, MotionState};
-    use sim::{EntityState, Kind, Level, Seat, SimId, SimWorld, WorldConfig};
+    use sim::{EntityState, Kind, Seat, SimId, SimWorld, WorldConfig};
 
     let mut player_motion = MotionState::standing([0.0, 0.0, 24.0], 45.0);
     player_motion.torso.anim = Anim::BOTH_RUN1;
@@ -1851,7 +1851,7 @@ fn build_frame_input_populates_view_entity_fields_target_and_notice_ids() {
     neutral_sheet.faction = factions::NEUTRAL;
     let neutral_fighter = Fighter::of(&neutral_sheet);
 
-    let mut snap = SimWorld::new(WorldConfig::one_seat(), Level::arena())
+    let mut snap = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
         .expect("arena world")
         .snapshot();
     snap.tick = 42;

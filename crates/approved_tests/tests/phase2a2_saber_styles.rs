@@ -14,7 +14,7 @@ use sim::combat::saber::styles::{ModStyle, ModStyles, Who};
 use sim::combat::saber::sweep::Swing;
 use sim::hooks::{HookKey, HookList, MoveMod, MoveSite, SaberMove};
 use sim::skeleton::stance::{SEQUENCES, StanceSet, StanceSets};
-use sim::{Level, SimWorld, WorldConfig};
+use sim::{SimWorld, WorldConfig};
 
 /// A side of an exchange with `points` block points that guards by `guard`.
 /// Its swing would hit one time in two and is no critical hit, so a block
@@ -339,7 +339,7 @@ fn copied_stance_set_has_distinct_digest_and_is_reported_gone() {
         ..Who::default()
     };
     let (with_style, _) = ModStyles::of([style("form_zero", player, 0)]).bind(&base);
-    let mut snapshot = SimWorld::new(WorldConfig::one_seat(), Level::arena())
+    let mut snapshot = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
         .expect("arena world builds")
         .snapshot();
     let fighter = snapshot

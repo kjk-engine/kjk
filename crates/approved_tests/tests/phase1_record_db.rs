@@ -1434,7 +1434,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
     use sim::combat::Sheet;
-    use sim::{Level, SimWorld, TickInput, TickRate, WorldConfig};
+    use sim::{SimWorld, TickInput, TickRate, WorldConfig};
     use store::Store;
     use vfs::fingerprint::world_fingerprint;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
@@ -1563,7 +1563,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
 
     let host_peer = net::Peer::Local(0);
     let bad_peer = net::Peer::Local(1);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let cfg = WorldConfig {
         seed: 7,
         seats: 1,

@@ -6,8 +6,458 @@ use sim_core::hooks::{SourceKind, StatusRequest};
 use sim_core::wire::{ByteReader, DecodeError, Writer};
 
 use crate::combat::ROUND_MS;
-use crate::combat::sheet::{Delivery, Weapon};
+use crate::combat::fighter::Fighter;
+use crate::combat::force;
+use crate::combat::forms;
+use crate::combat::gear::{Caps, Roll, immunity};
+use crate::combat::items;
+use crate::combat::passive::{self, Game};
+use crate::combat::sheet::{Ability, Delivery, Sheet, Weapon, feats, flags, type_rows};
 use crate::location::Location;
+
+/// Sentinel damage type row meaning the weapon's own damage type.
+pub const OWN_TYPE: u8 = u8::MAX;
+
+/// A die of `sides` (1 to `sides`), whole points.
+pub type Die<'a> = &'a mut dyn FnMut(u8) -> i64;
+
+#[inline]
+fn dice(count: u8, sides: u8, die: Die<'_>) -> i64 {
+    (0..count).map(|_| die(sides.max(1))).sum()
+}
+
+#[inline]
+fn rolled(roll: Roll, die: Die<'_>) -> i64 {
+    dice(roll.dice, roll.die, die) + i64::from(roll.bonus)
+}
+
+#[inline]
+fn strength(sheet: &Sheet, weapon: &Weapon) -> i64 {
+    if weapon.delivery.ranged() {
+        0
+    } else {
+        i64::from(sheet.modifier(Ability::Strength))
+    }
+}
+
+/// The attacker's attack bonus with `weapon` (whole points).
+#[inline]
+pub fn attack_bonus(sheet: &Sheet, weapon: &Weapon, game: Game) -> i32 {
+    attack_bonus_with_rules(sheet, weapon, game, &rules::DEFAULTS)
+}
+
+/// [`attack_bonus`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn attack_bonus_with_rules(
+    sheet: &Sheet,
+    weapon: &Weapon,
+    game: Game,
+    book: &rules::RuleBook,
+) -> i32 {
+    let ability = if weapon.delivery.ranged() {
+        sheet.modifier(Ability::Dexterity)
+    } else if passive::finesse(&sheet.feats, weapon, game) {
+        sheet
+            .modifier(Ability::Strength)
+            .max(sheet.modifier(Ability::Dexterity))
+    } else {
+        sheet.modifier(Ability::Strength)
+    };
+    let effects = Caps::hold(
+        Caps::of_with_rules(sheet, book).attack,
+        i32::from(sheet.attack) + i32::from(weapon.attack_bonus),
+    );
+    let mut bonus = i32::from(sheet.bab) + effects + ability;
+    if weapon.focus.is_some_and(|feat| sheet.feats.has(feat)) {
+        bonus += book.feats.weapon.focus;
+    }
+    bonus += passive::superior_weapon_focus_with_rules(&sheet.feats, weapon, book);
+    bonus += passive::targeting_with_rules(&sheet.feats, weapon, book);
+    let proficient = weapon.proficiency.is_none_or(|feat| sheet.feats.has(feat))
+        || sheet.feats.has(feats::PROFICIENCY_ALL);
+    if !proficient {
+        bonus -= book.feats.weapon.not_proficient;
+    }
+    bonus
+}
+
+/// The two sides of KOTOR's attack roll with `weapon`.
+#[inline]
+pub fn odds(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> (i32, i32) {
+    odds_with_rules(attacker, weapon, target, game, &rules::DEFAULTS)
+}
+
+/// [`odds`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn odds_with_rules(
+    attacker: &Sheet,
+    weapon: &Weapon,
+    target: &Sheet,
+    game: Game,
+    book: &rules::RuleBook,
+) -> (i32, i32) {
+    let versus = weapon
+        .versus
+        .filter(|versus| versus.against.matches_with_rules(target, 0, book));
+    let attack = attack_bonus_with_rules(attacker, weapon, game, book)
+        + versus.map_or(0, |versus| i32::from(versus.attack))
+        + forms::to_hit_with_rules(attacker, target, book);
+    let defence = target.defence_with_rules(book)
+        + target
+            .gear
+            .defence_against_with_rules(attacker, weapon.damage_types, book);
+    (attack, defence)
+}
+
+/// Whether a hit whose d20 was `d20` is a critical hit.
+#[inline]
+pub fn critical(
+    d20: i64,
+    weapon: &Weapon,
+    target: &Sheet,
+    odds: Option<(i32, i32)>,
+    confirm: &mut dyn FnMut() -> i64,
+) -> bool {
+    let threat = 21 - i64::from(weapon.crit_threat.max(1));
+    d20 >= threat
+        && !target.gear.immune_to(immunity::CRITICAL_HIT)
+        && odds.is_none_or(|(attack, defence)| confirm() + i64::from(attack) >= i64::from(defence))
+}
+
+/// `odds` for confirming `attacker`'s critical hit.
+#[inline]
+pub fn confirming(attacker: &Sheet, (attack, defence): (i32, i32)) -> (i32, i32) {
+    confirming_with_rules(attacker, (attack, defence), &rules::DEFAULTS)
+}
+
+/// [`confirming`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn confirming_with_rules(
+    attacker: &Sheet,
+    (attack, defence): (i32, i32),
+    book: &rules::RuleBook,
+) -> (i32, i32) {
+    (attack + forms::confirm_with_rules(attacker, book), defence)
+}
+
+/// A weapon hit's own roll (whole points).
+#[inline]
+pub fn weapon_roll(weapon: &Weapon, attacker: Option<&Sheet>, die: Die<'_>) -> i64 {
+    weapon_roll_with_rules(weapon, attacker, die, &rules::DEFAULTS)
+}
+
+/// [`weapon_roll`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn weapon_roll_with_rules(
+    weapon: &Weapon,
+    attacker: Option<&Sheet>,
+    die: Die<'_>,
+    book: &rules::RuleBook,
+) -> i64 {
+    let mut roll = dice(weapon.dice, weapon.die, die)
+        + dice(weapon.bonus_dice, weapon.bonus_die, die)
+        + i64::from(weapon.damage_bonus);
+    if let Some(sheet) = attacker {
+        roll += strength(sheet, weapon);
+        if weapon
+            .specialization
+            .is_some_and(|feat| sheet.feats.has(feat))
+        {
+            roll += book.feats.weapon.specialization;
+        }
+        roll += passive::precise_shot_with_rules(&sheet.feats, weapon, book);
+        roll += passive::increase_damage_with_rules(&sheet.feats, weapon, book);
+        let unarmed = passive::unarmed_dice_with_rules(&sheet.feats, weapon, book);
+        roll += dice(unarmed, book.feats.unarmed_specialist.die, die);
+        let echani = passive::echani_strike_dice_with_rules(&sheet.feats, weapon, book);
+        roll += dice(echani, book.feats.echani_strike.die, die);
+        if weapon.delivery != Delivery::Unarmed {
+            let mastery_dice = sheet.mastery_damage_dice_with_rules(book);
+            roll += dice(
+                mastery_dice,
+                book.progression.mastery.guardian_dark_die,
+                die,
+            );
+        }
+    }
+    roll.max(book.combat.damage.least_roll)
+}
+
+/// The weapon `sheet` fights with in `hand` (0 right, 1 left).
+#[inline]
+pub fn in_hand(sheet: &Sheet, hand: u8) -> Weapon {
+    in_hand_with_rules(sheet, hand, &rules::DEFAULTS)
+}
+
+/// [`in_hand`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn in_hand_with_rules(sheet: &Sheet, hand: u8, book: &rules::RuleBook) -> Weapon {
+    let mut weapon = forms::weapon_with_rules(sheet, sheet.held(hand), book);
+    let deflect = forms::deflection_with_rules(sheet, book)
+        .saturating_add(force::deflection::bonus_with_rules(sheet, book))
+        .saturating_add(if matches!(weapon.delivery, Delivery::Saber(_)) {
+            passive::deflect_bonus_with_rules(sheet, book)
+        } else {
+            0
+        });
+    weapon.deflect = weapon.deflect.saturating_add(deflect);
+    let aim = passive::hand_attack_with_rules(sheet, hand, book);
+    weapon.attack_bonus = (i32::from(weapon.attack_bonus) + aim).clamp(-128, 127) as i8;
+    weapon
+}
+
+/// The weapon a character fights with in its active hand, including any battle stim bonus.
+#[inline]
+pub fn held_weapon_with_rules(sheet: &Sheet, fighter: &Fighter, book: &rules::RuleBook) -> Weapon {
+    weapon_in_hand_with_rules(sheet, fighter, fighter.hand, book)
+}
+
+/// The weapon a character fights with in `hand`, including any battle stim bonus.
+#[inline]
+pub fn weapon_in_hand_with_rules(
+    sheet: &Sheet,
+    fighter: &Fighter,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> Weapon {
+    let mut weapon = in_hand_with_rules(sheet, hand, book);
+    weapon.damage_bonus = weapon
+        .damage_bonus
+        .saturating_add(items::stim_damage(&fighter.pack));
+    weapon
+}
+
+/// The least and the most one hit with `weapon` deals for `sheet`, before
+/// the target's guards (whole points).
+#[inline]
+pub fn damage_range(sheet: &Sheet, weapon: &Weapon) -> (i64, i64) {
+    damage_range_with_rules(sheet, weapon, &rules::DEFAULTS)
+}
+
+/// [`damage_range`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn damage_range_with_rules(
+    sheet: &Sheet,
+    weapon: &Weapon,
+    book: &rules::RuleBook,
+) -> (i64, i64) {
+    let total = |die: Die<'_>| {
+        let extras: i64 = weapon
+            .extras
+            .iter()
+            .flatten()
+            .map(|extra| rolled(extra.roll, &mut *die).max(0))
+            .sum();
+        let repulsor = dice(
+            passive::repulsor_strike_dice_with_rules(&sheet.feats, weapon, book),
+            book.feats.repulsor_strike.die,
+            die,
+        );
+        weapon_roll_with_rules(weapon, Some(sheet), die, book) + extras + repulsor
+    };
+    (total(&mut |_| 1), total(&mut |sides| i64::from(sides)))
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn weapon_damage(
+    weapon: &Weapon,
+    attacker: Option<&Sheet>,
+    target: &Sheet,
+    roll: i64,
+    crit: bool,
+    sneak: u8,
+    game: Game,
+    die: Die<'_>,
+) -> (i64, Option<usize>) {
+    weapon_damage_with_rules(
+        weapon,
+        attacker,
+        target,
+        roll,
+        crit,
+        sneak,
+        game,
+        die,
+        &rules::DEFAULTS,
+    )
+}
+
+/// [`weapon_damage`] reading a live [`rules::RuleBook`].
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn weapon_damage_with_rules(
+    weapon: &Weapon,
+    attacker: Option<&Sheet>,
+    target: &Sheet,
+    roll: i64,
+    crit: bool,
+    sneak: u8,
+    game: Game,
+    die: Die<'_>,
+    book: &rules::RuleBook,
+) -> (i64, Option<usize>) {
+    let mult = if crit {
+        i64::from(weapon.crit_mult.max(1))
+    } else {
+        1
+    };
+    let sneaks = !target.gear.immune_to(immunity::SNEAK_ATTACK)
+        && !target.gear.immune_to(immunity::CRITICAL_HIT);
+    let sneak = dice(
+        if sneaks { sneak } else { 0 },
+        book.feats.sneak_attack.die,
+        die,
+    );
+    let massive = if crit { rolled(weapon.massive, die) } else { 0 };
+    let versus = attacker.and(
+        weapon
+            .versus
+            .filter(|versus| versus.against.matches(target, 0)),
+    );
+    let guards = &target.guards;
+    let own_extras: i64 = weapon
+        .extras
+        .iter()
+        .flatten()
+        .filter(|extra| extra.damage_type == OWN_TYPE)
+        .map(|extra| rolled(extra.roll, die).max(0) * mult)
+        .sum();
+    let whole = roll * mult + own_extras + sneak + massive;
+    let row = guards.weakest(weapon.damage_types, whole);
+    let mut hurt = row.map_or(whole, |row| guards.take(row, whole));
+    let gear = &target.gear;
+    if row.is_some_and(|row| row <= usize::from(type_rows::SLASHING))
+        && weapon.enhancement < gear.soak_bypass
+    {
+        hurt = (hurt - i64::from(gear.soak)).max(0);
+    }
+    let own = row.map_or(0, |row| row as u8);
+    let repulsor = attacker
+        .map(|sheet| passive::repulsor_strike_dice(&sheet.feats, weapon))
+        .filter(|dice| *dice > 0)
+        .map(|dice| {
+            (
+                type_rows::ELECTRICAL,
+                Roll {
+                    dice,
+                    die: book.feats.repulsor_strike.die,
+                    bonus: 0,
+                },
+            )
+        });
+    let typed = weapon
+        .extras
+        .iter()
+        .flatten()
+        .filter(|extra| extra.damage_type != OWN_TYPE)
+        .map(|extra| (extra.damage_type, extra.roll))
+        .chain(versus.map(|versus| (versus.damage_type, versus.damage)))
+        .chain(repulsor);
+    let mut totals: Vec<(u8, i64)> = Vec::new();
+    for (kind, extra) in typed {
+        let kind = if kind == OWN_TYPE { own } else { kind };
+        let extra = rolled(extra, die).max(0) * mult;
+        match totals.iter_mut().find(|(had, _)| *had == kind) {
+            Some((_, total)) => *total += extra,
+            None => totals.push((kind, extra)),
+        }
+    }
+    for (kind, total) in totals {
+        hurt += guards.take(usize::from(kind), total);
+    }
+    hurt -= passive::toughness_with_rules(&target.feats, game, row, hurt, book);
+    (hurt, row)
+}
+
+/// KOTOR's chance to hit, in thousandths.
+#[inline]
+pub fn margin(attack_bonus: i32, defence: i32) -> i64 {
+    margin_with_rules(attack_bonus, defence, &rules::DEFAULTS)
+}
+
+/// [`margin`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn margin_with_rules(attack_bonus: i32, defence: i32, book: &rules::RuleBook) -> i64 {
+    let m = &book.combat.margin;
+    (i64::from(m.base + attack_bonus - defence) * 1000 / m.step).clamp(m.least, m.most)
+}
+
+/// KOTOR's chance that `attacker`'s `weapon` hits `target`, in thousandths.
+#[inline]
+pub fn chance(attacker: &Sheet, weapon: &Weapon, target: &Sheet, game: Game) -> i64 {
+    chance_with_rules(attacker, weapon, target, game, &rules::DEFAULTS)
+}
+
+/// [`chance`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn chance_with_rules(
+    attacker: &Sheet,
+    weapon: &Weapon,
+    target: &Sheet,
+    game: Game,
+    book: &rules::RuleBook,
+) -> i64 {
+    let (attack, defence) = odds_with_rules(attacker, weapon, target, game, book);
+    margin_with_rules(attack, defence, book)
+}
+
+/// The pace factor for an attack of `cadence_ms`, in thousandths.
+#[inline]
+pub fn pace(cadence_ms: u32) -> i64 {
+    pace_with_rules(cadence_ms, &rules::DEFAULTS)
+}
+
+/// [`pace`] reading a live [`rules::RuleBook`].
+#[inline]
+pub fn pace_with_rules(cadence_ms: u32, book: &rules::RuleBook) -> i64 {
+    book.combat.damage.pace * i64::from(cadence_ms) * 1000 / book.combat.timing.round_ms as i64
+}
+
+/// Guaranteed minimum damage (centi-HP) a weapon hit delivers to `target`
+/// at `cadence_ms` and `share` (thousandths), assuming every die rolls 1,
+/// no critical hit, and no sneak attack bonus (zero RNG consumption).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn min_weapon_centi(
+    weapon: &Weapon,
+    attacker: Option<&Sheet>,
+    target: &Sheet,
+    cadence_ms: u32,
+    share: u16,
+    location: Location,
+    game: Game,
+    book: &rules::RuleBook,
+) -> i64 {
+    let mighty = attacker.is_some_and(|sheet| sheet.flags & flags::MIGHTY != 0);
+    let odds = attacker.map(|sheet| odds_with_rules(sheet, weapon, target, game, book));
+    let p = match odds {
+        Some((attack, defence)) => margin_with_rules(attack, defence, book),
+        None => 1000,
+    };
+    let p = if mighty && game == Game::Tsl {
+        p.max(book.combat.margin.most)
+    } else {
+        p
+    };
+    let mut one = |_: u8| 1i64;
+    let roll = weapon_roll_with_rules(weapon, attacker, &mut one, book);
+    let roll = if mighty {
+        roll.saturating_mul(book.combat.damage.mighty_times)
+    } else {
+        roll
+    };
+    let (hurt, _) = weapon_damage_with_rules(
+        weapon, attacker, target, roll, false, 0, game, &mut one, book,
+    );
+    if hurt <= 0 {
+        return 0;
+    }
+    let centi = (hurt * 100 * p / 1000).saturating_mul(pace_with_rules(cadence_ms, book)) / 1000;
+    let sized = centi.saturating_mul(i64::from(share)) / 1000;
+    let located = sized.saturating_mul(location.per_mille_with_rules(book)) / 1000;
+    located.max(book.combat.damage.least)
+}
 
 /// I22's pace constant P (C2).
 pub const PACE: i64 = rules::combat::damage::PACE;
@@ -370,4 +820,31 @@ impl Taken {
         let scaled = i64::from(damage) * i64::from(percent) / 100;
         i32::try_from(scaled.max(book.combat.damage.least)).unwrap_or(i32::MAX)
     }
+}
+
+/// The weapon in `hand` of `sheet` for `fighter`, including battle stim damage.
+#[inline]
+pub fn fighter_in_hand_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    fighter: &crate::combat::Fighter,
+    hand: u8,
+    book: &rules::RuleBook,
+) -> Weapon {
+    let mut weapon = in_hand_with_rules(sheet, hand, book);
+    let bonus = match fighter.pack.stim() {
+        Some(crate::combat::items::Stim::Battle { bonus, .. }) => bonus as i8,
+        _ => 0,
+    };
+    weapon.damage_bonus = weapon.damage_bonus.saturating_add(bonus);
+    weapon
+}
+
+/// The weapon in `fighter`'s active hand, including battle stim damage.
+#[inline]
+pub fn held_with_rules(
+    sheet: &crate::combat::sheet::Sheet,
+    fighter: &crate::combat::Fighter,
+    book: &rules::RuleBook,
+) -> Weapon {
+    fighter_in_hand_with_rules(sheet, fighter, fighter.hand, book)
 }

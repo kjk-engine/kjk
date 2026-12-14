@@ -575,3 +575,19 @@ impl Fighter {
 /// A character's fight: players and creatures.
 #[derive(Component)]
 pub struct Fighting(pub Fighter);
+
+/// Delays both weapon timers when a put-away gun is raised.
+#[inline]
+pub fn raise_weapon_pair(fighter: &mut Fighter, raise_ms: i32) {
+    fighter.weapon_wait_ms = fighter.weapon_wait_ms.max(0) + raise_ms;
+    fighter.shooting.off_ms = fighter.shooting.off_ms.max(fighter.weapon_wait_ms);
+}
+
+/// Extends the saber-out timer by `COMBAT_MS` and takes a holstered weapon out.
+#[inline]
+pub fn keep_out(fighter: &mut Fighter, now: u64) {
+    fighter.saber.out_until = now + ::rules::combat::timing::COMBAT_MS;
+    if matches!(fighter.sheath, Sheath::Holstered | Sheath::Holstering) {
+        fighter.sheath = Sheath::Fight;
+    }
+}

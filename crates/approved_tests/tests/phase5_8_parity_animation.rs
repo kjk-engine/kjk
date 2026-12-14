@@ -36,8 +36,8 @@ use sim::hooks::{
 use sim::motion::{Anim, MotionState, motion_flags};
 use sim::script::effects::blows;
 use sim::{
-    Command, Level, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput,
-    WorldConfig, step,
+    Command, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, WorldConfig,
+    step,
 };
 
 const DT_MS: u32 = 16;
@@ -519,20 +519,27 @@ struct Hooked(Arc<NavMod>);
 
 impl ModHooks for Hooked {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks {
+        Hooks {
             sim_modes: self.0.specs.clone(),
             ..Hooks::default()
-        };
-        let key = HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        };
-        hooks
-            .combat_tick
-            .insert(key, Box::new(Emitter(Arc::clone(&self.0))))
-            .unwrap();
-        hooks
+        }
+    }
+
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        let spec = self.0.specs[0];
+        approved_tests::single_sim_v7_mode_registry(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("test.parity_anim", "0.1.0")
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable),
+            Some(Arc::new(Emitter(Arc::clone(&self.0)))),
+            None,
+        )
     }
 
     fn digest(&self) -> [u8; 32] {
@@ -558,7 +565,7 @@ fn arena_world(seats: u8, on: bool) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     let config = WorldConfig {
         seats,
         spawn: [-15.0, -10.0, 0.0],

@@ -15,6 +15,7 @@ use sim::determinism::{PINNED_TICKS, Setup};
 /// merge (`bumps/README.md`).
 #[test]
 fn sim_determinism() {
+    approved_tests::init_stage_plugins();
     let pinned = pinned_hash().expect("the workflows pin one hash");
     let left = hash_left_to_merge().expect("the bump files read");
     let report = sim::determinism::run(&Setup::pinned(), PINNED_TICKS);
@@ -4446,7 +4447,7 @@ fn conversation(discovery: &vfs::Discovery, module: &str, seconds: u64) -> Vec<S
         sheet: sim::combat::Sheet::dev_soldier(),
         guests: sim::Guests::Avatars,
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan.commit(&mut world).expect("the module installs");
     let rate = sim::TickRate::default();
     let (mut reply, mut answered) = (0, std::collections::BTreeSet::new());
@@ -5089,6 +5090,7 @@ fn holster_weapon() {
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
+    approved_tests::init_stage_plugins();
     probed("dual pistols", &sim::pair_probes::probes(), 18);
 }
 
@@ -5131,6 +5133,7 @@ fn dual_pistols() {
 /// The sim alone. (proposed 2026-11-17, awaiting approval)
 #[test]
 fn aim() {
+    approved_tests::init_stage_plugins();
     probed("aim", &sim::aim_probes::probes(), 40);
 }
 
@@ -6179,7 +6182,7 @@ fn saves_round_trip() {
     let root = std::env::temp_dir().join(format!("kjk-saves-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
 
-    let level = sim::determinism::proving_ground();
+    let level = approved_tests::proving_ground();
     let mut world = sim::SimWorld::new(Setup::pinned().world, level.clone()).expect("a world");
     walk(&mut world, 300);
     let first = save(&root, &mut world, None);
@@ -6215,7 +6218,7 @@ fn saves_round_trip() {
         wanderers: 0,
         ..Setup::pinned().world
     };
-    let mut world = sim::SimWorld::new(config, sim::Level::arena()).expect("a world");
+    let mut world = sim::SimWorld::new(config, approved_tests::arena()).expect("a world");
     plan().commit(&mut world).expect("it installs");
     let mut talking = None;
     for _ in 0..70 * sim::TICK_HZ {
@@ -6528,6 +6531,7 @@ fn companions_do_not_shove_players() {
 /// on 2026-11-16).
 #[test]
 fn force_deflection_turns_bolts() {
+    approved_tests::init_stage_plugins();
     probed("deflection", &sim::trace::deflection_probes::probes(), 7);
 }
 
@@ -7915,6 +7919,7 @@ fn feat_choices() {
 /// approval)
 #[test]
 fn special_choices() {
+    approved_tests::init_stage_plugins();
     probed("special choices", &sim::special_choice_probes::probes(), 15);
 }
 
@@ -8598,8 +8603,8 @@ fn hold_and_resume() {
 #[test]
 fn restore_from_matches_from_snapshot() {
     let setup = sim::determinism::Setup::pinned();
-    let arena = sim::Level::arena();
-    let proving = sim::determinism::proving_ground();
+    let arena = approved_tests::arena();
+    let proving = approved_tests::proving_ground();
     let mut live = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
 
     let step_firing = |world: &mut sim::SimWorld, count: u64| {
@@ -10102,6 +10107,7 @@ fn dir_index_follows_links() {
 /// The stance sets' sim rules on the made-up skeleton (`kjk sim probes --only "stance sets"`).
 #[test]
 fn stance_sets_sim() {
+    approved_tests::init_stage_plugins();
     let failed: Vec<String> = sim::trace::stance_probes::probes()
         .into_iter()
         .filter_map(|(name, found)| found.err().map(|why| format!("{name}: {why}")))
@@ -11076,7 +11082,7 @@ object GetFirstPC();
     let catalog = script_ncs::Catalog::parse(catalog_src).expect("catalog");
     let library = sim::script::Library::new(catalog, scripts, sim::script::Talents::default())
         .with_lent_icons(icon_map, canonical);
-    let level = sim::determinism::proving_ground().with_scripts(library);
+    let level = approved_tests::proving_ground().with_scripts(library);
     let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level).expect("sim world");
     let mut tick = 0u64;
     let mut step_once = |world: &mut sim::SimWorld| {
@@ -11935,6 +11941,7 @@ fn cut_clip_separates_body_29_from_camera_39() {
 
 #[test]
 fn airborne_shotgun_spread_stays_fixed() {
+    approved_tests::init_stage_plugins();
     probed(
         "airborne shotgun spread",
         &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
@@ -12057,7 +12064,7 @@ fn range_falloff_uses_inverse_distance_curve() {
 
 #[test]
 fn shotgun_aim_and_crouch_narrow_pellets_while_jump_adds_sway() {
-    use sim::combat::bloom::shot_spread_and_sway_with_rules;
+    use combat_action::fire::bloom::shot_spread_and_sway_with_rules;
     use sim::combat::sheet::Blaster;
     use sim::combat::specials::Shooting;
     use sim::combat::weapons::primary;
@@ -12367,7 +12374,7 @@ fn streams_survive_a_snapshot() {
     ];
 
     let setup = Setup::pinned();
-    let arena = sim::Level::arena();
+    let arena = approved_tests::arena();
     let base = sim::SimWorld::new(setup.world, arena.clone())
         .expect("an arena world")
         .snapshot();

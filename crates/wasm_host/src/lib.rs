@@ -34,8 +34,9 @@ mod validate;
 pub mod view;
 
 pub use adapters::{
-    GuestHandle, WasmAiTactic, WasmCombatTick, WasmComponentTick, WasmDamageHook, WasmModAction,
-    WasmModeChange, WasmMotionHook, WasmPowerEffect, WasmSaberMove, WasmStatusEffect,
+    GuestHandle, WasmAiTactic, WasmCombatMode, WasmCombatTick, WasmComponentTick, WasmDamageHook,
+    WasmModAction, WasmModeChange, WasmMotionHook, WasmPowerEffect, WasmSaberMove,
+    WasmStatusEffect,
 };
 pub use fault::ModFault;
 pub use guest::{CALL_FUEL, Compiled, Guest, INIT_FUEL};

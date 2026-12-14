@@ -130,11 +130,7 @@ pub(crate) struct Clicked(pub Vec<(SimId, SimId)>);
 #[derive(Resource, Default)]
 pub(crate) struct Used(pub Vec<(SimId, SimId)>);
 
-/// Whom the step's powers reached (`world::powers`): the caster, the one
-/// reached, the `spells.2da` row, whether harmful; for `ScriptSpellAt`
-/// (what KOTOR's impact script signals, `EventSpellCastAt`). Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct SpellsAt(pub Vec<SpellAt>);
+pub(crate) use sim_world::{SpellAt, SpellsAt};
 
 /// The powers cast this step whose rows have impact scripts (C10): they
 /// run first in the scripts' step (`script::run_due`). Authority only.
@@ -241,16 +237,7 @@ impl MoveMeter {
 /// The items used this step, by user and `spells.2da` row: each taken
 /// from its holder's goods in the scripts' step (`item_uses::spend`).
 /// Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct Spent(pub Vec<(crate::snapshot::SimId, u16)>);
-
-#[derive(Clone, Copy)]
-pub(crate) struct SpellAt {
-    pub caster: SimId,
-    pub target: SimId,
-    pub row: u16,
-    pub harmful: bool,
-}
+pub(crate) use sim_world::Spent;
 
 /// The scripts' state, what they did, and what they want of the world.
 #[derive(Resource, Default)]
@@ -621,6 +608,17 @@ pub(super) fn scripts(
         }
     }
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
+        // Run power hooks on scriptless or arena casts (such as Classic casts
+        // and shaped mod powers) even when no module script library is loaded.
+        if !hooks.power.is_empty() && !shaped.0.is_empty() {
+            crate::hooks::run_power(
+                &hooks.power,
+                &shaped.0,
+                |_| true,
+                &mut scripts.state,
+                clock.time_ms,
+            );
+        }
         return;
     };
     let scripts = &mut *scripts;

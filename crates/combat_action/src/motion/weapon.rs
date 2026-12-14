@@ -1,167 +1,22 @@
 //! The weapon step: what a character's weapon does to its movement and
 //! what movement does to its weapon.
-//!
-//! Before the move, the weapon has its say over the command: a saber lock,
-//! a back attack, a kick or a stab down holds the body still, a lunge or a
-//! kata drives it, and the moves that leap (the jump attacks, the
-//! butterflies, the back flip) push and hop it themselves; an attack slows
-//! the body (`saber_speed`). After the move comes the weapon step proper:
-//! the knockdown's hand state and its get-ups, an attack drawing the weapon
-//! and the game putting it away, changes of weapons, and then the blade's
-//! own step (`saber.rs`) or the plain step for anything else. The gait asks
-//! here which stance and walk a lit blade takes.
-//!
-//! Hits, blocks, locks and knockdowns are the server's side: they only set
-//! state (the saber state's blocked, lock and hand fields) that this step
-//! reacts to.
 
-use super::anim::{
-    self, Parts, is_flip, is_kata, is_kick, is_knockdown, is_leap, is_special_move, is_spin,
-    play_flags,
+use sim_world::combat::fighter::Sheath;
+use sim_world::combat::fighter::keep_out;
+use sim_world::input::{buttons, holds};
+use sim_world::math;
+use sim_world::motion::anim::{self, Parts, is_kata, is_kick, is_leap, is_spin, play_flags};
+use sim_world::motion::{Anim, Arms, Ground, MotionState, MotionStepCtx, gun_ready};
+use sim_world::saber::duel::{self, Turn};
+use sim_world::saber::{
+    Block, Blocked, Change, Getup, Hand, Held, Move as SaberMove, SaberState, Style,
 };
-use super::{Anim, Ground, Move, events};
-use crate::combat::saber::duel::aim::Turn;
-use crate::combat::saber::{
-    Block, Blocked, Change, Getup, Hand, Held, Kit, Move as SaberMove, SaberRules, SaberState,
-    Style,
-};
-use crate::combat::{Fighter, Sheath};
-use crate::input::{buttons, holds};
-use crate::math;
-use crate::rng::SimRng;
-use crate::world::{BODY, COMBAT_MS};
+use sim_world::step::BODY;
+
+use super::Step;
 
 use Anim::*;
 use SaberMove::*;
-
-/// The torso's ready pose with a gun out. A gun held in one hand (any
-/// pistol, `Weapon::one_handed`) takes JA's Bryar pistol pose,
-/// `TORSO_WEAPONREADY2`. A gun held in both hands takes JA's rifle pose,
-/// `TORSO_WEAPONREADY3`.
-pub fn gun_ready(one_handed: bool) -> Anim {
-    if one_handed {
-        TORSO_WEAPONREADY2
-    } else {
-        TORSO_WEAPONREADY3
-    }
-}
-
-/// The torso's shot with a gun (`gun_ready`): JA's Bryar pistol shot,
-/// `BOTH_ATTACK2`, for a gun held in one hand, and its rifle shot,
-/// `BOTH_ATTACK3`, for one held in both.
-pub fn gun_shot(one_handed: bool) -> Anim {
-    if one_handed {
-        BOTH_ATTACK2
-    } else {
-        BOTH_ATTACK3
-    }
-}
-
-/// What move_body's weapon step works on: the character's fight (its saber,
-/// Force pool, weapon timer and hand), what its sheet gives it, the other
-/// characters its moves' checks may meet, and the stream synced rolls draw
-/// from.
-pub struct Arms<'a> {
-    pub fighter: &'a mut Fighter,
-    pub kit: &'a Kit,
-    /// A player's arms (a few rules differ for players).
-    pub player: bool,
-    /// A seat's keys act through this body: a player's own character, or
-    /// the companion its player leads.
-    pub keyed: bool,
-    /// Sorted by entity number.
-    pub others: &'a [Other],
-    /// Whether `entity` (from `others`) is seen as hostile by this actor.
-    pub is_hostile: &'a dyn Fn(u32) -> bool,
-    pub rng: &'a mut SimRng,
-    /// A creature's enemy's eye (units), where its swings from ready aim.
-    pub enemy: Option<math::Vec3>,
-    /// A conversation has this party member and it fights no one: its blade
-    /// goes away and stays away, whatever its 8 s say.
-    pub at_rest: bool,
-    /// Its player's draw or holster key drew its weapon this step
-    /// (`Sheath::Drawn`): a gun is raised as an attack raises one.
-    pub drew: bool,
-    /// The rules the blades play by (the session's, `world::Rules`).
-    pub rules: SaberRules,
-    /// Targeted blocks apply to this body (`SaberRules::targeted`): its
-    /// perfect block window is longer (`duel::aim::window_ms`), and its
-    /// camera turns are kept while it holds block (`track_turn`). The flag
-    /// is set for every body, but only a keyed body uses it, because
-    /// `duel_block` and `track_turn` act only when `keyed` is set.
-    pub targeted: bool,
-    /// The body's ID, which the lightsaber move hooks see.
-    pub id: crate::snapshot::SimId,
-    /// What scales its lightsaber moves (`hooks::MoveSite`).
-    pub moves: crate::hooks::MoveSite<'a>,
-    /// Optional per-tick motion override produced by `kjk_move_tick` hooks
-    /// before `move_body_with_rules` runs (`world::movement`).
-    pub motion_out: Option<crate::hooks::MotionOut>,
-}
-
-/// Another character, as a saber move's check meets it: its body's entity
-/// number in traces and what its legs play.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Other {
-    pub entity: u32,
-    pub legs: Anim,
-}
-
-/// Whether a creature's flinch leaves it be: it spins, flips (not a
-/// cartwheel or an arial), rolls, lies or gets up, or plays a special.
-pub fn shrugs_off_pain(ps: &super::MotionState) -> bool {
-    let legs = ps.legs.anim;
-    is_spin(legs)
-        || anim::is_grapple(legs)
-        || is_special_move(ps.torso.anim)
-        || (is_knockdown(legs) && ps.legs.timer != 0)
-        || anim::is_roll(legs)
-        || (is_flip(legs)
-            && !matches!(
-                legs,
-                BOTH_ARIAL_LEFT | BOTH_ARIAL_RIGHT | BOTH_CARTWHEEL_LEFT | BOTH_CARTWHEEL_RIGHT
-            ))
-}
-
-/// Whether the body turns head over heels as `ps` has it: one of the four
-/// rolls while it plays, a flip, or a cartwheel (an arial and the staff's
-/// butterfly among them). A view through the body's own eyes stays level
-/// while the body turns over round it, so that view draws no body for as
-/// long as this holds (`game::first_person`).
-pub fn tumbles(ps: &super::MotionState) -> bool {
-    let legs = ps.legs.anim;
-    anim::roll_playing(ps, legs) || is_flip(legs) || anim::is_cartwheel(legs)
-}
-
-/// Whether the gait sets its walk or stand over what the legs play: a
-/// saber move that does not spin, the pair's and the staff's spin attacks
-/// and the fast kata (only the arms spin), a stance, a landing, or
-/// (running) a pain (QUIRKS.md Q-0038, Q-0361).
-pub(super) fn gait_overrides(legs: Anim, running: bool) -> bool {
-    (anim::is_saber_swing_anim(legs) && !is_spin(legs))
-        || matches!(
-            legs,
-            BOTH_SPINATTACK6
-                | BOTH_SPINATTACK7
-                | BOTH_A1_SPECIAL
-                | BOTH_SABERFAST_STANCE
-                | BOTH_SABERSLOW_STANCE
-                | BOTH_SABERDESANN_STANCE
-                | BOTH_SABERTAVION_STANCE
-                | BOTH_SABERDUAL_STANCE
-                | BOTH_SABERSTAFF_STANCE
-                | BOTH_STAND1
-                | BOTH_STAND1TO2
-                | BOTH_STAND2
-                | BOTH_STAND2TO1
-                | BOTH_S1_S6
-                | BOTH_S6_S1
-                | BOTH_S1_S7
-                | BOTH_S7_S1
-        )
-        || (running && matches!(legs, BOTH_PAIN1 | BOTH_PAIN2 | BOTH_PAIN3))
-        || anim::is_landing(legs)
-}
 
 /// Whether one of the five moves that fly the body (the pair's jump
 /// attack, the staff's two, the butterflies) is still in the air.
@@ -176,47 +31,39 @@ fn flying_attack(current: SaberMove) -> bool {
     )
 }
 
-/// Keeps the weapon in hand out until `COMBAT_MS` after `now`, and takes it
-/// out of the holster. An attack does this, and so does a duel mode's held
-/// block (`Move::duel_block`), which lights the saber for itself. Without
-/// it the game's put-away (`Move::sheathes`) turned the held block's saber
-/// off every step and the block lit it again, so its put-away flourish
-/// played over and over.
-pub(super) fn keep_out(fighter: &mut Fighter, now: u64) {
-    fighter.saber.out_until = now + COMBAT_MS;
-    if matches!(fighter.sheath, Sheath::Holstered | Sheath::Holstering) {
-        fighter.sheath = Sheath::Fight;
-    }
+/// The speed the body moves at while its weapon fights.
+pub(super) fn saber_speed(ctx: &MotionStepCtx<'_>, arms: &Arms<'_>, speed: f32) -> f32 {
+    let saber_speed = &ctx.rules.weapons_in_hand.saber_speed;
+    let saber = &arms.fighter.saber;
+    let current = saber.current_move;
+    let blade = arms.kit.blade(arms.fighter.hand).is_some();
+    let backing = ctx.cmd.forward < 0;
+    let factor = match saber.style {
+        style if current.attack() && backing => match style {
+            Some(Style::Fast | Style::Tavion) => saber_speed.backing_off[0],
+            Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.backing_off[1],
+            Some(Style::Strong | Style::Desann) => saber_speed.backing_off[2],
+            None => 1.0,
+        },
+        Some(Style::Strong | Style::Desann) if is_spin(ctx.ps.legs.anim) => saber_speed.spinning[1],
+        _ if is_spin(ctx.ps.legs.anim) => saber_speed.spinning[0],
+        style if blade && current.attack() => match style {
+            Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.attacking[0],
+            Some(Style::Strong | Style::Desann) => saber_speed.attacking[1],
+            Some(Style::Fast | Style::Tavion) | None => 1.0,
+        },
+        Some(Style::Strong) if blade && current.transition() => {
+            saber_speed.strong_transition[usize::from(backing)]
+        }
+        _ => 1.0,
+    };
+    speed * factor
 }
 
-impl Move<'_, '_> {
-    /// The saber state, when the step has arms.
-    fn saber(&self) -> Option<&SaberState> {
-        self.arms.as_deref().map(|arms| &arms.fighter.saber)
-    }
-
-    /// Down or getting up, by the saber state's hand.
-    pub(super) fn floored(&self) -> bool {
-        self.saber().is_some_and(SaberState::floored)
-    }
-
-    /// The legs lie or get up and their timer still runs.
-    pub(super) fn floor_anim_held(&self) -> bool {
-        is_knockdown(self.ps.legs.anim) && self.ps.legs.timer != 0
-    }
-
-    fn still(&mut self) {
-        self.cmd.forward = 0;
-        self.cmd.right = 0;
-        self.cmd.up = 0;
-    }
-
+impl Step<'_, '_> {
     /// The weapon's say over the keys before the move: whether the view is
     /// held where it is.
-    pub(super) fn weapon_keys(&mut self) -> bool {
-        let Some(arms) = self.arms.as_deref() else {
-            return false;
-        };
+    pub(super) fn weapon_keys(&mut self, arms: &Arms<'_>) -> bool {
         let saber = arms.fighter.saber;
         let gripped = arms.fighter.force.gripped_by.is_some();
         let current = saber.current_move;
@@ -274,17 +121,14 @@ impl Move<'_, '_> {
             // top of the hop comes as both legs stretch out. A split kick
             // with a weapon stays on the ground, as Jedi Academy's does.
             if legs.anim == BOTH_A7_KICK_RL && bare && self.ps.ground.is_some() {
-                let pct = crate::combat::saber::kick::split_pct(
-                    self.animator.table,
-                    legs.timer,
-                    self.rules,
-                );
+                let pct = sim_world::saber::split_pct(self.animator.table, legs.timer, self.rules);
                 let start = self.rules.duel.kicks.split_window_pct[0];
                 let hop_at = (start * 3 / 4).max(1);
                 if pct >= hop_at && pct < start {
                     self.ps.velocity[0] = 0.0;
                     self.ps.velocity[1] = 0.0;
-                    self.hop(self.rules.duel.kicks.split_lift);
+                    let lift = self.0.rules.duel.kicks.split_lift;
+                    self.hop(lift);
                     self.ps.ground = None;
                 }
             }
@@ -379,19 +223,9 @@ impl Move<'_, '_> {
         }
     }
 
-    /// The body springs up at `speed` (units/s) from where it stands.
-    fn hop(&mut self, speed: f32) {
-        self.ps.velocity[2] = speed;
-        self.set_jump_start(self.ps.origin[2]);
-        self.ps.events |= events::JUMP;
-    }
-
     /// The moves that drive the body themselves (the flying attacks, the
     /// back flip, the spins) take its keys: whether the view is held.
-    pub(super) fn special_move_keys(&mut self) -> bool {
-        let Some(arms) = self.arms.as_deref() else {
-            return false;
-        };
+    pub(super) fn special_move_keys(&mut self, arms: &Arms<'_>) -> bool {
         let current = arms.fighter.saber.current_move;
         let legs = self.ps.legs.anim;
         let t = self.ps.legs.timer;
@@ -469,108 +303,10 @@ impl Move<'_, '_> {
         }
     }
 
-    /// The speed the body moves at while its weapon fights.
-    pub(super) fn saber_speed(&self, speed: f32) -> f32 {
-        let Some(arms) = self.arms.as_deref() else {
-            return speed;
-        };
-        let saber_speed = &self.rules.weapons_in_hand.saber_speed;
-        let saber = &arms.fighter.saber;
-        let current = saber.current_move;
-        let blade = arms.kit.blade(arms.fighter.hand).is_some();
-        let backing = self.cmd.forward < 0;
-        let factor = match saber.style {
-            style if current.attack() && backing => match style {
-                Some(Style::Fast | Style::Tavion) => saber_speed.backing_off[0],
-                Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.backing_off[1],
-                Some(Style::Strong | Style::Desann) => saber_speed.backing_off[2],
-                None => 1.0,
-            },
-            Some(Style::Strong | Style::Desann) if is_spin(self.ps.legs.anim) => {
-                saber_speed.spinning[1]
-            }
-            _ if is_spin(self.ps.legs.anim) => saber_speed.spinning[0],
-            style if blade && current.attack() => match style {
-                Some(Style::Medium | Style::Dual | Style::Staff) => saber_speed.attacking[0],
-                Some(Style::Strong | Style::Desann) => saber_speed.attacking[1],
-                Some(Style::Fast | Style::Tavion) | None => 1.0,
-            },
-            Some(Style::Strong) if blade && current.transition() => {
-                saber_speed.strong_transition[usize::from(backing)]
-            }
-            _ => 1.0,
-        };
-        speed * factor
-    }
-
-    /// The saber state and whether it is a pair, when the hand holds a lit
-    /// blade.
-    fn lit(&self) -> Option<(&SaberState, bool)> {
-        let arms = self.arms.as_deref()?;
-        let hand = arms.fighter.hand;
-        let saber = &arms.fighter.saber;
-        (arms.kit.blade(hand).is_some() && saber.on)
-            .then(|| (saber, arms.kit.forced_style(hand) == Some(Style::Dual)))
-    }
-
-    /// The stance a blade stands in: unlit the plain stand, a pair with
-    /// both blades on the pair's, else the style's.
-    pub(super) fn blade_stance(saber: &SaberState, pair: bool) -> Anim {
-        if !saber.on {
-            return BOTH_STAND1;
-        }
-        if pair && !saber.second_off {
-            return BOTH_SABERDUAL_STANCE;
-        }
-        match saber.style {
-            Some(style) => style.ready_stance(),
-            None => BOTH_STAND2,
-        }
-    }
-
-    /// The stance a lit blade in hand stands in.
-    pub(super) fn saber_stand(&self) -> Option<Anim> {
-        self.lit()
-            .map(|(saber, pair)| Self::blade_stance(saber, pair))
-    }
-
-    /// The walk or run a lit blade in hand takes, by its style.
-    pub(super) fn saber_gait(&self, walking: bool, backward: bool) -> Option<Anim> {
-        let (saber, _) = self.lit()?;
-        let style = saber.style?;
-        if backward && !walking {
-            return Some(BOTH_RUNBACK2);
-        }
-        let (run, walk, walk_back) = match style {
-            Style::Staff => (BOTH_RUN_STAFF, BOTH_WALK_STAFF, BOTH_WALKBACK_STAFF),
-            Style::Dual => (BOTH_RUN_DUAL, BOTH_WALK_DUAL, BOTH_WALKBACK_DUAL),
-            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => {
-                (BOTH_RUN2, BOTH_WALK2, BOTH_WALKBACK2)
-            }
-        };
-        Some(match (walking, backward) {
-            (false, _) => run,
-            (true, false) => walk,
-            (true, true) => walk_back,
-        })
-    }
-
-    /// The staff's spin attack plays.
-    pub(super) fn spinning_attack(&self) -> bool {
-        self.saber()
-            .is_some_and(|saber| saber.current_move == SPINATTACK)
-    }
-
-    /// The weapon step after the move. The arms are taken out of the step
-    /// state while it runs, and put back at its end.
-    pub(super) fn weapon_step(&mut self) {
-        let Some(arms) = self.arms.take() else {
-            self.torso_follows_legs();
-            return;
-        };
+    /// The weapon step after the move.
+    pub(super) fn weapon_step(&mut self, arms: &mut Arms<'_>) {
         self.armed_step(arms);
         self.track_turn(arms);
-        self.arms = Some(arms);
     }
 
     /// The camera turn of targeted blocks (`Turn`). It is kept while
@@ -662,13 +398,16 @@ impl Move<'_, '_> {
             || self.cmd.holds & holds::GRAB != 0
             || self.power_throw(arms);
         if gun && (arms.drew || (attack && arms.fighter.weapon_away(now))) {
-            self.animator.play(
-                self.ps,
+            self.0.animator.play(
+                self.0.ps,
                 Parts::UPPER,
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,
             );
-            crate::combat::pair::raise(arms.fighter, self.rules.weapons_in_hand.change.raise_ms);
+            sim_world::combat::fighter::raise_weapon_pair(
+                arms.fighter,
+                self.rules.weapons_in_hand.change.raise_ms,
+            );
             // The gun was down, so a Sniper Shot that was steadying is
             // dropped.
             arms.fighter.shooting.lower();
@@ -757,10 +496,9 @@ impl Move<'_, '_> {
     /// on a press, standing free on the ground, a kick the way the keys
     /// point (ahead without one), with any weapon in hand: a lit blade
     /// kicks as its move, anything else plays the kick on the whole body.
-    /// A fighter with too little Stamina does not kick (`meter::can_kick`).
+    /// A fighter with too little Stamina does not kick (`duel::can_kick`).
     /// Whether it kicked.
     fn duel_kick(&mut self, arms: &mut Arms) -> bool {
-        use crate::combat::saber::duel::{meter, standing};
         let held = self.cmd.holds & holds::KICK != 0
             || (arms.kit.bare && self.cmd.buttons & buttons::ALT_ATTACK != 0);
         // Kick just after a punch's hit spins, the punch's round still
@@ -814,8 +552,9 @@ impl Move<'_, '_> {
             arms.fighter.weapon_wait_ms = self.ps.torso.timer;
         } else {
             let set = play_flags::OVER_ANY | play_flags::HOLD_FULL;
-            self.animator
-                .play(self.ps, Parts::WHOLE, kick.data().anim, set);
+            self.0
+                .animator
+                .play(self.0.ps, Parts::WHOLE, kick.data().anim, set);
             self.slow_kick(kick.data().anim);
             // After a spin kick out of a punch, the next punch waits for
             // whichever ends later, the kick or the punch's round (which
@@ -823,13 +562,13 @@ impl Move<'_, '_> {
             // second blow).
             arms.fighter.weapon_wait_ms = self.ps.legs.timer.max(wait);
             // A lit blade's kick loses its Stamina as its move begins
-            // (`meter::started`). Any other kick loses it here under Advanced rules.
+            // (`duel::started`). Any other kick loses it here under Advanced rules.
             if arms.rules.block_points() {
-                let cap = standing::cap_with_rules(arms.kit.level, self.rules);
+                let cap = duel::cap_with_rules(arms.kit.level, self.rules);
                 if arms.kit.bare {
-                    meter::bare_kicked_with_rules(arms.fighter, special, cap, self.rules);
+                    duel::bare_kicked_with_rules(arms.fighter, special, cap, self.rules);
                 } else {
-                    meter::kicked_with_rules(arms.fighter, cap, self.rules);
+                    duel::kicked_with_rules(arms.fighter, cap, self.rules);
                 }
             }
         }
@@ -868,16 +607,15 @@ impl Move<'_, '_> {
     /// Whether a kick may start now: on its feet (or in the air with bare
     /// hands), not kicking, locked or down, its weapon timer out (unless it
     /// is the `spin` kick out of a punch), and, under the Advanced rules,
-    /// with Stamina enough for it (`meter::can_kick`, or
-    /// `meter::can_bare_kick` with a `special` kick's own).
+    /// with Stamina enough for it (`duel::can_kick`, or
+    /// `duel::can_bare_kick` with a `special` kick's own).
     fn kick_can_start(&self, arms: &Arms, special: bool, spin: bool, airborne: bool) -> bool {
-        use crate::combat::saber::duel::meter;
         let saber = &arms.fighter.saber;
         let points = i32::from(saber.duel.points);
         let affordable = !arms.rules.block_points()
             || match arms.kit.bare {
-                true => meter::can_bare_kick_with_rules(points, special, self.rules),
-                false => meter::can_kick_with_rules(points, self.rules),
+                true => duel::can_bare_kick_with_rules(points, special, self.rules),
+                false => duel::can_kick_with_rules(points, self.rules),
             };
         affordable
             && !((arms.fighter.weapon_wait_ms > 0 && !spin)
@@ -894,7 +632,6 @@ impl Move<'_, '_> {
     /// charge, throws the kick the keys pointed at, the last held direction
     /// when none is held now.
     fn bare_kick_charge(&mut self, arms: &mut Arms, held: bool, pressed: bool) -> KickCharge {
-        use crate::combat::saber::duel::meter;
         let [tap_ms, full_ms] = self.rules.duel.kicks.charge_ms;
         let full_ms = full_ms.max(tap_ms.saturating_add(1));
         let charging = arms.fighter.unarmed.kick_charge_ms;
@@ -936,7 +673,7 @@ impl Move<'_, '_> {
         let points = i32::from(arms.fighter.saber.duel.points);
         if kick == SaberMove::KICK_RL
             && arms.rules.block_points()
-            && !meter::can_bare_kick_with_rules(points, true, self.rules)
+            && !duel::can_bare_kick_with_rules(points, true, self.rules)
         {
             kick = side_kick(0, right);
         }
@@ -954,7 +691,6 @@ impl Move<'_, '_> {
     /// past the tap. It never drains the Stamina the kick itself uses
     /// (`duel::kicks::BARE_USES`).
     fn drain_charge(&self, arms: &mut Arms, from: u16, to: u16) {
-        use crate::combat::saber::duel::{meter, standing};
         if !arms.rules.block_points() {
             return;
         }
@@ -965,8 +701,8 @@ impl Move<'_, '_> {
         let drain = drained(to) - drained(from);
         let spare = (i32::from(arms.fighter.saber.duel.points) - kicks.bare_uses).max(0);
         if drain > 0 {
-            let cap = standing::cap_with_rules(arms.kit.level, self.rules);
-            meter::spend(arms.fighter, drain.min(spare), cap);
+            let cap = duel::cap_with_rules(arms.kit.level, self.rules);
+            duel::spend(arms.fighter, drain.min(spare), cap);
         }
     }
 
@@ -983,7 +719,7 @@ impl Move<'_, '_> {
         let chain = fighter.saber.chain ^ 1;
         let table = self.animator.table;
         let (length, hit) =
-            crate::world::strikes::punch_timing_of(fighter.fists, chain, table, self.rules);
+            sim_world::combat::blows::punch_timing_of(fighter.fists, chain, table, self.rules);
         let hit = i64::from(hit);
         let end = i64::from(length) + i64::from(self.rules.duel.kicks.spin_window_ms);
         let since = self.time_ms as i64 - fighter.punched_at as i64;
@@ -993,9 +729,9 @@ impl Move<'_, '_> {
     /// A kick that plays slower than JA's (`clip_speed`, the split kick) is
     /// held that much longer on the legs and the torso.
     fn slow_kick(&mut self, anim: Anim) {
-        let speed = super::anim::clip_speed_with_rules(anim, self.rules);
+        let speed = anim::clip_speed_with_rules(anim, self.rules);
         if speed < 1.0 {
-            for part in [&mut self.ps.legs, &mut self.ps.torso] {
+            for part in [&mut self.0.ps.legs, &mut self.0.ps.torso] {
                 if part.anim == anim && part.timer > 0 {
                     part.timer = (part.timer as f32 / speed).round() as i32;
                 }
@@ -1013,7 +749,6 @@ impl Move<'_, '_> {
     /// holds. The world reaches for the victim near its end. Whether it
     /// grabbed.
     fn duel_grab(&mut self, arms: &mut Arms) -> bool {
-        use crate::combat::saber::duel::{meter, standing};
         let fighter = &*arms.fighter;
         let saber = &fighter.saber;
         let (legs, torso) = (self.ps.legs.anim, self.ps.torso.anim);
@@ -1026,13 +761,14 @@ impl Move<'_, '_> {
             && !saber.floored()
             && self.ps.ground.is_some()
             && (!arms.rules.block_points()
-                || meter::can_grab_with_rules(i32::from(saber.duel.points), self.rules));
+                || duel::can_grab_with_rules(i32::from(saber.duel.points), self.rules));
         if self.cmd.holds & holds::GRAB == 0 || !free {
             return false;
         }
         let set = play_flags::OVER_ANY | play_flags::HOLD_FULL | play_flags::ANEW;
-        self.animator
-            .play(self.ps, Parts::WHOLE, BOTH_KYLE_GRAB, set);
+        self.0
+            .animator
+            .play(self.0.ps, Parts::WHOLE, BOTH_KYLE_GRAB, set);
         if self.ps.torso.anim != BOTH_KYLE_GRAB {
             return false;
         }
@@ -1045,11 +781,11 @@ impl Move<'_, '_> {
         // The movement key held now picks the finisher if none is held as
         // the grab reaches (`world::grapples::finisher`).
         arms.fighter.grab_pick =
-            crate::world::grapples::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
+            sim_world::combat::grab::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
         if arms.rules.block_points() {
-            meter::grabbed_with_rules(
+            duel::grabbed_with_rules(
                 arms.fighter,
-                standing::cap_with_rules(arms.kit.level, self.rules),
+                duel::cap_with_rules(arms.kit.level, self.rules),
                 self.rules,
             );
         }
@@ -1059,8 +795,8 @@ impl Move<'_, '_> {
 
     /// The gun goes down: its lowering played and held.
     fn lower_gun(&mut self, arms: &mut Arms) {
-        self.animator.play(
-            self.ps,
+        self.0.animator.play(
+            self.0.ps,
             Parts::UPPER,
             TORSO_DROPWEAP1,
             play_flags::OVER_ANY | play_flags::HOLD_FULL,
@@ -1074,7 +810,7 @@ impl Move<'_, '_> {
     pub(super) fn power_throw(&self, arms: &Arms) -> bool {
         arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
             && arms.kit.throw.is_some_and(|known| {
-                crate::combat::saber::throw::by_power(&self.cmd) && self.cmd.force == known.row
+                sim_world::saber::throw::by_power(self.cmd) && self.cmd.force == known.row
             })
     }
 
@@ -1231,9 +967,9 @@ impl Move<'_, '_> {
                     Getup::Quick => BOTH_FORCE_GETUP_B3,
                 };
                 let set = play_flags::OVER_ANY | play_flags::HOLD_FULL;
-                self.animator.play(self.ps, Parts::UPPER, anim, set);
-                self.ps.torso.timer = 1;
-                self.animator.play(self.ps, Parts::LOWER, anim, set);
+                self.0.animator.play(self.0.ps, Parts::UPPER, anim, set);
+                self.0.ps.torso.timer = 1;
+                self.0.animator.play(self.0.ps, Parts::LOWER, anim, set);
                 self.ps.legs.timer = 1;
                 true
             }
@@ -1252,7 +988,7 @@ impl Move<'_, '_> {
         let weary = arms.rules.block_points() && arms.keyed && arms.fighter.saber.duel.tired();
         let knockdown = &self.rules.weapons_in_hand.knockdown;
         let saber = &mut arms.fighter.saber;
-        let acrobatic = |saber: &mut SaberState, ps: &mut super::MotionState| {
+        let acrobatic = |saber: &mut SaberState, ps: &mut MotionState| {
             saber.getup = Getup::Quick;
             saber.hand_until = now + knockdown.force_getup_ms;
             ps.velocity[2] = knockdown.getup_lift;
@@ -1264,8 +1000,8 @@ impl Move<'_, '_> {
                 (_, r) if r > 0 => BOTH_GETUP_BROLL_R,
                 _ => BOTH_GETUP_BROLL_L,
             };
-            self.animator.play(
-                self.ps,
+            self.0.animator.play(
+                self.0.ps,
                 Parts::WHOLE,
                 roll,
                 play_flags::OVER_ANY | play_flags::HOLD_FULL,
@@ -1336,11 +1072,13 @@ impl Move<'_, '_> {
             (Change::Dropping, _) => self.raise_weapon(arms),
             (Change::Raising, Some(ready)) => {
                 arms.fighter.saber.change = Change::None;
-                self.ps.begin_torso(ready, self.animator.sent_torso);
+                let sent = self.0.animator.sent_torso;
+                self.0.ps.begin_torso(ready, sent);
             }
             (Change::None, Some(ready)) => {
-                self.animator
-                    .play(self.ps, Parts::UPPER, ready, play_flags::WHEN_FREE);
+                self.0
+                    .animator
+                    .play(self.0.ps, Parts::UPPER, ready, play_flags::WHEN_FREE);
             }
             (Change::Raising, None) => {
                 arms.fighter.saber.change = Change::None;
@@ -1375,8 +1113,12 @@ impl Move<'_, '_> {
         }
         arms.fighter.saber.change = Change::Dropping;
         arms.fighter.weapon_wait_ms += self.rules.weapons_in_hand.change.drop_ms;
-        self.animator
-            .play(self.ps, Parts::UPPER, TORSO_DROPWEAP1, play_flags::OVER_ANY);
+        self.0.animator.play(
+            self.0.ps,
+            Parts::UPPER,
+            TORSO_DROPWEAP1,
+            play_flags::OVER_ANY,
+        );
     }
 
     /// The lowered weapon is gone: the wanted one comes up. A blade takes
@@ -1402,8 +1144,8 @@ impl Move<'_, '_> {
             self.begin_saber_move(arms, DRAW);
         } else {
             saber.on = false;
-            self.animator.play(
-                self.ps,
+            self.0.animator.play(
+                self.0.ps,
                 Parts::UPPER,
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,

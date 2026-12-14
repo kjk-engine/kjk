@@ -50,6 +50,10 @@ pub struct Level {
     /// Native combat modes available to worlds built in this level
     /// (`with_combat_modes`).
     pub(super) combat_modes: combat_api::CombatModeRegistry,
+    /// Explicit stage plugins for worlds built in this level
+    /// (`with_stage_plugins`). When `None`, the world uses the process default
+    /// set by `set_default_stage_plugins`.
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -172,6 +176,7 @@ impl Level {
             style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
             combat_modes: combat_api::CombatModeRegistry::new(),
+            stage_plugins: None,
             digests: Arc::new(OnceLock::new()),
         }
     }
@@ -181,13 +186,8 @@ impl Level {
     /// combat modes the profile provides.
     pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
         let base_modes = match &self.mods {
-            Some(old)
-                if !self.combat_modes.is_empty()
-                    && old.combat_modes().same_as(&self.combat_modes) =>
-            {
-                combat_api::CombatModeRegistry::new()
-            }
-            _ => self.combat_modes,
+            Some(old) => self.combat_modes.without_entries_from(&old.combat_modes()),
+            None => self.combat_modes,
         };
         let combat_modes = match &mods {
             Some(next) => base_modes.merged_with(&next.combat_modes()),
@@ -200,8 +200,13 @@ impl Level {
         }
     }
 
-    /// This level with the native combat modes in `combat_modes`.
+    /// This level with the combat modes in `combat_modes` plus any WASM combat
+    /// modes from `self.mods`.
     pub fn with_combat_modes(self, combat_modes: combat_api::CombatModeRegistry) -> Level {
+        let combat_modes = match &self.mods {
+            Some(mods) => combat_modes.merged_with(&mods.combat_modes()),
+            None => combat_modes,
+        };
         Level {
             combat_modes,
             ..self
@@ -213,9 +218,46 @@ impl Level {
         &self.combat_modes
     }
 
+    /// Attaches explicit stage plugins to this level, overriding the process
+    /// default plugins. Passing an empty slice disables all stage plugins.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    ) -> Level {
+        Level {
+            stage_plugins: Some(stage_plugins.into()),
+            ..self
+        }
+    }
+
+    /// Explicit stage plugins attached to this level, if any.
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+        self.stage_plugins.as_ref()
+    }
+
+    /// Effective stage plugins for worlds built in this level: the explicit
+    /// list when set, otherwise the process default plugins.
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+        match &self.stage_plugins {
+            Some(plugins) => Arc::clone(plugins),
+            None => default_stage_plugins(),
+        }
+    }
+
     /// Whether this level and `other` hold the same native combat mode list.
     pub fn same_combat_modes(&self, other: &Level) -> bool {
         self.combat_modes.same_as(&other.combat_modes)
+    }
+
+    /// Whether this level and `other` run the same stage plugins, in the same
+    /// order, and so build the same tick schedule.
+    pub fn same_stage_plugins(&self, other: &Level) -> bool {
+        let (ours, theirs) = (self.stage_plugins(), other.stage_plugins());
+        ours.len() == theirs.len()
+            && ours
+                .iter()
+                .zip(theirs.iter())
+                .all(|(a, b)| a.name() == b.name())
     }
 
     /// The mods of the profile the level was built with (`with_mods`).

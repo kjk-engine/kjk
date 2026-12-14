@@ -30,6 +30,7 @@ const FEAT_LINES: [Line; Special::LINES] = [
 impl Special {
     pub const LINES: usize = 3;
 
+    #[inline]
     pub fn of(sheet: &Sheet, blaster: Blaster) -> Option<Special> {
         sheet
             .picks
@@ -82,10 +83,12 @@ impl Special {
         (known.len() > 1).then(|| known[(at + 1) % known.len()])
     }
 
+    #[inline]
     pub fn shot(self, weapon: Weapon) -> Weapon {
         self.shot_with_rules(weapon, &rules::DEFAULTS)
     }
 
+    #[inline]
     pub fn shot_with_rules(self, mut weapon: Weapon, book: &rules::RuleBook) -> Weapon {
         match self {
             Special::PowerBlast(tier) => {
@@ -105,6 +108,7 @@ impl Special {
         weapon
     }
 
+    #[inline]
     pub fn exposure_with_rules(self, book: &rules::RuleBook) -> (i8, i8) {
         match self {
             Special::PowerBlast(_) => (0, 0),
@@ -119,6 +123,7 @@ impl Special {
         }
     }
 
+    #[inline]
     pub fn burst_with_rules(self, book: &rules::RuleBook) -> u8 {
         let rapid_shot = &book.feats.specials.rapid_shot;
         match self {
@@ -128,10 +133,12 @@ impl Special {
     }
 }
 
+#[inline]
 pub fn cost(sheet: &Sheet) -> i32 {
     cost_with_rules(sheet, &rules::DEFAULTS)
 }
 
+#[inline]
 pub fn cost_with_rules(sheet: &Sheet, book: &rules::RuleBook) -> i32 {
     if sheet.max_fp > 0 {
         return 0;
@@ -225,6 +232,7 @@ impl Shooting {
         }
     }
 
+    #[inline]
     pub fn interrupt(&mut self) {
         self.charging_from = None;
         self.burst = 0;
@@ -236,12 +244,14 @@ impl Shooting {
         self.clear_bloom();
     }
 
+    #[inline]
     pub fn lower(&mut self) {
         self.aim = 0;
         self.aiming = false;
         self.drop_steadying();
     }
 
+    #[inline]
     pub fn drop_steadying(&mut self) {
         if self.steadying {
             self.steadying = false;
@@ -249,41 +259,90 @@ impl Shooting {
         }
     }
 
+    #[inline]
     pub fn clear_bloom(&mut self) {
         self.bloom_mdeg = 0;
         self.kick_mdeg = [0; 2];
         self.fired_at = 0;
     }
 
-    pub fn ease(&mut self, now: u64) {
-        self.ease_with_rules(now, &rules::DEFAULTS);
-    }
-
-    pub fn ease_with_rules(&mut self, now: u64, book: &rules::RuleBook) {
-        if self.exposed.2 == now + book.combat.timing.round_ms {
-            self.exposed.0 = (self.exposed.0 + 1).min(0);
-        }
-    }
-
+    #[inline]
     pub fn lower_defence(&mut self, by: i8, now: u64) {
         self.lower_defence_with_rules(by, now, &rules::DEFAULTS);
     }
 
+    #[inline]
     pub fn lower_defence_with_rules(&mut self, by: i8, now: u64, book: &rules::RuleBook) {
         let (attack, _) = self.exposed(now);
         self.exposed = (attack, -by, now + book.combat.timing.round_ms);
-    }
-
-    pub fn expose_with_rules(&mut self, special: Special, now: u64, book: &rules::RuleBook) {
-        let (attack, defence) = special.exposure_with_rules(book);
-        if (attack, defence) != (0, 0) {
-            self.exposed = (attack, defence, now + book.combat.timing.round_ms);
-        }
     }
 
     #[inline]
     pub fn record_shot(&mut self, hand: u8) {
         let idx = usize::from(hand.min(1));
         self.shots[idx] = self.shots[idx].wrapping_add(1);
+    }
+}
+
+/// Resource pool used to fund a blaster feat special: Stamina under Advanced
+/// duel rules, or the legacy Force/stamina bar under JA rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bar {
+    pub pool: i32,
+    pub cost: i32,
+    stamina_cap: Option<u8>,
+}
+
+impl Bar {
+    /// Builds a [`Bar`] using the default rulebook.
+    #[inline]
+    pub fn of(sheet: &Sheet, fighter: &crate::combat::Fighter, duel: bool) -> Bar {
+        Self::of_with_rules(sheet, fighter, duel, &rules::DEFAULTS)
+    }
+
+    /// [`Bar::of`] reading a live [`rules::RuleBook`].
+    #[inline]
+    pub fn of_with_rules(
+        sheet: &Sheet,
+        fighter: &crate::combat::Fighter,
+        duel: bool,
+        book: &rules::RuleBook,
+    ) -> Bar {
+        if !duel {
+            return Bar {
+                pool: fighter.fp,
+                cost: cost_with_rules(sheet, book),
+                stamina_cap: None,
+            };
+        }
+        let cap = crate::saber::duel::cap_with_rules(sheet.level, book);
+        let cost =
+            crate::saber::duel::special_cost(i32::from(book.feats.specials.cost_percent), cap);
+        let points = crate::saber::duel::meter(fighter);
+        let tired = points <= book.duel.meters.tired;
+        Bar {
+            pool: if !tired && points >= cost {
+                points * 100
+            } else {
+                0
+            },
+            cost: cost * 100,
+            stamina_cap: Some(cap),
+        }
+    }
+
+    /// Whether the special can be funded now.
+    #[inline]
+    pub fn affordable(self) -> bool {
+        self.pool >= self.cost
+    }
+
+    /// Writes the remaining `pool` back onto `fighter`.
+    #[inline]
+    pub fn settle(self, fighter: &mut crate::combat::Fighter, pool: i32) {
+        match self.stamina_cap {
+            Some(cap) => crate::saber::duel::spend(fighter, (self.pool - pool) / 100, cap),
+            None => fighter.fp = pool,
+        }
     }
 }

@@ -243,8 +243,19 @@ impl SimWorld {
         // combat modes, and mod settings.
         let level = if level.combat_modes().is_empty() && !self.level().combat_modes().is_empty() {
             level.with_combat_modes(self.level().combat_modes().clone())
+        } else if !level.combat_modes().has_builtin_modes()
+            && self.level().combat_modes().has_builtin_modes()
+        {
+            level.with_combat_modes(self.level().combat_modes().builtin_only())
         } else {
             level
+        };
+        let level = match (
+            level.explicit_stage_plugins(),
+            self.level().explicit_stage_plugins(),
+        ) {
+            (None, Some(plugins)) => level.with_stage_plugins(Arc::clone(plugins)),
+            _ => level,
         };
         let mut next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
         *next.mod_settings_mut() = self.mod_settings().clone();

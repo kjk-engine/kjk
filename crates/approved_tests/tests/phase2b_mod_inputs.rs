@@ -10,8 +10,8 @@ use sim::hooks::{
     ActionCtx, CmdKind, EffectCmd, EffectCmds, HookKey, Hooks, ModAction, ModInputRange,
 };
 use sim::{
-    Command, Level, Recorder, Recording, Seat, SimWorld, StepReason, TickInput, TickRate,
-    WorldConfig, step,
+    Command, Recorder, Recording, Seat, SimWorld, StepReason, TickInput, TickRate, WorldConfig,
+    step,
 };
 
 fn manifest_with_inputs(id: &str, name: &str, inputs_toml: &str) -> record::SolvedMod {
@@ -80,7 +80,7 @@ fn mod_held_input_cap_48_is_enforced_and_names_mods() {
 #[test]
 fn command_extra_round_trips_across_encodings() {
     let extra_bits: u64 = (1u64 << 16) | (1u64 << 37) | (1u64 << 63);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
     let start = world.snapshot();
     let rate = TickRate::default();
@@ -168,7 +168,7 @@ fn mod_action_wire_dispatch_and_pause_rules() {
         tag: 42,
         payload: payload64,
     };
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(WorldConfig::one_seat(), level.clone()).expect("world");
     let start = world.snapshot();
     let rate = TickRate::default();

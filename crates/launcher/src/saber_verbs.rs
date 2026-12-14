@@ -152,6 +152,7 @@ impl<'a> Duel<'a> {
             id: sim::SimId(0),
             moves: sim::hooks::MoveSite::none(),
             motion_out: None,
+            action: Some(&combat_action::motion::ActionMotionDriver),
         };
         motion::move_body(
             &mut self.ps,

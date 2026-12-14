@@ -205,6 +205,33 @@ pub trait StagePlugin: Send + Sync {
     /// Adds this plugin's systems to `schedule`, each placed in its [`StageSet`].
     fn register_systems(&self, schedule: &mut Schedule);
 
+    /// The plugin's type name. Two plugin lists build the same schedule when
+    /// they hold the same names in the same order.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
+    /// Returns the real-time weapon and saber motion driver, when this plugin provides one.
+    fn action_motion(&self) -> Option<&dyn crate::motion::ActionMotion> {
+        None
+    }
+
+    /// Runs the pre-damage blade block check for a creature strike inside `hit.hurt`.
+    #[allow(clippy::too_many_arguments)]
+    fn strike_block(
+        &self,
+        _rules: (crate::saber::SaberRules, bool),
+        _fighter: &mut crate::combat::Fighter,
+        _ps: &crate::motion::MotionState,
+        _sheet: &crate::combat::Sheet,
+        _blow: crate::saber::StrikeBlow,
+        _now: u64,
+        _rng: &mut sim_core::SimRng,
+        _book: &::rules::RuleBook,
+    ) -> bool {
+        false
+    }
+
     /// Runs cleanup on `world` when a combat mode switches on or off.
     fn on_mode_switch_cleanup(&self, _world: &mut World) {}
 }

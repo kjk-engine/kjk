@@ -383,7 +383,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
     let mut impacts = vec![String::new(); 162];
     impacts[159] = "dc_impact".to_string();
     let lib = force_test_library(spells, impacts);
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let module = base.module().expect("module").clone();
     let mut rng = sim::rng::SimRng::new(1, 0);
 
@@ -634,7 +634,7 @@ fn f5_maximum_force_points_k1_and_tsl_table() {
     );
 
     // 5. Snapshot round-trip preserves `force_levels` and `PLAYER_CHARACTER`.
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut world = SimWorld::new(WorldConfig::one_seat(), base.clone()).expect("world");
     let mut snap = world.snapshot();
     let avatar = snap
@@ -877,7 +877,7 @@ fn f1_force_regeneration_k1_and_tsl_table() {
         let mut enemy_sheet = party_sheet;
         enemy_sheet.faction = sim::combat::sheet::factions::HOSTILE_1;
 
-        let base = sim::determinism::proving_ground();
+        let base = approved_tests::proving_ground();
         let mut module = (**base.module().expect("module")).clone();
         if in_combat {
             module.repute = sim::module::Repute::at_war([
@@ -1023,7 +1023,7 @@ fn f6_force_resistance_k1_and_tsl_table() {
     impacts[10] = "resist_impact".to_string();
     impacts[11] = "resist_impact".to_string();
     let lib = force_test_library(spells, impacts);
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let module = base.module().expect("module").clone();
 
     assert_eq!(
@@ -1163,22 +1163,26 @@ struct OneShotCastMod {
 
 impl ModHooks for OneShotCastMod {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks {
+        Hooks {
             sim_modes: self.specs.clone(),
             ..Hooks::default()
-        };
-        hooks
-            .combat_tick
-            .insert(
-                HookKey {
-                    mod_index: 0,
-                    priority: 0,
-                    entry: 0,
-                },
-                Box::new(OneShotCastAdapter(Arc::clone(&self.hook))),
-            )
-            .unwrap();
-        hooks
+        }
+    }
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        let spec = self.specs[0];
+        approved_tests::single_sim_v7_mode_registry(
+            HookKey {
+                mod_index: 0,
+                priority: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("test.one_shot_cast", "0.1.0")
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable),
+            Some(Arc::new(OneShotCastAdapter(Arc::clone(&self.hook)))),
+            None,
+        )
     }
     fn digest(&self) -> [u8; 32] {
         [0x68; 32]
@@ -1193,7 +1197,7 @@ fn setup_split_cast_world(
     spell_row: u16,
     cost: u16,
 ) -> (SimWorld, Level, SimId, Arc<OneShotCastHook>) {
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut module = (**base.module().expect("module")).clone();
     if module.force_costs.len() <= usize::from(spell_row) {
         module.force_costs.resize(usize::from(spell_row) + 1, 0);

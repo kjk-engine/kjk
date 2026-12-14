@@ -359,6 +359,19 @@ impl ModeDescription {
     }
 }
 
+/// One inventory item use forwarded to the active mode replacing `items.combat`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UseItemRequest {
+    /// Consumable category from `mod_abi::sim_v7::consumable_kind`.
+    pub kind: u8,
+    /// Entity ID of the character using the item.
+    pub actor: u32,
+    /// Inventory item ID being used.
+    pub item_id: u32,
+    /// Entity ID of the target, or `NO_ID` for self-use.
+    pub target: u32,
+}
+
 /// A native combat mode run by the simulation.
 ///
 /// Each world created in a level gets its own instance from the level's
@@ -376,6 +389,19 @@ pub trait CombatMode: Send + Sync {
     /// Handles one player action directed at this mode, including pause-safe
     /// actions during zero-time steps.
     fn on_action(&mut self, _ctx: &ActionCtx, _payload: &[u8], _world: &mut dyn CombatWorld) {}
+
+    /// Handles one player inventory item use for a non-plot combat consumable
+    /// while this mode replaces `items.combat`.
+    ///
+    /// Returns `true` when the mode accepted the item use.
+    fn on_use_item(
+        &mut self,
+        _ctx: &ActionCtx,
+        _item: UseItemRequest,
+        _world: &mut dyn CombatWorld,
+    ) -> bool {
+        false
+    }
 
     /// Runs on the authority when this mode turns on or off.
     fn on_mode_change(

@@ -99,20 +99,27 @@ struct Hooked(Arc<NavMod>);
 
 impl ModHooks for Hooked {
     fn hooks(&self) -> Hooks {
-        let mut hooks = Hooks {
+        Hooks {
             sim_modes: self.0.specs.clone(),
             ..Hooks::default()
-        };
-        let key = HookKey {
-            priority: 0,
-            mod_index: 0,
-            entry: 0,
-        };
-        hooks
-            .combat_tick
-            .insert(key, Box::new(Emitter(Arc::clone(&self.0))))
-            .unwrap();
-        hooks
+        }
+    }
+
+    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+        let spec = self.0.specs[0];
+        approved_tests::single_sim_v7_mode_registry(
+            HookKey {
+                priority: 0,
+                mod_index: 0,
+                entry: 0,
+            },
+            combat_api::ModeDescription::new("test.coop_nav", "0.1.0")
+                .with_caps(spec.caps)
+                .with_ground_nav(spec.ground_nav)
+                .with_switchable(spec.switchable),
+            Some(Arc::new(Emitter(Arc::clone(&self.0)))),
+            None,
+        )
     }
 
     fn digest(&self) -> [u8; 32] {
@@ -136,7 +143,7 @@ fn ground_nav_world(seats: u8) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     let config = WorldConfig {
         seats,
         sheet: Sheet::dev_soldier(),
@@ -431,7 +438,7 @@ fn three_seats() -> SimWorld {
         seats: 3,
         ..WorldConfig::one_seat()
     };
-    SimWorld::new(config, Level::arena()).expect("a three-seat world")
+    SimWorld::new(config, approved_tests::arena()).expect("a three-seat world")
 }
 
 /// Any seat may resume any pause: a pause called by a guest ends on the host's
@@ -481,30 +488,34 @@ fn any_seat_resumes() {
                 switchable: false,
             });
             hooks
-                .combat_tick
-                .insert(
-                    HookKey {
-                        priority: 0,
-                        mod_index: 0,
-                        entry: 0,
-                    },
-                    Box::new(|ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
-                        if ctx.tick == 1 {
-                            let _ = host.emit_sim_cmd(
-                                0,
-                                ValidatedSimCmd::RequestPause(SimCmdRequestPause {
-                                    kind: sim_cmd::REQUEST_PAUSE,
-                                    flags: 0,
-                                    reason_tag: 1,
-                                    caller_seat: 0,
-                                    pad: 0,
-                                }),
-                            );
-                        }
-                    }),
-                )
-                .unwrap();
-            hooks
+        }
+        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+            approved_tests::single_sim_v7_mode_registry(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                combat_api::ModeDescription::new("test.auto_pause", "0.1.0")
+                    .with_caps(sim::hooks::ModeCaps::COMBAT_ACTION)
+                    .with_ground_nav(false)
+                    .with_switchable(false),
+                Some(Arc::new(|ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+                    if ctx.tick == 1 {
+                        let _ = host.emit_sim_cmd(
+                            0,
+                            ValidatedSimCmd::RequestPause(SimCmdRequestPause {
+                                kind: sim_cmd::REQUEST_PAUSE,
+                                flags: 0,
+                                reason_tag: 1,
+                                caller_seat: 0,
+                                pad: 0,
+                            }),
+                        );
+                    }
+                })),
+                None,
+            )
         }
         fn digest(&self) -> [u8; 32] {
             [0x59; 32]
@@ -515,7 +526,7 @@ fn any_seat_resumes() {
             seats: 3,
             ..WorldConfig::one_seat()
         },
-        Level::arena().with_mods(Some(Arc::new(AutoPauseMod))),
+        approved_tests::arena().with_mods(Some(Arc::new(AutoPauseMod))),
     )
     .expect("three-seat mod world");
     let mut mtick = 0;
@@ -676,7 +687,7 @@ fn old_unpause_snapshot_loads() {
     assert_eq!(loaded.mod_pause, None);
 
     // Stepping from the loaded snapshot: any seat's Resume (Seat 2) ends the pause.
-    let mut restored = SimWorld::from_snapshot(&loaded, Level::arena()).expect("restores");
+    let mut restored = SimWorld::from_snapshot(&loaded, approved_tests::arena()).expect("restores");
     let after = step_at(
         &mut restored,
         loaded.tick + 1,
@@ -715,7 +726,7 @@ fn ai_style_selector_reaches_get_npc_ai_style() {
     // The proving ground with scripts and one ally placed beside the player.
     // The scripts' step, which takes the party's orders while the game runs,
     // only runs in a level with scripts.
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("the proving ground's module")).clone();
     let mut ally = ObjectData::unknown("probe_ally", [1.5, 0.0, 0.0], 0.0);
     ally.sheet = Some(Sheet::commoner());
@@ -981,7 +992,7 @@ fn pause_policy_resume_from_any_seat() {
             seats: 2,
             ..WorldConfig::one_seat()
         },
-        Level::arena(),
+        approved_tests::arena(),
     )
     .expect("two-seat world");
     let mut tick = 0;
@@ -1170,7 +1181,9 @@ mod classic_soak {
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
     use net::{NetTime, Peer};
+    #[cfg(feature = "wasm")]
     use record::{ModManifest, SolvedMod};
+    #[cfg(feature = "wasm")]
     use session::mod_hooks;
     use sim::TickRate;
     #[cfg(feature = "wasm")]
@@ -2020,22 +2033,26 @@ fn sim_v7_door_states_match_collision_slots_on_sparse_module() {
     }
     impl ModHooks for ProbeMods {
         fn hooks(&self) -> Hooks {
-            let mut hooks = Hooks {
+            Hooks {
                 sim_modes: self.specs.clone(),
                 ..Hooks::default()
-            };
-            hooks
-                .combat_tick
-                .insert(
-                    HookKey {
-                        priority: 0,
-                        mod_index: 0,
-                        entry: 0,
-                    },
-                    Box::new(ProbeHook(Arc::clone(&self.state))),
-                )
-                .unwrap();
-            hooks
+            }
+        }
+        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+            let spec = self.specs[0];
+            approved_tests::single_sim_v7_mode_registry(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                combat_api::ModeDescription::new("test.probe_los", "0.1.0")
+                    .with_caps(spec.caps)
+                    .with_ground_nav(spec.ground_nav)
+                    .with_switchable(spec.switchable),
+                Some(Arc::new(ProbeHook(Arc::clone(&self.state)))),
+                None,
+            )
         }
         fn digest(&self) -> [u8; 32] {
             [0x59; 32]

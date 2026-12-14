@@ -146,7 +146,7 @@ fn coop_party_level(
     enemies: &[[f32; 3]],
     mods: Option<Arc<dyn ModHooks>>,
 ) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     for &(npc, pos) in companions {
         let mut ally = ObjectData::unknown(&format!("comp_{npc}"), pos, 0.0);
@@ -535,7 +535,7 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 }
 
 // ============================================================================
-// 2. Real Classic WASM mod: guest naming another player's character queues
+// 2. Native Classic mode: guest naming another player's character queues
 //    nothing; host commands uncontrolled companion; guest F7 ignored;
 //    mode off during pause keeps pause
 // ============================================================================
@@ -786,7 +786,7 @@ fn mod_request_pause_refuses_resume_and_force() {
         }
     }
 
-    let level = Level::arena().with_mods(Some(Arc::new(BadResumeMod {
+    let level = approved_tests::arena().with_mods(Some(Arc::new(BadResumeMod {
         results: Arc::clone(&results),
     })));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("world");
@@ -842,16 +842,22 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
                 ground_nav: false,
                 switchable: false,
             });
-            let out = Arc::clone(&self.out);
             hooks
-                .combat_tick
-                .insert(
-                    HookKey {
-                        priority: 0,
-                        mod_index: 0,
-                        entry: 0,
-                    },
-                    Box::new(move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+        }
+        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+            let out = Arc::clone(&self.out);
+            approved_tests::single_sim_v7_mode_registry(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                combat_api::ModeDescription::new("test.talk_probe", "0.1.0")
+                    .with_caps(ModeCaps::COMBAT_ACTION)
+                    .with_ground_nav(false)
+                    .with_switchable(false),
+                Some(Arc::new(
+                    move |ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                         let mut guard = out.lock().unwrap();
                         guard.ctx_conversations.push(ctx.conversations);
                         let mut list = Vec::new();
@@ -865,10 +871,10 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
                                 );
                             }
                         }
-                    }),
-                )
-                .unwrap();
-            hooks
+                    },
+                )),
+                None,
+            )
         }
         fn digest(&self) -> [u8; 32] {
             [0xD4; 32]
@@ -1072,25 +1078,31 @@ fn coop_pazaak_stops_only_pazaak_player_while_host_keeps_fighting() {
                 ground_nav: false,
                 switchable: false,
             });
-            let seen = Arc::clone(&self.seen);
             hooks
-                .combat_tick
-                .insert(
-                    HookKey {
-                        priority: 0,
-                        mod_index: 0,
-                        entry: 0,
-                    },
-                    Box::new(move |_ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
+        }
+        fn combat_modes(&self) -> combat_api::CombatModeRegistry {
+            let seen = Arc::clone(&self.seen);
+            approved_tests::single_sim_v7_mode_registry(
+                HookKey {
+                    priority: 0,
+                    mod_index: 0,
+                    entry: 0,
+                },
+                combat_api::ModeDescription::new("test.pazaak_probe", "0.1.0")
+                    .with_caps(ModeCaps::COMBAT_ACTION)
+                    .with_ground_nav(false)
+                    .with_switchable(false),
+                Some(Arc::new(
+                    move |_ctx: &CombatStepCtx, host: &mut dyn SimV7Host| {
                         let mut list: Vec<CombatantEntry> = Vec::new();
                         host.list_active_combatants(&mut list);
                         seen.lock()
                             .unwrap()
                             .push(list.into_iter().map(|e| e.entity_id).collect());
-                    }),
-                )
-                .unwrap();
-            hooks
+                    },
+                )),
+                None,
+            )
         }
         fn digest(&self) -> [u8; 32] {
             [0xD5; 32]
@@ -1495,7 +1507,7 @@ fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
         }
     }
 
-    let level = sim::determinism::proving_ground().with_mods(Some(Arc::new(SwitchMod)));
+    let level = approved_tests::proving_ground().with_mods(Some(Arc::new(SwitchMod)));
     let mut host = SimWorld::new(
         WorldConfig {
             seats: 2,

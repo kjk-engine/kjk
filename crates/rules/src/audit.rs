@@ -22,6 +22,8 @@ pub const SIM_CORE: &str = "crates/sim_core/src";
 pub const SIM_WORLD: &str = "crates/sim_world/src";
 /// Where the sources of the mods' value types are, below the workspace root.
 pub const MOD_ABI: &str = "crates/mod_abi/src";
+/// Where the sources of the real-time combat crate are, below the workspace root.
+pub const COMBAT_ACTION: &str = "crates/combat_action/src";
 /// Where the sources of the combat mode contract crate are, below the workspace root.
 pub const COMBAT_API: &str = "crates/combat_api/src";
 /// Where the sources of the shared combat rules crate are, below the workspace root.
@@ -59,7 +61,10 @@ pub struct Firewall {
 /// `combat_rtwp_types`, so it may depend only on `sim_core`. Both `sim` and
 /// extracted combat crates depend on `sim_world`, so it may depend only on
 /// `bevy_ecs`, `collision`, `combat_rules`, `rules`, and `sim_core`.
-pub const FIREWALLS: [Firewall; 6] = [
+/// `combat_action` registers into `sim`'s schedule through `sim_world`, so it
+/// may depend only on `bevy_ecs`, `collision`, `combat_rules`, `rules`,
+/// `sim_core`, and `sim_world`, and never on `sim`.
+pub const FIREWALLS: [Firewall; 7] = [
     Firewall {
         manifest: "crates/sim_core/Cargo.toml",
         allowed: &["mod_abi"],
@@ -83,6 +88,17 @@ pub const FIREWALLS: [Firewall; 6] = [
     Firewall {
         manifest: "crates/sim_world/Cargo.toml",
         allowed: &["bevy_ecs", "collision", "combat_rules", "rules", "sim_core"],
+    },
+    Firewall {
+        manifest: "crates/combat_action/Cargo.toml",
+        allowed: &[
+            "bevy_ecs",
+            "collision",
+            "combat_rules",
+            "rules",
+            "sim_core",
+            "sim_world",
+        ],
     },
 ];
 
@@ -156,6 +172,7 @@ pub fn literal_constants(root: &Path) -> Vec<Literal> {
         SIM,
         SIM_CORE,
         SIM_WORLD,
+        COMBAT_ACTION,
         MOD_ABI,
         COMBAT_API,
         COMBAT_RULES,

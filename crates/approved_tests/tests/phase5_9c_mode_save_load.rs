@@ -14,8 +14,7 @@ use sim::action::Action;
 use sim::combat::idle::ActingOrigin;
 use sim::hooks::{Hooks, ModeCaps, SimModeSpec};
 use sim::{
-    Level, PendingModeSwitch, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate,
-    WorldConfig, step,
+    PendingModeSwitch, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate, WorldConfig, step,
 };
 
 fn classic_spec() -> SimModeSpec {
@@ -60,7 +59,8 @@ fn step_one(
 }
 
 fn make_saved_snapshot(saved_classic: bool) -> Snapshot {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena world");
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena world");
     world.set_hooks(hooks_with_classic());
     let mut snap = step_one(&mut world, 1, []);
     if saved_classic {
@@ -103,8 +103,8 @@ fn load_and_reload_all_eight_combinations() {
                 let mut world = if in_place {
                     // Simulate an existing live world in the opposite mode, then
                     // reload in-place via `restore_from`.
-                    let mut live =
-                        SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("live world");
+                    let mut live = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
+                        .expect("live world");
                     live.set_hooks(hooks_with_classic());
                     step_one(
                         &mut live,
@@ -114,12 +114,12 @@ fn load_and_reload_all_eight_combinations() {
                             active: !saved_classic,
                         }],
                     );
-                    live.restore_from(&decoded, &Level::arena())
+                    live.restore_from(&decoded, &approved_tests::arena())
                         .expect("in-place restore");
                     live
                 } else {
-                    let mut fresh =
-                        SimWorld::from_snapshot(&decoded, Level::arena()).expect("from_snapshot");
+                    let mut fresh = SimWorld::from_snapshot(&decoded, approved_tests::arena())
+                        .expect("from_snapshot");
                     fresh.set_hooks(hooks_with_classic());
                     fresh
                 };
@@ -160,7 +160,8 @@ fn load_and_reload_all_eight_combinations() {
 /// and `ActingOrigin::Script`.
 #[test]
 fn pre_phase_c_save_defaults_mode_counter_and_pending() {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena world");
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena world");
     let snap = step_one(&mut world, 1, []);
     let bytes = snap.encode();
     let decoded = Snapshot::decode(&bytes).expect("decode current snapshot");
@@ -189,7 +190,8 @@ fn pre_phase_c_save_defaults_mode_counter_and_pending() {
 /// or rollback does) preserves `pending_mode_switch` and `mode_epoch`.
 #[test]
 fn late_join_restore_preserves_pending_mode_switch() {
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("arena world");
+    let mut world =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("arena world");
     world.set_hooks(hooks_with_classic());
     let mut snap = step_one(&mut world, 1, []);
     snap.mode_epoch = 5;
@@ -209,8 +211,8 @@ fn late_join_restore_preserves_pending_mode_switch() {
         })
     );
 
-    let mut restored =
-        SimWorld::from_snapshot(&decoded, Level::arena()).expect("restore late-join snapshot");
+    let mut restored = SimWorld::from_snapshot(&decoded, approved_tests::arena())
+        .expect("restore late-join snapshot");
     restored.set_hooks(hooks_with_classic());
     assert_eq!(restored.active_sim_modes().epoch(), 5);
     assert_eq!(

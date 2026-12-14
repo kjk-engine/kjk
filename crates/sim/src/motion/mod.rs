@@ -20,9 +20,7 @@ pub mod body_probes;
 mod force_jump;
 #[cfg(feature = "probes")]
 pub mod prop_step_probes;
-mod saber;
 mod slide;
-mod weapon;
 
 use collision::{CollisionWorld, Contents, Extents, Shape};
 
@@ -37,9 +35,9 @@ pub use anim::{
 use anim::{Animator, Parts, play_flags};
 pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
 #[cfg(feature = "probes")]
-pub(crate) use saber::move_speed;
-pub(crate) use saber::play_speed_with_rules;
-pub use weapon::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain, tumbles};
+pub(crate) use sim_world::motion::move_speed;
+pub(crate) use sim_world::motion::play_speed_with_rules;
+pub use sim_world::motion::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain, tumbles};
 
 pub use collision::UNIT;
 pub use collision::player::{
@@ -94,27 +92,7 @@ pub fn view_of_with_rules(
     })
 }
 
-/// Plays `anim` as a reaction from outside the move (a death, a pain, a
-/// shot): on the torso only, or on both parts, over what plays, held for
-/// its length.
-pub fn react(ps: &mut MotionState, anims: &AnimTable, anim: Anim, torso_only: bool) {
-    let animator = Animator {
-        table: anims,
-        sent_legs: ps.legs.anim,
-        sent_torso: ps.torso.anim,
-    };
-    let parts = if torso_only {
-        Parts::UPPER
-    } else {
-        Parts::WHOLE
-    };
-    animator.play(
-        ps,
-        parts,
-        anim,
-        play_flags::OVER_ANY | play_flags::HOLD_FULL,
-    );
-}
+pub use sim_world::motion::react;
 
 /// `react` on both parts, started over when it already plays: a grab's
 /// clips (`world::grapples`), each its own from the start.
@@ -128,15 +106,7 @@ pub fn react_anew(ps: &mut MotionState, anims: &AnimTable, anim: Anim) {
     animator.play(ps, Parts::WHOLE, anim, set);
 }
 
-/// Plays a shot's `anim` on the torso: over whatever plays, started over
-/// when it already plays or when the step began in it (`sent`), so each
-/// shot of a held trigger kicks; its timer is left as it is. Not for the
-/// dead.
-pub fn begin_torso(ps: &mut MotionState, anims: &AnimTable, anim: Anim, sent: Anim) {
-    if ps.flags & motion_flags::DEAD == 0 && !anims.get(anim).missing() {
-        ps.begin_torso(anim, sent);
-    }
-}
+pub use sim_world::motion::begin_torso;
 
 /// Holds `anim` through the next step as JA holds a hand extend (renewed
 /// every frame with a one-millisecond timer): on the torso, or on the
@@ -1504,7 +1474,7 @@ impl Move<'_, '_> {
         let walk_held = self.cmd.buttons & buttons::WALKING != 0;
         let rolling = self.ps.flags & motion_flags::ROLLING != 0;
         let running = keyed && !walk_held && !self.ps.ducked() && !rolling;
-        let set = if weapon::gait_overrides(legs, running) {
+        let set = if sim_world::motion::gait_overrides(legs, running) {
             play_flags::WHEN_FREE | play_flags::OVER_ANY
         } else {
             play_flags::WHEN_FREE
@@ -1723,5 +1693,177 @@ impl Move<'_, '_> {
             self.animator
                 .play(self.ps, Parts::UPPER, legs, play_flags::OVER_ANY);
         }
+    }
+
+    fn saber(&self) -> Option<&crate::combat::saber::SaberState> {
+        self.arms.as_deref().map(|arms| &arms.fighter.saber)
+    }
+
+    fn lit(&self) -> Option<(&crate::combat::saber::SaberState, bool)> {
+        let arms = self.arms.as_deref()?;
+        let hand = arms.fighter.hand;
+        let saber = &arms.fighter.saber;
+        (arms.kit.blade(hand).is_some() && saber.on).then(|| {
+            (
+                saber,
+                arms.kit.forced_style(hand) == Some(crate::combat::saber::Style::Dual),
+            )
+        })
+    }
+
+    pub(super) fn floored(&self) -> bool {
+        self.saber()
+            .is_some_and(crate::combat::saber::SaberState::floored)
+    }
+
+    pub(super) fn floor_anim_held(&self) -> bool {
+        is_knockdown(self.ps.legs.anim) && self.ps.legs.timer != 0
+    }
+
+    pub(super) fn saber_stand(&self) -> Option<Anim> {
+        self.lit()
+            .map(|(saber, pair)| sim_world::motion::blade_stance(saber, pair))
+    }
+
+    pub(super) fn saber_gait(&self, walking: bool, backward: bool) -> Option<Anim> {
+        use crate::combat::saber::Style;
+        let (saber, _) = self.lit()?;
+        let style = saber.style?;
+        if backward && !walking {
+            return Some(Anim::BOTH_RUNBACK2);
+        }
+        let (run, walk, walk_back) = match style {
+            Style::Staff => (
+                Anim::BOTH_RUN_STAFF,
+                Anim::BOTH_WALK_STAFF,
+                Anim::BOTH_WALKBACK_STAFF,
+            ),
+            Style::Dual => (
+                Anim::BOTH_RUN_DUAL,
+                Anim::BOTH_WALK_DUAL,
+                Anim::BOTH_WALKBACK_DUAL,
+            ),
+            Style::Fast | Style::Medium | Style::Strong | Style::Desann | Style::Tavion => {
+                (Anim::BOTH_RUN2, Anim::BOTH_WALK2, Anim::BOTH_WALKBACK2)
+            }
+        };
+        Some(match (walking, backward) {
+            (false, _) => run,
+            (true, false) => walk,
+            (true, true) => walk_back,
+        })
+    }
+
+    pub(super) fn spinning_attack(&self) -> bool {
+        self.saber()
+            .is_some_and(|saber| saber.current_move == crate::combat::saber::Move::SPINATTACK)
+    }
+
+    fn weapon_keys(&mut self) -> bool {
+        let Some(arms) = self.arms.take() else {
+            return false;
+        };
+        let hold = if let Some(action) = arms.action {
+            let mut ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.weapon_keys(&mut ctx, arms)
+        } else {
+            false
+        };
+        self.arms = Some(arms);
+        hold
+    }
+
+    fn special_move_keys(&mut self) -> bool {
+        let Some(arms) = self.arms.take() else {
+            return false;
+        };
+        let hold = if let Some(action) = arms.action {
+            let mut ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.special_move_keys(&mut ctx, arms)
+        } else {
+            false
+        };
+        self.arms = Some(arms);
+        hold
+    }
+
+    fn saber_speed(&mut self, speed: f32) -> f32 {
+        let Some(arms) = self.arms.take() else {
+            return speed;
+        };
+        let next = if let Some(action) = arms.action {
+            let ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.saber_speed(&ctx, arms, speed)
+        } else {
+            speed
+        };
+        self.arms = Some(arms);
+        next
+    }
+
+    fn weapon_step(&mut self) {
+        let Some(arms) = self.arms.take() else {
+            self.torso_follows_legs();
+            return;
+        };
+        if let Some(action) = arms.action {
+            let mut ctx = sim_world::motion::MotionStepCtx {
+                ps: self.ps,
+                cmd: &mut self.cmd,
+                raw: self.raw,
+                angles_before: self.angles_before,
+                animator: self.animator,
+                collision: self.collision,
+                rules: self.rules,
+                time_ms: self.time_ms,
+                ms: self.ms,
+                seconds: self.seconds,
+                mins: self.mins,
+                maxs: self.maxs,
+            };
+            action.weapon_step(&mut ctx, arms);
+        } else {
+            self.torso_follows_legs();
+        }
+        self.arms = Some(arms);
     }
 }
