@@ -1626,6 +1626,7 @@ impl Shapes {
         colours: Option<&[[f32; 4]]>,
         kinds: Option<&[u8]>,
         floor: Option<&[[f32; 4]]>,
+        light_ways: Option<&[u32]>,
     ) -> Vec<u8> {
         let mut out = Vec::with_capacity(tufts.len() * 80);
         let templates = self.templates.len().max(1) as u32;
@@ -1670,7 +1671,12 @@ impl Shapes {
                 c[0],
                 c[1],
                 c[2],
-                c[3],
+                f32::from_bits(
+                    light_ways
+                        .and_then(|w| w.get(index))
+                        .copied()
+                        .unwrap_or_else(|| light_way_bits([0.0; 3])),
+                ),
                 f[0],
                 f[1],
                 f[2],
@@ -1688,6 +1694,14 @@ impl Shapes {
 fn slope_bits(normal: [f32; 3]) -> u32 {
     let half = |c: f32| u32::from((c.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16);
     half(normal[0]) | (half(normal[1]) << 16)
+}
+
+/// The way the strongest of a probe's light comes from (Bevy's space), its
+/// length how much of the light comes that way (0 to 1), as three 10-bit
+/// numbers from -1 to 1, as the grass's `light_way_of` reads them.
+pub fn light_way_bits(way: [f32; 3]) -> u32 {
+    let tenth = |c: f32| (((c.clamp(-1.0, 1.0) * 0.5 + 0.5) * 1023.0).round() as u32) & 1023;
+    tenth(way[0]) | (tenth(way[1]) << 10) | (tenth(way[2]) << 20)
 }
 
 /// How much of the way a prototype's new art is turned toward the area's
