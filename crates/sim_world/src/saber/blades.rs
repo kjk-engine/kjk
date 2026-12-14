@@ -411,7 +411,7 @@ pub fn slots_with_rules(
     }
 }
 
-/// Wraps an angle in degrees into `(-180, 180]`.
+/// Wraps an angle in degrees into `(-180, 180]` by whole turns.
 #[inline]
 pub fn normalize_180(angle: f32) -> f32 {
     let mut angle = angle;

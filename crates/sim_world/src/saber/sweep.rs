@@ -444,3 +444,9 @@ pub struct Delivery {
     pub direction: Vec3,
     pub cadence_ms: u32,
 }
+
+/// The horizontal yaw from `from` to `to` in degrees within `(-180, 180]`.
+#[inline]
+pub fn yaw_to(from: Vec3, to: Vec3) -> f32 {
+    super::blades::normalize_180(crate::math::atan2_deg(to[1] - from[1], to[0] - from[0]))
+}

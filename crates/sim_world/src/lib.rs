@@ -57,8 +57,8 @@ pub use world::{
     SceneStrikes, SeatActions, SeatInputs, ShootableMines, Sides, SpellAt, SpellCast, SpellsAt,
     Targets, acting_body, attackable, bashable_objects, body, body_with, bulk_of, faction_of,
     in_party, keyed_by, object_bodies, object_bulk, object_middle, personal_space_of,
-    placeable_bodies, played, sheet_of, shootable_mine_bodies_with_rules, shot_targets, side_of,
-    trap_shootable, trap_shot_box, trap_shot_box_with_rules,
+    placeable_bodies, played, round_of, sheet_of, shootable_mine_bodies_with_rules, shot_targets,
+    side_of, trap_shootable, trap_shot_box, trap_shot_box_with_rules,
 };
 
 pub(crate) fn write_fixed<T>(

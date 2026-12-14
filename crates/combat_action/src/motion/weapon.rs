@@ -404,7 +404,7 @@ impl Step<'_, '_> {
                 TORSO_RAISEWEAP1,
                 play_flags::OVER_ANY,
             );
-            sim_world::combat::fighter::raise_weapon_pair(
+            sim_world::combat::weapons::pair_raise(
                 arms.fighter,
                 self.rules.weapons_in_hand.change.raise_ms,
             );
@@ -719,7 +719,7 @@ impl Step<'_, '_> {
         let chain = fighter.saber.chain ^ 1;
         let table = self.animator.table;
         let (length, hit) =
-            sim_world::combat::blows::punch_timing_of(fighter.fists, chain, table, self.rules);
+            sim_world::combat::strikes::punch_timing_of(fighter.fists, chain, table, self.rules);
         let hit = i64::from(hit);
         let end = i64::from(length) + i64::from(self.rules.duel.kicks.spin_window_ms);
         let since = self.time_ms as i64 - fighter.punched_at as i64;
@@ -779,7 +779,7 @@ impl Step<'_, '_> {
         self.ps.velocity[1] = 0.0;
         arms.fighter.weapon_wait_ms = self.ps.torso.timer;
         // The movement key held now picks the finisher if none is held as
-        // the grab reaches (`world::grapples::finisher`).
+        // the grab reaches (`combat_action::grapples::finisher`).
         arms.fighter.grab_pick =
             sim_world::combat::grab::keyed_finisher(self.cmd.forward, self.cmd.right).unwrap_or(0);
         if arms.rules.block_points() {
