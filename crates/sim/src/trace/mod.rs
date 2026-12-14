@@ -46,9 +46,10 @@ pub mod style_probes;
 use std::path::{Path, PathBuf};
 
 pub use diff::{Divergence, diff};
-pub use scenario::Scenario;
-
-use record::Trace;
+pub use movement::{Gen, blocked_all};
+pub use record::{Record, Trace};
+pub use scenario::{Scenario, int};
+pub use sim_core::wire::{ByteReader, Writer};
 
 /// The packages a trace drives, and what each covers.
 pub const PACKAGES: &[(&str, &str)] = &[
@@ -101,18 +102,21 @@ pub struct Summary {
     pub steps: u64,
 }
 
+/// Loads every scenario from `paths` (folders expanded by file name).
+pub fn load_scenarios(paths: &[PathBuf]) -> Result<Vec<Scenario>, String> {
+    let mut all = Vec::new();
+    for path in expand(paths)? {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        all.extend(scenario::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?);
+    }
+    Ok(all)
+}
+
 /// The scenarios `source` names for `pkg`.
 pub fn scenarios(pkg: &str, source: &Source, options: &Options) -> Result<Vec<Scenario>, String> {
     match source {
-        Source::Files(paths) => {
-            let mut all = Vec::new();
-            for path in expand(paths)? {
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                all.extend(scenario::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?);
-            }
-            Ok(all)
-        }
+        Source::Files(paths) => load_scenarios(paths),
         Source::Random => {
             let mut all = Vec::new();
             for seed in options.seed..options.seed + options.seeds.max(1) {
@@ -120,7 +124,6 @@ pub fn scenarios(pkg: &str, source: &Source, options: &Options) -> Result<Vec<Sc
                     "m1" => movement::random(seed, options.n, false),
                     "m3" => movement::random(seed, options.n, true),
                     "m2" => moves::random(seed, options.n),
-                    "m4" => rules::random_m4(seed, options.n),
                     "m5" => rules::random_m5(seed, options.n),
                     "m6" => duels::random(seed, options.n),
                     _ => return Err(unknown(pkg)),
@@ -148,7 +151,7 @@ pub fn run(pkg: &str, source: &Source, options: &Options, out: &Path) -> Result<
         let steps = match pkg {
             "m1" | "m3" => movement::run(scenario, &mut trace),
             "m2" => moves::run(scenario, &mut trace),
-            "m4" | "m5" => rules::run(scenario, &mut trace),
+            "m5" => rules::run(scenario, &mut trace),
             "m6" => duels::run(scenario, &mut trace),
             _ => Err(unknown(pkg)),
         }

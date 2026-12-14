@@ -234,19 +234,19 @@ crates/sim_world/src/saber/blades.rs SINGLE  # an index into SABERS
 crates/sim_world/src/saber/blades.rs STAFF  # an index into SABERS
 crates/sim_world/src/saber/rules.rs ALL  # every saber rules value in number order, a list (an enum's values)
 crates/sim_world/src/saber/grace.rs HELD  # a buffer size: the held hits' slots, in the snapshot
-crates/sim/src/combat/saber/lock.rs ENDS  # a table of the five ends of a new lock block, in list order (an enum's values)
-crates/sim/src/combat/saber/lock.rs KINDS  # a table of the lock kinds (an enum's values)
-crates/sim/src/combat/saber/lock.rs NEVER_PLAYED  # a table of animation ids
-crates/sim/src/combat/saber/lock.rs PAIRS  # a table of the class pairs in the new locks' block order (the animation list's layout)
-crates/sim/src/combat/saber/lock.rs RISING  # a table of animation ids: the locks whose frame climbs to win (game facts)
-crates/sim/src/combat/saber/lock.rs SWING_RULES  # a table of the four swing rules that pick a lock (game facts: animations and kinds)
+crates/combat_action/src/sabers/lock.rs ENDS  # a table of the five ends of a new lock block, in list order (an enum's values)
+crates/combat_action/src/sabers/lock.rs KINDS  # a table of the lock kinds (an enum's values)
+crates/combat_action/src/sabers/lock.rs NEVER_PLAYED  # a table of animation ids
+crates/combat_action/src/sabers/lock.rs PAIRS  # a table of the class pairs in the new locks' block order (the animation list's layout)
+crates/combat_action/src/sabers/lock.rs RISING  # a table of animation ids: the locks whose frame climbs to win (game facts)
+crates/combat_action/src/sabers/lock.rs SWING_RULES  # a table of the four swing rules that pick a lock (game facts: animations and kinds)
 crates/sim_world/src/saber/look.rs PITCH  # an axis index
 crates/sim_world/src/saber/look.rs ROLL  # an axis index
 crates/sim_world/src/saber/look.rs YAW  # an axis index
 crates/sim_world/src/saber/duel.rs PART_MS  # the length of a part of the camera turn, which is one step at the sim's rate (rate::TICK_HZ)
-crates/sim/src/combat/saber/duel/exchange.rs NO_ODDS  # the blank a side whose swing no rule weighs carries, not a chance the game plays by
-crates/sim/src/combat/saber/duel/exchange.rs PLAIN_BLOCK_COST  # a unit: the factor of 1000 thousandths that leaves a block's cost as it is
-crates/sim_world/src/saber/defence.rs EDGE_SLACK  # the rounding a bolt exactly on an arc's edge may fall short by, not a rule the game plays by
+crates/combat_action/src/sabers/exchange.rs NO_ODDS  # the blank a side whose swing no rule weighs carries, not a chance the game plays by
+crates/sim_world/src/saber/duel.rs PLAIN_BLOCK_COST  # a unit: the factor of 1000 thousandths that leaves a block's cost as it is
+crates/combat_action/src/sabers/defence.rs EDGE_SLACK  # the rounding a bolt exactly on an arc's edge may fall short by, not a rule the game plays by
 crates/sim_world/src/saber/mod.rs REFLEX  # a save's index
 crates/sim_world/src/saber/moves.rs ALL  # a table of the quadrants (an enum's values)
 crates/sim_world/src/saber/moves.rs BROKEN_PARRY_AT  # the quadrants of the broken parries, in move order (the table's enumeration)
@@ -816,7 +816,7 @@ crates/sim_world/src/world.rs PLACEABLE_BODY  # derived from sim::target's pick 
 crates/sim/src/world/powers.rs HELD  # the held powers' list, no number
 crates/sim/src/world/remains.rs BACKPACK  # placeables.2da row
 crates/sim_world/src/step.rs SABER  # a bit flag on a saber's entity number in bolt traces
-crates/sim/src/world/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
+crates/combat_action/src/sabers.rs VIEW_REACH  # a geometric reach, longer than any throw's; not a game number
 crates/sim_world/src/notice.rs ENDING_MOVIES  # TSL's ending movies' names (the executable's own)
 crates/sim/src/world/remote/kit.rs HEALED_VISUAL  # a visualeffects.2da row
 crates/sim/src/world/remote/kit.rs REVIVED_VISUAL  # a visualeffects.2da row
@@ -864,10 +864,10 @@ crates/sim/src/combat/saber/duel.rs OLD_DECAY_AFTER  # a format's layout: which 
 crates/sim/src/combat/saber/duel.rs OLD_FORCE_AFTER  # a format's layout: where the retired Force refill timers stood before Force regeneration left the duel bar
 crates/sim/src/world/minds.rs MEDITATE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/minds.rs CHOICE_SALT  # a dice salt (a hash constant), no number the game plays by
-crates/sim/src/world/sabers/duel.rs ASIDE  # a table of moves (game facts: the knockaways)
-crates/sim/src/world/sabers/duel.rs BOUNCES  # a table of moves (game facts: an attack's bounces)
-crates/sim/src/world/sabers/duel.rs STAGGERS  # a table of moves (game facts: the heavy staggers)
-crates/sim/src/world/sabers/duel.rs STUMBLES  # a table of animation ids (the stumbles)
+crates/combat_action/src/sabers/duel.rs ASIDE  # a table of moves (game facts: the knockaways)
+crates/combat_action/src/sabers/duel.rs BOUNCES  # a table of moves (game facts: an attack's bounces)
+crates/combat_action/src/sabers/duel.rs STAGGERS  # a table of moves (game facts: the heavy staggers)
+crates/combat_action/src/sabers/duel.rs STUMBLES  # a table of animation ids (the stumbles)
 crates/sim_world/src/saber/duel.rs LAST_HEALTH  # a unit: one hit point, in the hundredths health is kept in
 crates/sim_world/src/skeleton/stance.rs GAITS  # a table of animation names (a lit blade's runs and backward walks)
 crates/sim_world/src/skeleton/stance.rs JA_PARRY  # the played-sequence number of JA's first parry

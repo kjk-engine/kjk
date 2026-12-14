@@ -298,6 +298,7 @@ dependencies = [
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_rtwp_hud",
  "glam 0.33.11",
  "launcher",
  "level_data",
@@ -3779,7 +3780,6 @@ dependencies = [
  "blake3",
  "collision",
  "collision_odyssey",
- "combat_rtwp_types",
  "commands",
  "console",
  "dlss_wgpu",
@@ -3822,6 +3822,23 @@ dependencies = [
  "windows-sys 0.61.2",
  "winit",
  "zip",
+]
+
+[[package]]
+name = "game_rtwp_hud"
+version = "0.0.0"
+dependencies = [
+ "bevy",
+ "combat_rtwp_types",
+ "console",
+ "game",
+ "golden",
+ "mod_abi",
+ "record",
+ "serde_json",
+ "session",
+ "sim",
+ "ui",
 ]
 
 [[package]]
@@ -4630,6 +4647,7 @@ dependencies = [
  "fmt_ja",
  "fmt_odyssey",
  "game",
+ "game_rtwp_hud",
  "golden",
  "image",
  "level_data",

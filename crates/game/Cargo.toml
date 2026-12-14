@@ -34,7 +34,6 @@ asset_odyssey.workspace = true
 asset_ja.workspace = true
 map_build.workspace = true
 blake3.workspace = true
-combat_rtwp_types = { workspace = true, optional = true }
 commands.workspace = true
 console.workspace = true
 golden.workspace = true
@@ -106,8 +105,6 @@ windows = { version = "0.62", default-features = false, features = [
 ] }
 
 [features]
-# Built-in Classic KOTOR combat HUD and typed actions (`crates/game/src/rtwp/`).
-combat-rtwp = ["dep:combat_rtwp_types"]
 # WASM mods (`session/wasm-mods`, `wasm_host`, docs/WASM.md): the only way
 # Wasmtime enters the game's build. `launcher` turns it on by default and
 # for the players' build. Without it the game refuses a profile with a WASM

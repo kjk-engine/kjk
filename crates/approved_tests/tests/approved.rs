@@ -5013,6 +5013,7 @@ fn stealth_spot() {
 /// all the same; two runs end the same. The sim alone.
 #[test]
 fn beast_strikes() {
+    approved_tests::init_stage_plugins();
     probed("strike", &sim::strikes::probes(), 8);
 }
 
@@ -5027,6 +5028,7 @@ fn beast_strikes() {
 /// runs end the same. The sim alone.
 #[test]
 fn fight_through_a_hold() {
+    approved_tests::init_stage_plugins();
     probed("hold", &sim::strikes::hold_probes(), 3);
 }
 
@@ -5037,6 +5039,7 @@ fn fight_through_a_hold() {
 /// the snapshot; two runs end the same. The sim alone.
 #[test]
 fn fists_brawl() {
+    approved_tests::init_stage_plugins();
     probed("fists", &sim::strikes::fist_probes(), 7);
 }
 
@@ -5049,6 +5052,7 @@ fn fists_brawl() {
 /// alone.
 #[test]
 fn baton_swings() {
+    approved_tests::init_stage_plugins();
     probed("baton", &sim::strikes::baton_probes(), 7);
 }
 
@@ -5060,6 +5064,7 @@ fn baton_swings() {
 /// The sim alone. (proposed and approved 2026-11-12)
 #[test]
 fn blows_on_a_bystander() {
+    approved_tests::init_stage_plugins();
     probed("bystander", &sim::strikes::bystander_probes(), 3);
 }
 
@@ -5073,6 +5078,7 @@ fn blows_on_a_bystander() {
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
+    approved_tests::init_stage_plugins();
     probed("sheath", &sim::strikes::sheath_probes(), 12);
 }
 
@@ -5277,7 +5283,10 @@ fn armour_bars_powers() {
 /// 2026-11-17, awaiting approval).
 #[test]
 fn duel_rules() {
-    probed("duel rules", &sim::trace::duel_probes::probes(), 71);
+    approved_tests::init_stage_plugins();
+    let mut checks = sim::trace::duel_probes::probes();
+    checks.extend(combat_action::sabers::probes::duel_probes());
+    probed("duel rules", &checks, 71);
 }
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
@@ -5400,6 +5409,7 @@ fn companion_choices() {
 /// weapon only casts nothing. (proposed 2026-11-19, awaiting approval)
 #[test]
 fn enemy_choices() {
+    approved_tests::init_stage_plugins();
     probed("enemy choices", &sim::enemy_choice_probes::probes(), 9);
 }
 
@@ -6155,6 +6165,7 @@ fn power_registry() {
 /// `--features rig`. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn saber_styles() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("saber_styles skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
@@ -6542,6 +6553,7 @@ fn force_deflection_turns_bolts() {
 /// (proposed 2026-11-17, awaiting the owner's approval).
 #[test]
 fn kick_balance() {
+    approved_tests::init_stage_plugins();
     probed("kick", &sim::trace::duel_probes::kick_probes(), 4);
 }
 
@@ -6550,6 +6562,7 @@ fn kick_balance() {
 /// (changed 2026-11-19, awaiting approval).
 #[test]
 fn unmanned_party_fights() {
+    approved_tests::init_stage_plugins();
     probed("party fights", &sim::party_fights_probes::probes(), 7);
 }
 
@@ -10110,6 +10123,7 @@ fn stance_sets_sim() {
     approved_tests::init_stage_plugins();
     let failed: Vec<String> = sim::trace::stance_probes::probes()
         .into_iter()
+        .chain(combat_action::sabers::probes::stance_probes())
         .filter_map(|(name, found)| found.err().map(|why| format!("{name}: {why}")))
         .collect();
     assert!(failed.is_empty(), "{failed:#?}");
@@ -12164,6 +12178,7 @@ fn door_zero_open_ms_does_not_block() {
 
 #[test]
 fn dual_wield_baton_hits() {
+    approved_tests::init_stage_plugins();
     probed(
         "dual wield baton hits",
         &sim::strikes::dual_wield_baton_probes(),
@@ -13235,11 +13250,12 @@ fn borrowed_clip_rigid_mesh_compatibility() {
 /// directional side-switch guard delay.
 #[test]
 fn saber_combat_overhaul() {
+    approved_tests::init_stage_plugins();
+    use combat_action::sabers::clash::{self, Fencer};
+    use combat_action::sabers::defence;
+    use combat_action::sabers::duel_rules::blade_in_front;
+    use combat_action::sabers::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
     use sim::combat::pace::{self, Tier};
-    use sim::combat::saber::clash::{self, Fencer};
-    use sim::combat::saber::defence;
-    use sim::combat::saber::duel::blade_in_front;
-    use sim::combat::saber::duel::exchange::{self, Guard, PLAIN_BLOCK_COST, Side, Took};
     use sim::combat::saber::{Blocked, Kit, Move, SaberState, Style};
     use sim::motion::MotionState;
     use sim::rng::SimRng;

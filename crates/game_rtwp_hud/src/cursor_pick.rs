@@ -49,7 +49,7 @@ fn hostile_icon(tsl: bool) -> &'static str {
 
 /// Picks what lies under the cursor and resolves the cursor texture for this
 /// frame. Returns the range-filtered [`Pointer`], the raw world pick (for
-/// [`crate::view_mods::ModCursor`]), whether the pointer is over the 3D world,
+/// [`kjk_game::hud_api::ModCursor`]), whether the pointer is over the 3D world,
 /// and the cursor texture name.
 pub fn update(
     input: &ClassicFrameInput<'_>,

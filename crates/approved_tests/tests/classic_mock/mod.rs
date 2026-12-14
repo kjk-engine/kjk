@@ -55,7 +55,7 @@ pub const TAG_USE_FEAT: u16 = 10;
 pub const TAG_MINE_SIGHTED: u16 = 11;
 
 pub fn ui_data_dir() -> PathBuf {
-    approved_tests::workspace().join("crates/game/src/rtwp/ui_data")
+    approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data")
 }
 
 pub struct SimGuest(pub ClassicMode);

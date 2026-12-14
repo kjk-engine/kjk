@@ -188,6 +188,10 @@ stages! {
     ModMirror => ("story.mod_mirror", ScriptAndStory, true),
 }
 
+/// Opening animations and spacing for a scripted saber lock in probes.
+#[cfg(feature = "probes")]
+pub type LockOpening = ((crate::motion::Anim, f32), (crate::motion::Anim, f32), f32);
+
 impl Stage {
     /// The stage whose ID is `id`, or `None` when no stage has that ID.
     #[inline]
@@ -251,6 +255,34 @@ pub trait StagePlugin: Send + Sync {
         _book: &::rules::RuleBook,
     ) -> bool {
         false
+    }
+
+    /// Computes predicted client-side blade sweep cuts for contact sparks.
+    #[allow(clippy::too_many_arguments)]
+    fn seen_cuts(
+        &self,
+        _anims: &crate::motion::AnimTable,
+        _ps: &crate::motion::MotionState,
+        _sheet: &crate::combat::Sheet,
+        _before: &crate::combat::Fighter,
+        _now: &crate::combat::Fighter,
+        _now_ms: u64,
+        _bodies: &[collision::Body],
+        _walled: &dyn Fn(f32, crate::math::Vec3, crate::math::Vec3) -> bool,
+        _book: &::rules::RuleBook,
+    ) -> Vec<(sim_core::SimId, crate::math::Vec3, crate::math::Vec3)> {
+        Vec::new()
+    }
+
+    /// Computes the opening animations and spacing for a scripted saber lock in probes.
+    #[cfg(feature = "probes")]
+    fn lock_opening(
+        &self,
+        _kind: u8,
+        _att: crate::saber::Style,
+        _def: crate::saber::Style,
+    ) -> Option<LockOpening> {
+        None
     }
 
     /// Runs cleanup on `world` when a combat mode switches on or off.

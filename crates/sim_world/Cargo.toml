@@ -15,5 +15,8 @@ combat_rules.workspace = true
 rules.workspace = true
 sim_core.workspace = true
 
+[features]
+probes = []
+
 [lints]
 workspace = true

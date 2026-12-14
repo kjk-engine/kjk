@@ -1287,6 +1287,7 @@ fn wardroid_torso_cross_section_if_installed() {
 /// pass never double-hits.
 #[test]
 fn saber_sweep_early_lethal_delivers_mid_swing_without_double_hit() {
+    use combat_action::sabers::sweep::SwingActionExt as _;
     use sim::SimId;
     use sim::combat::saber::Move;
     use sim::combat::saber::sweep::Swing;

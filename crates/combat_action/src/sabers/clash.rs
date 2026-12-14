@@ -6,13 +6,14 @@
 //! deflection), the game's whole-number roll every saber rule rolls
 //! with, and whether a beaten fighter loses the saber from its hand.
 
-use crate::math::Vec3;
-use crate::motion::{Anim, MotionState};
-use crate::rng::SimRng;
+use sim_core::rng::SimRng;
+use sim_world::math::Vec3;
+use sim_world::motion::{Anim, MotionState};
 
-use super::moves::{self, Quad};
+use super::defence;
 use super::power::{self, deflecting};
-use super::{Blocked, Move, SaberState, Style, defence};
+use sim_world::saber::moves::{self, Quad};
+use sim_world::saber::{Blocked, Move, SaberState, Style};
 
 /// One side of a clash, as the tree reads and writes it.
 #[derive(Debug, Clone, Copy)]
@@ -209,7 +210,7 @@ fn half_up(steps: i32) -> i32 {
 /// groups (including appended Desann and Tavion groups).
 pub fn attack_anim(torso: Anim, base: Anim) -> bool {
     let delta = i32::from(base.index()) - i32::from(Anim::BOTH_A1_T__B_.index());
-    super::Style::ALL
+    Style::ALL
         .into_iter()
         .any(|style| torso == style.anim_base().offset(delta))
 }
