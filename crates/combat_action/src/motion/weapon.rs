@@ -121,7 +121,8 @@ impl Step<'_, '_> {
             // top of the hop comes as both legs stretch out. A split kick
             // with a weapon stays on the ground, as Jedi Academy's does.
             if legs.anim == BOTH_A7_KICK_RL && bare && self.ps.ground.is_some() {
-                let pct = sim_world::saber::split_pct(self.animator.table, legs.timer, self.rules);
+                let pct =
+                    crate::sabers::kick::split_pct(self.animator.table, legs.timer, self.rules);
                 let start = self.rules.duel.kicks.split_window_pct[0];
                 let hop_at = (start * 3 / 4).max(1);
                 if pct >= hop_at && pct < start {
@@ -810,7 +811,7 @@ impl Step<'_, '_> {
     pub(super) fn power_throw(&self, arms: &Arms) -> bool {
         arms.kit.blade(arms.fighter.hand).is_some_and(|b| b.saber)
             && arms.kit.throw.is_some_and(|known| {
-                sim_world::saber::throw::by_power(self.cmd) && self.cmd.force == known.row
+                crate::sabers::throw::by_power(self.cmd) && self.cmd.force == known.row
             })
     }
 

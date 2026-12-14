@@ -41,6 +41,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
+use combat_action::sabers::sweep::SwingActionExt as _;
 use sim::combat::damage::{self};
 use sim::combat::fighter::{Event, Location, Outcome};
 use sim::combat::saber::{Kit, Move, Style, blades, throw::Flight};

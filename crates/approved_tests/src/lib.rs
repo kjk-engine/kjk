@@ -460,7 +460,7 @@ pub fn module_source(
 #[cfg(feature = "rig")]
 type MockProjector = Box<dyn Fn([f32; 3]) -> Option<mod_abi::view::ViewScreenPoint>>;
 
-/// Configurable mock implementation of [`kjk_game::rtwp::ClassicFrameHost`] for
+/// Configurable mock implementation of [`game_rtwp_hud::ClassicFrameHost`] for
 /// approved tests that exercise the native Classic HUD cursor, reticles and
 /// gamepad controls.
 #[cfg(feature = "rig")]
@@ -490,7 +490,7 @@ impl MockClassicHost {
 }
 
 #[cfg(feature = "rig")]
-impl kjk_game::rtwp::ClassicFrameHost for MockClassicHost {
+impl game_rtwp_hud::ClassicFrameHost for MockClassicHost {
     fn entity(&self, id: u32) -> Option<mod_abi::view::ViewEntity> {
         self.entities.iter().find(|e| e.id == id).copied()
     }

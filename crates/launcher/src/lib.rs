@@ -106,6 +106,8 @@ mod saber_styles_probes;
 mod sample_mods;
 #[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod trace_m4;
 
 // The verbs that check and measure rather than play (`verbs`), and what
 // only they use.
@@ -2076,6 +2078,15 @@ fn play_with_context(
     };
     let restart_profile = profile.as_ref().map(|(path, _)| path.clone());
     let restart_bake = bake.clone();
+    #[cfg(feature = "combat-rtwp")]
+    let plugins: Option<runtime::AddPlugins> =
+        matches!(&scene, runtime::Scene::Empty | runtime::Scene::Launch(_)).then(|| {
+            Box::new(|app: &mut bevy::prelude::App| {
+                app.add_plugins(game_rtwp_hud::RtwpPlugin);
+            }) as runtime::AddPlugins
+        });
+    #[cfg(not(feature = "combat-rtwp"))]
+    let plugins: Option<runtime::AddPlugins> = None;
     let options = runtime::RunOptions {
         commands,
         script: script.to_string(),
@@ -2083,7 +2094,7 @@ fn play_with_context(
         size,
         games: Box::new(|| games_manifest(&discover())),
         scene,
-        plugins: None,
+        plugins,
         asks_before_closing: false,
         tool_window: None,
         sound: false,

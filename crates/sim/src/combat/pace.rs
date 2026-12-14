@@ -17,7 +17,6 @@ use crate::combat::saber::duel::standing::may_start_special_with_rules;
 use crate::combat::saber::{Move, Style};
 use crate::math::{self, Vec3};
 use crate::motion::HALF_WIDTH;
-use crate::rng::SimRng;
 use crate::snapshot::SimId;
 use crate::wire::{DecodeError, Reader, Writer};
 
@@ -321,68 +320,10 @@ pub fn rest_ms_with_rules(tier: Tier, dice: &mut Dice, book: &rules::RuleBook) -
     dice.ms(low, high)
 }
 
-/// How long a creature of `tier` takes to raise its guard against a swing
-/// that began (ms): a boss takes half the usual time one time in
-/// `ai.duelling.tiers.boss_quick_one_in`.
-pub fn guard_delay_ms(tier: Tier, rng: &mut SimRng) -> u64 {
-    guard_delay_ms_with_rules(tier, rng, &rules::DEFAULTS)
-}
-
-/// [`guard_delay_ms`] reading a live [`rules::RuleBook`].
-pub fn guard_delay_ms_with_rules(tier: Tier, rng: &mut SimRng, book: &rules::RuleBook) -> u64 {
-    let guard_delay = &book.ai.duelling.tiers.guard_delay_ms;
-    let [low, high] = match tier {
-        Tier::Ordinary => guard_delay.ordinary,
-        Tier::Skilled => guard_delay.skilled,
-        Tier::Boss => {
-            let usual = guard_delay.boss;
-            let quick = rng.below(book.ai.duelling.tiers.boss_quick_one_in as u32) == 0;
-            return if quick { usual / 2 } else { usual };
-        }
-    };
-    low + u64::from(rng.below((high - low + 1) as u32))
-}
-
-/// How long a creature of `tier` cannot block after it is hit (ms).
-pub fn hit_lock_ms(tier: Tier) -> u64 {
-    hit_lock_ms_with_rules(tier, &rules::DEFAULTS)
-}
-
-/// [`hit_lock_ms`] reading a live [`rules::RuleBook`].
-pub fn hit_lock_ms_with_rules(tier: Tier, book: &rules::RuleBook) -> u64 {
-    book.ai.duelling.tiers.hit_lock_ms[tier as usize]
-}
-
-/// Extra guard delay (ms) added when a creature of `tier` just parried a swing
-/// on one side and faces a follow-up from a different side within
-/// `ai.duelling.tiers.switch_window_ms`.
-pub fn side_switch_ms(tier: Tier) -> u64 {
-    side_switch_ms_with_rules(tier, &rules::DEFAULTS)
-}
-
-/// [`side_switch_ms`] reading a live [`rules::RuleBook`].
-pub fn side_switch_ms_with_rules(tier: Tier, book: &rules::RuleBook) -> u64 {
-    book.ai.duelling.tiers.side_switch_ms[tier as usize]
-}
-
-/// Whether a creature's guard is down: it was hit `hit_ms` ago and its tier's
-/// lockout (`hit_lock_ms`) is not over, or the swing it faces began `swing`'s
-/// first number ago (ms) and its second, the delay (`guard_delay_ms`), has not
-/// passed. `None` is no hit and no swing.
-pub fn guard_is_down(tier: Tier, hit_ms: Option<u64>, swing: Option<(u64, u64)>) -> bool {
-    guard_is_down_with_rules(tier, hit_ms, swing, &rules::DEFAULTS)
-}
-
-/// [`guard_is_down`] reading a live [`rules::RuleBook`].
-pub fn guard_is_down_with_rules(
-    tier: Tier,
-    hit_ms: Option<u64>,
-    swing: Option<(u64, u64)>,
-    book: &rules::RuleBook,
-) -> bool {
-    hit_ms.is_some_and(|ms| ms < hit_lock_ms_with_rules(tier, book))
-        || swing.is_some_and(|(ms, delay)| ms < delay)
-}
+pub use sim_world::combat::pace::{
+    guard_delay_ms, guard_delay_ms_with_rules, guard_is_down, guard_is_down_with_rules,
+    hit_lock_ms, hit_lock_ms_with_rules, side_switch_ms, side_switch_ms_with_rules,
+};
 
 trait SpecialPriv {
     fn cost(self, sight: &Sight) -> Option<i32>;

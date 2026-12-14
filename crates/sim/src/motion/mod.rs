@@ -33,10 +33,9 @@ pub use anim::{
     is_saber_swing_anim,
 };
 use anim::{Animator, Parts, play_flags};
-pub(crate) use anim::{is_knockdown, is_leap, is_special_move, is_spin, roll_playing};
+pub(crate) use anim::{is_knockdown, roll_playing};
 #[cfg(feature = "probes")]
 pub(crate) use sim_world::motion::move_speed;
-pub(crate) use sim_world::motion::play_speed_with_rules;
 pub use sim_world::motion::{Arms, Other, gun_ready, gun_shot, shrugs_off_pain, tumbles};
 
 pub use collision::UNIT;

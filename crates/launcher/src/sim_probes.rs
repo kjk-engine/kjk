@@ -168,15 +168,15 @@ const GROUPS: &[Group] = &[
     ("regeneration", sim::regen_probes::probes),
     ("force points", sim::force_points_probes::probes),
     ("min1hp damaged", sim::held_probes::probes),
-    ("duel rules", sim::trace::duel_probes::probes),
+    ("duel rules", duel_rules_probes),
     ("grab", combat_action::grapples::grab_probes),
     ("grapples", sim::trace::grapple_probes::probes),
     ("grapple contacts", kjk_game::grapple_view::probes),
-    ("duelling", sim::trace::duelling_probes::probes),
+    ("duelling", duelling_probes),
     ("targeted", sim::trace::duelling_probes::targeted::probes),
     ("deflection", sim::trace::deflection_probes::probes),
     ("saber falls", sim::trace::saber_fall_probes::probes),
-    ("stance sets", sim::trace::stance_probes::probes),
+    ("stance sets", stance_sets_probes),
     ("weapon sets", sim::weapon_set_probes::probes),
     ("aim", sim::aim_probes::probes),
     ("bloom", bloom_probes),
@@ -484,5 +484,23 @@ pub fn probes(only: Option<&str>) -> ExitCode {
 fn bloom_probes() -> sim::probe::Checks {
     let mut checks = combat_action::fire::bloom_probes::probes();
     checks.extend(sim::combat::bloom_probes::probes());
+    checks
+}
+
+fn duel_rules_probes() -> sim::probe::Checks {
+    let mut checks = sim::trace::duel_probes::probes();
+    checks.extend(combat_action::sabers::probes::duel_probes());
+    checks
+}
+
+fn duelling_probes() -> sim::probe::Checks {
+    let mut checks = sim::trace::duelling_probes::probes();
+    checks.extend(combat_action::sabers::probes::duelling_probes());
+    checks
+}
+
+fn stance_sets_probes() -> sim::probe::Checks {
+    let mut checks = sim::trace::stance_probes::probes();
+    checks.extend(combat_action::sabers::probes::stance_probes());
     checks
 }

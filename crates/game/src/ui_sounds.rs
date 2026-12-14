@@ -123,6 +123,10 @@ pub fn cue(presented: &Presented, resref: &str) -> Cue {
     }
 }
 
+/// System set containing the system that drains [`Heard`] and plays GUI sounds.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UiSoundsPlayed;
+
 pub struct UiSoundsPlugin;
 
 impl Plugin for UiSoundsPlugin {
@@ -131,7 +135,9 @@ impl Plugin for UiSoundsPlugin {
             Update,
             (
                 skills,
-                (level_up, screens).chain().after(crate::ui_view::Stepped),
+                (level_up, screens.in_set(UiSoundsPlayed))
+                    .chain()
+                    .after(crate::ui_view::Stepped),
             ),
         );
     }
