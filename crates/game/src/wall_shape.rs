@@ -222,7 +222,10 @@ impl AreaShape {
         // level with a camera at their height.
         let z = p.z + DIP[0] * p.x + DIP[1] * p.y;
         let wander = 0.8 * (fbm(p / (2.5 * s.size) + Vec3::splat(17.3), 3) - 0.5);
-        let bed = z / s.layer + 0.5 * (value(Vec3::new(z / (1.7 * s.layer), 3.7, 9.1)) - 0.5) + wander;
+        // At each vertical joint the beds step up or down by up to 15 cm, so
+        // a ledge does not run on as one line from block to block.
+        let shift = 0.3 * (blocks(p, -1000.0) - 0.5) / s.layer;
+        let bed = z / s.layer + 0.5 * (value(Vec3::new(z / (1.7 * s.layer), 3.7, 9.1)) - 0.5) + wander + shift;
         let k = bed.floor();
         let t = bed - k;
         // Each layer recedes towards its top, and the next one stands out
