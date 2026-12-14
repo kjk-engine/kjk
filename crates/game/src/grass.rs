@@ -771,26 +771,48 @@ fn patch_mesh(tufts: &[Tuft], ground: &[[f32; 3]], colors: Option<&[[f32; 4]]>, 
     mesh
 }
 
-/// Each tuft's ground light: the self-illumination of the room's mesh drawn
-/// under it, where that mesh has no lightmap. Such a mesh of a room is lit
-/// by its self-illumination and the lights meant for static meshes
+/// Each tuft's ground light: the self-illumination of the mesh drawn under
+/// it, where that mesh has no lightmap. Such a mesh of a room is lit by its
+/// self-illumination and the lights meant for static meshes
 /// (`odyssey.wesl`), and the walkmesh the tufts grow on is often another
-/// mesh with none. A tuft over a lightmapped mesh, or over none within
-/// `GROUND_REACH_M`, keeps full light (1), as all of them did before.
+/// mesh with none. `drawn` are the meshes the floor is drawn with, the same
+/// that `ground_lightmap` reads: the room's own meshes can differ from them,
+/// and a tuft judged over another floor than its neighbour's took another
+/// light, which showed as blocks where their cards cross. A tuft over a
+/// lightmapped mesh, or over no mesh within `GROUND_REACH_M`, takes the
+/// light of the nearest tuft over a mesh with none, or full light when no
+/// tuft is. Where its patch lights it from the lightmap, the shader does
+/// not read this light; where it does not, the tuft is lit as its
+/// neighbours are, not at full light.
 pub fn ground_light(
     ir: &asset_odyssey::model::ModelIr,
+    drawn: &[asset_odyssey::model::MeshIr],
     origin: [f32; 3],
     tufts: &[Tuft],
 ) -> Vec<[f32; 3]> {
-    under_tufts(ir, &ir.meshes, origin, tufts)
+    let own: Vec<Option<[f32; 3]>> = under_tufts(ir, drawn, origin, tufts)
         .into_iter()
         .map(|under| {
-            under
-                .and_then(|under| {
-                    let mesh = &ir.meshes[under.mesh];
-                    mesh.lightmap.is_none().then_some(mesh.self_illum)
-                })
-                .unwrap_or([1.0; 3])
+            under.and_then(|under| {
+                let mesh = &drawn[under.mesh];
+                mesh.lightmap.is_none().then_some(mesh.self_illum)
+            })
+        })
+        .collect();
+    let over: Vec<usize> = (0..tufts.len()).filter(|&i| own[i].is_some()).collect();
+    (0..tufts.len())
+        .map(|i| {
+            own[i].unwrap_or_else(|| {
+                let at = Vec3::from_array(tufts[i].position);
+                over.iter()
+                    .min_by(|&&a, &&b| {
+                        let da = at.distance_squared(Vec3::from_array(tufts[a].position));
+                        let db = at.distance_squared(Vec3::from_array(tufts[b].position));
+                        da.total_cmp(&db)
+                    })
+                    .and_then(|&nearest| own[nearest])
+                    .unwrap_or([1.0; 3])
+            })
         })
         .collect()
 }

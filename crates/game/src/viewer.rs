@@ -3522,7 +3522,6 @@ fn room_grass(
         return None;
     }
     let lightmap = faces.lightmap;
-    let ground = crate::grass::ground_light(ir, room.position, &tufts);
     // The meshes drawn under the grass, where the walkmesh has no lightmap:
     // the room's replacement (`replacement`), or the room's own when it has
     // none.
@@ -3535,6 +3534,8 @@ fn room_grass(
             .as_deref()
             .map_or(ir.meshes.as_slice(), |meshes| meshes.as_slice())
     });
+    let under = drawn.unwrap_or(ir.meshes.as_slice());
+    let ground = crate::grass::ground_light(ir, under, room.position, &tufts);
     let on_ground = |tufts: &mut [asset_odyssey::grass::Tuft]| {
         drawn
             .and_then(|drawn| crate::grass::ground_lightmap(ir, drawn, room.position, tufts))
@@ -3562,7 +3563,7 @@ fn room_grass(
             Vec::new()
         };
         BladeTufts {
-            ground: crate::grass::ground_light(ir, room.position, &blades),
+            ground: crate::grass::ground_light(ir, under, room.position, &blades),
             tufts: blades,
             fields: Vec::new(),
             layer,
