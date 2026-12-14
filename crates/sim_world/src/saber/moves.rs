@@ -779,10 +779,12 @@ impl Builder {
 static TABLE: LazyLock<Vec<MoveData>> = LazyLock::new(Builder::build);
 
 impl Move {
+    #[inline]
     pub fn index(self) -> u16 {
         self as u16
     }
 
+    #[inline]
     pub fn from_index(index: u16) -> Option<Move> {
         Move::ALL.get(usize::from(index)).copied()
     }
@@ -797,6 +799,7 @@ impl Move {
     }
 
     /// One of the seven swings' attacks.
+    #[inline]
     pub fn pure_attack(self) -> bool {
         self.within(ATTACKS, SPECIALS)
     }
@@ -812,27 +815,33 @@ impl Move {
         self.within(SPECIALS, STARTS)
     }
 
+    #[inline]
     pub fn kata(self) -> bool {
         self.within(DUAL_SPIN_PROTECT as usize, A3_SPECIAL as usize + 1)
     }
 
     /// A kata or a spin.
+    #[inline]
     pub fn winds_up(self) -> bool {
         self.kata() || matches!(self, SPINATTACK | SPINATTACK_DUAL | SPINATTACK_ALORA)
     }
 
+    #[inline]
     pub fn kick(self) -> bool {
         self.within(KICKS, AFTER_KICKS) || self == HILT_BASH
     }
 
+    #[inline]
     pub fn idle(self) -> bool {
         self.within(0, ATTACKS)
     }
 
+    #[inline]
     pub fn start(self) -> bool {
         self.within(STARTS, RETURNS)
     }
 
+    #[inline]
     pub fn ret(self) -> bool {
         self.within(RETURNS, TRANSITIONS)
     }
@@ -843,51 +852,61 @@ impl Move {
     }
 
     /// A start, a return or a transition.
+    #[inline]
     pub fn in_between(self) -> bool {
         self.within(STARTS, BOUNCES)
     }
 
     /// A bounce or a deflection, but not the bottom deflection (a game
     /// fact: it never counted as a bounce).
+    #[inline]
     pub fn bounce(self) -> bool {
         self.within(BOUNCES, D1_B_ as usize)
     }
 
     /// A broken attack or a broken parry.
+    #[inline]
     pub fn broken(self) -> bool {
         self.within(BROKEN_ATTACKS, KNOCKAWAYS)
     }
 
     /// Beaten, or knocked aside: no state to meet a blow in.
+    #[inline]
     pub fn reeling(self) -> bool {
         self.broken() || self.knockaway()
     }
 
+    #[inline]
     pub fn knockaway(self) -> bool {
         self.within(KNOCKAWAYS, PARRIES)
     }
 
+    #[inline]
     pub fn parry(self) -> bool {
         self.within(PARRIES, REFLECTS)
     }
 
+    #[inline]
     pub fn reflect(self) -> bool {
         self.within(REFLECTS, Move::ALL.len())
     }
 
     /// The attack a start leads into. Only for starts.
+    #[inline]
     pub fn attack_of_start(self) -> Move {
         debug_assert!(self.start(), "{} is not a start", self.name());
         nth(self as usize - STARTS + ATTACKS)
     }
 
     /// The start of a swing's attack. Only for the seven attacks.
+    #[inline]
     pub fn start_of_attack(self) -> Move {
         debug_assert!(self.pure_attack(), "{} is not a swing", self.name());
         nth(self as usize - ATTACKS + STARTS)
     }
 
     /// The return after a swing's attack. Only for the seven attacks.
+    #[inline]
     pub fn return_of_attack(self) -> Move {
         debug_assert!(self.pure_attack(), "{} is not a swing", self.name());
         nth(self as usize - ATTACKS + RETURNS)
@@ -898,6 +917,7 @@ impl Move {
 /// where it already is or to the bottom. From the bottom it moves as from
 /// the bottom right, except to the bottom right itself, which it reaches
 /// as from the bottom left.
+#[inline]
 pub fn transition(from: Quad, to: Quad) -> Option<Move> {
     if from == to || to == Quad::B {
         return None;
@@ -930,6 +950,7 @@ pub fn chain_angle(from: Move, to: Move) -> u16 {
 
 /// The attack a parry at a guard can turn into; none at the sides or the
 /// bottom.
+#[inline]
 pub fn attack_from_parry(quad: Quad) -> Option<Move> {
     GUARDS.contains(&quad).then(|| attack_from(quad))
 }

@@ -1409,12 +1409,16 @@ fn walks_off_an_open_edge() -> (&'static str, Result<String, String>) {
     (NAME, if off && !at_floor { Ok(detail) } else { Err(detail) })
 }
 
-/// The checks of where a `use` looks for one fallen (`note_fallen`), for
-/// `kjk sim probes --only "harness fallen"`: a creature lying dead, then
-/// taken with its remains to stand where it was (`Bag::at`), then its body
-/// moved 7 m as it fades and its corpse's entry gone (the remains made: a
-/// Sith thug on Korriban, shoved by the player, its medallion's remains left
-/// 5.7 m from where the harness last saw the body, the loot goal met as one
+// The checks of where a `use` looks for one fallen (`note_fallen`), for
+// `kjk sim probes --only "harness fallen"`: a creature lying dead, then
+// taken with its remains to stand where it was (`Bag::at`), then its body
+// moved 7 m as it fades and its corpse's entry gone (the remains made: a
+// Sith thug on Korriban, shoved by the player, its medallion's remains left
+// 5.7 m from where the harness last saw the body, the loot goal met as one
+// that left nothing). It is looked for where its remains stand, and a use
+// finding none holding anything is done only once it emptied them; one
+// taken without remains to come is done (Tatooine's dune Dark Jedi).
+
 /// A fight's quiet waits on a conversation with the party queued behind a
 /// creature's other actions, not on one with someone else; a `talk` waits
 /// on one coming nearer (`nearer_probes`).

@@ -88,12 +88,12 @@ From the repository (or worktree) root:
 ```bash
 cargo fmt --all -- --check \
   && cargo clippy -q --workspace --all-targets --all-features -- -D warnings \
-  && cargo test --release -p approved_tests -p launcher --test approved
+  && cargo test --release -p approved_tests --test approved
 ```
 
-Naming `launcher` builds the tests with the same dependency features as
-`kjk`, so they reuse its build instead of compiling the sim a second time.
-CI runs the plain `cargo test --release -p approved_tests`.
+The tests build the layers with the `probes` feature, and the default `kjk`
+builds them without it, so the two builds don't share the sim. CI runs the
+plain `cargo test --release -p approved_tests`.
 
 A change to what the verbs share with play also gets
 `cargo clippy -q -p launcher --all-targets --no-default-features -- -D warnings`.

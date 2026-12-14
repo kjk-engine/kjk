@@ -2663,6 +2663,7 @@ impl SimWorld {
                 }
             }
         }
+        super::scene::resync_world_views(&mut self.world);
     }
 
     /// Where scripted moves route objects now (units), by id.
@@ -2876,6 +2877,7 @@ impl SimWorld {
             }
         }
         self.world.insert_resource(carried);
+        super::scene::resync_world_views(&mut self.world);
     }
 
     /// The creatures `come_alive` found scaled take their scaled sheets,

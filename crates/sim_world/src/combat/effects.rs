@@ -328,6 +328,7 @@ impl Effects {
         }
     }
 
+    #[inline]
     pub fn running(&self, now: u64) -> impl Iterator<Item = &Lasting> {
         self.lasting.iter().flatten().filter(move |l| l.until > now)
     }
@@ -416,6 +417,7 @@ impl Effects {
             .and_then(|l| fury_video(l.spell))
     }
 
+    #[inline]
     pub fn immune_effect(&self, immunity_type: u8, now: u64) -> bool {
         self.immune_to(immunity_type, now)
             || self
@@ -460,6 +462,7 @@ impl Effects {
             .map(|(_, l)| l)
     }
 
+    #[inline]
     pub fn sum(&self, modifies: Modifies, now: u64) -> i32 {
         self.counted(now)
             .filter(|l| l.modifies == modifies)
@@ -490,6 +493,7 @@ impl Effects {
         self.lasting[slot] = Some(effect);
     }
 
+    #[inline]
     pub fn speed_factor(&self, now: u64, own_speed: bool) -> f32 {
         self.speed_factor_with_rules(now, own_speed, &rules::DEFAULTS)
     }

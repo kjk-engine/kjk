@@ -27,6 +27,7 @@ fn add(a: Quat, b: Quat) -> Quat {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2], a[3] + b[3]]
 }
 
+#[inline]
 pub fn normalize(a: Quat) -> Quat {
     let length = dot(a, a).sqrt();
     if length > 0.0 {
