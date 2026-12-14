@@ -11,6 +11,7 @@
 
 mod gpu_times;
 mod path;
+mod rain;
 mod script;
 mod video;
 mod vitals;
@@ -27,7 +28,8 @@ use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-pub use path::{CameraPath, PathKey, RainRamp};
+pub use path::{CameraPath, PathKey};
+pub use rain::RainRamp;
 pub use script::{
     CameraPose, Command, Frames, ParseError, Video, WaitFor, parse, parse_with_edits,
 };
@@ -607,7 +609,14 @@ fn run_queue(
             Command::Rain(ramp) => {
                 rain.0 = *ramp;
                 if ramp.is_some() {
-                    timeline.0.get_or_insert(0.0);
+                    // The ramp plays on the clock of a path that plays,
+                    // and otherwise on a clock that starts now, whatever an
+                    // earlier ramp or film left on it.
+                    if path.0.is_some() {
+                        timeline.0.get_or_insert(0.0);
+                    } else {
+                        timeline.0 = Some(0.0);
+                    }
                 } else if path.0.is_none() {
                     timeline.0 = None;
                 }

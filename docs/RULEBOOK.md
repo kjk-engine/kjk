@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `f10a01fd59da57eb`.
+Edition `ccf51314bf34882b`.
 
 ## Contents
 
@@ -6858,7 +6858,15 @@ When a path becomes shorter than 1 meters, the creature stops trying and stays w
 
 A character with Force Camouflage and no ranks in Stealth counts as having 1 rank.
 
-<sub>Source: TSL's executable. Code: `sim::script::Engine::skill_rank`.</sub>
+<sub>Source: TSL's executable. Code: `sim::stealth::rank_with_rules`.</sub>
+
+<a id="force-routines-camouflage-bonus"></a>**Force Camouflage Stealth Bonus** = **4 points / 8 points** (`4 / 8 points`) · `force.routines.camouflage_bonus`
+
+Improved **4 points** · Master **8 points**
+
+Improved Force Camouflage adds +4 to Stealth and Master Force Camouflage adds +8. Only the highest rank applies.
+
+<sub>Source: TSL's descriptions. Code: `sim::stealth::rank_with_rules`.</sub>
 
 <a id="force-routines-shot-grace-ms"></a>**Cutscene Shot Delay** = **0.2 seconds** (`200 ms`) · `force.routines.shot_grace_ms`
 

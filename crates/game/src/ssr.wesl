@@ -53,8 +53,9 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     if any(pixel_u < ssr.bounds.xy) || any(pixel_u >= ssr.bounds.zw) {
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
+    let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
     if src.a < 2.5 {
-        if ssr.frame_debug.y != 0u {
+        if debug_isolated {
             return vec4<f32>(0.0, 0.0, 0.0, 1.0);
         }
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
@@ -64,7 +65,7 @@ fn composite_half(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let vp_size = max(vec2<f32>(ssr.bounds.zw - ssr.bounds.xy), vec2<f32>(1.0));
     let half_uv = clamp((in.position.xy - vp_origin) / vp_size, vec2<f32>(0.0), vec2<f32>(1.0));
     let s = textureSampleLevel(half_tex, linear_sampler, half_uv, 0.0);
-    if ssr.frame_debug.y != 0u {
+    if debug_isolated {
         return vec4<f32>(sanitize_hdr(s.rgb), 1.0);
     }
     let out_col = src.rgb * (1.0 - clamp(s.a, 0.0, 1.0)) + s.rgb;
@@ -106,9 +107,15 @@ fn decode_detail_normal(e: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
+// Whether a surface wrote `e`. A value that is not a number counts as
+// unwritten.
+fn detail_normal_written(e: vec2<f32>) -> bool {
+    return all(abs(e) <= vec2<f32>(1.0));
+}
+
 fn detail_normal(pixel: vec2<i32>, fallback: vec3<f32>) -> vec3<f32> {
     let e = textureLoad(detail_normal_tex, pixel, 0i).rg;
-    if any(abs(e) > vec2<f32>(1.0)) {
+    if !detail_normal_written(e) {
         return fallback;
     }
     return decode_detail_normal(e);
@@ -273,6 +280,14 @@ fn rt_ddgi_sample(world_pos: vec3<f32>, surf_n: vec3<f32>) -> vec3<f32> {
     return c1.rgb * c1.w;
 }
 
+// What a ray-traced reflection gives: `found` is false when the surface is
+// too rough to trace or the ray hit nothing, and the reflection then falls
+// back to the next source (`trace_ssr`).
+struct RtReflection {
+    found: bool,
+    colour: vec4<f32>,
+}
+
 fn rt_reflection_fallback(
     origin: vec3<f32>,
     refl_dir: vec3<f32>,
@@ -284,38 +299,24 @@ fn rt_reflection_fallback(
     is_water_ssr: bool,
     cam_dist: f32,
     half_mode: bool,
-) -> vec4<f32> {
+) -> RtReflection {
     let debug_isolated = ssr.frame_debug.y != 0u || ssr.frame_debug.w != 0u;
     if !is_water_ssr && roughness > 0.36 {
-        if half_mode {
-            return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, debug_isolated));
-        }
-        if debug_isolated {
-            return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-        }
-        return vec4<f32>(sanitize_hdr(src_rgb), 1.0);
+        return RtReflection(false, vec4<f32>(0.0));
     }
     var q: ray_query;
     rayQueryInitialize(&q, scene_rays, RayDesc(RAY_FLAG_FORCE_OPAQUE, RAY_WALLS, 0.04, 36.0, origin, refl_dir));
     _ = rayQueryProceed(&q);
     let hit = rayQueryGetCommittedIntersection(&q);
 
+    // A ray that hits nothing within 36 m fades out entirely by its
+    // distance, so it counts as a miss.
+    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
+        return RtReflection(false, vec4<f32>(0.0));
+    }
     var hit_col = vec3<f32>(0.0);
     var hit_t = 36.0;
-    if hit.kind == RAY_QUERY_INTERSECTION_NONE {
-        if (ddgi.header.near_origin_flags.w & 2) == 0 && ddgi.header.sky_ambient.w > 0.01 {
-            let hemi = 0.5 + 0.5 * clamp(refl_dir.y, 0.0, 1.0);
-            hit_col = ddgi.header.sky_ambient.rgb * hemi;
-        } else {
-            if half_mode {
-                return vec4<f32>(0.0, 0.0, 0.0, select(0.0, 1.0, debug_isolated));
-            }
-            if debug_isolated {
-                return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-            }
-            return vec4<f32>(sanitize_hdr(src_rgb), 1.0);
-        }
-    } else {
+    {
         hit_t = hit.t;
         let hit_pos = origin + refl_dir * hit.t;
         let hit_n_raw = -refl_dir + vec3<f32>(0.0, 0.15, 0.0);
@@ -367,13 +368,13 @@ fn rt_reflection_fallback(
     let refl = sanitize_hdr(hit_col * weight);
     if half_mode {
         let atten = select(clamp(weight * atten_base, 0.0, 1.0), 1.0, debug_isolated);
-        return vec4<f32>(refl, atten);
+        return RtReflection(true, vec4<f32>(refl, atten));
     }
     if debug_isolated {
-        return vec4<f32>(refl, 1.0);
+        return RtReflection(true, vec4<f32>(refl, 1.0));
     }
     let out_col = src_rgb * (1.0 - weight * atten_base) + refl;
-    return vec4<f32>(sanitize_hdr(out_col), 1.0);
+    return RtReflection(true, vec4<f32>(sanitize_hdr(out_col), 1.0));
 }
 }
 
@@ -490,23 +491,30 @@ fn surroundings_brdf(f0: f32, roughness: f32, ndotv: f32) -> f32 {
 // weighted as a screen hit would be, times their share. The ray from
 // `origin` is read where it leaves the sphere around the point the picture
 // was shot from, so nearby lights land where they stand.
-fn surroundings_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, max_weight: f32, max_w: f32, atten_base: f32, roughness: f32, half_mode: bool) -> vec4<f32> {
+fn surroundings_reflection(src: vec4<f32>, origin: vec3<f32>, refl_dir: vec3<f32>, base_weight: f32, weight_cap: f32, atten_base: f32, roughness: f32, half_mode: bool) -> vec4<f32> {
     // Below the horizon the surroundings are the ground, which is on screen
     // or seen from the wrong place in the picture: a surface facing down
     // would mirror the lit floor in stripes.
     let above = smoothstep(-0.05, 0.15, refl_dir.y);
-    let weight = clamp(max_weight * ssr.surroundings.x * above, 0.0, max_w);
+    let weight = clamp(base_weight * ssr.surroundings.x * above, 0.0, weight_cap);
     if weight <= 1e-4 {
         return ssr_miss(src, half_mode);
     }
+    // A ray that never leaves the sphere ahead of it, from a surface
+    // outside the sphere, reads the picture as infinitely far.
     var dir = refl_dir;
     let radius = ssr.surroundings_sphere.w;
     if radius > 0.0 {
         let oc = origin - ssr.surroundings_sphere.xyz;
         let b = dot(oc, refl_dir);
-        let t = -b + sqrt(max(b * b - dot(oc, oc) + radius * radius, 0.0));
-        let exit = oc + refl_dir * max(t, 0.0);
-        dir = select(refl_dir, normalize(exit), dot(exit, exit) > 1e-6);
+        let disc = b * b - dot(oc, oc) + radius * radius;
+        if disc > 0.0 {
+            let t = -b + sqrt(disc);
+            let exit = oc + refl_dir * t;
+            if t > 0.0 && dot(exit, exit) > 1e-6 {
+                dir = normalize(exit);
+            }
+        }
     }
     let refl = sanitize_hdr(surroundings_sample(dir, roughness) * weight);
     if half_mode {
@@ -559,7 +567,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         return vec4<f32>(sanitize_hdr(src.rgb), 1.0);
     }
     let packed = u32(max(round(src.a - 2.0), 0.0));
-    let r_bin = min(packed >> 4u, 15u);
+    // In an area with rain, a puddle's roughness bin comes tagged
+    // (`odyssey.wesl`'s `PUDDLE_TAG`): bins 11 to 15 are a puddle's 1 to 5.
+    @if(RAIN_RINGS) let tagged_r = min(packed >> 4u, 15u);
+    @if(RAIN_RINGS) let puddle_tag = tagged_r >= 11u;
+    @if(RAIN_RINGS) let r_bin = select(tagged_r, tagged_r - 10u, puddle_tag);
+    @else let r_bin = min(packed >> 4u, 15u);
     let s_bin = min(packed & 15u, 15u);
     if s_bin == 0u {
         return ssr_miss(src, half_mode);
@@ -582,7 +595,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     }
     var surf_n = vec3<f32>(0.0, 1.0, 0.0);
     var is_water_ssr = false;
-    if all(abs(shaded) <= vec2<f32>(1.0)) {
+    if detail_normal_written(shaded) {
         surf_n = decode_detail_normal(shaded);
     } else {
         let norm_size_i = vec2<i32>(textureDimensions(normal_tex));
@@ -618,12 +631,12 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
         surf_n = select(surf_n, normalize(rip_n), dot(rip_n, rip_n) > 1e-8);
     }
 @if(RAIN_RINGS) {
-    // A rain puddle (tagged smooth and reflective, `odyssey.wesl`) has its
-    // rings in its normal already. The rain's broad unrest also bends its
+    // A rain puddle (tagged by `odyssey.wesl`) has its rings in its normal
+    // already. The rain's broad unrest also bends its
     // reflection, so it never holds a still mirror at any distance. In a
     // view that blends its frames, a fine scatter of many small drops, new
     // every frame, also blurs it.
-    let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), !is_water_ssr && r_bin >= 1u && r_bin <= 2u && surf_n.y > 0.85);
+    let puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), puddle_tag && !is_water_ssr && surf_n.y > 0.85);
     if puddle > 0.0 && ssr.wave_time.w > 0.0 {
         var rip = rain_ripples::unrest(world_pos.xz, ssr.wave_time.x, ssr.wave_time.w);
         if ssr.wave_time.z > 0.5 {
@@ -638,17 +651,32 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // every frame, as wide as its roughness makes the microfacets, averages
     // into a blur as wide as that cone. A view that does not blend its
     // frames would show the tilts as noise, so it keeps a sharp reflection.
+    // The tilt is a point of a disk in the surface's tangent plane, so the
+    // blur is round whichever way the surface faces. A tilt that would
+    // send the ray into the surface is turned the other way. The Fresnel
+    // term and the ray's start keep the untilted normal `base_n`.
+    let base_n = surf_n;
+    var refl_dir = reflect(-view_dir, surf_n);
     if !is_water_ssr && ssr.wave_time.z > 0.5 && roughness > 0.001 {
         let alpha = roughness * roughness;
         var h = pixel_u.x * 1973u + pixel_u.y * 9277u + ssr.frame_debug.x * 26699u;
         h = (h ^ (h >> 15u)) * 2246822519u;
         h = (h ^ (h >> 13u)) * 3266489917u;
         h = h ^ (h >> 16u);
-        let h2 = h * 747796405u + 2891336453u;
-        let r = vec3<f32>(f32(h & 1023u), f32((h >> 10u) & 1023u), f32(h2 & 1023u)) / 511.5 - 1.0;
-        surf_n = normalize(surf_n + (r - surf_n * dot(r, surf_n)) * alpha * 1.6);
+        let radius = sqrt(f32(h & 65535u) / 65535.0);
+        let angle = f32(h >> 16u) / 65536.0 * 6.2831853;
+        let up = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(base_n.y) < 0.99);
+        let tangent = normalize(cross(up, base_n));
+        let bitangent = cross(base_n, tangent);
+        let tilt = (tangent * cos(angle) + bitangent * sin(angle)) * (radius * alpha * 1.6);
+        var tilted = reflect(-view_dir, normalize(base_n + tilt));
+        if dot(tilted, base_n) <= 0.02 {
+            tilted = reflect(-view_dir, normalize(base_n - tilt));
+        }
+        if dot(tilted, base_n) > 0.02 {
+            refl_dir = tilted;
+        }
     }
-    var refl_dir = reflect(-view_dir, surf_n);
     if is_water_ssr {
         refl_dir.y = max(refl_dir.y, 0.012);
         refl_dir = select(vec3<f32>(0.0, 1.0, 0.0), normalize(refl_dir), dot(refl_dir, refl_dir) > 1e-8);
@@ -656,7 +684,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
 
     let cam_fade = select(1.0, 1.0 - smoothstep(85.0, 145.0, cam_dist), is_water_ssr);
     let rough_fade = 1.0 - smoothstep(0.06, 0.58, roughness);
-    let ndotv = max(dot(surf_n, view_dir), 0.0);
+    let ndotv = max(dot(base_n, view_dir), 0.0);
     let f0 = select(mix(0.04, 0.72, refl_str), 0.07, is_water_ssr);
     let fresnel = f0 + (1.0 - f0) * pow(max(1.0 - ndotv, 0.0), select(5.0, 4.0, is_water_ssr));
     let str_scale = clamp(select(ssr.wave_time.y, 1.0, ssr.wave_time.y <= 0.0), 0.0, 2.0);
@@ -669,7 +697,7 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     // Reject reflections pointing predominantly back into the camera off grazing walls cleanly,
     // while keeping grazing floor/wall reflections sharp.
     let origin = select(
-        world_pos + surf_n * (0.025 + cam_dist * 0.002),
+        world_pos + base_n * (0.025 + cam_dist * 0.002),
         world_pos + vec3<f32>(0.0, 0.12 + cam_dist * 0.004, 0.0),
         is_water_ssr,
     );
@@ -745,18 +773,21 @@ fn trace_ssr(pixel_u: vec2<u32>, pixel_f: vec2<f32>, ign_xy: vec2<f32>, half_mod
     if !found {
 @if(RAY_QUERIES) {
         if ssr.frame_debug.z != 0u {
-            return rt_reflection_fallback(
+            let traced = rt_reflection_fallback(
                 origin,
                 refl_dir,
                 roughness,
                 refl_str,
-                surf_n,
+                base_n,
                 view_dir,
                 src.rgb,
                 is_water_ssr,
                 cam_dist,
                 half_mode,
             );
+            if traced.found {
+                return traced.colour;
+            }
         }
 }
 @if(SSR_SURROUNDINGS) {

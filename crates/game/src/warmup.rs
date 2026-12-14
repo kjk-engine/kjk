@@ -55,6 +55,8 @@ use crate::glow_shell::GlowMaterial;
 use crate::grass::{GrassMaterial, GrassParams};
 use crate::heat_haze::HeatHazeMaterial;
 use crate::material::{OdysseyMaterial, Surface, WarmupSpec};
+use crate::rain_fall::RainMaterial;
+use crate::rain_runoff::RunoffMaterial;
 use crate::scene_fx::RefractionMaterial;
 use crate::ui_material::{UiMaterial, UiParams};
 
@@ -340,6 +342,8 @@ pub(crate) struct WarmMaterials<'w> {
     glow: ResMut<'w, Assets<GlowMaterial>>,
     capsule: ResMut<'w, Assets<crate::saber_capsule::CapsuleMaterial>>,
     heat_haze: Option<ResMut<'w, Assets<HeatHazeMaterial>>>,
+    rain: Option<ResMut<'w, Assets<RainMaterial>>>,
+    runoff: Option<ResMut<'w, Assets<RunoffMaterial>>>,
     /// None in a run without the game's screens (`kjk view`, `kjk module`).
     ui: Option<ResMut<'w, Assets<UiMaterial>>>,
 }
@@ -355,7 +359,7 @@ fn canonical_surface(surface: Surface) -> Surface {
 
 /// How many flags an `odyssey` pair line has between its surface and its
 /// shape. Each flag is written as 0 or 1.
-const ODYSSEY_FLAGS: usize = 18;
+const ODYSSEY_FLAGS: usize = 21;
 
 /// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
 fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
@@ -378,6 +382,9 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.has_dir_lightmap,
         spec.has_pbr_rm,
         spec.shadowed,
+        spec.weather,
+        spec.wet,
+        spec.slot_tint,
     ]
 }
 
@@ -402,6 +409,9 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         has_dir_lightmap,
         has_pbr_rm,
         shadowed,
+        weather,
+        wet,
+        slot_tint,
     ] = flags;
     WarmupSpec {
         surface,
@@ -423,6 +433,9 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         has_dir_lightmap,
         has_pbr_rm,
         shadowed,
+        weather,
+        wet,
+        slot_tint,
     }
 }
 
@@ -501,6 +514,8 @@ fn spawn_pair_stand_ins(
     let mut refraction_handle: Option<Handle<RefractionMaterial>> = None;
     let mut heat_haze_handle: Option<Handle<HeatHazeMaterial>> = None;
     let mut grass_cache: HashMap<(bool, bool), Handle<GrassMaterial>> = HashMap::new();
+    let mut rain_handle: Option<Handle<RainMaterial>> = None;
+    let mut runoff_handles: HashMap<bool, Handle<RunoffMaterial>> = HashMap::new();
 
     for pair in pairs {
         let words: Vec<&str> = pair.split_whitespace().collect();
@@ -584,6 +599,30 @@ fn spawn_pair_stand_ins(
                     .clone();
                 spawned.push(spawn_one_stand_in(commands, &sample, handle));
             }
+            ["rain", topo, skinned, attrs] => {
+                let (Some(rain), Some(sample)) =
+                    (materials.rain.as_mut(), get_shape(topo, skinned, attrs))
+                else {
+                    continue;
+                };
+                let handle = rain_handle
+                    .get_or_insert_with(|| rain.add(RainMaterial::stand_in()))
+                    .clone();
+                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+            }
+            [kind @ ("runoff" | "sheet"), topo, skinned, attrs] => {
+                let (Some(runoff), Some(sample)) =
+                    (materials.runoff.as_mut(), get_shape(topo, skinned, attrs))
+                else {
+                    continue;
+                };
+                let sheet = *kind == "sheet";
+                let handle = runoff_handles
+                    .entry(sheet)
+                    .or_insert_with(|| runoff.add(RunoffMaterial::stand_in(sheet)))
+                    .clone();
+                spawned.push(spawn_one_stand_in(commands, &sample, handle));
+            }
             ["capsule"] => {
                 if let Some(mesh) = &capsule_box {
                     let handle = materials
@@ -653,6 +692,54 @@ type GlowEntity<'w, 's, F> = Query<
     ),
     F,
 >;
+
+/// The falling rain's and the runoff's meshes (its sheets' too), which a weather
+/// area spawns before its warm-up (`atmosphere::spawn_atmosphere`,
+/// `rain_runoff::spawn_runoff`).
+type RainEntity<'w, 's> = Query<
+    'w,
+    's,
+    (MeshData, Option<&'static MeshMaterial3d<RunoffMaterial>>),
+    (
+        Or<(
+            With<MeshMaterial3d<RainMaterial>>,
+            With<MeshMaterial3d<RunoffMaterial>>,
+        )>,
+        Without<StandIn>,
+    ),
+>;
+
+/// The pair lines of the rain's materials (`RainEntity`): `rain`, `runoff`
+/// or `sheet` (`RunoffMaterial::sheet`), then the mesh's shape.
+fn rain_pairs(
+    read: (&Assets<Mesh>, &Shapes),
+    runoff_assets: Option<&Assets<RunoffMaterial>>,
+    rainy: &RainEntity,
+) -> Vec<String> {
+    let scene = RenderLayers::default();
+    let mut out = Vec::new();
+    for ((mesh, skin, layers), runoff) in rainy {
+        if layers.is_some_and(|layers| !layers.intersects(&scene)) {
+            continue;
+        }
+        let kind = match runoff {
+            None => "rain",
+            Some(runoff) => {
+                let sheet = runoff_assets
+                    .and_then(|assets| assets.get(&runoff.0))
+                    .is_some_and(RunoffMaterial::is_sheet);
+                if sheet { "sheet" } else { "runoff" }
+            }
+        };
+        if let Some(shape) = shape_line(read, &mesh.0, skin) {
+            let line = format!("{kind} {shape}");
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+    }
+    out
+}
 
 fn collect_pairs<'a>(
     read: (&Assets<Mesh>, &Shapes),
@@ -840,6 +927,7 @@ pub(crate) fn start(
     glow: GlowEntity<Without<StandIn>>,
     refracting: Query<MeshData, (With<MeshMaterial3d<RefractionMaterial>>, Without<StandIn>)>,
     grassy: Query<MeshData, (With<MeshMaterial3d<GrassMaterial>>, Without<StandIn>)>,
+    rainy: RainEntity,
     previous: Option<ResMut<Warmup>>,
     mut queue: Option<ResMut<PrewarmQueue>>,
     compiled: Option<Res<Compiled>>,
@@ -853,7 +941,7 @@ pub(crate) fn start(
     };
     let camera_key = features.pipeline_key();
     let read = (&*meshes, &*shapes);
-    let pairs = collect_pairs(
+    let mut pairs = collect_pairs(
         read,
         &materials.odyssey,
         &materials.glow,
@@ -862,6 +950,7 @@ pub(crate) fn start(
         refracting.iter(),
         grassy.iter(),
     );
+    pairs.extend(rain_pairs(read, materials.runoff.as_deref(), &rainy));
     let scene_module = module.as_deref().and_then(|m| m.0.as_deref());
     if let Some(module) = scene_module {
         remember_pairs(module, &pairs);
@@ -1331,45 +1420,45 @@ const PAIRS: &str = "warmup/pairs";
 
 fn pairs_key(module: &str) -> store::Key {
     let normalized = module.to_ascii_lowercase();
-    store::Key::of("warmup-pairs-v11", &[normalized.as_bytes()])
+    store::Key::of("warmup-pairs-v12", &[normalized.as_bytes()])
 }
 
 /// Core dismemberment pipelines warmed on every scene so the first planar cut
 /// never hits a late pipeline compile or 1-frame prepass/opaque black flash.
 const DISMEMBER_PAIRS: [&str; 9] = [
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
 ];
 
 /// Small core set used on a completely cold store before any area pairs have
 /// been learned.
 const CORE_PAIRS: [&str; 19] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque_alpha 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).

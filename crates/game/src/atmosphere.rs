@@ -1,7 +1,8 @@
 //! An area's air, drawn only for the view: rising steam, far speeder
 //! traffic, soft beams of lamp light and the falling rain, as its look file
 //! sets them (`look_file::AreaLook`). It also hands the fog grid the area's
-//! tuning. An area without a look file has none of it and runs none of it
+//! tuning. An area without a look file that sets air or weather has none
+//! of it, and until such an area loads, no weather pipeline is compiled
 //! (`WeatherAndFogPlugin`). Never read by `sim`.
 
 use bevy::asset::RenderAssetUsages;
@@ -212,8 +213,9 @@ fn make_unit_quad() -> Mesh {
         Mesh::ATTRIBUTE_UV_0,
         vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]],
     );
-    // Double-sided quad so billboards never back-face cull regardless of handedness.
-    mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2]));
+    // One winding: the cards' materials are not culled, so their back
+    // faces are drawn too, once.
+    mesh.insert_indices(Indices::U16(vec![0, 1, 2, 0, 2, 3]));
     mesh
 }
 
@@ -227,7 +229,10 @@ fn spawn_atmosphere(
     mut materials: ResMut<Assets<OdysseyMaterial>>,
     mut rain_materials: ResMut<Assets<RainMaterial>>,
     mut fog_grid: ResMut<crate::fog_grid::FogGridArea>,
-    old_atmos: Query<Entity, With<AtmosphereEntity>>,
+    (old_atmos, drawn): (
+        Query<Entity, With<AtmosphereEntity>>,
+        Option<Res<RainInProfile>>,
+    ),
 ) {
     let Some(scene) = scene else { return };
     if !scene.is_changed() {
@@ -427,8 +432,9 @@ fn spawn_atmosphere(
         }
     }
 
-    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`)
-    if let Some(rain) = &look.rain {
+    // 4. Falling rain, drawn only inside the `rain_zone` boxes (`rain_fall`),
+    // and only when its material plugin was added (`RainInProfile`).
+    if let Some(rain) = look.rain.as_ref().filter(|_| drawn.is_some_and(|d| d.0)) {
         let zones = rain.zones_in_bevy();
         let cones = look.cones.iter().map(LightCone::in_bevy).collect();
         // Room for a downpour's drops beyond the look file's own.
@@ -569,6 +575,10 @@ fn animate_atmosphere(
             Visibility::Inherited
         };
         visibility.set_if_neq(shown);
+        // A hidden cone keeps its transform until it shows again.
+        if shown == Visibility::Hidden {
+            continue;
+        }
         let mid = beam.origin_bevy + beam.dir_bevy * (beam.length * 0.5);
         let to_cam = (cam_pos - mid).normalize_or_zero();
         // Unit quad +Y has V=0 (lamp apex) and -Y has V=1 (beam fadeout), so quad +Y = -dir_bevy.
@@ -585,18 +595,117 @@ fn animate_atmosphere(
     }
 }
 
+/// Whether the game started with the falling rain's and the runoff's
+/// material plugins (`rain_materials_wanted`). Without them, whose systems
+/// would run every frame in every area, the rain and the runoff are not
+/// spawned. A profile with rain in its look files chosen later in the menu
+/// draws its fog, puddles and wet surfaces at once, and its falling rain
+/// and runoff after the game starts again.
+#[derive(Resource, Clone, Copy, Default)]
+pub struct RainInProfile(pub bool);
+
+/// Whether the game starts with the rain's material plugins: kjk Studio
+/// always does, since its projects are mod folders whose look files can
+/// appear while it runs; a run does when a mod of its profile has a look
+/// file with rain, or when the area it starts in has one
+/// (`kjk module --profile`). A look file that only tunes texture maps adds
+/// no plugin.
+pub fn rain_materials_wanted(
+    profile: Option<&crate::profile::LoadedProfile>,
+    scene: Option<&crate::viewer::LoadedScene>,
+    studio: bool,
+) -> bool {
+    studio
+        || profile.is_some_and(crate::look_file::profile_has_rain)
+        || scene.is_some_and(|scene| {
+            scene
+                .look
+                .as_deref()
+                .is_some_and(crate::look_file::Look::has_rain)
+        })
+}
+
+/// Whether the game starts with the rain's material plugins
+/// (`RainInProfile`). A run that does not say has none.
+pub(crate) fn rain_in_profile(app: &App) -> bool {
+    app.world()
+        .get_resource::<RainInProfile>()
+        .is_some_and(|looks| looks.0)
+}
+
+/// Whether the loaded area's look file sets air or weather
+/// (`look_file::Look::area`). Until one does, the fog grid, the sky haze
+/// and the splashes queue no pipeline (`queue_weather_pipelines`).
+#[derive(Resource, bevy::render::extract_resource::ExtractResource, Clone, Copy, Default)]
+#[extract_app(bevy::render::RenderApp)]
+pub struct WeatherWanted(pub bool);
+
+fn follow_weather_wanted(scene: Res<SceneContent>, mut wanted: ResMut<WeatherWanted>) {
+    let now = crate::look_file::Look::area(scene.0.look.as_deref()).is_some();
+    if wanted.0 != now {
+        wanted.0 = now;
+    }
+}
+
+/// Where `WeatherWanted` follows a new area: after `scene::spawn_scene`,
+/// before the weather's `Update` systems.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct WeatherFollowed;
+
+/// Where the area's steam, traffic, light cones and falling rain are
+/// spawned (`spawn_atmosphere`), which also gives the fog grid its tuning.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct AtmosphereSpawned;
+
+/// Whether the weather's per-frame systems run: while the loaded area wants
+/// weather, on the frame that changes, and on the frame a new area arrives,
+/// so each can put itself away. A game without such an area runs none of
+/// them. The change of `WeatherWanted` reaches every schedule of that frame
+/// in order, even when the area itself changed in `Last` (as kjk Studio
+/// does when it opens a project).
+pub(crate) fn weather_on(wanted: Res<WeatherWanted>, scene: Option<Res<SceneContent>>) -> bool {
+    wanted.0 || wanted.is_changed() || scene.is_some_and(|scene| scene.is_changed())
+}
+
+/// Whether the render world's weather passes run: while the loaded area
+/// wants weather (the extracted `WeatherWanted`).
+pub(crate) fn weather_drawn(wanted: Option<Res<WeatherWanted>>) -> bool {
+    wanted.is_some_and(|wanted| wanted.0)
+}
+
+/// Whether a weather pass should queue its pipelines (`P`) now: an area
+/// wants weather and they are not queued yet. Once queued, they stay.
+pub(crate) fn queue_weather_pipelines<P: Resource>(
+    wanted: Option<Res<WeatherWanted>>,
+    pipeline: Option<Res<P>>,
+) -> bool {
+    pipeline.is_none() && wanted.is_some_and(|wanted| wanted.0)
+}
+
 /// The weather and fog of look files (`docs/WEATHER-AND-FOG.md`): the
 /// rain map and the weather profile, the fog grid and its beams, the sky
 /// haze, the falling rain with its splashes and runoff, and the steam,
-/// traffic and light cones. Look files are read from the profile's mods
-/// (`look_file`). An area without a look file that sets air or weather runs
-/// none of the per-frame work and keeps no GPU memory of it.
+/// traffic and light cones. Look files come from the profile's mods
+/// (`look_file`). An area without a look file that sets air or weather
+/// runs none of the per-frame work and keeps no GPU memory of it, and the
+/// passes' pipelines are queued only when the first such area loads.
 pub struct WeatherAndFogPlugin;
 
 impl Plugin for WeatherAndFogPlugin {
     fn build(&self, app: &mut App) {
         // `odyssey.wesl` imports these under `MATERIAL_WEATHER`.
         crate::rain::load_shaders(app);
+        app.init_resource::<WeatherWanted>()
+            .add_plugins(bevy::render::extract_resource::ExtractResourcePlugin::<
+                WeatherWanted,
+            >::default())
+            .configure_sets(Update, WeatherFollowed.after(crate::scene::spawn_scene))
+            .add_systems(
+                Update,
+                follow_weather_wanted
+                    .run_if(resource_exists_and_changed::<SceneContent>)
+                    .in_set(WeatherFollowed),
+            );
         app.add_plugins((
             crate::rain::RainPlugin,
             crate::weather_air::WeatherAirPlugin,
@@ -612,7 +721,14 @@ impl Plugin for WeatherAndFogPlugin {
             // The grid's light texture is sized for the area this frame.
             (spawn_atmosphere, animate_atmosphere)
                 .chain()
-                .before(crate::fog_grid::size_air_light),
+                .in_set(AtmosphereSpawned)
+                .after(WeatherFollowed)
+                .before(crate::fog_grid::size_air_light)
+                // The warm-up then compiles the pipelines of the steam,
+                // the traffic, the cones and the rain behind the loading
+                // screen.
+                .before(crate::warmup::start)
+                .run_if(weather_on),
         );
     }
 }

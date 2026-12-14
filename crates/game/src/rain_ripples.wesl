@@ -1,6 +1,7 @@
 // The rings raindrops leave on puddles and on the film of water that rain
 // leaves on a surface, as a slope to add to the water's normal. The
-// surfaces (`odyssey.wesl`) shade with it.
+// surfaces (`odyssey.wesl`) shade with it, and the reflections (`ssr.wesl`,
+// under `RAIN_RINGS`) bend the puddles' mirror with `unrest` and `scatter`.
 
 fn ripple_hash(v: u32) -> u32 {
     var x = v;
@@ -99,10 +100,7 @@ fn scatter(world_xz: vec2<f32>, frame: u32, drops: f32) -> vec2<f32> {
         return vec2<f32>(0.0);
     }
     let cell = vec2<u32>(vec2<i32>(floor(world_xz * 30.0)) + vec2<i32>(65536));
-    var h = cell.x * 1973u + cell.y * 9277u + frame * 26699u;
-    h = (h ^ (h >> 15u)) * 2246822519u;
-    h = (h ^ (h >> 13u)) * 3266489917u;
-    h = h ^ (h >> 16u);
+    let h = ripple_hash(cell.x * 1973u + cell.y * 9277u + frame * 26699u);
     let r = vec2<f32>(f32(h & 65535u), f32(h >> 16u)) / 65535.0 * 2.0 - 1.0;
     return r * 0.07 * min(drops, 1.6);
 }

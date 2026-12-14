@@ -314,6 +314,7 @@ dependencies = [
  "net",
  "original_find",
  "patcher",
+ "perf_job",
  "proc-macro2",
  "quote",
  "ragdoll",

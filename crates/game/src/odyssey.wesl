@@ -459,10 +459,15 @@ struct WeatherParams {
 // The area's rain occlusion map (`kjk::rain_map`).
 @group(constants::MATERIAL_BIND_GROUP) @binding(37) var rain_map_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(38) var<storage, read> rain_map_params: rain_map::RainMapParams;
+// The rain map's sampler, which does not filter, for its gathers.
+@group(constants::MATERIAL_BIND_GROUP) @binding(39) var rain_map_sampler: sampler;
+// The puddles' field over the rain map's cells (`rain::PuddleField`).
+@group(constants::MATERIAL_BIND_GROUP) @binding(40) var puddle_map: texture_2d<f32>;
+@group(constants::MATERIAL_BIND_GROUP) @binding(41) var puddle_sampler: sampler;
 // The share of the sky's rain that reaches `world_pos` (`rain.rs`): 0 under
 // a roof or a parked ship, 1 under open sky.
 fn rain_exposure(world_pos: vec3<f32>) -> f32 {
-    return rain_map::exposure(rain_map_texture, rain_map_params, world_pos);
+    return rain_map::exposure_gathered(rain_map_texture, rain_map_sampler, rain_map_params, world_pos);
 }
 // The fog's near and far distances now: the material's, as the weather
 // (`weather_air.rs`) moves them.
@@ -3134,9 +3139,11 @@ fn ggx_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f32, f0: vec3<f
     return spec;
 }
 
+@if(DETAIL_NORMAL) {
 // The normal the surface is shaded with, for the reflections
 // (`detail_normals.rs`). Zero where the surface has none.
 var<private> detail_normal: vec3<f32>;
+}
 
 @if(HAS_PAINT_COAT || WET_SURFACE) {
 // A painted texel's clear coat (`maps.paint`), or rain's film of water
@@ -5597,13 +5604,12 @@ const PLAIN_UNLIT_MASK: u32 = UNLIT | ROOM | ENVMAP | HAS_LIGHTMAP | WATER | OPA
 // Rain on the surfaces of an area whose look file has rain: puddles on the
 // floors and a film of water on everything under open sky.
 @if(WET_SURFACE) {
-// Smooth rotated, domain-warped noise for the shapes of rain puddles.
+// Smooth rotated, domain-warped noise for the shapes of rain puddles. The
+// corners' gradients come from an integer hash (`wet_hash22`): a hash of
+// `sin` loses its precision on many cards at the corners' size, some
+// hundred thousand a few hundred metres from the origin.
 fn puddle_hash22(p: vec2<f32>) -> vec2<f32> {
-    let p2 = vec2<f32>(
-        dot(p, vec2<f32>(127.1, 311.7)),
-        dot(p, vec2<f32>(269.5, 183.3)),
-    );
-    return -1.0 + 2.0 * fract(sin(p2) * 43758.5453123);
+    return wet_hash22(vec2<i32>(p));
 }
 
 // 2D gradient noise (Perlin-style with quintic C2 curve -> zero grid/square artifacts).
@@ -5637,9 +5643,9 @@ fn puddle_fbm(p_in: vec2<f32>) -> f32 {
     return sum;
 }
 
-// Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
-// break around raised ribs, grate bars, and plate ridges instead of floating over them.
-fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
+// The pools' field at `world_xz` and the noise that breaks their edges,
+// worked out here (`rain::PuddleField` makes the same on the CPU).
+fn puddle_field(world_xz: vec2<f32>) -> vec2<f32> {
     // Rotate base world coordinates by 37 deg so nothing aligns with architectural X/Z axes.
     let base_rot = mat2x2<f32>(0.7986, -0.6018, 0.6018, 0.7986);
     let q = base_rot * world_xz * 0.30;
@@ -5648,17 +5654,31 @@ fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
         puddle_fbm(q * 0.95 + vec2<f32>(5.2, 1.3)) - 0.5,
         puddle_fbm(q * 0.95 + vec2<f32>(1.7, 9.2)) - 0.5,
     ) * 1.45;
-    let macro_pool = puddle_fbm(q + warp);
+    let pool = puddle_fbm(q + warp);
+    let rim = (puddle_gnoise2(q * 2.9 + warp * 1.6 + vec2<f32>(8.4, 3.1)) - 0.5) * 0.11;
+    return vec2<f32>(pool, rim);
+}
+
+// Returns vec2(puddle_mask, damp_rim) with organic curving rainwater pools that naturally
+// break around raised ribs, grate bars, and plate ridges instead of floating over them.
+// Over the rain map the field comes from the field the loader made
+// (`puddle_map`); elsewhere it is worked out here.
+fn puddle_at(world_xz: vec2<f32>, relief: f32, water_amount: f32) -> vec2<f32> {
+    var pool_rim = vec2<f32>(0.0);
+    let uv = (world_xz - rain_map_params.bounds.xy) * rain_map_params.bounds.z / rain_map_params.info.xy;
+    if rain_map_params.info.w > 0.5 && all(uv >= vec2<f32>(0.0)) && all(uv <= vec2<f32>(1.0)) {
+        let texel = textureSampleLevel(puddle_map, puddle_sampler, uv, 0.0).rg;
+        pool_rim = vec2<f32>(texel.r, (texel.g - 0.5) * 0.11);
+    } else {
+        pool_rim = puddle_field(world_xz);
+    }
     // Relief (0 = recessed depression/grate hollow, 1 = raised rib/strip) lets raised metal
     // ribs and texture transitions poke naturally out of the water instead of being plastered over.
-    let base_field = macro_pool + (0.5 - relief) * 0.14;
+    let base_field = pool_rim.x + (0.5 - relief) * 0.14;
     let thresh = mix(0.68, 0.36, clamp(water_amount, 0.0, 1.0));
-    // rim_wiggle is strictly bounded in [-0.055, +0.055]; skip it far outside or deep inside pools.
-    var rim_wiggle = 0.0;
-    if base_field > thresh - 0.205 && base_field < thresh + 0.087 {
-        rim_wiggle = (puddle_gnoise2(q * 2.9 + warp * 1.6 + vec2<f32>(8.4, 3.1)) - 0.5) * 0.11;
-    }
-    let field = base_field + rim_wiggle;
+    // The rim's noise, at most 0.055 either way, changes nothing far
+    // outside or deep inside a pool.
+    let field = base_field + pool_rim.y;
     let puddle = smoothstep(thresh - 0.032, thresh + 0.032, field);
     let damp = smoothstep(thresh - 0.15, thresh - 0.01, field);
     return vec2<f32>(puddle, damp);
@@ -5688,6 +5708,10 @@ const WET_SSR: f32 = 0.30;
 // pass blurs a reflection by its roughness, so this stays low enough for
 // the deck to mirror the ship and the lights.
 const WET_DECK_SSR_ROUGH: f32 = 0.10;
+// What a puddle adds to its roughness bin in the SSR tag. Every other
+// surface asks for a bin of 10 or less (roughness under 0.34), so bins 11
+// to 15 mean a puddle with bin 1 to 5 (`ssr.wesl`, `rain_splashes.wesl`).
+const PUDDLE_TAG: u32 = 10u;
 
 fn wet_u32_hash(v: u32) -> u32 {
     var x = v;
@@ -6637,7 +6661,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     }
 }
+@if(DETAIL_NORMAL) {
     detail_normal = select(vec3<f32>(0.0), shade_normal, raw_has_normal);
+}
     var pbr_spec = vec3<f32>(0.0);
 @if(HAS_DIR_LIGHTMAP_TEX) {
     var dir_mod = 1.0;
@@ -8171,6 +8197,9 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // sea's reflections use.
             var r_min = 0.0;
             var s_max = 15.0;
+            // What a puddle asks the reflections for, while it is what this
+            // pixel reflects through.
+            var puddle_refl = 0.0;
             if puddle_deck > 0.1 {
                 r_min = 1.0;
                 s_max = 14.0;
@@ -8186,6 +8215,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     // it mirrors.
                     let unrest = 1.0 - 0.3 * min(select(0.0, rain_map::drops_now(rain_map_params, weather.rain.xy), weather.rain.y > 0.5), 1.0);
                     ssr_refl = clamp(puddle_mask * pd_fresnel * 0.86 * unrest, 0.0, 0.84);
+                    puddle_refl = ssr_refl;
                 }
                 // The film between the puddles gives a dimmer, blurred
                 // reflection, strongest at a grazing view.
@@ -8219,7 +8249,18 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 ssr_rough = min(ssr_rough, wet_film.y + 0.06);
             }
             if ssr_rough < 0.34 && ssr_refl > 0.14 {
-                let r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
+                var r_bin = u32(clamp(round((ssr_rough / 0.52) * 15.0), r_min, 15.0));
+                // A puddle is tagged with its bin plus `PUDDLE_TAG`, which
+                // no other surface reaches, so the rain's rings in the
+                // reflections (`ssr.wesl`) and the splashes
+                // (`rain_splashes.wesl`) find puddles alone. Only an area
+                // with a rain map (`info.z`) tags them: without one, the
+                // reflections are drawn without `RAIN_RINGS` and would read
+                // a tagged puddle as a rough surface.
+                if puddle_refl > 0.0 && ssr_refl == puddle_refl && r_bin <= 5u
+                    && rain_map_params.info.z > 0.5 {
+                    r_bin += PUDDLE_TAG;
+                }
                 let s_bin = u32(clamp(round(ssr_refl * 15.0), 1.0, s_max));
                 alpha = 2.0 + f32(r_bin * 16u + s_bin);
             } else {
@@ -8296,7 +8337,8 @@ struct FragmentOut {
 fn encode_detail_normal() -> vec2<f32> {
     let n = detail_normal;
     let sum = abs(n.x) + abs(n.y) + abs(n.z);
-    if sum < 1e-4 {
+    // A normal that is zero or not a number is not written.
+    if !(sum >= 1e-4 && sum < 1e10) {
         return vec2<f32>(4.0);
     }
     let p = n.xz / sum;

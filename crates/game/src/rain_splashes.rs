@@ -56,7 +56,7 @@ use bevy::render::texture::GpuImage;
 use bevy::render::view::{
     ExtractedView, RetainedViewEntity, ViewTarget, ViewUniform, ViewUniformOffset, ViewUniforms,
 };
-use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
 use crate::lifecycle_view::SceneCamera;
@@ -357,22 +357,39 @@ impl Plugin for RainSplashesPlugin {
                 ExtractResourcePlugin::<SplashLook>::default(),
                 ExtractResourcePlugin::<ExtraSplashes>::default(),
             ))
-            .add_systems(Update, load_on_scene)
+            .add_systems(
+                Update,
+                load_on_scene
+                    .after(crate::atmosphere::WeatherFollowed)
+                    .run_if(crate::atmosphere::weather_on),
+            )
             .add_systems(
                 Last,
                 mark.in_set(DeclarePrepassNeeds)
-                    .after(crate::temporal::Applied),
+                    .after(crate::temporal::Applied)
+                    .run_if(crate::atmosphere::weather_on),
             );
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
             .init_resource::<ViewCaches>()
-            .add_systems(RenderStartup, init)
-            .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
+            .add_systems(
+                Render,
+                (
+                    // The pipelines are queued only once an area's look
+                    // file asks for air or weather, so a game without one
+                    // never compiles them.
+                    init.run_if(crate::atmosphere::queue_weather_pipelines::<Pipeline>),
+                    prepare.run_if(resource_exists::<Pipeline>),
+                )
+                    .chain()
+                    .in_set(RenderSystems::PrepareResources),
+            )
             .add_systems(
                 Core3d,
-                pass.in_set(Core3dSystems::MainPass)
+                pass.run_if(crate::atmosphere::weather_drawn)
+                    .in_set(Core3dSystems::MainPass)
                     .after(main_opaque_pass_3d)
                     .before(SsrPass),
             );

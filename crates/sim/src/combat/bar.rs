@@ -38,7 +38,7 @@ use std::collections::BTreeMap;
 use crate::combat::force;
 use crate::combat::items::Shelf;
 use crate::combat::picks;
-use crate::combat::sheet::{Rows, Sheet, feats, flags, skills};
+use crate::combat::sheet::{Rows, Sheet, feats, skills};
 use crate::combat::spells;
 use crate::script::Library;
 use crate::wire::{DecodeError, Reader, Writer};
@@ -303,9 +303,7 @@ fn others<'a>(sheet: &'a Sheet, rules: &Rules) -> impl Iterator<Item = Content> 
         .filter(|shelf| carries(sheet, *shelf))
         .map(Content::Item);
     let mines = rules.mines && sheet.skills[skills::DEMOLITIONS] > 0;
-    let stealth = sheet.skills[skills::STEALTH] > 0
-        && (sheet.flags & flags::STEALTH_UNIT != 0
-            || crate::combat::passive::stealth_without_unit(&sheet.feats, rules.game));
+    let stealth = crate::combat::passive::can_enter_stealth(sheet, rules.game);
     items
         .chain(mines.then_some(Content::Mine))
         .chain(stealth.then_some(Content::Stealth))

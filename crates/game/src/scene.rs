@@ -2149,6 +2149,9 @@ pub(crate) struct Spawner<'t> {
     pub textures: BTreeMap<&'t str, Handle<Image>>,
     irs: &'t BTreeMap<String, TextureIr>,
     shared: Option<&'t SharedImages>,
+    /// The area's default environment map (`are.DefaultEnvMap`), used when a
+    /// texture's TXI specifies `envmaptexture DEFAULT`.
+    pub default_envmap: Option<&'t str>,
     /// True when `irs` belongs to `SceneContent` (area meshes can look up stock
     /// textures in `SceneContent` lazily instead of storing a fallback `Arc`).
     in_scene_textures: bool,
@@ -2598,6 +2601,7 @@ impl<'t> Spawner<'t> {
             textures: handles,
             irs: textures,
             shared,
+            default_envmap: None,
             in_scene_textures: false,
             cutouts: Cutouts::default(),
             small_tex: BTreeMap::new(),
@@ -3223,7 +3227,17 @@ impl<'t> Spawner<'t> {
         // The env map named by any of the mesh's textures (xoreos takes
         // the last one that names one): a cube map, else a flat texture
         // sphere-mapped (`sphere_envmap`).
-        let envmap_name = facts.iter().rev().find_map(|facts| facts.envmap.as_deref());
+        let envmap_name = facts
+            .iter()
+            .rev()
+            .find_map(|facts| facts.envmap.as_deref())
+            .and_then(|name| {
+                if name.eq_ignore_ascii_case("default") {
+                    self.default_envmap
+                } else {
+                    Some(name)
+                }
+            });
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
         let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
         let envmap = envmap.map(|(name, _)| name.as_str());
@@ -4219,7 +4233,7 @@ pub(crate) fn spawn_scene(
     );
     if !loaded.name.is_empty() {
         spawner.maps = crate::material_maps::AreaMaps::of_area(
-            loaded.look.as_deref(),
+            loaded.look.as_deref().map(|look| &look.table),
             &loaded.models,
             &loaded.textures,
             |aux| images.add(material_image(aux)),
@@ -4234,6 +4248,7 @@ pub(crate) fn spawn_scene(
     if let Some(ground) = &loaded.ground {
         spawner.ground = ground.ground.textures.clone();
     }
+    spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the

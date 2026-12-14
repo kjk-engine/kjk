@@ -331,14 +331,15 @@ fn place_extra(slot: u32, e: u32) {
 fn dressed(at: vec3<f32>, texel: vec2<i32>, n: vec3<f32>, age: f32, seed: u32, dist: f32) -> Splash {
     var out: Splash;
 
-    // A puddle is tagged smooth (roughness bin 1 or 2) and reflective.
+    // A puddle's roughness bin comes tagged (`odyssey.wesl`'s `PUDDLE_TAG`),
+    // as 11 to 15.
     let tag = textureLoad(scene_tex, texel, 0).a;
     var puddle = 0.0;
     if tag > 2.5 {
         let packed = u32(round(tag - 2.0));
         let r_bin = packed >> 4u;
         let s_bin = packed & 15u;
-        puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), r_bin <= 2u);
+        puddle = select(0.0, smoothstep(2.0, 6.0, f32(s_bin)), r_bin >= 11u);
     }
 
     // The light around the spot: the drawn frame at the spot and four texels

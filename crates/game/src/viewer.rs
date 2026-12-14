@@ -365,6 +365,9 @@ pub struct LoadedScene {
     pub look: Option<Arc<crate::look_file::Look>>,
     /// The drip points of the rain's runoff, made off the main thread.
     pub runoff: Option<Arc<crate::rain_runoff::RunoffPoints>>,
+    /// The fog grid's beam maps (`fog_beams::prebuild`), drawn off the main
+    /// thread.
+    pub beams: Option<Arc<crate::fog_beams::Built>>,
 }
 
 /// What an area's weather goes by (`weather`).
@@ -2964,10 +2967,13 @@ pub(crate) fn textures<'m>(
         }
     }
     load_many(names, &mut textures, Some(&mut missing));
-    // Env maps the loaded textures' TXI names, and the objects'.
+    // Env maps the loaded textures' TXI names, and the objects'. A TXI's
+    // `DEFAULT` placeholder resolves to the area's default env map at spawn
+    // time, not a literal texture named `default`.
     let envmaps: Vec<String> = textures
         .values()
         .filter_map(|texture: &TextureIr| texture.facts.envmap.clone())
+        .filter(|name| !name.eq_ignore_ascii_case("default"))
         .chain(objects_envmaps)
         .collect();
     load_many(envmaps, &mut textures, Some(&mut missing));
@@ -4444,6 +4450,18 @@ pub fn module_scene_with(
     // Lamps placed by hand (built-in and mod `[[lamp]]`, under D23).
     let lamps = crate::lamps::place(resolver, game, module, &level_data, classic, &mut models);
     let (mut textures, mut missing) = textures(resolver, &models);
+    if let Some(default_env) = creatures.default_envmap.as_deref()
+        && !textures.contains_key(default_env)
+        && textures.values().any(|tex| {
+            tex.facts
+                .envmap
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("default"))
+        })
+        && let Some(tex) = texture(resolver, default_env)
+    {
+        textures.insert(default_env.to_string(), tex);
+    }
     if let Some(sky) = &sky {
         textures.extend(sky.textures.clone());
         missing.retain(|name| !sky.textures.contains_key(name));
@@ -4546,6 +4564,7 @@ pub fn module_scene_with(
         ground,
         look: area_data.look(),
         runoff: None,
+        beams: None,
         default_envmap: creatures.default_envmap,
         camera_styles: session::view_rig::AreaCameraStyles::from_twoda(
             resolver.two_da("camerastyle").as_ref(),
@@ -4621,7 +4640,9 @@ pub fn module_scene_with(
     );
     scene.water_sdf = Some(crate::water_sdf::build_area_water_sdf(&scene));
     laps.lap("water sdf");
-    scene.surroundings = crate::surroundings::read(&area_data);
+    scene.surroundings = area_data.surroundings_file().and_then(|file| {
+        crate::surroundings::read_file(file, scene.look.as_deref().map(|look| &look.table))
+    });
     laps.lap("surroundings");
     // Only an area whose look file has rain has a rain map (`rain::wanted`).
     scene.rain_map = crate::rain::build(&scene);
@@ -4634,6 +4655,9 @@ pub fn module_scene_with(
         scene.fitted_lights = Some(crate::fitted_lights::build_for_scene(&scene, game.key()));
         laps.lap("fitted lights");
     }
+    // The fog grid's beam maps need the fitted lights.
+    scene.beams = crate::fog_beams::prebuild(&scene);
+    laps.lap("fog beams");
     Ok(scene)
 }
 

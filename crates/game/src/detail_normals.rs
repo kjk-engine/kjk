@@ -39,14 +39,14 @@ use bevy::render::camera::ExtractedCamera;
 use bevy::render::diagnostic::RecordDiagnostics;
 use bevy::render::render_phase::ViewBinnedRenderPhases;
 use bevy::render::render_resource::{
-    ColorTargetState, ColorWrites, Extent3d, LoadOp, Operations, RenderPassColorAttachment,
-    RenderPassDescriptor, RenderPipelineDescriptor, StoreOp, TextureDescriptor, TextureDimension,
-    TextureFormat, TextureUsages, set_render_pipeline_hook,
+    ColorTargetState, ColorWrites, Extent3d, LoadOp, Operations, PipelineCache,
+    RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, StoreOp,
+    TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, ViewQuery};
 use bevy::render::texture::{CachedTexture, TextureCache};
 use bevy::render::view::{ExtractedView, ViewDepthStencilTexture, ViewTarget};
-use bevy::render::{Render, RenderApp, RenderSystems};
+use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::ShaderDefVal;
 
 use crate::ssr::SsrEnabled;
@@ -77,11 +77,11 @@ pub struct DetailNormalsPlugin;
 
 impl Plugin for DetailNormalsPlugin {
     fn build(&self, app: &mut App) {
-        set_render_pipeline_hook(add_target);
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
         render_app
+            .add_systems(RenderStartup, install_hook)
             .add_systems(Render, prepare.in_set(RenderSystems::PrepareResources))
             .add_systems(
                 Core3d,
@@ -107,6 +107,14 @@ impl Plugin for DetailNormalsPlugin {
             error!("Could not replace Bevy's main opaque pass: {error:?}");
         }
     }
+}
+
+/// Gives this app's pipelines the target (`add_target`). The hook is the
+/// pipeline cache's own, so another app in the same process keeps Bevy's
+/// pipelines. It is set before any material pipeline is queued, which
+/// happens in `Render`.
+fn install_hook(mut cache: ResMut<PipelineCache>) {
+    cache.set_render_pipeline_hook(add_target);
 }
 
 /// Whether `descriptor` draws in the main opaque pass of a view that has the
@@ -228,7 +236,9 @@ fn main_pass(
     };
     let normals = if has_target(target, normal_prepass) {
         // The pipelines expect the target, so the pass waits for it.
+        // `prepare` gives every such view its target, so this is a fault.
         let Some(normals) = normals else {
+            warn_once!("the main opaque pass has no shading normal target, it is skipped");
             return;
         };
         Some(RenderPassColorAttachment {
