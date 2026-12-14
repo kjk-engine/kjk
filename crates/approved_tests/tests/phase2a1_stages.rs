@@ -437,8 +437,9 @@ fn built_schedule_matches_stages() {
 }
 
 /// Adding `ClassicCombatPlugin` inserts its three ECS systems into
-/// `ModModeSwitch`, `ModPausedActions`, and `ModCombat` plus the script flush
-/// at the end of `ModCombat`, with the same stage conditions and sync points.
+/// `ModModeSwitch`, `ModPausedActions`, and `ModCombat` plus the post-plugin
+/// finish system at the end of `ModCombat`, with the same stage conditions,
+/// parent sets, and sync points.
 #[test]
 fn built_schedule_with_classic_plugin_pins_systems_and_syncs() {
     let plugins = approved_tests::stage_plugins();
@@ -451,29 +452,66 @@ fn built_schedule_with_classic_plugin_pins_systems_and_syncs() {
     let systems = scheduled_systems_with(&plugins);
     assert_eq!(systems.len(), PINNED.len() + 4);
 
-    let names_in = |stage: Stage| -> Vec<&str> {
+    let in_stage = |stage: Stage| -> Vec<_> {
         systems
             .iter()
             .filter(|s| s.stages.as_slice() == [stage])
-            .map(|s| s.name.as_str())
             .collect()
     };
 
-    let mode_switch = names_in(Stage::ModModeSwitch);
+    let mode_switch = in_stage(Stage::ModModeSwitch);
     assert_eq!(mode_switch.len(), 2);
-    assert!(mode_switch[0].ends_with("::modes::mode_switch"));
-    assert!(mode_switch[1].ends_with("::on_mode_change_system"));
+    assert!(mode_switch[0].name.ends_with("::modes::mode_switch"));
+    assert!(mode_switch[1].name.ends_with("::on_mode_change_system"));
+    assert_eq!(
+        mode_switch[1].on_authority,
+        Stage::ModModeSwitch.authority_only()
+    );
+    assert!(!mode_switch[1].while_running);
+    assert!(mode_switch[1].while_stepping);
+    assert!(!mode_switch[1].while_zero_dt);
+    assert!(!mode_switch[1].while_combat_action);
+    assert!(mode_switch[1].stepping_group.is_some());
+    assert_eq!(mode_switch[1].stepping_group, mode_switch[0].stepping_group);
+    assert_eq!(mode_switch[1].running_group, None);
+    assert_eq!(mode_switch[1].zero_dt_group, None);
+    assert_eq!(mode_switch[1].combat_action_group, None);
 
-    let paused = names_in(Stage::ModPausedActions);
+    let paused = in_stage(Stage::ModPausedActions);
     assert_eq!(paused.len(), 2);
-    assert!(paused[0].ends_with("::modes::paused_actions"));
-    assert!(paused[1].ends_with("::paused_actions_system"));
+    assert!(paused[0].name.ends_with("::modes::paused_actions"));
+    assert!(paused[1].name.ends_with("::paused_actions_system"));
+    assert_eq!(
+        paused[1].on_authority,
+        Stage::ModPausedActions.authority_only()
+    );
+    assert!(!paused[1].while_running);
+    assert!(!paused[1].while_stepping);
+    assert!(paused[1].while_zero_dt);
+    assert!(!paused[1].while_combat_action);
+    assert!(paused[1].zero_dt_group.is_some());
+    assert_eq!(paused[1].zero_dt_group, paused[0].zero_dt_group);
+    assert_eq!(paused[1].running_group, None);
+    assert_eq!(paused[1].stepping_group, None);
+    assert_eq!(paused[1].combat_action_group, None);
 
-    let mod_combat = names_in(Stage::ModCombat);
+    let mod_combat = in_stage(Stage::ModCombat);
     assert_eq!(mod_combat.len(), 3);
-    assert!(mod_combat[0].ends_with("::modes::mod_combat"));
-    assert!(mod_combat[1].ends_with("::mod_combat_system"));
-    assert!(mod_combat[2].ends_with("::modes::flush_classic_scripts"));
+    assert!(mod_combat[0].name.ends_with("::modes::mod_combat"));
+    assert!(mod_combat[1].name.ends_with("::mod_combat_system"));
+    assert!(mod_combat[2].name.ends_with("::modes::finish_mod_combat"));
+    for extra in [&mod_combat[1], &mod_combat[2]] {
+        assert_eq!(extra.on_authority, Stage::ModCombat.authority_only());
+        assert!(extra.while_running);
+        assert!(!extra.while_stepping);
+        assert!(!extra.while_zero_dt);
+        assert!(!extra.while_combat_action);
+        assert!(extra.running_group.is_some());
+        assert_eq!(extra.running_group, mod_combat[0].running_group);
+        assert_eq!(extra.stepping_group, None);
+        assert_eq!(extra.zero_dt_group, None);
+        assert_eq!(extra.combat_action_group, None);
+    }
 
     let syncs: Vec<&str> = systems
         .iter()
