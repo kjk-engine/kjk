@@ -311,16 +311,3 @@ pub fn spend(f: &mut Fighter, points: i32, cap: u8) {
     }
     shift_points(&mut f.saber.duel, -points, cap);
 }
-
-/// Subtracts the Advanced-rules Stamina for a bare-handed punch in `style`.
-#[inline]
-pub fn punched_with_rules(f: &mut Fighter, style: usize, cap: u8, book: &::rules::RuleBook) {
-    let cost = book.duel.costs.punch[style.min(2)];
-    spend(f, cost, cap);
-}
-
-/// Subtracts the Advanced-rules Stamina when a bare-handed grab connects.
-#[inline]
-pub fn grab_held_with_rules(f: &mut Fighter, cap: u8, book: &::rules::RuleBook) {
-    spend(f, book.duel.grab.hold_uses, cap);
-}

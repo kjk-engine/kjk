@@ -4,13 +4,10 @@ use collision::UNIT;
 use sim_core::SimId;
 
 use crate::bulk::Bulk;
-use crate::combat::fighter::{Fighter, Fists};
-use crate::combat::picks::Melee;
-use crate::combat::sheet::Sheet;
+use crate::combat::fighter::Fists;
 use crate::math::{self, Vec3};
 use crate::motion::{self, Anim, AnimTable, MotionState};
 use crate::object::Strike;
-use crate::saber::Kit;
 use crate::step::humanoid_space_with_rules;
 use crate::world::{body, round_of};
 
@@ -140,28 +137,6 @@ pub fn punch_hit_ms_with_rules(anims: &AnimTable, anim: Anim, book: &rules::Rule
         book.combat.timing.round_ms as i32
     };
     (length / 2).clamp(0, i32::from(u16::MAX)) as u16
-}
-
-/// The melee feat line for a humanoid's fists or stun baton, and the sheet's
-/// `Kit`; `Melee::None` for a beast.
-#[inline]
-pub fn feat_line_with_rules(sheet: &Sheet, beast: bool, book: &rules::RuleBook) -> (Kit, Melee) {
-    let line = match beast {
-        true => Melee::None,
-        false => sheet.picks.hands(),
-    };
-    (Kit::of_with_rules(sheet, book), line)
-}
-
-/// The duration and hit moment in ms of `fighter`'s current punch.
-#[inline]
-pub fn punch_timing(fighter: &Fighter, anims: &AnimTable, book: &rules::RuleBook) -> (i32, u16) {
-    punch_timing_of(
-        fighter.fists,
-        fighter.saber.chain.wrapping_add(1),
-        anims,
-        book,
-    )
 }
 
 /// The duration and hit moment in ms of a bare-handed punch for `fists` and

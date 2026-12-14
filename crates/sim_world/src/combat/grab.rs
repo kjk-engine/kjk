@@ -85,15 +85,6 @@ pub fn keyed_finisher(forward: i8, right: i8) -> Option<u8> {
     }
 }
 
-/// The finisher a grab plays: the key active at reach, else the key active at
-/// start (`began`), else 1.
-#[inline]
-pub fn finisher(forward: i8, right: i8, began: u8) -> u8 {
-    keyed_finisher(forward, right)
-        .or((1..=3).contains(&began).then_some(began))
-        .unwrap_or(1)
-}
-
 /// How far in JA units a victim `distance` units away may stand above or below
 /// the grabber.
 #[inline]
