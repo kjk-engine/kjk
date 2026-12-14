@@ -373,9 +373,16 @@ Other checks:
 - A run of 3 minutes at 2560×1440 with no frame rate limit, and one of 2 minutes with the owner's limit of 165, stayed at 125 frames a second with 1 frame queued. After the area loaded, the 99th percentile of the delay was never above 20.2 ms, and the log had no errors.
 - The release build of `launcher` on the Mac has no new warnings. `cargo clippy -q -p game -p ui -p launcher --all-targets --all-features -- -D warnings` passed on the Mac, which compiles the code that only macOS builds.
 
+### Checks in CI, 2026-12-14
+
+CI passed on the pull request's first commit:
+
+- The `clippy` job installs NVIDIA's DLSS SDK and runs `cargo clippy` with `--all-features`, so the `dlss` feature compiled and passed clippy on Linux.
+- The `proving-ground short demo (windows-latest)` job built `launcher` for Windows without default features, and ran a short headless demo. So the game crate, `latency/vulkan.rs`, the wgpu-hal copy and the raw Vulkan startup compiled on Windows. That build leaves out the `fsr` feature, so frame generation's presenter code has not compiled on Windows.
+
 ### Not done yet
 
-- Nothing has compiled the `dlss` feature or a Windows build.
+- No Windows build with the `fsr` feature has compiled yet.
 - No run has had a window, so nothing has measured the delay until the present.
 - The hardware tests in "Hardware tests" are all still open. The owner plans to test NVIDIA's mode on their Windows PC on 2026-12-14.
 
