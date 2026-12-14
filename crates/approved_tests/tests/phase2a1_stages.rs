@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sim::{Phase, Stage, StagePlugin, scheduled_systems_with, stage_order_with};
 
-fn default_plugins() -> Vec<Arc<dyn StagePlugin>> {
-    vec![Arc::new(combat_action::CombatActionPlugin)]
+fn default_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
+    combat_builtin::stage_plugins()
 }
 
 /// One pinned stage: its ID, its phase, the system's name as `bevy_ecs`

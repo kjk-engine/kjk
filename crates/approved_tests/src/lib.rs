@@ -25,12 +25,12 @@ pub fn workspace() -> PathBuf {
 
 /// The built-in stage plugins, the same list the launcher registers.
 pub fn stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    static PLUGINS: std::sync::OnceLock<std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]>> =
-        std::sync::OnceLock::new();
-    std::sync::Arc::clone(PLUGINS.get_or_init(|| {
-        std::sync::Arc::from([std::sync::Arc::new(combat_action::CombatActionPlugin)
-            as std::sync::Arc<dyn sim::StagePlugin>])
-    }))
+    combat_builtin::stage_plugins()
+}
+
+/// The built-in combat modes, the same registry the launcher registers.
+pub fn combat_modes() -> combat_api::CombatModeRegistry {
+    combat_builtin::combat_modes()
 }
 
 /// Sets the built-in stage plugins as the process default, for tests and

@@ -247,20 +247,40 @@ impl Rules {
 ///
 /// Carries the mode's rule numbers with no process-global or thread-local
 /// state so multiple worlds can run in the same process.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct ClassicMode {
     rules: Rules,
+    switchable: bool,
+}
+
+impl Default for ClassicMode {
+    fn default() -> Self {
+        Self {
+            rules: Rules::default(),
+            switchable: true,
+        }
+    }
 }
 
 impl ClassicMode {
     pub const fn new(rules: Rules) -> Self {
-        Self { rules }
+        Self {
+            rules,
+            switchable: true,
+        }
     }
 
     pub fn from_rule_book(book: &rules::RuleBook) -> Self {
         Self {
             rules: Rules::from_rule_book(book),
+            switchable: true,
         }
+    }
+
+    /// Sets whether the player can turn Classic mode on and off during play.
+    pub const fn with_switchable(mut self, switchable: bool) -> Self {
+        self.switchable = switchable;
+        self
     }
 }
 
@@ -281,7 +301,7 @@ impl CombatMode for ClassicMode {
                     | ModeCaps::FREE_CURSOR,
             )
             .with_ground_nav(true)
-            .with_switchable(true)
+            .with_switchable(self.switchable)
             .with_anim_driver(ModeAnimDriver::OdysseyNative)
             .with_hud_slots(ModeHudSlot::K1_DEFAULT, ModeHudSlot::TSL_DEFAULT)
             .with_component(ModeComponentSpec {

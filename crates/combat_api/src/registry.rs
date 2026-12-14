@@ -71,6 +71,7 @@ impl fmt::Debug for RegisteredMode {
 #[derive(Clone, Default)]
 pub struct CombatModeRegistry {
     entries: Arc<[RegisteredMode]>,
+    extra_versions: Arc<[(String, String)]>,
 }
 
 impl CombatModeRegistry {
@@ -84,10 +85,10 @@ impl CombatModeRegistry {
         CombatModeRegistryBuilder::default()
     }
 
-    /// Whether no native combat modes are registered.
+    /// Whether no native combat modes or built-in combat packages are registered.
     #[inline]
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.entries.is_empty() && self.extra_versions.is_empty()
     }
 
     /// How many native combat modes are registered.
@@ -132,40 +133,60 @@ impl CombatModeRegistry {
             .collect()
     }
 
-    /// Returns `(id, version)` pairs for all registered built-in modes in
-    /// deterministic order.
+    /// Returns `(id, version)` pairs for all registered built-in modes and
+    /// built-in combat packages in deterministic order.
     pub fn mode_versions(&self) -> Vec<(String, String)> {
-        self.entries
+        let mut versions: Vec<(String, String)> = self
+            .extra_versions
             .iter()
-            .filter(|entry| entry.mod_index_u16().is_some_and(crate::is_builtin_index))
-            .map(|entry| {
-                (
-                    entry.description.id.clone(),
-                    entry.description.version.clone(),
-                )
-            })
-            .collect()
+            .cloned()
+            .chain(
+                self.entries
+                    .iter()
+                    .filter(|entry| entry.mod_index_u16().is_some_and(crate::is_builtin_index))
+                    .map(|entry| {
+                        (
+                            entry.description.id.clone(),
+                            entry.description.version.clone(),
+                        )
+                    }),
+            )
+            .collect();
+        versions.sort();
+        versions.dedup();
+        versions
     }
 
     /// Whether `self` and `other` share the same registered list, or are both
     /// empty.
     #[inline]
     pub fn same_as(&self, other: &Self) -> bool {
-        (self.entries.is_empty() && other.entries.is_empty())
-            || Arc::ptr_eq(&self.entries, &other.entries)
+        let same_entries = (self.entries.is_empty() && other.entries.is_empty())
+            || Arc::ptr_eq(&self.entries, &other.entries);
+        let same_extra = (self.extra_versions.is_empty() && other.extra_versions.is_empty())
+            || Arc::ptr_eq(&self.extra_versions, &other.extra_versions)
+            || *self.extra_versions == *other.extra_versions;
+        same_entries && same_extra
     }
 
-    /// Returns whether any registered mode uses the built-in index range.
+    /// Returns whether any registered mode uses the built-in index range or
+    /// any built-in combat package version is recorded.
     #[inline]
     pub fn has_builtin_modes(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.mod_index_u16().is_some_and(crate::is_builtin_index))
+        !self.extra_versions.is_empty()
+            || self
+                .entries
+                .iter()
+                .any(|entry| entry.mod_index_u16().is_some_and(crate::is_builtin_index))
     }
 
-    /// Returns a registry with only the built-in modes from `self`.
+    /// Returns a registry with only the built-in modes and built-in package
+    /// versions from `self`.
     pub fn builtin_only(&self) -> Self {
         let mut builder = Self::builder();
+        for (id, version) in self.extra_versions.iter() {
+            builder.record_builtin_version(id.clone(), version.clone());
+        }
         for entry in self.entries.iter() {
             if entry.mod_index_u16().is_some_and(crate::is_builtin_index) {
                 let _ = builder.register_entry(entry.clone());
@@ -181,6 +202,15 @@ impl CombatModeRegistry {
             return self.clone();
         }
         let mut builder = Self::builder();
+        for (id, version) in self.extra_versions.iter() {
+            if !other
+                .extra_versions
+                .iter()
+                .any(|(other_id, other_version)| other_id == id && other_version == version)
+            {
+                builder.record_builtin_version(id.clone(), version.clone());
+            }
+        }
         for entry in self.entries.iter() {
             if other.by_mod_index(entry.mod_index()).is_none() {
                 let _ = builder.register_entry(entry.clone());
@@ -199,6 +229,13 @@ impl CombatModeRegistry {
             return other.clone();
         }
         let mut builder = Self::builder();
+        for (id, version) in self
+            .extra_versions
+            .iter()
+            .chain(other.extra_versions.iter())
+        {
+            builder.record_builtin_version(id.clone(), version.clone());
+        }
         for entry in self.entries.iter().chain(other.entries.iter()) {
             let _ = builder.register_entry(entry.clone());
         }
@@ -216,9 +253,23 @@ impl fmt::Debug for CombatModeRegistry {
 #[derive(Default)]
 pub struct CombatModeRegistryBuilder {
     entries: Vec<RegisteredMode>,
+    extra_versions: Vec<(String, String)>,
 }
 
 impl CombatModeRegistryBuilder {
+    /// Records a built-in combat package `(id, version)` pair for handshake
+    /// and replay compatibility checks without adding a `CombatMode` entry.
+    pub fn record_builtin_version(
+        &mut self,
+        id: impl Into<String>,
+        version: impl Into<String>,
+    ) -> &mut Self {
+        let pair = (id.into(), version.into());
+        if !self.extra_versions.contains(&pair) {
+            self.extra_versions.push(pair);
+        }
+        self
+    }
     /// Registers a native combat mode factory at `key`.
     ///
     /// Calls `factory` once to capture its [`ModeDescription`]. Refuses a
@@ -305,9 +356,12 @@ impl CombatModeRegistryBuilder {
     }
 
     /// Freezes the registered modes into an immutable [`CombatModeRegistry`].
-    pub fn build(self) -> CombatModeRegistry {
+    pub fn build(mut self) -> CombatModeRegistry {
+        self.extra_versions.sort();
+        self.extra_versions.dedup();
         CombatModeRegistry {
             entries: self.entries.into(),
+            extra_versions: self.extra_versions.into(),
         }
     }
 }

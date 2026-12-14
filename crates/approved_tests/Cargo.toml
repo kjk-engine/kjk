@@ -21,6 +21,7 @@ bumps.workspace = true
 collision = { workspace = true, features = ["probes"] }
 combat_action.workspace = true
 combat_api.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp"] }
 combat_rtwp.workspace = true
 combat_rtwp_types.workspace = true
 # The `--cmds` script parser (`console::parse`), which builds Bevy: only
