@@ -1524,9 +1524,9 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RunningStages;
 
-/// Parent set for the 5-stage real-time combat block
-/// (`modes::combat_action_live`): `CombatFire`, `CombatSabers`,
-/// `CombatStrikes`, `CombatGrapples`, and `CombatBolts`.
+/// Parent set for the real-time combat block (`modes::combat_action_live`):
+/// `CombatFire`, `CombatSabers`, `CombatStrikes`, `CombatGrapples`, and
+/// (when a plugin provides real-time combat) `CombatBolts`.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ActionCombatStages;
 
