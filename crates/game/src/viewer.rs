@@ -3671,6 +3671,9 @@ fn area_ground(
 /// placed twice (`drop_twin_tufts`).
 const TWIN_M: f32 = 0.02;
 
+/// A tuft's layer and its place in `TWIN_M` steps.
+type TwinCell = (u8, i64, i64, i64);
+
 /// Keeps one of each pair of shaped tufts that stand at the same place in
 /// the same layer. A layer places its tufts face by face from each face's
 /// corners, so a face that a room's model holds twice (402dxn has 2,576
@@ -3679,7 +3682,7 @@ const TWIN_M: f32 = 0.02;
 fn drop_twin_tufts(patches: &mut [GrassPatch]) {
     let cell = |c: f32| (c / TWIN_M).round() as i64;
     let lum = |g: [f32; 3]| 0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2];
-    let mut best: HashMap<(u8, i64, i64, i64), (usize, usize, f32)> = HashMap::new();
+    let mut best: HashMap<TwinCell, (usize, usize, f32)> = HashMap::new();
     for (p, patch) in patches.iter().enumerate() {
         let Some(blades) = &patch.blades else { continue };
         for (i, tuft) in blades.tufts.iter().enumerate() {
