@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 blake3.workspace = true
 collision.workspace = true
-combat_api.workspace = true
 mod_abi.workspace = true
 sim_core.workspace = true
 store.workspace = true

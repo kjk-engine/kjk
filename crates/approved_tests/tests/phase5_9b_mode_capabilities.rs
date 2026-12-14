@@ -53,8 +53,7 @@ fn specs(mods: &[SolvedMod]) -> Result<Vec<SimModeSpec>, String> {
 
 /// The built-in Classic mode's `SimModeSpec`, as registered on a level.
 fn classic_sim_mode_spec() -> (String, SimModeSpec) {
-    use combat_api::CombatMode;
-    let desc = combat_rtwp::ClassicMode::default().description();
+    let desc = combat_rtwp::description();
     let spec = SimModeSpec {
         mod_index: combat_rtwp::MOD_INDEX,
         caps: desc.caps,

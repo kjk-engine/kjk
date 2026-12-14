@@ -8,6 +8,7 @@ publish.workspace = true
 description = "Classic KOTOR real-time-with-pause combat rules."
 
 [dependencies]
+bevy_ecs.workspace = true
 collision.workspace = true
 combat_api.workspace = true
 combat_rules.workspace = true
@@ -15,6 +16,7 @@ combat_rtwp_types.workspace = true
 mod_abi.workspace = true
 rules.workspace = true
 sim_core.workspace = true
+sim_world.workspace = true
 
 [lints]
 workspace = true

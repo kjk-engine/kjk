@@ -388,15 +388,7 @@ use sim_world::NextId;
 #[derive(Resource)]
 struct NextCell(u32);
 
-/// The seats the session holds (`Snapshot::seats_held`): its players and
-/// its guests, a body or not.
-#[derive(Resource)]
-struct SeatsHeld(u8);
-
-/// The share of the normal damage each side takes, the session's
-/// (`Snapshot::damage_taken`).
-#[derive(Resource, Default, Clone, Copy)]
-pub(crate) struct DamageTaken(pub(crate) crate::combat::damage::Taken);
+use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 
 /// The session's cheat rule and whether a cheat was carried out
 /// (`Snapshot::cheats`, `cheats`).
@@ -431,13 +423,6 @@ struct Tabled(Vec<crate::pazaak::Match>);
 /// starts (`SimWorld::set_persona`), a snapshot restores it.
 #[derive(Resource, Default)]
 pub(crate) struct Personas(pub std::sync::Arc<Vec<crate::persona::Persona>>);
-
-/// The party is in combat (`Snapshot::in_combat`): `party::combat` writes it
-/// every step after the hurts, a snapshot restores it. The test KOTOR
-/// refuses an area exit and a break by; the downed get up when it ends
-/// (`falls`).
-#[derive(Resource, Default)]
-pub(crate) struct InCombat(pub bool);
 
 #[derive(Resource)]
 struct Static(Level);

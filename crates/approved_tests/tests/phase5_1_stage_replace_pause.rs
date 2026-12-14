@@ -398,6 +398,7 @@ fn sim_manifest_parses_and_conflicts_are_refused() {
 /// first-party hash. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn switching_a_sim_mode_mid_combat_keeps_the_fight_state() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut plain = SimWorld::from_snapshot(&start, level.clone()).expect("unmodded world");
     let mut modded = SimWorld::from_snapshot(&start, level).expect("modded world");
@@ -486,6 +487,7 @@ fn switching_a_sim_mode_mid_combat_keeps_the_fight_state() {
 /// never runs. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn paused_zero_dt_steps_change_orders_without_moving_time() {
+    approved_tests::init_stage_plugins();
     // The party's orders run only in a level with scripts, as the games'
     // levels have.
     let (level, _) = sim::timing::crowd(5, false, 0);
@@ -601,6 +603,7 @@ fn paused_zero_dt_steps_change_orders_without_moving_time() {
 /// approval)
 #[test]
 fn pre_resolved_blows_reach_the_damage_pipeline() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(5, true, 0);
     let mut world = SimWorld::from_snapshot(&start, level).expect("the crowd's world");
     let calls = Arc::new(Mutex::new(0u32));

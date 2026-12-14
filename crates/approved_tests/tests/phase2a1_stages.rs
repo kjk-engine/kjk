@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sim::{Phase, Stage, StagePlugin, scheduled_systems_with, stage_order_with};
 
-fn default_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
-    combat_builtin::stage_plugins()
+fn action_only_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
+    Arc::from([Arc::new(combat_action::CombatActionPlugin) as Arc<dyn StagePlugin>])
 }
 
 /// One pinned stage: its ID, its phase, the system's name as `bevy_ecs`
@@ -181,7 +181,7 @@ const SYNCS_AFTER: [&str; 5] = [
 /// both with built-in plugins and without real-time combat plugins.
 #[test]
 fn stage_order_matches_table() {
-    assert_eq!(stage_order_with(&default_plugins()), Stage::ALL.to_vec());
+    assert_eq!(stage_order_with(&action_only_plugins()), Stage::ALL.to_vec());
     assert!(Stage::ALL.is_sorted(), "Stage's order is the tick's order");
 
     let classic_only = stage_order_with(&[]);
@@ -225,7 +225,7 @@ fn stages_are_pinned() {
 /// where queued commands are applied are the pinned ones.
 #[test]
 fn built_schedule_matches_stages() {
-    let systems = scheduled_systems_with(&default_plugins());
+    let systems = scheduled_systems_with(&action_only_plugins());
     assert_eq!(systems.len(), PINNED.len());
     let mut wrong = Vec::new();
     let mut running_groups = BTreeSet::new();
@@ -427,4 +427,53 @@ fn built_schedule_matches_stages() {
         })
         .collect();
     assert_eq!(classic_syncs, SYNCS_AFTER);
+}
+
+/// Adding `ClassicCombatPlugin` inserts its three ECS systems into
+/// `ModModeSwitch`, `ModPausedActions`, and `ModCombat` plus the script flush
+/// at the end of `ModCombat`, with the same stage conditions and sync points.
+#[test]
+fn built_schedule_with_classic_plugin_pins_systems_and_syncs() {
+    let plugins = approved_tests::stage_plugins();
+    let order = stage_order_with(&plugins);
+    assert!(
+        order.is_sorted(),
+        "Stage order stays monotonic with Classic"
+    );
+
+    let systems = scheduled_systems_with(&plugins);
+    assert_eq!(systems.len(), PINNED.len() + 4);
+
+    let names_in = |stage: Stage| -> Vec<&str> {
+        systems
+            .iter()
+            .filter(|s| s.stages.as_slice() == [stage])
+            .map(|s| s.name.as_str())
+            .collect()
+    };
+
+    let mode_switch = names_in(Stage::ModModeSwitch);
+    assert_eq!(mode_switch.len(), 2);
+    assert!(mode_switch[0].ends_with("::modes::mode_switch"));
+    assert!(mode_switch[1].ends_with("::on_mode_change_system"));
+
+    let paused = names_in(Stage::ModPausedActions);
+    assert_eq!(paused.len(), 2);
+    assert!(paused[0].ends_with("::modes::paused_actions"));
+    assert!(paused[1].ends_with("::paused_actions_system"));
+
+    let mod_combat = names_in(Stage::ModCombat);
+    assert_eq!(mod_combat.len(), 3);
+    assert!(mod_combat[0].ends_with("::modes::mod_combat"));
+    assert!(mod_combat[1].ends_with("::mod_combat_system"));
+    assert!(mod_combat[2].ends_with("::modes::flush_classic_scripts"));
+
+    let syncs: Vec<&str> = systems
+        .iter()
+        .flat_map(|system| {
+            let id = system.stages.first().map_or("", |stage| stage.id());
+            std::iter::repeat_n(id, system.syncs_after)
+        })
+        .collect();
+    assert_eq!(syncs, SYNCS_AFTER);
 }

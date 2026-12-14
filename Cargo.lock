@@ -2366,7 +2366,6 @@ dependencies = [
 name = "combat_api"
 version = "0.0.0"
 dependencies = [
- "mod_abi",
  "rules",
  "sim_core",
 ]
@@ -2385,6 +2384,7 @@ dependencies = [
 name = "combat_rtwp"
 version = "0.0.0"
 dependencies = [
+ "bevy_ecs",
  "collision",
  "combat_api",
  "combat_rtwp_types",
@@ -2392,6 +2392,7 @@ dependencies = [
  "mod_abi",
  "rules",
  "sim_core",
+ "sim_world",
 ]
 
 [[package]]
@@ -6914,7 +6915,9 @@ name = "sim_world"
 version = "0.0.0"
 dependencies = [
  "bevy_ecs",
+ "blake3",
  "collision",
+ "combat_api",
  "combat_rules",
  "rules",
  "sim_core",
@@ -8191,7 +8194,6 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "collision",
- "combat_api",
  "mod_abi",
  "sim_core",
  "store",

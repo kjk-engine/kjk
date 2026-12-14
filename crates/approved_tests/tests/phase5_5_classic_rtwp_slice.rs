@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use combat_api::{CombatMode, ModeAnimDriver, ModeCaps, ModeInputKind};
+use combat_api::{ModeAnimDriver, ModeCaps, ModeInputKind};
 use fmt_odyssey::gui::{Control, Gui};
 use mod_abi::view::cursor_icon;
 #[cfg(feature = "rig")]
@@ -34,9 +34,7 @@ fn crowd(count: u32, fight: bool, row: u16) -> (Level, Snapshot) {
 
 fn classic_registry() -> sim::CombatModeRegistry {
     let mut builder = sim::CombatModeRegistry::builder();
-    let _ = builder.register_builtin_with_rules(MOD_INDEX, |book| {
-        Box::new(combat_rtwp::ClassicMode::from_rule_book(book))
-    });
+    let _ = builder.register_builtin(MOD_INDEX, combat_rtwp::description());
     builder.build()
 }
 
@@ -74,6 +72,7 @@ impl Run {
     /// and 2 hostile Jedi, with the built-in Classic mode registered when
     /// `with_classic` is true.
     fn crowd(level: &Level, start: &Snapshot, with_classic: bool) -> Run {
+        approved_tests::init_stage_plugins();
         let level = if with_classic {
             level.clone().with_combat_modes(classic_registry())
         } else {

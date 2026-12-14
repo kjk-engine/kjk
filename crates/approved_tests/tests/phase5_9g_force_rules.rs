@@ -1163,26 +1163,22 @@ struct OneShotCastMod {
 
 impl ModHooks for OneShotCastMod {
     fn hooks(&self) -> Hooks {
-        Hooks {
+        let mut hooks = Hooks {
             sim_modes: self.specs.clone(),
             ..Hooks::default()
-        }
-    }
-    fn combat_modes(&self) -> combat_api::CombatModeRegistry {
-        let spec = self.specs[0];
-        approved_tests::single_sim_v7_mode_registry(
-            HookKey {
-                mod_index: 0,
-                priority: 0,
-                entry: 0,
-            },
-            combat_api::ModeDescription::new("test.one_shot_cast", "0.1.0")
-                .with_caps(spec.caps)
-                .with_ground_nav(spec.ground_nav)
-                .with_switchable(spec.switchable),
-            Some(Arc::new(OneShotCastAdapter(Arc::clone(&self.hook)))),
-            None,
-        )
+        };
+        hooks
+            .combat_tick
+            .insert(
+                HookKey {
+                    mod_index: 0,
+                    priority: 0,
+                    entry: 0,
+                },
+                Box::new(OneShotCastAdapter(Arc::clone(&self.hook))),
+            )
+            .unwrap();
+        hooks
     }
     fn digest(&self) -> [u8; 32] {
         [0x68; 32]

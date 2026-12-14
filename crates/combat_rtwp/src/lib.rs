@@ -7,13 +7,14 @@
 //! fight.
 //!
 //! All state that must last across steps lives in the mode's component rows
-//! (`state.rs`). Every random number comes from `CombatWorld::rng_next_u32`.
+//! (`state.rs`). Every random number comes from `ModKvStore::next_rng_u32`.
 
 mod actions;
 mod ai_bridge;
 mod autopause;
 mod cmd;
 mod d20;
+mod ecs;
 mod feats;
 mod forms_tsl;
 mod host;
@@ -24,17 +25,19 @@ mod sighted;
 mod state;
 
 use combat_api::{
-    CombatMode, CombatWorld, ComponentLifetime, ComponentSize, ComponentSync, ModeAnimDriver,
-    ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
-    UseItemRequest,
+    ComponentLifetime, ComponentSize, ComponentSync, ModeAnimDriver, ModeCaps, ModeComponentSpec,
+    ModeDescription, ModeHudSlot, ModeInputSpec, ModeSettingSpec,
 };
 use combat_rtwp_types::{
     ACTOR_BYTES_V3, COMP_ACTOR, COMP_ACTOR_ID, COMP_HUD, COMP_HUD_ID, COMP_PARTY, COMP_PARTY_ID,
-    ClassicAction, HUD_BYTES, PARTY_BYTES, UseConsumable, tag, use_consumable_flags,
+    ClassicAction, HUD_BYTES, PARTY_BYTES, tag,
 };
 pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
+pub use ecs::ClassicCombatPlugin;
+pub use host::GrenadeTestSink;
 use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
 use mod_abi::{ActionCtx, NO_ID};
+use sim_core::hooks::SimV7Host;
 
 use crate::autopause::{Pending, Triggers};
 use crate::host::Host;
@@ -243,144 +246,125 @@ impl Rules {
     }
 }
 
-/// Native [`CombatMode`] implementation of Classic KOTOR combat.
-///
-/// Carries the mode's rule numbers with no process-global or thread-local
-/// state so multiple worlds can run in the same process.
-#[derive(Clone, Copy, Debug)]
-pub struct ClassicMode {
-    rules: Rules,
-    switchable: bool,
+/// Metadata describing Classic KOTOR combat (capabilities, HUD layout,
+/// component schemas, inputs, and settings).
+pub fn description() -> ModeDescription {
+    ModeDescription::new(MOD_ID, "0.2.0")
+        .with_name("Classic KOTOR Combat (Real Time with Pause)")
+        .with_title("Classic KOTOR (RTwP)")
+        .with_caps(
+            ModeCaps::COMBAT_ACTION
+                | ModeCaps::COMBAT_AI
+                | ModeCaps::FORCE_CAST
+                | ModeCaps::RULES_KOTOR
+                | ModeCaps::ITEMS_COMBAT
+                | ModeCaps::KOTOR_HUD
+                | ModeCaps::KOTOR_CONTROLS
+                | ModeCaps::KOTOR_RIG
+                | ModeCaps::FREE_CURSOR,
+        )
+        .with_ground_nav(true)
+        .with_switchable(true)
+        .with_anim_driver(ModeAnimDriver::OdysseyNative)
+        .with_hud_slots(ModeHudSlot::K1_DEFAULT, ModeHudSlot::TSL_DEFAULT)
+        .with_component(ModeComponentSpec {
+            component_id: COMP_ACTOR_ID.to_string(),
+            local_index: COMP_ACTOR,
+            size: ComponentSize::Variable(ACTOR_BYTES_V3 as u16),
+            sync: ComponentSync::AuthorityOnly,
+            lifetime: ComponentLifetime::Entity,
+        })
+        .with_component(ModeComponentSpec {
+            component_id: COMP_HUD_ID.to_string(),
+            local_index: COMP_HUD,
+            size: ComponentSize::Fixed(HUD_BYTES as u16),
+            sync: ComponentSync::AllPeers,
+            lifetime: ComponentLifetime::Entity,
+        })
+        .with_component(ModeComponentSpec {
+            component_id: COMP_PARTY_ID.to_string(),
+            local_index: COMP_PARTY,
+            size: ComponentSize::Fixed(PARTY_BYTES as u16),
+            sync: ComponentSync::AuthorityOnly,
+            lifetime: ComponentLifetime::Area,
+        })
+        .with_pause_action_tags(&[
+            tag::QUEUE_PUSH,
+            tag::QUEUE_CANCEL,
+            tag::QUEUE_CLEAR,
+            tag::CLICK_MOVE,
+            tag::SET_TARGET,
+            tag::SWAP_WEAPONS,
+            tag::USE_POWER,
+            tag::USE_FEAT,
+            tag::MINE_SIGHTED,
+            tag::TARGET_CHANGED,
+            tag::MENU_USED,
+            tag::USE_CONSUMABLE,
+        ])
+        .with_inputs(classic_inputs())
+        .with_settings(classic_settings())
 }
 
-impl Default for ClassicMode {
-    fn default() -> Self {
-        Self {
-            rules: Rules::default(),
-            switchable: true,
-        }
-    }
+/// Stateless rules bundle for Classic KOTOR combat.
+///
+/// Production worlds run Classic through [`ClassicCombatPlugin`]. Unit tests
+/// may also invoke the `*_v7` methods directly against an in-memory
+/// [`SimV7Host`] mock.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClassicMode {
+    rules: Rules,
 }
 
 impl ClassicMode {
     pub const fn new(rules: Rules) -> Self {
-        Self {
-            rules,
-            switchable: true,
-        }
+        Self { rules }
     }
 
     pub fn from_rule_book(book: &rules::RuleBook) -> Self {
         Self {
             rules: Rules::from_rule_book(book),
-            switchable: true,
         }
     }
 
-    /// Sets whether the player can turn Classic mode on and off during play.
-    pub const fn with_switchable(mut self, switchable: bool) -> Self {
-        self.switchable = switchable;
-        self
-    }
-}
-
-impl CombatMode for ClassicMode {
-    fn description(&self) -> ModeDescription {
-        ModeDescription::new(MOD_ID, "0.2.0")
-            .with_name("Classic KOTOR Combat (Real Time with Pause)")
-            .with_title("Classic KOTOR (RTwP)")
-            .with_caps(
-                ModeCaps::COMBAT_ACTION
-                    | ModeCaps::COMBAT_AI
-                    | ModeCaps::FORCE_CAST
-                    | ModeCaps::RULES_KOTOR
-                    | ModeCaps::ITEMS_COMBAT
-                    | ModeCaps::KOTOR_HUD
-                    | ModeCaps::KOTOR_CONTROLS
-                    | ModeCaps::KOTOR_RIG
-                    | ModeCaps::FREE_CURSOR,
-            )
-            .with_ground_nav(true)
-            .with_switchable(self.switchable)
-            .with_anim_driver(ModeAnimDriver::OdysseyNative)
-            .with_hud_slots(ModeHudSlot::K1_DEFAULT, ModeHudSlot::TSL_DEFAULT)
-            .with_component(ModeComponentSpec {
-                component_id: COMP_ACTOR_ID.to_string(),
-                local_index: COMP_ACTOR,
-                size: ComponentSize::Variable(ACTOR_BYTES_V3 as u16),
-                sync: ComponentSync::AuthorityOnly,
-                lifetime: ComponentLifetime::Entity,
-            })
-            .with_component(ModeComponentSpec {
-                component_id: COMP_HUD_ID.to_string(),
-                local_index: COMP_HUD,
-                size: ComponentSize::Fixed(HUD_BYTES as u16),
-                sync: ComponentSync::AllPeers,
-                lifetime: ComponentLifetime::Entity,
-            })
-            .with_component(ModeComponentSpec {
-                component_id: COMP_PARTY_ID.to_string(),
-                local_index: COMP_PARTY,
-                size: ComponentSize::Fixed(PARTY_BYTES as u16),
-                sync: ComponentSync::AuthorityOnly,
-                lifetime: ComponentLifetime::Area,
-            })
-            .with_pause_action_tags(&[
-                tag::QUEUE_PUSH,
-                tag::QUEUE_CANCEL,
-                tag::QUEUE_CLEAR,
-                tag::CLICK_MOVE,
-                tag::SET_TARGET,
-                tag::SWAP_WEAPONS,
-                tag::USE_POWER,
-                tag::USE_FEAT,
-                tag::MINE_SIGHTED,
-                tag::TARGET_CHANGED,
-                tag::MENU_USED,
-                tag::USE_CONSUMABLE,
-            ])
-            .with_inputs(classic_inputs())
-            .with_settings(classic_settings())
+    pub fn description(&self) -> ModeDescription {
+        description()
     }
 
-    fn tick(&mut self, ctx: &CombatStepCtx, world: &mut dyn CombatWorld) {
-        let mut host = Host::new(world, self.rules);
+    /// Runs one Classic combat step against a [`SimV7Host`] test mock.
+    pub fn tick_v7<'a>(
+        &mut self,
+        ctx: &CombatStepCtx,
+        v7: &'a mut dyn SimV7Host,
+        grenades: Option<&'a mut dyn GrenadeTestSink>,
+    ) {
+        let mut host = Host::from_v7(v7, grenades, self.rules);
         combat_tick(&mut host, ctx);
     }
 
-    fn on_action(&mut self, ctx: &ActionCtx, payload: &[u8], world: &mut dyn CombatWorld) {
-        let mut host = Host::new(world, self.rules);
+    /// Runs one Classic input action against a [`SimV7Host`] test mock.
+    pub fn on_action_v7<'a>(
+        &mut self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        v7: &'a mut dyn SimV7Host,
+        grenades: Option<&'a mut dyn GrenadeTestSink>,
+    ) {
+        let mut host = Host::from_v7(v7, grenades, self.rules);
         on_action(&mut host, ctx, payload);
     }
 
-    fn on_use_item(
-        &mut self,
-        ctx: &ActionCtx,
-        item: UseItemRequest,
-        world: &mut dyn CombatWorld,
-    ) -> bool {
-        let mut host = Host::new(world, self.rules);
-        let action = ClassicAction::UseConsumable(UseConsumable {
-            kind: item.kind,
-            flags: use_consumable_flags::FREE,
-            target: item.target,
-            item_id: item.item_id,
-            actor: item.actor,
-        });
-        actions::run(&mut host, ctx, action);
-        true
-    }
-
-    fn on_mode_change(
+    /// Runs Classic's mode-change setup against a [`SimV7Host`] test mock.
+    pub fn on_mode_change_v7(
         &mut self,
         ctx: &ModeChangeCtx,
         is_active: bool,
-        world: &mut dyn CombatWorld,
+        v7: &mut dyn SimV7Host,
     ) {
         if !is_active {
             return;
         }
-        let mut host = Host::new(world, self.rules);
+        let mut host = Host::from_v7(v7, None, self.rules);
         on_mode_change(&mut host, ctx);
     }
 }

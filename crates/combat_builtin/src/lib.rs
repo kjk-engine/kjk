@@ -30,6 +30,8 @@ pub fn stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
         let plugins: Vec<Arc<dyn StagePlugin>> = vec![
             #[cfg(feature = "combat-action")]
             Arc::new(combat_action::CombatActionPlugin),
+            #[cfg(feature = "combat-rtwp")]
+            Arc::new(combat_rtwp::ClassicCombatPlugin),
         ];
         Arc::from(plugins)
     }))
@@ -52,12 +54,9 @@ pub fn combat_modes() -> CombatModeRegistry {
             }
             #[cfg(feature = "combat-rtwp")]
             {
-                let switchable = cfg!(feature = "combat-action");
-                let _ = builder.register_builtin_with_rules(combat_rtwp::MOD_INDEX, move |book| {
-                    Box::new(
-                        combat_rtwp::ClassicMode::from_rule_book(book).with_switchable(switchable),
-                    )
-                });
+                let desc =
+                    combat_rtwp::description().with_switchable(cfg!(feature = "combat-action"));
+                let _ = builder.register_builtin(combat_rtwp::MOD_INDEX, desc);
             }
             builder.build()
         })
