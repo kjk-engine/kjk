@@ -331,6 +331,12 @@ impl ClassicMode {
         description()
     }
 
+    /// Returns the Classic combat rule values stored in this mode bundle.
+    #[inline]
+    pub const fn rules(&self) -> &Rules {
+        &self.rules
+    }
+
     /// Runs one Classic combat step against a [`SimV7Host`] test mock.
     #[cfg(feature = "mock-host")]
     pub fn tick_v7(&mut self, ctx: &CombatStepCtx, v7: &mut dyn SimV7Host) {

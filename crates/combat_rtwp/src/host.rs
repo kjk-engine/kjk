@@ -170,13 +170,6 @@ impl<'a> Host<'a> {
         }
     }
 
-    /// The first usable item of `kind` (`consumable_kind`) that `entity` has.
-    /// Kept for legacy item id `0` (version 1 save rows and old payloads).
-    #[inline]
-    pub fn first_consumable(&self, entity: u32, kind: u8) -> Option<ConsumableEntry> {
-        self.find_consumable(entity, kind, 0)
-    }
-
     /// Finds the exact item `item_id` of `kind` (`consumable_kind`) for `entity`,
     /// or returns the first usable item of `kind` when `item_id == 0`.
     pub fn find_consumable(&self, entity: u32, kind: u8, item_id: u32) -> Option<ConsumableEntry> {
