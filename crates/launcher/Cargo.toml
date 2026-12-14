@@ -90,6 +90,7 @@ combat-rtwp = ["dep:combat_rtwp", "dep:combat_rtwp_types", "game/combat-rtwp"]
 probes = [
     "checks",
     "editor_tools",
+    "combat_action/probes",
     "game/probes",
     "commands/probes",
     "dep:original_hook",

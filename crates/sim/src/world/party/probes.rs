@@ -1145,7 +1145,7 @@ fn shots_stop_as_drawn() -> Result<String, String> {
             .filter(|e| matches!(e.kind, Kind::Avatar(_)))
             .collect();
         for shooter in shooters {
-            let system = super::super::firing::stopped_by(&mut ground.world.world, shooter.id);
+            let system = super::super::stopped_by(&mut ground.world.world, shooter.id);
             let mut view: Vec<u32> = living()
                 .filter(|e| e.id != shooter.id)
                 .filter(|e| snapshot.shot_stops_on((&ground.level, &instances), shooter, e))

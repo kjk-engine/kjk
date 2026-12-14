@@ -1241,9 +1241,9 @@ fn populate_resources(
     world.insert_resource(Driven::default());
     world.insert_resource(TorsoSent::default());
     if let Some(mut history) = world.get_resource_mut::<history::History>() {
-        history.reset_starting(snapshot, instances);
+        history::reset_starting(&mut history, snapshot, instances);
     } else {
-        world.insert_resource(history::History::starting(snapshot, instances));
+        world.insert_resource(history::starting(snapshot, instances));
     }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
@@ -1607,7 +1607,6 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(modes::pre_combat_reset, Stage::PreCombatReset),
         staged(modes::mod_combat, Stage::ModCombat),
     ));
-    schedule.add_systems(staged(fire, Stage::CombatFire));
     schedule.add_systems(staged(sabers::sabers, Stage::CombatSabers));
     schedule.add_systems(staged(strikes::strikes, Stage::CombatStrikes));
     schedule.add_systems(staged(grapples::grapples, Stage::CombatGrapples));

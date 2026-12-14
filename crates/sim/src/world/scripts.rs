@@ -241,8 +241,7 @@ impl MoveMeter {
 /// The items used this step, by user and `spells.2da` row: each taken
 /// from its holder's goods in the scripts' step (`item_uses::spend`).
 /// Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct Spent(pub Vec<(crate::snapshot::SimId, u16)>);
+pub(crate) use sim_world::Spent;
 
 #[derive(Clone, Copy)]
 pub(crate) struct SpellAt {

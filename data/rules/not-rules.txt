@@ -129,7 +129,7 @@ crates/sim_world/src/combat/effects.rs LASTING_SLOTS  # buffer size (the snapsho
 crates/sim_world/src/combat/effects.rs MANDALORIAN_COURAGE  # feat.2da row (TSL's MANDALORIAN_COURAGE)
 crates/sim_world/src/combat/effects.rs MIND_TRICK  # TSL executable's state number
 crates/sim_world/src/combat/effects.rs PARALYZED  # TSL executable's state number
-crates/sim/src/combat/effects.rs RESIST_TYPES  # damage type rows (type_rows), no number
+crates/sim_world/src/combat/effects.rs RESIST_TYPES  # damage type rows (type_rows), no number
 crates/sim_world/src/combat/effects.rs SLEEP  # TSL executable's state number
 crates/sim_world/src/combat/effects.rs STUNNED  # TSL executable's state number
 crates/sim_world/src/combat/effects.rs WHIRLWIND  # a hold's state number
@@ -774,7 +774,7 @@ crates/sim/src/world/galaxy.rs TARIS  # the check's planets.2da row
 crates/sim/src/world/galaxy.rs YAVIN  # the check's planetary.2da row
 crates/sim/src/world/harm.rs FEEDBACK_IMMUNE  # a feedbacktext.2da row
 crates/sim/src/world/harm.rs FEEDBACK_SAVED  # a feedbacktext.2da row
-crates/sim/src/world/history.rs HISTORY  # a buffer size: the ticks of poses kept (bounds the rewind)
+crates/sim_world/src/history.rs HISTORY  # a buffer size: the ticks of poses kept (bounds the rewind)
 crates/sim/src/world/interaction.rs FLOOR_SEARCH_M  # a trace's length looking for the floor
 crates/sim/src/world/locks.rs BLAST  # a talk table strref
 crates/sim/src/world/locks.rs BLAST_FAILED  # a talk table strref

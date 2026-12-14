@@ -196,24 +196,7 @@ const ATTACKS: u16 = buttons::ATTACK | buttons::ALT_ATTACK;
 #[derive(Resource, Default)]
 pub(crate) struct GrenadeHolsterKeys(pub Vec<SimId>);
 
-/// Puts `fighter`'s readied grenade away, readied now as `to` (off, or
-/// stowing while an attack button is held), and drops a charge under way:
-/// nothing is thrown. The weapon that readying holstered (`Pack::redraw`)
-/// is drawn again, unless `keep_holstered`.
-pub(crate) fn stow_grenade(
-    fighter: &mut crate::combat::Fighter,
-    to: crate::combat::items::Readied,
-    keep_holstered: bool,
-) {
-    use crate::combat::items::Readied;
-    if fighter.pack.readied == Readied::On {
-        fighter.pack.charging_from = None;
-    }
-    fighter.pack.readied = to;
-    if std::mem::take(&mut fighter.pack.redraw) && !keep_holstered {
-        fighter.sheath = Sheath::Drawn;
-    }
-}
+pub(crate) use sim_world::combat::items::stow_grenade;
 
 /// Each seat's readied grenade (`items::Readied`), on the body its commands
 /// act through. It runs before the moves, wherever the step runs, so a

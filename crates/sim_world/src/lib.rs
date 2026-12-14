@@ -8,6 +8,7 @@
 pub mod bolts;
 pub mod bulk;
 pub mod combat;
+pub mod history;
 pub mod input;
 pub mod level;
 pub mod location;
@@ -28,6 +29,7 @@ pub use combat::{
     Bash, Battering, Bolt, Fighter, Fighting, Hit, Hits, Missile, PlayerSheet, Sheet, Struck,
     Weapon,
 };
+pub use history::{Fence, HISTORY, History, REWIND_MS, Stand};
 pub use input::{Command, SEATS, Seat, buttons, holds};
 pub use level::{CombatLevel, trap_centre};
 pub use location::{Location, locate, locate_with_rules};
@@ -40,8 +42,8 @@ pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Stan
 pub use saber::{Blades, Kit, Rules, SaberRules, SaberState, Style};
 pub use stages::{Phase, Stage, StagePlugin, StageSet};
 pub use step::{
-    Avatar, BODY, Clock, DespawnedIds, Id, Placed, RuleBookRes, SABER, ShotTraps, StepReason,
-    Streams, humanoid_space, humanoid_space_with_rules,
+    Avatar, BODY, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes, SABER, ShotTraps,
+    Spent, StepReason, Streams, TorsoSent, humanoid_space, humanoid_space_with_rules,
 };
 pub use world::{
     BashableRegard, Casts, ConversationHold, DOOR_BODY, FactionReputation, LEADER_SEAT,

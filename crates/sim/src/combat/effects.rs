@@ -42,8 +42,7 @@
 
 use crate::combat::Fighter;
 use crate::combat::force::{ForceState, Power, Shapes};
-use crate::combat::items;
-use crate::combat::sheet::{Ability, Sheet, type_rows};
+use crate::combat::sheet::Sheet;
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
 
 pub const SPEED_DEFENCE: [i8; 3] = rules::force_effects::speed::DEFENCE;
@@ -54,14 +53,6 @@ pub const PROTECT_BONUS: [i8; 3] = rules::force_effects::protect::BONUS;
 pub const VALOR_BONUS: [u8; 3] = rules::force_effects::valor::BONUS;
 pub const VALOR_MS: u64 = rules::force_effects::valor::LENGTH_MS;
 pub const RESIST: u8 = rules::force_effects::energy_resistance::RESISTANCE;
-/// Energy Resistance's types (`DAMAGE_TYPES` rows: cold, electrical, fire,
-/// sonic).
-pub const RESIST_TYPES: [u8; 4] = [
-    type_rows::COLD,
-    type_rows::ELECTRICAL,
-    type_rows::FIRE,
-    type_rows::SONIC,
-];
 pub const RESIST_MS: u64 = rules::force_effects::energy_resistance::LENGTH_MS;
 /// How far a party power reaches (units).
 pub const PARTY_REACH: f32 = rules::force_effects::valor::PARTY_REACH_M / collision::UNIT;
@@ -80,8 +71,10 @@ pub const SPEED_MOST: i32 = rules::force_effects::lasting::SPEED_MOST;
 
 pub use sim_world::combat::effects::{
     ALL_SAVES, Effects, INVISIBLE_NORMAL, LASTING_SLOTS, Lasting, MOD_ROUND_SPELL, Modifies,
-    POISON_ID, Settled, state, toggled,
+    POISON_ID, RESIST_TYPES, Settled, constitution_moved, remove, sheet_now, sheet_now_with_rules,
+    state, toggled,
 };
+use sim_world::combat::effects::{remove_poison, running, toggle_slot};
 
 fn encode_lasting(lasting: &Lasting, out: &mut Writer) {
     out.u8(lasting.modifies.index());
@@ -452,20 +445,6 @@ pub(crate) fn add_temporary_points(fighter: &mut Fighter, modifies: Modifies, am
     }
 }
 
-/// The toggle slot that `spell` (a `spells.2da` row) belongs to (`until`,
-/// `running_level`, and `spell`'s own level), for the powers JA toggles and
-/// KOTOR's scripts buff with (speed, protect, absorb); `None` for the
-/// others.
-fn toggle_slot(force: &mut ForceState, spell: u16) -> Option<(&mut u64, &mut u8, u8)> {
-    let (power, level) = toggled(spell)?;
-    match power {
-        Power::Speed => Some((&mut force.speed_until, &mut force.speed_level, level)),
-        Power::Protect => Some((&mut force.protect_until, &mut force.protect_level, level)),
-        Power::Absorb => Some((&mut force.absorb_until, &mut force.absorb_level, level)),
-        _ => None,
-    }
-}
-
 /// Puts a script's lasting effect on `fighter`. A toggled power's own
 /// effects last as long as the toggle does (JA's length, turned off early);
 /// when the script puts one on a fighter whose toggle is not running
@@ -480,51 +459,6 @@ pub fn add(fighter: &mut Fighter, mut lasting: Lasting, now: u64) {
         }
     }
     fighter.effects.add(lasting, now);
-}
-
-/// Takes the lasting effect `id` (all with `None`) off `fighter`. Taking
-/// off a toggled power's effect (a script's dispel) ends the toggle too.
-pub fn remove(fighter: &mut Fighter, id: Option<u32>, now: u64) {
-    // Its poison, and what the poison sapped (an antidote's, all effects');
-    // what came linked with the poison (`EffectLinkEffects`: Affliction's
-    // slow) goes with it, and it with any part of its link.
-    let link = fighter.pack.poison.and_then(|poison| poison.link);
-    if id.is_none_or(|id| id == POISON_ID) {
-        remove_poison(fighter);
-    }
-    if id.is_some() && id == link {
-        fighter.pack.poison = None;
-    }
-    // Its energy shield, an effect too (`ClearAllEffects`: Hrakert's
-    // sentry droid, its shield cut from the station's computer; Taris's
-    // shield droid, from the base's).
-    if (fighter.pack.shield).is_some_and(|shield| id.is_none_or(|id| id == shield.id)) {
-        fighter.pack.shield = None;
-    }
-    let id = match id {
-        Some(POISON_ID) => match link {
-            Some(link) => Some(link),
-            None => return,
-        },
-        id => id,
-    };
-    for slot in &mut fighter.effects.lasting {
-        let Some(lasting) = slot.filter(|l| id.is_none_or(|id| l.id == id)) else {
-            continue;
-        };
-        // A faction modifier ends, its faction restored as it settles.
-        match slot.as_mut() {
-            Some(faction) if faction.modifies == Modifies::Faction => {
-                faction.until = faction.until.min(now);
-            }
-            _ => *slot = None,
-        }
-        if let Some((until, running_level, level)) = toggle_slot(&mut fighter.force, lasting.spell)
-            && (id.is_none() || *running_level == level)
-        {
-            *until = (*until).min(now);
-        }
-    }
 }
 
 /// Ends the poison on `fighter` (its course kept off now), the points it
@@ -573,12 +507,6 @@ pub fn strip(fighter: &mut Fighter, now: u64) {
     }
 }
 
-/// The poison on `fighter` and the points it drained, gone.
-fn remove_poison(fighter: &mut Fighter) {
-    fighter.pack.poison = None;
-    fighter.pack.drained = ([0; 6], 0);
-}
-
 /// Ends the effects of `power`'s scripts on `fighter` (its toggle turned
 /// off). `shapes` says which power each row casts as.
 pub fn end_power(fighter: &mut Fighter, power: Power, now: u64, shapes: &Shapes) {
@@ -590,238 +518,6 @@ pub fn end_power(fighter: &mut Fighter, power: Power, now: u64, shapes: &Shapes)
             lasting.until = lasting.until.min(now);
         }
     }
-}
-
-/// The level of a timed power running at `now` (0 for none).
-fn running(until: u64, level: u8, now: u64) -> usize {
-    if until > now {
-        usize::from(level.clamp(1, 3))
-    } else {
-        0
-    }
-}
-
-/// `sheet` as everything running on `fighter` at `now` changes it: its
-/// items (`items::affected`: a grenade's weakness, a stim; what worn items
-/// give, `Sheet::gear`), protect's and speed's defence (and protect's
-/// saves), valor, Slow's penalties, Affliction's and Plague's sapped
-/// points, Energy Resistance; scores, skills, saves and to hit moved by
-/// them no further than `gear::Caps`. What the pipeline, the saves and the
-/// powers read.
-pub fn sheet_now(sheet: Sheet, fighter: &Fighter, now: u64) -> Sheet {
-    sheet_now_with_rules(sheet, fighter, now, &rules::DEFAULTS)
-}
-
-/// [`sheet_now`] reading a live [`rules::RuleBook`].
-pub fn sheet_now_with_rules(
-    sheet: Sheet,
-    fighter: &Fighter,
-    now: u64,
-    book: &rules::RuleBook,
-) -> Sheet {
-    let worn = sheet;
-    let mut sheet = items::affected(sheet, &fighter.pack, now);
-    wear(&mut sheet);
-    let force = &fighter.force;
-    let effects = &fighter.effects;
-    let mut defence = 0i8;
-    let mut saves = 0i8;
-    // The stand-ins give way to the power's own script's effects.
-    if let protect @ 1.. = running(force.protect_until, force.protect_level, now)
-        && !effects.scripted(Power::Protect, now)
-    {
-        let bonus = book.force_effects.protect.bonus[protect - 1];
-        defence += bonus;
-        saves += bonus;
-    }
-    if let speed @ 1.. = running(force.speed_until, force.speed_level, now)
-        && !effects.scripted(Power::Speed, now)
-    {
-        defence += book.force_effects.speed.defence[speed - 1];
-    }
-    let valor = effects.valor(now);
-    if valor > 0 {
-        let bonus = book.force_effects.valor.bonus[usize::from(valor.min(3)) - 1];
-        saves += bonus as i8;
-        for ability in [Ability::Strength, Ability::Dexterity, Ability::Constitution] {
-            let score = &mut sheet.abilities[ability as usize];
-            *score = score.saturating_add(bonus);
-        }
-    }
-    let sapped = effects.sapped.0;
-    for ability in [Ability::Strength, Ability::Dexterity, Ability::Constitution] {
-        let score = &mut sheet.abilities[ability as usize];
-        *score = score.saturating_sub(sapped).max(1);
-    }
-    if effects.slow(now) == 1 {
-        let penalty = book.force_effects.slow.penalty;
-        defence -= penalty;
-        sheet.saves[1] = sheet.saves[1].saturating_sub(penalty);
-        sheet.attack = sheet.attack.saturating_sub(penalty);
-    }
-    if effects.resisting(now) > 0 {
-        let resist = book.force_effects.energy_resistance.resistance;
-        for row in RESIST_TYPES.map(usize::from) {
-            sheet.guards.resist[row] = sheet.guards.resist[row].max(resist);
-        }
-    }
-    // The scripts' lasting effects.
-    let small = |amount: i16| amount.clamp(-128, 127) as i8;
-    for l in effects.counted(now) {
-        let of = usize::from(l.of);
-        match l.modifies {
-            Modifies::Ability => {
-                if let Some(score) = sheet.abilities.get_mut(of) {
-                    *score = i16::from(*score).saturating_add(l.amount).clamp(1, 255) as u8;
-                }
-            }
-            Modifies::Defence => defence = defence.saturating_add(small(l.amount)),
-            Modifies::Save if l.of == ALL_SAVES => saves = saves.saturating_add(small(l.amount)),
-            Modifies::Save => {
-                if let Some(save) = sheet.saves.get_mut(of) {
-                    *save = save.saturating_add(small(l.amount));
-                }
-            }
-            Modifies::Attack => sheet.attack = sheet.attack.saturating_add(small(l.amount)),
-            Modifies::Damage => {
-                for weapon in sheet.weapons.iter_mut().flatten() {
-                    weapon.damage_bonus = weapon.damage_bonus.saturating_add(small(l.amount));
-                }
-            }
-            Modifies::Resistance => {
-                if let Some(resist) = sheet.guards.resist.get_mut(of) {
-                    *resist = (*resist).max(l.amount.clamp(0, 255) as u8);
-                }
-            }
-            Modifies::DamageImmunity => {
-                if let Some(immunity) = sheet.guards.immunity.get_mut(of) {
-                    *immunity = immunity.saturating_add(small(l.amount));
-                }
-            }
-            Modifies::Skill => {
-                if let Some(rank) = sheet.skills.get_mut(of) {
-                    *rank = i16::from(*rank).saturating_add(l.amount).clamp(0, 255) as u8;
-                }
-            }
-            Modifies::Disguise => sheet.gear.disguise = Some(l.amount as u16),
-            // Read where they act: speed, the round's attacks, resisting
-            // the Force, holds and poison, the Force points over the pool and
-            // their regeneration; a visual by the views; the states, perception,
-            // the casts' costs, healing, factions; the rest kept only.
-            Modifies::Immunity
-            | Modifies::Speed
-            | Modifies::Attacks
-            | Modifies::AssuredHit
-            | Modifies::ForceResistance
-            | Modifies::ForcePoints
-            | Modifies::Visual
-            | Modifies::Vitality
-            | Modifies::Poison
-            | Modifies::State
-            | Modifies::Blind
-            | Modifies::TrueSeeing
-            | Modifies::Fury
-            | Modifies::ForceSight
-            | Modifies::ForceBody
-            | Modifies::BodyFuel
-            | Modifies::PsychicStatic
-            | Modifies::Faction
-            | Modifies::VpRegen
-            | Modifies::FpRegen
-            | Modifies::Regenerate
-            | Modifies::Icon
-            | Modifies::Haste
-            | Modifies::Concealment
-            | Modifies::SpellImmunity
-            | Modifies::Invisibility
-            | Modifies::DamageReduction
-            | Modifies::DamageShield
-            | Modifies::BlasterDeflection
-            | Modifies::AssuredDeflection => {}
-        }
-    }
-    sheet.defence = sheet.defence.saturating_add(defence);
-    for save in &mut sheet.saves {
-        *save = save.saturating_add(saves);
-    }
-    if effects.sum(Modifies::AssuredHit, now) > 0 {
-        sheet.flags |= super::sheet::flags::ASSURED_HIT;
-    }
-    let mastery_abs = sheet.mastery_abilities_with_rules(book);
-    for (score, add) in sheet.abilities.iter_mut().zip(mastery_abs) {
-        *score = score.saturating_add(add);
-    }
-    if sheet.mastery_poison_immune_with_rules(book) {
-        sheet.gear.immune |= 1 << crate::combat::force::crowd::immunity::POISON;
-    }
-    capped(&worn, &mut sheet);
-    // Fury's kills add to its weapons' damage past the caps (TSL's damage
-    // bonus adds the count of its own).
-    if let Some(kills) = effects.fury.filter(|_| effects.has(Modifies::Fury, now)) {
-        for weapon in sheet.weapons.iter_mut().flatten() {
-            weapon.damage_bonus = weapon.damage_bonus.saturating_add(kills as i8);
-        }
-    }
-    sheet
-}
-
-/// What worn items give folded into `sheet` as effects of theirs: scores,
-/// skills, saves, dodge defence, bonus feats and the armour's DEX cap
-/// (taken once: those numbers are spent, so a sheet folded again adds
-/// nothing; the rest of the gear stays for where it acts).
-fn wear(sheet: &mut Sheet) {
-    let gear = &mut sheet.gear;
-    let moved = |value: u8, by: i8| (i16::from(value) + i16::from(by)).clamp(0, 255) as u8;
-    for (score, by) in sheet.abilities.iter_mut().zip(gear.abilities) {
-        *score = moved(*score, by).max(1);
-    }
-    for (rank, by) in sheet.skills.iter_mut().zip(gear.skills) {
-        *rank = moved(*rank, by);
-    }
-    for (save, by) in sheet.saves.iter_mut().zip(gear.saves) {
-        *save = save.saturating_add(by);
-    }
-    sheet.defence = sheet.defence.saturating_add(gear.defence);
-    for (word, more) in sheet.feats.0.iter_mut().zip(gear.feats.0) {
-        *word |= more;
-    }
-    if let Some(cap) = sheet.dex_cap.as_mut() {
-        *cap = cap.saturating_add(gear.dex_cap);
-    }
-    (gear.abilities, gear.skills, gear.saves) = Default::default();
-    (gear.defence, gear.dex_cap) = (0, 0);
-}
-
-/// `now`'s scores, skills, saves, to hit and its weapons' damage bonus
-/// held within the caps (`gear::Caps`) of how far effects and items move
-/// them; its hit points by its Constitution's change.
-fn capped(worn: &Sheet, now: &mut Sheet) {
-    let caps = super::gear::Caps::of(worn);
-    let hold = |cap, was: i32, is: i32| was + super::gear::Caps::hold(cap, is - was);
-    for (is, was) in now.abilities.iter_mut().zip(worn.abilities) {
-        *is = hold(caps.ability, i32::from(was), i32::from(*is)).clamp(1, 255) as u8;
-    }
-    for (is, was) in now.skills.iter_mut().zip(worn.skills) {
-        *is = hold(caps.skill, i32::from(was), i32::from(*is)).clamp(0, 255) as u8;
-    }
-    for (is, was) in now.saves.iter_mut().zip(worn.saves) {
-        *is = hold(caps.save, i32::from(was), i32::from(*is)).clamp(-128, 127) as i8;
-    }
-    constitution_moved(worn, now);
-    now.attack = super::gear::Caps::hold(caps.attack, i32::from(now.attack)).clamp(-128, 127) as i8;
-    // A weapon's flat damage bonus is its items' and the effects' alone.
-    for weapon in now.weapons.iter_mut().flatten() {
-        let bonus = super::gear::Caps::hold(caps.damage, i32::from(weapon.damage_bonus));
-        weapon.damage_bonus = bonus.clamp(-128, 127) as i8;
-    }
-}
-
-/// `now`'s most hit points as `was`'s moved by its Constitution's change:
-/// the modifier's change a level (at least one), never below 1.
-pub fn constitution_moved(was: &Sheet, now: &mut Sheet) {
-    let con = |sheet: &Sheet| sheet.modifier(super::sheet::Ability::Constitution);
-    let gained = (con(now) - con(was)) * i32::from(was.level.max(1));
-    now.max_hp = (i32::from(was.max_hp) + gained).clamp(1, i32::from(u16::MAX)) as u16;
 }
 
 /// The extra attacks a round speed gives a fighter at `now` (Knight 1,

@@ -45,13 +45,13 @@ pub(crate) mod duel;
 use bevy_ecs::prelude::*;
 use collision::{Body, Contents, Extents, UNIT};
 
-use super::firing::{held_with_rules, in_hand_with_rules};
 use super::history::{Fence, History, Stand};
 use super::scene::HeldExt as _;
 use super::{
     Avatar, BODY, Bolt, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet,
     Static, StepReason, Streams, Targets, door_states, faction_of, in_hand, in_party, sheet_of,
 };
+use super::{held_with_rules, in_hand_with_rules};
 use crate::combat::damage::{self, FriendlyFire, Source};
 use crate::combat::fighter::{Event, Location, Outcome};
 use crate::combat::passive;

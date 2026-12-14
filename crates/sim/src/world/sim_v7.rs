@@ -2752,7 +2752,7 @@ fn spawn_classic_grenade(
         math::scale(pending.at(), 1.0 / UNIT)
     };
     let throw_rules = &book.grenades.throw;
-    let base = super::firing::muzzle(&caster_ps, throw_rules.muzzle);
+    let base = super::muzzle(&caster_ps, throw_rules.muzzle);
     let dx = target_u[0] - base[0];
     let dy = target_u[1] - base[1];
     let dz = target_u[2] - base[2];

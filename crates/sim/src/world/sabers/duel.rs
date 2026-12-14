@@ -590,7 +590,7 @@ impl Step<'_> {
     /// Advanced rules.
     fn duel_odds(&mut self, a: usize, d: usize) -> (i64, bool) {
         use crate::combat::damage;
-        use crate::world::firing::in_hand_with_rules;
+        use crate::world::in_hand_with_rules;
         let book = self.book;
         let (att, def) = (&self.men[a], &self.men[d]);
         let game = self.level.game();

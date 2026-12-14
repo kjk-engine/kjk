@@ -218,3 +218,43 @@ impl MotionState {
 /// A moving character's kinematics component.
 #[derive(Component)]
 pub struct Player(pub MotionState);
+
+/// Plays `anim` as a reaction on the torso only or on both parts.
+#[inline]
+pub fn react(ps: &mut MotionState, anims: &AnimTable, anim: Anim, torso_only: bool) {
+    let animator = Animator {
+        table: anims,
+        sent_legs: ps.legs.anim,
+        sent_torso: ps.torso.anim,
+    };
+    let parts = if torso_only {
+        Parts::UPPER
+    } else {
+        Parts::WHOLE
+    };
+    animator.play(
+        ps,
+        parts,
+        anim,
+        play_flags::OVER_ANY | play_flags::HOLD_FULL,
+    );
+}
+
+/// Starts `anim` on the torso for a weapon shot unless the character is dead
+/// or the animation clip is missing.
+#[inline]
+pub fn begin_torso(ps: &mut MotionState, anims: &AnimTable, anim: Anim, sent: Anim) {
+    if ps.flags & motion_flags::DEAD == 0 && !anims.get(anim).missing() {
+        ps.begin_torso(anim, sent);
+    }
+}
+
+/// Torso firing animation for a one-handed pistol or a two-handed rifle.
+#[inline]
+pub fn gun_shot(one_handed: bool) -> Anim {
+    if one_handed {
+        Anim::BOTH_ATTACK2
+    } else {
+        Anim::BOTH_ATTACK3
+    }
+}

@@ -59,7 +59,7 @@ pub fn push_per_speed_with_rules(msec: u32, book: &rules::RuleBook) -> f32 {
     book.sabers.blades.push_frames * msec as f32 / 1000.0
 }
 
-pub use sim_world::saber::blades::{Posed, Shown, Stance, Trail};
+pub use sim_world::saber::blades::{Posed, Shown, Stance, Sweep, Trail};
 pub use sim_world::skeleton::sequence;
 
 pub(crate) trait PosedWire {
@@ -357,33 +357,6 @@ pub fn place(
     let length = slot.length(data.saber_blade(slot.id).map(|b| b.length))?;
     let bolt = skeleton::bolt(data, pose, now as i64, skeleton::Bolt::Blade(slot.id))?;
     Some(Blade::of(&skeleton::world(&bolt, placement), length))
-}
-
-/// A blade now and where it was a tick ago, if it was placed then.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sweep {
-    pub before: Option<Trail>,
-    pub now: Blade,
-    pub length: f32,
-}
-
-impl Sweep {
-    /// The trail it leaves for the next tick.
-    pub fn trail(&self, now_ms: u64) -> Trail {
-        Trail {
-            muzzle: self.now.muzzle,
-            direction: self.now.direction,
-            at_ms: now_ms,
-        }
-    }
-
-    /// Where it was, or where it is when it has no fresh trail.
-    pub fn start(&self) -> (Vec3, Vec3) {
-        self.before
-            .map_or((self.now.muzzle, self.now.direction), |t| {
-                (t.muzzle, t.direction)
-            })
-    }
 }
 
 /// The trail of a blade last placed at `trail`, if it is still fresh at

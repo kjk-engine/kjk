@@ -46,16 +46,7 @@ pub fn gun_ready(one_handed: bool) -> Anim {
     }
 }
 
-/// The torso's shot with a gun (`gun_ready`): JA's Bryar pistol shot,
-/// `BOTH_ATTACK2`, for a gun held in one hand, and its rifle shot,
-/// `BOTH_ATTACK3`, for one held in both.
-pub fn gun_shot(one_handed: bool) -> Anim {
-    if one_handed {
-        BOTH_ATTACK2
-    } else {
-        BOTH_ATTACK3
-    }
-}
+pub use sim_world::motion::gun_shot;
 
 /// What move_body's weapon step works on: the character's fight (its saber,
 /// Force pool, weapon timer and hand), what its sheet gives it, the other

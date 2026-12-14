@@ -6,7 +6,7 @@ use crate::saber::SaberState;
 use crate::saber::look::{self, Doing};
 use crate::skeleton::stance;
 use crate::skeleton::{
-    self, Playback, Played, Pose, Sequence, SkeletonData, StanceSets, Wield, sequence,
+    self, Blade, Playback, Played, Pose, Sequence, SkeletonData, StanceSets, Wield, sequence,
 };
 
 /// One part as the server's skeleton plays it.
@@ -290,5 +290,35 @@ impl Trail {
             crate::read_fixed(input, &BLANK_TRAIL, read, "trail flag")?,
             crate::read_fixed(input, &BLANK_TRAIL, read, "trail flag")?,
         ])
+    }
+}
+
+/// A blade now and where it was a tick ago, if it was placed then.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sweep {
+    pub before: Option<Trail>,
+    pub now: Blade,
+    pub length: f32,
+}
+
+impl Sweep {
+    /// Returns the trail left for the next tick.
+    #[inline]
+    pub fn trail(&self, now_ms: u64) -> Trail {
+        Trail {
+            muzzle: self.now.muzzle,
+            direction: self.now.direction,
+            at_ms: now_ms,
+        }
+    }
+
+    /// Returns where the blade started this tick, or its current placement
+    /// when no fresh trail is present.
+    #[inline]
+    pub fn start(&self) -> (Vec3, Vec3) {
+        self.before
+            .map_or((self.now.muzzle, self.now.direction), |t| {
+                (t.muzzle, t.direction)
+            })
     }
 }
