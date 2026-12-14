@@ -5208,6 +5208,7 @@ fn pistols_in_one_hand() {
 /// back from their bytes. The sim alone. [approved on 2026-11-16's approval]
 #[test]
 fn feat_picks() {
+    approved_tests::init_stage_plugins();
     probed("feat picks", &sim::picks_probes::probes(), 8);
 }
 
@@ -5384,6 +5385,7 @@ fn enemy_talents() {
 /// a vibroblade. It does not cast a buff whose effect already runs on it.
 #[test]
 fn companion_choices() {
+    approved_tests::init_stage_plugins();
     probed("companion choices", &sim::choice_probes::probes(), 22);
 }
 
@@ -5400,6 +5402,7 @@ fn companion_choices() {
 /// weapon only casts nothing. (proposed 2026-11-19, awaiting approval)
 #[test]
 fn enemy_choices() {
+    approved_tests::init_stage_plugins();
     probed("enemy choices", &sim::enemy_choice_probes::probes(), 9);
 }
 
@@ -5416,6 +5419,7 @@ fn enemy_choices() {
 /// awaiting approval)
 #[test]
 fn choice_side_waits() {
+    approved_tests::init_stage_plugins();
     use sim::combat::choose::{SideKind, side_allows, side_wait_ms};
     let used = 1_000;
     for &kind in SideKind::ALL {
@@ -7515,11 +7519,11 @@ fn choice_waits() {
 /// changed 2026-11-21, awaiting approval)
 #[test]
 fn choice_specials() {
-    use rules::ai::choices::specials::{COMPANION_BOSS_LEVEL, SKILLED_ONE_IN};
-    use rules::ai::duelling::tiers::SPECIAL_ONE_IN as BOSS_ONE_IN;
-    use sim::combat::pace::{
+    use combat_action::mind::pace::{
         Tier, elite, lifted_tier, pays_older, side_away, special_one_in, veteran,
     };
+    use rules::ai::choices::specials::{COMPANION_BOSS_LEVEL, SKILLED_ONE_IN};
+    use rules::ai::duelling::tiers::SPECIAL_ONE_IN as BOSS_ONE_IN;
     // Holds a melee weapon, knows a second rank, its tag, and whether it is
     // an elite.
     let elites = [
@@ -7621,7 +7625,7 @@ fn choice_specials() {
     assert!(Special::JumpAttack.long_for(Some(Style::Staff)));
     // A special move that began at 5 seconds missed unless the fighter hit
     // its target at or after then.
-    use sim::combat::pace::{SpecialWhy, long_allowed, missed};
+    use combat_action::mind::pace::{SpecialWhy, long_allowed, missed};
     let misses = [
         (5_000, 0, true),
         (5_000, 4_999, true),
@@ -7900,6 +7904,7 @@ fn choice_feat_picks() {
 /// 2026-11-20, awaiting approval)
 #[test]
 fn feat_choices() {
+    approved_tests::init_stage_plugins();
     probed("feat choices", &sim::feat_choice_probes::probes(), 11);
 }
 
@@ -8246,6 +8251,7 @@ fn pazaak() {
 /// Kill.
 #[test]
 fn feats() {
+    approved_tests::init_stage_plugins();
     probed("feats", &sim::feats::probes(), 20);
 }
 

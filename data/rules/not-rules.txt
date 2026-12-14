@@ -214,14 +214,14 @@ crates/sim/src/combat/items.rs REDRAW_BIT  # a bit flag in the snapshot's readie
 crates/sim_world/src/muzzle.rs AIM_STEP  # Command::aim's wire step
 crates/sim/src/combat/mind.rs SWINGS  # the movement keys that pick each swing (input axes)
 crates/sim_world/src/combat/pace.rs ALL  # every stage of a charge in wire order, a list (an enum's values)
-crates/sim/src/combat/pace.rs BACK  # an index into Pace::holds
-crates/sim/src/combat/pace.rs CENTRE  # an index into Pace::holds
+crates/combat_action/src/mind/pace.rs BACK  # an index into Pace::holds
+crates/combat_action/src/mind/pace.rs CENTRE  # an index into Pace::holds
 crates/sim_world/src/combat/pace.rs FENCER  # the game's rank number of a fencer
-crates/sim/src/combat/pace.rs FORWARD  # an index into Pace::holds
-crates/sim/src/combat/pace.rs LEFT  # an index into Pace::holds
-crates/sim/src/combat/pace.rs LIEUTENANT  # the game's rank number of a lieutenant
-crates/sim/src/combat/pace.rs NONE  # an index into Pace::holds
-crates/sim/src/combat/pace.rs RIGHT  # an index into Pace::holds
+crates/combat_action/src/mind/pace.rs FORWARD  # an index into Pace::holds
+crates/combat_action/src/mind/pace.rs LEFT  # an index into Pace::holds
+crates/sim_world/src/combat/pace.rs LIEUTENANT  # the game's rank number of a lieutenant
+crates/combat_action/src/mind/pace.rs NONE  # an index into Pace::holds
+crates/combat_action/src/mind/pace.rs RIGHT  # an index into Pace::holds
 crates/sim_world/src/combat/passive.rs NOT_PROFICIENT  # dialog.tlk line
 crates/sim_world/src/combat/picks.rs GUNS  # table width: the Blaster enum's variants
 crates/sim_world/src/combat/picks.rs LINES  # table width: the melee feat lines
@@ -862,7 +862,7 @@ crates/sim_world/src/saber/duel.rs TIMES  # a format's size: the times a duel's 
 crates/sim/src/combat/saber/duel.rs OLD_BITS  # a format's layout: where each kept duel flag stood before the one bar
 crates/sim/src/combat/saber/duel.rs OLD_DECAY_AFTER  # a format's layout: which time the one bar dropped, and where it stood
 crates/sim/src/combat/saber/duel.rs OLD_FORCE_AFTER  # a format's layout: where the retired Force refill timers stood before Force regeneration left the duel bar
-crates/sim/src/world/minds.rs MEDITATE_SALT  # a dice salt (a hash constant), no number the game plays by
+crates/combat_action/src/mind.rs MEDITATE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/minds.rs CHOICE_SALT  # a dice salt (a hash constant), no number the game plays by
 crates/sim/src/world/sabers/duel.rs ASIDE  # a table of moves (game facts: the knockaways)
 crates/sim/src/world/sabers/duel.rs BOUNCES  # a table of moves (game facts: an attack's bounces)
@@ -884,12 +884,12 @@ crates/sim_world/src/skeleton/stance.rs WALKS  # a table of animation ids (a lit
 crates/sim/src/trace/stances.rs LENT  # a probe's made-up skeleton: the frames each synthetic stance set lends
 crates/sim/src/trace/stances.rs NAMES  # the probe's synthetic stance sets' names
 crates/sim/src/walk.rs BESIDE_SHIFT_M  # where the search for the floor beside a perch starts: a tie-break toward the character, no game rule
-crates/sim/src/world/minds.rs LAST_STEPS  # how near the spot below a perch a creature steps to it straight, a walker's tolerance
-crates/sim/src/world/minds.rs STAND_AT  # how near the spot below a perch a creature counts as standing on it, a walker's tolerance
-crates/sim/src/world/minds/perch.rs CLEARANCE  # where a creature lets go of jump, a tolerance of the jump's arc
-crates/sim/src/world/minds/perch.rs FORCE_RUN  # how much farther back a Force jump takes off, a tolerance of the jump's arc
-crates/sim/src/world/minds/perch.rs RUNNING  # the share of run speed that counts as a run-up, a tolerance of the jump's arc
-crates/sim/src/world/minds/perch.rs RUN_UP  # how far a creature backs off for a run, a tolerance of the jump's arc
+crates/combat_action/src/mind.rs LAST_STEPS  # how near the spot below a perch a creature steps to it straight, a walker's tolerance
+crates/combat_action/src/mind.rs STAND_AT  # how near the spot below a perch a creature counts as standing on it, a walker's tolerance
+crates/combat_action/src/mind/perch.rs CLEARANCE  # where a creature lets go of jump, a tolerance of the jump's arc
+crates/combat_action/src/mind/perch.rs FORCE_RUN  # how much farther back a Force jump takes off, a tolerance of the jump's arc
+crates/combat_action/src/mind/perch.rs RUNNING  # the share of run speed that counts as a run-up, a tolerance of the jump's arc
+crates/combat_action/src/mind/perch.rs RUN_UP  # how far a creature backs off for a run, a tolerance of the jump's arc
 crates/sim_world/src/combat/spells.rs ROWS_BY_KIND  # the rulebook's spells.2da rows of each kind, a list of rules
 crates/sim/src/combat/choose.rs CAT_AREA  # spells.2da category area-of-effect bit for classifying mod powers
 crates/sim/src/combat/choose.rs CAT_DAMAGE  # spells.2da category damage bit for classifying mod powers
