@@ -4,5 +4,3 @@
 //! `combat_action::grapples`.
 
 pub(super) use sim_world::combat::grab::{behind, blade_ready, health_vs};
-#[cfg(feature = "probes")]
-pub(crate) use sim_world::combat::grab::{gap_units, level_within};

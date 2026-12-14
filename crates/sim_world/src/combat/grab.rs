@@ -1,6 +1,5 @@
 //! Grapple hold state carried on `Fighter`.
 
-use collision::UNIT;
 use sim_core::SimId;
 
 use crate::combat::fighter::Fighter;
@@ -71,33 +70,6 @@ impl Grapple {
             blows: input.u8()?,
         })
     }
-}
-
-/// How far in JA units a victim `distance` units away may stand above or below
-/// the grabber.
-#[inline]
-pub fn level_within(distance: f32) -> f32 {
-    level_within_with_rules(distance, &rules::DEFAULTS)
-}
-
-/// [`level_within`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn level_within_with_rules(distance: f32, book: &rules::RuleBook) -> f32 {
-    let grab = &book.duel.grab;
-    let (sin, cos) = collision::trig::sin_cos_deg(grab.slope_deg);
-    grab.height_units + distance * sin / cos
-}
-
-/// How far apart in JA units finisher `finisher` (1 to 3) places its pair.
-#[inline]
-pub fn gap_units(finisher: u8) -> f32 {
-    gap_units_with_rules(finisher, &rules::DEFAULTS)
-}
-
-/// [`gap_units`] reading a live [`rules::RuleBook`].
-#[inline]
-pub fn gap_units_with_rules(finisher: u8, book: &rules::RuleBook) -> f32 {
-    book.duel.grab.gap_m[usize::from(finisher.clamp(1, 3) - 1)] / UNIT
 }
 
 /// The horizontal unit direction from `from` toward `to`.
