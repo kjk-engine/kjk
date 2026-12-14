@@ -44,9 +44,9 @@ use sim::{Seat, SimId, Snapshot};
 
 use kjk_game::hud_api::{
     ActionBarUsed, Actions, ActiveModeCapabilities, BAR, BarUsed as Used, Bits, KeyAction as Key,
-    ModActions, ModActionsDispatched, ModKeyMap, Outgoing, OwnSeat, PadSampled, Picked,
-    PresentedSnapshot, ReplyInput, SceneSwap, Showing, Targeted, Ui, gate_keys, input_busy,
-    pad_bit, pad_step, worn_sheet,
+    ModActions, ModActionsDispatched, ModKeyMap, MovieShowing as Showing, Outgoing, OwnSeat,
+    PadSampled, Picked, PresentedSnapshot, ReplyInput, SceneSwap, Targeted, Ui, gate_keys,
+    input_busy, pad_bit, pad_step, worn_sheet,
 };
 pub use kjk_game::hud_api::{BarUse, merge_bar_use};
 

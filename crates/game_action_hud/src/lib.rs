@@ -8,21 +8,51 @@ use kjk_game::hud_api::{
     ActionPickState, ActionWheelState, HudShown, ModeGeneration, ModesPublished, UiStepped,
 };
 
+#[cfg(feature = "probes")]
 pub mod aim_assist;
-pub mod aim_fx;
-pub mod bar_hud;
-pub mod bar_setup_view;
+#[cfg(not(feature = "probes"))]
+mod aim_assist;
+mod aim_fx;
+mod bar_hud;
+mod bar_setup_view;
+#[cfg(feature = "probes")]
 pub mod bar_view;
+#[cfg(not(feature = "probes"))]
+mod bar_view;
+#[cfg(feature = "probes")]
 pub mod block_reticle_view;
-pub mod block_verdict;
+#[cfg(not(feature = "probes"))]
+mod block_reticle_view;
+mod block_verdict;
+#[cfg(feature = "probes")]
 pub mod duel_view;
-pub mod feat_view;
+#[cfg(not(feature = "probes"))]
+mod duel_view;
+mod feat_view;
+#[cfg(feature = "probes")]
 pub mod grip_view;
+#[cfg(not(feature = "probes"))]
+mod grip_view;
+#[cfg(feature = "probes")]
 pub mod hitmarker_view;
+#[cfg(not(feature = "probes"))]
+mod hitmarker_view;
+#[cfg(feature = "probes")]
 pub mod lock_on;
+#[cfg(not(feature = "probes"))]
+mod lock_on;
+#[cfg(feature = "probes")]
 pub mod pick_view;
+#[cfg(not(feature = "probes"))]
+mod pick_view;
+#[cfg(feature = "probes")]
 pub mod reticle_view;
+#[cfg(not(feature = "probes"))]
+mod reticle_view;
+#[cfg(feature = "probes")]
 pub mod wheel_view;
+#[cfg(not(feature = "probes"))]
+mod wheel_view;
 
 /// Registers real-time combat plugins that run in both full play sessions and
 /// standalone sim sessions (`Scene::Sim`), matching `SimHostPlugin`.
@@ -103,10 +133,9 @@ fn reset_action_hud_state(
 pub fn mode_gate_probes() -> sim::probe::Checks {
     use std::sync::Arc;
 
-    use kjk_game::combat_modes::CombatModeIds;
     use kjk_game::hud_api::{
-        Actions, ActiveModeCapabilities, BarUse, KeyAction, Outgoing, OwnSeat, PresentedSnapshot,
-        SceneSwap,
+        Actions, ActiveModeCapabilities, BarUse, CombatModeIds, KeyAction, Outgoing, OwnSeat,
+        PresentedSnapshot, SceneSwap,
     };
     use sim::Seat;
     use sim::hooks::{ModeCaps, SimModeSpec};

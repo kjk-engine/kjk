@@ -35,15 +35,16 @@
 //! frames a second as at 144.
 
 use bevy::prelude::*;
-pub use kjk_game::hud_api::{
-    ADS_KEYS, ADS_OUTER_CONE, ADS_RANGE, APPLIES, AimAssistTune, AimLock, AimLockTarget as Lock,
-    DEBUG, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS, HIP_RANGE,
-    HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, PRESET, ROTATIONAL, SNAP, SNAP_RANGE,
-    SNAP_STRENGTH, TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
+#[cfg(feature = "probes")]
+use kjk_game::hud_api::{
+    ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_FRICTION, HIP_KEYS,
+    HIP_RANGE, HIP_ROTATIONAL, INNER_CONE, ON, OUTER_CONE, ROTATIONAL, SNAP_RANGE, SNAP_STRENGTH,
+    TUNING_KEYS, Tier, in_preset, preset_named, preset_values,
 };
 use kjk_game::hud_api::{
-    Actions, AimAssistApply, Device, InHand, OwnSeat, PresentedDoors, PresentedSnapshot,
-    SceneCamera, SceneSwap, View, camera_turn, game_to_bevy, weapon_armed,
+    Actions, AimAssistApply, AimAssistTune, AimLock, AimLockTarget as Lock, Device, InHand,
+    OwnSeat, PlayView as View, PresentedDoors, PresentedSnapshot, SceneCamera, SceneSwap,
+    camera_turn, game_to_bevy, weapon_armed,
 };
 
 /// How long the hip's help takes to come in fully on an enemy once found

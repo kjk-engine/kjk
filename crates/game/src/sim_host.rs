@@ -1706,7 +1706,7 @@ pub(crate) struct PlayerInput<'w, 's> {
     screens: Option<Res<'w, crate::ui_view::UiOpen>>,
     showing: Option<Res<'w, crate::movie_view::Showing>>,
     feel: Option<Res<'w, MouseFeel>>,
-    picking: Option<Res<'w, crate::scripted_input::ScriptedPlayInput>>,
+    scripted: Option<Res<'w, crate::scripted_input::ScriptedPlayInput>>,
     orbit: Option<Res<'w, crate::camera_tune::Orbit>>,
     /// The guns camera's field of view, which the aimed turn follows
     /// (`camera_tune::aimed_zoom`).
@@ -1809,9 +1809,9 @@ impl PlayerInput<'_, '_> {
             .filter(|_| {
                 !headless
                     || self
-                        .picking
+                        .scripted
                         .as_ref()
-                        .is_some_and(|picking| picking.keys_scripted())
+                        .is_some_and(|scripted| scripted.keys_scripted())
             })
             .map(|actions| if held { Actions::default() } else { *actions });
         // Running with Always Face Forward off, the character faces the way

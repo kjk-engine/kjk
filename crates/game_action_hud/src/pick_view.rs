@@ -15,9 +15,9 @@ use std::sync::Arc;
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    ActionPickState, Actions, BAR, KeyAction as Key, Outgoing, OwnSeat, Picked, PresentedSnapshot,
-    ReplyInput, SceneSwap, ScriptedPlayApplied, ScriptedPlayInput, Showing, Ui, body_sheet,
-    input_busy, wheel_turned, words,
+    ActionPickState, Actions, BAR, KeyAction as Key, MovieShowing as Showing, Outgoing, OwnSeat,
+    Picked, PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPlayApplied, ScriptedPlayInput, Ui,
+    body_sheet, input_busy, wheel_turned, words,
 };
 use sim::action::Action;
 use sim::combat::bar::{Bar, Content};

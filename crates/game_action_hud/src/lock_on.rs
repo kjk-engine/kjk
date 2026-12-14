@@ -47,9 +47,9 @@ use sim::target::Candidate;
 
 use kjk_game::hud_api::{
     ActionLockState, ActionPickState, ActionWheelState, Actions, Aim, CameraSteered, Hands,
-    KeyAction as Action, LookTurn, Orbit, OwnSeat, PadSampled, PhotoMode, Picked, PresentedDoors,
-    PresentedSnapshot, ReplyInput, SceneCamera, SceneSwap, Showing, Turning, Ui, game_to_bevy,
-    input_busy, turn_ms, wheel_turned,
+    KeyAction as Action, LookTurn, MovieShowing as Showing, Orbit, OwnSeat, PadSampled, PhotoMode,
+    Picked, PresentedDoors, PresentedSnapshot, ReplyInput, SceneCamera, SceneSwap, Turning, Ui,
+    game_to_bevy, input_busy, lock_torso as torso, turn_ms, wheel_turned,
 };
 
 /// The farthest an enemy can be locked onto, in metres.
@@ -156,10 +156,8 @@ const STEEPEST_DOWN_DEG: f32 = 10.0;
 /// (`points`).
 const LARGE_M: f32 = 2.6;
 
-/// How high up its body (a share of its height) each lock point is: the
-/// torso (upper chest, centre of mass), the head of a large creature and
-/// its legs.
-const TORSO_SHARE: f32 = 0.6;
+/// How high up its body (a share of its height) the head and legs lock points
+/// sit on a large creature.
 const HEAD_SHARE: f32 = 0.88;
 const LEGS_SHARE: f32 = 0.22;
 
@@ -281,12 +279,6 @@ impl LockOn {
         self.point = None;
         self.unseen_ms = 0.0;
     }
-}
-
-/// The middle of a creature's torso (the game's space, metres): the point
-/// the lock and the Dot style of the enemy reticle are centred on.
-pub(crate) fn torso(candidate: &Candidate) -> [f32; 3] {
-    candidate.up(TORSO_SHARE)
 }
 
 /// `candidate`'s lock points, with the creature facing `facing` degrees.

@@ -1,8 +1,7 @@
 //! Real-time action bar HUD rendering helpers and slot view-model builder.
 //!
-//! Moved out of `game::hud` so `bar_view`, `bar_setup_view`, and `wheel_view`
-//! share their slot icons, names, descriptions, and status without `game`
-//! depending on `game_action_hud`.
+//! Shared slot icons, names, descriptions, and status helpers for `bar_view`,
+//! `bar_setup_view`, and `wheel_view`.
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{

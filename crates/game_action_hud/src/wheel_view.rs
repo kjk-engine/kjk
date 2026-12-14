@@ -69,9 +69,9 @@ use ui::screens::wheel::{
 
 use kjk_game::hud_api::{
     ActionWheelState, Actions, ActiveModeCapabilities, BarUse, BarUsed, KeyAction as Key,
-    MouseFeel, Outgoing, OwnSeat, PadMap, PadSampled, Picked, PresentedSnapshot, ReplyInput,
-    SceneSwap, Showing, Targeted, Ui, UiStepped, WheelReleased as Released, body_sheet, item_icon,
-    wheel_badges, wheel_turned,
+    MouseFeel, MovieShowing as Showing, Outgoing, OwnSeat, PadMap, PadSampled, Picked,
+    PresentedSnapshot, ReplyInput, SceneSwap, Targeted, Ui, UiStepped, WheelReleased as Released,
+    body_sheet, item_icon, wheel_badges, wheel_turned,
 };
 
 use crate::bar_hud::{Chosen, SHELF_ICONS, Stock, bar_entry};
@@ -80,6 +80,7 @@ use crate::pick_view::{Kind, Picking};
 
 /// The clock's speed while the wheel is open in a session of one seat
 /// (rulebook "Power Wheel Speed").
+#[cfg(feature = "probes")]
 pub const SLOW: f32 = rules::controls::bar::WHEEL_SLOW;
 /// How far one count of the mouse moves the pointer (H), at the player's
 /// default mouse sensitivity.
@@ -242,12 +243,6 @@ fn arc_turn(
         return was;
     }
     place.round().clamp(0.0, items as f32 - 1.0) as usize
-}
-
-/// The clock's scale: `SLOW` while the wheel is open in a session of one
-/// seat, else full speed.
-pub fn time_scale(open: bool, seats: u8) -> f32 {
-    if open && seats == 1 { SLOW } else { 1.0 }
 }
 
 impl Wheel {
