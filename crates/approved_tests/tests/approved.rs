@@ -4598,7 +4598,7 @@ fn ui_catalogue() {
 /// nearest control that way (`tree_focus_links`).
 #[test]
 fn gui_layouts() {
-    let checks = ui::probes::all();
+    let checks = ui_probes::all();
     for check in &checks {
         let mark = if check.ok { "ok  " } else { "FAIL" };
         println!("{mark} {}: {}", check.name, check.detail);

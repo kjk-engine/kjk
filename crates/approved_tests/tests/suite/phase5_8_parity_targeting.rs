@@ -733,7 +733,7 @@ fn the_name_bar_fits_its_name() {
 
 /// The UI probe `name` passes.
 fn ui_probe(name: &str) {
-    let checks = ui::probes::all();
+    let checks = ui_probes::all();
     let check = (checks.iter())
         .find(|check| check.name == name)
         .unwrap_or_else(|| panic!("the UI probes have the case {name}"));

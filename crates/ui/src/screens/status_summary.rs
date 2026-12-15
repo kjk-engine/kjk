@@ -68,7 +68,7 @@ impl Row {
     ];
 
     /// Its icon's and its words' controls (a notice's icon is not drawn).
-    pub(crate) fn tags(self) -> (&'static str, &'static str) {
+    pub fn tags(self) -> (&'static str, &'static str) {
         match self {
             Row::Journal | Row::Notice => ("LBL_JOURNAL", "LBL_JOURNAL_DESC"),
             Row::Credits => ("LBL_CREDITS", "LBL_CREDITS_DESC"),

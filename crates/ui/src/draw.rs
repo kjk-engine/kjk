@@ -240,7 +240,7 @@ pub(crate) fn sized_width(window: (f32, f32)) -> f32 {
 /// Only this module and its probes read it. Everything else reads the text
 /// size from a `Sizing`, which multiplies it by the player's text scale
 /// (`TextScale`).
-pub(crate) fn text_size(window: (f32, f32)) -> f32 {
+pub fn text_size(window: (f32, f32)) -> f32 {
     let width = sized_width(window);
     if width > 1022.0 {
         1.0 + 0.5 * ((width - 1022.0) / 1024.0).floor()

@@ -2805,7 +2805,7 @@ fn parse_layout(name: &str, location: &Location) -> Result<Gui, String> {
 /// the localized `"Damage"` heading, `baseitems.2da`'s `damageflags` bits,
 /// `dice` and `sides`, and lookups for campaign strrefs and custom
 /// `iprp_damagetype.2da` rows (`bit >= 13`).
-pub(crate) fn format_weapon_damage(
+pub fn format_weapon_damage(
     flags: u32,
     dice: i64,
     sides: i64,

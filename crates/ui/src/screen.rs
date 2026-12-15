@@ -825,7 +825,7 @@ const KOTOR2_FRAME: (i32, i32) = (800, 600);
 /// (`skin::is_hilight`), as the journal's are, so that every screen's hints
 /// share the interface's colour. `None` (the palette's base colour) where
 /// no button's words have a colour of their own.
-pub(crate) fn hint_tint(gui: &Gui) -> Option<[f32; 3]> {
+pub fn hint_tint(gui: &Gui) -> Option<[f32; 3]> {
     gui.walk()
         .filter(|control| control.kind == Kind::Button)
         .filter_map(|control| control.text.as_ref())

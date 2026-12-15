@@ -146,7 +146,7 @@ const FLOW_ARROW_IMAGE: &str = "uibit_abi_arrow";
 /// taken (KOTOR 2's feat flow), an item the member may not wear (the equip
 /// list's `CSWGuiInGameItemEntry::SetCanUse`), a number items and effects
 /// lower (`bonus_colour`).
-pub(crate) fn red() -> [f32; 3] {
+pub fn red() -> [f32; 3] {
     crate::tokens::UiTokens::embedded().refused
 }
 /// KOTOR 2's `CGuiInGame::COLOR_NEW_BONUS` and `COLOR_NEW_TEXT`.
@@ -696,7 +696,7 @@ pub(crate) fn rgba(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
 }
 
 /// A control's extent: left, top, width, height.
-pub(crate) fn rect_of(control: &Control) -> [f32; 4] {
+pub fn rect_of(control: &Control) -> [f32; 4] {
     let extent = control.extent;
     [
         extent.left as f32,
@@ -2095,7 +2095,7 @@ impl<'a> Painter<'a> {
     /// shows only while some rows do not show, as a list of words to read
     /// (a description, a popup's message) shows it. A list with no rows, or
     /// that shows no row, has no bar.
-    pub(crate) fn scrollbar(
+    pub fn scrollbar(
         &mut self,
         bar: &Control,
         (count, shown, first): (usize, usize, usize),

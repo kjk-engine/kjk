@@ -43,6 +43,7 @@ level_data = { path = "crates/level_data" }
 map_build = { path = "crates/map_build" }
 studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
+ui_probes = { path = "crates/ui_probes" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 save_import = { path = "crates/save_import" }

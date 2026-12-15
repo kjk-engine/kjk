@@ -168,7 +168,7 @@ These are the steps to make a new component.
    the example. Their colours come from their options, so the screen's
    Rust has no line for them.
 7. **A probe.** A component that reads options or draws more than a
-   quad gets a probe in `crates/ui/src/probes/`, next to the probes of
+   quad gets a probe in `crates/ui_probes/src/probes/`, next to the probes of
    the layout files.
 
 These parts of the modern character designer (on the branch

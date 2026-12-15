@@ -21,7 +21,7 @@ fn character(vm: &ViewModel) -> CharacterView {
 }
 
 /// A description shown as the rows of a list fitted to it.
-pub(crate) fn description(words: &[u8]) -> ControlState {
+pub fn description(words: &[u8]) -> ControlState {
     ControlState {
         list: Some(ListView {
             rows: vec![Row {

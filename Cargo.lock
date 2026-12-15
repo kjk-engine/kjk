@@ -336,6 +336,7 @@ dependencies = [
  "syn 2.0.119",
  "tracing",
  "ui",
+ "ui_probes",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -4757,6 +4758,7 @@ dependencies = [
  "sim",
  "store",
  "ui",
+ "ui_probes",
  "vfs",
  "wgpu",
  "zip",
@@ -8134,6 +8136,19 @@ dependencies = [
  "serde_json",
  "toml_edit",
  "tracing",
+ "vfs",
+]
+
+[[package]]
+name = "ui_probes"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_odyssey",
+ "image",
+ "rules",
+ "serde_json",
+ "ui",
  "vfs",
 ]
 
