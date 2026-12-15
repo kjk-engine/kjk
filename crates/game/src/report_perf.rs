@@ -177,13 +177,7 @@ pub fn gather(world: &mut World, f12: bool) -> Facts {
             .get_resource::<ExternalUpscalers>()
             .copied()
             .unwrap_or(ExternalUpscalers::default()),
-        paced: crate::display::paced_rates(
-            &display,
-            window.is_some(),
-            world
-                .get_resource::<crate::display::RefreshHold>()
-                .and_then(|hold| hold.limit),
-        ),
+        paced: crate::display::paced_rates(&display, window.is_some()),
         window,
         vsync: display.vsync,
         frame_limit: display.frame_limit,
@@ -219,18 +213,6 @@ fn latency_text(out: &mut String, latency: &crate::latency::LatencyFacts) {
         latency.method.name(),
         yes(latency.support.amd),
         yes(latency.support.nvidia),
-    );
-    let _ = writeln!(
-        out,
-        "{}",
-        match latency.refresh {
-            Some(crate::latency::RefreshMode::Variable) =>
-                "The graphics driver reports that the screen uses a variable refresh rate.",
-            Some(crate::latency::RefreshMode::Fixed) =>
-                "The graphics driver reports that the screen uses a fixed refresh rate.",
-            None =>
-                "The graphics driver has not said whether the screen uses a variable refresh rate.",
-        }
     );
     for (delay, frame_gen, spread) in &latency.spreads {
         let Some(spread) = spread else {

@@ -435,34 +435,27 @@ At the refresh rate, every frame waited in its present for the screen. Below it,
 
 The owner did not send the NVIDIA Control Panel settings or the log of the check by hand.
 
-### Automatic limit below the refresh rate, 2026-12-14
+### An automatic limit below the refresh rate, tried and removed, 2026-12-15
 
-The owner agreed to the limit after the third test. Commit e85c2c21e set it to 97% of the refresh rate for every screen. That version made two kinds of player worse off. On a screen with a fixed refresh rate and v-sync on, 58 frames a second on a 60 Hz screen show 2 frames twice each second. With v-sync off, the game drew 58 frames a second instead of up to 240.
+After the third test, the owner agreed that the game should set a limit just below the refresh rate by itself. Two versions were tried.
 
-The owner then asked that no player be worse off, and suggested asking Gemini 4 Neon. Its advice, checked against the Vulkan spec and headers:
+The first version (e85c2c21e) set the limit to 97% of the refresh rate on every screen while Low Latency Mode was on. That would have made two kinds of player worse off. On a screen with a fixed refresh rate and v-sync on, 58 frames a second on a 60 Hz screen show 2 frames twice each second. With v-sync off, the game would have drawn 58 frames a second instead of up to 240. The owner asked that nobody be worse off.
 
-- The Vulkan extension `VK_EXT_present_timing` (Vulkan 1.4.335, November 2025) tells whether the screen uses a variable refresh rate. `vkGetSwapchainTimingPropertiesEXT` returns `UINT64_MAX` as the `refreshInterval` in that case. NVIDIA's Vulkan driver notes list it in Windows driver 582.15, and Mesa has it from 26.1. DX12 and NVIDIA's and AMD's own libraries can't tell whether a window's swapchain uses the variable refresh rate right now.
-- NVIDIA's Reflex SDK caps below the refresh rate only with G-SYNC and v-sync on, at R - R² / 3600 frames a second for a screen of R Hz.
-- Other engines don't cap a screen with a fixed refresh rate below its refresh rate.
+The second version (8e49b6e6c) followed Gemini 4 Neon's advice. It asked the driver through `VK_EXT_present_timing` whether the screen uses a variable refresh rate. It set NVIDIA's limit for Reflex, the refresh rate minus the refresh rate squared divided by 3600, only on such a screen. That limit is 157 frames a second on a 165 Hz screen.
 
-The second version follows that advice (`display::RefreshHold`, `docs/LOW-LATENCY.md`). The limit is R - R² / 3600, so 157 on the owner's screen. It applies only when the driver reports a variable refresh rate and the screen holds the game at its refresh rate. That happens with kjk's v-sync on, or when the frame rate stays within 1% of the refresh rate for 2 seconds while kjk's v-sync is off and the pacer allows more. The game then assumes the driver syncs by itself. Every other player keeps the frame rate they had before the branch.
+The fourth Windows test ran 8e49b6e6c on the owner's PC in 12 runs. G-SYNC was set to full screen mode only in the first 6 runs, and to windowed and full screen mode in the other 6. These were the results:
 
-| Player's screen | What the game does |
-|---|---|
-| Fixed refresh rate, v-sync on | No limit below the refresh rate, as before. |
-| Fixed refresh rate, v-sync off | Up to 240 frames a second, as before. |
-| Variable refresh rate, kjk's v-sync on | At most 157 frames a second on a 165 Hz screen. |
-| Variable refresh rate, v-sync forced by the driver | The same, after 2 seconds at the refresh rate. |
-| Variable refresh rate, v-sync off everywhere | Up to 240 frames a second, as before. |
-| DX12, macOS, or a driver without `VK_EXT_present_timing` | No limit below the refresh rate, as before. |
+- NVIDIA's driver 621.40 offers `VK_EXT_present_timing`.
+- The driver reported a fixed refresh rate in every run. Both `refreshDuration` and `refreshInterval` were 6,060,606 ns. For a variable refresh rate, `refreshInterval` would have been `UINT64_MAX`. So the game never set the limit.
+- With the mode on and no frame rate limit at all, in a window with v-sync off, the game ran at 157.1 frames a second on average in the first pass and 155.4 in the second. The delay until the present was 7.5 ms in the first pass and 7.7 ms in the second, against 11.6 ms with the mode off. With v-sync on or in fullscreen, the delay was 7.6 to 8.3 ms. NVIDIA's sleep worked in 25 of 29 seconds in the first pass and in 27 of 28 seconds in the second. The driver kept the frame rate near 157 by itself. The long delay in the earlier tests came from kjk's own limit set to exactly 165.
+- With frame generation on, the mode on and no limit, the game drew 120 real frames a second and presented 240 on the 165 Hz screen, because 240 is the game's ceiling in play. With the mode off, the NVIDIA Control Panel's Max Frame Rate kept it at 82 real frames and 165 presented. The delay until the present fell from 41.6 ms to 16.4 ms with the mode on.
+- The Windows thread did not read the NVIDIA Control Panel settings again. It wrote down the earlier values, which were Max Frame Rate 165 and v-sync set for G-SYNC.
 
-With frame generation on, the limit counts presented frames, so the game draws 79 real frames a second on a 165 Hz screen with a variable refresh rate.
-
-Neon also suggested two changes that this branch does not make. Waiting for the present with `VK_KHR_present_wait` could lower the delay on screens with a fixed refresh rate. Frame generation's presenter could keep 2 frames instead of 3. Both need their own measurements.
+Without frame generation the driver already does what the limit was meant to do, and with frame generation the game cannot tell whether the screen uses G-SYNC. The owner therefore decided to remove both versions. The commit after 8e49b6e6c reverts e85c2c21e and 8e49b6e6c, so the game code is the same as at 5b5582363.
 
 ### Not done yet
 
-- No test has run the variable refresh rule on hardware. The next Windows test should check what driver 621.40 reports with the window and in fullscreen, and that NVIDIA's sleep works in every second once the limit applies. It should also measure the delay with frame generation.
+- With frame generation and the mode on, a screen with a variable refresh rate gets more presented frames than its refresh rate when the player sets no limit. A fix needs another way to learn whether G-SYNC or FreeSync is on, such as NVIDIA's NVAPI on Windows.
 - AMD Anti-Lag has not run on any machine.
 - The other hardware tests in "Hardware tests" are still open.
 

@@ -310,7 +310,6 @@ impl Plugin for DisplayPlugin {
         app.init_resource::<Display>()
             .init_resource::<Trial>()
             .init_resource::<ScreenModes>()
-            .init_resource::<RefreshHold>()
             .add_systems(Update, (alt_enter, offer, area_has))
             .add_systems(
                 PostUpdate,
@@ -349,145 +348,6 @@ const PLAY_CEILING: u32 = 240;
 /// window is in the background. A menu draws little, so without this it
 /// would draw many hundreds of frames a second for nothing.
 const RESTING_CEILING: u32 = 60;
-
-/// The highest frame rate Low Latency Mode allows on a screen with a
-/// variable refresh rate of `refresh_mhz` millihertz. For a screen of R Hz it
-/// is R - R² / 3600 frames a second, rounded down, which is NVIDIA's rule for
-/// Reflex. That is 59 on a 60 Hz screen, 138 at 144 Hz, 157 at 165 Hz and
-/// 224 at 240 Hz. At the refresh rate itself, every frame waits in its
-/// present until the screen is ready. NVIDIA's driver then skipped its
-/// latency sleep in about 60% of the seconds in the owner's Windows test.
-/// With a limit of 160 on a 165 Hz screen it slept in every second.
-fn below_refresh(refresh_mhz: u32) -> Option<u32> {
-    let hz = f64::from(refresh_mhz) / 1000.0;
-    let fps = (hz - hz * hz / 3600.0).floor();
-    (fps >= 1.0).then_some(fps as u32)
-}
-
-/// How long the frame rate must stay at the refresh rate, with kjk's v-sync
-/// off and the pacer allowing more, before the game decides that the
-/// graphics driver syncs to the screen by itself.
-const DRIVER_SYNC_AFTER: Duration = Duration::from_secs(2);
-
-/// Low Latency Mode's limit just below the refresh rate of a screen with a
-/// variable refresh rate (`docs/LOW-LATENCY.md`, "Frame rate limits").
-///
-/// The limit applies only when the graphics driver reports that the screen
-/// uses a variable refresh rate. Below the refresh rate, such a screen waits
-/// for each frame, so the limit costs no smoothness. A screen with a fixed
-/// refresh rate gets no limit, because a frame rate just below its refresh
-/// rate would show some frames twice.
-///
-/// The limit also needs the screen to hold the game at its refresh rate.
-/// That happens with kjk's v-sync on, or when the driver syncs by itself,
-/// for example with v-sync forced in its control panel. The game notices
-/// the second case when the frame rate stays within 1% of the refresh rate
-/// for 2 seconds while kjk's v-sync is off and the pacer allows more. With
-/// v-sync off and no such sync, the game keeps drawing as fast as before.
-#[derive(Resource, Default, Debug)]
-pub(crate) struct RefreshHold {
-    /// The limit in play, in presented frames a second, or none.
-    pub(crate) limit: Option<u32>,
-    /// The refresh rate in millihertz and kjk's v-sync setting that the
-    /// state below was found for.
-    seen: Option<(u32, bool)>,
-    /// The running average of the time between presented frames, in
-    /// seconds.
-    period: Option<f64>,
-    /// How long that average has stayed within 1% of the refresh period.
-    at_refresh: Duration,
-    /// The frame rate stayed at the refresh rate with kjk's v-sync off, so
-    /// the driver syncs to the screen.
-    driver_sync: bool,
-}
-
-/// What `RefreshHold::step` needs to know about a frame.
-struct HoldFrame {
-    /// Low Latency Mode is in use, the ceilings apply, and the driver
-    /// reports a variable refresh rate.
-    variable: bool,
-    /// The screen's refresh rate in millihertz.
-    refresh_mhz: Option<u32>,
-    /// kjk's v-sync setting.
-    vsync: bool,
-    /// No screen is open and the window has focus.
-    playing: bool,
-    /// The play rate the pacer would hold frames to without this limit, in
-    /// presented frames a second, or none for no limit.
-    unheld: Option<u32>,
-    /// Presented frames for each frame: 2 while frame generation makes
-    /// frames, otherwise 1.
-    presented: u32,
-}
-
-impl RefreshHold {
-    /// Works out the limit after a frame that came `interval` after the one
-    /// before.
-    fn step(&mut self, interval: Option<Duration>, frame: &HoldFrame) -> Option<u32> {
-        let before = self.limit;
-        let limit = self.limit_for(interval, frame);
-        if limit != before {
-            info!(target: "latency", ?limit, driver_sync = self.driver_sync, "the limit below the refresh rate");
-        }
-        self.limit = limit;
-        limit
-    }
-
-    fn limit_for(&mut self, interval: Option<Duration>, frame: &HoldFrame) -> Option<u32> {
-        let Some(refresh_mhz) = frame.refresh_mhz.filter(|_| frame.variable) else {
-            *self = RefreshHold::default();
-            return None;
-        };
-        let seen = Some((refresh_mhz, frame.vsync));
-        if self.seen != seen {
-            *self = RefreshHold {
-                seen,
-                ..RefreshHold::default()
-            };
-        }
-        if !frame.vsync && !self.driver_sync {
-            let can_pass_refresh = frame
-                .unheld
-                .is_none_or(|rate| u64::from(rate) * 1000 > u64::from(refresh_mhz) + 1000);
-            match interval.filter(|_| frame.playing && can_pass_refresh) {
-                Some(interval) => self.time_at_refresh(interval, frame.presented, refresh_mhz),
-                None => {
-                    self.period = None;
-                    self.at_refresh = Duration::ZERO;
-                }
-            }
-            self.driver_sync = self.at_refresh >= DRIVER_SYNC_AFTER;
-        }
-        if frame.vsync || self.driver_sync {
-            below_refresh(refresh_mhz)
-        } else {
-            None
-        }
-    }
-
-    fn time_at_refresh(&mut self, interval: Duration, presented: u32, refresh_mhz: u32) {
-        let seconds = interval.as_secs_f64() / f64::from(presented.max(1));
-        let average = self
-            .period
-            .map_or(seconds, |average| average + (seconds - average) * 0.05);
-        self.period = Some(average);
-        let refresh = 1000.0 / f64::from(refresh_mhz);
-        if (average - refresh).abs() <= refresh * 0.01 {
-            self.at_refresh += interval;
-        } else {
-            self.at_refresh = Duration::ZERO;
-        }
-    }
-}
-
-/// `display` with its frame rate limit lowered to `limit`, when `limit` is
-/// lower or the player set no limit.
-fn with_limit(display: &Display, limit: Option<u32>) -> Display {
-    Display {
-        frame_limit: display.frame_limit.into_iter().chain(limit).min(),
-        ..display.clone()
-    }
-}
 
 /// Whether the safety ceilings are switched off (`KJK_UNCAPPED=1`). The
 /// benchmark sets it, because it measures how fast the game can draw.
@@ -532,25 +392,18 @@ pub fn paced_rate_for_fg(
 /// The most frames a second `pace` lets the game draw in this run, as the
 /// bug report tells them: in play, then while a screen is open or the window
 /// is in the background. None means no limit. `window` says whether the run has a
-/// window, since the ceilings apply only then. `low_latency` is Low Latency
-/// Mode's limit below the refresh rate (`RefreshHold`).
-pub(crate) fn paced_rates(
-    display: &Display,
-    window: bool,
-    low_latency: Option<u32>,
-) -> (Option<u32>, Option<u32>) {
+/// window, since the ceilings apply only then.
+pub(crate) fn paced_rates(display: &Display, window: bool) -> (Option<u32>, Option<u32>) {
     let ceilings = window && !uncapped();
-    let display = with_limit(display, low_latency.filter(|_| ceilings));
     (
-        paced_rate(&display, false, ceilings),
-        paced_rate(&display, true, ceilings),
+        paced_rate(display, false, ceilings),
+        paced_rate(display, true, ceilings),
     )
 }
 
 /// Holds each frame until its time while a frame rate is due (`paced_rate`),
 /// so the GPU and CPU rest between frames. It runs in every frame the app
-/// runs, a menu's too. The ceilings apply only to a game with a window, and
-/// so does Low Latency Mode's limit below the refresh rate (`RefreshHold`).
+/// runs, a menu's too. The ceilings apply only to a game with a window.
 /// The wait itself happens after the frame has gone to the render thread
 /// and before the next frame reads input (`latency::wait_before_input`), so
 /// a frame's input is not made older by it. Only a run without a render
@@ -561,64 +414,34 @@ pub(crate) fn paced_rates(
 /// a tick does.
 fn pace(
     display: Res<Display>,
-    windows: Query<(&Window, Option<&OnMonitor>), With<PrimaryWindow>>,
-    monitors: Query<(Entity, &Monitor, Has<PrimaryMonitor>)>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     screens: Option<Res<crate::ui_view::UiOpen>>,
     fg_status: Option<Res<crate::frame_gen::FrameGenStatus>>,
-    mut hold: ResMut<RefreshHold>,
-    mut pacer: Local<Pacer>,
+    mut ceilings: Local<Option<bool>>,
+    mut next: Local<Option<Instant>>,
 ) {
     let window = windows.single().ok();
     let resting =
-        window.is_some_and(|(window, _)| !window.focused) || screens.is_some_and(|open| open.0);
-    let ceilings = window.is_some() && *pacer.ceilings.get_or_insert_with(|| !uncapped());
+        window.is_some_and(|window| !window.focused) || screens.is_some_and(|open| open.0);
+    let ceilings = window.is_some() && *ceilings.get_or_insert_with(|| !uncapped());
     let fg_generating = fg_status
         .as_deref()
         .is_some_and(crate::frame_gen::FrameGenStatus::is_actively_generating);
-    let now = Instant::now();
-    let interval = pacer.last.replace(now).map(|last| now - last);
-    let limit = hold.step(
-        interval,
-        &HoldFrame {
-            variable: ceilings
-                && crate::latency::in_use()
-                && crate::latency::refresh_mode() == Some(crate::latency::RefreshMode::Variable),
-            refresh_mhz: window
-                .and_then(|(_, on)| screen_entity(on, &monitors))
-                .and_then(|(_, monitor)| monitor.refresh_rate_millihertz),
-            vsync: display.vsync,
-            playing: !resting,
-            unheld: paced_rate(&display, false, ceilings),
-            presented: if fg_generating { 2 } else { 1 },
-        },
-    );
-    let display = with_limit(&display, limit);
     let rate = paced_rate_for_fg(&display, resting, ceilings, fg_generating);
     crate::latency::simulation_end(fg_generating, rate);
     let Some(fps) = rate else {
-        pacer.next = None;
+        *next = None;
         return;
     };
     let period = Duration::from_secs_f64(1.0 / f64::from(fps));
-    let (wait, due) = paced(pacer.next, now, period);
-    pacer.next = Some(due);
+    let (wait, due) = paced(*next, Instant::now(), period);
+    *next = Some(due);
     if crate::latency::wait_before_input(due) {
         return;
     }
     if !wait.is_zero() {
         std::thread::sleep(wait);
     }
-}
-
-/// `pace`'s own state between frames.
-#[derive(Default)]
-struct Pacer {
-    /// Whether the ceilings apply (`uncapped`), read once.
-    ceilings: Option<bool>,
-    /// When the next frame is due.
-    next: Option<Instant>,
-    /// When `pace` ran in the frame before.
-    last: Option<Instant>,
 }
 
 /// How long a frame ending at `now` waits, and when the next frame is due:
@@ -682,9 +505,6 @@ pub fn probes() -> sim::probe::Checks {
         ("a_start_that_failed_opens_a_window", failed_start()),
         ("frame_limit_paces_frames", frame_limit_paces()),
         ("frame_rate_ceilings", frame_rate_ceilings()),
-        ("low_latency_limits", low_latency_limits()),
-        ("refresh_hold", refresh_hold()),
-        ("refresh_modes", refresh_modes()),
         ("display_modes_kept", display_modes_kept()),
         (
             "fullscreen_is_borderless_on_windows",
@@ -1017,138 +837,6 @@ fn frame_rate_ceilings() -> Result<String, String> {
                 ..Display::default()
             };
             paced_rate(&display, resting, ceilings) != wanted
-        })
-        .collect();
-    sim::probe::check(wrong.is_empty(), format!("wrong rows {wrong:?}"))
-}
-
-/// `below_refresh` for screens of 60, 144, 165 and 240 Hz (and one that
-/// reports 164.999 Hz), and `with_limit` with no limit of the player's, a
-/// lower one and a higher one.
-#[cfg(feature = "probes")]
-fn low_latency_limits() -> Result<String, String> {
-    let refreshes = [
-        // (refresh in millihertz, wanted)
-        (60_000, Some(59)),
-        (144_000, Some(138)),
-        (165_000, Some(157)),
-        (164_999, Some(157)),
-        (240_000, Some(224)),
-        (0, None),
-    ];
-    let limits = [
-        // (player's limit, low latency limit, wanted)
-        (None, Some(157), Some(157)),
-        (Some(144), Some(157), Some(144)),
-        (Some(200), Some(157), Some(157)),
-        (Some(30), None, Some(30)),
-        (None, None, None),
-    ];
-    let wrong_refreshes: Vec<_> = refreshes
-        .iter()
-        .filter(|&&(mhz, wanted)| below_refresh(mhz) != wanted)
-        .collect();
-    let wrong_limits: Vec<_> = limits
-        .iter()
-        .filter(|&&(frame_limit, limit, wanted)| {
-            let display = Display {
-                frame_limit,
-                ..Display::default()
-            };
-            with_limit(&display, limit).frame_limit != wanted
-        })
-        .collect();
-    sim::probe::check(
-        wrong_refreshes.is_empty() && wrong_limits.is_empty(),
-        format!("wrong rows {wrong_refreshes:?} {wrong_limits:?}"),
-    )
-}
-
-/// `RefreshHold` on a 165 Hz screen, with frames at a steady interval for a
-/// while. A fixed refresh rate gets no limit. A variable one with v-sync on
-/// gets 157 at once. With v-sync off it gets 157 only after 2 seconds at
-/// the refresh rate while the pacer allows more, which also counts with
-/// frame generation's 2 presents a frame. A move to a 144 Hz screen starts
-/// the count again.
-#[cfg(feature = "probes")]
-fn refresh_hold() -> Result<String, String> {
-    let at_165 = 1000.0 / 165.0;
-    let at_240 = 1000.0 / 240.0;
-    let fg_165 = 2.0 * at_165;
-    let rows = [
-        // (case, variable, vsync, unheld, presented, interval in ms, seconds,
-        // whether the limit of 157 applies at the end)
-        ("fixed", false, true, None, 1, at_165, 3.0, false),
-        ("v-sync on", true, true, None, 1, at_165, 0.01, true),
-        ("1.5 s", true, false, Some(240), 1, at_165, 1.5, false),
-        ("2.5 s", true, false, Some(240), 1, at_165, 2.5, true),
-        ("at 240", true, false, Some(240), 1, at_240, 5.0, false),
-        ("at 100", true, false, None, 1, 10.0, 5.0, false),
-        ("limit 165", true, false, Some(165), 1, at_165, 5.0, false),
-        ("frame gen", true, false, Some(240), 2, fg_165, 2.5, true),
-    ];
-    let frame = |variable, vsync, unheld, presented, refresh_mhz| HoldFrame {
-        variable,
-        refresh_mhz: Some(refresh_mhz),
-        vsync,
-        playing: true,
-        unheld,
-        presented,
-    };
-    let run = |hold: &mut RefreshHold, frame: &HoldFrame, interval_ms: f64, seconds: f64| {
-        let interval = Duration::from_secs_f64(interval_ms / 1000.0);
-        let frames = (seconds * 1000.0 / interval_ms).ceil() as usize;
-        (0..frames).fold(None, |_, _| hold.step(Some(interval), frame))
-    };
-    let mut wrong: Vec<_> = rows
-        .iter()
-        .filter(
-            |&&(_, variable, vsync, unheld, presented, interval_ms, seconds, capped)| {
-                let frame = frame(variable, vsync, unheld, presented, 165_000);
-                run(&mut RefreshHold::default(), &frame, interval_ms, seconds)
-                    != capped.then_some(157)
-            },
-        )
-        .map(|row| row.0)
-        .collect();
-    let mut moved = RefreshHold::default();
-    let held = run(
-        &mut moved,
-        &frame(true, false, Some(240), 1, 165_000),
-        at_165,
-        2.5,
-    );
-    let at_144 = run(
-        &mut moved,
-        &frame(true, false, Some(240), 1, 144_000),
-        at_165,
-        0.01,
-    );
-    if (held, at_144) != (Some(157), None) {
-        wrong.push("moved to 144 Hz");
-    }
-    sim::probe::check(wrong.is_empty(), format!("wrong cases {wrong:?}"))
-}
-
-/// `RefreshMode::from_timing` for the values `VkSwapchainTimingPropertiesEXT`
-/// can hold on a 165 Hz screen.
-#[cfg(feature = "probes")]
-fn refresh_modes() -> Result<String, String> {
-    use crate::latency::RefreshMode::{Fixed, Variable};
-    let at_165 = 6_060_606;
-    let rows = [
-        // (refreshDuration, refreshInterval, wanted)
-        (at_165, at_165, Some(Fixed)),
-        (at_165, u64::MAX, Some(Variable)),
-        (0, u64::MAX, Some(Variable)),
-        (0, 0, None),
-        (at_165, 0, None),
-        (at_165, at_165 / 2, None),
-    ];
-    let wrong: Vec<_> = rows
-        .iter()
-        .filter(|&&(duration, interval, wanted)| {
-            crate::latency::RefreshMode::from_timing(duration, interval) != wanted
         })
         .collect();
     sim::probe::check(wrong.is_empty(), format!("wrong rows {wrong:?}"))

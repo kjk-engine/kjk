@@ -11,14 +11,10 @@
 //! every configure, since a resize makes a new one. Every call of either
 //! extension is made under a lock, because they come from the main thread,
 //! the render thread and the frame generation presenter.
-//!
-//! A third extension, `VK_EXT_present_timing`, tells whether the window's
-//! screen uses a variable refresh rate (`refresh_timing`). It is turned on
-//! with its three dependencies whenever the driver offers all of them.
 
 use std::ffi::{CStr, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use ash::vk;
 use bevy::prelude::*;
@@ -73,140 +69,44 @@ type AntiLagUpdate = unsafe extern "system" fn(vk::Device, *const AntiLagData);
 /// `VK_NV_low_latency2`.
 const NVIDIA_EXTENSIONS: [&CStr; 2] = [ash::nv::low_latency2::NAME, ash::khr::present_id::NAME];
 
-const PRESENT_TIMING: &CStr = c"VK_EXT_present_timing";
-
-/// The device extensions `VK_EXT_present_timing` needs, itself included. It
-/// also needs the instance extension `VK_KHR_get_surface_capabilities2`.
-const PRESENT_TIMING_EXTENSIONS: [&CStr; 3] = [
-    PRESENT_TIMING,
-    c"VK_KHR_present_id2",
-    c"VK_KHR_calibrated_timestamps",
-];
-
-// ash 0.38 has no `VK_EXT_present_timing` either. These values come from
-// `vulkan_core.h` (header version 371).
-const PRESENT_TIMING_FEATURES: vk::StructureType = vk::StructureType::from_raw(1_000_208_000);
-const SWAPCHAIN_TIMING_PROPERTIES: vk::StructureType = vk::StructureType::from_raw(1_000_208_001);
-
-/// `VkPhysicalDevicePresentTimingFeaturesEXT`.
-#[repr(C)]
-struct PresentTimingFeatures {
-    s_type: vk::StructureType,
-    p_next: *mut c_void,
-    present_timing: vk::Bool32,
-    present_at_absolute_time: vk::Bool32,
-    present_at_relative_time: vk::Bool32,
-}
-
-/// `VkSwapchainTimingPropertiesEXT`.
-#[repr(C)]
-struct SwapchainTimingProperties {
-    s_type: vk::StructureType,
-    p_next: *mut c_void,
-    refresh_duration: u64,
-    refresh_interval: u64,
-}
-
-/// `vkGetSwapchainTimingPropertiesEXT`.
-type GetSwapchainTimingProperties = unsafe extern "system" fn(
-    vk::Device,
-    vk::SwapchainKHR,
-    *mut SwapchainTimingProperties,
-    *mut u64,
-) -> vk::Result;
-
-/// Turns on the extensions when the render device is made, if the driver
+/// Turns on both extensions when the render device is made, if the driver
 /// offers them.
 pub(super) fn configure_device(app: &mut App) {
     let mut raw_vulkan = app
         .world_mut()
         .get_resource_or_init::<RawVulkanInitSettings>();
-    // SAFETY: both callbacks add only extensions and features that the
-    // instance or the adapter supports, and turn nothing off.
+    // SAFETY: adds only extensions and features that the adapter supports,
+    // and turns nothing off.
     unsafe {
-        raw_vulkan.add_create_instance_callback(|args, _| add_surface_capabilities2(args));
         raw_vulkan.add_create_device_callback(|args, adapter, _| {
             let caps = adapter.physical_device_capabilities();
             if NVIDIA_EXTENSIONS
                 .iter()
                 .all(|name| caps.supports_extension(name))
             {
-                add_extensions(args.extensions, &NVIDIA_EXTENSIONS);
+                for name in NVIDIA_EXTENSIONS {
+                    if !args.extensions.contains(&name) {
+                        args.extensions.push(name);
+                    }
+                }
                 info!(target: "latency", "enabling VK_NV_low_latency2");
             }
             if caps.supports_extension(AMD_ANTI_LAG) && anti_lag_feature(adapter) {
-                add_extensions(args.extensions, &[AMD_ANTI_LAG]);
-                let features = AntiLagFeatures {
+                if !args.extensions.contains(&AMD_ANTI_LAG) {
+                    args.extensions.push(AMD_ANTI_LAG);
+                }
+                // The device create info only borrows its chain for the call
+                // that makes the device, so the feature is leaked once.
+                let features = Box::leak(Box::new(AntiLagFeatures {
                     s_type: ANTI_LAG_FEATURES,
                     p_next: args.create_info.p_next.cast_mut(),
                     anti_lag: vk::TRUE,
-                };
-                chain_feature(args.create_info, features);
+                }));
+                args.create_info.p_next =
+                    std::ptr::from_mut(features).cast::<c_void>().cast_const();
                 info!(target: "latency", "enabling VK_AMD_anti_lag");
             }
-            if present_timing_offered(adapter) {
-                add_extensions(args.extensions, &PRESENT_TIMING_EXTENSIONS);
-                let features = PresentTimingFeatures {
-                    s_type: PRESENT_TIMING_FEATURES,
-                    p_next: args.create_info.p_next.cast_mut(),
-                    present_timing: vk::TRUE,
-                    present_at_absolute_time: vk::FALSE,
-                    present_at_relative_time: vk::FALSE,
-                };
-                chain_feature(args.create_info, features);
-                info!(target: "latency", "enabling VK_EXT_present_timing");
-            }
         });
-    }
-}
-
-/// Turns on the instance extension `VK_KHR_get_surface_capabilities2`, which
-/// `VK_EXT_present_timing` needs, when the Vulkan loader offers it. wgpu
-/// itself does not use it.
-fn add_surface_capabilities2(args: &mut wgpu::hal::vulkan::CreateInstanceCallbackArgs<'_, '_, '_>) {
-    let name = ash::khr::get_surface_capabilities2::NAME;
-    // SAFETY: lists the instance extensions, with no layer.
-    let offered = unsafe { args.entry.enumerate_instance_extension_properties(None) };
-    let offers = offered.is_ok_and(|offered| {
-        offered
-            .iter()
-            .any(|extension| extension.extension_name_as_c_str() == Ok(name))
-    });
-    if offers {
-        add_extensions(args.extensions, &[name]);
-    }
-}
-
-fn add_extensions(enabled: &mut Vec<&'static CStr>, names: &[&'static CStr]) {
-    for name in names {
-        if !enabled.contains(name) {
-            enabled.push(name);
-        }
-    }
-}
-
-/// Puts a feature structure at the front of the device create info's chain.
-/// `features` must already point its `pNext` at the chain. The create info
-/// only borrows its chain for the call that makes the device, so the
-/// structure is leaked, once per device.
-fn chain_feature<T>(create_info: &mut vk::DeviceCreateInfo<'_>, features: T) {
-    let features = Box::leak(Box::new(features));
-    create_info.p_next = std::ptr::from_mut(features).cast::<c_void>().cast_const();
-}
-
-/// Fills one feature structure from the driver. `features` must be a
-/// Vulkan feature structure whose `pNext` is null.
-fn read_features<T>(adapter: &wgpu::hal::vulkan::Adapter, features: &mut T) {
-    let mut features2 = vk::PhysicalDeviceFeatures2 {
-        p_next: std::ptr::from_mut(features).cast::<c_void>(),
-        ..Default::default()
-    };
-    let instance = adapter.shared_instance().raw_instance();
-    // SAFETY: the callers ask only drivers that offer the structure's
-    // extension, which needs Vulkan 1.1, and the chain holds one structure
-    // that lives for the call.
-    unsafe {
-        instance.get_physical_device_features2(adapter.raw_physical_device(), &mut features2);
     }
 }
 
@@ -217,48 +117,24 @@ fn anti_lag_feature(adapter: &wgpu::hal::vulkan::Adapter) -> bool {
         p_next: std::ptr::null_mut(),
         anti_lag: vk::FALSE,
     };
-    read_features(adapter, &mut features);
-    features.anti_lag == vk::TRUE
-}
-
-/// Whether the driver offers `VK_EXT_present_timing` with its `presentTiming`
-/// feature, its device dependencies, and the instance extension it needs.
-fn present_timing_offered(adapter: &wgpu::hal::vulkan::Adapter) -> bool {
-    let caps = adapter.physical_device_capabilities();
-    let instance_has = adapter
-        .shared_instance()
-        .extensions()
-        .contains(&ash::khr::get_surface_capabilities2::NAME);
-    if !instance_has
-        || !PRESENT_TIMING_EXTENSIONS
-            .iter()
-            .all(|name| caps.supports_extension(name))
-    {
-        return false;
-    }
-    let mut features = PresentTimingFeatures {
-        s_type: PRESENT_TIMING_FEATURES,
-        p_next: std::ptr::null_mut(),
-        present_timing: vk::FALSE,
-        present_at_absolute_time: vk::FALSE,
-        present_at_relative_time: vk::FALSE,
+    let mut features2 = vk::PhysicalDeviceFeatures2 {
+        p_next: std::ptr::from_mut(&mut features).cast::<c_void>(),
+        ..Default::default()
     };
-    read_features(adapter, &mut features);
-    features.present_timing == vk::TRUE
+    let instance = adapter.shared_instance().raw_instance();
+    // SAFETY: a driver that offers `VK_AMD_anti_lag` offers Vulkan 1.1, and
+    // the chain holds one structure that lives for the call.
+    unsafe {
+        instance.get_physical_device_features2(adapter.raw_physical_device(), &mut features2);
+    }
+    features.anti_lag == vk::TRUE
 }
 
 struct Vendor {
     device: ash::Device,
     amd: Option<Amd>,
     nvidia: Option<Nvidia>,
-    /// `vkGetSwapchainTimingPropertiesEXT`, when the device was made with
-    /// `VK_EXT_present_timing`.
-    timing: Option<GetSwapchainTimingProperties>,
 }
-
-/// The window's surface, for the refresh mode's query from the main thread.
-/// It is weak, so that the window's surface still goes away with the window.
-static WINDOW_SURFACE: Mutex<Option<Weak<wgpu::Surface<'static>>>> = Mutex::new(None);
 
 struct Amd {
     update: AntiLagUpdate,
@@ -356,38 +232,16 @@ pub(super) fn start(device: &wgpu::Device) {
         .contains(&ash::nv::low_latency2::NAME)
         .then(|| nvidia_calls(instance, &raw))
         .flatten();
-    let timing = enabled
-        .contains(&PRESENT_TIMING)
-        .then(|| {
-            // SAFETY: the device was made with `VK_EXT_present_timing`.
-            unsafe {
-                instance.get_device_proc_addr(
-                    raw.handle(),
-                    c"vkGetSwapchainTimingPropertiesEXT".as_ptr(),
-                )
-            }
-        })
-        .flatten()
-        .map(|call| {
-            // SAFETY: `vkGetSwapchainTimingPropertiesEXT` has this signature.
-            unsafe {
-                std::mem::transmute::<unsafe extern "system" fn(), GetSwapchainTimingProperties>(
-                    call,
-                )
-            }
-        });
     info!(
         target: "latency",
         amd_anti_lag = amd.is_some(),
         nvidia_low_latency = nvidia.is_some(),
-        present_timing = timing.is_some(),
         "low latency mode's driver support"
     );
     let _ = VENDOR.set(Vendor {
         device: raw,
         amd,
         nvidia,
-        timing,
     });
 }
 
@@ -419,7 +273,6 @@ pub(super) fn support() -> DriverSupport {
     DriverSupport {
         amd: vendor.amd.is_some(),
         nvidia: nvidia().is_some_and(|nvidia| locked(&nvidia.state).swapchain.is_some()),
-        present_timing: vendor.timing.is_some(),
     }
 }
 
@@ -620,21 +473,11 @@ pub(super) fn driver_times() -> Option<(f32, f32)> {
 }
 
 /// Before the window's surface is configured: the old swapchain goes away,
-/// and the new one is made for NVIDIA's mode and for the refresh mode's
-/// query.
+/// and the new one is made for NVIDIA's mode.
 pub(super) fn surface_configuring(surface: &Arc<wgpu::Surface<'static>>) {
     let Some(vendor) = VENDOR.get() else {
         return;
     };
-    // SAFETY: only reads the surface.
-    let hal = unsafe { surface.as_hal::<Vulkan>() };
-    if vendor.timing.is_some()
-        && let Some(hal) = &hal
-    {
-        // SAFETY: the device was made with `VK_EXT_present_timing` and its
-        // `presentTiming` feature.
-        unsafe { hal.set_present_timing(true) };
-    }
     let Some(nvidia) = &vendor.nvidia else {
         return;
     };
@@ -642,50 +485,11 @@ pub(super) fn surface_configuring(surface: &Arc<wgpu::Surface<'static>>) {
     state.swapchain = None;
     state.applied = None;
     // SAFETY: the device was made with `VK_NV_low_latency2`.
-    let marked = hal.is_some_and(|hal| unsafe { hal.set_latency_mode(true) });
+    let marked = unsafe { surface.as_hal::<Vulkan>() }
+        .is_some_and(|hal| unsafe { hal.set_latency_mode(true) });
     if !marked {
         info!(target: "latency", "the window's surface is not a Vulkan swapchain");
     }
-}
-
-/// The window's swapchain's `refreshDuration` and `refreshInterval`, from
-/// `vkGetSwapchainTimingPropertiesEXT`. None when the device has no
-/// `VK_EXT_present_timing`, when there is no Vulkan swapchain, when another
-/// thread is using the swapchain, and when the driver can't tell yet. Some
-/// drivers tell only after the swapchain's first present.
-pub(super) fn refresh_timing() -> Option<(u64, u64)> {
-    let vendor = VENDOR.get()?;
-    let get = vendor.timing?;
-    let surface = locked(&WINDOW_SURFACE).as_ref()?.upgrade()?;
-    // SAFETY: only reads the surface.
-    let hal = unsafe { surface.as_hal::<Vulkan>() }?;
-    let mut properties = SwapchainTimingProperties {
-        s_type: SWAPCHAIN_TIMING_PROPERTIES,
-        p_next: std::ptr::null_mut(),
-        refresh_duration: 0,
-        refresh_interval: 0,
-    };
-    let result = hal.try_with_raw_native_swapchain(|swapchain| {
-        // SAFETY: the device was made with `VK_EXT_present_timing`, the
-        // swapchain is the device's, and the surface holds the swapchain's
-        // lock during the call, as the spec asks.
-        unsafe {
-            get(
-                vendor.device.handle(),
-                swapchain,
-                &mut properties,
-                std::ptr::null_mut(),
-            )
-        }
-    })?;
-    static WARNED: AtomicBool = AtomicBool::new(false);
-    if ![vk::Result::SUCCESS, vk::Result::NOT_READY].contains(&result)
-        && !WARNED.swap(true, Ordering::AcqRel)
-    {
-        warn!(target: "latency", ?result, "vkGetSwapchainTimingPropertiesEXT failed");
-    }
-    (result == vk::Result::SUCCESS)
-        .then_some((properties.refresh_duration, properties.refresh_interval))
 }
 
 /// After the window's surface is configured: its swapchain may be new.
@@ -693,7 +497,6 @@ pub(super) fn surface_configured(surface: &Arc<wgpu::Surface<'static>>) {
     let Some(vendor) = VENDOR.get() else {
         return;
     };
-    *locked(&WINDOW_SURFACE) = Some(Arc::downgrade(surface));
     let Some(nvidia) = &vendor.nvidia else {
         return;
     };
