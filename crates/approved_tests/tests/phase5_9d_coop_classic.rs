@@ -83,6 +83,7 @@ fn dummy_conversation(
         owner: ObjectId(owner.0),
         pc: ObjectId(pc.0),
         asker: ObjectId(listener.0),
+        partner: ObjectId::INVALID,
         entry: 0,
         speaker: ObjectId(owner.0),
         replies: Vec::new(),

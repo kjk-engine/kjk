@@ -237,6 +237,7 @@ pub fn talk_to(world: &mut sim::SimWorld, talk: &Talk, from: Option<Spot>) -> Re
             owner,
             pc: me,
             asker: ObjectId::INVALID,
+            partner: ObjectId::INVALID,
             dialog,
             bark: false,
             cue: None,
