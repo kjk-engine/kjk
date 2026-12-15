@@ -131,10 +131,11 @@ struct UsedNames {
     /// The module's path as WESL knew it while linking, or `None` for the
     /// variant's own root module, whose names WESL does not mangle.
     mangled_under: Option<ModulePath>,
-    /// The names as they are after the link: mangled with WESL's escape
-    /// mangler, the default of the options `ShaderCache` links with, except
-    /// in the root.
+    /// The names as they are after the link: mangled with `mangler`,
+    /// except in the root.
     names: HashSet<String>,
+    /// The mangler of the options the variant was linked with.
+    mangler: wesl::ManglerKind,
 }
 
 /// The declarations a linked variant used, per module.
@@ -145,12 +146,14 @@ impl VariantUsage {
     /// Reads `compiled`, the link of the root module `root` at `root_path`.
     /// `ids` gives each module's shader; a module that has none, such as the
     /// virtual `constants` module, is left out. Returns the variant's
-    /// dependencies apart from `root`, and its usage.
+    /// dependencies apart from `root`, and its usage. `mangler` is the one
+    /// the link's options named.
     pub(crate) fn read(
         compiled: &wesl::CompileResult,
         root: AssetId<Shader>,
         root_path: &ModulePath,
         ids: &HashMap<ModulePath, AssetId<Shader>>,
+        mangler: wesl::ManglerKind,
     ) -> (Vec<AssetId<Shader>>, Self) {
         let mut dependencies = Vec::new();
         for module in &compiled.modules {
@@ -172,6 +175,7 @@ impl VariantUsage {
                 UsedNames {
                     mangled_under,
                     names,
+                    mangler,
                 },
             );
         }
@@ -184,12 +188,13 @@ impl VariantUsage {
         let Some(used) = self.0.get(&id) else {
             return false;
         };
-        changed.iter().any(|name| match &used.mangled_under {
-            None => used.names.contains(name),
-            Some(path) => used
-                .names
-                .contains(&wesl::mangler::EscapeMangler.mangle(path, name)),
-        })
+        let Some(path) = &used.mangled_under else {
+            return changed.iter().any(|name| used.names.contains(name));
+        };
+        let mangler = alloc::boxed::Box::<dyn Mangler>::from(used.mangler);
+        changed
+            .iter()
+            .any(|name| used.names.contains(&mangler.mangle(path, name)))
     }
 }
 
