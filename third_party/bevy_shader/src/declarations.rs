@@ -83,9 +83,11 @@ impl ModuleDeclarations {
     }
 
     /// The names of the declarations that differ between `self`, the old
-    /// source, and `new`, including the ones added or removed. `None` when
-    /// the change may alter what an unchanged declaration means: a change to
-    /// the imports, the directives or a `const_assert`, or a new declaration
+    /// source, and `new`, including the ones added. `None` when the change
+    /// may alter what an unchanged declaration means, or whether a variant
+    /// still links: a change to the imports, the directives or a
+    /// `const_assert`, a removed declaration (a module that imports it by
+    /// name, without using it, would no longer link), or a new declaration
     /// whose name an old declaration mentions (it may now resolve to the new
     /// one in place of an import or a built-in function).
     pub(crate) fn changed(&self, new: &Self) -> Option<HashSet<String>> {
@@ -94,8 +96,12 @@ impl ModuleDeclarations {
         }
         let mut changed = HashSet::default();
         for (name, text) in &self.named {
-            if new.named.get(name) != Some(text) {
-                changed.insert(name.clone());
+            match new.named.get(name) {
+                None => return None,
+                Some(new_text) if new_text != text => {
+                    changed.insert(name.clone());
+                }
+                Some(_) => {}
             }
         }
         for name in new.named.keys() {
@@ -486,6 +492,20 @@ mod tests {
             edit(&mut cache, main, "return 0.25;", "return 0.3;"),
             vec![5],
             "the variant with EDGE on calls edge_light, and the one with EDGE off is kept"
+        );
+    }
+
+    #[test]
+    fn split_removed_declaration_queues_every_user_of_the_module() {
+        let (mut cache, edge_id, _) = split();
+        let edited = EDGE_MODULE.replace("fn edge_tint() -> f32 { return 0.75; }", "");
+        assert_eq!(
+            queued(cache.set_shader(
+                edge_id,
+                Shader::from_wesl(edited, "embedded://test_pkg/edge.wesl")
+            )),
+            vec![0, 1, 2, 3],
+            "edge_tint is imported by name, so every importer links again"
         );
     }
 
