@@ -877,7 +877,7 @@ fn is_object_target(host: &Host<'_>, target: u32) -> bool {
 
 /// Whether `target` is a valid weapon attack target for `id`: either a living
 /// hostile creature or an intact bashable door / attackable placeable.
-fn valid_attack_target(host: &Host<'_>, id: u32, target: u32) -> bool {
+pub(crate) fn valid_attack_target(host: &Host<'_>, id: u32, target: u32) -> bool {
     living_foe(host, id, target) || bashable_object(host, target)
 }
 
@@ -929,7 +929,8 @@ fn next_action(
     }
     let keeps_attacking = st.has(flags::AUTO_ATTACK) && (cx.auto_requeue || !player);
     if !keeps_attacking && player {
-        if st.target != NO_ID && !valid_attack_target(host, id, st.target) {
+        let combat_lapsed = !st.has(flags::AUTO_ATTACK) && me.combat_until_ms <= cx.now;
+        if st.target != NO_ID && (!valid_attack_target(host, id, st.target) || combat_lapsed) {
             st.target = NO_ID;
             st.set(flags::TARGET_ALIVE, false);
             cmd::set_target(host, id, NO_ID);

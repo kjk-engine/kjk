@@ -50,7 +50,13 @@ const STRIP_TABLE: [(ModeCaps, u16, u16); 3] = [
     (
         ModeCaps::COMBAT_ACTION,
         buttons::ATTACK | buttons::ALT_ATTACK | buttons::SABER_STYLE,
-        holds::BLOCK | holds::KICK | holds::GRAB | holds::FEAT | holds::AIM,
+        holds::BLOCK
+            | holds::KICK
+            | holds::GRAB
+            | holds::FEAT
+            | holds::AIM
+            | holds::KEEP_OUT
+            | holds::LOWERED,
     ),
     (
         ModeCaps::FORCE_CAST,
@@ -83,6 +89,11 @@ pub(crate) fn strip_command(command: &mut Command, modes: &ActiveSimModes, held:
             command.buttons &= !button_mask;
             command.holds &= !hold_mask;
         }
+    }
+    // Classic combat never keeps a weapon manually drawn or held low, even
+    // while a cutscene fight holds the world.
+    if modes.replaced(ModeCaps::COMBAT_ACTION) {
+        command.holds &= !(holds::KEEP_OUT | holds::LOWERED);
     }
     if modes.replaced_now(ModeCaps::COMBAT_ACTION, held)
         && command.up < 0
@@ -196,7 +207,14 @@ pub(super) fn transition(
     }
 
     // 2. Record the new set of active modes and raise the mode counter.
-    let (combat_provider_changed, ground_nav_changed, after_ground_nav, deactivated, transitions) = {
+    let (
+        combat_provider_changed,
+        after_combat_provider,
+        ground_nav_changed,
+        after_ground_nav,
+        deactivated,
+        transitions,
+    ) = {
         let mut modes = world.resource_mut::<ActiveSimModes>();
         if modes.is_mode_active(mod_index) == active {
             return false;
@@ -232,6 +250,7 @@ pub(super) fn transition(
         }
         (
             combat_provider_changed,
+            after_combat_provider,
             ground_nav_changed,
             after_ground_nav,
             deactivated,
@@ -331,10 +350,37 @@ pub(super) fn transition(
     super::traps::cancel_laying(world);
 
     // 8. End the combat moves of every fighter (keeping scripted/skill/death poses).
+    //    When a combat mode replaces the game's own combat actions, drop the
+    //    real-time weapon-out timer, clear out-of-combat attack timers, and
+    //    match every living fighter's blade to its combat state immediately,
+    //    including while paused.
     {
-        let mut fighters = world.query::<&mut Fighting>();
-        for mut fighting in fighters.iter_mut(world) {
+        let entering_combat_mode = combat_provider_changed && after_combat_provider.is_some();
+        let party_in_combat = world.resource::<super::InCombat>().0;
+        let mut fighters = world.query::<(&mut Fighting, Option<&PlayerSheet>, Option<&Object>)>();
+        for (mut fighting, sheet, object) in fighters.iter_mut(world) {
             end_combat_moves(&mut fighting.0);
+            if entering_combat_mode {
+                fighting.0.saber.out_until = 0;
+                if !party_in_combat && fighting.0.target.is_none() && !fighting.0.faking(now) {
+                    fighting.0.combat_until = fighting.0.combat_until.min(now);
+                }
+                if fighting.0.alive() && fighting.0.sheath != crate::combat::Sheath::Lit {
+                    if fighting.0.weapon_away(now) {
+                        fighting.0.saber.on = false;
+                    } else if !fighting.0.covert.stealth && fighting.0.force.gripped_by.is_none() {
+                        let worn = super::sheet_of(sheet, object);
+                        let hand = usize::from(fighting.0.hand.min(1));
+                        let has_saber = matches!(
+                            worn.weapons[hand].as_ref().map(|w| w.delivery),
+                            Some(crate::combat::sheet::Delivery::Saber(_))
+                        );
+                        if has_saber {
+                            fighting.0.saber.on = true;
+                        }
+                    }
+                }
+            }
         }
     }
 

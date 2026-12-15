@@ -34,7 +34,7 @@ use combat_rtwp_types::{
 };
 pub use combat_rtwp_types::{MOD_ID, MOD_INDEX};
 pub use ecs::ClassicCombatPlugin;
-use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags, relation};
+use mod_abi::sim_v7::{CombatStepCtx, ModeChangeCtx, combat_ctx_flags, combatant_flags};
 use mod_abi::{ActionCtx, NO_ID};
 #[cfg(feature = "mock-host")]
 use sim_core::hooks::SimV7Host;
@@ -615,7 +615,7 @@ fn switch_on(host: &mut Host<'_>, ctx: &ModeChangeCtx, id: u32, side: u16) {
         && let Some(summary) = host.summary(id)
     {
         st.set(flags::INJURED_SEEN, rounds::injured(&summary));
-        if summary.target_id != NO_ID && host.relation(id, summary.target_id) == relation::HOSTILE {
+        if summary.target_id != NO_ID && rounds::valid_attack_target(host, id, summary.target_id) {
             st.target = summary.target_id;
             st.set(flags::AUTO_ATTACK, true);
         }
