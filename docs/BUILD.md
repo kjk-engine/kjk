@@ -36,11 +36,27 @@ and up, every target), so both show as before.
 
 The launcher stamps the commit as `KJK_GIT_SHA` and the release tag as
 `KJK_VERSION` (`crates/launcher/stamp.rs`), and passes them to `game` at
-startup (`kjk_game::set_build_stamp`). `launcher/build.rs` watches every
-crate except the editors and test suite (`approved_tests`, `edit`,
-`save_editor`, `studio_core`, `studio`); `game/build.rs` does not watch
-git state or sibling crates, so editing unrelated crates or making a
-commit never rebuilds `game`.
+startup (`kjk_game::set_build_stamp`). kjk Studio stamps itself the same
+way and passes its stamp to the game. The save editor stamps itself too
+and reads the stamp in its own crate. `game/build.rs` does not watch git
+state or sibling crates, so editing unrelated crates or making a commit
+never rebuilds `game`.
+
+A program's build script runs again when the commit moves, or when a crate
+that the program is built from changes. Those crates are the ones that
+`Cargo.lock` lists under the program, with the patched crates in
+`third_party/`. Some crates build in files from outside their folders, such
+as the rulebook in `data/rules` and the lights in `data/lights`. A table in
+`stamp.rs` lists those files, and they are watched too. So are the files
+every program is built with: `Cargo.lock`, the workspace's `Cargo.toml`,
+`rust-toolchain.toml`, `.cargo/config.toml` and `stamp.rs` itself. The
+commit ends in `-dirty` when a file under one of these watched paths has
+changes that are not committed. Only files that git already tracks count,
+so a new file that was never added does not. A change anywhere else, such
+as in another program, the tests or the docs, neither reruns the script nor
+marks the program `-dirty`. The time this saves on an
+edit to a crate that `kjk` is not built from has not been measured on
+today's `main` yet.
 
 Once per clone, install the pre-commit hook:
 
@@ -122,6 +138,16 @@ at `8d512500a` after moving the commit stamp into `launcher` and splitting
   0.07 s of `--no-default-features --features steam,wasm-mods` (26.25 s) while
   keeping `kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`,
   `kjk module`, and `kjk play` in the default binary.
+
+`cargo kjk-probes` and `cargo test --release -p approved_tests --features
+rig` build the game with the same features, so the tests reuse the game
+that `cargo kjk-probes` built. For that, the game's `probes` feature also
+turns on the probes of the layers that only the approved tests run
+(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+Windows icon file itself, so the tests' build does not turn on the `image`
+crate's `ico` and `bmp` formats. The time this saves has not been measured
+on today's `main` yet. The plain `cargo test --release -p approved_tests`
+does not build the game at all.
 
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made

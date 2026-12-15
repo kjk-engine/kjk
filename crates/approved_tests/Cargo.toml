@@ -159,6 +159,12 @@ required-features = ["rig"]
 name = "look_files"
 required-features = ["rig"]
 
+# The steps of a dismemberment cut. They read the game's library, so they
+# run by hand with `--features rig`.
+[[test]]
+name = "dismemberment_cuts"
+required-features = ["rig"]
+
 # The save editor's window for importing saves of the original games: only
 # with the editor's API, like `save_edits`.
 [[test]]

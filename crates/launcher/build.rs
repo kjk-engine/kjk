@@ -2,35 +2,19 @@ mod stamp;
 
 use std::path::{Path, PathBuf};
 
-/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`),
-/// stamped again when any crate's source changes except the editors and
-/// test suite (`approved_tests`, `edit`, `save_editor`, `studio_core`,
-/// `studio`: kjk is not built of them, so editing them never rebuilds it);
-/// on Windows, builds in the icon (`kjk.rc`); with Steam, puts Steam's
-/// library beside the binary.
+/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`). The
+/// stamp is written again when the commit moves or a crate `kjk` is built
+/// from changes. On Windows, the script builds in the icon (`kjk.rc`). With
+/// Steam, it puts Steam's library beside the binary.
 fn main() {
-    let has_combat_action = std::env::var_os("CARGO_FEATURE_COMBAT_ACTION").is_some();
-    let has_combat_rtwp = std::env::var_os("CARGO_FEATURE_COMBAT_RTWP").is_some();
-    let sources: Vec<PathBuf> = std::fs::read_dir("..")
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_str();
-            !matches!(
-                name,
-                Some("approved_tests" | "edit" | "save_editor" | "studio_core" | "studio")
-            ) && (has_combat_action || !matches!(name, Some("combat_action" | "game_action_hud")))
-                && (has_combat_rtwp
-                    || !matches!(
-                        name,
-                        Some("combat_rtwp" | "combat_rtwp_types" | "game_rtwp_hud")
-                    ))
-        })
-        .map(|entry| entry.path())
-        .collect();
-    stamp::git_sha(&sources);
+    let mut left_out = Vec::new();
+    if std::env::var_os("CARGO_FEATURE_COMBAT_ACTION").is_none() {
+        left_out.extend(["combat_action", "game_action_hud"]);
+    }
+    if std::env::var_os("CARGO_FEATURE_COMBAT_RTWP").is_none() {
+        left_out.extend(["combat_rtwp", "combat_rtwp_types", "game_rtwp_hud"]);
+    }
+    stamp::git_sha("launcher", &left_out);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=kjk.ico");
         embed_resource::compile("kjk.rc", embed_resource::NONE)
