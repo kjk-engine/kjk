@@ -44,8 +44,9 @@
 //! (`motion_debug.wesl`: grey still, red right, green down, 16 pixels a
 //! frame at the extremes; magenta where the camera has no prepass).
 
+use crate::shader_checks::load_internal_asset;
 use bevy::anti_alias::taa::TemporalAntiAliasing;
-use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::asset::uuid_handle;
 use bevy::camera::CameraMainTextureUsages;
 use bevy::camera::Hdr;
 use bevy::camera::RenderTarget;

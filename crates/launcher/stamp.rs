@@ -48,9 +48,9 @@ fn git(args: &[&str]) -> Option<String> {
 /// its branch, wherever git keeps them: in a worktree `.git` is a file and
 /// they live elsewhere), or when anything `package` is built from changes
 /// (`sources`). The `-dirty` check looks at those same paths, so a revert
-/// that makes them clean again also clears the mark. `left_out` names crates
-/// the program's features leave out of the build: the walk never enters
-/// them.
+/// that makes them clean again also clears the mark. With `disk-shaders`,
+/// both leave out the game's shaders. `left_out` names crates the program's
+/// features leave out of the build: the walk never enters them.
 ///
 /// Only paths that exist are watched: cargo reruns a script on every build
 /// while a watched path is missing. The index is not watched, because every
@@ -60,6 +60,19 @@ pub fn git_sha(package: &str, left_out: &[&str]) {
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
     let mut status = vec!["status", "--porcelain", "--untracked-files=no", "--"];
     status.extend(sources.iter().filter_map(|source| source.to_str()));
+    // With `disk-shaders` the game's shaders are not part of the build. The
+    // check leaves them out with git's own exclusions, as `watched` leaves
+    // them out file by file: one path for each of the game's files would
+    // make the command too long for Windows.
+    let game = Path::new("../../crates/game");
+    let disk_shaders = std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some()
+        && sources.iter().any(|source| source == game);
+    if disk_shaders {
+        status.extend([
+            ":(exclude,glob)../../crates/game/**/*.wesl",
+            ":(exclude,glob)../../crates/game/**/*.wgsl",
+        ]);
+    }
     let dirty = git(&status).is_some_and(|out| !out.is_empty());
     println!(
         "cargo:rustc-env=KJK_GIT_SHA={sha}{}",
@@ -71,7 +84,15 @@ pub fn git_sha(package: &str, left_out: &[&str]) {
     let version = git(&["describe", "--tags", "--match", "v*", "--abbrev=0"])
         .unwrap_or_else(|| "dev".to_string());
     println!("cargo:rustc-env=KJK_VERSION={version}");
-    for source in &sources {
+    let mut watched = Vec::new();
+    for source in sources {
+        if disk_shaders && source == game {
+            files_but_shaders(game, &mut watched);
+        } else {
+            watched.push(source);
+        }
+    }
+    for source in &watched {
         println!("cargo:rerun-if-changed={}", source.display());
     }
     // Not all of `refs/heads`: every worktree shares it, so another
@@ -163,6 +184,26 @@ fn sources(package: &str, left_out: &[&str]) -> Vec<PathBuf> {
     sources.dedup();
     sources.retain(|path| path.exists());
     sources
+}
+
+/// Every file under `folder` but its shaders. With the `disk-shaders`
+/// feature the game reads its shaders from disk, so they are not part of the
+/// build, and a change to one must not run the script and rebuild the
+/// program.
+fn files_but_shaders(folder: &Path, files: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            files_but_shaders(&path, files);
+        } else if !path
+            .extension()
+            .is_some_and(|extension| extension == "wesl" || extension == "wgsl")
+        {
+            files.push(path);
+        }
+    }
 }
 
 /// The lock file's packages by name. Each version says whether it is local

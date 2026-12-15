@@ -50,8 +50,9 @@
 //! and where blades overlap the last one drawn gives the pixel its motion.
 //! Without a motion prepass there are no twins and nothing costs more.
 
+use crate::shader_checks::load_internal_asset;
 use asset_odyssey::grass::Tuft;
-use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoAutoAabb, VisibilityRange};
 use bevy::core_pipeline::prepass::MotionVectorPrepass;

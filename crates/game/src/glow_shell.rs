@@ -24,8 +24,9 @@
 //!   so the filter's rows lie as horizontal scan lines on the figure. The pass blends `GL_ONE, GL_SRC_ALPHA`: the
 //!   colour is added, and what is behind is dimmed by the filter's alpha.
 
+use crate::shader_checks::load_internal_asset;
 use asset_odyssey::texture::{Blending, TextureIr};
-use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{DynamicSkinnedMeshBounds, NoAutoAabb, NoFrustumCulling};
 use bevy::mesh::MeshVertexBufferLayoutRef;

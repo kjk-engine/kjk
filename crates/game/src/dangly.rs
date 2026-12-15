@@ -32,8 +32,9 @@
 //! `KJK_DANGLY=off` holds every danglymesh at rest for the run, as a frozen
 //! clock does, so a bench can weigh the sway against none.
 
+use crate::shader_checks::load_internal_asset;
 use asset_odyssey::model::DanglyIr;
-use bevy::asset::{RenderAssetUsages, load_internal_asset, uuid_handle};
+use bevy::asset::{RenderAssetUsages, uuid_handle};
 use bevy::mesh::{MeshVertexAttribute, MeshVertexBufferLayoutRef, VertexAttributeValues};
 use bevy::platform::collections::HashMap;
 use bevy::prelude::*;

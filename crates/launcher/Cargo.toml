@@ -121,6 +121,8 @@ dlss = ["game/dlss"]
 wasm-mods = ["game/wasm-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
 fsr = ["game/fsr"]
+# Shaders read from disk instead of built in (`game/disk-shaders`).
+disk-shaders = ["game/disk-shaders"]
 
 [lints]
 workspace = true

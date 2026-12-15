@@ -24,8 +24,9 @@
 //! what is behind, as KOTOR's executable sets it (`GL_SRC_ALPHA, GL_ONE`
 //! from its blend table; xoreos multiplied by the colour instead).
 
+use crate::shader_checks::load_internal_asset;
 use asset_odyssey::texture::{Blending, TextureFacts};
-use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::asset::uuid_handle;
 use bevy::ecs::system::SystemParamItem;
 use bevy::ecs::system::lifetimeless::SRes;
 use bevy::mesh::MeshVertexBufferLayoutRef;
@@ -1125,7 +1126,7 @@ impl Plugin for OdysseyMaterialPlugin {
         // The same source under a second name. A shader registered under
         // the first name would replace the particles' own.
         let listed_quads = crate::shader_checks::wesl_from(
-            include_str!("particles.wesl"),
+            crate::shader_checks::shader_source!("particles.wesl"),
             "particles.wesl",
             "particles_listed_quads.wesl",
         );
@@ -4126,8 +4127,8 @@ fn prepass_reads_as_main() -> Result<String, String> {
             })
             .collect()
     }
-    let main = reads(include_str!("odyssey.wesl"));
-    let prepass = reads(include_str!("odyssey_prepass.wesl"));
+    let main = reads(crate::shader_checks::listed_source("odyssey.wesl"));
+    let prepass = reads(crate::shader_checks::listed_source("odyssey_prepass.wesl"));
     sim::probe::check(
         !prepass.is_empty() && prepass.iter().all(|read| main.contains(read)),
         format!("main pass {main:?}, prepass {prepass:?}"),
