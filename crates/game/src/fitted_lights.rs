@@ -902,7 +902,7 @@ fn lights_of(kind: &Kind, fittings: &[[f32; 14]], cut: &[bool], out: &mut Vec<Li
     }
 }
 
-/// How much of a fight's light is left at a distance (`odyssey.wesl`,
+/// How much of a fight's light is left at a distance (`odyssey_fight_lights.wesl`,
 /// `fight_falloff`).
 pub(crate) fn falloff(distance: f32, radius: f32) -> f32 {
     if distance >= radius {
@@ -1292,7 +1292,7 @@ fn explain(
 }
 
 /// What `light` gives a surface at `at` that faces `normal`, by its
-/// strongest channel, as `odyssey.wesl`'s `fitted_lights` works it out.
+/// strongest channel, as `odyssey_fitted_lights.wesl`'s `fitted_lights` works it out.
 fn gives(light: &Light, at: Vec3, normal: Option<Vec3>) -> f32 {
     let away = light.at - at;
     let to = away + light.way * (-away.dot(light.way)).clamp(-light.half, light.half);
@@ -2405,7 +2405,7 @@ fn find(parent: &mut [usize], mut at: usize) -> usize {
     at
 }
 
-/// The fitted lights as the shader reads them (`odyssey.wesl`, `fitted`):
+/// The fitted lights as the shader reads them (`odyssey_bindings.wesl`, `fitted`):
 /// a grid over the area's floor plan, built once when the area loads. Each
 /// cell lists the lights that reach it, so a surface reads only the lights
 /// near it, every light of the area is always lit, and nothing depends on
@@ -2423,7 +2423,7 @@ pub const NO_GRID: bevy::asset::Handle<bevy::render::storage::ShaderBuffer> =
     bevy::asset::uuid_handle!("4ead95fc-2172-45fe-850e-c18e0992c9fb");
 /// Whether `GRID` is made (`fill_grid`).
 static GRID_MADE: AtomicBool = AtomicBool::new(false);
-/// How many 32-bit words the grid's buffer holds. `odyssey.wesl`'s
+/// How many 32-bit words the grid's buffer holds. `odyssey_bindings.wesl`'s
 /// `fitted` is a quarter as many `vec4<u32>`.
 pub const GRID_WORDS: usize = 1 << 21;
 /// Where the rooms' links start (words), after the two heads: four words
@@ -2445,7 +2445,7 @@ const CELL_LIGHTS: usize = 4095;
 /// A light's room where it is in none, and so reaches every room.
 const NO_ROOM: u32 = 255;
 /// A light is left out of a cell where it gives less than this
-/// (`odyssey.wesl`, `FAINT`).
+/// (`odyssey_bindings.wesl`, `FAINT`).
 const FAINT: f32 = 0.002;
 
 /// A fitted light as the grid holds it, in Bevy world space
