@@ -74,6 +74,9 @@ features = ["naga-ext"]
 version = "30"
 default-features = false
 
+[dependencies.wgsl-parse]
+version = "0.6.0"
+
 [lints.clippy]
 alloc_instead_of_core = "warn"
 allow_attributes = "warn"

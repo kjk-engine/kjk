@@ -292,7 +292,9 @@ dependencies = [
  "asset_ja",
  "asset_odyssey",
  "audio",
+ "bevy_asset",
  "bevy_ecs",
+ "bevy_shader",
  "bink",
  "blake3",
  "bumps",
@@ -1615,6 +1617,7 @@ dependencies = [
  "tracing",
  "wesl",
  "wgpu-types",
+ "wgsl-parse",
 ]
 
 [[package]]

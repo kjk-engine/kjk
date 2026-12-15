@@ -1,3 +1,4 @@
+use crate::declarations::{ModuleDeclarations, VariantUsage};
 use crate::shader::*;
 use alloc::borrow::Cow;
 use alloc::sync::Arc;
@@ -75,7 +76,7 @@ pub struct PreparedShader<ShaderModule, RenderDevice> {
     ) -> Result<ShaderModule, ShaderCacheError>,
     source: PreparedShaderSource,
     validate_shader: ValidateShader,
-    wesl_dependencies: Vec<AssetId<Shader>>,
+    dependencies: LinkedDependencies,
     /// Generation of `ShaderData` captured when the source was prepared; checked
     /// on insertion so a concurrent `set_shader`/`remove` never stores a stale
     /// module.
@@ -90,7 +91,7 @@ enum PreparedShaderSource {
 impl<ShaderModule, RenderDevice> PreparedShader<ShaderModule, RenderDevice> {
     /// Compiles the prepared shader source into a `ShaderModule` without
     /// holding any lock on [`ShaderCache`].
-    pub fn finish(self) -> Result<(ShaderModule, Vec<AssetId<Shader>>, u64), ShaderCacheError> {
+    pub fn finish(self) -> Result<(ShaderModule, LinkedDependencies, u64), ShaderCacheError> {
         let module = match self.source {
             PreparedShaderSource::SpirV(data) => (self.load_module)(
                 &self.device,
@@ -103,8 +104,17 @@ impl<ShaderModule, RenderDevice> PreparedShader<ShaderModule, RenderDevice> {
                 &self.validate_shader,
             )?,
         };
-        Ok((module, self.wesl_dependencies, self.generation))
+        Ok((module, self.dependencies, self.generation))
     }
+}
+
+/// kjk: what one linked variant of a WESL shader depends on: the modules it
+/// imports, and the declarations it used from each module, so that an edit
+/// of a declaration it did not use keeps it (`ShaderCache::set_shader`).
+#[derive(Default)]
+pub struct LinkedDependencies {
+    ids: Vec<AssetId<Shader>>,
+    usage: Option<VariantUsage>,
 }
 
 /// An id of a pipeline, typically in the [`PipelineCache`](https://docs.rs/bevy/latest/bevy/render/render_resource/struct.PipelineCache.html)
@@ -114,6 +124,10 @@ pub type CachedPipelineId = usize;
 struct ShaderData<ShaderModule> {
     pipelines: HashSet<CachedPipelineId>,
     processed_shaders: HashMap<Box<[ShaderDefVal]>, Arc<ShaderModule>>,
+    /// kjk: the declarations each linked WESL variant used.
+    usage: HashMap<Box<[ShaderDefVal]>, VariantUsage>,
+    /// kjk: the pipelines that use each variant.
+    variant_pipelines: HashMap<Box<[ShaderDefVal]>, HashSet<CachedPipelineId>>,
     resolved_imports: HashMap<ShaderImport, AssetId<Shader>>,
     dependents: HashSet<AssetId<Shader>>,
     generation: u64,
@@ -124,6 +138,8 @@ impl<T> Default for ShaderData<T> {
         Self {
             pipelines: Default::default(),
             processed_shaders: Default::default(),
+            usage: Default::default(),
+            variant_pipelines: Default::default(),
             resolved_imports: Default::default(),
             dependents: Default::default(),
             generation: 0,
@@ -151,6 +167,9 @@ pub struct ShaderCache<ShaderModule, RenderDevice> {
     import_path_shaders: HashMap<ShaderImport, AssetId<Shader>>,
     waiting_on_import: HashMap<ShaderImport, Vec<AssetId<Shader>>>,
     missing_import_logged: HashSet<AssetId<Shader>>,
+    /// kjk: the declarations of each WESL shader that was replaced once,
+    /// to compare with its next version.
+    declarations: HashMap<AssetId<Shader>, ModuleDeclarations>,
 }
 
 /// A compile time shader value definition to be inlined into the shader source.
@@ -207,7 +226,13 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             import_path_shaders: Default::default(),
             waiting_on_import: Default::default(),
             missing_import_logged: Default::default(),
+            declarations: Default::default(),
         }
+    }
+
+    /// Whether a shader is loaded at `id`.
+    pub fn is_loaded(&self, id: AssetId<Shader>) -> bool {
+        self.shaders.contains_key(&id)
     }
 
     /// Attempts to retrieve or create a compiled shader module for the given
@@ -252,7 +277,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
 
         data.pipelines.insert(pipeline);
 
-        let mut wesl_dependencies: Vec<AssetId<Shader>> = Vec::new();
+        let mut dependencies = LinkedDependencies::default();
 
         let module = match data.processed_shaders.entry_ref(shader_defs) {
             EntryRef::Occupied(entry) => entry.into_mut(),
@@ -352,25 +377,16 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                         }
                                     })?;
 
-                            for used in &compiled.modules {
-                                let used_path = match &used.path.origin {
-                                    wesl::syntax::PathOrigin::Package(pkg) if pkg.contains('/') => {
-                                        Cow::Owned(wesl::syntax::ModulePath {
-                                            origin: wesl::syntax::PathOrigin::Package(
-                                                pkg.rsplit('/').next().unwrap().to_string(),
-                                            ),
-                                            components: used.path.components.clone(),
-                                        })
-                                    }
-                                    _ => Cow::Borrowed(&used.path),
-                                };
-                                if let Some(dep_id) =
-                                    self.module_path_to_asset_id.get(used_path.as_ref())
-                                    && *dep_id != id
-                                {
-                                    wesl_dependencies.push(*dep_id);
-                                }
-                            }
+                            let (ids, usage) = VariantUsage::read(
+                                &compiled,
+                                id,
+                                &module_path,
+                                &self.module_path_to_asset_id,
+                            );
+                            dependencies = LinkedDependencies {
+                                ids,
+                                usage: Some(usage),
+                            };
 
                             ShaderCacheSource::Wgsl(compiled.to_string())
                         } else {
@@ -390,8 +406,15 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             }
         };
         let module = module.clone();
+        data.variant_pipelines
+            .entry_ref(shader_defs)
+            .or_default()
+            .insert(pipeline);
+        if let Some(usage) = dependencies.usage {
+            data.usage.insert(shader_defs.into(), usage);
+        }
 
-        for dep_id in wesl_dependencies {
+        for dep_id in dependencies.ids {
             self.data.entry(dep_id).or_default().dependents.insert(id);
         }
 
@@ -446,14 +469,14 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         RenderDevice: Clone,
     {
         let generation = self.data.get(&id).map_or(0, |data| data.generation);
-        let (shader_source, validate_shader, wesl_dependencies) =
+        let (shader_source, validate_shader, dependencies) =
             self.compose_uncached(id, shader_defs)?;
         Ok(PreparedShader {
             device: self.device.clone(),
             load_module: self.load_module,
             source: shader_source,
             validate_shader,
-            wesl_dependencies,
+            dependencies,
             generation,
         })
     }
@@ -464,8 +487,8 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         &self,
         id: AssetId<Shader>,
         shader_defs: &[ShaderDefVal],
-    ) -> Result<(ShaderModule, Vec<AssetId<Shader>>), ShaderCacheError> {
-        let (shader_source, validate_shader, wesl_dependencies) =
+    ) -> Result<(ShaderModule, LinkedDependencies), ShaderCacheError> {
+        let (shader_source, validate_shader, dependencies) =
             self.compose_uncached(id, shader_defs)?;
         let shader_module = match shader_source {
             PreparedShaderSource::SpirV(data) => (self.load_module)(
@@ -479,14 +502,14 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 &validate_shader,
             )?,
         };
-        Ok((shader_module, wesl_dependencies))
+        Ok((shader_module, dependencies))
     }
 
     fn compose_uncached(
         &self,
         id: AssetId<Shader>,
         shader_defs: &[ShaderDefVal],
-    ) -> Result<(PreparedShaderSource, ValidateShader, Vec<AssetId<Shader>>), ShaderCacheError> {
+    ) -> Result<(PreparedShaderSource, ValidateShader, LinkedDependencies), ShaderCacheError> {
         let shader = self
             .shaders
             .get(&id)
@@ -515,7 +538,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             "processing shader {}, with shader defs {:?}",
             id, shader_defs
         );
-        let mut wesl_dependencies: Vec<AssetId<Shader>> = Vec::new();
+        let mut dependencies = LinkedDependencies::default();
         let shader_source = match &shader.source {
             Source::SpirV(data) => PreparedShaderSource::SpirV(data.as_ref().to_vec()),
             Source::Wesl(_) => {
@@ -598,25 +621,16 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 }
                             })?;
 
-                    for used in &compiled.modules {
-                        let used_path = match &used.path.origin {
-                            wesl::syntax::PathOrigin::Package(pkg) if pkg.contains('/') => {
-                                Cow::Owned(wesl::syntax::ModulePath {
-                                    origin: wesl::syntax::PathOrigin::Package(
-                                        pkg.rsplit('/').next().unwrap().to_string(),
-                                    ),
-                                    components: used.path.components.clone(),
-                                })
-                            }
-                            _ => Cow::Borrowed(&used.path),
-                        };
-                        if let Some(dep_id) =
-                            self.module_path_to_asset_id.get(used_path.as_ref())
-                            && *dep_id != id
-                        {
-                            wesl_dependencies.push(*dep_id);
-                        }
-                    }
+                    let (ids, usage) = VariantUsage::read(
+                        &compiled,
+                        id,
+                        &module_path,
+                        &self.module_path_to_asset_id,
+                    );
+                    dependencies = LinkedDependencies {
+                        ids,
+                        usage: Some(usage),
+                    };
 
                     PreparedShaderSource::Wgsl(compiled.to_string())
                 } else {
@@ -629,16 +643,23 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
             Source::Wgsl(wgsl_source) => PreparedShaderSource::Wgsl(wgsl_source.to_string()),
         };
 
-        Ok((
-            shader_source,
-            shader.validate_shader.clone(),
-            wesl_dependencies,
-        ))
+        Ok((shader_source, shader.validate_shader.clone(), dependencies))
     }
 
-    /// Records a pipeline's dependency on `id` after a cache hit.
-    pub fn record_pipeline(&mut self, pipeline: CachedPipelineId, id: AssetId<Shader>) {
-        self.data.entry(id).or_default().pipelines.insert(pipeline);
+    /// Records a pipeline's dependency on the variant `shader_defs` of `id`
+    /// after a cache hit.
+    pub fn record_pipeline(
+        &mut self,
+        pipeline: CachedPipelineId,
+        id: AssetId<Shader>,
+        shader_defs: &[ShaderDefVal],
+    ) {
+        let data = self.data.entry(id).or_default();
+        data.pipelines.insert(pipeline);
+        data.variant_pipelines
+            .entry_ref(shader_defs)
+            .or_default()
+            .insert(pipeline);
     }
 
     /// Inserts a shader module compiled by `compile_uncached`, returning the
@@ -649,15 +670,24 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         id: AssetId<Shader>,
         shader_defs: &[ShaderDefVal],
         module: Arc<ShaderModule>,
-        wesl_dependencies: Vec<AssetId<Shader>>,
+        dependencies: LinkedDependencies,
     ) -> Arc<ShaderModule> {
         let data = self.data.entry(id).or_default();
         data.pipelines.insert(pipeline);
+        data.variant_pipelines
+            .entry_ref(shader_defs)
+            .or_default()
+            .insert(pipeline);
         let stored = match data.processed_shaders.entry_ref(shader_defs) {
             EntryRef::Occupied(entry) => entry.into_mut().clone(),
-            EntryRef::Vacant(entry) => entry.insert(module).clone(),
+            EntryRef::Vacant(entry) => {
+                if let Some(usage) = dependencies.usage {
+                    data.usage.insert(shader_defs.into(), usage);
+                }
+                entry.insert(module).clone()
+            }
         };
-        for dep_id in wesl_dependencies {
+        for dep_id in dependencies.ids {
             self.data.entry(dep_id).or_default().dependents.insert(id);
         }
         stored
@@ -673,7 +703,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         id: AssetId<Shader>,
         shader_defs: &[ShaderDefVal],
         module: Arc<ShaderModule>,
-        wesl_dependencies: Vec<AssetId<Shader>>,
+        dependencies: LinkedDependencies,
         expected_generation: u64,
     ) -> Result<Arc<ShaderModule>, ShaderCacheError> {
         if !self.shaders.contains_key(&id) {
@@ -683,10 +713,18 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
         if current_generation != expected_generation {
             return Err(ShaderCacheError::ShaderImportNotYetAvailable);
         }
-        Ok(self.insert_compiled(pipeline, id, shader_defs, module, wesl_dependencies))
+        Ok(self.insert_compiled(pipeline, id, shader_defs, module, dependencies))
     }
 
-    fn clear(&mut self, id: AssetId<Shader>) -> Vec<CachedPipelineId> {
+    /// Drops the variants of `id` and of the shaders that import it, and
+    /// returns their pipelines. With `changed`, the names of the
+    /// declarations of `id` that changed, a WESL variant that used none of
+    /// them keeps its module, and its pipelines are not returned.
+    fn clear(
+        &mut self,
+        id: AssetId<Shader>,
+        changed: Option<&HashSet<String>>,
+    ) -> Vec<CachedPipelineId> {
         let mut shaders_to_clear = vec![id];
         let mut visited = HashSet::new();
         let mut pipelines_to_queue = Vec::new();
@@ -695,13 +733,80 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                 continue;
             }
             let data = self.data.entry(handle).or_default();
-            data.generation = data.generation.wrapping_add(1);
-            data.processed_shaders.clear();
-            pipelines_to_queue.extend(data.pipelines.iter().copied());
             shaders_to_clear.extend(data.dependents.iter().copied());
+            let Some(changed) = changed else {
+                data.generation = data.generation.wrapping_add(1);
+                data.processed_shaders.clear();
+                data.usage.clear();
+                data.variant_pipelines.clear();
+                pipelines_to_queue.extend(data.pipelines.iter().copied());
+                continue;
+            };
+            let stale: Vec<Box<[ShaderDefVal]>> = data
+                .processed_shaders
+                .keys()
+                .filter(|defs| {
+                    data.usage
+                        .get(*defs)
+                        .is_none_or(|usage| usage.uses(id, changed))
+                })
+                .cloned()
+                .collect();
+            if handle == id || !stale.is_empty() {
+                data.generation = data.generation.wrapping_add(1);
+            }
+            for defs in &stale {
+                data.processed_shaders.remove(defs);
+                data.usage.remove(defs);
+                data.variant_pipelines.remove(defs);
+            }
+            // A pipeline that no kept variant holds is queued: one of a
+            // dropped variant, or one whose last link failed.
+            let kept: HashSet<CachedPipelineId> =
+                data.variant_pipelines.values().flatten().copied().collect();
+            pipelines_to_queue.extend(
+                data.pipelines
+                    .iter()
+                    .copied()
+                    .filter(|pipeline| !kept.contains(pipeline)),
+            );
         }
 
         pipelines_to_queue
+    }
+
+    /// The names of the declarations that changed between the loaded
+    /// version of `id` and `new`. `None` when the edit is not one of
+    /// declarations alone, or when either version is not a WESL source
+    /// that parses: every variant that imports `id` is then dropped.
+    fn changed_declarations(
+        &mut self,
+        id: AssetId<Shader>,
+        new: &Shader,
+    ) -> Option<HashSet<String>> {
+        let old = self.shaders.get(&id)?;
+        let (Source::Wesl(old_source), Source::Wesl(new_source)) = (&old.source, &new.source)
+        else {
+            self.declarations.remove(&id);
+            return None;
+        };
+        let new_declarations = ModuleDeclarations::parse(new_source);
+        let old_declarations = match self.declarations.remove(&id) {
+            Some(declarations) => Some(declarations),
+            None => ModuleDeclarations::parse(old_source),
+        };
+        let same_shader = old.path == new.path
+            && old.import_path == new.import_path
+            && old.imports == new.imports
+            && old.shader_defs == new.shader_defs;
+        let changed = match (&old_declarations, &new_declarations) {
+            (Some(old), Some(new)) if same_shader => old.changed(new),
+            _ => None,
+        };
+        if let Some(new_declarations) = new_declarations {
+            self.declarations.insert(id, new_declarations);
+        }
+        changed
     }
 
     /// Inserts and possibly replaces a shader at the given asset id.
@@ -710,7 +815,8 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
     /// (directly or indirectly via a shader import) and thus must be recompiled.
     pub fn set_shader(&mut self, id: AssetId<Shader>, shader: Shader) -> Vec<CachedPipelineId> {
         self.missing_import_logged.clear();
-        let mut pipelines_to_queue = self.clear(id);
+        let changed = self.changed_declarations(id, &shader);
+        let mut pipelines_to_queue = self.clear(id, changed.as_ref());
         let path = &shader.import_path;
         self.import_path_shaders.insert(path.clone(), id);
         if let Some(waiting_shaders) = self.waiting_on_import.get_mut(path) {
@@ -749,7 +855,7 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                             shader, replacing with `{}`",
                             shader.path
                         );
-                        pipelines_to_queue.extend(self.clear(existing));
+                        pipelines_to_queue.extend(self.clear(existing, None));
                     }
                     self.module_path_to_asset_id.insert(module_path, id);
                 }
@@ -768,7 +874,8 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
     /// Returns a vec of which cached pipelines depended on it
     /// (directly or indirectly via a shader import) and thus must be recompiled.
     pub fn remove(&mut self, id: AssetId<Shader>) -> Vec<CachedPipelineId> {
-        let pipelines_to_queue = self.clear(id);
+        self.declarations.remove(&id);
+        let pipelines_to_queue = self.clear(id, None);
         if let Some(shader) = self.shaders.remove(&id) {
             if self.import_path_shaders.get(&shader.import_path) == Some(&id) {
                 self.import_path_shaders.remove(&shader.import_path);
