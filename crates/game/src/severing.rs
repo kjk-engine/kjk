@@ -28,34 +28,38 @@ use sim::combat::sheet::damage_types;
 use sim::combat::{Delivery, Sheet};
 
 use crate::blaster_view::{BlasterShots, Pulse};
-use crate::material::OdysseyMaterial;
+use crate::material::{GpuLight, OdysseyMaterial, fight_kind};
 use crate::ragdolls::Doll;
 use crate::sever_fx::{
     CLIP_BLADE_FLESH, CLIP_SABER_FLESH, CLIP_SABER_METAL, DismemberPunch, DroidSparker,
-    SEAR_SOUNDS, SeverFx,
+    SEAR_SOUNDS, SeverFx, build_wound_noise_image,
 };
 use crate::sim_host::DismemberSlowRequest;
 use crate::sound::{Cue, Cues};
 
 /// Maximum planar cuts processed per frame (multi-kill spike guard).
 const MAX_CUTS_PER_FRAME: usize = 3;
-/// How long a seared flesh cut glows before it is a cool burn (s).
-const COOLING_FLESH_S: f32 = 1.65;
-/// How long a seared droid metal cut glows before cooling (s).
-const COOLING_METAL_S: f32 = 1.85;
-/// Exterior scorch collar width (m) along the cut edge for `body_marks`.
-const COLLAR_WIDTH_M: f32 = 0.032;
+/// How long a seared flesh cut glows before cooling completely to charcoal (s).
+const COOLING_FLESH_S: f32 = 18.0;
+/// How long a seared droid metal cut glows before cooling completely to slag (s).
+const COOLING_METAL_S: f32 = 18.0;
+/// Exterior molten-wrap + matte carbonization collar width (m) along the cut edge.
+const COLLAR_WIDTH_M: f32 = 0.065;
 /// Minimum ms between full sub-bass thump layers during multi-kill sweeps.
 const THUMP_COOLDOWN_MS: f64 = 80.0;
+/// Maximum simultaneous persistent moving stump lights (protects room lamp budget).
+const MAX_STUMP_LIGHTS: usize = 4;
+/// How long a severed stump casts warm localized amber bounce light (s).
+const STUMP_LIGHT_S: f32 = 12.0;
 
 /// JA particle effects requested by severing (`combat_fx`).
 const PUFF: &str = "saber/saber_cut";
 const SMOULDER: &str = "volumetric/black_smoke";
-const WISP_MS: f64 = 130.0;
-const SMOULDER_MS: f64 = 1100.0;
+const WISP_MS: f64 = 380.0;
+const SMOULDER_MS: f64 = 1800.0;
 pub const EFFECTS: [&str; 2] = [PUFF, SMOULDER];
 
-/// A saber's wound smouldering: a point on a node (its own space, Bevy's),
+/// A saber's wound smouldering: a point on a node (its own space),
 /// the next wisp and the last (the view's ms).
 pub struct Smoulder {
     node: Entity,
@@ -64,9 +68,20 @@ pub struct Smoulder {
     until_ms: f64,
 }
 
-/// The wounds smouldering.
+/// Persistent warm amber point light tracking a severed glowing stump cap.
+pub struct StumpLight {
+    node: Entity,
+    local_offset: Vec3,
+    since_ms: f64,
+    area_scale: f32,
+}
+
+/// Active smouldering wisps and persistent stump lights.
 #[derive(Resource, Default)]
-pub struct Smoulders(Vec<Smoulder>);
+pub struct Smoulders {
+    wisps: Vec<Smoulder>,
+    lights: Vec<StumpLight>,
+}
 
 /// What cut: a lightsaber, seared and smoking, or a blade's edge (a sword,
 /// a vibroblade), raw.
@@ -152,18 +167,10 @@ pub struct Severed;
 #[derive(Component)]
 pub struct WoundCap;
 
-/// A seared cap cooling: since when (animation s, from its first frame),
-/// cooling duration, and shader material handle.
+/// A seared cap or molten-wrap collar cooling: since when (animation s, from its
+/// first frame) and cooling duration.
 #[derive(Component)]
 pub struct Searing {
-    since: Option<f32>,
-    duration: f32,
-}
-
-/// An additive scorch-collar glow layer cooling rapidly to red then black
-/// before despawning (leaving only the permanent dark charred burn ring).
-#[derive(Component)]
-pub struct SearingCollar {
     since: Option<f32>,
     duration: f32,
 }
@@ -197,71 +204,85 @@ pub struct ReboundWeapons(Vec<(SimId, Entity, Entity)>);
 /// indexed, `NORMAL`, `UV_0`, `UV_1`, `COLOR`, plus `JOINT_INDEX` / `JOINT_WEIGHT`
 /// when skinned; never `dangly::SLOT`).
 pub fn bevy_mesh_odyssey(data: &MeshData) -> Mesh {
+    bevy_mesh_odyssey_owned(data.clone())
+}
+
+fn bevy_mesh_odyssey_owned(data: MeshData) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
+    let n = data.positions.len();
+    let skinned = data.is_skinned();
     // POSITION must be inserted FIRST (byte offset 0 required by `ray_structures`).
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, data.positions.clone());
-    if data.normals.len() == data.positions.len() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals.clone());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, data.positions);
+    if data.normals.len() == n {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, data.normals);
     }
-    if data.uvs.len() == data.positions.len() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs.clone());
+    if data.uvs.len() == n {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, data.uvs);
     }
-    if data.uvs1.len() == data.positions.len() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, data.uvs1.clone());
+    if data.uvs1.len() == n {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, data.uvs1);
     }
-    if data.colors.len() == data.positions.len() {
-        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, data.colors.clone());
+    if data.colors.len() == n {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, data.colors);
     }
-    if data.is_skinned() {
+    if skinned {
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(data.joints.clone()),
+            VertexAttributeValues::Uint16x4(data.joints),
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, data.weights.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, data.weights);
     }
-    mesh.insert_indices(Indices::U32(data.indices.clone()));
+    mesh.insert_indices(Indices::U32(data.indices));
     mesh
 }
 
-fn bevy_mesh_cap(cap: &CapMesh) -> Mesh {
+fn bevy_mesh_cap(cap: CapMesh) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, cap.positions.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, cap.normals.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, cap.uvs.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cap.colors.clone());
-    if !cap.joints.is_empty() && cap.joints.len() == cap.positions.len() {
+    let n = cap.positions.len();
+    let skinned = !cap.joints.is_empty() && cap.joints.len() == n;
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, cap.positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, cap.normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, cap.uvs);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, cap.colors);
+    if skinned {
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(cap.joints.clone()),
+            VertexAttributeValues::Uint16x4(cap.joints),
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, cap.weights.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, cap.weights);
     }
-    mesh.insert_indices(Indices::U32(cap.indices.clone()));
+    mesh.insert_indices(Indices::U32(cap.indices));
     mesh
 }
 
-fn bevy_mesh_collar(collar: &CollarMesh) -> Mesh {
+fn bevy_mesh_collar(collar: CollarMesh) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
     );
-    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, collar.positions.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, collar.normals.clone());
-    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, collar.uvs.clone());
-    if !collar.joints.is_empty() && collar.joints.len() == collar.positions.len() {
+    let n = collar.positions.len();
+    let has_colors = collar.colors.len() == n;
+    let skinned = !collar.joints.is_empty() && collar.joints.len() == n;
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, collar.positions);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, collar.normals);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, collar.uvs);
+    if has_colors {
+        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, collar.colors);
+    }
+    if skinned {
         mesh.insert_attribute(
             Mesh::ATTRIBUTE_JOINT_INDEX,
-            VertexAttributeValues::Uint16x4(collar.joints.clone()),
+            VertexAttributeValues::Uint16x4(collar.joints),
         );
-        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, collar.weights.clone());
+        mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, collar.weights);
     }
-    mesh.insert_indices(Indices::U32(collar.indices.clone()));
+    mesh.insert_indices(Indices::U32(collar.indices));
     mesh
 }
 
@@ -919,7 +940,6 @@ type Marks<'w, 's> = Query<
 
 #[derive(SystemParam)]
 pub struct SeverFxParams<'w> {
-    pub bursts: Option<ResMut<'w, crate::combat_fx::Bursts>>,
     pub blasters: Option<ResMut<'w, BlasterShots>>,
     pub cues: Option<ResMut<'w, Cues>>,
     pub sever_fx: ResMut<'w, SeverFx>,
@@ -934,9 +954,8 @@ pub struct SeverFxParams<'w> {
 pub struct SeverAuxParams<'w> {
     pub draping: Option<ResMut<'w, crate::loose_parts::Draping>>,
     pub solving: Option<ResMut<'w, crate::loose_parts::Solving>>,
-    pub mark_looks: Option<ResMut<'w, crate::body_marks::Looks>>,
     pub mark_state: Option<ResMut<'w, crate::body_marks::State>>,
-    pub glow_mats: ResMut<'w, Assets<crate::glow_shell::GlowMaterial>>,
+    pub images: ResMut<'w, Assets<Image>>,
     pub view: Option<ResMut<'w, crate::play_view::View>>,
     pub rebound: ResMut<'w, ReboundWeapons>,
 }
@@ -1109,7 +1128,7 @@ pub fn apply(
             .entity(body_root)
             .remove::<crate::shadow_tiles::ShadowMesh>();
 
-        // 4. Shared cap material (`OdysseyMaterial::bare().wound_cap(...)`) & collar materials.
+        // 4. Shared cap (`wound_cap`) and exterior molten-wrap collar (`wound_collar`) materials.
         let cut_seed = (roll(sever.victim, sever.hit_tick, 7) >> 40) as f32 / ((1u32 << 24) as f32);
         let is_saber = sever.edge == Edge::Saber;
         let kind_f = wound_kind(sever.edge, sever.doll.template.material);
@@ -1118,28 +1137,14 @@ pub fn apply(
             Material::Flesh => COOLING_FLESH_S,
         };
         let mut shared_cap_mat: Option<Handle<OdysseyMaterial>> = None;
-        let collar_stages: Vec<(Handle<crate::glow_shell::GlowMaterial>, bool)> = if is_saber {
-            aux.mark_looks
-                .as_deref_mut()
-                .map(|looks| {
-                    looks
-                        .stages(&mut aux.glow_mats)
-                        .into_iter()
-                        .map(|(mat_h, is_glow)| {
-                            // Clone a per-cut `GlowMaterial` for the additive glow stage
-                            // so it cools quickly to red -> black without affecting other marks!
-                            if is_glow && let Some(cloned) = aux.glow_mats.get(&mat_h).cloned() {
-                                (aux.glow_mats.add(cloned), true)
-                            } else {
-                                (mat_h, is_glow)
-                            }
-                        })
-                        .collect()
-                })
-                .unwrap_or_else(Vec::new)
-        } else {
-            Vec::new()
-        };
+        let mut shared_collar_mat: Option<Handle<OdysseyMaterial>> = None;
+        // Lazily create ONE process-wide 256×256 dual-channel 3D noise LUT shared
+        // across every wound cap and exterior molten-wrap collar.
+        let wound_noise_lut = fx
+            .sever_fx
+            .wound_noise_tex
+            .get_or_insert_with(|| aux.images.add(build_wound_noise_image()))
+            .clone();
 
         // Track best cross-section chord & centroid across all sliced meshes for VFX/smoke.
         let mut best_area = 0.0f32;
@@ -1222,20 +1227,41 @@ pub fn apply(
                     | crate::material::Surface::OpaqueEnvMasked
                     | crate::material::Surface::Cutout
             );
-            let base_mat_for_cap = shared_cap_mat.is_none().then(|| odyssey_mat.clone());
+            let base_mat_for_cap = (shared_cap_mat.is_none()
+                || (is_saber && shared_collar_mat.is_none()))
+            .then(|| odyssey_mat.clone());
             let base_mat_for_slice = (!fx.sever_fx.sliced_mats.contains_key(&material.0.id()))
                 .then(|| odyssey_mat.clone());
-            // Lazily create ONE shared `OdysseyMaterial::bare().wound_cap(...)` for this cut.
+            // Lazily create ONE shared `wound_cap` + ONE shared `wound_collar` material for this cut.
             let cap_mat_handle = shared_cap_mat
                 .get_or_insert_with(|| {
-                    let heat = if is_saber { 1.0 } else { 0.0 };
+                    let initial_age = if is_saber { 0.0 } else { -1.0 };
                     let cap_mat = base_mat_for_cap
+                        .as_ref()
                         .expect("base material cloned when shared_cap_mat is None")
+                        .clone()
                         .bare()
-                        .wound_cap(heat, kind_f);
+                        .wound_cap(initial_age, kind_f, Some(wound_noise_lut.clone()));
                     materials.add(cap_mat)
                 })
                 .clone();
+            let collar_mat_handle: Option<Handle<OdysseyMaterial>> = if is_saber {
+                Some(
+                    shared_collar_mat
+                        .get_or_insert_with(|| {
+                            let collar_mat = base_mat_for_cap
+                                .as_ref()
+                                .expect("base material cloned when shared_collar_mat is None")
+                                .clone()
+                                .bare()
+                                .wound_collar(0.0, kind_f, Some(wound_noise_lut.clone()));
+                            materials.add(collar_mat)
+                        })
+                        .clone(),
+                )
+            } else {
+                None
+            };
             let mut get_sliced_mat =
                 |materials: &mut Assets<OdysseyMaterial>| -> Handle<OdysseyMaterial> {
                     fx.sever_fx
@@ -1967,7 +1993,7 @@ pub fn apply(
                     }
                     ent_cmd
                         .insert((
-                            Mesh3d(meshes.add(bevy_mesh_odyssey(&out.neg))),
+                            Mesh3d(meshes.add(bevy_mesh_odyssey_owned(out.neg))),
                             MeshMaterial3d(sliced_mat.clone()),
                             bevy::camera::visibility::NoFrustumCulling,
                         ))
@@ -1981,7 +2007,7 @@ pub fn apply(
                     // Spawn `+` body piece under `body_root`.
                     if !out.pos.indices.is_empty() {
                         let mut spawned = commands.spawn((
-                            Mesh3d(meshes.add(bevy_mesh_odyssey(&out.pos))),
+                            Mesh3d(meshes.add(bevy_mesh_odyssey_owned(out.pos))),
                             pos_skin.clone(),
                             Transform::IDENTITY,
                             bevy::camera::visibility::NoFrustumCulling,
@@ -1997,8 +2023,8 @@ pub fn apply(
 
                     // Spawn `-` and `+` wound caps (`OdysseyMaterial` `WOUND_CAP`).
                     for (cap_data, cap_skin, is_pos) in [
-                        (&out.neg_cap, sk.clone(), false),
-                        (&out.pos_cap, pos_skin.clone(), true),
+                        (out.neg_cap, sk.clone(), false),
+                        (out.pos_cap, pos_skin.clone(), true),
                     ] {
                         if cap_data.indices.is_empty() {
                             continue;
@@ -2039,29 +2065,30 @@ pub fn apply(
                         commands.entity(body_root).add_child(cid);
                     }
 
-                    // Spawn `-` and `+` exterior scorch collars using `body_marks` materials!
-                    for (collar_data, collar_skin) in [
-                        (&out.neg_collar, sk.clone()),
-                        (&out.pos_collar, pos_skin.clone()),
-                    ] {
-                        if collar_data.indices.is_empty() || collar_stages.is_empty() {
-                            continue;
-                        }
-                        let collar_mesh_h = meshes.add(bevy_mesh_collar(collar_data));
-                        for (stage_mat, is_glow) in &collar_stages {
+                    // Spawn `-` and `+` exterior molten-wrap & carbonized soot collars!
+                    if let Some(collar_mat) = collar_mat_handle.as_ref() {
+                        for (collar_data, collar_skin) in [
+                            (out.neg_collar, sk.clone()),
+                            (out.pos_collar, pos_skin.clone()),
+                        ] {
+                            if collar_data.indices.is_empty() {
+                                continue;
+                            }
+                            let collar_mesh_h = meshes.add(bevy_mesh_collar(collar_data));
                             let mut spawned = commands.spawn((
-                                Mesh3d(collar_mesh_h.clone()),
-                                collar_skin.clone(),
+                                Mesh3d(collar_mesh_h),
+                                collar_skin,
                                 Transform::IDENTITY,
                                 bevy::camera::visibility::NoFrustumCulling,
                                 Piece,
-                                MeshMaterial3d(stage_mat.clone()),
-                            ));
-                            if *is_glow {
-                                spawned.insert(SearingCollar {
+                                MeshMaterial3d(collar_mat.clone()),
+                                Searing {
                                     since: None,
-                                    duration: cool_duration * 0.72,
-                                });
+                                    duration: cool_duration,
+                                },
+                            ));
+                            if let Some(t) = tag {
+                                spawned.insert(t.clone());
                             }
                             let cid = spawned.id();
                             commands.entity(body_root).add_child(cid);
@@ -2209,7 +2236,7 @@ pub fn apply(
                     }
                     ent_cmd
                         .insert((
-                            Mesh3d(meshes.add(bevy_mesh_odyssey(&out.neg))),
+                            Mesh3d(meshes.add(bevy_mesh_odyssey_owned(out.neg))),
                             MeshMaterial3d(sliced_mat.clone()),
                             bevy::camera::visibility::NoFrustumCulling,
                         ))
@@ -2221,7 +2248,7 @@ pub fn apply(
 
                     if !out.pos.indices.is_empty() {
                         let mut spawned = commands.spawn((
-                            Mesh3d(meshes.add(bevy_mesh_odyssey(&out.pos))),
+                            Mesh3d(meshes.add(bevy_mesh_odyssey_owned(out.pos))),
                             pos_t,
                             bevy::camera::visibility::NoFrustumCulling,
                             Piece,
@@ -2235,8 +2262,8 @@ pub fn apply(
                     }
 
                     for (cap_data, cap_parent, cap_t, is_pos) in [
-                        (&out.neg_cap, entity, Transform::IDENTITY, false),
-                        (&out.pos_cap, pos_parent, pos_t, true),
+                        (out.neg_cap, entity, Transform::IDENTITY, false),
+                        (out.pos_cap, pos_parent, pos_t, true),
                     ] {
                         if cap_data.indices.is_empty() {
                             continue;
@@ -2271,27 +2298,28 @@ pub fn apply(
                         commands.entity(cap_parent).add_child(cid);
                     }
 
-                    for (collar_data, collar_parent, collar_t) in [
-                        (&out.neg_collar, entity, Transform::IDENTITY),
-                        (&out.pos_collar, pos_parent, pos_t),
-                    ] {
-                        if collar_data.indices.is_empty() || collar_stages.is_empty() {
-                            continue;
-                        }
-                        let collar_mesh_h = meshes.add(bevy_mesh_collar(collar_data));
-                        for (stage_mat, is_glow) in &collar_stages {
+                    if let Some(collar_mat) = collar_mat_handle.as_ref() {
+                        for (collar_data, collar_parent, collar_t) in [
+                            (out.neg_collar, entity, Transform::IDENTITY),
+                            (out.pos_collar, pos_parent, pos_t),
+                        ] {
+                            if collar_data.indices.is_empty() {
+                                continue;
+                            }
+                            let collar_mesh_h = meshes.add(bevy_mesh_collar(collar_data));
                             let mut spawned = commands.spawn((
-                                Mesh3d(collar_mesh_h.clone()),
+                                Mesh3d(collar_mesh_h),
                                 collar_t,
                                 bevy::camera::visibility::NoFrustumCulling,
                                 Piece,
-                                MeshMaterial3d(stage_mat.clone()),
-                            ));
-                            if *is_glow {
-                                spawned.insert(SearingCollar {
+                                MeshMaterial3d(collar_mat.clone()),
+                                Searing {
                                     since: None,
-                                    duration: cool_duration * 0.72,
-                                });
+                                    duration: cool_duration,
+                                },
+                            ));
+                            if let Some(t) = tag {
+                                spawned.insert(t.clone());
                             }
                             let cid = spawned.id();
                             commands.entity(collar_parent).add_child(cid);
@@ -2309,7 +2337,7 @@ pub fn apply(
         let seed = roll(sever.victim, sever.hit_tick, 13);
 
         if is_saber {
-            // Ballistic bouncing spark fountain + cut-seam HDR plasma flash!
+            // 4-tier ballistic spark shower, bouncing floor embers, radial flash & horizontal glint!
             fx.sever_fx.emit_cut(
                 chord,
                 sever.plane.normal,
@@ -2319,58 +2347,58 @@ pub fn apply(
                 seed,
             );
 
-            // JA `saber/saber_cut` burst (sparks, steam, smoke).
-            if let Some(bursts) = fx.bursts.as_deref_mut() {
-                bursts.0.push(crate::combat_fx::Burst {
-                    effect: PUFF,
-                    at: cut_centroid / collision::UNIT,
-                    normal: sever.plane.normal,
-                    ms: sever.ms as f32,
-                    times: 1,
-                    axis: None,
-                });
-            }
-
-            // Two-stage dynamic combat light (`blaster_view::BlasterShots::pulses`, Game Z-up metres).
+            // Fast contact flash point light (`blaster_view::BlasterShots::pulses`, 105 ms);
+            // persistent warm stump lighting follows each severed cap via `Smoulders::lights`.
             if let Some(blasters) = fx.blasters.as_deref_mut() {
                 let is_metal = sever.doll.template.material == Material::Metal;
                 blasters.pulses.push(Pulse {
                     at: cut_centroid,
                     colour: if is_metal {
-                        Vec3::new(0.85, 0.92, 1.0)
+                        Vec3::new(0.88, 0.94, 1.0)
                     } else {
-                        Vec3::new(1.0, 0.65, 0.28)
+                        Vec3::new(1.0, 0.72, 0.34)
                     },
-                    strength: 3.0,
-                    radius: 4.5,
+                    strength: 3.2,
+                    radius: 3.0,
                     ms: sever.ms,
-                    lasts: 180.0,
+                    lasts: 105.0,
                 });
-                // Add cooling ember glow only while light pulse list has headroom
-                // so room lamps never get evicted from `MAX_LIGHTS = 32`!
-                if blasters.pulses.len() < 12 {
-                    blasters.pulses.push(Pulse {
-                        at: cut_centroid,
-                        colour: Vec3::new(1.0, 0.22, 0.03),
-                        strength: 0.75,
-                        radius: 1.9,
-                        ms: sever.ms,
-                        lasts: 550.0,
-                    });
-                }
             }
 
-            // Dual-half rising smoke (`Smoulders`) attached to exact local cut centroids.
-            for anchor in [neg_anchor_node, pos_anchor_node].into_iter().flatten() {
-                let local_game = visited_nodes.get(&anchor).map_or(Vec3::ZERO, |af| {
-                    sever.cut_root.then(*af).inverse().point(cut_centroid)
+            // Restrained translucent wisps (starting 320 ms post-impact so the cut stays crisp)
+            // + persistent warm amber point lights riding 4.5 cm outward on each severed cap.
+            let area_scale = (best_area / 0.045).sqrt().clamp(0.45, 1.25);
+            for (anchor_opt, cap_normal) in [
+                (neg_anchor_node, sever.plane.normal),
+                (pos_anchor_node, -sever.plane.normal),
+            ] {
+                let Some(anchor) = anchor_opt else {
+                    continue;
+                };
+                let inv_node = visited_nodes
+                    .get(&anchor)
+                    .map(|af| sever.cut_root.then(*af).inverse());
+                let local_game = inv_node.map_or(Vec3::ZERO, |inv| inv.point(cut_centroid));
+                let local_offset = inv_node.map_or(Vec3::ZERO, |inv| {
+                    inv.point(cut_centroid + cap_normal * 0.045)
                 });
-                fx.smoulders.0.push(Smoulder {
+                fx.smoulders.wisps.push(Smoulder {
                     node: anchor,
                     local: local_game,
-                    next_ms: sever.ms,
+                    next_ms: sever.ms + 320.0,
                     until_ms: sever.ms + SMOULDER_MS,
                 });
+                if best_area >= 0.004 {
+                    if fx.smoulders.lights.len() >= MAX_STUMP_LIGHTS {
+                        fx.smoulders.lights.remove(0);
+                    }
+                    fx.smoulders.lights.push(StumpLight {
+                        node: anchor,
+                        local_offset,
+                        since_ms: sever.ms,
+                        area_scale,
+                    });
+                }
             }
 
             // Droid intermittent sparking stump (3–5 s of random 0.3–1.2 s electric sputters!).
@@ -2470,57 +2498,83 @@ pub fn apply(
     }
 }
 
-/// The smouldering wounds' wisps up to the view's moment, each where its
-/// wound is now (`combat_fx` plays them).
+/// Emits restrained smouldering wisps and persistent warm amber point lights
+/// tracking each severed glowing stump cap (`BlasterShots::steady`).
 pub fn smoulder(
     presented: Res<crate::sim_host::PresentedSnapshot>,
     mut smoulders: ResMut<Smoulders>,
-    bursts: Option<ResMut<crate::combat_fx::Bursts>>,
+    mut bursts: Option<ResMut<crate::combat_fx::Bursts>>,
+    mut blasters: Option<ResMut<BlasterShots>>,
     globals: Query<&GlobalTransform>,
 ) {
-    let Some(mut bursts) = bursts else {
-        return;
-    };
     let now = crate::sim_host::view_ms(&presented.0);
     let to_game = crate::scene::game_to_bevy().inverse();
-    smoulders.0.retain_mut(|wound| {
-        let Ok(node) = globals.get(wound.node) else {
-            return false;
+    if let Some(bursts) = bursts.as_deref_mut() {
+        smoulders.wisps.retain_mut(|wound| {
+            let Ok(node) = globals.get(wound.node) else {
+                return false;
+            };
+            let at = to_game * node.transform_point(wound.local) / collision::UNIT;
+            while wound.next_ms <= now.min(wound.until_ms) {
+                bursts.0.push(crate::combat_fx::Burst {
+                    effect: SMOULDER,
+                    at,
+                    normal: Vec3::Z,
+                    ms: wound.next_ms as f32,
+                    times: 1,
+                    axis: None,
+                });
+                wound.next_ms += WISP_MS;
+            }
+            wound.next_ms <= wound.until_ms
+        });
+    }
+
+    if let Some(blasters) = blasters.as_deref_mut() {
+        let smoothstep = |e0: f32, e1: f32, x: f32| -> f32 {
+            let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
         };
-        let at = to_game * node.transform_point(wound.local) / collision::UNIT;
-        while wound.next_ms <= now.min(wound.until_ms) {
-            bursts.0.push(crate::combat_fx::Burst {
-                effect: SMOULDER,
-                at,
-                normal: Vec3::Z,
-                ms: wound.next_ms as f32,
-                times: 2,
-                axis: None,
+        smoulders.lights.retain(|light| {
+            let age_s = ((now - light.since_ms) / 1000.0) as f32;
+            if age_s < 0.0 || age_s >= STUMP_LIGHT_S {
+                return false;
+            }
+            let Ok(node) = globals.get(light.node) else {
+                return false;
+            };
+            let pos_bevy = node.transform_point(light.local_offset);
+            let fresh = (-age_s * 2.4).exp();
+            let main_cool = 1.0 - 0.88 * smoothstep(3.0, 12.0, age_s);
+            let tail_out = 1.0 - smoothstep(12.0, STUMP_LIGHT_S, age_s);
+            let cooling = main_cool * tail_out;
+            let strength = (0.58 + 1.15 * fresh) * light.area_scale * cooling;
+            if strength <= 0.01 {
+                return false;
+            }
+            let radius = 0.85 + 0.50 * fresh;
+            let colour = Vec3::new(1.0, 0.25 + 0.16 * fresh, 0.02 + 0.06 * fresh);
+            blasters.steady.push(GpuLight {
+                position_radius: pos_bevy.extend(radius),
+                color_multiplier: colour.extend(strength),
+                kind: fight_kind(false),
+                ..Default::default()
             });
-            wound.next_ms += WISP_MS;
-        }
-        wound.next_ms <= wound.until_ms
-    });
+            true
+        });
+    }
 }
 
-/// Cools the seared `WOUND_CAP` caps and additive scorch-collar glow strips:
-/// drives cap `params.uv_offset.x` (`heat`) smoothly from `1.0` to `0.0` over
-/// `duration` seconds and shifts the scorch-collar glow rapidly from bright
-/// orange -> deep crimson red -> black (despawning the glow layer once cool so
-/// only the charred black burn ring remains and cooled wounds cost 0.00 ms CPU).
+/// Advances elapsed cut age (`params.uv_offset.x = age_s`) on both seared
+/// `wound_cap` caps and exterior `wound_collar` molten wraps synchronously
+/// in sim/view time, removing `Searing` once fully cooled (0.00 ms CPU at rest).
 #[allow(clippy::too_many_arguments)]
 pub fn cool(
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     time: Res<Time>,
     held: Res<console::AnimationTime>,
     mut caps: ResMut<Assets<OdysseyMaterial>>,
-    mut glow_mats: ResMut<Assets<crate::glow_shell::GlowMaterial>>,
     mut searing: Query<(Entity, &mut Searing, &MeshMaterial3d<OdysseyMaterial>)>,
-    mut searing_collars: Query<(
-        Entity,
-        &mut SearingCollar,
-        &MeshMaterial3d<crate::glow_shell::GlowMaterial>,
-    )>,
     mut commands: Commands,
 ) {
     // Advance cooling in sim/view time so slow-motion, hit-stop, and captures
@@ -2532,48 +2586,23 @@ pub fn cool(
     let mut updated: BTreeMap<AssetId<OdysseyMaterial>, f32> = BTreeMap::new();
     for (entity, mut searing, material) in &mut searing {
         let since = *searing.since.get_or_insert(now);
-        let cooled = ((now - since) / searing.duration).clamp(0.0, 1.0);
-        let heat = 1.0 - cooled;
+        let age_s = (now - since).clamp(0.0, searing.duration);
         updated
             .entry(material.0.id())
-            .and_modify(|h| *h = h.max(heat))
-            .or_insert(heat);
-        if cooled >= 1.0 {
+            .and_modify(|a| *a = a.min(age_s))
+            .or_insert(age_s);
+        if age_s >= searing.duration {
             commands.entity(entity).remove::<Searing>();
         }
     }
-    for (id, heat) in updated {
+    for (id, age_s) in updated {
+        if let Some(mat) = caps.get(id)
+            && (mat.params.uv_offset.x - age_s).abs() <= 1.0e-4
+        {
+            continue;
+        }
         if let Some(mut mat) = caps.get_mut(id) {
-            mat.params.uv_offset.x = heat;
-        }
-    }
-
-    let mut updated_collars: BTreeMap<AssetId<crate::glow_shell::GlowMaterial>, f32> =
-        BTreeMap::new();
-    for (entity, mut collar, material) in &mut searing_collars {
-        let since = *collar.since.get_or_insert(now);
-        let cooled = ((now - since) / collar.duration).clamp(0.0, 1.0);
-        let heat = 1.0 - cooled;
-        updated_collars
-            .entry(material.0.id())
-            .and_modify(|h| *h = h.max(heat))
-            .or_insert(heat);
-        if cooled >= 1.0 {
-            commands.entity(entity).despawn();
-        }
-    }
-    for (id, heat) in updated_collars {
-        if let Some(mut mat) = glow_mats.get_mut(id) {
-            // Shift cleanly from fiery orange -> deep cherry red -> black.
-            let hot = heat.powf(1.35);
-            let rgb = if hot > 0.55 {
-                let u = (hot - 0.55) / 0.45;
-                Vec3::new(0.92, 0.08, 0.005).lerp(Vec3::new(1.15, 0.55, 0.12), u)
-            } else {
-                let u = hot / 0.55;
-                Vec3::ZERO.lerp(Vec3::new(0.92, 0.08, 0.005), u * u)
-            };
-            mat.tint = rgb.extend(hot);
+            mat.params.uv_offset.x = age_s;
         }
     }
 }
@@ -2605,7 +2634,8 @@ pub fn uncut(
     }
     *seen = generation;
     cuts.0.clear();
-    smoulders.0.clear();
+    smoulders.wisps.clear();
+    smoulders.lights.clear();
     fx.clear();
     punch.clear();
     if let Some(view) = view.as_deref_mut() {

@@ -217,6 +217,9 @@ pub struct BlasterShots {
     pub tracers: Vec<Tracer>,
     pub held: Vec<Held>,
     pub pulses: Vec<Pulse>,
+    /// Per-frame dynamic lights (e.g. moving severed-stump ember glow) emitted
+    /// without pulse decay and cleared automatically each frame.
+    pub steady: Vec<GpuLight>,
 }
 
 /// The bolts' lights shown, in Bevy's space, as of this frame: candidates
@@ -742,6 +745,7 @@ fn draw(
         .iter()
         .filter_map(|pulse| pulse.light(now))
         .collect();
+    lit.extend(shots.steady);
     for live in view.live.iter().filter(|live| live.since <= now) {
         // Flashes and tracers keyed apart from the bolts.
         let key = live.key | 1 << 63;
