@@ -236,7 +236,8 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
         let has_rim = cap.colors.iter().any(|c| c[0] < 0.05);
         let has_core = cap.colors.iter().any(|c| c[0] > 0.95);
         assert!(has_rim && has_core, "cap must have 0->1 rim_dist gradient");
-        // Verify un-skinning round-trip back onto cut plane within 1e-4 m!
+        // Verify un-skinning round-trip back onto cut plane (rim within 1e-4 m,
+        // interior matching its shallow rounded relief `colors[i][2]` within 1e-4 m).
         for i in 0..cap.positions.len() {
             let p = Vec3::from_array(cap.positions[i]);
             let mut m = Mat4::ZERO;
@@ -244,10 +245,19 @@ fn planar_slice_skinned_and_rigid_roundtrip() {
                 m += mats[usize::from(cap.joints[i][k])] * cap.weights[i][k];
             }
             let world_p = m.transform_point3(p);
-            let dist = plane.signed_distance(world_p).abs();
+            let expected_z = if cap.colors[i][0] < 0.05 {
+                0.0
+            } else {
+                cap.colors[i][2]
+            };
+            let dist = (plane.signed_distance(world_p) - expected_z).abs();
             assert!(
                 dist < 1.0e-4,
-                "cap vertex drifted {dist} m off cut plane after re-skinning"
+                "cap vertex drifted {dist} m off expected cut relief after re-skinning"
+            );
+            assert!(
+                expected_z.abs() <= 0.004,
+                "cap relief {expected_z} m exceeded 4 mm shallow dome bound"
             );
         }
     }
@@ -1681,13 +1691,16 @@ fn vibroblade_joined_shoulder_mixed_weights_and_tilted_plane() {
             p[0]
         );
     }
-    // Every cap rim vertex must lie within 1 mm of the cut plane!
+    // Every cap rim vertex must lie within 1 mm of the cut plane, and interior
+    // rounded-dome vertices within 4 mm!
     for cap in [&out.neg_cap, &out.pos_cap] {
-        for p in &cap.positions {
+        for (p, col) in cap.positions.iter().zip(&cap.colors) {
             let d = plane.signed_distance(Vec3::from_array(*p)).abs();
+            let limit = if col[0] < 0.05 { 1.0e-3 } else { 4.0e-3 };
             assert!(
-                d < 1.0e-3,
-                "cap vertex drifted {d:.5} m off tilted cut plane"
+                d < limit,
+                "cap vertex (rim={:.2}) drifted {d:.5} m off tilted cut plane (limit {limit})",
+                col[0]
             );
         }
     }

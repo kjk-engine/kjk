@@ -694,32 +694,41 @@ fn planar_slice_probe() -> Probe {
     );
     let has_interior_rim = out.neg_cap.colors.iter().any(|c| c[0] >= 0.9)
         && out.neg_cap.colors.iter().any(|c| c[0] <= 0.05);
-    // Round-trip: skinning every Neg cap vertex with its blended skin matrix must land on `plane` within 1e-4 m.
-    let max_err = out
+    // Round-trip: skinning every Neg cap vertex with its blended skin matrix
+    // must land at the height above `plane` that the cap gave it (its colour's
+    // blue), within 1e-4 m. Seam vertices lie on the plane, so the cap closes
+    // the cut without cracks. The rest rise by at most the lip and the relief.
+    let (mut max_err, mut seam_err, mut highest) = (0.0f32, 0.0f32, 0.0f32);
+    for ((&p, (&j, &w)), c) in out
         .neg_cap
         .positions
         .iter()
         .zip(out.neg_cap.joints.iter().zip(&out.neg_cap.weights))
-        .map(|(&p, (&j, &w))| {
-            let mut m = glam::Mat4::ZERO;
-            for k in 0..4 {
-                if w[k] > 0.0 {
-                    m += mats[usize::from(j[k])] * w[k];
-                }
+        .zip(&out.neg_cap.colors)
+    {
+        let mut m = glam::Mat4::ZERO;
+        for k in 0..4 {
+            if w[k] > 0.0 {
+                m += mats[usize::from(j[k])] * w[k];
             }
-            let pw = m.transform_point3(Vec3::from_array(p));
-            plane.signed_distance(pw).abs()
-        })
-        .fold(0.0f32, f32::max);
+        }
+        let height = plane.signed_distance(m.transform_point3(Vec3::from_array(p)));
+        max_err = max_err.max((height - c[2]).abs());
+        highest = highest.max(height.abs());
+        if c[0] < crate::slice::CAP_SEAM_RIM_DIST {
+            seam_err = seam_err.max(height.abs());
+        }
+    }
+    let max_height = crate::slice::CAP_DOME_M + crate::slice::CAP_RELIEF_M + 1.0e-4;
     let neg_tris = out.neg.indices.len() / 3;
     let pos_tris = out.pos.indices.len() / 3;
     let cap_tris = out.neg_cap.indices.len() / 3;
     let collar_tris = out.neg_collar.indices.len() / 3 + out.pos_collar.indices.len() / 3;
     Probe {
         name: "planar_slice",
-        expect: "a 45° planar slice of a bent skinned tube splits both halves cleanly, builds inset-ring caps with rim-to-core gradient (0 and 1), un-skins onto the plane within 1e-4 m, and emits exterior scorch collars",
+        expect: "a 45° planar slice of a bent skinned tube splits both halves cleanly, builds inset-ring caps with rim-to-core gradient (0 and 1), un-skins each cap vertex to its height above the plane within 1e-4 m, keeps the seam on the plane within 1e-4 m and the rest within the lip and relief, and emits exterior scorch collars",
         measured: format!(
-            "straddled={}, neg={neg_tris}, pos={pos_tris}, cap={cap_tris}, collar={collar_tris}, rim_grad={has_interior_rim}, max_err={max_err:.6}",
+            "straddled={}, neg={neg_tris}, pos={pos_tris}, cap={cap_tris}, collar={collar_tris}, rim_grad={has_interior_rim}, max_err={max_err:.6}, seam_err={seam_err:.6}, highest={highest:.4}",
             out.straddled
         ),
         pass: out.straddled
@@ -728,7 +737,9 @@ fn planar_slice_probe() -> Probe {
             && cap_tris >= 8
             && collar_tris > 0
             && has_interior_rim
-            && max_err < 1.0e-4,
+            && max_err < 1.0e-4
+            && seam_err < 1.0e-4
+            && highest <= max_height,
     }
 }
 

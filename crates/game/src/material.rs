@@ -2942,16 +2942,55 @@ impl OdysseyMaterial {
     /// into the camera's prepass, its depth and motion where the surface is
     /// solid (`PROXY_SOLID`), and nowhere else.
     /// Marks this bare material as a procedural planar wound cross-section cap
-    /// (`WOUND_CAP` in `odyssey.wesl`): `heat` in `0.0..=1.0`, `kind` in
-    /// `0=SaberFlesh, 1=SaberMetal, 2=BladeFlesh, 3=BladeMetal`.
-    pub fn wound_cap(mut self, heat: f32, kind: f32) -> OdysseyMaterial {
+    /// (`WOUND_CAP` in `odyssey.wesl`): `age_s` is elapsed seconds since cut
+    /// (`< 0.0` for cold blade cuts), `kind` in `0=SaberFlesh, 1=SaberMetal,
+    /// 2=BladeFlesh, 3=BladeMetal`, `noise_lut` is the shared 256×256 dual-channel
+    /// 3D smooth noise LUT bound to `base_texture`.
+    pub fn wound_cap(
+        mut self,
+        age_s: f32,
+        kind: f32,
+        noise_lut: Option<Handle<Image>>,
+    ) -> OdysseyMaterial {
         self.wound_cap = true;
         self.culled = false;
         self.emitted = None;
         self.listed_quads = false;
         self.particles = NO_PARTICLES;
+        if let Some(lut) = noise_lut {
+            self.base = Some(lut);
+        }
         self.params.flags |= OPAQUE_SURFACE;
-        self.params.uv_offset = Vec2::new(heat.clamp(0.0, 1.0), kind);
+        self.params.uv_offset = Vec2::new(age_s, kind);
+        self
+    }
+
+    /// Exterior molten-wrap & matte carbonization collar sharing the exact same
+    /// 3D `WOUND_CAP` ember field as `wound_cap` (`kind + 10.0`), alpha-blended
+    /// in the linear HDR pass (`HDR_GLOW`) so incandescent slag tongues wrap over
+    /// the armor edge and bloom seamlessly alongside the cap.
+    pub fn wound_collar(
+        mut self,
+        age_s: f32,
+        kind: f32,
+        noise_lut: Option<Handle<Image>>,
+    ) -> OdysseyMaterial {
+        self.wound_cap = true;
+        self.surface = Surface::Blend;
+        self.culled = false;
+        self.emitted = None;
+        self.listed_quads = false;
+        self.particles = NO_PARTICLES;
+        if let Some(lut) = noise_lut {
+            self.base = Some(lut);
+        }
+        self.params.flags &= !(OPAQUE_SURFACE
+            | OPAQUE_ALPHA
+            | ENVMAP
+            | HAS_PBR_RM
+            | DISCARD_ZERO_ALPHA
+            | PUNCH_THROUGH);
+        self.params.uv_offset = Vec2::new(age_s, kind + 10.0);
         self
     }
 
@@ -3021,7 +3060,7 @@ impl OdysseyMaterial {
         let cut = (self.params.flags & DISCARD_ZERO_ALPHA != 0)
             && matches!(self.alpha_mode(), AlphaMode::Opaque | AlphaMode::Mask(_));
         // `HDR_GLOW` is only inspected by `legacy_blend` on non-depth-writing pipelines.
-        let glowing = self.params.glow.x > 1.5 && (!depth_write || self.on_top);
+        let glowing = (self.params.glow.x > 1.5 || self.wound_cap) && (!depth_write || self.on_top);
         let water = self.params.flags & WATER != 0;
         let ocean_shore = self.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0;
         let room_unlit = self.params.flags & (ROOM | UNLIT) == (ROOM | UNLIT)
@@ -3123,7 +3162,11 @@ impl OdysseyMaterial {
             mat = mat.motion_only();
         }
         if spec.wound_cap {
-            mat = mat.bare().wound_cap(0.0, 0.0);
+            mat = if writes_depth(spec.surface) {
+                mat.bare().wound_cap(0.0, 0.0, None)
+            } else {
+                mat.bare().wound_collar(0.0, 0.0, None)
+            };
         }
         if spec.weather {
             // Only whether it wets the surface changes the pipeline.
@@ -4473,7 +4516,8 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             wound_cap: material.wound_cap,
             near_cut: material.near_cut,
             on_top: material.on_top,
-            glowing: material.params.glow.x > 1.5 && (!depth_write || material.on_top),
+            glowing: (material.params.glow.x > 1.5 || material.wound_cap)
+                && (!depth_write || material.on_top),
             water: material.params.flags & WATER != 0,
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: crate::fitted_lights::in_shaders(),
