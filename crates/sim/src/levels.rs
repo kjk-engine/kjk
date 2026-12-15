@@ -1224,15 +1224,23 @@ impl Classes {
     /// Grants companion `npc` any feat from its `feat.2da` column whose
     /// character level is at or below `sheet.level` and that it lacks.
     pub fn catch_up_companion(&self, sheet: &mut Sheet, npc: u8) {
-        let Some(companion) = self.companions.get(&npc) else {
-            return;
-        };
-        for &(at, feat) in &companion.granted {
-            if at <= sheet.level && !sheet.feats.has(feat) {
-                sheet.feats.insert(feat);
-                passive::learn(sheet, feat, sheet.level);
+        let missing = self.companion_missing(npc, sheet.level, |feat| sheet.feats.has(feat));
+        for feat in missing {
+            sheet.feats.insert(feat);
+            passive::learn(sheet, feat, sheet.level);
+        }
+    }
+
+    /// The feats `catch_up_companion` grants companion `npc` at character
+    /// `level`, in its column's order, when `has` says which feats it has.
+    pub fn companion_missing(&self, npc: u8, level: u8, has: impl Fn(u16) -> bool) -> Vec<u16> {
+        let mut missing = Vec::new();
+        for &(at, feat) in self.companion(Some(npc)).map_or(&[][..], |c| &c.granted) {
+            if at <= level && !has(feat) && !missing.contains(&feat) {
+                missing.push(feat);
             }
         }
+        missing
     }
 
     /// Levels of `class` taken one at a time with the game's own picks for

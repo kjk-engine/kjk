@@ -234,11 +234,16 @@ fn read_facts(tables: &mut Tables, name: &str) -> Option<ItemFacts> {
                 })
                 .collect(),
             slot_kinds: kinds,
+            // In column order, a blank column kept as an empty string
+            // (`ItemFacts::hilt` picks the column).
             recolours: row_of(tables, "upcrystals", name).map_or(Vec::new(), |row| {
                 ["shortmdlvar", "longmdlvar", "doublemdlvar"]
                     .iter()
-                    .filter_map(|column| tables.text("upcrystals", row, column))
-                    .map(|template| template.to_ascii_lowercase())
+                    .map(|column| {
+                        tables
+                            .text("upcrystals", row, column)
+                            .map_or_else(String::new, |template| template.to_ascii_lowercase())
+                    })
                     .collect()
             }),
             needs: ["reqfeat0", "reqfeat1", "reqfeat2", "reqfeat3", "reqfeat4"]
@@ -270,7 +275,7 @@ fn read_facts(tables: &mut Tables, name: &str) -> Option<ItemFacts> {
 fn force_item(kind: i64) -> u8 {
     match kind {
         31..=36 => 1 << (kind - 31),
-        39..=41 => 1 << 6,
+        39..=41 => sim::inventory::SABER_FORCE_ITEM,
         _ => 0,
     }
 }

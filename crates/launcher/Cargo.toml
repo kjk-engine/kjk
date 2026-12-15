@@ -34,6 +34,8 @@ reflink-copy.workspace = true
 # the library itself or its x86 decoder.
 original_hook = { workspace = true, optional = true }
 ui.workspace = true
+# The screens' checks (`kjk gui probes`).
+ui_probes = { workspace = true, optional = true }
 fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
@@ -85,6 +87,7 @@ probes = [
     "commands/probes",
     "dep:original_hook",
     "dep:sha2",
+    "dep:ui_probes",
 ]
 # The four verbs the level editor runs: `detail-bake` (its Bake buttons),
 # `collision audit` (its Audit button), and `try-script` and
@@ -104,6 +107,8 @@ dlss = ["game/dlss"]
 wasm-mods = ["game/wasm-mods"]
 # FSR 3.1 as an anti-aliasing choice (`game/fsr`).
 fsr = ["game/fsr"]
+# Shaders read from disk instead of built in (`game/disk-shaders`).
+disk-shaders = ["game/disk-shaders"]
 
 [lints]
 workspace = true

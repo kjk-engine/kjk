@@ -104,20 +104,30 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   the item is carried, as KOTOR's save keeps the item whole
   (`GuiAssets::item`; issue 165).
 - A list's scroll bar is drawn as KOTOR 2 draws it, in both games, in
-  the skin's colours (`Painter::scrollbar`, `paint::bar_parts`). The bar's
-  frame (`BORDER`) stands between an arrow at its top and an arrow at its
-  foot. The thumb stands inside the frame, in from its edges by the
-  frame's dimension, and it is as long as the share of the rows that
-  shows. A list of rows to pick, such as the save list, shows its bar at
-  all times while it has rows, also while every row shows, and the thumb then
-  fills the frame; an empty list has no bar. A list of words to read, such as
-  a description or a popup's message, shows its bar only while its words do
-  not fit. Both arrows show whenever the bar does, and they pulse at the alpha
-  of KOTOR's pulsing borders (`Stack::pulsing`). Clicking a scroll bar's
-  arrow steps the list one row (or line, for read lists), and holding the
-  button down over the arrow repeats after a short delay. The conversation's
-  replies, the console's log and the rows of the `scroll` component show their
-  bars only while they do not fit.
+  the skin's colours (`Painter::scrollbar`, `paint::bar_parts`). The bar
+  is drawn four fifths as wide as its place in the layout, about the
+  place's middle. The bar's frame (`BORDER`) stands between an arrow at
+  its top and an arrow at its foot. The thumb stands inside the frame, in
+  from its edges by the frame's dimension, and it is as long as the share
+  of the rows that shows. A list of rows to pick, such as the save list,
+  shows its bar at all times while it has rows, also while every row
+  shows, and the thumb then fills the frame; an empty list has no bar. A
+  menu's list of words to read, such as an item's description, also shows
+  its bar at all times, as KOTOR 2's menus do (`Painter::menu`). A popup's
+  message, and words to read elsewhere, show their bar only while the
+  words do not fit. Both arrows show whenever the bar does, and they pulse
+  at the alpha of KOTOR's pulsing borders (`Stack::pulsing`). Clicking a
+  scroll bar's arrow steps the list one row (or line, for read lists), and
+  holding the button down over the arrow repeats after a short delay. Each
+  arrow takes clicks across the whole width of the bar's place, so the
+  thinner bar is as easy to hit. The conversation's replies, the console's
+  log and the rows of the `scroll` component show their bars only while
+  they do not fit.
+- A list box's frame stops 1 before the place of a scroll bar that stands
+  inside the box at its right or at its left (`Painter::list_frame`). The
+  bar then stands outside the frame, as in KOTOR 2. The frame leaves that
+  room only while the bar shows (`Painter::bar_shows`). A popup's message
+  whose words all fit has no bar, and its frame takes its whole box.
 - KOTOR 2's full screens are opaque 800 × 600 frames, black round them in
   a larger window. The in-game bar shows the party member the pages show:
   portrait, vitality and force, name, and each class it has with its
@@ -142,8 +152,25 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   `Action::Watch`), where a click on the portrait beside it would
   make it lead; both name the member by its body (`MemberView::id`).
 - The inventory's and the store's filters sort items by kind
-  (`vm::ItemKind`, from the template). An item row shows its icon in a
-  square beside its name, as in KOTOR 2.
+  (`vm::ItemKind`, from the template). An item row shows its icon beside
+  its name in KOTOR 2's own frame (`uibit_eqp_itm1`, the frame its equip
+  screen draws round an item's icon), tinted as the row's border is: lit
+  with the row, warmer under the pointer, red where refused. Where the
+  layout's art lacks that frame, the icon stands in a square drawn as the
+  row's border. A stack stands in the frame KOTOR 2 draws with a dark box
+  at its bottom right for the count (`uibit_eqp_itm2`, and
+  `uibit_eqp_itm3` with a wider box for three digits), its count written
+  in the middle of the box.
+- The rows of the item lists are seven ninths as tall as their layout
+  gives them (`screens::fit_item_rows`). This covers the Equip and
+  Inventory pages, the store, the container, the upgrade screens and the
+  workbench. KOTOR 2 draws its save rows at about five ninths of the
+  height kjk's layout gives them, which made item rows too short, and the
+  full height looked too tall, so the share is halfway between. It has not
+  been measured on an item list. The icon beside each row's words is as
+  tall as its row, so it shrinks with it. A KOTOR 1 item row
+  (`ProtoItem`) keeps its height. The save list's rows keep the height
+  their layout gives them.
 - The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
   campaign). The loading screen is the campaign's own layout, so it shows
   the campaign's own logo.
@@ -1125,9 +1152,14 @@ Running and checking:
   (the key in the highlight colour, what it does, its state at the right:
   the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
-after "None" and, on a line of its own, what the slot holds marked
-"(Equipped)" (choosing that row changes nothing; the list's rows grow to
-their text, `ListView::fit` with `pick`); Escape (a pad's B) with a slot's list open goes back to the slots, as
+after "None" (with KOTOR's slashed circle, `inone`, as its icon) and, on a
+line of its own, what the slot holds marked "(Equipped)" (choosing that
+row changes nothing; the list's rows grow to their text, `ListView::fit`
+with `pick`). As in KOTOR 2, the slot under the pointer (or the pad's
+cursor) is named in the bar above the list (`LBL_SLOTNAME`), and while no
+slot is chosen the list shows what that slot can equip, never the whole
+inventory; it stays when the pointer leaves the slots, so it can be
+scrolled, and is empty until a slot has been looked at; Escape (a pad's B) with a slot's list open goes back to the slots, as
 the page's Back button does there, and leaves the menu open; on the slots it
 closes the menu, as Close does (`equip_back_key_returns_to_slots`). Equip wears the chosen one on the member the bar's portraits bring up
 (`GameAction::Equip { who, .. }` → `Action::EquipOn`) when the bar marks
@@ -1139,7 +1171,9 @@ slots (`BTN_INV_WEAP_R2`, `…L2`; "Config 2" in the layout) list what the
 first set's hands take and wear it in slots 18 and 19, and Switch Weapons
 (`BTN_SWAPWEAPONS`) exchanges the sets of the member shown
 (`GameAction::SwitchWeapons` → `Action::SwitchWeaponsOn`), greyed for one
-this player does not dress. The swap key (B; TSL's own is H, the
+this player does not dress. With a pad, X on the slots presses Switch
+Weapons, and in a slot's list A wears the item the cursor is on, as X
+does (`Page::activates_primary`). The swap key (B; TSL's own is H, the
 holster's here) swap the seat's body's sets (`Action::SwitchWeapons`,
 `game::weapon_set_view`), a second apart at the least as TSL's client
 keeps them. Level Up opens the level-up screen
@@ -1209,7 +1243,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
 
 - the journal page lists the quests, the latest updated first, each by
   name with the text of the entry reached (`global.jrl`, from the level's
-  library); a quest whose entry ends it counts 1;
+  library); a quest whose entry ends it counts 1; the pad's triggers step
+  its sort, by time, by name or by planet, round, as they step the
+  Abilities page's Skills, Powers and Feats;
 - the character page's Stance (ours, a copy of Close beside it, as far as
   the member's view reaches; `pages::Character`). It shows the stance set
   the member stands in, or the one it waits for, read from the snapshot
@@ -1591,6 +1627,19 @@ save the cursor is on, Y picks every save that is not bookmarked, and B
 leaves select mode. The View button (Back, Select or Share on some pads,
 the left middle button of a Steam Deck) renames the save. LB shows the
 previous character's saves and RB the next character's, with a click.
+While no pad plays, hints along the screen's foot show what the mouse
+and the keys do, as the pad's hints show its buttons
+(`Screen::mouse_hints`): a right click (Bookmark or Remove Bookmark), a
+middle click (Rename), Ctrl and a left click (Select Saves) and Ctrl and
+A (Select All), each only where it does something. Each input is an icon
+drawn in the pad's buttons' look and at their size (`icons::INPUT_PREFIX`):
+a mouse with the pressed button or its wheel lit, and a key's cap with
+its name, CTRL or A, the two of a pair joined by a plus.
+The hints' words, the pad's and these, are in the colour the screen's
+layout writes its buttons' words in, passing over a button whose words
+are lit in the highlight colour (`screen::hint_tint`). So the journal's
+hints are in the interface's colour, as every other screen's are, and not
+in the pale highlight (yellow in KOTOR 1) its first button is written in.
 The pad's hints name each of these buttons by what it does. Y's hint
 reads Select Saves, and Select All in select mode, so it never reads the
 same as A's Select. The row the cursor is on has the focus's look while

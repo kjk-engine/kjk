@@ -310,6 +310,7 @@ dependencies = [
  "loose",
  "loose_wear",
  "map_build",
+ "miniz_oxide 0.9.1",
  "mod_abi",
  "net",
  "original_find",
@@ -322,6 +323,7 @@ dependencies = [
  "replay_corpus",
  "rules",
  "save_editor",
+ "save_import",
  "saves",
  "script_host",
  "script_ncs",
@@ -334,10 +336,12 @@ dependencies = [
  "syn 2.0.119",
  "tracing",
  "ui",
+ "ui_probes",
  "vfs",
  "wasm-encoder",
  "wasm_host",
  "xtask",
+ "zip",
 ]
 
 [[package]]
@@ -3647,6 +3651,10 @@ dependencies = [
 [[package]]
 name = "fmt_odyssey"
 version = "0.0.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "zip",
+]
 
 [[package]]
 name = "fnv"
@@ -4751,6 +4759,7 @@ dependencies = [
  "sim",
  "store",
  "ui",
+ "ui_probes",
  "vfs",
  "wgpu",
  "zip",
@@ -6868,11 +6877,30 @@ dependencies = [
  "fonts",
  "image",
  "rfd",
+ "save_import",
  "saves",
  "serde_json",
  "session",
  "sim",
  "store",
+ "vfs",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "save_import"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "blake3",
+ "edit",
+ "fmt_odyssey",
+ "image",
+ "rules",
+ "saves",
+ "session",
+ "sim",
+ "ui",
  "vfs",
 ]
 
@@ -6882,6 +6910,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "lz4_flex",
+ "script_ncs",
  "serde",
  "serde_json",
  "sim",
@@ -8108,6 +8137,19 @@ dependencies = [
  "serde_json",
  "toml_edit",
  "tracing",
+ "vfs",
+]
+
+[[package]]
+name = "ui_probes"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_odyssey",
+ "image",
+ "rules",
+ "serde_json",
+ "ui",
  "vfs",
 ]
 

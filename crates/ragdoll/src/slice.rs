@@ -151,6 +151,12 @@ pub struct SliceArgs<'a> {
     /// skirt vertices sharing a solid body mesh): triangles cutting only open
     /// cloth vertices skip solid cap generation so solid torso/limbs still cap!
     pub open_verts: Option<&'a [bool]>,
+    /// Optional per-bone-slot mask restricting which skinned vertices may enter
+    /// `Side::Pos` (`None` = whole mesh, standard lightsaber planar slice;
+    /// `Some(mask)` = scoped limb/head slice for edged melee weapons so torso
+    /// and non-target limbs stay untouched on `Side::Neg` even where the
+    /// infinite plane passes through them).
+    pub allow_pos_slots: Option<&'a [bool]>,
     /// Deterministic per-cut variation seed in `[0.0, 1.0]`.
     pub cut_seed: f32,
     /// Exterior scorch band width in metres (e.g. `0.025` for saber cuts, `0.0` to disable).
@@ -487,7 +493,37 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
             rigid_mat.transform_point3(p0)
         };
         let mut d = args.plane.signed_distance(pw);
-        if d.abs() < PLANE_EPS {
+        if skinned && let Some(mask) = args.allow_pos_slots {
+            let mut w_allow = 0.0f32;
+            let mut w_total = 0.0f32;
+            let mut all_pure_pos = true;
+            for k in 0..4 {
+                let w = mesh.weights[v][k];
+                if w > 0.0 {
+                    let slot = mesh.joints[v][k];
+                    w_total += w;
+                    let in_mask = mask.get(usize::from(slot)).copied().unwrap_or(false);
+                    if in_mask {
+                        w_allow += w;
+                    }
+                    if !in_mask || (args.slot_side)(slot) != Some(Side::Pos) {
+                        all_pure_pos = false;
+                    }
+                }
+            }
+            if w_total <= 0.0 || w_allow < 0.5 * w_total {
+                // Out-of-scope body part (torso / robe skirt / non-target limb):
+                // keep strictly on `Side::Neg` without distorting true negative
+                // seam distances.
+                d = d.min(-1.0e-4);
+            } else if all_pure_pos {
+                // Wholly severed distal child bone (e.g. bent forearm/hand or
+                // shin/foot hanging off a cut parent): keep intact on `Side::Pos`.
+                d = d.max(1.0e-4);
+            } else if d.abs() < PLANE_EPS {
+                d = 0.0;
+            }
+        } else if d.abs() < PLANE_EPS {
             d = 0.0;
         }
         if d < 0.0 {

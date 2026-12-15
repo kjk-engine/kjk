@@ -252,6 +252,10 @@ impl Screen for SaveLoad {
         Some(self.browse.pad_hints(self.save(vm), vm, false))
     }
 
+    fn mouse_hints(&self, vm: &ViewModel) -> Option<Vec<(&'static str, Vec<u8>)>> {
+        Some(self.browse.mouse_hints(self.save(vm), vm, false))
+    }
+
     /// A right click on a save's row bookmarks it, a middle click renames
     /// it, and a Ctrl+click picks it in select mode (`Browse::other_click`).
     /// Saving, the first row is the new save, which takes none of these.

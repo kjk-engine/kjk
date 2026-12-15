@@ -15,7 +15,8 @@ use std::collections::HashMap;
 use std::num::NonZero;
 use std::sync::OnceLock;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::{Hdr, MainPassResolutionOverride, Viewport};
 use bevy::core_pipeline::core_3d::{main_opaque_pass_3d, main_transparent_pass_3d};
 use bevy::core_pipeline::prepass::ViewPrepassTextures;

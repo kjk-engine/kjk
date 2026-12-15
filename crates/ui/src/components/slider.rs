@@ -59,7 +59,7 @@ const MARK_ALPHA: f32 = 0.45;
 /// alpha of an unlit square's outline and of a tick.
 const SQUARES: usize = 16;
 const GAP: f32 = 0.3;
-pub(crate) const SQUARE_DOWN: f32 = 0.8;
+pub const SQUARE_DOWN: f32 = 0.8;
 const UNLIT_ALPHA: f32 = 0.4;
 /// The alpha of a lit square's fill. Its outline is drawn whole. The fill is
 /// partial so that a value laid over the squares stays readable.

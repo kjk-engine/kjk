@@ -33,6 +33,7 @@ struct OdysseyParams {
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
+    sides: vec4<f32>,
 }
 
 // Flags: see `material.rs`.
@@ -47,6 +48,8 @@ const PUNCH_THROUGH_CUT: f32 = 0.35;
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> params: OdysseyParams;
 @group(constants::MATERIAL_BIND_GROUP) @binding(1) var base_texture: texture_2d<f32>;
 @group(constants::MATERIAL_BIND_GROUP) @binding(2) var base_sampler: sampler;
+// As `odyssey.wesl` has it (`material::ANIMATED_SLOTS`).
+const ANIMATED_SLOTS: u32 = 1024u;
 @group(constants::MATERIAL_BIND_GROUP) @binding(9) var<storage, read> animated: array<Animated, 1024>;
 
 // The alpha `odyssey.wesl` draws a fragment with. It is the texture's alpha
@@ -62,7 +65,7 @@ const PUNCH_THROUGH_CUT: f32 = 0.35;
 // clear colour (the area's fog colour) showed through. Tatooine's shrubs
 // looked white because of it (issues 443 and 515).
 fn coverage(in: VertexOutput) -> f32 {
-    let moving = animated[min(params.slot, 1023u)];
+    let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
     let tint = params.tint.a * moving.illum_alpha.a;
 @if(VERTEX_UVS_A) {
     let uv = in.uv + params.uv_offset + moving.uv.xy;
@@ -112,26 +115,25 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
     return ahead < 0.0 || ahead * ahead < NEAR_CUT_CONE_SQ * dist_sq;
 }
 
-// Leaves out what the surface's main pass does not draw. The texture is
-// read before anything is discarded, as the main pass reads it.
-fn cut(in: VertexOutput) {
-@if(NEAR_CUT) {
-@if(VERTEX_OUTPUT_INSTANCE_INDEX) {
+// Leaves out what the surface's main pass does not draw. A solid
+// surface that is neither near the first-person eye nor two-sided keeps no
+// discard at all, so the early depth test stays on.
+fn cut(in: VertexOutput, front: bool) {
+@if(NEAR_CUT && VERTEX_OUTPUT_INSTANCE_INDEX) {
     let cut_away = near_cut(in.instance_index, in.world_position.xyz);
 } @else {
     let cut_away = false;
 }
+@if(TWO_SIDED) {
+    let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
+    let side_off = select(moving.sides.y, moving.sides.x, front) <= 0.0;
+} @else {
+    let side_off = false;
 }
 @if(MOTION_PROXY) {
-@if(NEAR_CUT) {
-    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || cut_away {
+    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 || cut_away || side_off {
         discard;
     }
-} @else {
-    if coverage(in) < f32(constants::PROXY_SOLID_PERMILLE) / 1000.0 {
-        discard;
-    }
-}
 } @else {
 @if(CUT_ZERO_ALPHA) {
     let alpha = coverage(in);
@@ -141,29 +143,17 @@ fn cut(in: VertexOutput) {
         0.0,
         1.0,
     );
-@if(NEAR_CUT) {
-    if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
+    if cut_away || side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
         discard;
     }
 } @else {
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && sharpened < 1.0) {
-        discard;
-    }
-}
-} @else {
-@if(NEAR_CUT) {
-    if cut_away || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
-        discard;
-    }
-} @else {
-    if alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
+    if cut_away || side_off || alpha == 0.0 || ((params.flags & PUNCH_THROUGH) != 0u && alpha <= PUNCH_THROUGH_CUT) {
         discard;
     }
 }
-}
 } @else {
-@if(NEAR_CUT) {
-    if cut_away {
+@if(NEAR_CUT || TWO_SIDED) {
+    if cut_away || side_off {
         discard;
     }
 }
@@ -196,7 +186,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
     // Before the cut, so the slopes are taken where every fragment runs.
     let normal = seen_normal(in, front);
 }
-    cut(in);
+    cut(in, front);
     var out: FragmentOutput;
 @if(NORMAL_PREPASS) {
     out.normal = vec4<f32>(normal * 0.5 + vec3<f32>(0.5), 1.0);
@@ -216,7 +206,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> FragmentOut
 } @else {
 // A prepass of depth alone.
 @fragment
-fn fragment(in: VertexOutput) {
-    cut(in);
+fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) {
+    cut(in, front);
 }
 }

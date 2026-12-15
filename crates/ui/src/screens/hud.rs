@@ -1487,7 +1487,7 @@ pub fn gap_px(cone_deg: f32, vfov_deg: f32, layout_height: f32) -> f32 {
 }
 
 /// The aim arc of targeted blocks: white, a touch see-through.
-pub(crate) const RETICLE_LIGHT: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
+pub const RETICLE_LIGHT: [f32; 4] = [1.0, 1.0, 1.0, 0.9];
 /// The colour of a crosshair's strokes and dot: the interface colour `tint`
 /// (`skin::interface_colour`, blue in KOTOR 1 and green in KOTOR 2), solid.
 fn tinted([red, green, blue]: [f32; 3]) -> [f32; 4] {
@@ -1628,12 +1628,12 @@ pub fn reticle(
 
 /// The aim arc of targeted blocks while the last camera turn points at no
 /// side: the crosshair's white, dimmed.
-pub(crate) const BLOCK_MARK_UNLIT: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
+pub const BLOCK_MARK_UNLIT: [f32; 4] = [1.0, 1.0, 1.0, 0.35];
 /// The swing arc of targeted blocks: the HUD's red for a foe while the last
 /// camera turn points toward another side, and its green once it points
 /// toward the swing's side.
-pub(crate) const BLOCK_MARK_WARNING: [f32; 4] = [HOSTILE[0], HOSTILE[1], HOSTILE[2], 1.0];
-pub(crate) const BLOCK_MARK_CONFIRM: [f32; 4] = [POISONED[0], POISONED[1], POISONED[2], 1.0];
+pub const BLOCK_MARK_WARNING: [f32; 4] = [HOSTILE[0], HOSTILE[1], HOSTILE[2], 1.0];
+pub const BLOCK_MARK_CONFIRM: [f32; 4] = [POISONED[0], POISONED[1], POISONED[2], 1.0];
 
 /// The radius of the circle of the arcs of targeted blocks, in pixels at a
 /// 1080-high layout.

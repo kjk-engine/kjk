@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `ccf51314bf34882b`.
+Edition `4029f359da13c9be`.
 
 ## Contents
 
@@ -10022,7 +10022,8 @@ mine's detection DC. A running character suffers a
 
 A creature does not search for mines set by its own faction or by a
 friendly faction. When one party member finds a mine, the whole party can
-see it.
+see it. The party always sees a mine of its own faction or of a faction
+friendly to the party, without searching for it.
 
 <a id="traps-detect-every-ms"></a>**Search Rate** = **0.1 seconds** (`100 ms`) · `traps.detect.every_ms`
 
@@ -10056,8 +10057,10 @@ A running character suffers a -5 penalty to Awareness checks to find mines.
 
 ### <a id="traps-disarm"></a>Disarm Mine
 
-When a character has ranks in Demolitions, a found mine offers the actions
-Disarm Mine and Recover Mine. Disarming a mine takes 4.5 seconds.
+When a character has ranks in Demolitions, a found mine offers the action
+Recover Mine. A hostile mine also offers Disarm Mine. A mine is hostile
+when its faction is neither the party's own nor friendly to the party.
+Disarming a mine takes 4.5 seconds.
 In combat, the character rolls Demolitions + 1d20.
 Out of combat, the character uses Demolitions +
 20 instead of a roll. The mine is disarmed if
@@ -10066,10 +10069,11 @@ above 35 can never be disarmed. If the total
 falls short of the DC by more than 10,
 the mine goes off.
 
-A character always disarms a mine that the party set. The attempt stops if the
-character moves away, attacks, is downed or dies. The character works on the mine
-for the whole attempt. As in KOTOR, the result appears over the mine. It
-reads *success* when the mine is disarmed. In combat, a failed attempt
+A mine that the party set can only be recovered, because it has the
+party's faction. The attempt stops if the character moves away, attacks,
+is downed or dies. The character works on the mine for the whole attempt.
+As in KOTOR, the result appears over the mine. It reads *success* when the
+mine is disarmed. In combat, a failed attempt
 reads *failure*. Out of combat, it reads *Skill Too Low*, because Demolitions
 + 20 is not enough. The character may try
 again after a failed attempt.
@@ -10119,14 +10123,20 @@ If a check to recover a mine falls short of the DC by more than 5, the mine goes
 
 ### <a id="traps-lay"></a>Set Mine
 
-Set Mine places the most powerful mine in the party's inventory. Setting a
-mine takes 2 seconds, and the character must stand still. The check
-is made the same way as for disarming, against the mine's set DC. A
-character with 5 or more ranks in
-Demolitions gains a +2 bonus. The total of the
-check is added to the mine's own detection and disarm DCs, so a well-set
+Set Mine places the most powerful mine in the party's inventory that the
+character can set. Setting a mine takes 2 seconds, and the character
+must stand still. The check is made the same way as for disarming, against
+the mine's set DC. A character with 5 or more
+ranks in Demolitions gains a +2 bonus. The total
+of the check is added to the mine's own detection and disarm DCs, so a well-set
 mine is harder to find and to disarm. The party may have at most
 15 mines set in one area.
+
+A character can set a mine when the character's best possible check equals
+or beats the mine's set DC. Out of combat, that check counts as a roll of
+20. In combat, it counts as the highest roll of
+the die. If the character can set none of the party's mines, Set Mine tries
+the most powerful one.
 
 A failed check sets nothing, and the mine stays in the inventory. In
 combat, however, a check that falls short by more than

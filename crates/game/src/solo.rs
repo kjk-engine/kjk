@@ -473,7 +473,7 @@ pub fn credentials_with_rules_and_client_mods(
     client_mods: &[String],
 ) -> Credentials {
     Credentials {
-        build: env!("KJK_GIT_SHA").to_string(),
+        build: crate::stamp::git_sha().to_string(),
         rules_edition: book.handshake_edition(),
         sync_capable: false,
         games,
@@ -486,7 +486,7 @@ pub fn credentials_with_rules_and_client_mods(
 /// Whether this build had changes outside a commit: only the same dirty
 /// build may play with it, and both sides say so.
 pub fn dirty() -> bool {
-    env!("KJK_GIT_SHA").ends_with("-dirty")
+    crate::stamp::git_sha().ends_with("-dirty")
 }
 
 /// The process's network clock: microseconds since it was first read.

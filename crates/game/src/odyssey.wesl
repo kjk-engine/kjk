@@ -60,10 +60,12 @@ struct OdysseyParams {
 // What changes every frame, over a material's own values
 // (`material::GpuAnimated`): rgb the self-illumination keyed (where uv.z
 // is 1), or the colour that multiplies the tint (`SLOT_TINT`), a times the
-// tint's alpha; uv.xy added to the UVs.
+// tint's alpha; uv.xy added to the UVs. sides.x multiplies the front faces'
+// alpha, and sides.y the back faces' alpha.
 struct Animated {
     illum_alpha: vec4<f32>,
     uv: vec4<f32>,
+    sides: vec4<f32>,
 }
 
 struct LightList {
@@ -373,6 +375,13 @@ const HIGHLIGHT_GAIN: f32 = 6.0;
 // A fight's light lighting a point less than this is not traced for
 // shadows there, nor added. It would not show.
 const FAINT: f32 = 0.002;
+// One area lamp lights a model with at most twice its colour. A room's
+// mesh keeps its lamps uncapped. `light_probes::LAMP_MOST` must match.
+const LAMP_MOST: f32 = 2.0;
+
+fn lamp_strength(strength: f32, room: bool) -> f32 {
+    return select(min(strength, LAMP_MOST), strength, room);
+}
 // How many rooms a fight's light can be kept from (`material::VIS_ROOMS`).
 const VIS_ROOMS: u32 = 128u;
 // Rec. 601 luma: how bright a baked light reads.
@@ -6477,11 +6486,19 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     // Its slot's values over its own (slot 0, none, leaves them).
     let moving = animated[min(params.slot, ANIMATED_SLOTS - 1u)];
+@if(TWO_SIDED) {
+    let side = select(moving.sides.y, moving.sides.x, is_front);
+    if side <= 0.0 {
+        discard;
+    }
+} @else {
+    let side = 1.0;
+}
 @if(SLOT_TINT) {
     // A material tinted through its slot (`material::Animated::tint`).
-    let tint = vec4<f32>(params.tint.rgb * moving.illum_alpha.rgb, params.tint.a * moving.illum_alpha.a);
+    let tint = vec4<f32>(params.tint.rgb * moving.illum_alpha.rgb, params.tint.a * moving.illum_alpha.a * side);
 } @else {
-    let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a);
+    let tint = vec4<f32>(params.tint.rgb, params.tint.a * moving.illum_alpha.a * side);
 }
     // `uv_surface` is where the fragment lies on the surface, and `uv` where
     // the view ray meets the height map under it (`parallax_uv`).
@@ -7378,7 +7395,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 let direction = to_light / max(1e-4, distance);
                 let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
                 let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-                let strength = ((reach * light.color_multiplier.w) * falloff) * light.color_multiplier.rgb;
+                let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
                 if light.kind.x != 0u {
                     ambient_sum = ambient_sum + strength * ambient_colour;
                 } else {
@@ -7428,7 +7445,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let direction = to_light / max(1e-4, distance);
             let facing = select(max(0.0, dot(normal, direction)), 1.0, even);
             let falloff = (radius * radius) / ((radius + distance) * (radius + distance));
-            let strength = ((reach * light.color_multiplier.w) * falloff) * light.color_multiplier.rgb;
+            let strength = lamp_strength(reach * light.color_multiplier.w * falloff, room) * light.color_multiplier.rgb;
             if light.kind.x != 0u {
                 // A light that only brightens the ambient: no direction.
                 ambient_sum = ambient_sum + strength * ambient_colour;

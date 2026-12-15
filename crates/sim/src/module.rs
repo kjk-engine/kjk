@@ -1137,10 +1137,11 @@ impl Global {
 pub struct ModuleData {
     /// `k1` or `tsl`.
     pub game: String,
-    /// Lowercase resref.
+    /// Lowercase resref (TSL's `GetModuleName`, `GetModuleFileName`).
     pub name: String,
-    /// The IFO's `Mod_Name` as the game shows it (`GetModuleName`: K1's
-    /// own text, TSL's talk-table line, e.g. `001EBO`); empty when unknown.
+    /// The IFO's `Mod_Name` as the game shows it (K1's `GetModuleName`
+    /// and the module's `GetName`: K1's own text, TSL's talk-table line,
+    /// e.g. `001EBO`); empty when unknown.
     pub title: String,
     pub area: String,
     /// The area's `Name` as the game shows it (`GetName` of the area).

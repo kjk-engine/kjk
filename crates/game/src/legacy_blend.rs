@@ -41,7 +41,8 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use bevy::asset::{load_internal_asset, uuid_handle};
+use crate::shader_checks::load_internal_asset;
+use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::{NoFrustumCulling, ViewVisibility};
 use bevy::camera::{MainPassResolutionOverride, Viewport};

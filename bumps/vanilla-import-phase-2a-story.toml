@@ -1,0 +1,11 @@
+# A story restore of a module the party was already in sets a flag in the
+# scripts' state, and `GetLoadFromSaveGame` returns 1 while it is set. A
+# restored world can be written as a save before its first step (the
+# vanilla save import and `kjk combat bosses area-save` do this), so the
+# save keeps the flag.
+
+[formats]
+save = "the scripts' state keeps whether a story restore's first step is still to come (`State::load_from_save`), which `GetLoadFromSaveGame` reads."
+
+[migrations]
+save = "old saves read `load_from_save = false`, so `GetLoadFromSaveGame` returns 0 for them, as it always did before"

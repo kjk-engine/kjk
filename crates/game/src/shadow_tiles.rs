@@ -71,8 +71,9 @@ use std::time::Instant;
 
 use asset_odyssey::model::ModelIr;
 
+use crate::shader_checks::load_internal_asset;
 use bevy::asset::RenderAssetUsages;
-use bevy::asset::{load_internal_asset, uuid_handle};
+use bevy::asset::uuid_handle;
 use bevy::camera::primitives::Aabb;
 use bevy::image::{
     ImageAddressMode, ImageCompareFunction, ImageFilterMode, ImageSampler, ImageSamplerDescriptor,

@@ -118,6 +118,9 @@ pub struct Sever {
     pub cut_pose: Vec<Frame>,
     /// Dual-half ragdoll partition returned by `ragdoll::World::slice`.
     pub slice_result: SliceResult,
+    /// Optional part allow-list for scoped cuts (e.g. vibroblade limb/head-only
+    /// dismemberment); `None` means full-body planar dismemberment (lightsabers).
+    pub part_mask: Option<Vec<bool>>,
     /// Post-step world frames of all live bodies (`(orig_part, side, frame)`)
     /// so `+`-side sibling bones initialize on frame 0 with zero snap.
     pub post_body_frames: Vec<(usize, Side, Frame)>,
@@ -193,7 +196,7 @@ pub struct ReboundWeapons(Vec<(SimId, Entity, Entity)>);
 /// `OdysseyMaterial` vertex attribute layout (`ATTRIBUTE_POSITION` at offset 0,
 /// indexed, `NORMAL`, `UV_0`, `UV_1`, `COLOR`, plus `JOINT_INDEX` / `JOINT_WEIGHT`
 /// when skinned; never `dangly::SLOT`).
-fn bevy_mesh_odyssey(data: &MeshData) -> Mesh {
+pub fn bevy_mesh_odyssey(data: &MeshData) -> Mesh {
     let mut mesh = Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::default(),
@@ -516,11 +519,13 @@ fn filter_whole_side_skin(
 /// - `None`: mesh not readable in `MAIN_WORLD` or empty
 /// - `Some(Some(side))`: 100% of vertices lie on `side` (no slicing needed!)
 /// - `Some(None)`: mesh straddles `plane`
-fn classify_bevy_mesh_side(
+pub fn classify_bevy_mesh_side(
     mesh: &Mesh,
     skin_mats: &[Mat4],
     skinned: bool,
     plane: SlicePlane,
+    allow_pos_slots: Option<&[bool]>,
+    slot_sides: Option<&[Option<Side>]>,
 ) -> Option<Option<Side>> {
     if !mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD) {
         return None;
@@ -546,6 +551,41 @@ fn classify_bevy_mesh_side(
             _ => return None,
         };
         for ((&p0, &js), &ws) in positions.iter().zip(joints).zip(weights) {
+            if let Some(mask) = allow_pos_slots {
+                let mut w_allow = 0.0f32;
+                let mut w_total = 0.0f32;
+                let mut all_pure_pos = slot_sides.is_some();
+                for k in 0..4 {
+                    if ws[k] > 0.0 {
+                        let slot = usize::from(js[k]);
+                        w_total += ws[k];
+                        let in_mask = mask.get(slot).copied().unwrap_or(false);
+                        if in_mask {
+                            w_allow += ws[k];
+                        }
+                        if !in_mask
+                            || slot_sides.and_then(|ss| ss.get(slot).copied().flatten())
+                                != Some(Side::Pos)
+                        {
+                            all_pure_pos = false;
+                        }
+                    }
+                }
+                if w_total <= 0.0 || w_allow < 0.5 * w_total {
+                    any_neg = true;
+                    if any_pos {
+                        return Some(None);
+                    }
+                    continue;
+                }
+                if all_pure_pos {
+                    any_pos = true;
+                    if any_neg {
+                        return Some(None);
+                    }
+                    continue;
+                }
+            }
             let p0 = Vec3::from_array(p0);
             let pw = if ws[1] == 0.0 && ws[2] == 0.0 && ws[3] == 0.0 && ws[0] > 0.0 {
                 skin_mats
@@ -665,6 +705,55 @@ fn wound_kind(edge: Edge, material: Material) -> f32 {
         (Edge::Blade, Material::Flesh) => 2.0,
         (Edge::Blade, Material::Metal) => 3.0,
     }
+}
+
+/// Maps every skeleton node `0..rest.len()` to whether it belongs to the
+/// allowed subtree of a scoped (`part_mask`) limb/head cut.
+pub fn classify_scoped_nodes(doll: &Doll, part_mask: &[bool]) -> Vec<bool> {
+    let n = doll.rest.len();
+    let mut part_by_node: Vec<Option<usize>> = vec![None; n];
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part.node < n {
+            part_by_node[part.node] = Some(pi);
+        }
+    }
+    for rider in &doll.template.riders {
+        if rider.node < n && part_by_node[rider.node].is_none() {
+            part_by_node[rider.node] = Some(rider.part);
+        }
+    }
+    let mut in_scope: Vec<bool> = (0..n)
+        .map(|node| {
+            let mut cur = Some(node);
+            while let Some(ni) = cur {
+                if let Some(pi) = part_by_node[ni] {
+                    return part_mask.get(pi).copied().unwrap_or(false);
+                }
+                cur = doll.rest[ni].0;
+            }
+            false
+        })
+        .collect();
+    // For integrated-head models (Type A: `torsoupr_g` -> `neck_g` -> `head_g`),
+    // include intermediate non-part neck bones directly above a scoped `Head`
+    // part so neck-level decapitations slice cleanly without pinching. Note
+    // that `classify_nodes` still places `neck_g` on `Side::Neg` (inherited
+    // from `chest`), so neck vertices above the cut plane are rebound onto
+    // `head_g` by `filter_skin_for_side`, while sibling children of `neck_g`
+    // (e.g. hood/hair bones) stay out of scope.
+    for (pi, part) in doll.template.parts.iter().enumerate() {
+        if part_mask.get(pi).copied().unwrap_or(false) && part.group == ragdoll::Group::Head {
+            let mut cur = doll.rest.get(part.node).and_then(|r| r.0);
+            while let Some(ni) = cur {
+                if part_by_node[ni].is_some() {
+                    break;
+                }
+                in_scope[ni] = true;
+                cur = doll.rest[ni].0;
+            }
+        }
+    }
+    in_scope
 }
 
 /// Classifies every skeleton node `0..rest.len()` into `Some(Neg)`, `Some(Pos)`,
@@ -906,6 +995,10 @@ pub fn apply(
         let node_sides = classify_nodes(&sever.doll, &sever.slice_result);
         let (node_neg_islands, node_pos_islands) =
             classify_node_islands(&sever.doll, &sever.slice_result);
+        let scoped_nodes: Option<Vec<bool>> = sever
+            .part_mask
+            .as_deref()
+            .map(|mask| classify_scoped_nodes(&sever.doll, mask));
         let pos_frames = post_step_pos_model_frames(&sever);
         let mut pos_nodes: Vec<Option<Entity>> = vec![None; nodes.len()];
         for i in 0..nodes.len() {
@@ -1168,16 +1261,21 @@ pub fn apply(
             let saved_whole = cloth_info
                 .map(|(own, ..)| own.clone())
                 .unwrap_or_else(|| mesh3d.0.clone());
+            let hook_in_scope = scoped_nodes.as_deref().is_none_or(|scope| {
+                hook_node_idx.is_some_and(|hi| scope.get(hi).copied().unwrap_or(false))
+            });
+            if skin.is_none() && !hook_in_scope {
+                continue;
+            }
 
             // Fast zero-allocation pre-pass for non-straddling rigid meshes (skips
             // cloning all 8 vertex buffers on ~80% of droid/helmet/accessory meshes!).
             if skin.is_none() && cloth_info.is_none() && dangly.is_none() {
                 let wf = sever.cut_root.then(entity_model_frame);
                 let node_mat = Mat4::from_rotation_translation(wf.rotation, wf.translation);
-                if let Some(Some(whole_side)) = meshes
-                    .get(&mesh3d.0)
-                    .and_then(|m| classify_bevy_mesh_side(m, &[node_mat], false, sever.plane))
-                {
+                if let Some(Some(whole_side)) = meshes.get(&mesh3d.0).and_then(|m| {
+                    classify_bevy_mesh_side(m, &[node_mat], false, sever.plane, None, None)
+                }) {
                     let sliced_mat_opt = is_opaque_body.then(|| get_sliced_mat(&mut materials));
                     if whole_side == Side::Pos {
                         let pos_parent = hook_node_idx
@@ -1356,6 +1454,23 @@ pub fn apply(
                         .map(|je| node_index.get(je).copied())
                         .collect();
                     let is_body_skin = joint_body_idx.iter().any(Option::is_some);
+                    // For scoped cuts (vibroblades), skip hooked child models (e.g. `headhook`
+                    // heads) unless their hook bone itself lies inside the allowed subtree.
+                    if !is_body_skin && !hook_in_scope {
+                        continue;
+                    }
+                    let slot_in_scope: Option<Vec<bool>> = if is_body_skin {
+                        scoped_nodes.as_deref().map(|scope| {
+                            joint_body_idx
+                                .iter()
+                                .map(|opt_bi| {
+                                    opt_bi.is_some_and(|bi| scope.get(bi).copied().unwrap_or(false))
+                                })
+                                .collect()
+                        })
+                    } else {
+                        None
+                    };
 
                     let mut skin_mats = Vec::with_capacity(sk.joints.len());
                     let mut slot_positions = Vec::with_capacity(sk.joints.len());
@@ -1423,6 +1538,7 @@ pub fn apply(
                             fallback_slot: (neg_fallback, pos_fallback),
                             open_sheet: is_open_sheet,
                             open_verts: open_verts.as_deref(),
+                            allow_pos_slots: slot_in_scope.as_deref(),
                             cut_seed,
                             collar_width: if is_saber && !is_open_sheet {
                                 COLLAR_WIDTH_M
@@ -1572,6 +1688,8 @@ pub fn apply(
                                     &skin_mats,
                                     true,
                                     sever.plane,
+                                    slot_in_scope.as_deref(),
+                                    Some(&slot_sides),
                                 ) else {
                                     continue;
                                 };
@@ -1651,6 +1769,7 @@ pub fn apply(
                                         fallback_slot: (neg_fallback, pos_fallback),
                                         open_sheet: true,
                                         open_verts: None,
+                                        allow_pos_slots: slot_in_scope.as_deref(),
                                         cut_seed,
                                         collar_width: 0.0,
                                     },
@@ -1968,6 +2087,7 @@ pub fn apply(
                             fallback_slot: (0, 0),
                             open_sheet: is_open_sheet,
                             open_verts: open_verts.as_deref(),
+                            allow_pos_slots: None,
                             cut_seed,
                             collar_width: if is_saber && !is_open_sheet {
                                 COLLAR_WIDTH_M

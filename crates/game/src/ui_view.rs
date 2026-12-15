@@ -558,8 +558,8 @@ impl Plugin for UiViewPlugin {
         let mut vm = ViewModel::default();
         vm.session.version = format!(
             "kjk {} ({})",
-            env!("KJK_VERSION"),
-            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
+            crate::stamp::version(),
+            &crate::stamp::git_sha()[..8.min(crate::stamp::git_sha().len())]
         );
         // NVIDIA's DLSS licence: the SDK credited where the game names itself.
         if cfg!(dlss) {
