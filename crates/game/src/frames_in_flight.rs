@@ -63,10 +63,20 @@ impl Plugin for FramesInFlightPlugin {
             .init_resource::<InFlight>()
             .add_systems(Render, mark_submitted.in_set(RenderSystems::Cleanup));
         if self.headless {
-            render_app.add_systems(Render, wait.in_set(RenderSystems::ExtractCommands));
+            render_app.add_systems(
+                Render,
+                wait.in_set(RenderSystems::ExtractCommands)
+                    .in_set(InFlightWait),
+            );
         }
     }
 }
+
+/// The headless run's wait for the GPU, in `RenderSystems::ExtractCommands`.
+/// The perf server starts its render clock after it, so that the clock never
+/// counts the wait.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct InFlightWait;
 
 fn wait(device: Res<RenderDevice>, in_flight: Res<InFlight>) {
     in_flight.wait_below(&device, MOST);
