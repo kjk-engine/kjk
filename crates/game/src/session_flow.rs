@@ -186,12 +186,29 @@ pub(crate) enum Progress {
     Lobby(Box<crate::lobby_host::LobbyHost>),
 }
 
+/// Monotonic counter incremented every time a session returns to the main
+/// menu in-process. Systems with session-scoped `Local<T>` state compare
+/// against this counter to reset cleanly when a new session starts.
+#[derive(Resource, Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionGen(pub u64);
+
+/// `Last` system set in which [`SessionFlowPlugin`] finishes session installs
+/// and executes in-process return-to-menu teardown. External HUD plugins order
+/// their own teardown systems `.after(SessionLifecycle)` so they run in the
+/// same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionLifecycle;
+
 /// The session being prepared, when one is; `launch` when it is the run's
 /// own (`kjk play`'s), whose failure ends the run.
 #[derive(Resource, Default)]
-struct Flow {
+pub(crate) struct Flow {
     job: Option<Mutex<Receiver<Progress>>>,
     launch: bool,
+    /// True when the process was started directly into a session via CLI
+    /// (`kjk play`, `kjk host`, `kjk join`). Those runs have no menu to
+    /// return to, so `ToMenu` exits the process as before.
+    launched_session: bool,
     /// The session being prepared loads a save or restores a save's story
     /// (`sim_host::FromSave` once it is in).
     from_save: bool,
@@ -202,6 +219,28 @@ struct Flow {
     /// A save's story offered (`story_restore`), its question the
     /// session's error until the box closes.
     asking: bool,
+    /// Pending in-process return to the main menu, with an optional message to
+    /// display once back on the menu. Executed in `Last` after any commands
+    /// queued during `Update` (such as `menu_figure::note_won`) have applied.
+    return_to_menu: Option<Option<String>>,
+    /// Number of sessions torn down in this process, used to archive per-session
+    /// files under `RunFolder/session-NNN/`.
+    session_count: u32,
+}
+
+impl Flow {
+    /// Whether this process can tear down the active session and return to the
+    /// main menu in-process rather than exiting.
+    pub(crate) fn can_return_to_menu(&self) -> bool {
+        !self.launched_session
+    }
+
+    /// Queues an in-process return to the main menu at the end of this frame.
+    pub(crate) fn request_return_to_menu(&mut self, notice: Option<String>) {
+        if self.return_to_menu.is_none() {
+            self.return_to_menu = Some(notice);
+        }
+    }
 }
 
 /// A run's own session, loading while its window shows the loading screen
@@ -248,6 +287,7 @@ impl SessionFlowPlugin {
 impl Plugin for SessionFlowPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Flow>()
+            .init_resource::<SessionGen>()
             .init_resource::<RunContext>()
             .add_systems(
                 Update,
@@ -256,7 +296,7 @@ impl Plugin for SessionFlowPlugin {
                     .after(crate::ui_view::Stepped)
                     .after(crate::save_view::Acted),
             )
-            .add_systems(Last, finish)
+            .add_systems(Last, (finish, return_to_menu).chain().in_set(SessionLifecycle))
             .add_systems(Startup, |mut ui: ResMut<Ui>| {
                 ui.vm.campaigns = crate::installs::campaigns(&crate::discover());
             });
@@ -279,6 +319,7 @@ impl Plugin for SessionFlowPlugin {
                 .insert_resource(Flow {
                     job: Some(Mutex::new(receiver)),
                     launch: true,
+                    launched_session: true,
                     ..Flow::default()
                 })
             .insert_resource(console::Hold(true))
@@ -306,8 +347,12 @@ impl Plugin for SessionFlowPlugin {
                             scenes.is_some_and(|scenes| scenes.menu_shown())
                         })
                         .run_if(
-                            |flow: Res<Flow>, warmup: Option<Res<crate::warmup::Warmup>>| {
-                                flow.job.is_none() && warmup.is_none()
+                            |flow: Res<Flow>,
+                             warmup: Option<Res<crate::warmup::Warmup>>,
+                             switch: Option<Res<crate::ui_view::CampaignSwitch>>| {
+                                flow.job.is_none()
+                                    && warmup.is_none()
+                                    && !switch.is_some_and(|switch| switch.busy())
                             },
                         ),
                 );
@@ -337,6 +382,7 @@ fn show_loading(ui: &mut Ui, image: Option<String>) {
     ui.vm.session = SessionView {
         image,
         version: std::mem::take(&mut ui.vm.session.version),
+        campaign: ui.vm.session.campaign,
         ..SessionView::default()
     };
     ui.stack.clear();
@@ -706,6 +752,7 @@ fn start(
         ResMut<crate::sim_host::ReloadRequest>,
         Option<ResMut<crate::console_view::WarpMark>>,
     ),
+    headless: Res<crate::scene::Headless>,
 ) {
     // The story's question goes with its box: Cancel or Back leaves no
     // stale error behind.
@@ -717,9 +764,14 @@ fn start(
     for intent in std::mem::take(&mut intents.0) {
         match intent {
             Intent::Session(SessionIntent::ToMenu) => {
-                info!(target: "session", "back to the main menu");
-                TO_MENU.store(true, Ordering::Release);
-                exit.write(AppExit::Success);
+                if !headless.0 && flow.can_return_to_menu() {
+                    info!(target: "session", "back to the main menu (in-process)");
+                    flow.request_return_to_menu(None);
+                } else {
+                    info!(target: "session", "back to the main menu");
+                    TO_MENU.store(true, Ordering::Release);
+                    exit.write(AppExit::Success);
+                }
             }
             // During play a save is loaded in place, as the reload after
             // the party fell is (`sim_host::ReloadRequest`): its module
@@ -1054,8 +1106,13 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     info!(target: "session", "installed");
     crate::sim_host::log_undeclared_globals(&sim.level);
     // What is played here, for the main menu, whoever's game it is.
-    if let Some(module) = sim.level.module() {
+    let module = sim.level.module();
+    if let Some(module) = module {
         crate::menu_figure::note_played(&module.game, &module.name);
+    }
+    let campaign = module.and_then(|module| vfs::Game::from_key(&module.game));
+    if let Some(campaign) = campaign {
+        crate::runtime::set_campaign(&mut world.resource_mut::<Ui>(), campaign);
     }
     crate::scene::replace_camera(world, &scene);
     world.insert_resource(SceneContent(Box::new(scene)));
@@ -1070,4 +1127,346 @@ fn install(world: &mut World, loaded: play::Loaded) -> Result<(), String> {
     world.resource_mut::<Ui>().stack.clear();
     crate::lifecycle_view::hand_over(world);
     Ok(())
+}
+
+/// Exclusive `Last` system: handles a queued in-process return to the main
+/// menu after `Update`/`PostUpdate` commands (such as `menu_figure::note_won`)
+/// have been applied.
+fn return_to_menu(world: &mut World) {
+    let request = world
+        .get_resource_mut::<Flow>()
+        .and_then(|mut flow| flow.return_to_menu.take());
+    let Some(notice) = request else {
+        return;
+    };
+    uninstall(world, notice);
+}
+
+/// Archives finished per-session files from `RunFolder` into
+/// `RunFolder/session-NNN/` so subsequent sessions in the same process never
+/// overwrite earlier recordings, flight logs, or transcripts, while `kjk.log`
+/// and `manifest.json` remain at the root for `report.rs`.
+fn archive_session_artifacts(world: &mut World) {
+    let Some(folder) = world
+        .get_resource::<console::RunFolder>()
+        .map(|folder| folder.0.clone())
+    else {
+        return;
+    };
+    let index = if let Some(mut flow) = world.get_resource_mut::<Flow>() {
+        flow.session_count = flow.session_count.saturating_add(1);
+        flow.session_count
+    } else {
+        1
+    };
+    let Ok(entries) = std::fs::read_dir(&folder) else {
+        return;
+    };
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_session_file = matches!(
+            name,
+            "inputs.kjkr"
+                | "end.kjkv"
+                | "net.json"
+                | "transcript.txt"
+                | "hashes.txt"
+                | "rebuilt.txt"
+        ) || (name.starts_with("flight-") && name.ends_with(".kjkf"));
+        if is_session_file {
+            let name = name.to_string();
+            files.push((path, name));
+        }
+    }
+    if files.is_empty() {
+        return;
+    }
+    let dest = folder.join(format!("session-{index:03}"));
+    if let Err(error) = std::fs::create_dir_all(&dest) {
+        warn!(target: "session", %error, "could not create session archive folder");
+        return;
+    }
+    for (src, name) in files {
+        let dst = dest.join(&name);
+        if let Err(error) = std::fs::rename(&src, &dst) {
+            debug!(target: "session", %error, file = %name, "could not archive session file");
+        }
+    }
+}
+
+/// Symmetric teardown mirror of `install`: flushes and stops the active
+/// session, despawns all play/scene/overlay entities, resets audio and view
+/// state, restores the menu `Camera2d`, and re-opens the main menu in-process.
+pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
+    info!(target: "session", "uninstalling session back to main menu");
+    // 1. Revert any unsettled graphics trial before tearing down the session.
+    crate::graphics_guard::undo_pending(world);
+
+    // 2. Abort any in-flight session preparation job & close lobbies / Steam presence.
+    if let Some(mut flow) = world.get_resource_mut::<Flow>() {
+        flow.job = None;
+        flow.from_save = false;
+        flow.pending_played = None;
+        flow.asking = false;
+        flow.return_to_menu = None;
+    }
+    crate::lobby_host::uninstall(world);
+    crate::lobby_guest::ended();
+    #[cfg(feature = "steam")]
+    crate::steam_join::clear_presence();
+
+    // 3. Flush and stop sim host / joined net client, then archive session files.
+    crate::sim_host::uninstall(world);
+    crate::net_join::uninstall(world);
+    archive_session_artifacts(world);
+
+    // 4. Abort active pipeline warm-up/pre-warm (keeping `WarmedSet`), movies,
+    //    screen fades, and loading overlays.
+    crate::warmup::abort(world);
+    crate::movie_view::uninstall(world);
+    crate::fade_view::uninstall(world);
+    crate::lifecycle_view::uninstall(world);
+
+    // 5. Reset audio (keeping device open on windowed runs) and ambience.
+    crate::sound::uninstall(world);
+    crate::ambience::uninstall(world);
+
+    // 6. Tear down HUD, dialogue, FX, play views, view mods, and gameplay UI plugins.
+    crate::hud::uninstall(world);
+    crate::combat_fx::uninstall(world);
+    crate::force_view::uninstall(world);
+    crate::blade_fx::uninstall(world);
+    crate::play_view::uninstall(world);
+    uninstall_ui_plugins(world);
+
+    // 7. Tear down the 3D scene and restore the menu `Camera2d`.
+    crate::scene::uninstall(world);
+
+    // 8. Reset per-process session statics, menu hold, and UI back to MainMenu.
+    crate::lighting_bakes::return_to_menu();
+    crate::crash::clear_session();
+    if let Some(mut scenes) = world.get_resource_mut::<crate::gui_scene::GuiScenes>() {
+        scenes.reset_menu_hold();
+    }
+    crate::ui_view::return_to_menu(world, notice);
+    if let Some(mut hold) = world.get_resource_mut::<console::Hold>() {
+        hold.0 = false;
+    }
+    if let Some(mut session_gen) = world.get_resource_mut::<SessionGen>() {
+        session_gen.0 = session_gen.0.wrapping_add(1);
+    }
+}
+
+/// Resets session-scoped resources across gameplay UI plugins.
+fn uninstall_ui_plugins(world: &mut World) {
+    crate::loot::uninstall(world);
+    if let Some(mut view_rt) = world.get_resource_mut::<crate::view_mods::ViewModRuntime>() {
+        view_rt.unmount();
+    }
+    if let Some(mut notices) = world.get_resource_mut::<crate::view_mods::IncomingModNotices>() {
+        notices.clear();
+    }
+    if let Some(mut cursor) = world.get_resource_mut::<crate::view_mods::ModCursor>() {
+        *cursor = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::hud_api::ActionDuelBar>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::hud_api::BarUse>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::hud_api::ActionWheelState>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::hud_api::ActionPickState>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::hud_api::ActionLockState>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::lock_view::Asked>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::use_view::Asked>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::use_view::Dressing>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::target_view::Targeted>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::target_view::Autopilot>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::target_view::Acted>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::target_view::Pinned>() {
+        *r = Default::default();
+    }
+    crate::arena::uninstall(world);
+    crate::console_view::uninstall(world);
+    if let Some(mut r) = world.get_resource_mut::<crate::party_calls::Asked>() {
+        r.0.clear();
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::leader_view::Picked>() {
+        r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::leader_view::SoloAsked>() {
+        r.0 = false;
+    }
+    crate::merchant::uninstall(world);
+    crate::pazaak_view::uninstall(world);
+    if let Some(mut r) = world.get_resource_mut::<crate::character::Made>() {
+        r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::workbench_view::OpenBench>() {
+        r.0 = None;
+    }
+    if let Some(mut r) = world.get_resource_mut::<crate::script_screens::Shown>() {
+        r.0.clear();
+    }
+    crate::save_view::uninstall(world);
+    crate::report::uninstall(world);
+    crate::photo_mode::uninstall(world);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flow_return_to_menu_respects_launched_session() {
+        let mut menu_flow = Flow::default();
+        assert!(menu_flow.can_return_to_menu());
+        menu_flow.request_return_to_menu(Some("host left".into()));
+        assert_eq!(menu_flow.return_to_menu, Some(Some("host left".into())));
+        // A second request while one is queued keeps the first notice.
+        menu_flow.request_return_to_menu(None);
+        assert_eq!(menu_flow.return_to_menu, Some(Some("host left".into())));
+
+        let launch_flow = Flow {
+            launched_session: true,
+            ..Flow::default()
+        };
+        assert!(!launch_flow.can_return_to_menu());
+    }
+
+    #[test]
+    fn uninstall_restores_menu_camera_archives_session_and_bumps_generation() {
+        let dir = std::env::temp_dir().join(format!("kjk-uninstall-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp run folder");
+        // Seed process-level and session-level files in RunFolder.
+        std::fs::write(dir.join("kjk.log"), b"log").unwrap();
+        std::fs::write(dir.join("manifest.json"), b"{}").unwrap();
+        std::fs::write(dir.join("inputs.kjkr"), b"rec1").unwrap();
+        std::fs::write(dir.join("end.kjkv"), b"save1").unwrap();
+        std::fs::write(dir.join("net.json"), b"{}").unwrap();
+        std::fs::write(dir.join("transcript.txt"), b"hello\n").unwrap();
+        std::fs::write(dir.join("flight-001.kjkf"), b"flight").unwrap();
+
+        let mut world = World::new();
+        world.insert_resource(console::RunFolder(dir.clone()));
+        world.insert_resource(Flow::default());
+        world.insert_resource(SessionGen(0));
+        world.insert_resource(console::Hold(true));
+        world.insert_resource(console::States::default());
+        world.insert_resource(crate::scene::Headless(true));
+        world.insert_resource(crate::scene::SceneContent(Box::new(
+            crate::viewer::LoadedScene::default(),
+        )));
+
+        // Spawn a scene entity, a play FlyCamera, and a menu prewarm camera.
+        world.spawn(crate::scene::SceneEntity);
+        world.spawn((
+            Camera3d::default(),
+            crate::scene::FlyCamera {
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        ));
+        world.spawn((Camera3d::default(), crate::warmup::MenuPrewarmCamera));
+
+        crate::crash::note(|crumbs| {
+            crumbs.tick = 42;
+            crumbs.module = "end_m01aa".into();
+        });
+
+        uninstall(&mut world, Some("disconnected".into()));
+
+        // SceneContent and SceneEntitys are removed; FlyCamera + MenuPrewarmCamera
+        // are replaced by a single Camera2d.
+        assert!(!world.contains_resource::<crate::scene::SceneContent>());
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<crate::scene::SceneEntity>>()
+                .iter(&world)
+                .count(),
+            0
+        );
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<crate::scene::FlyCamera>>()
+                .iter(&world)
+                .count(),
+            0
+        );
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<crate::warmup::MenuPrewarmCamera>>()
+                .iter(&world)
+                .count(),
+            0
+        );
+        assert_eq!(
+            world
+                .query_filtered::<Entity, With<Camera2d>>()
+                .iter(&world)
+                .count(),
+            1
+        );
+
+        // SessionGen incremented, console::Hold cleared, crash breadcrumbs cleared.
+        assert_eq!(world.resource::<SessionGen>().0, 1);
+        assert!(!world.resource::<console::Hold>().0);
+        let crumbs = crate::crash::crumbs().expect("crumbs");
+        assert_eq!(crumbs.tick, 0);
+        assert!(crumbs.module.is_empty());
+
+        // Process-level files stay at root; session files archived to session-001.
+        assert!(dir.join("kjk.log").is_file());
+        assert!(dir.join("manifest.json").is_file());
+        assert!(!dir.join("inputs.kjkr").exists());
+        assert!(dir.join("session-001").join("inputs.kjkr").is_file());
+        assert!(dir.join("session-001").join("end.kjkv").is_file());
+        assert!(dir.join("session-001").join("net.json").is_file());
+        assert!(dir.join("session-001").join("transcript.txt").is_file());
+        assert!(dir.join("session-001").join("flight-001.kjkf").is_file());
+
+        // Running a second session teardown archives into session-002 without clobbering 001.
+        std::fs::write(dir.join("inputs.kjkr"), b"rec2").unwrap();
+        uninstall(&mut world, None);
+        assert_eq!(world.resource::<SessionGen>().0, 2);
+        assert!(dir.join("session-001").join("inputs.kjkr").is_file());
+        assert!(dir.join("session-002").join("inputs.kjkr").is_file());
+        assert_eq!(
+            std::fs::read(dir.join("session-001").join("inputs.kjkr")).unwrap(),
+            b"rec1"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("session-002").join("inputs.kjkr")).unwrap(),
+            b"rec2"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

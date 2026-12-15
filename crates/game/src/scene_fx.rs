@@ -250,6 +250,22 @@ impl ShaderMeshes {
             }
         }
     }
+
+    /// Despawns every shader mesh entity owned by this collection.
+    pub(crate) fn despawn(self, world: &mut World) {
+        for (_, (entity, ..)) in self.shaders {
+            if let Ok(entity) = world.get_entity_mut(entity) {
+                entity.despawn();
+            }
+        }
+    }
+}
+
+/// Removes the scene's `EffectMeshes` resource and despawns its entities.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(meshes) = world.remove_resource::<EffectMeshes>() {
+        meshes.shaders.despawn(world);
+    }
 }
 
 /// The effects to draw and the meshes they are drawn into.

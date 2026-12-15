@@ -224,6 +224,10 @@ impl Plugin for RtwpPlugin {
                 ),
             )
             .add_systems(
+                Last,
+                teardown_on_session_end.after(kjk_game::hud_api::SessionLifecycle),
+            )
+            .add_systems(
                 PostUpdate,
                 sync_classic_target
                     .run_if(photo_mode_off)
@@ -254,6 +258,23 @@ fn reset_classic_hud_state(
     if let (Some(prev), Some(ui)) = (prev_mod, ui.as_deref_mut()) {
         ui.vm.bus.clear_mod(&prev);
     }
+}
+
+/// Resets Classic HUD resources when `SessionGen` advances on an in-process
+/// return to the main menu.
+fn teardown_on_session_end(
+    session_gen: Option<Res<kjk_game::hud_api::SessionGen>>,
+    mut hud_model: ResMut<kotor_hud_model::KotorHudModel>,
+    mut rtwp_state: ResMut<RtwpHudState>,
+    mut seen: Local<u64>,
+) {
+    let current = session_gen.as_deref().map_or(0, |g| g.0);
+    if current == *seen {
+        return;
+    }
+    *seen = current;
+    *hud_model = Default::default();
+    rtwp_state.reset();
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]

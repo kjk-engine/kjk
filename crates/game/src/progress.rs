@@ -109,7 +109,7 @@ pub struct SummaryHold(pub bool);
 
 /// What was last seen (where and when: a load or another module starts
 /// over), the summary gathering, the HUD's icons lit, and the summaries up.
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub struct Seen {
     at: Option<(Option<String>, u64)>,
     journal: Option<Vec<(String, i32)>>,
@@ -399,11 +399,25 @@ impl Summary {
     }
 }
 
+/// Resets progress summaries, toasts, and datapad tracking on return to the
+/// main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut told) = world.get_resource_mut::<Told>() {
+        *told = Told::default();
+    }
+    if let Some(mut hold) = world.get_resource_mut::<SummaryHold>() {
+        hold.0 = false;
+    }
+    if let Some(mut seen) = world.get_resource_mut::<Seen>() {
+        *seen = Seen::default();
+    }
+}
+
 pub(crate) fn marks(
     presented: Res<PresentedSnapshot>,
     (own, swap): (Option<Res<OwnSeat>>, Option<Res<SceneSwap>>),
     (replies, time): (Option<Res<crate::dialogue_view::ReplyInput>>, Res<Time>),
-    mut seen: Local<Seen>,
+    mut seen: ResMut<Seen>,
     ui: Option<ResMut<Ui>>,
     (cues, mut told): (Option<ResMut<crate::sound::Cues>>, ResMut<Told>),
     prompts: crate::pad::Prompts,

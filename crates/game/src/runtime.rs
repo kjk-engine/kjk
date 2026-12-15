@@ -681,6 +681,7 @@ pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
         return;
     }
     if assets.game == campaign {
+        ui.vm.session.campaign = Some(campaign);
         return;
     }
     let discovery = crate::discover();

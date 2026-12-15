@@ -5,7 +5,8 @@
 
 use bevy::prelude::*;
 use kjk_game::hud_api::{
-    ActionPickState, ActionWheelState, HudShown, ModeGeneration, ModesPublished, UiStepped,
+    ActionPickState, ActionWheelState, AimLock, HudShown, ModeGeneration, ModesPublished,
+    SessionGen, SessionLifecycle, UiStepped,
 };
 
 #[cfg(feature = "probes")]
@@ -93,7 +94,34 @@ impl Plugin for ActionHudPlugin {
                 .before(UiStepped)
                 .before(wheel_view::show)
                 .before(bar_setup_view::show),
-        );
+        )
+        .add_systems(Last, teardown_on_session_end.after(SessionLifecycle));
+    }
+}
+
+/// Tears down real-time action HUD resources and spawned shell entities when
+/// `SessionGen` advances on an in-process return to the main menu.
+fn teardown_on_session_end(world: &mut World, mut seen: Local<u64>) {
+    let current = world.get_resource::<SessionGen>().map_or(0, |g| g.0);
+    if current == *seen {
+        return;
+    }
+    *seen = current;
+    duel_view::uninstall(world);
+    if let Some(mut r) = world.get_resource_mut::<block_verdict::Verdicts>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<lock_on::LockOn>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<pick_view::Picking>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<wheel_view::Wheel>() {
+        *r = Default::default();
+    }
+    if let Some(mut r) = world.get_resource_mut::<AimLock>() {
+        *r = Default::default();
     }
 }
 

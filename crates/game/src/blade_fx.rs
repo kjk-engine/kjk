@@ -206,6 +206,19 @@ pub fn install(app: &mut World, setup: Setup) {
     app.insert_resource(Blades::new(setup));
 }
 
+/// Tears down blade effects and weapon sound resources when returning to the
+/// main menu.
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<Blades>();
+    world.remove_resource::<crate::weapon_sounds::WeaponSounds>();
+    if let Some(mut wielders) = world.get_resource_mut::<Wielders>() {
+        wielders.0.clear();
+    }
+    if let Some(mut shake) = world.get_resource_mut::<ClashShake>() {
+        *shake = ClashShake::default();
+    }
+}
+
 /// What each character's blades were at the last snapshot seen.
 #[derive(Clone, Copy)]
 struct Seen {

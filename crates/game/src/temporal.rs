@@ -404,6 +404,30 @@ fn dlss_supported(_world: &World) -> bool {
     false
 }
 
+/// Whether DLSS failed at runtime (`dlss_pass::DlssStatus`).
+#[cfg(dlss)]
+fn dlss_failed(world: &World) -> bool {
+    world
+        .get_resource::<crate::dlss_pass::DlssStatus>()
+        .is_some_and(crate::dlss_pass::DlssStatus::failed)
+}
+
+#[cfg(not(dlss))]
+fn dlss_failed(_world: &World) -> bool {
+    false
+}
+
+/// Retries a previously failed DLSS context when the player switches back to it.
+#[cfg(dlss)]
+fn retry_dlss(world: &World) {
+    if let Some(status) = world.get_resource::<crate::dlss_pass::DlssStatus>() {
+        status.retry();
+    }
+}
+
+#[cfg(not(dlss))]
+fn retry_dlss(_world: &World) {}
+
 /// The project id NVIDIA's runtime asks of every application (any fixed
 /// UUID; this one is kjk's). Inserted before Bevy's plugins (`runtime`).
 #[cfg(dlss)]
@@ -422,13 +446,17 @@ fn choose(world: &mut World) {
             .cloned()
             .unwrap_or_else(Display::default),
     );
-    let dlss = dlss_supported(world);
+    let before = world.resource::<Temporal>().asked;
+    if is_dlss(asked) && !is_dlss(before) {
+        retry_dlss(world);
+    }
+    let dlss_bad = dlss_failed(world);
+    let dlss = dlss_supported(world) && !dlss_bad;
     // A build without FSR has no status, and it treats FSR as failed.
     let status = world
         .get_resource::<FsrStatus>()
         .filter(|_| cfg!(feature = "fsr"))
         .cloned();
-    let before = world.resource::<Temporal>().asked;
     if let Some(status) = &status
         && is_fsr(asked)
         && !is_fsr(before)
@@ -454,14 +482,21 @@ fn choose(world: &mut World) {
     let mut temporal = world.resource_mut::<Temporal>();
     if *temporal != now {
         // In a build with FSR, FSR that is starting is not missing, and a
-        // failed FSR logs its own warning (`fsr_pass`).
-        let missing = asked != used && !(is_fsr(asked) && status.is_some());
+        // failed FSR or DLSS logs its own warning (`fsr_pass`, `dlss_pass`).
+        let missing = asked != used
+            && !(is_fsr(asked) && status.is_some())
+            && !(is_dlss(asked) && dlss_bad);
         if missing {
             warn!(target: "display", ?asked, ?used, "the upscaler asked for is not available here, so TAA draws instead");
         }
         info!(target: "display", ?used, "anti-aliasing");
         *temporal = now;
     }
+}
+
+/// Whether the choice is DLSS's.
+fn is_dlss(choice: Antialias) -> bool {
+    matches!(choice, Antialias::Upscale(Upscaler::Dlss, _))
 }
 
 /// Whether the choice is FSR's.

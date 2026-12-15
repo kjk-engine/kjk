@@ -123,6 +123,10 @@ pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     });
 }
 
+pub(crate) fn uninstall(world: &mut World) {
+    world.remove_resource::<GrenadeView>();
+}
+
 /// The grenade rows' `projmodel`, read for `module`.
 fn table(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
     let Some(spells) = installer

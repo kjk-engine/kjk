@@ -169,6 +169,12 @@ fn item_sound(row: u16) -> ItemSound {
 
 pub struct PowerFxPlugin;
 
+pub(crate) fn uninstall(world: &mut World) {
+    if let Some(mut powers) = world.get_resource_mut::<Powers>() {
+        *powers = Powers::default();
+    }
+}
+
 /// What a character's Force and pack were at its last snapshot.
 #[derive(Clone, Copy)]
 struct Seen {
