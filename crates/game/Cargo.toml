@@ -21,6 +21,8 @@ audio.workspace = true
 movie.workspace = true
 bevy.workspace = true
 bevy_post_process.workspace = true
+# The look-dev rewrites of the main shader (`disk-shaders`, `lookdev.rs`).
+bevy_shader = { version = "0.20.1", default-features = false, features = ["lookdev"], optional = true }
 vfs.workspace = true
 fmt_odyssey.workspace = true
 script_ncs.workspace = true
@@ -139,7 +141,7 @@ checks = []
 # built into the program, so that a change to a shader rebuilds nothing
 # (docs/BUILD.md). For look-dev builds alone, never a default: a copied
 # binary would read the checkout's shaders as they are now, not its own.
-disk-shaders = []
+disk-shaders = ["dep:bevy_shader"]
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on. It also turns on

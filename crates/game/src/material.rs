@@ -1115,6 +1115,8 @@ pub struct OdysseyMaterialPlugin;
 
 impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(feature = "disk-shaders")]
+        crate::lookdev::install();
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
         crate::shader_checks::load_odyssey_modules(app);
@@ -1684,6 +1686,11 @@ pub struct OdysseyParams {
     /// a bump map bends the light. z: 1 when the particles' vertex colours
     /// hold the room's light (`OdysseyMaterial::room_lit`), else 0.
     pub glow: Vec4,
+    /// In a look-dev build, the material's soft switches (`SOFT_SWITCHES`)
+    /// as bits, which a wide variant tests (`lookdev::wide`). Written when
+    /// the bind group is made (`OdysseyMaterial::bound`).
+    #[cfg(feature = "disk-shaders")]
+    pub switches: u32,
 }
 
 /// An Odyssey mesh's material. Its bind group is made by hand
@@ -2207,7 +2214,13 @@ impl OdysseyMaterial {
 impl OdysseyMaterial {
     fn bound(&self) -> OdysseyBound {
         OdysseyBound {
+            #[cfg(not(feature = "disk-shaders"))]
             params: self.params,
+            #[cfg(feature = "disk-shaders")]
+            params: OdysseyParams {
+                switches: soft_switch_bits(self),
+                ..self.params
+            },
             base: self.base.clone(),
             lightmap: self.lightmap.clone(),
             envmap: self.envmap.clone(),
@@ -2789,6 +2802,8 @@ impl OdysseyMaterial {
                     },
                     0.0,
                 ),
+                #[cfg(feature = "disk-shaders")]
+                switches: 0,
             },
             base,
             lightmap,
@@ -4490,7 +4505,24 @@ impl OdysseyKey {
 }
 
 impl From<&OdysseyMaterial> for OdysseyKey {
+    /// The material's key. In a look-dev build with wide variants
+    /// (`lookdev::wide`), the switches the shader tests at run time are
+    /// left out of it, so materials that differ only by them share a
+    /// pipeline.
     fn from(material: &OdysseyMaterial) -> OdysseyKey {
+        let key = OdysseyKey::specialised(material);
+        #[cfg(feature = "disk-shaders")]
+        if crate::lookdev::wide() {
+            return key.widened(material);
+        }
+        key
+    }
+}
+
+impl OdysseyKey {
+    /// The key of the variant made for this material alone, which
+    /// players' builds always draw.
+    pub(crate) fn specialised(material: &OdysseyMaterial) -> OdysseyKey {
         let surface = material.surface;
         let particles = material.particles.id() != NO_PARTICLES.id();
         let surface_blend = blend(surface);
@@ -4571,6 +4603,85 @@ impl From<&OdysseyMaterial> for OdysseyKey {
             slot_tint: material.slot_tint,
         }
     }
+
+    /// The key with each soft switch (`SOFT_SWITCHES`) on wherever a
+    /// material with the same pipeline could have it, so that the wide
+    /// variant declares what each one needs. The material's own switches
+    /// reach the shader in its uniform (`OdysseyParams::switches`).
+    #[cfg(feature = "disk-shaders")]
+    fn widened(self, material: &OdysseyMaterial) -> OdysseyKey {
+        let split = split_shaders_enabled();
+        let mapped = self.enhanced && !self.particles && material.maps.is_some();
+        OdysseyKey {
+            alpha_test: true,
+            has_lightmap: true,
+            has_dir_lightmap: self.enhanced,
+            has_pbr_rm: self.enhanced,
+            shadowed: true,
+            plain_unlit: split && !self.wound_cap,
+            room_unlit: !self.particles && self.depth_write && self.blend.is_none(),
+            slot_tint: true,
+            emissive_map: mapped,
+            height_map: mapped,
+            packed_height: mapped,
+            paint_coat: mapped,
+            wet: self.enhanced && !self.particles && material.weather.is_some(),
+            ..self
+        }
+    }
+
+    /// Whether each soft switch is on, in the order of `SOFT_SWITCHES`.
+    /// `specialize` turns on the ones that are on, and a look-dev build
+    /// writes them into the material's uniform as bits.
+    fn soft_switches(&self, split: bool) -> [bool; SOFT_SWITCHES.len()] {
+        [
+            self.alpha_test,
+            (!split || self.has_lightmap) && !self.particles,
+            self.enhanced && (!split || self.has_dir_lightmap) && !self.particles,
+            self.enhanced && (!split || self.has_pbr_rm) && !self.particles,
+            (!split || self.shadowed) && !self.particles,
+            split && self.plain_unlit && !self.particles,
+            self.room_unlit,
+            self.slot_tint,
+            self.emissive_map,
+            self.height_map,
+            self.height_map && self.packed_height,
+            self.paint_coat,
+            self.weather && self.wet,
+        ]
+    }
+}
+
+/// The main shader's soft switches: the feature switches that only guard
+/// statements, and that a look-dev build tests at run time
+/// (`lookdev::wide`). `OdysseyKey::soft_switches` gives their values in
+/// this order, and bit `i` of `OdysseyParams::switches` is switch `i`.
+pub(crate) const SOFT_SWITCHES: [&str; 13] = [
+    "ALPHA_TEST",
+    "HAS_LIGHTMAP_TEX",
+    "HAS_DIR_LIGHTMAP_TEX",
+    "HAS_PBR_RM_TEX",
+    "SHADOWED_SURFACE",
+    "PLAIN_UNLIT_SURFACE",
+    "ROOM_SURFACE",
+    "SLOT_TINT",
+    "HAS_EMISSIVE_MAP",
+    "HAS_HEIGHT_MAP",
+    "HAS_PACKED_HEIGHT",
+    "HAS_PAINT_COAT",
+    "WET_SURFACE",
+];
+
+/// The bits of `material`'s soft switches in its own variant
+/// (`OdysseyParams::switches`).
+#[cfg(feature = "disk-shaders")]
+pub(crate) fn soft_switch_bits(material: &OdysseyMaterial) -> u32 {
+    OdysseyKey::specialised(material)
+        .soft_switches(split_shaders_enabled())
+        .iter()
+        .enumerate()
+        .filter(|(_, on)| **on)
+        .fold(0, |bits, (bit, _)| bits | 1 << bit)
 }
 
 /// Whether a surface writes depth: the opaque ones, and the blended ones
@@ -4991,53 +5102,24 @@ impl Material for OdysseyMaterial {
             if key.sided {
                 fragment.shader_defs.push("TWO_SIDED".into());
             }
-            if key.room_unlit {
-                fragment.shader_defs.push("ROOM_SURFACE".into());
-            }
             if key.wound_cap {
                 fragment.shader_defs.push("WOUND_CAP".into());
             }
-            if split && key.plain_unlit && !key.particles {
-                fragment.shader_defs.push("PLAIN_UNLIT_SURFACE".into());
+            for (name, on) in SOFT_SWITCHES.iter().zip(key.soft_switches(split)) {
+                if on {
+                    fragment.shader_defs.push((*name).into());
+                }
             }
-            if (!split || key.has_lightmap) && !key.particles {
-                fragment.shader_defs.push("HAS_LIGHTMAP_TEX".into());
-            }
-            if key.enhanced && (!split || key.has_dir_lightmap) && !key.particles {
-                fragment.shader_defs.push("HAS_DIR_LIGHTMAP_TEX".into());
-            }
-            if key.enhanced && (!split || key.has_pbr_rm) && !key.particles {
-                fragment.shader_defs.push("HAS_PBR_RM_TEX".into());
-            }
+            #[cfg(feature = "disk-shaders")]
+            fragment.shader_defs.push("LOOKDEV".into());
             if key.maps {
                 fragment.shader_defs.push("MATERIAL_MAPS".into());
             }
             if key.ground {
                 fragment.shader_defs.push("GROUND_LAYERS".into());
             }
-            if key.slot_tint {
-                fragment.shader_defs.push("SLOT_TINT".into());
-            }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());
-                if key.wet {
-                    fragment.shader_defs.push("WET_SURFACE".into());
-                }
-            }
-            if key.emissive_map {
-                fragment.shader_defs.push("HAS_EMISSIVE_MAP".into());
-            }
-            if key.height_map {
-                fragment.shader_defs.push("HAS_HEIGHT_MAP".into());
-                if key.packed_height {
-                    fragment.shader_defs.push("HAS_PACKED_HEIGHT".into());
-                }
-            }
-            if key.paint_coat {
-                fragment.shader_defs.push("HAS_PAINT_COAT".into());
-            }
-            if (!split || key.shadowed) && !key.particles {
-                fragment.shader_defs.push("SHADOWED_SURFACE".into());
             }
             if tiled_lights_enabled() && !key.particles {
                 fragment.shader_defs.push("TILED_LIGHTS".into());
@@ -5053,9 +5135,6 @@ impl Material for OdysseyMaterial {
             }
             if discard_blend && key.additive_blend {
                 fragment.shader_defs.push("ADDITIVE_BLEND".into());
-            }
-            if key.alpha_test {
-                fragment.shader_defs.push("ALPHA_TEST".into());
             }
             if key.near_cut {
                 fragment.shader_defs.push("NEAR_CUT".into());

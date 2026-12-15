@@ -180,6 +180,18 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    tests of this patch are in `declarations.rs`
    (`cargo test -p bevy_shader --lib`).
 
+8. `bevy_shader/src/lookdev.rs` (new), with its cargo feature `lookdev`
+   and a call in `ShaderResolver::resolve_source` (`shader_cache.rs`):
+   the rewrites of the main shader's text in kjk's look-dev builds, which
+   the game's `disk-shaders` feature turns on. When the program has set
+   them (`lookdev::set`), each module of a variant of the chosen shader
+   passes through them before WESL reads it. An `@if` on a statement that
+   names a soft switch becomes an ordinary `if` that tests the switch at
+   run time (`docs/MAIN-SHADER.md`, "In a look-dev build"). The text is
+   changed in place, so every line keeps its number. Its tests run with
+   `cargo test -p bevy_shader --lib`, which builds the module without the
+   feature.
+
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
 persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.

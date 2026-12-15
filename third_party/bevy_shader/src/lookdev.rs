@@ -1,0 +1,1386 @@
+//! kjk: the rewrites of a WESL module's text in a look-dev build.
+//!
+//! The program sets what to rewrite with [`set`]. Each time a variant of
+//! the chosen shader is linked, the source of each of its modules passes
+//! through [`rewrite`] before WESL parses it. The other shaders' links keep
+//! their text. A build without the `lookdev` feature has none of this.
+//!
+//! **Soft switches.** A soft switch is a feature switch that only guards
+//! statements. In a variant linked with soft switches, an `@if` on a
+//! statement that names one becomes an ordinary `if` that tests the
+//! switch at run time, with the test the program gives for it. Many
+//! materials then share one variant, so an edit compiles a few wide
+//! variants in place of one per combination of switches. Only the soft
+//! switches that are on in the variant's features are tested at run time,
+//! and WESL decides the others as before. Since a soft switch tested at run
+//! time is on, what it guards outside functions (imports, declarations,
+//! struct members) is declared. It may therefore only appear without a
+//! negation there.
+//!
+//! The text is changed in place, span by span, so that every line keeps
+//! its number and an error still points at the line of the file.
+
+use alloc::{
+    format,
+    string::{String, ToString},
+    sync::Arc,
+    vec::Vec,
+};
+use bevy_platform::collections::HashMap;
+use core::hash::{BuildHasher, Hash, Hasher};
+use std::sync::{Mutex, PoisonError, RwLock};
+use wesl::syntax::{
+    Attribute, BinaryOperator, DeclarationKind, Expression, GlobalDeclaration,
+    GlobalDeclarationNode, LiteralExpression, ModulePath, Statement, StatementNode,
+    TranslationUnit, UnaryOperator,
+};
+pub use wesl::{Feature, Features};
+use wgsl_parse::SyntaxNode;
+
+/// What the look-dev rewrites do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lookdev {
+    /// The module path of the shader whose links are rewritten, such as
+    /// `kjk::odyssey`.
+    pub root: String,
+    /// The module that holds what the run-time tests read, such as
+    /// `kjk::odyssey_bindings`. Inside it, a test reads its names without
+    /// the module's path.
+    pub home: String,
+    /// The soft switches.
+    pub soft: Vec<SoftSwitch>,
+}
+
+/// A soft switch and its run-time test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoftSwitch {
+    /// The switch's name, as `@if` names it.
+    pub name: String,
+    /// A WGSL expression of type `bool` that is true when the switch is on,
+    /// such as `(kjk::odyssey_bindings::params.lookdev.x & 4u) != 0u`.
+    pub test: String,
+}
+
+static STATE: RwLock<Option<Arc<Lookdev>>> = RwLock::new(None);
+
+/// The texts already rewritten, by module, source and features.
+static REWRITTEN: Mutex<Option<HashMap<u64, Option<Arc<str>>>>> = Mutex::new(None);
+
+/// Sets what the look-dev rewrites do, or turns them off with `None`.
+/// Variants linked before keep their text: the program queues again what
+/// should change.
+pub fn set(lookdev: Option<Lookdev>) {
+    *STATE.write().unwrap_or_else(PoisonError::into_inner) = lookdev.map(Arc::new);
+    *REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner) = None;
+}
+
+/// The look-dev rewrites in force.
+pub fn get() -> Option<Arc<Lookdev>> {
+    STATE.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// The source of `module`, rewritten for a link of `root` with `features`,
+/// or `None` when it is left as it is. An error says why a soft switch
+/// cannot become a run-time test, with the line.
+#[cfg_attr(
+    not(feature = "lookdev"),
+    expect(dead_code, reason = "the tests build the module without the feature")
+)]
+pub(crate) fn rewrite(
+    root: &ModulePath,
+    module: &ModulePath,
+    source: &str,
+    features: &Features,
+) -> Result<Option<Arc<str>>, String> {
+    let Some(lookdev) = get() else {
+        return Ok(None);
+    };
+    if root.to_string() != lookdev.root {
+        return Ok(None);
+    }
+    let module = module.to_string();
+    let key = {
+        let mut hasher = bevy_platform::hash::FixedHasher.build_hasher();
+        module.hash(&mut hasher);
+        source.hash(&mut hasher);
+        let mut flags: Vec<_> = features.flags.iter().collect();
+        flags.sort_by(|a, b| a.0.cmp(b.0));
+        for (name, feature) in flags {
+            name.hash(&mut hasher);
+            core::mem::discriminant(feature).hash(&mut hasher);
+        }
+        hasher.finish()
+    };
+    if let Some(done) = REWRITTEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_or_insert_with(HashMap::default)
+        .get(&key)
+    {
+        return Ok(done.clone());
+    }
+    let text = soften(source, &module, &lookdev, features)?.map(Arc::from);
+    let mut done = REWRITTEN.lock().unwrap_or_else(PoisonError::into_inner);
+    let done = done.get_or_insert_with(HashMap::default);
+    // The cache holds the texts of the last edits only.
+    if done.len() > 4096 {
+        done.clear();
+    }
+    done.insert(key, text.clone());
+    Ok(text)
+}
+
+/// `source` with its soft switches turned into run-time tests, or `None`
+/// when it names none of them.
+pub fn soften(
+    source: &str,
+    module: &str,
+    lookdev: &Lookdev,
+    features: &Features,
+) -> Result<Option<String>, String> {
+    // A soft switch that is off in this variant stays a switch that WESL
+    // decides: its material can never have it, and what it guards may not
+    // be declared.
+    let on: Vec<&SoftSwitch> = lookdev
+        .soft
+        .iter()
+        .filter(|switch| features.flags.get(&switch.name) == Some(&Feature::Enable))
+        .collect();
+    if !on.iter().any(|switch| mentions(source, &switch.name)) {
+        return Ok(None);
+    }
+    // WESL reports a source that does not parse, with its own lines.
+    let Ok(unit) = source.parse::<TranslationUnit>() else {
+        return Ok(None);
+    };
+    let home = format!("{}::", lookdev.home);
+    let tests: HashMap<&str, String> = on
+        .iter()
+        .map(|switch| {
+            let test = if module == lookdev.home {
+                switch.test.replace(&home, "")
+            } else {
+                switch.test.clone()
+            };
+            (switch.name.as_str(), test)
+        })
+        .collect();
+    let mut pass = Soften {
+        source,
+        tests: &tests,
+        features,
+        functions: functions_of(&unit),
+        scopes: vec![globals_of(&unit)],
+        edits: Vec::new(),
+    };
+    pass.unit(&unit)?;
+    if pass.edits.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(apply(source, pass.edits)))
+}
+
+/// A replacement of the text from `start` to `end`.
+struct Edit {
+    start: usize,
+    end: usize,
+    text: String,
+}
+
+/// `source` with `edits`, which do not overlap, applied.
+fn apply(source: &str, mut edits: Vec<Edit>) -> String {
+    edits.sort_by_key(|edit| (edit.start, edit.end));
+    let mut out = String::with_capacity(source.len() + edits.len() * 48);
+    let mut at = 0;
+    for edit in edits {
+        out.push_str(&source[at..edit.start]);
+        out.push_str(&edit.text);
+        at = edit.end;
+    }
+    out.push_str(&source[at..]);
+    out
+}
+
+/// The newlines of `text`, so that a replacement keeps the lines after it
+/// where they were.
+fn newlines(text: &str) -> String {
+    text.chars().filter(|&c| c == '\n').collect()
+}
+
+/// What an `@if`, `@elif` or `@else` condition is in a variant: decided,
+/// or a run-time test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Condition {
+    True,
+    False,
+    Test(String),
+}
+
+struct Soften<'a> {
+    source: &'a str,
+    tests: &'a HashMap<&'a str, String>,
+    features: &'a Features,
+    /// The functions the module declares or imports, which may write what
+    /// other code reads, unlike WGSL's own.
+    functions: Vec<String>,
+    /// The names declared so far, from the module's down to the current
+    /// list's.
+    scopes: Vec<Vec<String>>,
+    edits: Vec<Edit>,
+}
+
+impl Soften<'_> {
+    /// The line of the byte `at` of the source, from 1.
+    fn line(&self, at: usize) -> usize {
+        self.source[..at].matches('\n').count() + 1
+    }
+
+    fn unit(&mut self, unit: &TranslationUnit) -> Result<(), String> {
+        let mut chain = OutsideChain::default();
+        for import in &unit.imports {
+            chain.check(self, import.attributes(), None)?;
+        }
+        let mut chain = OutsideChain::default();
+        for directive in &unit.global_directives {
+            chain.check(self, directive.attributes(), None)?;
+        }
+        self.declarations(&unit.global_declarations)
+    }
+
+    fn declarations(&mut self, declarations: &[GlobalDeclarationNode]) -> Result<(), String> {
+        let mut chain = OutsideChain::default();
+        for declaration in declarations {
+            let at = Some(declaration.span().start);
+            chain.check(self, declaration.attributes(), at)?;
+            match declaration.node() {
+                GlobalDeclaration::Compound(block) => self.declarations(&block.body)?,
+                GlobalDeclaration::Struct(item) => {
+                    let mut chain = OutsideChain::default();
+                    for member in &item.members {
+                        chain.check(self, member.attributes(), Some(member.span().start))?;
+                    }
+                }
+                GlobalDeclaration::Function(function) => {
+                    let mut chain = OutsideChain::default();
+                    for parameter in &function.parameters {
+                        chain.check(self, &parameter.attributes, at)?;
+                    }
+                    self.scopes.push(
+                        function
+                            .parameters
+                            .iter()
+                            .map(|parameter| parameter.ident.name().to_string())
+                            .collect(),
+                    );
+                    let edits = self.edits.len();
+                    let done = self.block(&function.body.statements, &[]);
+                    self.scopes.pop();
+                    done?;
+                    // Two blocks that each return, under a switch and under
+                    // its opposite, become two run-time `if`s, after which
+                    // WGSL sees a path that returns nothing. The zero value
+                    // returned before the function's closing brace is never
+                    // reached.
+                    if self.edits.len() > edits
+                        && let Some(ty) = &function.return_type
+                    {
+                        let end = declaration.span().end - 1;
+                        self.edits.push(Edit {
+                            start: end,
+                            end,
+                            text: format!(" return {ty}(); "),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// The statements of one list, in order. `outer` holds the statements
+    /// that follow, in the lists around it, each block that WESL opens into
+    /// its list (an `@if` that a variant decides): a name such a block
+    /// declares is seen there too.
+    fn block(
+        &mut self,
+        statements: &[StatementNode],
+        outer: &[&[StatementNode]],
+    ) -> Result<(), String> {
+        self.scopes.push(Vec::new());
+        let done = self.list(statements, outer);
+        self.scopes.pop();
+        done
+    }
+
+    fn list(
+        &mut self,
+        statements: &[StatementNode],
+        outer: &[&[StatementNode]],
+    ) -> Result<(), String> {
+        let mut index = 0;
+        while index < statements.len() {
+            if matches!(condition_of(&statements[index]), Some(Attribute::If(_))) {
+                let mut end = index + 1;
+                while end < statements.len()
+                    && matches!(
+                        condition_of(&statements[end]),
+                        Some(Attribute::Elif(_) | Attribute::Else)
+                    )
+                {
+                    end += 1;
+                }
+                self.chain(&statements[index..end], &statements[end..], outer)?;
+                for link in &statements[index..end] {
+                    let names = self.declared(link);
+                    self.declare(names);
+                }
+                index = end;
+            } else {
+                self.inside(&statements[index])?;
+                if let Statement::Declaration(declaration) = statements[index].node() {
+                    self.declare(vec![(declaration.ident.name().to_string(), 0)]);
+                }
+                index += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// An `@if` with its `@elif` and `@else` statements. `after` holds the
+    /// statements that follow it in the same list.
+    fn chain(
+        &mut self,
+        links: &[StatementNode],
+        after: &[StatementNode],
+        outer: &[&[StatementNode]],
+    ) -> Result<(), String> {
+        let mut conditions = Vec::with_capacity(links.len());
+        let mut soft = false;
+        for link in links {
+            match condition_of(link) {
+                Some(Attribute::If(expression) | Attribute::Elif(expression)) => {
+                    soft |= self.names_soft(expression);
+                    conditions.push(self.evaluate(expression)?);
+                }
+                _ => conditions.push(Condition::True),
+            }
+        }
+        let first_live = conditions.iter().find(|c| **c != Condition::False);
+        if !soft || !matches!(first_live, Some(Condition::Test(_))) {
+            // WESL decides this chain alone, and opens the block it keeps
+            // into the list.
+            let mut opened = vec![after];
+            opened.extend_from_slice(outer);
+            for link in links {
+                match link.node() {
+                    Statement::Compound(compound) => self.block(&compound.statements, &opened)?,
+                    _ => self.inside(link)?,
+                }
+            }
+            return Ok(());
+        }
+        let live: Vec<(&StatementNode, &Condition)> = {
+            let mut live = Vec::new();
+            for (link, condition) in links.iter().zip(&conditions) {
+                if *condition == Condition::False {
+                    continue;
+                }
+                live.push((link, condition));
+                if *condition == Condition::True {
+                    break;
+                }
+            }
+            live
+        };
+        let hoisted = self.hoist(&live, after, outer)?;
+        let mut emitted = false;
+        let mut closed = false;
+        for (link, condition) in links.iter().zip(&conditions) {
+            let span = link.span();
+            if closed || *condition == Condition::False {
+                let text = &self.source[span.start..span.end];
+                self.edits.push(Edit {
+                    start: span.start,
+                    end: span.end,
+                    text: newlines(text),
+                });
+                continue;
+            }
+            let head = match (emitted, condition) {
+                (false, Condition::Test(test)) => format!("{hoisted}if ({test})"),
+                (true, Condition::Test(test)) => format!("else if ({test})"),
+                (_, _) => String::from("else"),
+            };
+            closed = *condition == Condition::True;
+            emitted = true;
+            let attribute = link
+                .attributes()
+                .iter()
+                .find(|attribute| attribute.is_condcomp())
+                .map(|attribute| attribute.span())
+                .unwrap_or_else(|| link.span());
+            match link.node() {
+                Statement::Compound(compound) => {
+                    self.edits.push(Edit {
+                        start: attribute.start,
+                        end: attribute.end,
+                        text: head,
+                    });
+                    self.block(&compound.statements, &[])?;
+                }
+                // Its declaration went above the chain.
+                Statement::Declaration(_) if !hoisted.is_empty() => {
+                    self.edits.push(Edit {
+                        start: attribute.start,
+                        end: span.end,
+                        text: format!("{head} {{}}"),
+                    });
+                }
+                _ => {
+                    self.edits.push(Edit {
+                        start: attribute.start,
+                        end: attribute.end,
+                        text: format!("{head} {{"),
+                    });
+                    self.edits.push(Edit {
+                        start: span.end,
+                        end: span.end,
+                        text: String::from(" }"),
+                    });
+                    self.inside(link)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The names the live links declare in the list around the chain and
+    /// that the statements `after` use: a run-time `if` would hide them.
+    /// Each goes above the chain, with the value its live link gives it
+    /// picked by `select`, and its declaration leaves each link. This
+    /// returns the text that goes above the chain, and fails when a name
+    /// cannot move: a link that lacks it, or a value that reads what the
+    /// link declared before it.
+    fn hoist(
+        &mut self,
+        live: &[(&StatementNode, &Condition)],
+        after: &[StatementNode],
+        outer: &[&[StatementNode]],
+    ) -> Result<String, String> {
+        let mut leaked: Vec<(String, usize)> = Vec::new();
+        for (link, _) in live {
+            for (name, at) in self.declared(link) {
+                if !leaked.iter().any(|(known, _)| *known == name)
+                    && self.used_after(&name, after, outer)
+                {
+                    leaked.push((name, at));
+                }
+            }
+        }
+        if leaked.is_empty() {
+            return Ok(String::new());
+        }
+        let mut text = String::new();
+        let mut removed = Vec::new();
+        for (name, at) in leaked.iter() {
+            let refuse = |why: &str| {
+                Err(format!(
+                    "line {}: a soft switch guards the declaration of `{name}`, which the \
+                     statements after the block use, so it cannot become a run-time test: \
+                     {why}",
+                    self.line(*at)
+                ))
+            };
+            let mut values = Vec::new();
+            let mut calls = None;
+            let mut var = false;
+            let mut ty = None;
+            for (link, condition) in live {
+                // It may move when what the branch does before it cannot
+                // change its value: only declarations that move too stand
+                // before it, or its value reads nothing that stands before
+                // it and calls no function of the module.
+                let mut before = Vec::new();
+                let mut only_moved = true;
+                let mut preceding = String::new();
+                let mut found = None;
+                for statement in self.flat(link) {
+                    if let Statement::Declaration(declaration) = statement.node()
+                        && (core::ptr::eq(statement, *link)
+                            || !statement.attributes().iter().any(|a| a.is_condcomp()))
+                    {
+                        let declared = declaration.ident.name().to_string();
+                        if declared == *name {
+                            found = Some((statement, declaration));
+                            break;
+                        }
+                        only_moved &= leaked.iter().any(|(moved, _)| *moved == declared);
+                        before.push(declared);
+                    } else {
+                        only_moved = false;
+                    }
+                    preceding += &without_comments(&self.source[statement.span().range()]);
+                    preceding.push('\n');
+                }
+                let Some((statement, declaration)) = found else {
+                    return refuse("a branch does not declare it where it can move from");
+                };
+                if !only_moved && let Some(value) = &declaration.initializer {
+                    if let Some(function) = self.calls(value) {
+                        return refuse(&format!(
+                            "its value calls `{function}` after statements of the branch, \
+                             which may change what it returns"
+                        ));
+                    }
+                    let mut read = None;
+                    visit_idents(value, &mut |ident| {
+                        if read.is_none() && mentions(&preceding, ident) {
+                            read = Some(ident.to_string());
+                        }
+                    });
+                    if let Some(read) = read {
+                        return refuse(&format!(
+                            "its value reads `{read}`, which the branch uses before it"
+                        ));
+                    }
+                }
+                var |= !matches!(declaration.kind, DeclarationKind::Let);
+                if !matches!(
+                    declaration.kind,
+                    DeclarationKind::Let | DeclarationKind::Var(None)
+                ) {
+                    return refuse("only `let` and `var` move");
+                }
+                if declaration.ty.is_some() {
+                    ty = declaration.ty.as_ref().map(ToString::to_string);
+                }
+                let value = match &declaration.initializer {
+                    Some(value) => {
+                        if let Some(function) = self.calls(value) {
+                            calls.get_or_insert(function);
+                        }
+                        let value = &self.source[value.span().range()];
+                        // A name that moves above the chain before it is
+                        // read there with the same value.
+                        let moved_before = |earlier: &String| {
+                            leaked
+                                .iter()
+                                .take_while(|(moved, _)| moved != name)
+                                .any(|(moved, _)| moved == earlier)
+                        };
+                        if before
+                            .iter()
+                            .any(|earlier| mentions(value, earlier) && !moved_before(earlier))
+                        {
+                            return refuse("its value reads a name the branch declares before it");
+                        }
+                        // On one line, so the lines after keep their numbers.
+                        Some(value.split_whitespace().collect::<Vec<_>>().join(" "))
+                    }
+                    None => None,
+                };
+                values.push((value, (*condition).clone()));
+                if !core::ptr::eq(statement, *link) {
+                    removed.push(statement.span());
+                }
+            }
+            let same = values.iter().all(|(value, _)| *value == values[0].0);
+            if let Some(function) = calls
+                && !same
+            {
+                return refuse(&format!(
+                    "its value calls `{function}`, which may write what other code reads, and \
+                     above the chain it would run on every path"
+                ));
+            }
+            let closed = live
+                .last()
+                .is_some_and(|(_, condition)| **condition == Condition::True);
+            let outer = !closed && self.in_scope(name);
+            if same && !outer {
+                values.truncate(1);
+            }
+            // Without an @else, a name declared before the chain keeps its
+            // value where no branch runs.
+            if outer {
+                values.push((Some(name.clone()), Condition::True));
+            }
+            // The last live link is the fallback, and each one before it
+            // picks its value when its test holds.
+            let mut value = match &values[values.len() - 1].0 {
+                Some(value) => value.clone(),
+                None if values.iter().all(|(value, _)| value.is_none()) => String::new(),
+                None => return refuse("a branch gives it no value"),
+            };
+            for (chosen, condition) in values[..values.len() - 1].iter().rev() {
+                let (Some(chosen), Condition::Test(test)) = (chosen, condition) else {
+                    return refuse("a branch gives it no value");
+                };
+                value = format!("select({value}, {chosen}, {test})");
+            }
+            let kind = if var { "var" } else { "let" };
+            let ty = ty.map(|ty| format!(": {ty}")).unwrap_or_default();
+            if value.is_empty() {
+                text += &format!("{kind} {name}{ty}; ");
+            } else {
+                text += &format!("{kind} {name}{ty} = {value}; ");
+            }
+        }
+        for span in removed {
+            let gone = &self.source[span.range()];
+            self.edits.push(Edit {
+                start: span.start,
+                end: span.end,
+                text: newlines(gone),
+            });
+        }
+        Ok(text)
+    }
+
+    fn declare(&mut self, names: Vec<(String, usize)>) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.extend(names.into_iter().map(|(name, _)| name));
+        }
+    }
+
+    fn in_scope(&self, name: &str) -> bool {
+        self.scopes
+            .iter()
+            .any(|scope| scope.iter().any(|known| known == name))
+    }
+
+    /// The statements of a link as WESL puts them in its list: those of a
+    /// compound, with the compounds inside it that an `@if` keeps opened in
+    /// their place.
+    fn flat<'b>(&self, link: &'b StatementNode) -> Vec<&'b StatementNode> {
+        let Statement::Compound(compound) = link.node() else {
+            return vec![link];
+        };
+        let mut out = Vec::new();
+        for statement in &compound.statements {
+            match (statement.node(), condition_of(statement)) {
+                (Statement::Compound(_), Some(Attribute::If(expression))) => {
+                    match self.evaluate(expression) {
+                        Ok(Condition::True) => out.extend(self.flat(statement)),
+                        Ok(Condition::False) => {}
+                        _ => out.push(statement),
+                    }
+                }
+                _ => out.push(statement),
+            }
+        }
+        out
+    }
+
+    /// The first function of the module's own that `expression` calls.
+    fn calls(&self, expression: &Expression) -> Option<String> {
+        let mut found = None;
+        visit_calls(expression, &mut |call| {
+            let name = call.ty.ident.name().to_string();
+            if found.is_none() && (call.ty.path.is_some() || self.functions.contains(&name)) {
+                found = Some(name);
+            }
+        });
+        found
+    }
+
+    /// The names a link declares in the list around its chain, as WESL
+    /// puts them there: its own name for a declaration, or the declarations
+    /// at the top of a compound, with those of the compounds inside it that
+    /// an `@if` keeps or may keep.
+    fn declared(&self, statement: &StatementNode) -> Vec<(String, usize)> {
+        match statement.node() {
+            Statement::Declaration(declaration) => {
+                vec![(declaration.ident.name().to_string(), statement.span().start)]
+            }
+            Statement::Compound(compound) => compound
+                .statements
+                .iter()
+                .flat_map(|inner| match (inner.node(), condition_of(inner)) {
+                    (Statement::Declaration(declaration), _) => {
+                        vec![(declaration.ident.name().to_string(), inner.span().start)]
+                    }
+                    (
+                        Statement::Compound(_),
+                        Some(Attribute::If(expression) | Attribute::Elif(expression)),
+                    ) => match self.evaluate(expression) {
+                        Ok(Condition::False) => Vec::new(),
+                        _ => self.declared(inner),
+                    },
+                    (Statement::Compound(_), Some(Attribute::Else)) => self.declared(inner),
+                    _ => Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Whether the statements of one list use `name` as it was declared
+    /// before them, before any of them declares it again.
+    fn used(&self, name: &str, statements: &[StatementNode]) -> bool {
+        self.first_use(name, statements) == Use::Read
+    }
+
+    /// Whether `after`, then the lists of `outer`, use `name` before they
+    /// declare it again.
+    fn used_after(&self, name: &str, after: &[StatementNode], outer: &[&[StatementNode]]) -> bool {
+        for statements in core::iter::once(after).chain(outer.iter().copied()) {
+            match self.first_use(name, statements) {
+                Use::Read => return true,
+                Use::Declared => return false,
+                Use::None => {}
+            }
+        }
+        false
+    }
+
+    fn first_use(&self, name: &str, statements: &[StatementNode]) -> Use {
+        for statement in statements {
+            match self.use_in(name, statement) {
+                Use::None => {}
+                found => return found,
+            }
+        }
+        Use::None
+    }
+
+    fn use_in(&self, name: &str, statement: &StatementNode) -> Use {
+        let text = |range: core::ops::Range<usize>| without_comments(&self.source[range]);
+        let read = |range: core::ops::Range<usize>| {
+            if mentions(&text(range), name) {
+                Use::Read
+            } else {
+                Use::None
+            }
+        };
+        let inner = |statements: &[StatementNode]| {
+            if self.used(name, statements) {
+                Use::Read
+            } else {
+                Use::None
+            }
+        };
+        fn first(uses: impl Iterator<Item = Use>) -> Use {
+            let mut uses = uses;
+            uses.find(|found| *found == Use::Read).unwrap_or(Use::None)
+        }
+        match statement.node() {
+            Statement::Declaration(declaration) => {
+                if let Some(value) = &declaration.initializer
+                    && mentions(&text(value.span().range()), name)
+                {
+                    return Use::Read;
+                }
+                if *declaration.ident.name() == *name && condition_of(statement).is_none() {
+                    Use::Declared
+                } else {
+                    Use::None
+                }
+            }
+            Statement::Compound(compound) => inner(&compound.statements),
+            Statement::If(item) => first(
+                core::iter::once(read(item.if_clause.expression.span().range()))
+                    .chain(core::iter::once(inner(&item.if_clause.body.statements)))
+                    .chain(item.else_if_clauses.iter().flat_map(|clause| {
+                        [
+                            read(clause.expression.span().range()),
+                            inner(&clause.body.statements),
+                        ]
+                    }))
+                    .chain(
+                        item.else_clause
+                            .iter()
+                            .map(|clause| inner(&clause.body.statements)),
+                    ),
+            ),
+            Statement::Loop(item) => {
+                let mut uses = vec![inner(&item.body.statements)];
+                if let Some(continuing) = &item.continuing {
+                    uses.push(inner(&continuing.body.statements));
+                    if let Some(break_if) = &continuing.break_if {
+                        uses.push(read(break_if.expression.span().range()));
+                    }
+                }
+                first(uses.into_iter())
+            }
+            Statement::While(item) => first(
+                [
+                    read(item.condition.span().range()),
+                    inner(&item.body.statements),
+                ]
+                .into_iter(),
+            ),
+            Statement::Switch(item) => first(
+                core::iter::once(read(item.expression.span().range())).chain(
+                    item.clauses
+                        .iter()
+                        .map(|clause| inner(&clause.body.statements)),
+                ),
+            ),
+            // The loop's own declaration may hide the name: it is read as a
+            // whole, which errs on the side of a use.
+            _ => read(statement.span().range()),
+        }
+    }
+
+    /// The statement lists inside a statement that is not a link of a soft
+    /// chain, and the `@if` on parts of statements, which must not name a
+    /// soft switch.
+    fn inside(&mut self, statement: &StatementNode) -> Result<(), String> {
+        let at = statement.span().start;
+        match statement.node() {
+            Statement::Compound(compound) => self.block(&compound.statements, &[]),
+            Statement::If(item) => {
+                self.block(&item.if_clause.body.statements, &[])?;
+                for clause in &item.else_if_clauses {
+                    self.no_soft(&clause.attributes, at)?;
+                    self.block(&clause.body.statements, &[])?;
+                }
+                if let Some(clause) = &item.else_clause {
+                    self.no_soft(&clause.attributes, at)?;
+                    self.block(&clause.body.statements, &[])?;
+                }
+                Ok(())
+            }
+            Statement::Switch(item) => {
+                for clause in &item.clauses {
+                    self.no_soft(&clause.attributes, at)?;
+                    self.block(&clause.body.statements, &[])?;
+                }
+                Ok(())
+            }
+            Statement::Loop(item) => {
+                self.block(&item.body.statements, &[])?;
+                if let Some(continuing) = &item.continuing {
+                    self.no_soft(&continuing.attributes, at)?;
+                    self.block(&continuing.body.statements, &[])?;
+                    if let Some(break_if) = &continuing.break_if {
+                        self.no_soft(&break_if.attributes, at)?;
+                    }
+                }
+                Ok(())
+            }
+            Statement::For(item) => {
+                for part in [&item.initializer, &item.update].into_iter().flatten() {
+                    self.no_soft(part.attributes(), at)?;
+                }
+                self.block(&item.body.statements, &[])
+            }
+            Statement::While(item) => self.block(&item.body.statements, &[]),
+            _ => Ok(()),
+        }
+    }
+
+    /// Fails when one of `attributes` is an `@if` that names a soft switch,
+    /// on a part of a statement that cannot become a run-time test.
+    fn no_soft(&self, attributes: &[wesl::syntax::AttributeNode], at: usize) -> Result<(), String> {
+        for attribute in attributes {
+            if let Attribute::If(expression) | Attribute::Elif(expression) = attribute.node()
+                && self.names_soft(expression)
+            {
+                return Err(format!(
+                    "line {}: a soft switch guards a part of a statement, which cannot \
+                     become a run-time test",
+                    self.line(at)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn names_soft(&self, expression: &Expression) -> bool {
+        let mut found = false;
+        visit_names(expression, &mut |name, _| {
+            found |= self.tests.contains_key(name);
+        });
+        found
+    }
+
+    /// `expression` in this variant: the switches that are not soft take
+    /// their value, and the soft ones become their run-time test.
+    fn evaluate(&self, expression: &Expression) -> Result<Condition, String> {
+        Ok(match expression {
+            Expression::Literal(LiteralExpression::Bool(true)) => Condition::True,
+            Expression::Literal(LiteralExpression::Bool(false)) => Condition::False,
+            Expression::Parenthesized(inner) => self.evaluate(&inner.expression)?,
+            Expression::Unary(unary) if unary.operator == UnaryOperator::LogicalNegation => {
+                match self.evaluate(&unary.operand)? {
+                    Condition::True => Condition::False,
+                    Condition::False => Condition::True,
+                    Condition::Test(test) => Condition::Test(format!("!({test})")),
+                }
+            }
+            Expression::Binary(binary) => {
+                let left = self.evaluate(&binary.left)?;
+                let right = self.evaluate(&binary.right)?;
+                match binary.operator {
+                    BinaryOperator::ShortCircuitAnd => match (left, right) {
+                        (Condition::False, _) | (_, Condition::False) => Condition::False,
+                        (Condition::True, other) | (other, Condition::True) => other,
+                        (Condition::Test(a), Condition::Test(b)) => {
+                            Condition::Test(format!("({a}) && ({b})"))
+                        }
+                    },
+                    BinaryOperator::ShortCircuitOr => match (left, right) {
+                        (Condition::True, _) | (_, Condition::True) => Condition::True,
+                        (Condition::False, other) | (other, Condition::False) => other,
+                        (Condition::Test(a), Condition::Test(b)) => {
+                            Condition::Test(format!("({a}) || ({b})"))
+                        }
+                    },
+                    _ => return Err(format!("`{expression}` is not a switch condition")),
+                }
+            }
+            Expression::TypeOrIdentifier(ty) => {
+                let name = ty.ident.name();
+                if let Some(test) = self.tests.get(name.as_str()) {
+                    return Ok(Condition::Test(format!("({test})")));
+                }
+                match self
+                    .features
+                    .flags
+                    .get(name.as_str())
+                    .unwrap_or(&self.features.default)
+                {
+                    Feature::Enable => Condition::True,
+                    Feature::Disable => Condition::False,
+                    Feature::Keep | Feature::Error => {
+                        return Err(format!("the switch `{name}` has no value"));
+                    }
+                }
+            }
+            _ => return Err(format!("`{expression}` is not a switch condition")),
+        })
+    }
+}
+
+/// The `@if` chain of declarations outside functions, where a soft switch
+/// is on: it may name one only where it is not negated, and no `@elif` or
+/// `@else` may follow a condition that names one.
+#[derive(Default)]
+struct OutsideChain {
+    soft_before: bool,
+}
+
+impl OutsideChain {
+    fn check(
+        &mut self,
+        pass: &Soften,
+        attributes: &[wesl::syntax::AttributeNode],
+        at: Option<usize>,
+    ) -> Result<(), String> {
+        let line = || at.map_or_else(String::new, |at| format!("line {}: ", pass.line(at)));
+        for attribute in attributes {
+            match attribute.node() {
+                Attribute::If(expression) | Attribute::Elif(expression) => {
+                    if matches!(attribute.node(), Attribute::Elif(_)) && self.soft_before {
+                        return Err(format!(
+                            "{}an @elif follows a condition that names a soft switch outside \
+                             a function",
+                            line()
+                        ));
+                    }
+                    if matches!(attribute.node(), Attribute::If(_)) {
+                        self.soft_before = false;
+                    }
+                    let mut negated = None;
+                    visit_names(expression, &mut |name, positive| {
+                        if pass.tests.contains_key(name) {
+                            self.soft_before = true;
+                            if !positive {
+                                negated = Some(name.to_string());
+                            }
+                        }
+                    });
+                    if let Some(name) = negated {
+                        return Err(format!(
+                            "{}the soft switch `{name}` is negated outside a function, where \
+                             it is always on",
+                            line()
+                        ));
+                    }
+                }
+                Attribute::Else if self.soft_before => {
+                    return Err(format!(
+                        "{}an @else follows a condition that names a soft switch outside a \
+                         function",
+                        line()
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Calls `visit` with each name of a switch condition and whether it
+/// stands without a negation.
+fn visit_names(expression: &Expression, visit: &mut impl FnMut(&str, bool)) {
+    fn walk(expression: &Expression, positive: bool, visit: &mut impl FnMut(&str, bool)) {
+        match expression {
+            Expression::Parenthesized(inner) => walk(&inner.expression, positive, visit),
+            Expression::Unary(unary) => walk(&unary.operand, !positive, visit),
+            Expression::Binary(binary) => {
+                walk(&binary.left, positive, visit);
+                walk(&binary.right, positive, visit);
+            }
+            Expression::TypeOrIdentifier(ty) => visit(&ty.ident.name(), positive),
+            _ => {}
+        }
+    }
+    walk(expression, true, visit);
+}
+
+/// The `@if`, `@elif` or `@else` attribute of a statement.
+fn condition_of(statement: &StatementNode) -> Option<&Attribute> {
+    statement
+        .attributes()
+        .iter()
+        .map(|attribute| attribute.node())
+        .find(|attribute| {
+            matches!(
+                attribute,
+                Attribute::If(_) | Attribute::Elif(_) | Attribute::Else
+            )
+        })
+}
+
+/// Calls `visit` with each function call inside `expression`.
+fn visit_calls(expression: &Expression, visit: &mut impl FnMut(&wesl::syntax::FunctionCall)) {
+    match expression {
+        Expression::Parenthesized(inner) => visit_calls(&inner.expression, visit),
+        Expression::NamedComponent(component) => visit_calls(&component.base, visit),
+        Expression::Indexing(indexing) => {
+            visit_calls(&indexing.base, visit);
+            visit_calls(&indexing.index, visit);
+        }
+        Expression::Unary(unary) => visit_calls(&unary.operand, visit),
+        Expression::Binary(binary) => {
+            visit_calls(&binary.left, visit);
+            visit_calls(&binary.right, visit);
+        }
+        Expression::FunctionCall(call) => {
+            visit(call);
+            for argument in &call.arguments {
+                visit_calls(argument, visit);
+            }
+        }
+        Expression::Literal(_) | Expression::TypeOrIdentifier(_) => {}
+    }
+}
+
+/// Calls `visit` with each name that `expression` reads.
+fn visit_idents(expression: &Expression, visit: &mut impl FnMut(&str)) {
+    match expression {
+        Expression::Parenthesized(inner) => visit_idents(&inner.expression, visit),
+        Expression::NamedComponent(component) => visit_idents(&component.base, visit),
+        Expression::Indexing(indexing) => {
+            visit_idents(&indexing.base, visit);
+            visit_idents(&indexing.index, visit);
+        }
+        Expression::Unary(unary) => visit_idents(&unary.operand, visit),
+        Expression::Binary(binary) => {
+            visit_idents(&binary.left, visit);
+            visit_idents(&binary.right, visit);
+        }
+        Expression::FunctionCall(call) => {
+            for argument in &call.arguments {
+                visit_idents(argument, visit);
+            }
+        }
+        Expression::TypeOrIdentifier(ty) => visit(&ty.ident.name()),
+        Expression::Literal(_) => {}
+    }
+}
+
+/// Every name a module declares outside its functions, and every name it
+/// imports.
+fn globals_of(unit: &TranslationUnit) -> Vec<String> {
+    fn declared(declarations: &[GlobalDeclarationNode], names: &mut Vec<String>) {
+        for declaration in declarations {
+            if let GlobalDeclaration::Compound(block) = declaration.node() {
+                declared(&block.body, names);
+            } else if let Some(ident) = declaration.ident() {
+                names.push(ident.name().to_string());
+            }
+        }
+    }
+    let mut names = functions_of(unit);
+    declared(&unit.global_declarations, &mut names);
+    names
+}
+
+/// The names of the functions a module declares and of every name it
+/// imports.
+fn functions_of(unit: &TranslationUnit) -> Vec<String> {
+    fn imported(content: &wesl::syntax::ImportContent, names: &mut Vec<String>) {
+        match content {
+            wesl::syntax::ImportContent::Item(item) => {
+                let ident = item.rename.as_ref().unwrap_or(&item.ident);
+                names.push(ident.name().to_string());
+            }
+            wesl::syntax::ImportContent::Collection(imports) => {
+                for import in imports {
+                    imported(&import.content, names);
+                }
+            }
+        }
+    }
+    fn declared(declarations: &[GlobalDeclarationNode], names: &mut Vec<String>) {
+        for declaration in declarations {
+            match declaration.node() {
+                GlobalDeclaration::Function(function) => {
+                    names.push(function.ident.name().to_string());
+                }
+                GlobalDeclaration::Compound(block) => declared(&block.body, names),
+                _ => {}
+            }
+        }
+    }
+    let mut names = Vec::new();
+    for import in &unit.imports {
+        imported(&import.content, &mut names);
+    }
+    declared(&unit.global_declarations, &mut names);
+    names
+}
+
+/// What a statement does with a name declared before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    None,
+    Read,
+    Declared,
+}
+
+/// `text` without its `//` and `/* */` comments.
+fn without_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('/') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at..];
+        if tail.starts_with("//") {
+            rest = tail.find('\n').map_or("", |end| &tail[end..]);
+        } else if tail.starts_with("/*") {
+            rest = tail.find("*/").map_or("", |end| &tail[end + 2..]);
+        } else {
+            out.push('/');
+            rest = &tail[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether `text` holds `name` as a whole identifier.
+fn mentions(text: &str, name: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    text.match_indices(name).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + name.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lookdev() -> Lookdev {
+        Lookdev {
+            root: "kjk::main".into(),
+            home: "kjk::bindings".into(),
+            soft: vec![
+                SoftSwitch {
+                    name: "EDGE".into(),
+                    test: "(kjk::bindings::params.bits & 1u) != 0u".into(),
+                },
+                SoftSwitch {
+                    name: "TRIM".into(),
+                    test: "(kjk::bindings::params.bits & 2u) != 0u".into(),
+                },
+            ],
+        }
+    }
+
+    fn features(on: &[&str]) -> Features {
+        let mut features = Features::default();
+        for name in on {
+            features.flags.insert(name.to_string(), Feature::Enable);
+        }
+        features
+    }
+
+    /// `source` rewritten with both soft switches on and the switches `on`.
+    fn soft(source: &str, on: &[&str]) -> Result<Option<String>, String> {
+        let mut on = on.to_vec();
+        on.extend(["EDGE", "TRIM"]);
+        soften(source, "kjk::main", &lookdev(), &features(&on))
+    }
+
+    #[test]
+    fn statements_become_run_time_tests() {
+        let source = "fn f() -> f32 {\n    var x = 1.0;\n@if(EDGE) {\n    x = 2.0;\n} @else {\n    x = 3.0;\n}\n    return x;\n}\n";
+        let text = soft(source, &["EDGE", "TRIM"]).unwrap().unwrap();
+        assert_eq!(
+            text,
+            "fn f() -> f32 {\n    var x = 1.0;\nif (((kjk::bindings::params.bits & 1u) != 0u)) {\n    x = 2.0;\n} else {\n    x = 3.0;\n}\n    return x;\n return f32(); }\n"
+        );
+        assert_eq!(text.lines().count(), source.lines().count());
+        // The result still parses.
+        text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn a_rewritten_function_ends_with_a_return() {
+        let source = "fn f() -> vec4<f32> {\n@if(EDGE) {\n    return vec4<f32>(1.0);\n}\n@if(!EDGE) {\n    return vec4<f32>(0.0);\n}\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(
+            text.trim_end().ends_with(" return vec4<f32>(); }"),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), source.lines().count());
+        text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn other_switches_keep_their_value() {
+        let source = "fn f() {\n@if(EDGE && LIT) {\n    g();\n}\n@if(LIT) {\n    h();\n}\n}\n";
+        let lit = soft(source, &["EDGE", "LIT"]).unwrap().unwrap();
+        assert!(
+            lit.contains("if (((kjk::bindings::params.bits & 1u) != 0u)) {"),
+            "{lit}"
+        );
+        assert!(lit.contains("@if(LIT) {"), "{lit}");
+        // Off, `LIT` decides the first chain, which WESL then removes.
+        let unlit = soft(source, &["EDGE"]).unwrap();
+        assert_eq!(unlit, None);
+    }
+
+    #[test]
+    fn a_single_statement_is_wrapped() {
+        let source = "fn f() {\n    var x = 0.0;\n@if(!TRIM) x = 1.0;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(
+            text.contains("if (!(((kjk::bindings::params.bits & 2u) != 0u))) { x = 1.0; }"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_declaration_used_after_becomes_a_select() {
+        let source = "fn f() -> f32 {\n@if(EDGE) {\n    let a = 2.0;\n} @else {\n    let a = 3.0;\n}\n    return a;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(
+            text.contains("let a = select(3.0, 2.0, ((kjk::bindings::params.bits & 1u) != 0u));"),
+            "{text}"
+        );
+        assert_eq!(text.lines().count(), source.lines().count());
+    }
+
+    #[test]
+    fn a_declaration_whose_value_reads_the_branch_is_refused() {
+        let source = "fn f() -> f32 {\n@if(EDGE) {\n    let c = 1.0;\n    let a = c * 2.0;\n} @else {\n    let a = 3.0;\n}\n    return a;\n}\n";
+        let error = soft(source, &[]).unwrap_err();
+        assert!(error.starts_with("line 4:"), "{error}");
+    }
+
+    #[test]
+    fn a_declaration_used_after_moves_above_the_block() {
+        let source = "fn f() -> f32 {\n    var b = 0.0;\n@if(EDGE) {\n    var a = 2.0;\n    b = a;\n    a = a * b;\n} @else {\n    let a = 3.0;\n}\n    return a + b;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(
+            text.contains(
+                "var a = select(3.0, 2.0, ((kjk::bindings::params.bits & 1u) != 0u)); if ("
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("var a = 2.0"), "{text}");
+        assert!(text.contains("b = a;"), "{text}");
+        assert_eq!(text.lines().count(), source.lines().count());
+        text.parse::<TranslationUnit>().unwrap();
+    }
+
+    #[test]
+    fn without_else_an_outer_name_is_the_fallback() {
+        let source = "fn f() -> f32 {\n    var a = 1.0;\n    if true {\n@if(EDGE) {\n        let a = 2.0;\n}\n        return a;\n    }\n    return a;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(
+            text.contains("let a = select(a, 2.0, ((kjk::bindings::params.bits & 1u) != 0u));"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_constant_declared_after_other_statements_moves() {
+        let source = "fn f() -> f32 {\n    var b = 0.0;\n@if(EDGE) {\n    b = 1.0;\n    var c = 1.0;\n    c = c + b;\n}\n    return c;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(text.contains("var c = 1.0; if ("), "{text}");
+        let source = "fn f() -> f32 {\n    var b = 0.0;\n@if(EDGE) {\n    b = 1.0;\n    var c = b;\n}\n    return c;\n}\n";
+        assert!(soft(source, &[]).is_err());
+    }
+
+    #[test]
+    fn a_declaration_seen_past_an_opened_block_moves() {
+        let source = "fn f() -> f32 {\n@if(LIT) {\n@if(EDGE) {\n    var a = 0.0;\n    a = 1.0;\n}\n}\n    return a;\n}\n";
+        let text = soft(source, &["LIT"]).unwrap().unwrap();
+        assert!(text.contains("var a = 0.0; if ("), "{text}");
+    }
+
+    #[test]
+    fn a_name_declared_again_later_is_not_used() {
+        let source = "fn f() -> f32 {\n@if(EDGE) {\n    let a = 2.0;\n    return a;\n}\n    if true {\n        let a = 4.0;\n        return a;\n    }\n    return 1.0;\n}\n";
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(!text.contains("select"), "{text}");
+    }
+
+    #[test]
+    fn a_declaration_used_only_inside_stays() {
+        let source = "fn f() -> f32 {\n    var b = 0.0;\n@if(EDGE) {\n    let a = 2.0;\n    b = a;\n}\n    return b;\n}\n";
+        assert!(soft(source, &[]).unwrap().is_some());
+    }
+
+    #[test]
+    fn a_soft_switch_that_is_off_stays_a_switch() {
+        let source = "fn f() {\n@if(EDGE) {\n    g();\n}\n}\n";
+        let text = soften(source, "kjk::main", &lookdev(), &features(&["TRIM"])).unwrap();
+        assert_eq!(text, None);
+    }
+
+    #[test]
+    fn negated_outside_a_function_is_refused() {
+        let source = "@if(!EDGE) import kjk::other::{g};\nfn f() {}\n";
+        assert!(soft(source, &[]).is_err());
+        let source = "@if(EDGE) const A = 1.0;\n@else const A = 2.0;\nfn f() {}\n";
+        assert!(soft(source, &[]).is_err());
+        let source = "@if(EDGE) import kjk::other::{g};\nfn f() {}\n";
+        assert_eq!(soft(source, &[]).unwrap(), None);
+    }
+
+    #[test]
+    fn the_home_module_reads_its_own_names() {
+        let source = "fn f() {\n@if(EDGE) {\n    g();\n}\n}\n";
+        let text = soften(source, "kjk::bindings", &lookdev(), &features(&["EDGE"]))
+            .unwrap()
+            .unwrap();
+        assert!(text.contains("if (((params.bits & 1u) != 0u)) {"), "{text}");
+    }
+
+    #[test]
+    fn a_decided_link_drops_out() {
+        let source = "fn f() {\n@if(LIT) {\n    a();\n} @elif(EDGE) {\n    b();\n} @else {\n    c();\n}\n}\n";
+        // `LIT` off: the first link goes and the `@elif` leads.
+        let text = soft(source, &[]).unwrap().unwrap();
+        assert!(!text.contains("a();"), "{text}");
+        assert!(
+            text.contains("if (((kjk::bindings::params.bits & 1u) != 0u)) {"),
+            "{text}"
+        );
+        assert!(text.contains("} else {"), "{text}");
+        // `LIT` on: WESL keeps the first link alone.
+        assert_eq!(soft(source, &["LIT"]).unwrap(), None);
+    }
+}

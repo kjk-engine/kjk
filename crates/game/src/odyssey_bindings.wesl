@@ -37,6 +37,9 @@ struct OdysseyParams {
     // y: how strongly a bump map bends the light. z: 1 when the particles'
     // vertex colours hold the room's light (`particle_light.rs`), else 0.
     glow: vec4<f32>,
+    // In a look-dev build, the material's soft switches as bits
+    // (`material::SOFT_SWITCHES`), which a wide variant tests.
+    @if(LOOKDEV) switches: u32,
 }
 
 // What changes every frame, over a material's own values

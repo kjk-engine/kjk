@@ -3909,6 +3909,7 @@ dependencies = [
  "bevy_internal",
  "bevy_post_process",
  "bevy_render",
+ "bevy_shader",
  "blake3",
  "collision",
  "collision_odyssey",
