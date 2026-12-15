@@ -302,7 +302,8 @@ impl Materials {
         Materials::parse(&text, file)
     }
 
-    fn parse(text: &str, file: &Path) -> Result<Materials, String> {
+    #[doc(hidden)]
+    pub fn parse(text: &str, file: &Path) -> Result<Materials, String> {
         let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
         let folder = file.parent().unwrap_or(Path::new("."));
         let rocks = parsed
@@ -540,33 +541,5 @@ impl Plugin for SurfaceWallsPlugin {
             Update,
             update_walls.run_if(resource_exists::<crate::scene::SceneContent>),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_a_rock() {
-        let text = r#"
-[[rock]]
-name = "wet"
-textures = ["DXN_CLIF3"]
-picture = "rock/wet.png"
-pbr = "rock/wet_pbr.png"
-tile_m = 2.5
-"#;
-        let m = Materials::parse(text, Path::new("/mod/surface/materials.toml")).unwrap();
-        assert_eq!(m.rocks[0].textures, ["dxn_clif3"]);
-        assert_eq!(m.rocks[0].picture, Path::new("/mod/surface/rock/wet.png"));
-        assert_eq!(m.rocks[0].sharpness, 4.0);
-    }
-
-    #[test]
-    fn refuses_a_rock_without_textures() {
-        let text =
-            "[[rock]]\nname = \"x\"\ntextures = []\npicture = \"a\"\npbr = \"b\"\ntile_m = 2\n";
-        assert!(Materials::parse(text, Path::new("m.toml")).is_err());
     }
 }
