@@ -2564,7 +2564,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Expected:   K1 party members pay the truncated `forceadjust.2da` product without TSL's Charisma discount or minimum-1 floor; non-party casters pay the listed cost.
 - Status:     matched (Phase G, F4). K1 loads `forceadjust.2da` and applies it to party members only, truncates, and uses `world.force_costs.charisma_ease_k1` and `world.force_costs.least_k1` without TSL's Charisma ease, room rating, or Form multipliers.
 - Ours:       `fill` and `force_rules` in `session::sheets`, `ForceRules::cost_with_rules` in `sim::module`
-- Evidence:   `crates/approved_tests/tests/phase5_9g_force_rules.rs` (K1 and TSL alignment-cost rows).
+- Evidence:   `crates/approved_tests/tests/suite/phase5_9g_force_rules.rs` (K1 and TSL alignment-cost rows).
 
 ### Q-0743 — A Jedi's lightsaber specials are charged as if the pool were at most 40 points
 
@@ -3023,7 +3023,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Ours:       `game::scene::cull_rooms_at_cut`, `game::scene::cull_rooms`,
   `game::room_queries::is_cut`
 - Evidence:   `PARITY-FIXES.md` R4. The approved test `camera_cut_rooms` in
-  `crates/approved_tests/tests/phase5_8_parity_render.rs` runs the cut pass
+  `crates/approved_tests/tests/suite/phase5_8_parity_render.rs` runs the cut pass
   in a headless app. A camera moved 20 metres in the frame's late update
   shows the new view's rooms on that same frame, and a move of 0.8 metres
   leaves the rooms to the next frame.
@@ -3052,6 +3052,6 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   `sim::world::sim_v7::door_used` (`combat_ctx_flags::DOOR_USED`)
 - Evidence:   `PARITY-FIXES.md` R15, "Door actions delay the pause" and
   "Other differences". The approved test `enemy_sighted_table` in
-  `crates/approved_tests/tests/phase5_8_parity_combat.rs` checks that a
+  `crates/approved_tests/tests/suite/phase5_8_parity_combat.rs` checks that a
   held pause fires after 1 second out of combat, that it is dropped in
   combat, and that the next enemy then pauses the game.

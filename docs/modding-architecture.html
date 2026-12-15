@@ -1969,7 +1969,7 @@ kjk mod legacy-parity ./corpus/</pre>
         <div class="grid-2">
           <div class="card">
             <span class="badge emerald">Sim ABI v5 (PR #1128) · Self-Describing <code>MotionCtx</code> (120 B, align 8) &amp; <code>MotionOut</code> (56 B, align 4)</span>
-            <p style="font-size:12.5px;margin-bottom:8px;">Pinned in <code>crates/approved_tests/tests/phase2a3_mod_abi_layout.rs</code>. Every hook runs in isolation from <code>MotionOut::default()</code>; the host deterministically aggregates outputs (summing <code>accel</code>/<code>impulse</code>, multiplying permille scales, ORing non-anim flags, arbitrating anim overrides by <code>(claim_priority, HookKey)</code>) and clamps once: <code>|accel| &le; 4000.0</code>, <code>|impulse| &le; 1500.0</code>, <code>gravity_permille &isin; [-2000, 2000]</code>, <code>air_accel_permille &isin; [0, 10000]</code>, <code>max_speed_permille &isin; [250, 3000]</code>. <code>is_predict</code> was removed so guests cannot diverge between authority and prediction.</p>
+            <p style="font-size:12.5px;margin-bottom:8px;">Pinned in <code>crates/approved_tests/tests/suite/phase2a3_mod_abi_layout.rs</code>. Every hook runs in isolation from <code>MotionOut::default()</code>; the host deterministically aggregates outputs (summing <code>accel</code>/<code>impulse</code>, multiplying permille scales, ORing non-anim flags, arbitrating anim overrides by <code>(claim_priority, HookKey)</code>) and clamps once: <code>|accel| &le; 4000.0</code>, <code>|impulse| &le; 1500.0</code>, <code>gravity_permille &isin; [-2000, 2000]</code>, <code>air_accel_permille &isin; [0, 10000]</code>, <code>max_speed_permille &isin; [250, 3000]</code>. <code>is_predict</code> was removed so guests cannot diverge between authority and prediction.</p>
             <div class="table-wrap" style="margin-bottom:0;">
               <table>
                 <thead><tr><th>Struct</th><th>Byte Offsets &amp; Fields (<code>#[repr(C)]</code>)</th></tr></thead>
@@ -3346,7 +3346,7 @@ kjk mod legacy-parity ./corpus/</pre>
       title: "Phase 0 (PR #973) · Production Arc<RuleBook>, vfs::profile & Full Game/Net/Launcher Wiring",
       badge: "origin/main @ c95966d16 · PR #973 (Merged; Bench 183ccc5e5)",
       badgeClass: "emerald",
-      meta: "Merged: origin/main @ c95966d16 (PR #973 combining 0.1+0.2+0.3) · Bench Base: b1e9bd1c3 / 183ccc5e5 · Test: crates/approved_tests/tests/phase0_rulebook_staging.rs · Report: docs/phase0-findings.md",
+      meta: "Merged: origin/main @ c95966d16 (PR #973 combining 0.1+0.2+0.3) · Bench Base: b1e9bd1c3 / 183ccc5e5 · Test: crates/approved_tests/tests/suite/phase0_rulebook_staging.rs · Report: docs/phase0-findings.md",
       summary: "Shipped Phase 0 (0.1 + 0.2 + 0.3) in PR #973: nested Arc<RuleBook> (crates/rules, 1,525 rules) wired across sim (918 live &RuleBook reads across 101 files), collision, net prediction/rebase & handshake (handshake_edition()), game, and launcher; plus non-destructive vfs::profile staging (Profile, ProfileMount, CleanManifest, InstallPurity, Resolver::base_with_profile), game::profile::LoadedProfile, installs::open_with_profile, and launcher --profile + kjk profile check|purity. Benchmark table below preserves the 183ccc5e5 Phase 0A+0B SimWorld::step measurements.",
       tableHtml: `
         <div class="table-wrap"><table>

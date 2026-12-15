@@ -16,7 +16,7 @@ use sim::combat::spells;
 use sim::script::xp::Experience;
 use sim::{Kind, SimWorld, Snapshot, StepReason, TickInput, TickRate, WorldConfig, step};
 
-mod classic_mock;
+use crate::classic_mock;
 
 // ============================================================================
 // Shared Engine Tests (always run)

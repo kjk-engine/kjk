@@ -99,7 +99,7 @@ same hook as a WASM guest.
   data, so the runners cannot run it.
 
 The scenes are built in `crates/sim/src/timing.rs`. The test
-`crates/approved_tests/tests/phase2a3_wasm_timing.rs` runs them. It checks
+`crates/approved_tests/tests/wasm/phase2a3_wasm_timing.rs` runs them. It checks
 that the hook ran, and that the native hook and the guest end with the same
 hash. It never fails on a time.
 

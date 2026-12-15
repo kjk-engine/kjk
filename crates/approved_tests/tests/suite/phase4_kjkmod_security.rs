@@ -86,7 +86,7 @@ fn mod_digest_is_compressor_and_signature_independent_and_handles_high_ratio() {
     // Include a legitimately high-compression repetitive 2DA-like table (> 100:1 ratio)
     // to prove `decompress_to_vec_with_limit` accepts valid high-ratio files without
     // a brittle 20x ratio cap!
-    let big_2da = "2DA V2.0\n\nLABEL VALUE\n".to_string() + &"0 ROW_A 100\n".repeat(40_000);
+    let big_2da = "2DA V2.0\n\nLABEL VALUE\n".to_string() + "0 ROW_A 100\n".repeat(40_000).as_str();
     assert!(big_2da.len() > 400_000);
 
     let files = vec![

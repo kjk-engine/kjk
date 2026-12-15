@@ -149,6 +149,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
 
     firewalls(&files, &mut findings);
+    test_harnesses(&files, &mut findings);
 
     if findings.is_empty() {
         println!(
@@ -208,6 +209,52 @@ fn firewalls(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
                     );
                 }
             }
+        }
+    }
+}
+
+/// Refuses a file in a test harness folder of `crates/approved_tests/tests`
+/// that the folder's `main.rs` does not declare, as Cargo would never build
+/// or run it.
+fn test_harnesses(files: &[(String, Vec<u8>)], findings: &mut Vec<Finding>) {
+    let tests = format!("{APPROVED_TESTS}tests/");
+    for (path, _) in files {
+        let Some((folder, file)) = path
+            .strip_prefix(&tests)
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            continue;
+        };
+        let Some(module) = file
+            .strip_suffix(".rs")
+            .filter(|module| *module != "main" && !module.contains('/'))
+        else {
+            continue;
+        };
+        let main = format!("{tests}{folder}/main.rs");
+        let Some((_, harness)) = files.iter().find(|(file, _)| *file == main) else {
+            continue;
+        };
+        let declared = String::from_utf8_lossy(harness).lines().any(|line| {
+            let mut code = line.split("//").next().unwrap_or("").trim();
+            while let Some(attribute) = code.strip_prefix("#[") {
+                code = attribute
+                    .split_once(']')
+                    .map_or("", |(_, rest)| rest)
+                    .trim_start();
+            }
+            let code = code
+                .strip_prefix("pub(crate) ")
+                .or_else(|| code.strip_prefix("pub "))
+                .unwrap_or(code);
+            code == format!("mod {module};")
+        });
+        if !declared {
+            findings.push(Finding {
+                path: path.clone(),
+                line: 0,
+                what: format!("a test that never runs, as {main} does not declare `mod {module};`"),
+            });
         }
     }
 }

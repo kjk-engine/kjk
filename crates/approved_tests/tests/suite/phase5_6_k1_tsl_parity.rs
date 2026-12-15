@@ -7,7 +7,7 @@
 //! table-driven d20/feat/form/BBD/sneak/APR/autopause checks) and live
 //! `SimWorld` / Classic HUD integration tests.
 
-mod classic_mock;
+use crate::classic_mock;
 
 use classic_mock::*;
 
