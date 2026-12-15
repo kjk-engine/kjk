@@ -1,0 +1,248 @@
+// Rock walls: the rock wall's surface, and the micro-shadow of its cracks. It
+// is split out of the main surface shader, `odyssey.wesl`, which imports it.
+
+import kjk::odyssey_bindings::{LUMA};
+@if(GROUND_LAYERS) import kjk::odyssey_ground::{
+    GroundPixel, ground, ground_surface_sampler, ground_surfaces, ground_surfaces_pbr,
+    ground_value_noise, ground_wander
+};
+import kjk::odyssey_micro_shadow::{surface_open};
+
+@if(GROUND_LAYERS) {
+// A rock wall's shading normal in Bevy space (`wall_surface`).
+var<private> wall_hit_normal: vec3<f32>;
+// A rock wall's surface at `world` (`surface_walls.rs`): the rock's
+// picture (the first surface) projected along the world's three axes, each
+// seen straight on, so the face's own UVs never stretch it. The projections
+// part by the face's slope, sharpened by `wall.y`, and where two meet the
+// one whose rock stands higher wins (`wall.z`). A second, large picture
+// (`wall_macro`), many metres to a repeat, lays the cliff's big joints,
+// ledges and stains over the rock: its light and dark scale the colour and
+// its tilt adds to the normal.
+// The floor's soil, linear: the mean of the 402dxn ground's soil picture.
+// The foot of a rock wall blends into it (`wall_surface`).
+const WALL_FOOT_SOIL: vec3<f32> = vec3<f32>(0.0185, 0.0131, 0.0055);
+
+// `contact` is how far the pixel stands from the floor, from 0 on it to 1 at
+// twice the height of the pile of soil at the wall's foot, which ends at 0.5
+// (`wall_shape::tangents`), 1 on a wall that does not
+// carry it.
+fn wall_surface(world: vec3<f32>, bias: f32, face: vec3<f32>, eye: vec3<f32>, contact: f32) -> GroundPixel {
+    let sharp = exp2(bias);
+    let dx = dpdx(world) * sharp;
+    let dy = dpdy(world) * sharp;
+    let s = select(vec3<f32>(-1.0), vec3<f32>(1.0), face >= vec3<f32>(0.0));
+    let slope = pow(abs(face), vec3<f32>(ground.wall.y));
+    let rock = wall_layer(world, dx, dy, s, slope, 0, ground.tiles.x, ground.wall_macro.w, ground.wall.w, 7.0);
+    var out = GroundPixel(rock.colour, vec2<f32>(0.0), rock.roughness, rock.occlusion);
+    var bent = rock.bent;
+    // The rock's hollows see less of the sky.
+    out.occlusion *= mix(0.5, 1.0, rock.height);
+    var height = rock.height;
+    if ground.wall_macro.x > 0.5 {
+        let big = wall_layer(world, dx, dy, s, slope, 1, ground.tiles.y, 1.0, 0.1 * ground.wall.w, 2.0);
+        out.colour *= mix(vec3<f32>(1.0), 2.0 * big.colour, ground.wall_macro.y);
+        out.occlusion *= mix(1.0, big.occlusion, ground.wall_macro.y);
+        bent += big.bent * ground.wall_macro.z;
+        height = mix(height, big.height, 0.4);
+    }
+    // The pile of soil at the foot of the wall is soil all over; above it
+    // the soil thins out on the rock along a ragged line, highest in the
+    // rock's hollows. The soil does not show the rock's cracks and layers.
+    let ragged = ground_wander(world.xz * 2.3 + vec2<f32>(world.y * 1.7, 5.3)) - 0.5;
+    let foot = 1.0 - smoothstep(0.45, 0.75, contact - 0.2 * ragged - 0.15 * (0.5 - height));
+    // The floor's own soil picture when the rock has it (its surface plus
+    // one in `look.w`, its repeat in `tiles.w`), else its mean colour.
+    var soil = WallLayer(WALL_FOOT_SOIL, 0.85, 1.0, 0.5, vec3<f32>(0.0));
+    if ground.look.w > 0.5 {
+        soil = wall_layer(world, dx, dy, s, slope, i32(ground.look.w) - 1, ground.tiles.w, 1.0, 1.0, 5.0);
+    }
+    let shaded = normalize(face + mix(bent, soil.bent, foot));
+    // Water: the whole rock is a little wet, and much wetter in streaks
+    // where rain runs down the steep faces. Wet rock is darker and
+    // glossier, and its hollows are the wettest.
+    let streak = wall_streaks(world, face) * (1.0 - smoothstep(0.5, 0.85, abs(face.y)));
+    let wet = clamp(ground.wall_wet.x + ground.wall_wet.y * streak, 0.0, 1.0) * mix(1.0, 0.7, height);
+    out.colour *= 1.0 - 0.4 * wet;
+    out.colour = mix(vec3<f32>(dot(out.colour, LUMA)), out.colour, 1.0 + 0.2 * wet);
+    // Not a mirror: a film of water on rough stone still scatters the sky.
+    out.roughness = mix(out.roughness, mix(0.3, 0.16, streak), wet);
+    // The foot of the wall: soil, mud and moss creep up the rock from the
+    // floor, highest in its hollows, along a ragged line, so the floor runs
+    // into the rock instead of stopping at a straight seam.
+    out.colour = mix(out.colour, soil.colour, foot);
+    out.roughness = mix(out.roughness, soil.roughness, foot);
+    out.occlusion *= mix(1.0, 0.8, foot);
+    // Soil up the wall: it gathers on the faces that look up, in clumps,
+    // more in the hollows than on the bumps, and rain leaves faint stains
+    // of it in its streaks. Moss grows on it.
+    let ledge = smoothstep(0.3, 0.7, shaded.y) * mix(0.5, 1.0, 1.0 - height);
+    let patches = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.1 + vec2<f32>(world.y * 0.6, 8.7)));
+    let dirt = clamp(ledge * patches + 0.25 * streak * patches, 0.0, 1.0);
+    out.colour = mix(out.colour, soil.colour, 0.85 * dirt);
+    out.roughness = mix(out.roughness, soil.roughness, dirt);
+    // Moss on ledges and on faces that look up, in clumps a few metres
+    // across, filling the rock's hollows before it covers its bumps.
+    var normal = shaded;
+    if ground.wall_wet.z > 0.0 {
+        // Moss holds where the rock looks up, down to its small ledges on
+        // steep faces, never under an overhang, and best in its hollows.
+        let up = smoothstep(0.25, 0.6, shaded.y) * smoothstep(-0.25, 0.2, face.y) * mix(1.0, 0.4, height);
+        let clumps = smoothstep(0.35, 0.65, ground_wander(world.xz * 1.8 + vec2<f32>(world.y * 0.7, 3.1)));
+        let moss = wall_layer(world, dx, dy, s, slope, i32(ground.wall_wet.w), ground.tiles.z, 1.0, 1.0, 5.0);
+        let want = ground.wall_wet.z * (up * clumps + 0.3 * foot * clumps + 0.2 * dirt);
+        let share = smoothstep(0.35, 0.6, want + 0.35 * (moss.height - height));
+        out.colour = mix(out.colour, moss.colour, share);
+        out.roughness = mix(out.roughness, moss.roughness, share);
+        out.occlusion = mix(out.occlusion, moss.occlusion, share);
+        let moss_normal = normalize(face + moss.bent);
+        normal = normalize(mix(shaded, moss_normal, share));
+    }
+    // Seen edge on, the rock's bumps hide its cracks, so the cracks'
+    // occlusion fades as the view grazes the wall (Naughty Dog, SIGGRAPH
+    // 2016). A third of it stays, because KOTOR's camera sees corridor walls
+    // at grazing angles most of the time.
+    let graze = smoothstep(0.0, 0.45, abs(dot(eye, face)));
+    out.occlusion = mix(1.0, out.occlusion, mix(0.35, 1.0, graze));
+    let cracks = out.occlusion;
+    // In a canyon the sky is overhead: a bump tilted up sees more of it
+    // than one tilted down, so the relief reads under soft light from every
+    // side, where the normal map alone shows little.
+    out.occlusion *= mix(0.4, 1.0, smoothstep(-0.7, 0.7, normal.y));
+    wall_hit_normal = normal;
+    // What the rock mirrors: a crack sees little of the sky (Lagarde and
+    // de Rousiers 2014), and a reflection that points into the wall sees
+    // none (the horizon fade of Filament).
+    let ndotv = max(dot(normal, eye), 0.0);
+    let ao = clamp(out.occlusion, 0.1, 1.0);
+    var spec_open = clamp(pow(ndotv + ao, exp2(-16.0 * out.roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    let horizon = min(1.0 + dot(reflect(-eye, normal), face), 1.0);
+    spec_open *= horizon * horizon;
+    surface_open = vec3<f32>(cracks, ao, spec_open);
+    // Over tens of metres the colour and the roughness wander, so the
+    // repeats do not line up far away.
+    let flat = vec2<f32>(world.x + 0.6 * world.y, -world.z + 0.8 * world.y);
+    let wander = ground_wander(flat) * 2.0 - 1.0;
+    let drift = ground_wander(flat * 0.61 + vec2<f32>(17.3, 5.1)) * 2.0 - 1.0;
+    out.colour *= 1.0 + ground.look.z * wander;
+    out.colour *= vec3<f32>(1.0 + 0.5 * ground.look.z * drift, 1.0, 1.0 - 0.5 * ground.look.z * drift);
+    out.roughness = clamp(out.roughness + 0.4 * ground.look.z * wander, 0.05, 1.0);
+    return out;
+}
+// How much rain runs down a steep face at `world`, from 0 to 1: thin
+// streaks a metre or two apart and many metres long, projected along X and
+// Z by the face's slope.
+fn wall_streaks(world: vec3<f32>, face: vec3<f32>) -> f32 {
+    let along_x = ground_value_noise(vec2<f32>(world.z * 1.3, world.y * 0.09 + world.z * 0.05));
+    let along_z = ground_value_noise(vec2<f32>(world.x * 1.3, world.y * 0.09 + world.x * 0.05) + vec2<f32>(7.3, 1.7));
+    let w = abs(face.x) / max(abs(face.x) + abs(face.z), 1.0e-4);
+    let n = mix(along_z, along_x, w);
+    let fade = ground_value_noise(vec2<f32>((world.x + world.z) * 0.2, world.y * 0.15) + vec2<f32>(2.1, 9.4));
+    return smoothstep(0.6, 0.85, n) * smoothstep(0.3, 0.7, fade);
+}
+// One picture of a rock wall projected along the three axes: its colour,
+// roughness, occlusion, height, and its normal map's tilt in Bevy space.
+struct WallLayer {
+    colour: vec3<f32>,
+    roughness: f32,
+    occlusion: f32,
+    height: f32,
+    bent: vec3<f32>,
+}
+// Picture `layer` at `tile` repeats a metre, projected along the world's
+// three axes with weights `slope`, each projection hex tiled with hexagons
+// `hex` repeats across that turn up to `turn` of a full turn. Each
+// projection's UVs are turned so its normal map points the way the face
+// does.
+fn wall_layer(world: vec3<f32>, wdx: vec3<f32>, wdy: vec3<f32>, s: vec3<f32>, slope: vec3<f32>, layer: i32, tile: f32, hex: f32, turn: f32, contrast: f32) -> WallLayer {
+    let p = world * tile;
+    let dx = wdx * tile;
+    let dy = wdy * tile;
+    let tx = wall_hex(vec2<f32>(-s.x * p.z, -p.y), vec2<f32>(-s.x * dx.z, -dx.y), vec2<f32>(-s.x * dy.z, -dy.y), layer, hex, turn, contrast);
+    let ty = wall_hex(vec2<f32>(p.x, s.y * p.z) + vec2<f32>(0.37, 0.71), vec2<f32>(dx.x, s.y * dx.z), vec2<f32>(dy.x, s.y * dy.z), layer, hex, turn, contrast);
+    let tz = wall_hex(vec2<f32>(s.z * p.x, -p.y) + vec2<f32>(0.53, 0.19), vec2<f32>(s.z * dx.x, -dx.y), vec2<f32>(s.z * dy.x, -dy.y), layer, hex, turn, contrast);
+    var w = slope * exp2(ground.wall.z * vec3<f32>(tx.colour.a, ty.colour.a, tz.colour.a));
+    w /= max(w.x + w.y + w.z, 1.0e-5);
+    var out: WallLayer;
+    out.colour = tx.colour.rgb * w.x + ty.colour.rgb * w.y + tz.colour.rgb * w.z;
+    out.roughness = tx.pbr.b * w.x + ty.pbr.b * w.y + tz.pbr.b * w.z;
+    out.occlusion = tx.pbr.a * w.x + ty.pbr.a * w.y + tz.pbr.a * w.z;
+    out.height = tx.colour.a * w.x + ty.colour.a * w.y + tz.colour.a * w.z;
+    let nx = wall_tangent_normal(tx.pbr);
+    let ny = wall_tangent_normal(ty.pbr);
+    let nz = wall_tangent_normal(tz.pbr);
+    let bent_x = vec3<f32>(0.0, nx.y, -s.x * nx.x);
+    let bent_y = vec3<f32>(ny.x, 0.0, -s.y * ny.y);
+    let bent_z = vec3<f32>(s.z * nz.x, nz.y, 0.0);
+    out.bent = bent_x * w.x + bent_y * w.y + bent_z * w.z;
+    return out;
+}
+// A rock picture's colour and pbr texels at one place.
+struct WallTexel {
+    colour: vec4<f32>,
+    pbr: vec4<f32>,
+}
+// Picture `layer` at `uv` with hex tiling (Mikkelsen, "Practical Real-Time
+// Hex-Tiling", JCGT 2022), so its repeats do not line up: the picture is
+// cut into hexagons `hex` repeats apart, each shifted and turned by its own
+// random amount (up to `turn` of a full turn), and where hexagons meet, the
+// rock standing higher wins, sharply as `contrast` is high (7 for a
+// rock's grain, 2 for a large picture whose features would show the
+// hexagons' straight edges). The normal map's tilt is turned back with its
+// hexagon. `turn` under 0 samples the picture plainly.
+fn wall_hex(uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>, layer: i32, hex: f32, turn: f32, contrast: f32) -> WallTexel {
+    if turn < 0.0 {
+        return WallTexel(
+            textureSampleGrad(ground_surfaces, ground_surface_sampler, uv, layer, ddx, ddy),
+            textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, uv, layer, ddx, ddy));
+    }
+    let k = 1.0 / max(hex, 0.05);
+    let g = uv * k;
+    let skewed = vec2<f32>(g.x, -0.57735027 * g.x + 1.15470054 * g.y);
+    let base = floor(skewed);
+    var f = vec3<f32>(fract(skewed), 0.0);
+    f.z = 1.0 - f.x - f.y;
+    let s = step(0.0, -f.z);
+    let s2 = 2.0 * s - 1.0;
+    let bary = vec3<f32>(-f.z * s2, s - f.y * s2, s - f.x * s2);
+    let verts = array<vec2<f32>, 3>(base + vec2<f32>(s, s), base + vec2<f32>(s, 1.0 - s), base + vec2<f32>(1.0 - s, s));
+    var colours: array<vec4<f32>, 3>;
+    var pbrs: array<vec4<f32>, 3>;
+    var heights = vec3<f32>(0.0);
+    for (var i = 0; i < 3; i++) {
+        let v = verts[i];
+        let centre = vec2<f32>(v.x, 0.5 * v.x + 0.8660254 * v.y) / k;
+        var angle = abs(v.x * v.y) + abs(v.x + v.y) + 3.14159265;
+        angle = angle - 6.2831853 * floor(angle / 6.2831853);
+        if angle > 3.14159265 {
+            angle -= 6.2831853;
+        }
+        angle *= turn;
+        let cs = cos(angle);
+        let sn = sin(angle);
+        let shift = fract(sin(vec2<f32>(dot(v, vec2<f32>(127.1, 311.7)), dot(v, vec2<f32>(269.5, 183.3)))) * 43758.5453);
+        let q = uv - centre;
+        let st = vec2<f32>(q.x * cs + q.y * sn, -q.x * sn + q.y * cs) + centre + shift;
+        let dx1 = vec2<f32>(ddx.x * cs + ddx.y * sn, -ddx.x * sn + ddx.y * cs);
+        let dy1 = vec2<f32>(ddy.x * cs + ddy.y * sn, -ddy.x * sn + ddy.y * cs);
+        colours[i] = textureSampleGrad(ground_surfaces, ground_surface_sampler, st, layer, dx1, dy1);
+        var p = textureSampleGrad(ground_surfaces_pbr, ground_surface_sampler, st, layer, dx1, dy1);
+        let n = p.rg * 2.0 - 1.0;
+        p = vec4<f32>(vec2<f32>(cs * n.x - sn * n.y, sn * n.x + cs * n.y) * 0.5 + 0.5, p.ba);
+        pbrs[i] = p;
+        heights[i] = colours[i].a;
+    }
+    var w = bary * mix(vec3<f32>(1.0), heights, 0.9 * contrast / 7.0);
+    w = pow(max(w, vec3<f32>(0.0)), vec3<f32>(contrast));
+    w /= max(w.x + w.y + w.z, 1.0e-6);
+    return WallTexel(
+        colours[0] * w.x + colours[1] * w.y + colours[2] * w.z,
+        pbrs[0] * w.x + pbrs[1] * w.y + pbrs[2] * w.z);
+}
+// A normal map's texel (X and Y, OpenGL, in RG) as a normal in its
+// picture's own frame: X along U, Y up the picture, Z out of it.
+fn wall_tangent_normal(pbr: vec4<f32>) -> vec3<f32> {
+    let xy = pbr.rg * 2.0 - 1.0;
+    return vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
+}
+}
