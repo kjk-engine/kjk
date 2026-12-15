@@ -1117,6 +1117,7 @@ impl Plugin for OdysseyMaterialPlugin {
     fn build(&self, app: &mut App) {
         load_internal_asset!(app, LIGHTING, "lighting.wesl", crate::shader_checks::wesl);
         load_internal_asset!(app, SHADER, "odyssey.wesl", crate::shader_checks::wesl);
+        crate::shader_checks::load_odyssey_modules(app);
         load_internal_asset!(
             app,
             PARTICLES_SHADER,
@@ -4170,7 +4171,7 @@ fn prepass_reads_as_main() -> Result<String, String> {
             })
             .collect()
     }
-    let main = reads(crate::shader_checks::listed_source("odyssey.wesl"));
+    let main = reads(crate::shader_checks::odyssey_source());
     let prepass = reads(crate::shader_checks::listed_source("odyssey_prepass.wesl"));
     sim::probe::check(
         !prepass.is_empty() && prepass.iter().all(|read| main.contains(read)),
