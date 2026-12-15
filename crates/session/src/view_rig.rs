@@ -858,8 +858,6 @@ pub struct SelectionMemory {
     down_since: Option<u64>,
     /// When the party last saw a hostile creature.
     creature_seen: Option<u64>,
-    /// When the party last saw a hostile object that is not a creature.
-    object_seen: Option<u64>,
     /// In KOTOR 2, when sustained direct movement out of combat began.
     moving_since: Option<u64>,
 }
@@ -956,8 +954,9 @@ pub struct SelectionFrame<'a> {
 ///   goes out of sight.
 /// - In combat, a selected creature that dies stays selected for
 ///   `SELECT_DEAD_HOLD_MS` while another hostile creature is in `near`.
-/// - When a hostile comes into sight and the party has seen none for
-///   `SELECT_SIGHTED_QUIET_MS`, that hostile is selected.
+/// - When a hostile creature comes into sight and the party has seen none
+///   for `SELECT_SIGHTED_QUIET_MS`, that creature is selected. Hostile
+///   placeables are not auto-selected by sighting.
 /// - When a new target is needed in combat, and a hostile creature is near,
 ///   the nearest hostile in sight in the cone is taken. If there is none,
 ///   any hostile in sight is taken. If there is none either, the nearest
@@ -1005,18 +1004,12 @@ fn choose(
     } else {
         memory.down_since = None;
     }
-    let first_seen = |creature: bool| {
-        all.iter()
-            .find(|n| n.hostile && n.creature == creature && visible(n.id))
-            .map(|n| n.id)
-    };
     let quiet = |seen: Option<u64>| seen.is_none_or(|at| since(at) >= SELECT_SIGHTED_QUIET_MS);
-    let seen_creature = first_seen(true);
-    let seen_object = first_seen(false);
-    let sighted = seen_creature
-        .filter(|_| quiet(memory.creature_seen))
-        .or(seen_object.filter(|_| quiet(memory.object_seen)));
-    if let Some(id) = sighted {
+    let seen_creature = all
+        .iter()
+        .find(|n| n.hostile && n.creature && visible(n.id))
+        .map(|n| n.id);
+    if let Some(id) = seen_creature.filter(|_| quiet(memory.creature_seen)) {
         current = Some(id);
         found = true;
         memory.lost_since = None;
@@ -1024,9 +1017,6 @@ fn choose(
     }
     if seen_creature.is_some() {
         memory.creature_seen = Some(now_ms);
-    }
-    if seen_object.is_some() {
-        memory.object_seen = Some(now_ms);
     }
     if let (true, Some(id)) = (found, current) {
         if visible(id) {

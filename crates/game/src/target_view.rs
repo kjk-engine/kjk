@@ -2334,7 +2334,17 @@ fn target(
     // the view still picks what it did then.
     let mut natural = None;
     let mut object = match walking.or(reviving) {
-        Some(object) => Some(object),
+        Some(object) => {
+            if view_cursor_active
+                && let Some(id) = sim::target::entity(snapshot, object).map(|e| e.id.0)
+            {
+                selection.chosen = Some(id);
+                if let Some(ct) = classic_target.as_deref_mut() {
+                    ct.entity_id = Some(id);
+                }
+            }
+            Some(object)
+        }
         None if view_cursor_active => picked,
         None => {
             natural = targeted.hold.update(picked, now);
@@ -2560,7 +2570,8 @@ fn target(
     if default_action && let Some(heard) = heard.as_deref_mut() {
         heard.0.push(ui::intent::GuiSound::ActionMenuUse);
     }
-    let default_action = default_action && !(hostile && kind == ObjectKind::Creature);
+    let default_action = default_action
+        && !(hostile && matches!(kind, ObjectKind::Creature | ObjectKind::Placeable));
     // The choices the block's columns list, by their place in `choices`.
     // In the Classic mode a non-hostile object lists only KOTOR's target
     // actions (`classic_menu`), and Bash stands in the first column, as in

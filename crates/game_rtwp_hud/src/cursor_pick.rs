@@ -387,7 +387,7 @@ pub fn hostile(pick: &WorldPickResult) -> bool {
 /// Whether the pick hit a marked hostile object (a hostile character or a
 /// hostile placeable). Doors, containers, friendly characters, and mines are
 /// never marked.
-fn marked_hostile(pick: &WorldPickResult) -> bool {
+pub fn marked_hostile(pick: &WorldPickResult) -> bool {
     matches!(pick.hit_kind, pick_kind::ACTOR | pick_kind::PLACEABLE)
         && pick.flags & pick_flags::HOSTILE != 0
 }

@@ -2802,7 +2802,7 @@ fn exec_set_nav_goal(
     {
         return;
     }
-    let mut is_door_object = false;
+    let mut has_action_point = false;
     let mut is_object_target = false;
     let point = if c.flags & nav_flags::USE_TARGET_ENTITY != 0 && c.target != NO_ID {
         if let Some(&tgt_ent) = actors.get(&c.target) {
@@ -2810,7 +2810,8 @@ fn exec_set_nav_goal(
                 p.0.origin
             } else if let Some(facts) = world.get::<Object>(tgt_ent).and_then(|o| o.facts.clone()) {
                 is_object_target = true;
-                is_door_object = facts.kind == crate::module::ObjectKind::Door;
+                has_action_point =
+                    facts.kind == crate::module::ObjectKind::Door || !facts.use_points.is_empty();
                 let att_pos_m = world
                     .get::<Player>(actor_ent)
                     .map_or([0.0; 3], |p| math::scale(p.0.origin, UNIT));
@@ -2833,9 +2834,9 @@ fn exec_set_nav_goal(
     } else {
         1.5
     };
-    // For melee approaches to a door's walkable action point, stop near the
-    // action point rather than a full melee reach away from it.
-    if is_door_object && range_m <= 2.5 {
+    // For melee approaches to a door's or placeable's walkable action point,
+    // stop near the action point rather than a full melee reach away from it.
+    if has_action_point && range_m <= 2.5 {
         range_m = range_m.min(0.8);
     }
     let range = range_m / UNIT;

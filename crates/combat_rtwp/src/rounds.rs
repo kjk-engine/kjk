@@ -1005,6 +1005,10 @@ fn start_round(
                     .is_some_and(|s| s.life == 0 || (is_revitalize && s.life == 2));
                 if !target_valid {
                     st.pop();
+                    if st.has(flags::NAV) {
+                        cmd::stop(host, id);
+                        st.set(flags::NAV | flags::MOVED, false);
+                    }
                     if slot.flags & slot_flags::SCRIPT != 0 {
                         ai_bridge::failed(host, id, slot.kind, slot.target);
                     }
@@ -1139,6 +1143,10 @@ fn attack_round(
     };
     if !valid_attack_target(host, id, target) {
         st.pop();
+        if st.has(flags::NAV) {
+            cmd::stop(host, id);
+            st.set(flags::NAV | flags::MOVED, false);
+        }
         if slot.flags & slot_flags::SCRIPT != 0 {
             ai_bridge::failed(host, id, slot.kind, slot.target);
         }
@@ -1155,11 +1163,25 @@ fn attack_round(
         return;
     };
     let object_target = foe.actor_flags & actor_flags::OBJECT_TARGET != 0;
+    let object_melee = object_target && !d20::wields_ranged(&my_sheet);
     // Out of reach or out of sight: Force Jump if eligible (`10..=25 m` LOS,
     // regular ActionAttack, lightsaber, Force Jump feat), otherwise run to
     // the target first.
     let dist_cm = host.distance_cm(id, target).unwrap_or(i32::MAX);
-    let reach_cm = (me.main_range_m * 100.0) as i32 + 25;
+    let reach_cm = if object_melee {
+        // Melee attacks on doors and placeables follow KOTOR's use range rules.
+        // An approaching attacker walks within actor radius plus 0.75 m of the
+        // action point, while a standing attacker may swing up to 0.5 m farther.
+        let desired_m = (me.personal_space_m + foe.personal_space_m).max(0.75);
+        let limit_m = if st.has(flags::NAV) {
+            desired_m
+        } else {
+            desired_m + 0.5
+        };
+        (limit_m * 100.0) as i32
+    } else {
+        (me.main_range_m * 100.0) as i32 + 25
+    };
     let has_los = host.los(id, target);
     if dist_cm > reach_cm || !has_los {
         if !st.has(flags::NAV) {
@@ -1185,7 +1207,11 @@ fn attack_round(
                 // for a blaster, whose reach is longer than the distance,
                 // and the character would stand still forever.
                 let range = if has_los {
-                    (me.main_range_m * 0.9).max(0.5)
+                    if object_melee {
+                        (me.personal_space_m + foe.personal_space_m).clamp(0.5, 0.8)
+                    } else {
+                        (me.main_range_m * 0.9).max(0.5)
+                    }
                 } else {
                     host.rules().out_of_sight_chase_m
                 };
