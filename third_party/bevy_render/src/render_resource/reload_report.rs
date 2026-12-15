@@ -37,22 +37,6 @@ struct Costs {
     longest: Mutex<String>,
 }
 
-/// Whether a pipeline created again after a reload is created off the
-/// render thread on macOS (`compile_reloads_off_thread`).
-static OFF_THREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Makes every pipeline that a shader reload creates again, and that keeps
-/// drawing its last one meanwhile, be created on a worker thread on macOS,
-/// as on other systems. Off by default: kjk turns it on when it reads its
-/// shaders from disk. Pipelines that are new are created as before.
-pub fn compile_reloads_off_thread(on: bool) {
-    OFF_THREAD.store(on, Ordering::Relaxed);
-}
-
-pub(crate) fn reloads_off_thread() -> bool {
-    OFF_THREAD.load(Ordering::Relaxed)
-}
-
 /// Where a reload is, as `Reload::follow` says each frame.
 pub(crate) enum Step {
     /// Its pipelines are not all ready, or there is no reload.
