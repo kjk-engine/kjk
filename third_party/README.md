@@ -126,6 +126,57 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    on for Metal and for Vulkan on Linux, where it adds a pre-pass to every
    render pass. On Metal that pre-pass also gives each render pass a Metal
    command buffer of its own (see the wgpu-core entry below).
+5. `bevy_render/src/texture/gpu_image.rs`: an image that is replaced by one
+   with the same texture descriptor keeps its texture, and its new data is
+   written into every mip level and layer, in the image's data order, as
+   wgpu's `create_texture_with_data` writes a new texture. Upstream wrote
+   all the data into mip level 0 as if the image had no mipmaps and no
+   layers. An array with mipmaps then had its second layer filled with the
+   first layer's mipmaps. The in-place texture changes of look work
+   replace images this way.
+6. `bevy_render/src/render_resource/reload_report.rs` (new), with calls in
+   `pipeline_cache.rs`: one log line, under the target `shader_reload`,
+   for every shader that is replaced while pipelines use it. The line
+   gives how many pipelines were queued again and when they were all
+   ready, how long after the file was written the program noticed it
+   (`note_shader_file`, which kjk's `shader_checks` calls), the time of
+   the WESL links, of naga's modules and of the driver's pipeline
+   creation, and the frame that first drew them. On macOS the driver's
+   time holds naga's Metal output, Metal's library compile and Metal's
+   pipeline state together, because wgpu-hal times none of them apart.
+7. `bevy_render/src/render_resource/pipeline_cache.rs`: a shader reload
+   that never stops the frames or the program.
+   - A pipeline that a reload queues again keeps its last pipeline
+     (`CachedPipeline::kept`), and the getters return that one, so the
+     old look draws while the new one is created. When every pipeline of
+     the reload is ready, they all change in the same frame. A pipeline
+     whose new version fails keeps its last one, and its error is logged.
+   - Each pipeline is created inside a validation error scope
+     (`created`). A pipeline the driver refuses, such as one whose binding
+     is not in its layout, is an error of that pipeline instead of one that
+     stops the program. kjk turns on wgpu's `std` feature, which makes the
+     error scopes per thread, so pipelines on several threads each have
+     their own.
+   - On macOS, Bevy creates every pipeline on the render thread, inside
+     one frame. A pipeline that keeps its last one is now created on a
+     worker thread when `compile_reloads_off_thread` is on, which kjk does
+     when it reads its shaders from disk. New pipelines are created as
+     before, so the start and kjk's warm-up do not change.
+8. `bevy_shader/src/shader_cache.rs` and `bevy_shader/src/declarations.rs`
+   (new): a shader edit queues again only the pipelines whose variant used
+   a declaration that changed. Each linked WESL variant keeps the names of
+   the declarations it used from each module (WESL's
+   `CompileResult::used_items`), and the cache keeps which pipelines use
+   each variant. When a WESL shader is replaced, its old and new sources
+   are compared declaration by declaration, as wgsl_parse prints them, so
+   an edit of a comment or of spacing changes nothing. A variant that used
+   none of the changed declarations keeps its module, and its pipelines
+   keep drawing. Upstream dropped every variant of the shader and of every
+   shader that imports it. Every variant is still dropped when the edit
+   touches the imports, the directives or a `const_assert`, or adds a
+   declaration under a name that an old declaration mentions.
+   `ShaderCache::record_pipeline` takes the variant's shader defs, and
+   `bevy_shader` depends on `wgsl-parse`, which WESL already uses.
 
 The `shader_cache` patch and the `pipeline_cache` patch's
 `set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
@@ -136,7 +187,10 @@ every Bevy upgrade for as long as `detail_normals` and the traces use them.
 The `view/window/frame_gen.rs` seam is maintained as a small isolated
 submodule across Bevy upgrades.
 The `settings.rs` patch can be removed once upstream Bevy keeps the flag
-only where DX12 can run.
+only where DX12 can run. The `gpu_image.rs` patch can be removed once
+upstream Bevy writes every mip level and layer of a replaced image. The
+reload report and the declaration-level invalidation have no upstream
+counterpart and are carried as they are.
 
 ## wgpu-core 30.0.1
 

@@ -8,7 +8,10 @@ use bevy_ecs::system::{lifetimeless::SRes, SystemParamItem};
 use bevy_image::{Image, ImageSampler};
 use bevy_log::warn;
 use bevy_math::{AspectRatio, UVec2};
-use wgpu::{Extent3d, TexelCopyBufferLayout, TextureFormat, TextureUsages};
+use wgpu::{
+    util::TextureDataOrder, Extent3d, Origin3d, TexelCopyBufferLayout, TexelCopyTextureInfo,
+    TextureAspect, TextureDimension, TextureFormat, TextureUsages,
+};
 use wgpu_types::{TextureDescriptor, TextureViewDescriptor};
 
 /// The GPU-representation of an [`Image`].
@@ -77,19 +80,13 @@ impl RenderAsset for GpuImage {
             && let Some(block_bytes) = image.texture_descriptor.format.block_copy_size(None)
         {
             if let Some(ref data) = image.data {
-                let (block_width, block_height) =
-                    image.texture_descriptor.format.block_dimensions();
-
-                // queue copy
-                render_queue.write_texture(
-                    prev.texture.as_image_copy(),
+                write_every_level(
+                    render_queue,
+                    &prev.texture,
+                    &image.texture_descriptor,
+                    image.data_order,
+                    block_bytes,
                     data,
-                    TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(image.width() / block_width * block_bytes),
-                        rows_per_image: Some(image.height() / block_height),
-                    },
-                    image.texture_descriptor.size,
                 );
             }
 
@@ -177,6 +174,71 @@ impl RenderAsset for GpuImage {
             texture_view_descriptor: image.texture_view_descriptor,
             had_data,
         })
+    }
+}
+
+/// Writes `data` into every mip level and layer of `texture`, in the order
+/// `order` gives, as wgpu's `create_texture_with_data` does for a new
+/// texture. A replaced image with mipmaps or layers was written whole into
+/// mip level 0 as if it had neither, so its second layer took the first
+/// layer's mipmaps.
+fn write_every_level(
+    queue: &RenderQueue,
+    texture: &Texture,
+    desc: &TextureDescriptor<Option<&'static str>, &'static [TextureFormat]>,
+    order: TextureDataOrder,
+    block_bytes: u32,
+    data: &[u8],
+) {
+    let (block_width, block_height) = desc.format.block_dimensions();
+    let layers = desc.array_layer_count();
+    let (outer, inner) = match order {
+        TextureDataOrder::LayerMajor => (layers, desc.mip_level_count),
+        TextureDataOrder::MipMajor => (desc.mip_level_count, layers),
+    };
+    let mut offset = 0usize;
+    for o in 0..outer {
+        for i in 0..inner {
+            let (layer, mip) = match order {
+                TextureDataOrder::LayerMajor => (o, i),
+                TextureDataOrder::MipMajor => (i, o),
+            };
+            let Some(mut mip_size) = desc.mip_level_size(mip) else {
+                return;
+            };
+            if desc.dimension != TextureDimension::D3 {
+                mip_size.depth_or_array_layers = 1;
+            }
+            let physical = mip_size.physical_size(desc.format);
+            let width_blocks = physical.width / block_width;
+            let height_blocks = physical.height / block_height;
+            let bytes_per_row = width_blocks * block_bytes;
+            let size = (bytes_per_row * height_blocks * mip_size.depth_or_array_layers) as usize;
+            let Some(part) = data.get(offset..offset + size) else {
+                warn!("an image's data is shorter than its mip levels and layers");
+                return;
+            };
+            queue.write_texture(
+                TexelCopyTextureInfo {
+                    texture,
+                    mip_level: mip,
+                    origin: Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer,
+                    },
+                    aspect: TextureAspect::All,
+                },
+                part,
+                TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(height_blocks),
+                },
+                physical,
+            );
+            offset += size;
+        }
     }
 }
 

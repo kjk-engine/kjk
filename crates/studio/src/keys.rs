@@ -40,6 +40,7 @@ pub(crate) enum Action {
     ShowCollision,
     ShowNav,
     ShowLights,
+    Viewer,
     Play,
     PlayHere,
     Walk,
@@ -203,6 +204,13 @@ pub(crate) const ACTIONS: &[About] = &[
         does: "Toggle collision overlay",
         place: Place::View,
         defaults: &["Alt+C", "F2"],
+    },
+    About {
+        action: Action::Viewer,
+        name: "viewer",
+        does: "Toggle viewer mode: only the view, with no panels",
+        place: Place::View,
+        defaults: &["F11"],
     },
     About {
         action: Action::ShowNav,

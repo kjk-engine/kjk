@@ -879,17 +879,21 @@ fn panels(
     };
     let elsewhere = taken(ui);
     ui.in_mode = ui.drawing.is_some() || ui.spawning.is_some() || ui.placing_link.is_some();
-    toolbar(&mut root, state, ui);
-    crate::workspace::problems_panel(&mut root, state, ui);
-    crate::workspace::active(ui.workspace).show(
-        &mut root,
-        &ctx,
-        state,
-        ui,
-        &cameras,
-        &mut camera_request,
-        looking,
-    );
+    if state.viewer {
+        crate::viewport::bare(&mut root, state, ui);
+    } else {
+        toolbar(&mut root, state, ui);
+        crate::workspace::problems_panel(&mut root, state, ui);
+        crate::workspace::active(ui.workspace).show(
+            &mut root,
+            &ctx,
+            state,
+            ui,
+            &cameras,
+            &mut camera_request,
+            looking,
+        );
+    }
     crate::workspace::picker_overlay(&ctx, state, ui);
     crate::file::dialogs(&ctx, state, &mut ui.file);
     recovery_window(&ctx, state);
@@ -1063,6 +1067,7 @@ pub(crate) fn shortcuts(
                 state.show_nav = !state.show_nav;
                 &[]
             }
+            Action::Viewer => &["viewer", "toggle"],
             Action::ShowLights => {
                 state.show_lights = !state.show_lights;
                 &[]

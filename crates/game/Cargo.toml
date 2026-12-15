@@ -35,6 +35,7 @@ asset_odyssey.workspace = true
 asset_ja.workspace = true
 map_build.workspace = true
 blake3.workspace = true
+notify.workspace = true
 commands.workspace = true
 console.workspace = true
 golden.workspace = true
@@ -56,7 +57,9 @@ serde_json.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The rooms' occlusion queries (`room_queries`) need wgpu's query set,
 # which Bevy does not re-export. This is the version Bevy itself uses.
-wgpu = { version = "30", default-features = false }
+# `std`: wgpu's error scopes are per thread, so pipelines created on several
+# threads can each sit in one (bevy_render's `pipeline_cache`).
+wgpu = { version = "30", default-features = false, features = ["std"] }
 # The perf server's timer of every pass (`perf_server`) opens and closes
 # a frame's queries in the vendored wgpu-core (`third_party/wgpu-core`).
 wgpu-core = { version = "30.0.1", default-features = false }

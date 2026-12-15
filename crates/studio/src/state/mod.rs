@@ -293,6 +293,7 @@ type DrawWanted = (
     bool,
     (kjk_game::fitted_lights::Mode, Option<PathBuf>, bool),
     bool,
+    bool,
 );
 
 /// The editor's state.
@@ -325,6 +326,12 @@ pub struct EditorState {
     collision: Option<(u64, collision_odyssey::ModuleCollision)>,
     pub(crate) show_collision: bool,
     shown_collision: bool,
+    /// Viewer mode: the window draws only the view, with no panel, marker,
+    /// gizmo or editor overlay, for looking at a level as the game draws
+    /// it. `viewer_since` says when it was turned on, for its hint.
+    pub(crate) viewer: bool,
+    shown_viewer: bool,
+    pub(crate) viewer_since: Option<std::time::Instant>,
     /// How the view lights the rooms (`fitted_lights::Mode`), the bake the
     /// Baked view shows, and whether the lights are drawn; with what the
     /// scene was last drawn with.
@@ -504,6 +511,16 @@ type BakeSeen = (std::time::Instant, u64, Option<PathBuf>, bool);
 impl EditorState {
     /// The state `setup` starts from, with its scene drawn.
     pub fn new(setup: EditSetup) -> Result<(EditorState, LoadedScene), String> {
+        Self::new_viewing(setup, false)
+    }
+
+    /// The editor of `setup`, drawn once, in viewer mode when `viewer` is
+    /// set (`kjk-studio --viewer`), so that turning viewer mode on does not
+    /// draw the whole area a second time.
+    pub fn new_viewing(
+        setup: EditSetup,
+        viewer: bool,
+    ) -> Result<(EditorState, LoadedScene), String> {
         let mut project = setup.project.clone();
         // Built-in lights and lamps from `data/lights/fittings.toml` are kept
         // strictly read-only in `shipped_lights` (decision D23): adding a mod
@@ -565,6 +582,9 @@ impl EditorState {
             collision: None,
             show_collision: false,
             shown_collision: false,
+            viewer,
+            shown_viewer: viewer,
+            viewer_since: viewer.then(std::time::Instant::now),
             show_nav: false,
             shown_nav: false,
             draw_failed: None,
@@ -976,6 +996,15 @@ fn changes_talk(edit: &Edit) -> bool {
 }
 
 impl EditorState {
+    /// Turns viewer mode on or off (`viewer`). The scene is drawn again,
+    /// without or with the editor's boxes and outlines.
+    pub(crate) fn set_viewer(&mut self, on: bool) {
+        if on && !self.viewer {
+            self.viewer_since = Some(std::time::Instant::now());
+        }
+        self.viewer = on;
+    }
+
     fn area_index(ir: &ModuleIr, area: &str) -> Option<usize> {
         ir.areas
             .iter()

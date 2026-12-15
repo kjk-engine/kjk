@@ -15,6 +15,9 @@ blake3.workspace = true
 # `debug` makes `bevy_ecs` keep the systems' names, which the test
 # `phase2a1_stages` pins.
 bevy_ecs = { workspace = true, features = ["debug"] }
+# `shader_reload_scope`: which pipelines a shader edit queues again.
+bevy_asset = "0.20.1"
+bevy_shader = "0.20.1"
 audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
