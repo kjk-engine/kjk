@@ -455,11 +455,19 @@ struct Watch {
 impl Watch {
     fn start() -> notify::Result<Watch> {
         // An error, such as a queue of events that overflowed, may hide a
-        // change.
+        // change, and so may an event that names no file. Other events count
+        // only for a shader file.
         let watcher = notify::recommended_watcher(|event: notify::Result<notify::Event>| {
             let touched = match event {
                 Err(_) => true,
-                Ok(event) => !event.kind.is_access(),
+                Ok(event) => {
+                    !event.kind.is_access()
+                        && (event.paths.is_empty()
+                            || event.paths.iter().any(|path| {
+                                path.extension()
+                                    .is_some_and(|extension| extension == "wesl" || extension == "wgsl")
+                            }))
+                }
             };
             if touched {
                 TOUCHED.store(true, Ordering::Release);
