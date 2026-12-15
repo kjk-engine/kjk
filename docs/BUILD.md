@@ -139,6 +139,16 @@ at `8d512500a` after moving the commit stamp into `launcher` and splitting
   keeping `kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`,
   `kjk module`, and `kjk play` in the default binary.
 
+`cargo kjk-probes` and `cargo test --release -p approved_tests --features
+rig` build the game with the same features, so the tests reuse the game
+that `cargo kjk-probes` built. For that, the game's `probes` feature also
+turns on the probes of the layers that only the approved tests run
+(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+Windows icon file itself, so the tests' build does not turn on the `image`
+crate's `ico` and `bmp` formats. The time this saves has not been measured
+on today's `main` yet. The plain `cargo test --release -p approved_tests`
+does not build the game at all.
+
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made
 from `origin/main`, kept in `~/Library/Caches/kjk-seed/target`. On macOS

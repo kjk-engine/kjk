@@ -133,17 +133,25 @@ fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
 checks = []
 # The layers' probes, and the game's own (`probe_kit`, `minigame_bot`, the
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
-# the game alone. `launcher`'s own `probes` turns it on.
+# the game alone. `launcher`'s own `probes` turns it on. It also turns on
+# the probes of the layers that only the approved tests run (`audio`,
+# `bink` through `movie`, `loose`, `vfs`). The tests' build of the game with
+# `--features rig` then has the same features as `cargo kjk-probes`, and
+# reuses its build instead of compiling the game again.
 probes = [
     "checks",
+    "audio/probes",
     "collision/probes",
     "collision_odyssey/probes",
+    "loose/probes",
+    "movie/probes",
     "net/probes",
     "ragdoll/probes",
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
     "ui/probes",
+    "vfs/probes",
 ]
 
 [lints]
