@@ -1088,7 +1088,12 @@ fn under_tufts(
 /// it. Zero where no probe is near.
 fn probe_light_way(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> u32 {
     let probe_pos = Vec3::from_array(at) + Vec3::Z * 0.6;
-    let Some(sample) = loaded.probes.rooms.get(room).and_then(|rp| rp.blend(probe_pos)) else {
+    let Some(sample) = loaded
+        .probes
+        .rooms
+        .get(room)
+        .and_then(|rp| rp.blend(probe_pos))
+    else {
         return crate::grass_blades::light_way_bits([0.0; 3]);
     };
     let level: Vec<f32> = sample
@@ -1096,7 +1101,11 @@ fn probe_light_way(loaded: &LoadedScene, room: usize, at: [f32; 3]) -> u32 {
         .iter()
         .map(|side| side.dot(Vec3::new(0.299, 0.587, 0.114)).max(0.0))
         .collect();
-    let way = Vec3::new(level[0] - level[1], level[2] - level[3], level[4] - level[5]);
+    let way = Vec3::new(
+        level[0] - level[1],
+        level[2] - level[3],
+        level[4] - level[5],
+    );
     let mean = level.iter().sum::<f32>() / 6.0;
     if mean <= 1e-4 || way.length_squared() <= 1e-10 {
         return crate::grass_blades::light_way_bits([0.0; 3]);
@@ -1515,7 +1524,8 @@ fn spawn(
             &own
         }
     };
-    let (group_of, flora_kinds, slots) = (&prepared.group_of, &prepared.flora_kinds, &prepared.slots);
+    let (group_of, flora_kinds, slots) =
+        (&prepared.group_of, &prepared.flora_kinds, &prepared.slots);
     let groups = &prepared.groups;
     let clock = std::time::Instant::now();
     let group_art: Vec<Option<Handle<Image>>> = prepared
@@ -1543,7 +1553,10 @@ fn spawn(
             ))
         })
         .collect();
-    info!("flora timing: groups {} ms (spawn, entities and buffers)", clock.elapsed().as_millis());
+    info!(
+        "flora timing: groups {} ms (spawn, entities and buffers)",
+        clock.elapsed().as_millis()
+    );
     let mut floor_colours = crate::grass_blades::FloorColours::default();
     // A test (`KJK_FLORA_LOG`): each group's draws, plants and triangles.
     let mut drawn_counts = vec![(0usize, 0usize, 0usize); groups.len()];
@@ -1773,7 +1786,10 @@ fn spawn(
             commands.entity(root).add_child(entity);
         }
     }
-    info!("flora timing: spawned {} ms (spawn, entities and buffers)", clock.elapsed().as_millis());
+    info!(
+        "flora timing: spawned {} ms (spawn, entities and buffers)",
+        clock.elapsed().as_millis()
+    );
     if std::env::var_os("KJK_FLORA_LOG").is_some() {
         for (group, (draws, plants, triangles)) in drawn_counts.iter().enumerate() {
             let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {
@@ -1893,7 +1909,10 @@ pub fn prepare(
         (Some(flora), Some(_)) => choose_plants(textures, grass, flora),
         _ => Vec::new(),
     };
-    info!("flora timing: choose {} ms (cumulative)", clock.elapsed().as_millis());
+    info!(
+        "flora timing: choose {} ms (cumulative)",
+        clock.elapsed().as_millis()
+    );
     // Each group of the flora's kinds (`grass_blades::Shapes::split`) is
     // drawn apart: the sheet's cards, and each kind that is a real mesh or
     // blades, with its own shapes and picture.
@@ -1918,7 +1937,10 @@ pub fn prepare(
         .iter()
         .map(|shapes| shapes.maps.as_ref().map(scene::image))
         .collect();
-    info!("flora timing: pictures and lists {} ms (cumulative)", clock.elapsed().as_millis());
+    info!(
+        "flora timing: pictures and lists {} ms (cumulative)",
+        clock.elapsed().as_millis()
+    );
     PreparedFlora {
         groups,
         group_of,

@@ -95,11 +95,9 @@ pub const GROUND_MASK: Handle<Image> = uuid_handle!("8b2c4e61-7d3f-4a95-b0c6-2e1
 pub const GROUND_SURFACES: Handle<Image> = uuid_handle!("ad4e6083-9f5b-4cb7-92e8-4a3b1fac9d76");
 /// The cover's colours and data (`Cover`).
 pub const GROUND_COVER: Handle<Image> = uuid_handle!("cf6a82a5-b17d-4ed9-b40a-6c5d31cebf98");
-pub const GROUND_COVER_DATA: Handle<Image> =
-    uuid_handle!("d07b93b6-c28e-4fea-a51b-7d6e42dfc0a9");
+pub const GROUND_COVER_DATA: Handle<Image> = uuid_handle!("d07b93b6-c28e-4fea-a51b-7d6e42dfc0a9");
 /// The surfaces' normals, roughness and occlusion (`Surfaces::pbr`).
-pub const GROUND_SURFACES_PBR: Handle<Image> =
-    uuid_handle!("be5f7194-a06c-4dc8-a3f9-5b4c20bdae87");
+pub const GROUND_SURFACES_PBR: Handle<Image> = uuid_handle!("be5f7194-a06c-4dc8-a3f9-5b4c20bdae87");
 /// Where the mask lies and how its layers are drawn (`GroundParams`).
 pub const GROUND_PARAMS: Handle<ShaderBuffer> =
     uuid_handle!("9c3d5f72-8e4a-4ba6-81d7-3f2a0e9b8c65");
@@ -362,7 +360,13 @@ impl Ground {
     pub fn surfaces(&self) -> Result<Option<Surfaces>, String> {
         let colour = self.read_pictures(|l| l.picture.as_ref())?;
         let pbr = self.read_pictures(|l| l.pbr.as_ref())?;
-        let Some(size) = colour.iter().chain(&pbr).flatten().map(|p| p.width()).next() else {
+        let Some(size) = colour
+            .iter()
+            .chain(&pbr)
+            .flatten()
+            .map(|p| p.width())
+            .next()
+        else {
             return Ok(None);
         };
         for (layer, picture) in self.layers.iter().zip(colour.iter().zip(&pbr)) {
@@ -400,8 +404,15 @@ impl Ground {
         else {
             return Ok(None);
         };
-        if layer.levels.is_empty() || layer.levels.len() > 4 || layer.tiles.is_empty() || layer.tiles.len() > 2 {
-            return Err(format!("layer `{}`: a cover has 1 to 4 levels and 1 or 2 tiles", layer.name));
+        if layer.levels.is_empty()
+            || layer.levels.len() > 4
+            || layer.tiles.is_empty()
+            || layer.tiles.len() > 2
+        {
+            return Err(format!(
+                "layer `{}`: a cover has 1 to 4 levels and 1 or 2 tiles",
+                layer.name
+            ));
         }
         let name = |path: &PathBuf, tile: &str, level: u32| {
             PathBuf::from(
@@ -418,13 +429,25 @@ impl Ground {
         let (mut colour, mut data) = (Vec::new(), Vec::new());
         for tile in &layer.tiles {
             for &level in &layer.levels {
-                colour.push(Some(read(name(layer.picture.as_ref().unwrap(), tile, level))?));
+                colour.push(Some(read(name(
+                    layer.picture.as_ref().unwrap(),
+                    tile,
+                    level,
+                ))?));
                 data.push(Some(read(name(layer.pbr.as_ref().unwrap(), tile, level))?));
             }
         }
         let size = colour[0].as_ref().map_or(1, |p| p.width());
-        if colour.iter().chain(&data).flatten().any(|p| p.width() != size || p.height() != size) {
-            return Err(format!("layer `{}`: its pictures are not all {size} x {size}", layer.name));
+        if colour
+            .iter()
+            .chain(&data)
+            .flatten()
+            .any(|p| p.width() != size || p.height() != size)
+        {
+            return Err(format!(
+                "layer `{}`: its pictures are not all {size} x {size}",
+                layer.name
+            ));
         }
         let mips = size.max(1).ilog2() + 1;
         let slices = colour.len() as u32;
@@ -570,7 +593,12 @@ pub fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: 
         }
     }
     let diagonal = std::f32::consts::SQRT_2;
-    let steps = [(-1i64, 0i64, 1.0), (-1, -1, diagonal), (0, -1, 1.0), (1, -1, diagonal)];
+    let steps = [
+        (-1i64, 0i64, 1.0),
+        (-1, -1, diagonal),
+        (0, -1, 1.0),
+        (1, -1, diagonal),
+    ];
     let mut pass = |order: &mut dyn Iterator<Item = (usize, usize)>, sign: i64| {
         for (x, y) in order {
             let i = y * width + x;
@@ -585,12 +613,19 @@ pub fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: 
             }
         }
     };
-    pass(&mut (0..height).flat_map(|y| (0..width).map(move |x| (x, y))), 1);
     pass(
-        &mut (0..height).rev().flat_map(|y| (0..width).rev().map(move |x| (x, y))),
+        &mut (0..height).flat_map(|y| (0..width).map(move |x| (x, y))),
+        1,
+    );
+    pass(
+        &mut (0..height)
+            .rev()
+            .flat_map(|y| (0..width).rev().map(move |x| (x, y))),
         -1,
     );
-    d.into_iter().map(|v| (v * cell).min(PLANTS_FAR_M)).collect()
+    d.into_iter()
+        .map(|v| (v * cell).min(PLANTS_FAR_M))
+        .collect()
 }
 
 impl GroundMask {
@@ -732,7 +767,12 @@ impl GroundMask {
 
 /// Each picture of `pictures` with its mipmaps, one after the other, and
 /// `blank` in place of a missing one.
-pub(crate) fn with_mips(pictures: Vec<Option<image::RgbaImage>>, size: u32, mips: u32, blank: [u8; 4]) -> Vec<u8> {
+pub(crate) fn with_mips(
+    pictures: Vec<Option<image::RgbaImage>>,
+    size: u32,
+    mips: u32,
+    blank: [u8; 4],
+) -> Vec<u8> {
     let mut data = Vec::new();
     for picture in pictures {
         let mut level =
@@ -740,7 +780,8 @@ pub(crate) fn with_mips(pictures: Vec<Option<image::RgbaImage>>, size: u32, mips
         for _ in 0..mips {
             data.extend_from_slice(level.as_raw());
             let half = (level.width() / 2).max(1);
-            level = image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
+            level =
+                image::imageops::resize(&level, half, half, image::imageops::FilterType::Triangle);
         }
     }
     data
@@ -860,9 +901,17 @@ impl AreaGround {
                 if self.surfaces.is_some() { 1.0 } else { 0.0 },
                 self.ground.relief_m,
             ),
-            cover: self.cover.as_ref().map_or(Vec4::new(-1.0, 0.0, 0.0, 1.0), |c| {
-                Vec4::new(c.layer as f32, c.levels.len() as f32, c.tiles as f32, 1.0 / c.tile_m)
-            }),
+            cover: self
+                .cover
+                .as_ref()
+                .map_or(Vec4::new(-1.0, 0.0, 0.0, 1.0), |c| {
+                    Vec4::new(
+                        c.layer as f32,
+                        c.levels.len() as f32,
+                        c.tiles as f32,
+                        1.0 / c.tile_m,
+                    )
+                }),
             cover_levels: self.cover.as_ref().map_or(Vec4::ONE, |c| {
                 let mut levels = Vec4::ONE;
                 for (i, l) in c.levels.iter().enumerate() {

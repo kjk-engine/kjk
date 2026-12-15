@@ -3749,13 +3749,8 @@ fn area_ground(
     let ground = area_data.ground()?;
     let surfaces = Surfaces::read(&ResolverSource(resolver));
     let gates = area_gates(area);
-    let mask = crate::ground::GroundMask::build(
-        &ground,
-        area_walk,
-        surfaces.as_ref(),
-        &gates,
-        plants,
-    )?;
+    let mask =
+        crate::ground::GroundMask::build(&ground, area_walk, surfaces.as_ref(), &gates, plants)?;
     let surfaces = ground
         .surfaces()
         .map_err(|why| bevy::log::warn!("ground: {why}"))
@@ -3791,7 +3786,9 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
     let lum = |g: [f32; 3]| 0.299 * g[0] + 0.587 * g[1] + 0.114 * g[2];
     let mut best: HashMap<TwinCell, (usize, usize, f32)> = HashMap::new();
     for (p, patch) in patches.iter().enumerate() {
-        let Some(blades) = &patch.blades else { continue };
+        let Some(blades) = &patch.blades else {
+            continue;
+        };
         for (i, tuft) in blades.tufts.iter().enumerate() {
             let [x, y, z] = tuft.position;
             let key = (blades.layer[i], cell(x), cell(y), cell(z));
@@ -3812,8 +3809,12 @@ fn drop_twin_tufts(patches: &mut [GrassPatch]) {
         bevy::log::info!("flora: {} tufts placed twice left out", placed - kept.len());
     }
     for (p, patch) in patches.iter_mut().enumerate() {
-        let Some(blades) = &mut patch.blades else { continue };
-        let keep: Vec<bool> = (0..blades.tufts.len()).map(|i| kept.contains(&(p, i))).collect();
+        let Some(blades) = &mut patch.blades else {
+            continue;
+        };
+        let keep: Vec<bool> = (0..blades.tufts.len())
+            .map(|i| kept.contains(&(p, i)))
+            .collect();
         if keep.iter().all(|k| *k) {
             continue;
         }
@@ -4597,10 +4598,9 @@ pub fn module_scene_with(
         && let Some(drawn) = grass.as_mut()
         && drawn.flora.is_some()
     {
-        let ready = drawn
-            .prepared
-            .take()
-            .unwrap_or_else(|| crate::grass::Prepared(Arc::new(crate::grass::prepare(&textures, drawn))));
+        let ready = drawn.prepared.take().unwrap_or_else(|| {
+            crate::grass::Prepared(Arc::new(crate::grass::prepare(&textures, drawn)))
+        });
         plants = crate::grass::standing_plants(drawn, &ready.0);
         drawn.prepared = Some(ready);
     }

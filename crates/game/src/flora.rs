@@ -289,12 +289,18 @@ impl ShadingToml {
             relief: self.relief.unwrap_or(under.relief).clamp(0.0, 1.0),
             sheen: self.sheen.unwrap_or(under.sheen).clamp(0.0, 1.0),
             back: self.back.unwrap_or(under.back).clamp(0.0, 1.0),
-            back_bright: self.back_bright.unwrap_or(under.back_bright).clamp(0.0, 4.0),
+            back_bright: self
+                .back_bright
+                .unwrap_or(under.back_bright)
+                .clamp(0.0, 4.0),
             back_tint: self
                 .back_tint
                 .unwrap_or(under.back_tint)
                 .map(|c| c.clamp(0.0, 4.0)),
-            shadow_reach: self.shadow_reach.unwrap_or(under.shadow_reach).clamp(0.1, 6.0),
+            shadow_reach: self
+                .shadow_reach
+                .unwrap_or(under.shadow_reach)
+                .clamp(0.1, 6.0),
             shadow: self.shadow.unwrap_or(under.shadow).clamp(0.0, 1.0),
         }
     }

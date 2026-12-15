@@ -236,7 +236,13 @@ pub fn ground_faces(model: &Model, textures: &[String], min_up: f32) -> GrassFac
         }
     }
     let mut faces = Vec::new();
-    walk(&model.root, &Placement::IDENTITY, textures, min_up, &mut faces);
+    walk(
+        &model.root,
+        &Placement::IDENTITY,
+        textures,
+        min_up,
+        &mut faces,
+    );
     GrassFaces {
         faces,
         lightmap: None,

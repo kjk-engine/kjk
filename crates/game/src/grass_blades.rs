@@ -1171,7 +1171,10 @@ pub fn relief(art: &TextureIr) -> Option<TextureIr> {
         })
         .collect();
     let at = |x: isize, y: isize| -> f32 {
-        let (x, y) = (x.clamp(0, w as isize - 1) as usize, y.clamp(0, h as isize - 1) as usize);
+        let (x, y) = (
+            x.clamp(0, w as isize - 1) as usize,
+            y.clamp(0, h as isize - 1) as usize,
+        );
         height[y * w + x]
     };
     let mut out = vec![0u8; w * h * 4];
@@ -1219,7 +1222,11 @@ fn leaf_maps(maps: &crate::flora::LeafMaps, art: &TextureIr) -> Option<TextureIr
         let rgba = rgba_of(&map)?;
         Some((map.width as usize, map.height as usize, rgba))
     };
-    let (normal, rough, through) = (read(&maps.normal), read(&maps.roughness), read(&maps.translucency));
+    let (normal, rough, through) = (
+        read(&maps.normal),
+        read(&maps.roughness),
+        read(&maps.translucency),
+    );
     if normal.is_none() && rough.is_none() && through.is_none() {
         return None;
     }

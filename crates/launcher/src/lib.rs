@@ -35,6 +35,7 @@ pub mod probes;
 mod report_verbs;
 mod resources;
 pub mod rig_measure;
+mod room_export;
 mod rules_page;
 mod run_folder;
 #[cfg(feature = "editor_tools")]
@@ -42,7 +43,6 @@ mod script_try;
 mod show;
 #[cfg(feature = "editor_tools")]
 mod talk_run;
-mod room_export;
 mod texture_export;
 mod wall_bake_cli;
 
