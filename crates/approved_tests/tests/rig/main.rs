@@ -9,6 +9,7 @@ mod grass_shapes;
 mod ground_layers;
 mod light_files;
 mod look_files;
+mod replacement_models;
 mod studio_baselines;
 mod wall_shape_reference;
 mod wall_shapes;
