@@ -173,6 +173,15 @@ fn main() -> ExitCode {
         return run_import(cli.module.as_deref(), cli.out.as_deref(), cli.id.as_deref());
     }
 
+    if let Some(shot) = &cli.shot
+        && !shot
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
+    {
+        eprintln!("kjk-studio: --shot writes a PNG file, so its name must end in .png");
+        return ExitCode::from(2);
+    }
+
     let commands = match console::parse_with_edits(cli.cmds.as_deref().unwrap_or("")) {
         Ok(commands) => commands,
         Err(error) => {
