@@ -166,7 +166,7 @@ fn build(args: &[OsString]) -> Result<ExitCode, String> {
     } else {
         "kjk"
     };
-    let program_path = started.join(name);
+    let program_path = started.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if cfg!(target_os = "macos") && program_path.is_file() && !has_plist(&program_path) {
         // Built before the programs carried an Info.plist: cargo does not
         // know the link changed, so it links the program again only if
