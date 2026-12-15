@@ -4,8 +4,8 @@
 //! editor's conversation window runs.
 //!
 //! These commands exist only in builds with the `editor_tools` feature.
-//! The `probes` feature, on by default, turns `editor_tools` on. The
-//! player's kjk is built without either, so it has none of them.
+//! The default features and the `probes` feature both turn `editor_tools`
+//! on. The player's kjk is built without it, so it has none of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::process::ExitCode;

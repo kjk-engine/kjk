@@ -23,6 +23,8 @@ fn attach_console() {
 }
 
 fn main() -> ExitCode {
+    // Register the built-in stage plugins so sim worlds build without an unset plugin error.
+    sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let command = import::parse(&args);
     #[cfg(all(windows, not(debug_assertions)))]

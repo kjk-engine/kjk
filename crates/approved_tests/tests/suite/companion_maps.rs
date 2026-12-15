@@ -98,6 +98,7 @@ fn found(resolver: &Resolver, texture: &str) -> Vec<String> {
 /// map.
 #[test]
 fn companion_maps_on_a_made_up_install() {
+    approved_tests::init_stage_plugins();
     let root = temp_root("synthetic");
     let texture = || vec![0u8; 4];
     let pack = erf_write(
@@ -167,6 +168,7 @@ fn companion_maps_on_a_made_up_install() {
 /// of its own): none finds a companion map in the game's own files.
 #[test]
 fn no_companion_maps_on_stock_installs() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     let mut checked = 0;
     for game in [Game::Kotor1, Game::Kotor2] {
@@ -231,6 +233,7 @@ fn no_companion_maps_on_stock_installs() {
 /// install `.env` names, is read as the one image it is, with no TXI.
 #[test]
 fn companion_map_of_an_animated_tsl_texture() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     let Some(install) = discovery.get(Game::Kotor2) else {
         println!("tsl: no install, skipped");
@@ -290,6 +293,7 @@ fn mod_text(resolver: &Resolver, relative: &str) -> Option<(String, String)> {
 /// itself is never read.
 #[test]
 fn look_files_in_mods() {
+    approved_tests::init_stage_plugins();
     let root = temp_root("looks");
     let install = root.join("install");
     write_files(

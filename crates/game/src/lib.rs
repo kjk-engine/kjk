@@ -21,9 +21,33 @@ macro_rules! outln {
 
 pub(crate) use sim::pending;
 
+/// The build's release tag and git commit, supplied once at startup by the
+/// binary (`launcher`) so `game`'s build script does not watch git state or
+/// sibling crates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildStamp {
+    pub version: &'static str,
+    pub git_sha: &'static str,
+}
+
+static BUILD_STAMP: std::sync::OnceLock<BuildStamp> = std::sync::OnceLock::new();
+
+/// Sets the process's build stamp. Called once at startup by the launcher.
+pub fn set_build_stamp(stamp: BuildStamp) {
+    let _ = BUILD_STAMP.set(stamp);
+}
+
+/// The process's build stamp, or a placeholder (`dev` / `unknown`) when a
+/// test or tool runs `kjk_game` without the launcher.
+pub fn build_stamp() -> BuildStamp {
+    BUILD_STAMP.get().copied().unwrap_or(BuildStamp {
+        version: "dev",
+        git_sha: "unknown",
+    })
+}
+
 pub mod acting;
-pub mod aim_assist;
-mod aim_fx;
+mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
@@ -38,15 +62,11 @@ pub mod arena;
 mod armory;
 pub mod atmosphere;
 pub mod bake_fingerprint;
-mod bar_setup_view;
-pub mod bar_view;
 pub mod bark_view;
 pub mod battle_music;
 pub mod blade_fx;
 mod blaster_view;
 mod blasts;
-pub mod block_reticle_view;
-pub mod block_verdict;
 pub mod body_marks;
 pub mod bolt_hits;
 pub mod by_hand;
@@ -72,7 +92,6 @@ mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
-pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
 mod entity_cull;
@@ -81,7 +100,6 @@ pub mod exposure;
 mod extract_gates;
 mod face;
 mod fade_view;
-mod feat_view;
 pub mod fight_rooms;
 mod first_person;
 pub mod fitted_lights;
@@ -119,7 +137,6 @@ pub mod grapple_view;
 pub mod grass;
 pub mod grass_blades;
 mod grenade_view;
-pub mod grip_view;
 pub mod ground;
 mod ground_lean;
 pub mod grunts;
@@ -130,15 +147,14 @@ pub mod head_look_probes;
 pub mod headgear;
 mod heat_haze;
 pub mod hilt_stow;
-pub mod hitmarker_view;
 pub mod holdings;
 pub mod holo_view;
 pub mod holster_view;
 mod hud;
+pub mod hud_api;
 pub mod import_verbs;
 pub mod installs;
 mod ja_footsteps;
-pub mod kotor_hud_model;
 pub mod lamps;
 mod landing_fx;
 pub mod launch_times;
@@ -160,7 +176,6 @@ pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
-pub mod lock_on;
 mod lock_view;
 pub mod look_file;
 mod loose_parts;
@@ -179,7 +194,7 @@ pub mod model_glb;
 pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
-#[cfg(feature = "probes")]
+#[cfg(feature = "checks")]
 pub mod minigame_bot;
 mod minigame_view;
 pub mod mod_hooks;
@@ -201,7 +216,6 @@ pub mod pazaak_view;
 mod perf;
 pub mod persona;
 pub mod photo_mode;
-pub mod pick_view;
 mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;
@@ -223,11 +237,9 @@ pub mod recoil;
 pub mod replacement;
 pub mod report;
 pub mod report_perf;
-pub mod reticle_view;
 mod room_flat_light;
 pub mod rt_direct;
 pub mod rt_gi;
-pub mod rtwp_debug;
 mod rulebook_text;
 pub mod scripted_input;
 pub mod sky_haze;
@@ -314,7 +326,6 @@ pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
 mod speed_blur;
 pub mod stage;
-pub mod stamp;
 mod stance;
 pub mod stance_sets;
 mod stealth_view;
@@ -354,7 +365,6 @@ mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
 pub mod weather_air;
-pub mod wheel_view;
 mod wind;
 mod window_icon;
 pub mod workbench_view;
@@ -423,6 +433,7 @@ fn net_play_options<'a>(
         made: None,
         profile: None,
         bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
     }
 }
 
@@ -478,6 +489,8 @@ pub struct HostSpec<'a> {
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
     /// Overrides whether the host allows client-only mods (`None` defaults to
     /// `false` on duel and other player-against-player stages and `true` in
     /// co-op).
@@ -566,6 +579,7 @@ pub fn host_session(
         made: spec.made.map(persona::Made::Desc),
         profile: spec.profile.clone(),
         bake: spec.bake.clone(),
+        combat_modes: spec.combat_modes.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -595,7 +609,8 @@ pub fn host_session(
         data,
         &active_rules,
         advertised_client_mods,
-    );
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can join",
@@ -831,6 +846,8 @@ pub struct JoinSpec<'a> {
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
     /// Optional `--bake <folder>` override for baked lightmaps.
     pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -871,7 +888,8 @@ pub fn join_session(
         data,
         &active_rules,
         &client_only_mods,
-    );
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
@@ -912,6 +930,7 @@ pub fn join_session(
         sim_blades: spec.sim_blades,
         profile: spec.profile,
         bake: spec.bake,
+        combat_modes: spec.combat_modes,
         ..net_play_options(
             &stage,
             arrive.as_deref(),
@@ -1020,10 +1039,10 @@ fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
 }
 
 /// What a variable nothing sets is. The Steam Workshop items are the
-/// player's build's (`cargo xtask dist`, without `probes`): a build with the
-/// verbs that check plays the game folders alone, as the approved tests do,
-/// so a chain's or sweep's answer does not depend on what a machine is
-/// subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
+/// player's build's (`cargo xtask dist`, without `checks` or `probes`): a
+/// build with the verbs that check plays the game folders alone, as the
+/// approved tests do, so a chain's or sweep's answer does not depend on what
+/// a machine is subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
 fn default_var(name: &str) -> Option<String> {
-    (cfg!(feature = "probes") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
+    (cfg!(feature = "checks") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
 }

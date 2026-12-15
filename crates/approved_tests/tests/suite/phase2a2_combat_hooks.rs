@@ -30,6 +30,7 @@ use sim::script::{Cast, State};
 /// fix. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn negative_vitality_takes_a_hit() {
+    approved_tests::init_stage_plugins();
     let mut pack = sim::combat::items::Pack {
         vitality: -100,
         ..Default::default()
@@ -52,6 +53,7 @@ fn key(priority: i32, mod_index: u32, entry: u32) -> HookKey {
 /// approval)
 #[test]
 fn hooks_run_in_key_order() {
+    approved_tests::init_stage_plugins();
     let added = [
         key(1, 0, 0),
         key(0, 2, 0),
@@ -85,6 +87,7 @@ fn hooks_run_in_key_order() {
 /// 2026-12-05, awaiting approval)
 #[test]
 fn damage_and_status_bounds() {
+    approved_tests::init_stage_plugins();
     let cases: [(&[u32], i32, i32); 5] = [
         (&[], 1000, 1000),
         (&[110], 1000, 1100),
@@ -114,6 +117,7 @@ fn damage_and_status_bounds() {
 /// approval)
 #[test]
 fn power_commands_are_bounded() {
+    approved_tests::init_stage_plugins();
     let mut out = EffectCmds::default();
     let pushed = (0..MOST_EFFECT_CMDS + 2)
         .filter(|at| out.push(EffectCmd::new(CmdKind::Push, *at as u32)))
@@ -151,6 +155,7 @@ fn power_commands_are_bounded() {
 /// awaiting approval)
 #[test]
 fn tactic_values_are_bounded() {
+    approved_tests::init_stage_plugins();
     let mut out = TacticBids::default();
     let pushed = (0..MOST_TACTIC_BIDS + 2)
         .filter(|at| {
@@ -220,6 +225,7 @@ const LASTING_ASKS: [(Modifies, i32, u32, Option<i16>); 9] = [
 /// no ID. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn put_status_keeps_safe_kinds() {
+    approved_tests::init_stage_plugins();
     for (modifies, amount, duration_ms, wanted) in LASTING_ASKS {
         let mut fighter = Fighter::fresh(100, 50);
         let mut next = 7;
@@ -321,6 +327,7 @@ fn damage_cmd(damage_type: u8) -> EffectCmd {
 /// awaiting approval)
 #[test]
 fn power_commands_are_checked() {
+    approved_tests::init_stage_plugins();
     let modifier = |modifies, amount| {
         let effect = Effect::Modifier {
             modifies,
@@ -379,6 +386,7 @@ fn power_commands_are_checked() {
 /// first hook's commands. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn power_hooks_have_their_own_commands() {
+    approved_tests::init_stage_plugins();
     let full = giving(vec![EffectCmd::new(CmdKind::Push, 1); MOST_EFFECT_CMDS + 1]);
     let second: Box<dyn PowerEffect> = Box::new(|_: &CastCtx, out: &mut EffectCmds| {
         assert_eq!(out.len, 0, "the second hook sees the first hook's commands");
@@ -446,6 +454,7 @@ fn hooked_damage(source: Source, scales: &[u32]) -> i32 {
 /// 2026-12-06, awaiting approval)
 #[test]
 fn damage_hooks_are_bounded_and_skip_death() {
+    approved_tests::init_stage_plugins();
     let script = Source::Script {
         damage: 10,
         damage_type: None,
@@ -553,6 +562,7 @@ fn ticked(hooks: &HookList<dyn StatusEffect>, fighters: &mut [(SimId, Fighter)])
 /// approval)
 #[test]
 fn status_hooks_run_in_one_batch() {
+    approved_tests::init_stage_plugins();
     let recorder = Recorder(Mutex::new(Vec::new()));
     let mut hooks: HookList<dyn StatusEffect> = HookList::new();
     let recorded: &'static Recorder = Box::leak(Box::new(recorder));
@@ -626,6 +636,7 @@ fn status_hooks_run_in_one_batch() {
 /// takes it below 1 vitality point. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn per_entry_and_batched_hooks_agree() {
+    approved_tests::init_stage_plugins();
     let mut per_entry: HookList<dyn StatusEffect> = HookList::new();
     let closure = |slot: &mut LastingView, dt_ms: u32, out: &mut StatDelta| {
         slot.third = slot.third.wrapping_add(dt_ms);
@@ -664,9 +675,10 @@ fn per_entry_and_batched_hooks_agree() {
 /// approval)
 #[test]
 fn hooks_survive_restore_from() {
+    approved_tests::init_stage_plugins();
     let setup = sim::determinism::Setup::pinned();
-    let arena = sim::Level::arena();
-    let proving = sim::determinism::proving_ground();
+    let arena = approved_tests::arena();
+    let proving = approved_tests::proving_ground();
     let mut world = sim::SimWorld::new(setup.world, arena.clone()).expect("arena world");
     let hooks = || {
         let mut hooks = Hooks::default();
@@ -701,6 +713,7 @@ fn hooks_survive_restore_from() {
 /// toggle as scripted. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn put_status_refuses_force_toggles() {
+    approved_tests::init_stage_plugins();
     let toggle_rows = [
         spells::FORCE_POWER_SPEED_BURST,
         spells::FORCE_POWER_KNIGHT_SPEED,
@@ -790,6 +803,7 @@ fn put_status_refuses_force_toggles() {
 /// 2026-12-06, awaiting approval)
 #[test]
 fn put_status_adds_temporary_points() {
+    approved_tests::init_stage_plugins();
     let mut fighter = Fighter::fresh(100, 50);
     let mut next = 1;
     let request = |modifies: Modifies, amount: i16| StatusRequest {
@@ -865,6 +879,7 @@ fn put_status_adds_temporary_points() {
 /// approval)
 #[test]
 fn power_hooks_cannot_remove_poison_or_item_shields() {
+    approved_tests::init_stage_plugins();
     let mut fighter = Fighter::fresh(100, 50);
     let course = Course {
         points: 2,

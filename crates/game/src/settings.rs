@@ -1031,7 +1031,7 @@ impl KeyMap {
 
     /// The map with `action` on `key` alone (`bar_view`'s probes).
     #[cfg(feature = "probes")]
-    pub(crate) fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
+    pub fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
         self.0.insert(action, Binding::from(Input::Key(key)));
         self
     }
@@ -1313,6 +1313,9 @@ pub struct Settings {
     /// The saber rules held for this run (`HELD_RULES`), until the options
     /// change them.
     held_rules: Option<SaberRules>,
+    /// The combat mode held for this run (`HELD_COMBAT_MODE`), until the
+    /// options change it.
+    held_combat_mode: Option<String>,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -1551,6 +1554,16 @@ static HELD_RULES: std::sync::OnceLock<SaberRules> = std::sync::OnceLock::new();
 /// settings are first read.
 pub fn hold_saber_rules(rules: SaberRules) {
     let _ = HELD_RULES.set(rules);
+}
+
+/// The combat mode `kjk play --combat-mode` holds for its run over the
+/// setting, unsaved, until the options change it.
+static HELD_COMBAT_MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Holds `mode` for this run over the `game.combat_mode` setting
+/// (`HELD_COMBAT_MODE`); call before settings are first read.
+pub fn hold_combat_mode(mode: String) {
+    let _ = HELD_COMBAT_MODE.set(mode);
 }
 
 /// Whether Movie Duels is installed beside Jedi Academy with its
@@ -1807,11 +1820,11 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             "pad.deadzone",
             "pad.rumble",
             ui::screens::options::CROUCH_TOGGLE,
-            crate::aim_assist::ON,
+            crate::aim_assist_tune::ON,
         ],
-        "options_aim_assist" => &crate::aim_assist::TUNING_KEYS,
-        "options_aim_hip" => &crate::aim_assist::HIP_KEYS,
-        "options_aim_ads" => &crate::aim_assist::ADS_KEYS,
+        "options_aim_assist" => &crate::aim_assist_tune::TUNING_KEYS,
+        "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
+        "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
@@ -2003,7 +2016,7 @@ impl Settings {
             .iter()
             .copied()
             .chain(camera_tune::defaults())
-            .chain(crate::aim_assist::DEFAULTS)
+            .chain(crate::aim_assist_tune::DEFAULTS)
             .chain(ui::feedback::defaults())
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
@@ -2021,6 +2034,7 @@ impl Settings {
             values: Settings::default_values(),
             path: None,
             held_rules: HELD_RULES.get().copied(),
+            held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
         }
     }
 
@@ -2121,13 +2135,15 @@ impl Settings {
     /// none. Only the values read change: the file is kept as saved until
     /// the player next changes a setting.
     fn name_aim_preset(&mut self) {
-        let known = self.value(crate::aim_assist::PRESET).is_none_or(|name| {
-            name == "custom" || crate::aim_assist::preset_values(name).is_some()
-        });
+        let known = self
+            .value(crate::aim_assist_tune::PRESET)
+            .is_none_or(|name| {
+                name == "custom" || crate::aim_assist_tune::preset_values(name).is_some()
+            });
         if !known {
-            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
             self.values
-                .insert(crate::aim_assist::PRESET.into(), preset.into());
+                .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
         }
     }
 
@@ -2162,6 +2178,7 @@ impl Settings {
             values: self.values.clone(),
             path: None,
             held_rules: None,
+            held_combat_mode: None,
         };
         let named = self.value("display.preset").unwrap_or("custom");
         !preset.apply_graphics_preset(named)
@@ -2339,8 +2356,8 @@ impl Settings {
         }
         // Aim assist's preset sets its tuning (Custom moves none); a tuning
         // value changed names the preset it matches again.
-        if key == crate::aim_assist::PRESET {
-            for (name, set) in crate::aim_assist::preset_values(value)
+        if key == crate::aim_assist_tune::PRESET {
+            for (name, set) in crate::aim_assist_tune::preset_values(value)
                 .into_iter()
                 .flatten()
             {
@@ -2350,11 +2367,11 @@ impl Settings {
             self.save();
             return;
         }
-        if crate::aim_assist::in_preset(key) {
+        if crate::aim_assist_tune::in_preset(key) {
             self.values.insert(key.into(), value.into());
-            let preset = crate::aim_assist::preset_named(|name| self.value(name));
+            let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
             self.values
-                .insert(crate::aim_assist::PRESET.into(), preset.into());
+                .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
             self.save();
             return;
         }
@@ -2420,6 +2437,9 @@ impl Settings {
                 if keys.contains(&SABER_RULES) {
                     self.held_rules = None;
                 }
+                if keys.contains(&ui::screens::combat_options::COMBAT_MODE_KEY) {
+                    self.held_combat_mode = None;
+                }
                 for name in &keys {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
@@ -2430,10 +2450,13 @@ impl Settings {
                 // Aim assist's preset names what its values now match: a
                 // tier's page put back on its own can leave the other tier
                 // a preset's, which is Custom.
-                if keys.iter().any(|key| crate::aim_assist::in_preset(key)) {
-                    let preset = crate::aim_assist::preset_named(|name| self.value(name));
+                if keys
+                    .iter()
+                    .any(|key| crate::aim_assist_tune::in_preset(key))
+                {
+                    let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
                     self.values
-                        .insert(crate::aim_assist::PRESET.into(), preset.into());
+                        .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
                 }
             }
             (name, key)
@@ -2467,6 +2490,9 @@ impl Settings {
             (name, value) => {
                 if name == SABER_RULES {
                     self.held_rules = None;
+                }
+                if name == ui::screens::combat_options::COMBAT_MODE_KEY {
+                    self.held_combat_mode = None;
                 }
                 self.values.insert(name.to_string(), value.to_string());
                 if BUNDLED_GRAPHICS_KEYS.contains(&name) {
@@ -2616,8 +2642,8 @@ impl Settings {
 
     /// Aim assist's tuning as the controller options set it
     /// (`aim_assist::AimAssistTune`).
-    pub fn aim_assist(&self) -> crate::aim_assist::AimAssistTune {
-        crate::aim_assist::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
+    pub fn aim_assist(&self) -> crate::aim_assist_tune::AimAssistTune {
+        crate::aim_assist_tune::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
     }
 
     /// KOTOR's "Tutorial Popups" option (on by default, as the game's): a
@@ -2710,6 +2736,12 @@ impl Settings {
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
             shown.insert(SABER_RULES_HELD.into(), "true".into());
+        }
+        if let Some(mode) = &self.held_combat_mode {
+            shown.insert(
+                ui::screens::combat_options::COMBAT_MODE_KEY.into(),
+                mode.clone(),
+            );
         }
         shown
     }
@@ -3687,7 +3719,7 @@ impl Plugin for SettingsPlugin {
 /// stepped must run before this set. Otherwise the setting can wait until
 /// the end of the frame, where `ui_view` drops it unread.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct Applied;
+pub struct Applied;
 
 /// The settings as the screens show them.
 fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
@@ -3752,7 +3784,7 @@ pub(crate) fn apply(
         ResMut<crate::pad::PadMap>,
         ResMut<crate::pad::PadFeel>,
         ResMut<ModPadMap>,
-        ResMut<crate::aim_assist::AimAssistTune>,
+        ResMut<crate::aim_assist_tune::AimAssistTune>,
     ),
     (mut volumes, mut display, mut camera, mut visual): (
         ResMut<Volumes>,
@@ -3953,7 +3985,7 @@ fn stale_effects_probe() -> Result<String, String> {
 /// moved and put back names Default again. A file naming a preset taken out
 /// (Halo) reads as the preset its values match, Custom when none.
 fn aim_preset_reset_probe() -> Result<String, String> {
-    use crate::aim_assist::PRESET;
+    use crate::aim_assist_tune::PRESET;
     let after = |preset: &str, page: &str| {
         let mut s = Settings::defaults();
         s.apply(PRESET, preset);
@@ -3965,7 +3997,7 @@ fn aim_preset_reset_probe() -> Result<String, String> {
     let tuning = after("cod", "options_aim_assist");
     let back = {
         let mut s = Settings::defaults();
-        s.apply(crate::aim_assist::HIP_FRICTION, "0.5");
+        s.apply(crate::aim_assist_tune::HIP_FRICTION, "0.5");
         let moved = s.value(PRESET).unwrap_or("unset").to_string();
         s.apply("reset", "options_aim_hip");
         (moved, s.value(PRESET).unwrap_or("unset").to_string())
@@ -3977,7 +4009,7 @@ fn aim_preset_reset_probe() -> Result<String, String> {
         let fine = s.value(PRESET).map(str::to_string);
         s.values.insert(PRESET.into(), "halo".into());
         s.values
-            .insert(crate::aim_assist::HIP_FRICTION.into(), "0.5".into());
+            .insert(crate::aim_assist_tune::HIP_FRICTION.into(), "0.5".into());
         s.name_aim_preset();
         (fine, s.value(PRESET).map(str::to_string))
     };

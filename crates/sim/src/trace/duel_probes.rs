@@ -22,10 +22,9 @@ use crate::Seat;
 use crate::combat::Fighter;
 use crate::combat::fighter::Outcome;
 use crate::combat::saber::Move;
-use crate::combat::saber::duel::Pace;
 use crate::combat::saber::duel::exchange::{Guard, Took};
-use crate::combat::saber::duel::shots;
 use crate::combat::saber::duel::tap::{self, Tapped};
+use crate::combat::saber::duel::{DuelWire as _, Pace};
 use crate::combat::sheet::feats;
 use crate::probe::{Checks, check};
 use crate::snapshot::{Kind, Snapshot};
@@ -872,113 +871,6 @@ fn bolt_rows(rows: &[(Target, u8, i32, Fate)]) -> Result<(bool, String), String>
     Ok((right, said.join("; ")))
 }
 
-/// Whether a shooter `degrees` off where a fighter faces lies in the arc of
-/// Jedi Defense `tier`.
-fn arc_at((tier, degrees): (u8, i32)) -> bool {
-    let (sin, cos) = (degrees as f32).to_radians().sin_cos();
-    shots::in_arc(tier, [1.0, 0.0, 0.0], [cos, sin, 0.0])
-}
-
-/// Each tier's arc, to either side: just inside, exactly on the edge and just
-/// outside it; straight behind is outside every tier, and no feat covers
-/// nothing.
-fn arc_by_tier() -> Result<String, String> {
-    let mut rows = vec![((0, 0), false)];
-    for (tier, edge) in [(1u8, 60), (2, 90), (3, 120)] {
-        for side in [1, -1] {
-            rows.extend([
-                ((tier, side * (edge - 1)), true),
-                ((tier, side * edge), true),
-                ((tier, side * (edge + 1)), false),
-            ]);
-        }
-        rows.push(((tier, 180), false));
-    }
-    let (right, said) = rule_rows(&rows, arc_at);
-    check(right, format!("advanced: {said}"))
-}
-
-/// What a deflected bolt of a normal cost costs a blocker, by feat tier and
-/// weapon deflection bonus.
-fn bolt_price_by_tier() -> Result<String, String> {
-    let rows = [
-        ((20, 1, 0), 17),
-        ((20, 3, 0), 11),
-        ((20, 3, 3), 8),
-        ((20, 3, 8), 3),
-        ((20, 3, 20), 2),
-        ((1, 3, 0), 1),
-    ];
-    let (right, said) = rule_rows(&rows, |(cost, tier, deflect)| {
-        shots::bolt_price(cost, tier, deflect)
-    });
-    check(right, format!("advanced: {said}"))
-}
-
-/// A bolt hitting a lit blade while not blocking turns wildly without draining
-/// Stamina (`rules::duel::bolts::WILD` = `[0, 0]`).
-fn wild_deflection_is_free() -> Result<String, String> {
-    use crate::combat::missiles::Missile;
-    use crate::combat::sheet::{Delivery, SaberShape, Sheet, Weapon};
-    use crate::motion::MotionState;
-    use crate::rng::SimRng;
-    use crate::snapshot::SimId;
-
-    let saber = Weapon {
-        delivery: Delivery::Saber(SaberShape::Single),
-        ..Weapon::UNARMED
-    };
-    let ps = MotionState::standing([0.0, 0.0, 0.0], 0.0);
-    let bolt = Missile {
-        owner: SimId(1),
-        weapon: Weapon::UNARMED,
-        cadence_ms: 1000,
-        share: 1000,
-        base: [100.0, 0.0, 0.0],
-        from_ms: 0,
-        velocity: [-900.0, 0.0, 0.0],
-        half_size: 2.0,
-        blockable: true,
-        until_ms: 2000,
-        lob: None,
-        held: None,
-        scripted: false,
-        power: false,
-    };
-    let mut rng = SimRng::new(7, 0);
-    let mut results = Vec::new();
-    for &feat in &[feats::JEDI_DEFENSE[0], feats::JEDI_DEFENSE[2]] {
-        let mut sheet = Sheet::commoner();
-        sheet.level = 10;
-        sheet.weapons[0] = Some(saber);
-        sheet.feats = sheet.feats.with(feat);
-        let mut fighter = Fighter::of(&sheet);
-        fighter.saber.on = true;
-        fighter.saber.duel.points = 50;
-        let fate = crate::world::sabers::duel::bolt_block(
-            true,
-            &mut fighter,
-            &ps,
-            &sheet,
-            &bolt,
-            [10.0, 0.0, 0.0],
-            true,
-            (Some([100.0, 0.0, 0.0]), 0),
-            (100, 1),
-            &mut rng,
-        );
-        results.push((fate.is_some(), fighter.saber.duel.points));
-    }
-    let right = rules::duel::bolts::WILD == [0, 0] && results == [(true, 50), (true, 50)];
-    check(
-        right,
-        format!(
-            "advanced: wild={:?}, results={results:?}",
-            rules::duel::bolts::WILD
-        ),
-    )
-}
-
 /// A lightsaber in hand without the Jedi Defense feat deflects nothing, even
 /// with block held.
 fn no_feat_no_deflection() -> Result<String, String> {
@@ -1027,25 +919,6 @@ fn player_side_shot() -> Result<String, String> {
         (Target::Player, 2, 100, Fate::Hit),
     ];
     let (right, said) = bolt_rows(&rows)?;
-    check(right, format!("advanced: {said}"))
-}
-
-/// The way to a shooter that is not known is the way the bolt came from: a
-/// bolt flying toward -x came from +x.
-fn unknown_shooter_way() -> Result<String, String> {
-    let rows = [
-        (
-            (Some([300.0, 0.0, 0.0]), [-900.0, 0.0, 0.0]),
-            [1.0, 0.0, 0.0],
-        ),
-        ((None, [-900.0, 0.0, 0.0]), [1.0, 0.0, 0.0]),
-        ((None, [0.0, 450.0, 0.0]), [0.0, -1.0, 0.0]),
-    ];
-    let (right, said) = rule_rows(&rows, |(shooter, velocity)| {
-        let mut way = shots::to_shooter([0.0; 3], shooter, velocity);
-        crate::math::normalize(&mut way);
-        way
-    });
     check(right, format!("advanced: {said}"))
 }
 
@@ -1435,42 +1308,6 @@ fn split_kick_no_punch_blow() -> Result<String, String> {
     )
 }
 
-/// The sim's skeleton (and so the view, which plays its pose) plays the
-/// split kick at `kicks::SPLIT_SPEED_PCT` of a plain side kick's speed, on
-/// the legs and on the torso, so the clip lasts as long as the sim holds it.
-fn split_kick_posed_slowed() -> Result<String, String> {
-    use crate::combat::saber::blades::Posed;
-    use crate::motion::Anim::{BOTH_A7_KICK_R, BOTH_A7_KICK_RL};
-    use crate::motion::{AnimInfo, AnimTable, MotionState};
-    let table = AnimTable::from_lookup(|_| {
-        Some(AnimInfo {
-            first_frame: 1,
-            frames: 20,
-            frame_lerp: 50,
-            feet: None,
-            looping: false,
-        })
-    });
-    let speeds = |anim| {
-        let mut ps = MotionState::standing([0.0; 3], 0.0);
-        ps.legs.anim = anim;
-        ps.torso.anim = anim;
-        let mut pose = Posed::default();
-        pose.follow(&ps, 1.0, &table, None, 1000);
-        [pose.legs, pose.torso].map(|part| part.map_or(0.0, |s| s.playback.speed))
-    };
-    let side = speeds(BOTH_A7_KICK_R);
-    let split = speeds(BOTH_A7_KICK_RL);
-    let want = f32::from(rules::duel::kicks::SPLIT_SPEED_PCT) / 100.0;
-    let slowed = (0..2).all(|i| side[i] > 0.0 && (split[i] / side[i] - want).abs() < 0.01);
-    check(
-        slowed,
-        format!(
-            "the posed split kick plays legs and torso at {split:?}, a side kick at {side:?}; want {want}×"
-        ),
-    )
-}
-
 /// Ticks that take at least `ms` (rounded up).
 fn ticks_for(ms: i32) -> i32 {
     (ms * crate::rate::TICK_HZ as i32 + 999) / 1000
@@ -1705,44 +1542,6 @@ fn chained_damage_per_round() -> Result<String, String> {
             chained / 100,
             round / 100
         ),
-    )
-}
-
-/// JA's spin kick (`BOTH_A7_KICK_S`, 1.7 s) strikes ahead as it begins and
-/// turns a whole circle, behind and both sides included (`kick::kick`).
-fn spin_kick_turns_all_around() -> Result<String, String> {
-    use crate::combat::saber::kick;
-    use crate::motion::{AnimInfo, AnimTable};
-    let table = AnimTable::from_lookup(|_| {
-        Some(AnimInfo {
-            first_frame: 1,
-            frames: 34,
-            frame_lerp: 50,
-            feet: Some([[0.0, 6.0], [0.0, -6.0]]),
-            looping: false,
-        })
-    });
-    let mut ps = crate::motion::MotionState::standing([0.0; 3], 0.0);
-    ps.legs.anim = crate::motion::Anim::BOTH_A7_KICK_S;
-    let length = table.get(ps.legs.anim).length_ms();
-    let ways: Vec<[f32; 3]> = (0..length)
-        .step_by(20)
-        .filter_map(|played| {
-            ps.legs.timer = length - played;
-            kick::kick(&ps, &table, 0).map(|k| k.direction)
-        })
-        .collect();
-    let toward = |want: [f32; 3]| ways.iter().any(|d| d[0] * want[0] + d[1] * want[1] > 0.9);
-    let around = [
-        [1.0, 0.0, 0.0],
-        [-1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, -1.0, 0.0],
-    ]
-    .map(toward);
-    check(
-        around == [true; 4],
-        format!("the spin kick strikes ahead, behind, left and right: {around:?}"),
     )
 }
 
@@ -2092,124 +1891,6 @@ fn key_moves(fighter: &str, keys: &str, want: Started) -> Result<String, String>
     )
 }
 
-/// How a kick ends for an NPC, read directly with the roll forced: the
-/// NPC's kick guard, whether it guards, whether it is tired, the forced
-/// roll, the chance the rule asks the roll for (none when nothing is
-/// drawn), and how the kick ends.
-fn npc_kick_rolls() -> Result<String, String> {
-    use crate::combat::saber::duel::exchange::{Kicked, npc_kicked};
-    use rules::duel::kicks::{DOWN_CHANCE, GUARD_BREAK};
-    type Row = (bool, bool, bool, bool, Option<i32>, Kicked);
-    let (guard, [fresh, tired]) = (Some(GUARD_BREAK), DOWN_CHANCE.map(Some));
-    let rows: [Row; 8] = [
-        (true, true, false, true, None, Kicked::Absorbed),
-        (true, false, true, true, None, Kicked::Absorbed),
-        (false, true, false, true, guard, Kicked::GuardBroken),
-        (false, true, true, false, guard, Kicked::Absorbed),
-        (false, false, false, true, fresh, Kicked::Down),
-        (false, false, false, false, fresh, Kicked::Absorbed),
-        (false, false, true, true, tired, Kicked::Down),
-        (false, false, true, false, tired, Kicked::Absorbed),
-    ];
-    let wrong: Vec<String> = rows
-        .iter()
-        .filter_map(|&(kick_guard, guards, tired, forced, asked, want)| {
-            let mut drawn = None;
-            let got = npc_kicked(kick_guard, guards, tired, |percent| {
-                drawn = Some(percent);
-                forced
-            });
-            ((got, drawn) != (want, asked)).then(|| {
-                format!(
-                    "kick guard {kick_guard}, guarding {guards}, tired {tired}, roll {forced}: \
-                     {got:?} drawn at {drawn:?}"
-                )
-            })
-        })
-        .collect();
-    check(
-        wrong.is_empty() && (GUARD_BREAK, DOWN_CHANCE) == (60, [25, 60]),
-        match wrong.is_empty() {
-            true => format!(
-                "all {} rows: the guard breaks {GUARD_BREAK}% of the time, and an NPC that does \
-                 not guard is knocked down {}% of the time, or {}% when tired",
-                rows.len(),
-                DOWN_CHANCE[0],
-                DOWN_CHANCE[1]
-            ),
-            false => wrong.join("; "),
-        },
-    )
-}
-
-/// Which NPCs actively guard against a kick (`exchange::guards_kick`), and
-/// so how a kick ends for them with the roll forced to succeed. A fresh NPC
-/// standing ready guards, and its guard breaks. A fresh NPC in the middle
-/// of its swing, its bounce or its stagger does not guard, so the kick
-/// knocks it down by the fresh chance and never breaks a guard. A tired NPC
-/// standing ready is knocked down by the tired chance.
-fn npc_kick_guards() -> Result<String, String> {
-    use crate::combat::saber::duel::exchange::{Kicked, guards_kick, npc_kicked};
-    use rules::duel::kicks::{DOWN_CHANCE, GUARD_BREAK};
-    let rows = [
-        (
-            "fresh, ready",
-            false,
-            Move::READY,
-            GUARD_BREAK,
-            Kicked::GuardBroken,
-        ),
-        (
-            "fresh, swinging",
-            false,
-            Move::A_T2B,
-            DOWN_CHANCE[0],
-            Kicked::Down,
-        ),
-        (
-            "fresh, bouncing",
-            false,
-            Move::B1__R,
-            DOWN_CHANCE[0],
-            Kicked::Down,
-        ),
-        (
-            "fresh, staggered",
-            false,
-            Move::H1_TR,
-            DOWN_CHANCE[0],
-            Kicked::Down,
-        ),
-        (
-            "tired, ready",
-            true,
-            Move::READY,
-            DOWN_CHANCE[1],
-            Kicked::Down,
-        ),
-    ];
-    let wrong: Vec<String> = (rows.iter())
-        .filter_map(|&(name, tired, mv, asked, want)| {
-            let mut drawn = None;
-            let guards = guards_kick(true, tired, mv);
-            let got = npc_kicked(false, guards, tired, |percent| {
-                drawn = Some(percent);
-                true
-            });
-            ((got, drawn) != (want, Some(asked))).then(|| {
-                format!("{name}: {got:?} drawn at {drawn:?}, expected {want:?} at {asked}")
-            })
-        })
-        .collect();
-    check(
-        wrong.is_empty(),
-        match wrong.is_empty() {
-            true => format!("all {} NPCs kicked as expected", rows.len()),
-            false => wrong.join("; "),
-        },
-    )
-}
-
 /// The seeds the guarding NPC is kicked under.
 const KICK_SEEDS: u64 = 20;
 
@@ -2498,21 +2179,6 @@ fn window_by_reflex() -> Result<String, String> {
     )
 }
 
-/// A critical hit against a block takes twice the Stamina
-/// (`block::CRITICAL_TIMES`, applied after the rounding).
-fn critical_doubles_the_cost() -> Result<String, String> {
-    use crate::combat::saber::duel::exchange::blocked_cost;
-    let plain = blocked_cost(10, 500, false);
-    let critical = blocked_cost(10, 500, true);
-    check(
-        critical == 2 * plain,
-        format!(
-            "advanced: a block of 10 Stamina at an even chance costs {plain}, and {critical} when \
-             the swing is a critical hit"
-        ),
-    )
-}
-
 /// A fighter whose Stamina stands above the maximum their level allows is
 /// held down to it on the next step, and never shows a bar over the full
 /// one. A seat's made-up fighter is level 1, so its maximum is 62.
@@ -2733,13 +2399,11 @@ pub fn probes() -> Checks {
         ),
         ("bare_quick_kick_staggers", bare_quick_kick_staggers()),
         ("bare_charged_kick_floors", bare_charged_kick_floors()),
-        ("split_kick_posed_slowed", split_kick_posed_slowed()),
         ("split_kick_no_punch_blow", split_kick_no_punch_blow()),
         ("spin_kick_one_punch_blow", spin_kick_one_punch_blow()),
         ("punches_chain_on_clicks", punches_chain_on_clicks()),
         ("click_during_punch_kept", click_during_punch_kept()),
         ("chained_damage_per_round", chained_damage_per_round()),
-        ("spin_kick_turns_all_around", spin_kick_turns_all_around()),
         ("next_punch_waits_for_kick", next_punch_waits_for_kick()),
         ("staff_breaks", staff_breaks()),
         ("player_staff_holds", player_staff_holds()),
@@ -2748,7 +2412,6 @@ pub fn probes() -> Checks {
         ("cap_by_level", cap_by_level()),
         ("refill_by_constitution", refill_by_constitution()),
         ("window_by_reflex", window_by_reflex()),
-        ("critical_doubles_the_cost", critical_doubles_the_cost()),
         ("points_clamped_to_cap", points_clamped_to_cap()),
         ("strong_attacker_drains_more", strong_attacker_drains_more()),
         (
@@ -2763,19 +2426,13 @@ pub fn probes() -> Checks {
             "creature_parry_needs_no_miss_roll",
             creature_parry_needs_no_miss_roll(),
         ),
-        ("arc_by_tier", arc_by_tier()),
-        ("bolt_price_by_tier", bolt_price_by_tier()),
-        ("wild_deflection_is_free", wild_deflection_is_free()),
         ("no_feat_no_deflection", no_feat_no_deflection()),
         ("vibroblade_never_deflects", vibroblade_never_deflects()),
         ("bolt_from_behind_hits", bolt_from_behind_hits()),
         ("creature_side_shot", creature_side_shot()),
         ("player_side_shot", player_side_shot()),
-        ("unknown_shooter_way", unknown_shooter_way()),
         ("ja_unchanged", ja_still()),
-        ("npc_kick_rolls", npc_kick_rolls()),
         ("guarding_npc_kicked", guarding_npc_kicked()),
-        ("npc_kick_guards", npc_kick_guards()),
         (
             "npc_heavy_parry_drains_and_holds_refill",
             super::duelling_probes::stamina::npc_heavy_parry_drains_and_holds_refill(),

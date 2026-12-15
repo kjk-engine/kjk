@@ -389,11 +389,18 @@ fn options(args: &[String]) -> Result<Options, String> {
     Ok(options)
 }
 
-/// The launcher, built in release (where cargo puts it).
+/// The launcher, built in release with `probes` (`sim replay`, `net feel`).
 pub(crate) fn build() -> Result<PathBuf, String> {
     let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(repo_root())
-        .args(["build", "--release", "-p", "launcher"])
+        .args([
+            "build",
+            "--release",
+            "-p",
+            "launcher",
+            "--features",
+            "probes",
+        ])
         .status()
         .map_err(|error| format!("cargo build: {error}"))?;
     if !status.success() {

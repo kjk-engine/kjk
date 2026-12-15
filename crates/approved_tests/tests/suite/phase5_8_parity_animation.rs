@@ -36,8 +36,8 @@ use sim::hooks::{
 use sim::motion::{Anim, MotionState, motion_flags};
 use sim::script::effects::blows;
 use sim::{
-    Command, Level, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput,
-    WorldConfig, step,
+    Command, LocomotionMode, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, WorldConfig,
+    step,
 };
 
 const DT_MS: u32 = 16;
@@ -76,6 +76,7 @@ fn mover(speed_mps: f32, hp_ratio: f32) -> OdysseyActorState {
 /// injured stand.
 #[test]
 fn humanoid_injured_clips_start_below_a_fifth_of_the_hit_points() {
+    approved_tests::init_stage_plugins();
     let catalog = OdysseyClipCatalog::humanoid_supermodel(true);
     let rifle = |state: OdysseyActorState| OdysseyActorState {
         grip: WeaponGripStyle::Rifle,
@@ -139,6 +140,7 @@ fn humanoid_injured_clips_start_below_a_fifth_of_the_hit_points() {
 /// `crun`, as KOTOR's creatures do. A healthy creature walks with `cwalk`.
 #[test]
 fn creature_injured_walk_and_run() {
+    approved_tests::init_stage_plugins();
     let catalog =
         OdysseyClipCatalog::from_names(["cpause1", "cwalk", "cwalkinj", "crun", "creadyr"]);
     let creature = |state: OdysseyActorState| OdysseyActorState {
@@ -169,6 +171,7 @@ fn creature_injured_walk_and_run() {
 /// runs plainly whatever it holds.
 #[test]
 fn weapon_walks_and_runs() {
+    approved_tests::init_stage_plugins();
     let full = OdysseyClipCatalog::from_names([
         "pause1", "walk", "run", "walkss", "runss", "walkds", "runds", "walkst", "runst", "walkrf",
         "runrf",
@@ -235,6 +238,7 @@ fn weapon_walks_and_runs() {
 /// only on a character whose current clip loops.
 #[test]
 fn moving_defender_keeps_its_walk_or_run_clip() {
+    approved_tests::init_stage_plugins();
     let catalog = OdysseyClipCatalog::humanoid_supermodel(true);
     let (attacker, defender) = (SimId(1), SimId(2));
     let exchange = CombatExchange {
@@ -295,6 +299,7 @@ fn moving_defender_keeps_its_walk_or_run_clip() {
 /// it. A defender that stands still gets the exchange's hurt clip.
 #[test]
 fn moving_defender_gets_no_reaction_in_the_sim() {
+    approved_tests::init_stage_plugins();
     let (mut world, nav, ids) = arena_world(3, true);
     let (attacker, runner, stander) = (ids[0], ids[1], ids[2]);
     let mut snap = world.snapshot();
@@ -355,6 +360,7 @@ fn moving_defender_gets_no_reaction_in_the_sim() {
 /// no clip it chose is drawn any more.
 #[test]
 fn leaving_the_classic_rig_forgets_its_clips() {
+    approved_tests::init_stage_plugins();
     let catalog = OdysseyClipCatalog::humanoid_supermodel(true);
     let id = SimId(1);
     let mut runtime = OdysseyAnimRuntime::new(true, false);
@@ -378,6 +384,7 @@ fn leaving_the_classic_rig_forgets_its_clips() {
 /// switching back, the player runs and crouches again and rolls again.
 #[test]
 fn mode_switch_ends_a_roll_and_the_roll_works_after() {
+    approved_tests::init_stage_plugins();
     let (mut world, _nav, ids) = arena_world(1, false);
     let pc = ids[0];
     assert_eq!(
@@ -558,7 +565,7 @@ fn arena_world(seats: u8, on: bool) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let level = Level::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     let config = WorldConfig {
         seats,
         spawn: [-15.0, -10.0, 0.0],
@@ -584,6 +591,7 @@ fn arena_world(seats: u8, on: bool) -> (SimWorld, Arc<NavMod>, Vec<SimId>) {
 /// (`kjk_game::gait_probes`). Needs `--features rig`. No game install.
 #[test]
 fn classic_clip_blending() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("classic_clip_blending skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]

@@ -269,6 +269,7 @@ fn step_tick(world: &mut SimWorld, tick: u64, input: &TickInput) -> Snapshot {
 
 #[test]
 fn f3_force_save_dc_k1_and_tsl_table() {
+    approved_tests::init_stage_plugins();
     struct Row {
         label: &'static str,
         level: u8,
@@ -383,7 +384,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
     let mut impacts = vec![String::new(); 162];
     impacts[159] = "dc_impact".to_string();
     let lib = force_test_library(spells, impacts);
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let module = base.module().expect("module").clone();
     let mut rng = sim::rng::SimRng::new(1, 0);
 
@@ -464,6 +465,7 @@ fn f3_force_save_dc_k1_and_tsl_table() {
 
 #[test]
 fn f4_force_cost_k1_and_tsl_table() {
+    approved_tests::init_stage_plugins();
     let rules_tbl = ForceRules {
         adjust: shipped_force_adjust(),
         sides: vec![Side::Light, Side::Dark, Side::Neutral],
@@ -554,6 +556,7 @@ fn f4_force_cost_k1_and_tsl_table() {
 
 #[test]
 fn f5_maximum_force_points_k1_and_tsl_table() {
+    approved_tests::init_stage_plugins();
     // 1. K1 player character: 5 Soldier levels (no Force die) + 3 Jedi Guardian (d4)
     //    WIS 14 (+2), CHA 12 (+1) => 3 * (4 + 2 + 1) = 21.
     let mut k1_pc = Sheet::dev_jedi();
@@ -634,7 +637,7 @@ fn f5_maximum_force_points_k1_and_tsl_table() {
     );
 
     // 5. Snapshot round-trip preserves `force_levels` and `PLAYER_CHARACTER`.
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut world = SimWorld::new(WorldConfig::one_seat(), base.clone()).expect("world");
     let mut snap = world.snapshot();
     let avatar = snap
@@ -662,6 +665,7 @@ fn f5_maximum_force_points_k1_and_tsl_table() {
 
 #[test]
 fn f1_force_regeneration_k1_and_tsl_table() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
     let tsl_tbl = tsl_fp_table();
 
@@ -877,7 +881,7 @@ fn f1_force_regeneration_k1_and_tsl_table() {
         let mut enemy_sheet = party_sheet;
         enemy_sheet.faction = sim::combat::sheet::factions::HOSTILE_1;
 
-        let base = sim::determinism::proving_ground();
+        let base = approved_tests::proving_ground();
         let mut module = (**base.module().expect("module")).clone();
         if in_combat {
             module.repute = sim::module::Repute::at_war([
@@ -1008,6 +1012,7 @@ fn f1_force_regeneration_k1_and_tsl_table() {
 
 #[test]
 fn f6_force_resistance_k1_and_tsl_table() {
+    approved_tests::init_stage_plugins();
     let mut spells = vec![Talent::default(); 12];
     spells[10] = Talent {
         hostile: true,
@@ -1023,7 +1028,7 @@ fn f6_force_resistance_k1_and_tsl_table() {
     impacts[10] = "resist_impact".to_string();
     impacts[11] = "resist_impact".to_string();
     let lib = force_test_library(spells, impacts);
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let module = base.module().expect("module").clone();
 
     assert_eq!(
@@ -1193,7 +1198,7 @@ fn setup_split_cast_world(
     spell_row: u16,
     cost: u16,
 ) -> (SimWorld, Level, SimId, Arc<OneShotCastHook>) {
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut module = (**base.module().expect("module")).clone();
     if module.force_costs.len() <= usize::from(spell_row) {
         module.force_costs.resize(usize::from(spell_row) + 1, 0);
@@ -1262,6 +1267,7 @@ fn setup_split_cast_world(
 
 #[test]
 fn f8_classic_split_cast_spends_at_cast_point_and_drops_on_death_or_switch() {
+    approved_tests::init_stage_plugins();
     const SPELL_ROW: u16 = 35;
     const COST: u16 = 20;
     const CONJURE_MS: u16 = 500;

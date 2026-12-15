@@ -31,6 +31,7 @@ fn foreign(manifest: &str, workspace: &str, allowed: &[&str]) -> Vec<(String, us
 /// dependencies its firewall allows.
 #[test]
 fn firewalled_crates_name_only_allowed_dependencies() {
+    approved_tests::init_stage_plugins();
     let workspace = read(WORKSPACE_MANIFEST);
     for firewall in FIREWALLS {
         assert_eq!(
@@ -48,6 +49,7 @@ fn firewalled_crates_name_only_allowed_dependencies() {
 /// crate, also one that `sim_core` itself may name.
 #[test]
 fn sim_core_and_mod_abi_firewalls() {
+    approved_tests::init_stage_plugins();
     let allowed = |manifest: &str| {
         FIREWALLS
             .iter()
@@ -101,6 +103,7 @@ fn sim_core_and_mod_abi_firewalls() {
 /// unless a `package` key renames another crate to it.
 #[test]
 fn firewall_finds_a_dependency_in_every_form() {
+    approved_tests::init_stage_plugins();
     const ALLOWED: &[&str] = &["blake3"];
     const RENAMING_WORKSPACE: &str =
         "[workspace.dependencies]\nblake3 = { package = \"rules\", path = \"crates/rules\" }\n";
@@ -197,6 +200,7 @@ fn firewall_finds_a_dependency_in_every_form() {
 /// is not a table, fails the check instead of passing it.
 #[test]
 fn firewall_refuses_what_it_cannot_read() {
+    approved_tests::init_stage_plugins();
     for manifest in [
         "[dependencies\nrules = \"1\"\n",
         "dependencies = 5\n",
@@ -213,6 +217,7 @@ fn firewall_refuses_what_it_cannot_read() {
 /// Every error of `ByteReader` names the format and the place.
 #[test]
 fn byte_reader_reports_each_error() {
+    approved_tests::init_stage_plugins();
     const FORMAT: &str = "test";
     let mut out = Writer::default();
     out.bytes(b"KJKT");
@@ -296,6 +301,7 @@ fn byte_reader_reports_each_error() {
 /// stream and a short input.
 #[test]
 fn sim_rng_decodes_what_it_encodes() {
+    approved_tests::init_stage_plugins();
     let mut rng = SimRng::new(7, 3);
     rng.next_u32();
     let mut out = Writer::default();

@@ -3988,7 +3988,7 @@ impl Cast {
     /// The KOTOR clips character `id`'s gait and paired combat exchange drew
     /// over its body last, by name, each with its weight (0 to 1). The
     /// diagnostics report these next to the clip the driver chose.
-    pub(crate) fn drawn_clips(&self, id: SimId) -> &[(String, f32)] {
+    pub fn drawn_clips(&self, id: SimId) -> &[(String, f32)] {
         match self.members.get(&id) {
             Some(Some(member)) => &member.body.drawn,
             _ => &[],
@@ -3997,7 +3997,7 @@ impl Cast {
 
     /// Snapshot of `id`'s drawn weapon / lightsaber state for `rtwp_debug`
     /// telemetry (`DumpFacts["rtwp"]`).
-    pub(crate) fn rtwp_weapon_state(&self, id: SimId) -> Option<golden::diag::WeaponState> {
+    pub fn rtwp_weapon_state(&self, id: SimId) -> Option<golden::diag::WeaponState> {
         let drawn = self.holdings.wielded(id)?.drawn();
         Some(golden::diag::WeaponState {
             shown: drawn.shown.clone(),
@@ -5526,11 +5526,11 @@ impl Cast {
         let rules = newest.map_or(SaberRules::Ja, |newest| newest.saber_rules);
         let states = newest.and_then(|newest| level.states_in(newest));
         let prev_rig_mode = self.odyssey_anim.mode();
-        let sim_modes = level.mods().map(|mods| mods.sim_modes()).unwrap_or(&[]);
+        let sim_modes = level.sim_mode_specs();
         let rig_mode = match newest {
             Some(newest) => self
                 .odyssey_anim
-                .sync_mode_from_snapshot(newest, sim_modes, ms),
+                .sync_mode_from_snapshot(newest, &sim_modes, ms),
             None => prev_rig_mode,
         };
         if rig_mode != prev_rig_mode {

@@ -33,6 +33,7 @@ fn manifest() -> Value {
 
 #[test]
 fn replay_corpus_only_names() {
+    approved_tests::init_stage_plugins();
     let cases: [(&str, Option<&[&str]>); 4] = [
         ("a,b", Some(&["a", "b"])),
         (" a , ,b ", Some(&["a", "b"])),
@@ -46,6 +47,7 @@ fn replay_corpus_only_names() {
 
 #[test]
 fn replay_corpus_entries() {
+    approved_tests::init_stage_plugins();
     let all = entries(&corpus(), None).expect("the corpus reads");
     assert_eq!(all.len(), 2);
     assert_eq!(all[1].replay_env["KJK_REPLAY_STAGE"], "arena");
@@ -81,6 +83,7 @@ fn replay_corpus_entries() {
 /// The repository's own list reads, and every entry says why it is there.
 #[test]
 fn replay_corpus_list_reads() {
+    approved_tests::init_stage_plugins();
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/replay-corpus/corpus.json");
     let text = std::fs::read_to_string(&path).expect("corpus.json reads");
     let corpus: Value = serde_json::from_str(&text).expect("corpus.json is JSON");
@@ -97,6 +100,7 @@ fn replay_corpus_list_reads() {
 
 #[test]
 fn replay_corpus_planned() {
+    approved_tests::init_stage_plugins();
     let all = planned(&manifest(), None).expect("three recordings");
     assert_eq!(
         all.iter()
@@ -136,6 +140,7 @@ fn replay_corpus_planned() {
 
 #[test]
 fn replay_corpus_verdict() {
+    approved_tests::init_stage_plugins();
     let diverged = ["a/x.kjkr".to_string()];
     let cases: [(usize, &[String], bool); 4] = [
         (3, &[], true),
@@ -154,6 +159,7 @@ fn replay_corpus_verdict() {
 
 #[test]
 fn replay_corpus_merged() {
+    approved_tests::init_stage_plugins();
     let fresh = vec![
         json!({"name": "b", "recordings": []}),
         json!({"name": "new", "recordings": []}),
@@ -174,6 +180,7 @@ fn replay_corpus_merged() {
 
 #[test]
 fn replay_corpus_run_folders() {
+    approved_tests::init_stage_plugins();
     let vars = [
         "KJK_REPLAY_STAGE",
         "PATH",
@@ -210,6 +217,7 @@ fn replay_corpus_run_folders() {
 
 #[test]
 fn replay_corpus_step_times() {
+    approved_tests::init_stage_plugins();
     let facts = json!({"costs": [
         {"entities": 40, "hz": 125, "mean_us": 50.0, "p99_us": 80.0, "max_us": 400.0},
         {"entities": 160, "hz": 125, "mean_us": 70.0, "p99_us": 90.0, "max_us": 300.0},

@@ -63,6 +63,7 @@ impl Textures for StubTextures {
 
 #[test]
 fn dialogue_overhaul_surface_and_radial_wheel() {
+    approved_tests::init_stage_plugins();
     let dir = mod_dir("dialogue-wheel");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "dialogue-wheel");
@@ -221,6 +222,7 @@ fn dialogue_overhaul_surface_and_radial_wheel() {
 
 #[test]
 fn dialog_bus_steady_frames_shrink_and_close_cleanup() {
+    approved_tests::init_stage_plugins();
     let mut bus = UiDataBus::default();
     // Outside dialogue, populate_dialog(None) is a no-op and keeps bus empty.
     bus.populate_dialog(None);
@@ -273,6 +275,7 @@ fn dialog_bus_steady_frames_shrink_and_close_cleanup() {
 
 #[test]
 fn repeat_expands_bindings_and_radial_wheel_supports_custom_actions() {
+    approved_tests::init_stage_plugins();
     let tokens = UiTokens::default().as_layout_tokens();
     let toml = r#"
 layout = "dialog"

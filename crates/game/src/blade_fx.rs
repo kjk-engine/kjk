@@ -984,7 +984,11 @@ fn block_feedback() -> Result<String, String> {
         })
         .collect();
     let at = (perfect.iter())
-        .map(|s| crate::block_reticle_view::perfect_at(s, Seat(1)))
+        .map(|s| {
+            s.body(Seat(1))
+                .and_then(|own| own.fighter)
+                .map_or(0, |fighter| fighter.saber.duel.perfect_at)
+        })
         .find(|&at| at != 0)
         .ok_or("seat 1 makes no perfect block")?;
     let felt = |perfect: bool, shaken: bool| Felt {

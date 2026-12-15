@@ -25,6 +25,7 @@ use vfs::{DirIndex, Game, WorkshopFolder};
 
 #[test]
 fn rulebook_apply_toml_validation_and_edition() {
+    approved_tests::init_stage_plugins();
     let base = RuleBook::defaults();
     assert!(base.is_default());
     assert_eq!(base.edition(), RuleBook::defaults().edition());
@@ -124,6 +125,7 @@ fn snapshot_digests(root: &Path) -> BTreeMap<String, [u8; 32]> {
 
 #[test]
 fn vfs_profile_staging_and_dirty_install_detection() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-phase0-vfs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let install_root = root.join("install");
@@ -353,7 +355,7 @@ fn proving_with_hostile(
     target_at: [f32; 3],
     mut sheet: Sheet,
 ) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut module = (**proving.module().expect("proving ground module")).clone();
     module.entry.position = entry;
     module.entry.yaw = 90.0;
@@ -408,6 +410,7 @@ fn target_hp(world: &mut SimWorld) -> i32 {
 
 #[test]
 fn live_simworld_rulebook_overrides_movement_and_combat() {
+    approved_tests::init_stage_plugins();
     let rate = TickRate::default();
 
     // 1) Movement speed override: identical custom RuleBooks remain deterministic,
@@ -434,7 +437,8 @@ fn live_simworld_rulebook_overrides_movement_and_combat() {
     };
 
     let run_walk = |rules: Arc<RuleBook>| {
-        let mut world = SimWorld::new_with_rules(cfg, Level::arena(), rules).expect("arena world");
+        let mut world =
+            SimWorld::new_with_rules(cfg, approved_tests::arena(), rules).expect("arena world");
         let mut input = TickInput::default();
         input.insert(
             Seat(0),
@@ -547,6 +551,7 @@ fn live_simworld_rulebook_overrides_movement_and_combat() {
 
 #[test]
 fn live_simworld_phase0b_rulebook_overrides() {
+    approved_tests::init_stage_plugins();
     let rate = TickRate::default();
 
     // 1) Phase 0B combat location multiplier override (`Location::per_mille_with_rules`):
@@ -618,7 +623,7 @@ fn live_simworld_phase0b_rulebook_overrides() {
     let cap_rules = Arc::new(cap_book);
 
     let grant_credits = |rules: Arc<RuleBook>| {
-        let level = sim::determinism::proving_ground().with_scripts(sim::probe::library_of(
+        let level = approved_tests::proving_ground().with_scripts(sim::probe::library_of(
             std::iter::empty(),
             Default::default(),
         ));
@@ -658,6 +663,7 @@ fn live_simworld_phase0b_rulebook_overrides() {
 /// steps sideways on its way instead of walking in a straight line.
 #[test]
 fn live_simworld_rulebook_steers_a_melee_walk() {
+    approved_tests::init_stage_plugins();
     const HALF: f32 = 12.0;
     let rate = TickRate::default();
     let mut brawler = Sheet::dev_soldier();
@@ -751,7 +757,7 @@ fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {
     let mut base = Setup::pinned();
     base.world.seats = seats;
     base.world.wanderers = wanderers;
-    let level = Level::arena();
+    let level = approved_tests::arena();
 
     // Warmup
     let mut warm = SimWorld::new(base.world, level.clone()).expect("warmup world");
@@ -797,6 +803,7 @@ fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {
 
 #[test]
 fn arena_step_end_to_end_benchmark() {
+    approved_tests::init_stage_plugins();
     let (m40, _) = bench_config("arena 4 seats + 36 wanderers (40 actors)", 4, 36);
     let (m160, _) = bench_config("arena 4 seats + 156 wanderers (160 actors)", 4, 156);
     let _ = bench_config("arena 40 seats (40 actors)", 40, 0);
@@ -806,6 +813,7 @@ fn arena_step_end_to_end_benchmark() {
 
 #[test]
 fn net_client_handshake_and_prediction_with_runtime_rulebook() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, Refusal};
     use net::link::Config as LinkConfig;
@@ -825,6 +833,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
     let net_creds = |name: &str, book: &RuleBook| Credentials {
         build: format!("phase0-net-test:rules-{:016x}", book.handshake_edition()),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),
@@ -836,7 +845,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
     let ok_peer = net::Peer::Local(1);
     let bad_peer = net::Peer::Local(2);
     let rate = TickRate::default();
-    let level = Level::arena();
+    let level = approved_tests::arena();
 
     let world_cfg = WorldConfig {
         seed: 42,
@@ -1061,6 +1070,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
 #[cfg(feature = "rig")]
 #[test]
 fn game_loaded_profile_rules_and_install_isolation() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-phase0-game-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let install_dir = root.join("kotor1");
@@ -1304,6 +1314,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
 
 #[test]
 fn vfs_profile_world_data_coop_fingerprint() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, GameFingerprint, Refusal};
     use net::link::Config as LinkConfig;
@@ -1467,6 +1478,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
     let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
         build: format!("phase1-0-coop:rules-{:016x}", rules::EDITION),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),
@@ -1481,7 +1493,7 @@ fn vfs_profile_world_data_coop_fingerprint() {
     let host_peer = net::Peer::Local(0);
     let bad_peer = net::Peer::Local(1);
     let ok_peer = net::Peer::Local(2);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let cfg = WorldConfig {
         seed: 9,
         seats: 1,

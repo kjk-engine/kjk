@@ -25,7 +25,7 @@
 //!   combat runs or a mod replaces it, and the mods' combat stage runs after
 //!   that.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -42,255 +42,7 @@ use crate::module::ObjectData;
 use crate::notice::Notice;
 use crate::snapshot::SimId;
 
-/// A mode switch asked for while a blocking state was active (`ActiveSimModes::pending`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PendingModeSwitch {
-    pub mod_index: u16,
-    pub active: bool,
-}
-
-/// How characters move while the active `[sim]` mods say so.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum LocomotionMode {
-    /// Jedi Academy movement with jumps, crouches and combat buttons.
-    #[default]
-    JaDefault,
-    /// Ground movement only: no jumps, no crouches, no combat buttons.
-    GroundNav,
-}
-
-impl LocomotionMode {
-    /// The navigation mesh profile that a walk steered for a body moving
-    /// this way plans with.
-    ///
-    /// The ground movement keeps the middle of a body on KOTOR's walkmesh,
-    /// and it keeps the body's box off the level's walls
-    /// (`ground_nav::step_grounded_actor`). Such a body passes only where
-    /// KOTOR's own walker passes. Its walks therefore plan on the walkmesh
-    /// with a creature's size (`NavProfile::Walkmesh`). The Classic mode's
-    /// own click to move plans the same way (`minds::scripted_walk`). K1
-    /// tests each straight line of a creature's path with the creature's
-    /// personal space, so it never plans a path through a gap narrower than
-    /// the creature.
-    ///
-    /// The Jedi Academy movement lets a body's box stand out over floor that
-    /// the walkmesh leaves out. Its walks keep the `JaBox` profile, which has
-    /// no rule against narrow gaps.
-    ///
-    /// In the Unknown World's temple summit area (`unk_m44aa`), a wall ends
-    /// 0.32 m from the corner of a patch of floor that the walkmesh leaves
-    /// out. A `JaBox` route led the player between the two. The ground
-    /// movement held the player at the wall's end for good, because the
-    /// player's box is wider than that gap.
-    pub fn walk_profile(self) -> collision::nav::NavProfile {
-        match self {
-            LocomotionMode::JaDefault => collision::nav::NavProfile::JaBox,
-            LocomotionMode::GroundNav => collision::nav::NavProfile::Walkmesh,
-        }
-    }
-}
-
-/// The switchable `[sim]` mods turned on, and the built-in stages the active
-/// `[sim]` mods replace (see the module documentation).
-#[derive(Resource, Debug, Clone, Default, PartialEq, Eq)]
-pub struct ActiveSimModes {
-    /// The `sim_mod_index` of each switchable mod turned on, in ascending
-    /// order with no repeats (`Snapshot::active_sim_modes`).
-    pub(super) active: Vec<u16>,
-    /// Monotonic counter raised by 1 on every switch that goes ahead
-    /// (`Snapshot::mode_epoch`).
-    pub(super) epoch: u32,
-    /// A mode switch requested during a blocking state, to run as soon as the
-    /// blocking state clears (`Snapshot::pending_mode_switch`).
-    pub(super) pending: Option<PendingModeSwitch>,
-    /// The capabilities that the active mods replace or provide.
-    caps: ModeCaps,
-    ground_nav: bool,
-    /// `sim_mod_index` values for which `kjk_on_mode_change(is_active = 1)`
-    /// has already been delivered in this world lifetime. Not serialized:
-    /// restored worlds at `tick > 0` seed this to the already-active specs so
-    /// rollback/load never fires spurious transitions, while fresh worlds at
-    /// `tick == 0` start empty so initially-active mods receive their initial
-    /// `kjk_on_mode_change(1)` once.
-    notified_active: BTreeSet<u16>,
-}
-
-impl ActiveSimModes {
-    /// The modes of a world whose snapshot lists `active`, with the
-    /// profile's `[sim]` sections `specs`.
-    pub fn new(active: Vec<u16>, specs: &[SimModeSpec]) -> Self {
-        Self::new_at_tick(active, specs, 0)
-    }
-
-    /// Like [`Self::new`], seeding `notified_active` from already-active specs
-    /// when `tick > 0` (snapshot restore / rollback) so `kjk_on_mode_change`
-    /// only fires on genuine active <-> inactive transitions.
-    pub fn new_at_tick(active: Vec<u16>, specs: &[SimModeSpec], tick: u64) -> Self {
-        Self::from_snapshot(active, 0, None, specs, tick)
-    }
-
-    /// Reconstructs `ActiveSimModes` from snapshot fields (`active_sim_modes`,
-    /// `mode_epoch`, `pending_mode_switch`).
-    pub fn from_snapshot(
-        active: Vec<u16>,
-        epoch: u32,
-        pending: Option<PendingModeSwitch>,
-        specs: &[SimModeSpec],
-        tick: u64,
-    ) -> Self {
-        let mut modes = ActiveSimModes {
-            active,
-            epoch,
-            pending,
-            ..ActiveSimModes::default()
-        };
-        modes.refresh(specs);
-        if tick > 0 {
-            modes.seed_notified(specs);
-        }
-        modes
-    }
-
-    /// The mode switch counter: raised by 1 on every switch that goes ahead.
-    pub fn epoch(&self) -> u32 {
-        self.epoch
-    }
-
-    /// A pending mode switch waiting for a blocking state to end, if any.
-    pub fn pending(&self) -> Option<PendingModeSwitch> {
-        self.pending
-    }
-
-    /// Marks every currently-active spec in `specs` as already notified.
-    pub fn seed_notified(&mut self, specs: &[SimModeSpec]) {
-        self.notified_active.clear();
-        for spec in specs {
-            if !spec.switchable || self.active.binary_search(&spec.mod_index).is_ok() {
-                self.notified_active.insert(spec.mod_index);
-            }
-        }
-    }
-
-    /// Works out again which stages the active mods replace. A listed
-    /// index with no switchable `[sim]` mod (the profile changed) counts
-    /// for nothing, but stays listed.
-    pub fn refresh(&mut self, specs: &[SimModeSpec]) {
-        let (mut caps, mut ground_nav) = (ModeCaps::NONE, false);
-        for spec in specs.iter().filter(|spec| self.spec_active(spec)) {
-            caps |= spec.caps;
-            ground_nav |= spec.ground_nav;
-        }
-        self.caps = caps;
-        self.ground_nav = ground_nav;
-    }
-
-    fn spec_active(&self, spec: &SimModeSpec) -> bool {
-        !spec.switchable || self.active.binary_search(&spec.mod_index).is_ok()
-    }
-
-    /// The switchable mods turned on, by `sim_mod_index`.
-    pub fn active(&self) -> &[u16] {
-        &self.active
-    }
-
-    /// Whether the mod at `mod_index` is a switchable mod turned on. A
-    /// `[sim]` mod that is not switchable is always active, which
-    /// `is_spec_active` answers with the profile's sections.
-    pub fn is_mode_active(&self, mod_index: u16) -> bool {
-        self.active.binary_search(&mod_index).is_ok()
-    }
-
-    /// Whether the `[sim]` mod that `spec` describes is active: always when
-    /// it is not switchable, else while it is turned on.
-    pub fn is_spec_active(&self, spec: &SimModeSpec) -> bool {
-        self.spec_active(spec)
-    }
-
-    /// Whether an active `[sim]` mod replaces the stage `stage`, by its name
-    /// in `[sim].replaces`, such as `"combat.action"`. Any other name is
-    /// never replaced.
-    pub fn stage_replaced(&self, stage: &str) -> bool {
-        ModeCaps::named(stage).is_some_and(|caps| self.caps.contains(caps))
-    }
-
-    /// Whether an active mod replaces or provides `capability`.
-    pub fn replaced(&self, capability: ModeCaps) -> bool {
-        self.caps.contains(capability)
-    }
-
-    /// Whether an active mod replaces `capability` in a step where a
-    /// conversation holds the world (`held`) or does not. A cutscene's
-    /// fight belongs to its script, and KOTOR plays it by its own rounds
-    /// under every rule set (`scene::Held::saber_rules`). The mods' combat
-    /// stage does not run while a conversation holds the world
-    /// (`sim_v7::run_mod_combat_stage`), so the game's own stages run in its
-    /// place. Without this, nobody would fight a duel that a cutscene waits
-    /// on, such as the Jedi and the Sith Apprentice on the Endar Spire, and
-    /// the cutscene would never end.
-    pub fn replaced_now(&self, capability: ModeCaps, held: bool) -> bool {
-        self.replaced(capability) && !held
-    }
-
-    /// Whether an active mod replaces the game's firing, lightsaber,
-    /// strike, grapple and projectile stages.
-    pub fn combat_action_replaced(&self) -> bool {
-        self.replaced(ModeCaps::COMBAT_ACTION)
-    }
-
-    /// Whether an active mod replaces the game's choice of combat targets
-    /// and its combat pacing.
-    pub fn combat_ai_replaced(&self) -> bool {
-        self.replaced(ModeCaps::COMBAT_AI)
-    }
-
-    /// Whether an active mod replaces the game's combat actions in a step
-    /// where a conversation holds the world (`held`) or does not
-    /// (`replaced_now`).
-    pub fn combat_action_replaced_now(&self, held: bool) -> bool {
-        self.replaced_now(ModeCaps::COMBAT_ACTION, held)
-    }
-
-    /// Whether an active mod replaces the game's choice of combat targets
-    /// in a step where a conversation holds the world (`held`) or does not.
-    /// The game's minds pick the targets of a cutscene's fight, for the
-    /// reason given at `replaced_now`.
-    pub fn combat_ai_replaced_now(&self, held: bool) -> bool {
-        self.replaced_now(ModeCaps::COMBAT_AI, held)
-    }
-
-    /// How characters move now.
-    pub fn locomotion_mode(&self) -> LocomotionMode {
-        if self.ground_nav {
-            LocomotionMode::GroundNav
-        } else {
-            LocomotionMode::JaDefault
-        }
-    }
-
-    /// Whether characters move on the ground only now.
-    pub fn ground_nav(&self) -> bool {
-        self.ground_nav
-    }
-
-    /// Turns the switchable mod `spec` on or off. Turning it on turns off
-    /// every other switchable mod in `specs` that replaces or provides one
-    /// of the same capabilities (`SimModeSpec::overlaps`).
-    fn set(&mut self, spec: &SimModeSpec, on: bool, specs: &[SimModeSpec]) {
-        if on {
-            self.active.retain(|&index| {
-                index == spec.mod_index
-                    || !specs.iter().any(|other| {
-                        other.mod_index == index && other.switchable && other.overlaps(spec)
-                    })
-            });
-            if let Err(at) = self.active.binary_search(&spec.mod_index) {
-                self.active.insert(at, spec.mod_index);
-            }
-        } else if let Ok(at) = self.active.binary_search(&spec.mod_index) {
-            self.active.remove(at);
-        }
-    }
-}
+pub use sim_world::modes::{ActiveSimModes, LocomotionMode, PendingModeSwitch};
 
 /// Per-capability button and hold masks stripped from every command at the top
 /// of the step (`strip_command`).
@@ -408,7 +160,7 @@ fn combat_action_provider(modes: &ActiveSimModes, specs: &[SimModeSpec]) -> Opti
 /// Runs one mode switch transaction in exact deterministic order:
 /// 1. Validate request (switchable spec, party not wiped, unblocked, state changes).
 /// 2. Record new active modes, refresh capabilities, raise `epoch`.
-/// 3. Finish all grapples (`grapples::finish_all`, setting `Fighter::finisher` on dead victims).
+/// 3. Run stage plugin mode-switch cleanup (`StagePlugin::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
 /// 4. Stop all real-time Force effects, purge deferred Grip code, restore gripped gravity/speed/CARRIED.
 /// 5. Cancel all Force leaps (`ground_nav::cancel_all_force_leaps`).
 /// 6. Break off all item uses (`items::break_off`) and clear `Pack::queued`.
@@ -487,8 +239,12 @@ pub(super) fn transition(
         )
     };
 
-    // 3. Finish every grapple (stores pending finisher on dead-marked victims).
-    super::grapples::finish_all(world);
+    // 3. Run every registered stage plugin's mode-switch cleanup (finishes
+    //    active grapples and stores pending finishers on dead-marked victims).
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    for plugin in stage_plugins.iter() {
+        plugin.on_mode_switch_cleanup(world);
+    }
 
     // 4. End every real-time Force effect, purge Grip deferred code, restore
     //    gripped gravity & run speed, clear CARRIED, and stop Force jump lift.
@@ -620,6 +376,10 @@ pub(super) fn transition(
     // 11. Clean up each deactivated mod's own state.
     for mod_idx in &deactivated {
         super::sim_v7::cleanup_deactivated_mod(world, *mod_idx);
+        world
+            .resource_mut::<ActiveSimModes>()
+            .transitions
+            .retain(|t| !(t.mod_index == *mod_idx && t.is_active));
     }
 
     // 12. Drop any pending Classic split cast so switching modes before the
@@ -633,6 +393,17 @@ pub(super) fn transition(
 
     // 13. Tell the mods about the change.
     if !transitions.is_empty() {
+        {
+            let mut modes = world.resource_mut::<ActiveSimModes>();
+            for &(mod_index, is_active, is_initial) in &transitions {
+                modes.transitions.push(sim_world::ModeTransition {
+                    mod_index,
+                    is_active,
+                    is_initial,
+                    paused,
+                });
+            }
+        }
         super::sim_v7::dispatch_mode_changes(world, &transitions, now, tick, paused);
     }
 
@@ -645,6 +416,8 @@ pub(super) fn transition(
 /// zero-time step. A client's predicted step takes no switch: the host's
 /// snapshot brings it.
 pub(super) fn mode_switch(world: &mut World) {
+    world.resource_mut::<ActiveSimModes>().transitions.clear();
+    world.resource_mut::<sim_world::ClassicStepView>().clear();
     let clock_reason = world.resource::<Clock>().reason;
     let now = world.resource::<Clock>().time_ms;
     let tick = world.resource::<Clock>().tick;
@@ -698,6 +471,17 @@ pub(super) fn mode_switch(world: &mut World) {
         }
     }
     if !initial_transitions.is_empty() {
+        {
+            let mut modes = world.resource_mut::<ActiveSimModes>();
+            for &(mod_index, is_active, is_initial) in &initial_transitions {
+                modes.transitions.push(sim_world::ModeTransition {
+                    mod_index,
+                    is_active,
+                    is_initial,
+                    paused,
+                });
+            }
+        }
         super::sim_v7::dispatch_mode_changes(world, &initial_transitions, now, tick, paused);
     }
 
@@ -706,26 +490,30 @@ pub(super) fn mode_switch(world: &mut World) {
 
     if lost {
         // Whole party is dead: refuse requests and do not queue pending switches.
+        super::sim_v7::stage_builtin_mode_transitions(world);
         return;
     }
 
     if blocked {
         // Store incoming valid requests as pending: a new request replaces the
         // pending one; a request for the already-active state cancels pending.
-        let mut modes = world.resource_mut::<ActiveSimModes>();
-        for (mod_index, active) in actions {
-            if !specs
-                .iter()
-                .any(|spec| spec.mod_index == mod_index && spec.switchable)
-            {
-                continue;
-            }
-            if modes.is_mode_active(mod_index) == active {
-                modes.pending = None;
-            } else {
-                modes.pending = Some(PendingModeSwitch { mod_index, active });
+        {
+            let mut modes = world.resource_mut::<ActiveSimModes>();
+            for (mod_index, active) in actions {
+                if !specs
+                    .iter()
+                    .any(|spec| spec.mod_index == mod_index && spec.switchable)
+                {
+                    continue;
+                }
+                if modes.is_mode_active(mod_index) == active {
+                    modes.pending = None;
+                } else {
+                    modes.pending = Some(PendingModeSwitch { mod_index, active });
+                }
             }
         }
+        super::sim_v7::stage_builtin_mode_transitions(world);
         return;
     }
 
@@ -760,6 +548,7 @@ pub(super) fn mode_switch(world: &mut World) {
             transition(world, &specs, mod_index, active, now, tick, paused);
         }
     }
+    super::sim_v7::stage_builtin_mode_transitions(world);
 }
 
 /// Ends `fighter`'s combat moves under way when combat actions change hands
@@ -821,6 +610,7 @@ pub(crate) fn end_combat_moves(fighter: &mut crate::combat::Fighter) {
 /// companion without an existing `PlayerSheet` inserts the updated sheet
 /// directly without introducing a deferred-command sync point.
 pub(super) fn paused_actions(world: &mut World) {
+    world.resource_mut::<sim_world::ClassicStepView>().clear();
     let actions = world.resource::<Inputs>().0.actions().to_vec();
     if actions.is_empty() {
         return;
@@ -906,6 +696,10 @@ pub(super) fn paused_actions(world: &mut World) {
                 .or(leader_own);
             (before, after)
         };
+        // Keep the mirrored `PartyLeader` resource in sync with `scripts.state.party`
+        // because zero-dt paused steps do not run `scene::hold`.
+        let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
+        world.resource_mut::<sim_world::PartyLeader>().0 = lent;
         // Hand the first seat's view directly to the new leader so the camera
         // does not snap while paused (in a zero-dt step `scripts::apply` does
         // not run).
@@ -939,11 +733,9 @@ pub(super) fn paused_actions(world: &mut World) {
     }
 
     // 3. Mod actions whose input declares `pause_policy = "run_zero_dt"`,
-    //    plus combat `Action::UseItem` translated into `use_consumable` while
-    //    `items.combat` is replaced (Phase E, Part 4.3).
-    let mut mod_actions = actions;
-    super::sim_v7::translate_combat_use_items(world, &mut mod_actions);
-    super::sim_v7::run_paused_mod_actions(world, &mod_actions, now);
+    //    plus combat `Action::UseItem` forwarded to the active mode replacing
+    //    `items.combat` (Phase E, Part 4.3).
+    super::sim_v7::run_paused_mod_actions(world, &actions, now);
 }
 
 /// One entity as `paused_actions` snapshots it before mutating the world.
@@ -1344,16 +1136,61 @@ fn seat_body(rows: &[PausedRow], seat: Seat) -> Option<SimId> {
 /// replaces it, and expires finished replicated combat exchanges.
 pub(super) fn pre_combat_reset(
     clock: Res<Clock>,
+    saber_move_hooks: Res<sim_world::SaberMoveHooks>,
+    mod_components: Res<crate::components::ModComponentTables>,
+    mut move_components: ResMut<sim_world::MoveComponents>,
     mut spent: ResMut<super::scripts::Spent>,
     mut active_exchanges: ResMut<super::ground_nav::ActiveCombatExchanges>,
 ) {
     spent.0.clear();
     active_exchanges.prune_expired(clock.time_ms);
+    if saber_move_hooks.mod_indices.is_empty() {
+        move_components.clear();
+    } else if clock.reason == super::StepReason::Predict {
+        // On every other step `mod_combat` runs next and fills the rows
+        // after the mods' combat stage, so only a predicted step, which
+        // skips that stage, fills them here.
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
+    }
+}
+
+fn refresh_move_components(world: &mut World) {
+    let has_hooks = !world
+        .resource::<sim_world::SaberMoveHooks>()
+        .mod_indices
+        .is_empty();
+    if has_hooks {
+        let mut move_components =
+            std::mem::take(&mut *world.resource_mut::<sim_world::MoveComponents>());
+        let saber_move_hooks = world.resource::<sim_world::SaberMoveHooks>();
+        let mod_components = world.resource::<crate::components::ModComponentTables>();
+        mod_components.fill_move_components(&saber_move_hooks.mod_indices, &mut move_components);
+        *world.resource_mut::<sim_world::MoveComponents>() = move_components;
+    }
 }
 
 /// The `[sim]` mods' combat stage (`Stage::ModCombat`, PR 5.2): dispatches
-/// live `Action::Mod` inputs and invokes `kjk_combat_tick` for active mods
-/// replacing `"combat.action"`.
+/// live WASM `Action::Mod` and `kjk_combat_tick` hooks, and prepares
+/// [`sim_world::ClassicStepView`] for built-in ECS combat mode plugins.
+/// Refreshes `sim_world::MoveComponents` right afterwards when no combat stage
+/// plugin runs in `StageFlushSet(Stage::ModCombat)`.
 pub(super) fn mod_combat(world: &mut World) {
     super::sim_v7::run_mod_combat_stage(world);
+    let has_flush = world
+        .resource::<super::Static>()
+        .0
+        .stage_plugins()
+        .iter()
+        .any(|plugin| plugin.needs_mod_combat_flush());
+    if !has_flush {
+        refresh_move_components(world);
+    }
+}
+
+/// Finishes `Stage::ModCombat` after built-in ECS combat mode plugins run:
+/// refreshes `sim_world::MoveComponents` so `CombatSabers` reads any component
+/// rows changed by plugins, and clears `ClassicStepView`.
+pub(super) fn finish_mod_combat(world: &mut World) {
+    refresh_move_components(world);
+    world.resource_mut::<sim_world::ClassicStepView>().clear();
 }

@@ -13,7 +13,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use script_ncs::vm::ObjectId;
 pub use sim_core::{CellId, SimId, SnapshotHash};
 
-use crate::combat::fighter::Life;
+use crate::combat::bar::BarSimExt as _;
+use crate::combat::fighter::{FighterSimExt as _, Life};
+use crate::combat::force::ChannelSimExt as _;
+use crate::combat::missiles::MissileWire as _;
+use crate::combat::picks::PicksWire as _;
+use crate::combat::sheet::SheetSimExt as _;
 use crate::combat::{Fighter, Missile, Sheet};
 use crate::input::Seat;
 use crate::inventory::Goods;
@@ -572,283 +577,7 @@ pub enum Kind {
     Missile,
 }
 
-/// What changes about an object of the area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ObjectState {
-    /// A door's state: 0 closed, 1 and 2 open one way or the other (its
-    /// collision follows it). A placeable's look (`look`). A sound object's: `sound::AS_PLACED` (its
-    /// template's `Active`), `sound::PLAYING` or `sound::STOPPED` (a
-    /// script's). A waypoint's map note: `pin::AS_PLACED` (its
-    /// `MapNoteEnabled`), `pin::ON` or `pin::OFF` (`SetMapPinEnabled`). 0
-    /// for the rest.
-    pub state: u8,
-    /// A sound object's volume a script set (1 + 0..=127); 0 its
-    /// template's.
-    pub volume: u8,
-    /// A sound object's speed a script fixed (`SoundObjectSetFixedVariance`:
-    /// 1 + hundredths); 0 its template's.
-    pub pitch: u16,
-    /// How many times scripts started a sound object (`SoundObjectPlay`),
-    /// counting round: each start plays it from its first sound at once.
-    pub plays: u8,
-    /// How long a script's stop fades a sound object out (ms,
-    /// `SoundObjectFadeAndStop`); 0 at once.
-    pub fade: u16,
-    /// Who stands in a trigger, or in an open exit door's doorway, or has
-    /// a container open: bit n for seat n (so seats stop at `MAX_SEATS`),
-    /// so entering fires once.
-    pub tenants: u64,
-    /// A door's or placeable's lock as scripts (`SetLocked`, the lock
-    /// actions), keys and Security (`world::locks`) left it: `lock::PLACED`
-    /// (its `Locked`), `lock::LOCKED` or `lock::UNLOCKED`.
-    pub lock: u8,
-    /// The hit points a door or placeable lost to blows and scripts'
-    /// damage (`world::objects`); what it had is its data's.
-    pub damage: u16,
-    /// A trap's state the views need (`trap::DISABLED`,
-    /// `trap::PARTY_SEES`, `trap::HOSTILE`); 0 for the rest.
-    pub trap: u8,
-    /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
-    pub hidden: bool,
-    /// A door a player closed (`world::uses`). When a player or a companion
-    /// in the party opens it again, its `OnOpen` does not run. Anything else
-    /// that opens it clears this: a script, a character outside the party, a
-    /// key or a blow.
-    pub player_closed: bool,
-    /// A door's or placeable's faction a script set
-    /// (`ChangeToStandardFaction`), so views on snapshots see it without
-    /// reading script state; `None` keeps its template's `faction`.
-    pub faction: Option<u8>,
-    /// Remaining duration (ms) of a door's opening animation after
-    /// transitioning from closed to open; counts down to 0 each running step.
-    pub opening_ms: u16,
-}
-
-/// `ObjectState::trap`'s bits.
-pub mod trap {
-    /// Disabled (`SetTrapDisabled`): it springs no more and is not drawn.
-    pub const DISABLED: u8 = 1;
-    /// The party sees it: the party detected or laid it, it is flagged, or
-    /// its faction is the party's or friendly to the party. It is drawn for
-    /// the players, and theirs to recover, and to disarm when it also
-    /// carries `HOSTILE`.
-    pub const PARTY_SEES: u8 = 2;
-    /// The party sees the trap, and the trap is hostile to the party
-    /// (`crate::traps::hostile`). The sim judges this by the trap's real
-    /// faction. A mine that a character laid or a script made has the
-    /// faction of its maker, which its template does not hold. The party
-    /// may disarm only a trap with this bit.
-    pub const HOSTILE: u8 = 4;
-    /// Every bit there is.
-    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES | HOSTILE;
-}
-
-/// `ObjectState::lock`'s values.
-pub mod lock {
-    pub const PLACED: u8 = 0;
-    pub const LOCKED: u8 = 1;
-    pub const UNLOCKED: u8 = 2;
-}
-
-impl ObjectState {
-    /// A placed object no longer in play (destroyed): its collision solid in
-    /// no state (`collision::GONE`), a way through where it stood (the
-    /// Unknown World's temple shield the ritual's script destroys).
-    pub const GONE: ObjectState = ObjectState {
-        state: collision::GONE,
-        volume: 0,
-        pitch: 0,
-        plays: 0,
-        fade: 0,
-        tenants: 0,
-        lock: 0,
-        damage: 0,
-        trap: 0,
-        hidden: false,
-        player_closed: false,
-        faction: None,
-        opening_ms: 0,
-    };
-
-    fn start_opening(&mut self, open_ms: u16) {
-        // Only hold opening collision/visibility for doors that actually have an
-        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
-        // have no opening clip and open immediately.
-        self.opening_ms = open_ms;
-    }
-
-    /// Whether an opening door still blocks collision and visibility until
-    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
-    pub fn blocking_opening(&self, open_ms: u16) -> bool {
-        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
-            return false;
-        }
-        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
-            * f32::from(open_ms))
-        .round() as u16;
-        self.opening_ms > clear_remaining
-    }
-
-    /// A door opened to `state` by anything but a player's use. The door
-    /// forgets that a player closed it.
-    pub fn open_by_other(&mut self, state: u8, open_ms: u16) {
-        if self.state == 0 && state != 0 {
-            self.start_opening(open_ms);
-        }
-        self.state = state;
-        self.player_closed = false;
-    }
-
-    /// A door a player closes.
-    pub(crate) fn close_by_player(&mut self) {
-        self.state = 0;
-        self.opening_ms = 0;
-        self.player_closed = true;
-    }
-
-    /// A door a player opens: whether it opens quietly, which it does when
-    /// a player closed it last.
-    pub(crate) fn reopen_by_player(&mut self, state: u8, open_ms: u16) -> bool {
-        if self.state == 0 && state != 0 {
-            self.start_opening(open_ms);
-        }
-        self.state = state;
-        std::mem::take(&mut self.player_closed)
-    }
-
-    /// Whether the door or placeable is locked: as it was last locked or
-    /// unlocked, else as placed.
-    pub fn locked(&self, placed: crate::module::Opens) -> bool {
-        match self.lock {
-            lock::LOCKED => true,
-            lock::UNLOCKED => false,
-            _ => placed == crate::module::Opens::Locked,
-        }
-    }
-
-    /// Whether the door opens when used or run into: one that is not
-    /// scenery and not locked.
-    pub fn opens(&self, placed: crate::module::Opens) -> bool {
-        placed != crate::module::Opens::Never && !self.locked(placed)
-    }
-
-    /// A door's or placeable's hit points now and at most: its data's,
-    /// less what it lost; `None` where its data gives none.
-    pub fn hit_points(&self, facts: &crate::module::ObjectData) -> Option<(i32, i32)> {
-        facts
-            .hit_points
-            .map(|(now, most)| (now - i32::from(self.damage), most))
-    }
-
-    /// Broken by blows (`world::objects`): its hit points gone. A broken
-    /// door stands open for good.
-    pub fn broken(&self, facts: &crate::module::ObjectData) -> bool {
-        self.damage > 0 && self.hit_points(facts).is_some_and(|(now, _)| now <= 0)
-    }
-
-    /// A waypoint's note on the map while it shows: as placed, else as a
-    /// script last set it.
-    pub fn map_note<'f>(
-        &self,
-        facts: &'f crate::module::ObjectData,
-    ) -> Option<&'f crate::module::MapNote> {
-        let note = facts.map_note.as_ref()?;
-        match self.state {
-            pin::ON => Some(note),
-            pin::OFF => None,
-            _ => note.enabled.then_some(note),
-        }
-    }
-
-    /// Whether blows may break it open (`module::bashable`).
-    pub fn bashable(&self, facts: &crate::module::ObjectData) -> bool {
-        crate::module::bashable(facts, self.locked(facts.opens), self.hit_points(facts))
-    }
-}
-
-/// A waypoint's map note as placed, or shown or hidden by a script
-/// (`ObjectState::state`).
-pub mod pin {
-    pub const AS_PLACED: u8 = 0;
-    pub const ON: u8 = 1;
-    pub const OFF: u8 = 2;
-}
-
-/// A placeable's look (`ObjectState::state`): its `AnimationState` as
-/// placed, then as the scripts' animations leave it (`look::of_animation`).
-/// Each loops its model's clip of that name (`default`, `open`, `close`,
-/// `dead`, `on`, `off`, `animloop01` on), a change playing its way there
-/// first (`off2on`, `on2off`, `close2open`, `open2close`): the views'
-/// (`launcher::own_fx`).
-pub mod look {
-    pub const DEFAULT: u8 = 0;
-    pub const OPEN: u8 = 1;
-    pub const CLOSED: u8 = 2;
-    pub const DEAD: u8 = 3;
-    pub const ON: u8 = 4;
-    pub const OFF: u8 = 5;
-    /// `animloop01` looping; `ANIMLOOP + n - 1` the `n`th, to the tenth.
-    pub const ANIMLOOP: u8 = 16;
-    /// The scripts' `ANIMATION_PLACEABLE_*` (200 on).
-    const ACTIVATE: u16 = 200;
-    const ANIMLOOPS: u16 = 10;
-
-    /// The transition clip each `ANIMATION_PLACEABLE_*` constant plays on
-    /// its way to its look. Activate plays `off2on`, deactivate `on2off`,
-    /// open `close2open` and close `open2close`.
-    pub const TRANSITIONS: [(u16, &str); 4] = [
-        (ACTIVATE, "off2on"),
-        (ACTIVATE + 1, "on2off"),
-        (ACTIVATE + 2, "close2open"),
-        (ACTIVATE + 3, "open2close"),
-    ];
-
-    /// The look `ANIMATION_PLACEABLE_*` constant `animation` leaves a
-    /// placeable in: activate, deactivate, open, close, then its ten loops.
-    pub fn of_animation(animation: u16) -> Option<u8> {
-        match animation.checked_sub(ACTIVATE)? {
-            0 => Some(ON),
-            1 => Some(OFF),
-            2 => Some(OPEN),
-            3 => Some(CLOSED),
-            n if n < 4 + ANIMLOOPS => Some(ANIMLOOP + (n - 4) as u8),
-            _ => None,
-        }
-    }
-
-    /// The name of the clip look `state` loops (`animations.2da`'s
-    /// placeable rows).
-    pub fn clip_name(state: u8) -> String {
-        match state {
-            OPEN => "open".into(),
-            CLOSED => "close".into(),
-            DEAD => "dead".into(),
-            ON => "on".into(),
-            OFF => "off".into(),
-            n if n >= ANIMLOOP => format!("animloop{:02}", n - ANIMLOOP + 1),
-            _ => "default".into(),
-        }
-    }
-
-    /// A look a placeable may be placed in (its `AnimationState`).
-    pub fn placed(state: u32) -> u8 {
-        u8::try_from(state)
-            .ok()
-            .filter(|state| *state <= OFF)
-            .unwrap_or(DEFAULT)
-    }
-}
-
-/// What scripts set of the world's sound (the ambience's hook,
-/// `docs/SOUND.md`): sound objects' states (`ObjectState`) and
-/// the area's tracks (`AreaSound`). A view plays the area's own (its ARE,
-/// its UTS) where these say nothing.
-pub mod sound {
-    /// As placed (the template's), started or stopped by a script.
-    pub const AS_PLACED: u8 = 0;
-    pub const PLAYING: u8 = 1;
-    pub const STOPPED: u8 = 2;
-}
+pub use sim_world::object::{ObjectState, lock, look, pin, sound, trap};
 
 /// A track of the area's (music, battle music, ambience) as scripts set
 /// it: started or stopped (`sound::*`), the day's and night's track
@@ -1230,40 +959,7 @@ pub struct Transition {
     pub tag: String,
 }
 
-/// An exit a player walked into, waiting for the rest of the party (P16;
-/// `world::party`): where it leads, the door or trigger, who asked, who is
-/// ready (a bit per seat), and when it was asked (sim ms).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadyCheck {
-    pub module: String,
-    pub tag: String,
-    pub via: SimId,
-    pub asked_by: Seat,
-    pub ready: u64,
-    pub since_ms: u64,
-}
-
-impl ReadyCheck {
-    fn encode(&self, out: &mut Writer) {
-        out.string(&self.module);
-        out.string(&self.tag);
-        out.u32(self.via.0);
-        out.u8(self.asked_by.0);
-        out.u64(self.ready);
-        out.u64(self.since_ms);
-    }
-
-    fn decode(input: &mut Reader) -> Result<ReadyCheck, DecodeError> {
-        Ok(ReadyCheck {
-            module: input.string()?,
-            tag: input.string()?,
-            via: SimId(input.u32()?),
-            asked_by: Seat(input.u8()?),
-            ready: input.u64()?,
-            since_ms: input.u64()?,
-        })
-    }
-}
+pub use sim_world::party::ReadyCheck;
 
 /// What a player's body is in (R10), as its portrait's icon shows it:
 /// asking the host in, playing pazaak, trading, talking, the first that
@@ -2336,7 +2032,7 @@ impl Snapshot {
     }
 
     /// Whether a shot that `shooter` fires may stop on `target`'s body, as
-    /// the sim decides it for its shots (`world::firing`): its crosshair's
+    /// the sim decides it for its shots (`combat_action::fire`): its crosshair's
     /// line passes through every other body. With friendly fire off, a
     /// party member's shot passes through the party (`Targets::met_by`).
     /// A shot stops on a character only if the shooter's mind attacks it,
@@ -3234,8 +2930,9 @@ impl Snapshot {
                     skip_retired_unpause(&mut input)?;
                 }
                 let ai_styles = decode_ai_styles(&mut input)?;
+                let has_owner_mod = input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH);
                 let mod_nav_goals =
-                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input)?;
+                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input, has_owner_mod)?;
                 let mod_facing_goals = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH)
                 {
                     crate::world::ground_nav::FacingGoalEntry::decode_list(&mut input)?
@@ -3567,22 +3264,7 @@ pub struct Progress {
     pub unjoined_switch: bool,
 }
 
-/// A line of feedback floating over an object (`DisplayFeedBackText`: a
-/// `feedbacktext.2da` row's talk-table line, "Resisted", "Immune", "Saved";
-/// a skill check's outcome over its user, `locks::floats`): over whom (its
-/// id), the strref (0: the row has none, which KOTOR shows as "BAD
-/// STRREF"), and when (sim ms).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Feedback {
-    pub over: u32,
-    pub strref: u32,
-    pub at_ms: u64,
-}
-
-impl Feedback {
-    /// How long KOTOR floats it (`CSWCObject::SetFeedbackInfo`'s).
-    pub const SHOWN_MS: u64 = rules::engine::shown::FEEDBACK_MS;
-}
+pub use sim_world::mod_state::Feedback;
 
 /// The in-game screens as scripts leave them (I35, `docs/UI.md`): TSL's
 /// map jammed (`DisableMap`: the party table's `PT_DISABLEMAP`; the map page
@@ -4129,13 +3811,7 @@ fn decode_paused_by(input: &mut Reader) -> Result<Option<Seat>, DecodeError> {
     }
 }
 
-/// Active mod-requested pause ownership and reason tag (`ModPauseState`),
-/// carried in [`Snapshot::mod_pause`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ModPause {
-    pub owner_mod: u32,
-    pub reason_tag: u16,
-}
+pub use sim_world::mod_state::ModPause;
 
 fn encode_mod_pause(mod_pause: Option<ModPause>, out: &mut Writer) {
     match mod_pause {

@@ -47,11 +47,8 @@
 
 use bevy_ecs::prelude::*;
 
-use collision::{Body, Contents};
-
 use super::{
-    Avatar, BODY, Clock, Fighting, Hit, Id, Object, Player, PlayerSheet, Static, StepReason,
-    Streams,
+    Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, StepReason, Streams,
 };
 use crate::combat::damage::{self, Blow, Relation, Source};
 use crate::combat::gear::weapon_traits;
@@ -70,111 +67,30 @@ use crate::snapshot::{ObjectState, SimId, lock, look};
 #[cfg(feature = "probes")]
 pub(crate) const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
 
-/// What a blow on an object found: the object by its id (a hit that found
-/// no character, `hurt`), or by its number among the level's entities (a
-/// shot stopped on its brushes).
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Struck {
-    Id(SimId),
-    Entity(u32),
-}
+pub(crate) use sim_world::attackable;
+pub(super) use sim_world::{Bash, Battering, PLACEABLE_BODY, Struck, placeable_bodies};
 
-/// One blow on an object, waiting for `objects`: what struck, or none for
-/// a script's bash (`script::State::bashes`), a KOTOR attack of what its
-/// maker has in hand, which may land though its maker is no party member.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Bash {
-    struck: Struck,
-    attacker: SimId,
-    source: Option<Source>,
-}
-
-/// The step's blows on objects; empty between steps.
-#[derive(Resource, Default)]
-pub(super) struct Battering(Vec<Bash>);
-
-impl Battering {
-    /// A hit that found no character.
-    pub(super) fn hit(&mut self, hit: &Hit) {
-        self.0.push(Bash {
-            struck: Struck::Id(hit.target),
-            attacker: hit.attacker,
-            source: Some(hit.source),
-        });
-    }
-
-    /// A shot of `attacker`'s stopped on the level's `entity` (none, or a
-    /// body: nothing here).
-    pub(super) fn shot(&mut self, entity: Option<u32>, attacker: SimId, source: Source) {
-        if let Some(entity) = entity.filter(|entity| entity & BODY == 0) {
-            self.0.push(Bash {
-                struck: Struck::Entity(entity),
-                attacker,
-                source: Some(source),
-            });
-        }
-    }
-}
-
-/// Whether `facts` is a placeable of a `hostile` appearance
-/// (`placeables.2da`), not broken: one the party attacks while its faction
-/// is hostile to the player (`attackable`). KOTOR's own rows mark one each:
-/// K1's Star Forge stasis tanks (`Dead_Malak`) and TSL's power conductors.
-fn hostile_placeable(facts: &ObjectData, state: &ObjectState) -> bool {
-    facts.kind == ObjectKind::Placeable && facts.toughness.hostile && !state.broken(facts)
-}
-
-/// Whether the party attacks `facts`, locked or not: a placeable of a
-/// `hostile` appearance whose faction now (`faction`, as the scripts leave
-/// it) the player regards as hostile in `standing`, as the executable asks
-/// before it offers an attack on one. A party member's weapon on one is an
-/// attack: its `OnMeleeAttacked` runs, and it is hurt unless it is `Plot`.
-/// The stasis tanks are `Plot`, and their attacked script kills the captive
-/// Jedi inside, so that Malak cannot drain him; it turns the tank neutral
-/// then, and the party attacks it no more.
-pub(crate) fn attackable(
-    facts: &ObjectData,
-    state: &ObjectState,
-    faction: u8,
-    standing: Option<crate::module::Standing>,
-) -> bool {
-    hostile_placeable(facts, state)
-        && standing.is_some_and(|standing| {
-            standing.hostile(crate::combat::sheet::factions::PLAYER, faction)
-        })
-}
-
-/// How the party regards the area's objects now: the standings as the
-/// scripts left them, and the factions scripts gave doors and placeables
-/// (`script::State::factions`).
+/// How the party regards the area's objects now, wrapping `sim_world::Regard`
+/// so existing `sim` callers can construct it from `(&Level, &script::State)`.
 #[derive(Clone, Copy)]
-pub(super) struct Regard<'a> {
-    standing: Option<crate::module::Standing<'a>>,
-    factions: &'a std::collections::BTreeMap<u32, u8>,
-}
+pub(super) struct Regard<'a>(sim_world::Regard<'a>);
 
 impl<'a> Regard<'a> {
     pub(super) fn of(level: &'a super::Level, state: &'a crate::script::State) -> Regard<'a> {
-        Regard {
-            standing: (level.module.as_ref()).map(|module| module.repute.with(&state.reputation)),
-            factions: &state.factions,
-        }
+        Regard(sim_world::Regard::of(
+            level.module.as_deref().map(|module| &module.repute),
+            &state.reputation,
+            &state.factions,
+        ))
     }
 
-    /// Whether the party attacks `id` (`attackable`), its faction as the
-    /// scripts leave it.
-    pub(super) fn attacks(&self, id: SimId, facts: &ObjectData, state: &ObjectState) -> bool {
-        let faction = self.factions.get(&id.0).copied().unwrap_or(facts.faction);
-        attackable(facts, state, faction, self.standing)
-    }
-
-    /// Whether a party member's blow meets `object`: it may be bashed, or
-    /// the party attacks it now (a stasis tank turned neutral stops no
-    /// more of the party's bolts and blades).
-    fn meets(&self, id: SimId, object: &Object) -> bool {
-        (object.facts.as_deref()).is_some_and(|facts| {
-            object.state.bashable(facts) || self.attacks(id, facts, &object.state)
-        })
+    pub(super) fn attacks(
+        &self,
+        id: SimId,
+        facts: &ObjectData,
+        state: &crate::snapshot::ObjectState,
+    ) -> bool {
+        self.0.attacks(id, facts, state)
     }
 }
 
@@ -206,79 +122,6 @@ fn aims_at(ps: &crate::motion::MotionState, facts: &ObjectData) -> bool {
         leave = leave.min(a.max(b));
     }
     enter <= leave
-}
-
-/// Each object a party member's blow meets among `objects` (`Regard::meets`):
-/// its number among the level's entities (what a blade's trace meets of
-/// it) and its id. In id order, as every list the sim's dice follow.
-pub(super) fn bashable<'a>(
-    objects: impl Iterator<Item = (&'a Id, &'a Object)>,
-    regard: Regard,
-) -> Vec<(u32, SimId)> {
-    let mut all: Vec<(u32, SimId)> = objects
-        .filter(|(id, object)| regard.meets(id.0, object))
-        .map(|(id, object)| (object.index, id.0))
-        .collect();
-    all.sort_by_key(|(_, id)| *id);
-    all
-}
-
-/// A door's and a placeable's half width and height (metres): what a fist
-/// or a blast meets of it, `sim::target`'s pick volumes.
-const DOOR_BODY: (f32, f32) = (crate::target::DOOR_RADIUS, crate::target::DOOR_HEIGHT);
-pub(super) const PLACEABLE_BODY: (f32, f32) = (
-    crate::target::PLACEABLE_RADIUS,
-    crate::target::PLACEABLE_HEIGHT,
-);
-
-/// The bodies of what a party member's blow meets among `objects`
-/// (`Regard::meets`): what its fist, its bolt or a blast meets (by its id,
-/// as a character's), in metres, in id order.
-pub(super) fn bodies<'a>(
-    objects: impl Iterator<Item = (&'a Id, &'a Object)>,
-    regard: Regard,
-) -> Vec<Body> {
-    bodies_where(objects, |id, object, _| regard.meets(id, object))
-}
-
-/// The bodies of every one of `objects` there is (the 107per turret's bolts
-/// meet any placeable: `world::minigame`), in metres, in id order.
-pub(super) fn placeable_bodies<'a>(
-    objects: impl Iterator<Item = (&'a Id, &'a Object)>,
-) -> Vec<Body> {
-    bodies_where(objects, |_, _, _| true)
-}
-
-/// The bodies of those of `objects` that `keep` keeps, in id order.
-fn bodies_where<'a>(
-    objects: impl Iterator<Item = (&'a Id, &'a Object)>,
-    keep: impl Fn(SimId, &Object, &crate::module::ObjectData) -> bool,
-) -> Vec<Body> {
-    let mut all: Vec<Body> = objects
-        .filter_map(|(id, object)| {
-            let facts = object.facts.as_deref()?;
-            keep(id.0, object, facts).then_some(())?;
-            let (half, height) = if object.kind == ObjectKind::Door {
-                DOOR_BODY
-            } else {
-                PLACEABLE_BODY
-            };
-            let [x, y, z] = facts.position;
-            Some(Body {
-                entity: id.0.0 | BODY,
-                min: [x - half, y - half, z],
-                max: [x + half, y + half, z + height],
-                contents: Contents::BODY,
-            })
-        })
-        .collect();
-    all.sort_by_key(|body| body.entity);
-    all
-}
-
-/// Where a body is in the middle (units, as characters' places are).
-pub(super) fn middle(body: &Body) -> [f32; 3] {
-    std::array::from_fn(|i| (body.min[i] + body.max[i]) * 0.5 / collision::UNIT)
 }
 
 /// What blows did to doors and placeables this step, for the scripts.

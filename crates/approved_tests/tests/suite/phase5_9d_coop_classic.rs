@@ -6,7 +6,6 @@
 //!
 //! Covers every case of design doc section 6.4 and owner decision 10.1.
 
-#[cfg(feature = "wasm")]
 use crate::classic_mock;
 
 use std::collections::BTreeMap;
@@ -84,6 +83,7 @@ fn dummy_conversation(
         owner: ObjectId(owner.0),
         pc: ObjectId(pc.0),
         asker: ObjectId(listener.0),
+        partner: ObjectId::INVALID,
         entry: 0,
         speaker: ObjectId(owner.0),
         replies: Vec::new(),
@@ -147,7 +147,7 @@ fn coop_party_level(
     enemies: &[[f32; 3]],
     mods: Option<Arc<dyn ModHooks>>,
 ) -> Level {
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     for &(npc, pos) in companions {
         let mut ally = ObjectData::unknown(&format!("comp_{npc}"), pos, 0.0);
@@ -252,6 +252,7 @@ fn attach_party(
 
 #[test]
 fn may_command_action_ctx_and_single_body_driver_seat() {
+    approved_tests::init_stage_plugins();
     #[derive(Default)]
     struct ProbeLog {
         action_ctx: Vec<(Option<u8>, bool, u32)>,
@@ -536,64 +537,32 @@ fn may_command_action_ctx_and_single_body_driver_seat() {
 }
 
 // ============================================================================
-// 2. Real Classic WASM mod: guest naming another player's character queues
+// 2. Native Classic mode: guest naming another player's character queues
 //    nothing; host commands uncontrolled companion; guest F7 ignored;
 //    mode off during pause keeps pause
 // ============================================================================
 
-#[cfg(feature = "wasm")]
 #[test]
 fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_companion() {
-    use record::{ModManifest, SolvedMod};
-    use session::mod_hooks;
-
-    let root = approved_tests::workspace().join("mods/kotor-classic-rtwp");
-    if !root.join("kotor_classic_rtwp.wasm").is_file() {
-        return;
-    }
-    let solved = vec![SolvedMod {
-        manifest: ModManifest::from_file(&root.join("mod.toml")).expect("manifest"),
-        root: root.clone(),
-        profile_index: None,
-    }];
-    let indices = record::sim_mod_indices(&solved);
-    let inputs = mod_hooks::resolve_inputs_with_indices(&solved, &indices).expect("inputs");
-    let components =
-        mod_hooks::resolve_components_with_indices(&solved, &indices).expect("components");
-    let modules = mod_hooks::wasm_mods_with_indices(&solved, &indices).expect("mods");
-    let kv = mod_hooks::resolve_kv_specs(&solved, &indices).expect("kv");
-    let mut book = rules::RuleBook::defaults();
-    book.apply_mod_toml(
-        &std::fs::read_to_string(root.join("rules/rtwp.toml")).expect("rules"),
-        "kjk.kotor.classic_rtwp",
-    )
-    .expect("rules");
-    let hooks: Arc<dyn ModHooks> = Arc::new(
-        mod_hooks::hooks_of_full(
-            &book,
-            &modules,
-            &|_, _| None,
-            [0xD2; 32],
-            &inputs,
-            &components,
-        )
-        .expect("mount wasm")
-        .with_state_metadata(kv, Vec::new())
-        .with_mod_settings(mod_hooks::resolve_settings_with_indices(&solved, &indices)),
-    );
-
+    approved_tests::init_stage_plugins();
+    let classic_modes = {
+        let mut b = sim::CombatModeRegistry::builder();
+        let _ = b.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description());
+        b.build()
+    };
     let level = coop_party_level(
         &[(0, [2.0, 0.0, 0.0]), (1, [4.0, 0.0, 0.0])],
         &[[10.0, 0.0, 0.0]],
-        Some(hooks),
-    );
+        None,
+    )
+    .with_combat_modes(classic_modes);
     let mut world = SimWorld::new_with_rules(
         WorldConfig {
             seats: 2,
             ..WorldConfig::one_seat()
         },
         level,
-        Arc::new(book),
+        Arc::new(rules::RuleBook::defaults()),
     )
     .expect("world");
     let (host_pc, comps, foes) = attach_party(&mut world, &[0, 1]);
@@ -609,7 +578,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(1),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: true,
                 },
             )],
@@ -630,13 +599,13 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: true,
                 },
             )],
         ),
     );
-    assert!(s2.active_sim_modes.contains(&0));
+    assert!(s2.active_sim_modes.contains(&combat_rtwp::MOD_INDEX));
     let guest_body = seat_body_in(&s2, Seat(1)).expect("guest body");
     let free_comp = if guest_body == comps[0].1 {
         comps[1].1
@@ -658,7 +627,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
         p.extend_from_slice(&target.to_le_bytes());
         p.extend_from_slice(&actor.to_le_bytes());
         Action::Mod {
-            mod_index: 0,
+            mod_index: combat_rtwp::MOD_INDEX,
             tag: 5,
             payload: p,
         }
@@ -717,14 +686,14 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(1),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: false,
                 },
             )],
         ),
     );
     assert!(
-        still_on.active_sim_modes.contains(&0),
+        still_on.active_sim_modes.contains(&combat_rtwp::MOD_INDEX),
         "guest F7 must not turn Classic mode off"
     );
 
@@ -738,7 +707,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
             &[(
                 Seat(0),
                 Action::SetModMode {
-                    mod_index: 0,
+                    mod_index: combat_rtwp::MOD_INDEX,
                     active: false,
                 },
             )],
@@ -757,6 +726,7 @@ fn classic_wasm_guest_cannot_command_other_player_and_host_commands_free_compani
 
 #[test]
 fn mod_request_pause_refuses_resume_and_force() {
+    approved_tests::init_stage_plugins();
     let results: Arc<Mutex<Vec<Result<(), i32>>>> = Arc::new(Mutex::new(Vec::new()));
 
     struct BadResumeMod {
@@ -818,7 +788,7 @@ fn mod_request_pause_refuses_resume_and_force() {
         }
     }
 
-    let level = Level::arena().with_mods(Some(Arc::new(BadResumeMod {
+    let level = approved_tests::arena().with_mods(Some(Arc::new(BadResumeMod {
         results: Arc::clone(&results),
     })));
     let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("world");
@@ -855,6 +825,7 @@ fn mod_request_pause_refuses_resume_and_force() {
 
 #[test]
 fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
+    approved_tests::init_stage_plugins();
     #[derive(Default)]
     struct TalkSnapshot {
         in_conv: BTreeMap<u32, bool>,
@@ -1004,16 +975,13 @@ fn enemy_sighted_in_conversation_flag_and_private_talk_co_op() {
     );
 }
 
-#[cfg(feature = "wasm")]
 #[test]
 fn classic_wasm_enemy_sighted_skips_only_talking_players_in_coop() {
-    use classic_mock::{MockSimHost, built, fighter, load_sim_guest, melee_weapon};
+    approved_tests::init_stage_plugins();
+    use classic_mock::{MockSimHost, fighter, load_sim_guest, melee_weapon};
     use mod_abi::sim_v7::{combat_ctx_flags, combatant_flags};
 
-    let Some(art) = built() else {
-        return;
-    };
-    let mut guest = load_sim_guest(art);
+    let mut guest = load_sim_guest();
     const HOST: u32 = 1;
     const GUEST1: u32 = 2;
     const GUEST2: u32 = 3;
@@ -1095,6 +1063,7 @@ fn classic_wasm_enemy_sighted_skips_only_talking_players_in_coop() {
 
 #[test]
 fn coop_pazaak_stops_only_pazaak_player_while_host_keeps_fighting() {
+    approved_tests::init_stage_plugins();
     struct PazaakProbeMod {
         seen: Arc<Mutex<Vec<Vec<u32>>>>,
     }
@@ -1192,6 +1161,7 @@ fn coop_pazaak_stops_only_pazaak_player_while_host_keeps_fighting() {
 
 #[test]
 fn seat_checks_party_selection_shared_screens_workbench_and_cast() {
+    approved_tests::init_stage_plugins();
     // 6a. Guest's scripted party selection, ScreenOpened, SubScreen, and
     //     Breakdown/Create at a bench the guest did not open are refused;
     //     Host's (or bench opener's) succeed.
@@ -1388,6 +1358,7 @@ fn seat_checks_party_selection_shared_screens_workbench_and_cast() {
 
 #[test]
 fn leader_change_keeps_walk_and_facing_goals_running_and_paused() {
+    approved_tests::init_stage_plugins();
     struct GroundNavMod;
     impl ModHooks for GroundNavMod {
         fn hooks(&self) -> Hooks {
@@ -1514,6 +1485,7 @@ fn leader_change_keeps_walk_and_facing_goals_running_and_paused() {
 
 #[test]
 fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
+    approved_tests::init_stage_plugins();
     struct SwitchMod;
     impl ModHooks for SwitchMod {
         fn hooks(&self) -> Hooks {
@@ -1531,7 +1503,7 @@ fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
         }
     }
 
-    let level = sim::determinism::proving_ground().with_mods(Some(Arc::new(SwitchMod)));
+    let level = approved_tests::proving_ground().with_mods(Some(Arc::new(SwitchMod)));
     let mut host = SimWorld::new(
         WorldConfig {
             seats: 2,
@@ -1593,31 +1565,55 @@ fn late_joiner_snapshot_preserves_mode_finisher_and_pause_reason() {
 }
 
 // ============================================================================
-// 9. Client policy (Section 3.6): Classic [sim] view module stays mounted when
+// 9. Client policy (Section 3.6): A [sim] mod's [view_wasm] stays mounted when
 //    client mods are off, while a view-only mod is unmounted
 // ============================================================================
 
 #[cfg(all(feature = "rig", feature = "wasm"))]
 #[test]
 fn client_mods_off_keeps_sim_view_mod_and_unmounts_view_only_mod() {
+    approved_tests::init_stage_plugins();
     use vfs::Game;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
-    let classic_dir = approved_tests::workspace().join("mods/kotor-classic-rtwp");
-    if !classic_dir.join("kotor_classic_rtwp_view.wasm").is_file() {
+    let Some(view_wasm_bytes) = approved_tests::sith_bleed_hud_module(env!("CARGO_TARGET_TMPDIR"))
+    else {
         return;
-    }
+    };
 
-    // Create a temp view-only mod (has [view_wasm], NO [sim]).
     let tmp =
         std::env::temp_dir().join(format!("kjk-phase5-9d-view-policy-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
+    let sim_view_dir = tmp.join("sim-with-view");
     let view_only_dir = tmp.join("view-only-hud");
+    std::fs::create_dir_all(&sim_view_dir).unwrap();
     std::fs::create_dir_all(&view_only_dir).unwrap();
-    // Copy the valid view wasm bytes so it mounts cleanly when client mods are ON.
-    std::fs::copy(
-        classic_dir.join("kotor_classic_rtwp_view.wasm"),
-        view_only_dir.join("hud_only.wasm"),
+    std::fs::write(sim_view_dir.join("sim_view.wasm"), &view_wasm_bytes).unwrap();
+    std::fs::write(view_only_dir.join("hud_only.wasm"), &view_wasm_bytes).unwrap();
+
+    std::fs::write(
+        sim_view_dir.join("mod.toml"),
+        r#"
+[mod]
+id = "test.sim_with_view_hud"
+name = "Sim Mode With View HUD"
+version = "0.1.0"
+game = "tsl"
+tier = 3
+engine_api = "0.3"
+
+[capabilities]
+sim_replace = true
+view_wasm = true
+
+[sim]
+replaces = ["combat.action"]
+switchable = true
+
+[view_wasm]
+module = "sim_view.wasm"
+priority = 0
+"#,
     )
     .unwrap();
     std::fs::write(
@@ -1647,10 +1643,10 @@ priority = 50
         game: Game::Kotor2,
         layers: vec![
             ProfileLayer {
-                name: "classic".into(),
+                name: "sim-view".into(),
                 kind: LayerKind::ModFolder,
                 enabled: true,
-                path: Some(classic_dir),
+                path: Some(sim_view_dir),
                 namespace: None,
             },
             ProfileLayer {
@@ -1667,7 +1663,6 @@ priority = 50
         kjk_game::profile::LoadedProfile::from_profile(profile, Some(&tmp)).expect("load profile");
 
     let mut runtime = kjk_game::view_mods::ViewModRuntime::default();
-    // With allow_client_mods = true: BOTH mods mount (2 guests).
     runtime
         .apply_policy(Some(&loaded), true)
         .expect("mount both");
@@ -1678,15 +1673,13 @@ priority = 50
         runtime.mounted_mod_ids()
     );
 
-    // With allow_client_mods = false: ONLY the [sim] Classic view module stays
-    // mounted; the view-only mod is unmounted!
     runtime
         .apply_policy(Some(&loaded), false)
         .expect("apply disallowed client mods");
     assert_eq!(
         runtime.mounted_mod_ids(),
-        vec!["kjk.kotor.classic_rtwp".to_string()],
-        "Classic [sim] view module must stay mounted when client mods are off, while view-only unmounts"
+        vec!["test.sim_with_view_hud".to_string()],
+        "sim mode view module must stay mounted when client mods are off, while view-only unmounts"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);

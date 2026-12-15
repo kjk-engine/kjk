@@ -30,6 +30,7 @@
 
 use super::{Fighting, Id, PlayerSheet, SimWorld};
 use crate::combat::sheet::feats;
+use crate::combat::specials::ShootingWire as _;
 use crate::combat::{Fighter, Sheet, passive};
 use crate::input::{Command, Seat, TickInput, buttons, holds};
 use crate::math;

@@ -548,7 +548,7 @@ fn write_facts(facts: serde_json::Value) {
         }
     };
     let mut facts = facts;
-    facts["git"] = kjk_game::stamp::git_sha().into();
+    facts["git"] = env!("KJK_GIT_SHA").into();
     let path = folder.join("facts.json");
     let text = serde_json::to_string_pretty(&facts).expect("json values serialize");
     match std::fs::write(&path, text) {

@@ -142,7 +142,7 @@ impl Plugin for PazaakViewPlugin {
         app.init_resource::<Seated>()
             .init_resource::<WatchAsked>()
             .add_systems(Update, (show, heard).before(crate::ui_view::Stepped))
-            .add_systems(Update, watch.after(crate::ui_view::Stepped));
+            .add_systems(Update, watch.after(crate::ui_view::HudEventsDispatched));
     }
 }
 

@@ -7,21 +7,24 @@
 //! returns immediately without allocating.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 #[cfg(feature = "wasm-mods")]
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 #[cfg(feature = "wasm-mods")]
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 #[cfg(feature = "wasm-mods")]
 use std::sync::atomic::AtomicU32;
 #[cfg(feature = "wasm-mods")]
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use bevy::prelude::*;
 #[cfg(feature = "wasm-mods")]
 use mod_abi::view::{
-    MAX_AUDIO_CLIP_CACHE_BYTES, MAX_BURST_PARTICLES, MAX_LIGHT_PULSES_PER_FRAME, ViewEntity,
-    ViewEntityExt, ViewFrameInfo, ViewInputState, entity_flags, frame_flags, is_safe_mod_rel_path,
+    MAX_AUDIO_CLIP_CACHE_BYTES, MAX_BURST_PARTICLES, MAX_LIGHT_PULSES_PER_FRAME, ViewEntityExt,
+    ViewFrameInfo, ViewInputState, frame_flags, is_safe_mod_rel_path,
 };
+use mod_abi::view::{ViewEntity, entity_flags};
 
 pub use session::mod_hooks::{ModCameraPose, apply_mod_camera, mod_audio_clip_key};
 
@@ -59,6 +62,7 @@ const MAX_PRELOAD_AUDIO_FILES: usize = 16;
 pub struct IncomingModNotices {
     epoch: Option<u16>,
     batches: Vec<ModNoticeBatch>,
+    drained: Vec<sim::notice::ModNotice>,
 }
 
 impl IncomingModNotices {
@@ -108,11 +112,24 @@ impl IncomingModNotices {
     /// Clears all queued batches without changing the active scene epoch.
     pub fn clear(&mut self) {
         self.batches.clear();
+        self.drained.clear();
     }
 
     /// Returns whether no notice batches are queued.
     pub fn is_empty(&self) -> bool {
         self.batches.is_empty()
+    }
+
+    /// Saves notices drained by `step_view_mods` this frame so native HUD
+    /// systems running in the same `ViewModsStepped` set can read them too.
+    #[cfg(feature = "wasm-mods")]
+    pub(crate) fn set_drained(&mut self, notices: Vec<sim::notice::ModNotice>) {
+        self.drained = notices;
+    }
+
+    /// Takes any notices drained earlier in the same frame by `step_view_mods`.
+    pub fn take_drained(&mut self) -> Vec<sim::notice::ModNotice> {
+        std::mem::take(&mut self.drained)
     }
 }
 
@@ -823,6 +840,26 @@ impl ViewModRuntime {
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ViewModsStepped;
 
+/// System set containing only the core `step_view_mods` system inside
+/// [`ViewModsStepped`], so native HUD systems can run directly after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ViewModsBaseStepped;
+
+/// Returns the mod ID of an active mode that provides `ui.kotor_hud` natively
+/// without mounting a `[view_wasm]` guest.
+pub fn active_native_hud_mod<'a>(
+    caps: Option<&'a crate::combat_modes::ActiveModeCapabilities>,
+    view_runtime: Option<&ViewModRuntime>,
+) -> Option<&'a str> {
+    let mod_id = caps?.provider(sim::hooks::ModeCaps::KOTOR_HUD)?;
+    let has_view_wasm = view_runtime.is_some_and(|rt| {
+        rt.mounted_mod_ids()
+            .iter()
+            .any(|mounted| mounted.eq_ignore_ascii_case(mod_id))
+    });
+    (!has_view_wasm).then_some(mod_id)
+}
+
 /// Plugin wiring `ViewModRuntime`, `IncomingModNotices`, and `ModCameraCommand`
 /// into `Update.before(crate::ui_view::Stepped)`.
 pub struct ViewModPlugin;
@@ -845,6 +882,7 @@ impl Plugin for ViewModPlugin {
                 Update,
                 step_view_mods
                     .in_set(ViewModsStepped)
+                    .in_set(ViewModsBaseStepped)
                     .after(crate::combat_modes::ModesPublished)
                     .before(crate::ui_view::Stepped),
             )
@@ -1295,7 +1333,6 @@ pub struct FrameInputArgs<'a> {
 
 /// How large a world pick takes each kind of object to be: its radius and
 /// its height, in metres.
-#[cfg(feature = "wasm-mods")]
 fn pick_size(object_kind: u32) -> (f32, f32) {
     use mod_abi::view::pick_object_kind;
     match object_kind {
@@ -1309,7 +1346,6 @@ fn pick_size(object_kind: u32) -> (f32, f32) {
 /// The `mod_abi::view::pick_kind` and `pick_object_kind` of an entity a
 /// world pick can hit, or none for one it never hits (a waypoint, a sound
 /// or a bolt in flight).
-#[cfg(feature = "wasm-mods")]
 fn pick_kinds(kind: &sim::Kind) -> Option<(u32, u32)> {
     use mod_abi::view::{pick_kind, pick_object_kind};
     use sim::module::ObjectKind;
@@ -1369,31 +1405,185 @@ pub fn look_steer_permitted(
     )
 }
 
-/// Builds the read-only per-frame input passed to every mounted view guest.
-#[cfg(feature = "wasm-mods")]
-pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameInput> {
-    let FrameInputArgs {
+/// Inputs for building [`FrameWorld`], shared between the native Classic HUD
+/// and `[view_wasm]` hosts.
+pub struct FrameWorldArgs<'a> {
+    pub current: &'a sim::Snapshot,
+    pub prev: &'a sim::Snapshot,
+    pub alpha: f32,
+    pub level: Option<&'a sim::Level>,
+    pub own_seat: Option<sim::Seat>,
+    pub targeted_object: Option<u32>,
+    pub camera: Option<session::view_rig::ViewCamera>,
+    pub drawn: Option<&'a crate::target_view::DrawnTargets>,
+    pub held_hover: Option<u32>,
+    pub build_ext: bool,
+}
+
+/// Per-frame privacy-filtered world state, world picker, screen projector and
+/// lazy LOS checker shared by the native Classic HUD and `[view_wasm]` mods.
+pub struct FrameWorld {
+    pub own_entity: u32,
+    pub target_entity: u32,
+    pub tsl: bool,
+    #[cfg(feature = "wasm-mods")]
+    full_ff: bool,
+    entities: Vec<ViewEntity>,
+    #[cfg(feature = "wasm-mods")]
+    entities_ext: Vec<ViewEntityExt>,
+    #[cfg(feature = "wasm-mods")]
+    visible_ids: BTreeSet<u32>,
+    reticle_points: BTreeMap<u32, [f32; 3]>,
+    pick_targets: Vec<session::view_rig::PickTarget>,
+    heads: Vec<(usize, [f32; 3])>,
+    camera: Option<session::view_rig::ViewCamera>,
+    level: Option<sim::Level>,
+    door_states: Option<Vec<u8>>,
+    sight_states: OnceLock<Option<Vec<u8>>>,
+    held_hover: Option<u32>,
+}
+
+impl FrameWorld {
+    pub fn entities(&self) -> &[ViewEntity] {
+        &self.entities
+    }
+
+    pub fn entity(&self, id: u32) -> Option<ViewEntity> {
+        let idx = self.entities.binary_search_by_key(&id, |e| e.id).ok()?;
+        Some(self.entities[idx])
+    }
+
+    pub fn reticle_point(&self, id: u32) -> Option<[f32; 3]> {
+        self.reticle_points.get(&id).copied()
+    }
+
+    pub fn project(&self, point: [f32; 3]) -> Option<mod_abi::view::ViewScreenPoint> {
+        self.camera?.project(point)
+    }
+
+    pub fn has_los(&self, a: [f32; 3], b: [f32; 3]) -> bool {
+        let Some(lvl) = self.level.as_ref() else {
+            return true;
+        };
+        let sight = self.sight_states.get_or_init(|| {
+            lvl.sight_states(self.door_states.as_deref(), None)
+                .or_else(|| self.door_states.clone())
+        });
+        let trace = lvl.line_unremembered(sight.as_deref(), a, b);
+        trace.fraction >= 1.0 && !trace.start_solid
+    }
+
+    pub fn pick_world(&self, x: f32, y: f32, max_m: f32) -> Option<mod_abi::view::WorldPickResult> {
+        let camera = self.camera?;
+        Some(pick_world_with(
+            camera,
+            self.level.as_ref(),
+            self.door_states.as_deref(),
+            &self.pick_targets,
+            &self.heads,
+            self.held_hover,
+            x,
+            y,
+            max_m,
+        ))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pick_world_with(
+    camera: session::view_rig::ViewCamera,
+    level: Option<&sim::Level>,
+    door_states: Option<&[u8]>,
+    pick_targets: &[session::view_rig::PickTarget],
+    heads: &[(usize, [f32; 3])],
+    held_hover: Option<u32>,
+    x: f32,
+    y: f32,
+    max_m: f32,
+) -> mod_abi::view::WorldPickResult {
+    let Some((origin, dir)) = camera.ray([x, y]) else {
+        return mod_abi::view::WorldPickResult {
+            entity_id: mod_abi::NO_ID,
+            ..Default::default()
+        };
+    };
+    let clear = |to: [f32; 3]| {
+        let trace = level.map(|lvl| lvl.line_unremembered(door_states, origin, to));
+        trace.is_none_or(|trace| trace.fraction >= 1.0 && !trace.start_solid)
+    };
+    let ground = level.and_then(|lvl| {
+        let to: [f32; 3] = std::array::from_fn(|i| origin[i] + dir[i] * max_m);
+        let trace = lvl.line_unremembered(door_states, origin, to);
+        (trace.fraction < 1.0 && !trace.start_solid).then(|| session::view_rig::GroundHit {
+            distance_m: trace.fraction * max_m,
+            pos: trace.end,
+            walkable: trace.plane.normal[2] >= 0.7,
+        })
+    });
+    let pick =
+        session::view_rig::pick_world_held((origin, dir), max_m, pick_targets, ground, held_hover);
+    if pick.entity_id != mod_abi::NO_ID {
+        return pick;
+    }
+    let on_window = heads.iter().filter_map(|&(at, point)| {
+        let shown = camera.project(point)?;
+        let in_front = shown.flags & mod_abi::view::screen_flags::IN_FRONT != 0;
+        in_front.then_some(((at, point), [shown.x, shown.y]))
+    });
+    let near = session::view_rig::nearest_head([x, y], camera.viewport, on_window, |(_, point)| {
+        clear(point)
+    });
+    let Some(target) = near.and_then(|(at, _)| pick_targets.get(at)) else {
+        return pick;
+    };
+    let mut result = session::view_rig::pick_result(target, pick.world_pos, pick.distance_m);
+    result.flags |= mod_abi::view::pick_flags::NEAREST;
+    result.walkable = pick.walkable;
+    result
+}
+
+/// Converts [`LastSceneCamera`] into a [`session::view_rig::ViewCamera`] when
+/// its viewport has positive extent.
+pub fn view_camera_of(last_cam: &LastSceneCamera) -> Option<session::view_rig::ViewCamera> {
+    (last_cam.viewport_w >= 1.0 && last_cam.viewport_h >= 1.0).then_some(
+        session::view_rig::ViewCamera {
+            pos: last_cam.pos,
+            yaw_deg: last_cam.yaw,
+            pitch_deg: last_cam.pitch,
+            fov_deg: last_cam.fov,
+            viewport: [last_cam.viewport_w, last_cam.viewport_h],
+        },
+    )
+}
+
+/// Resolves the target object number from `classic_target` first, falling back
+/// to `targeted`.
+pub fn resolve_targeted_object(
+    current: &sim::Snapshot,
+    classic_target: Option<&crate::combat_modes::ClassicTarget>,
+    targeted: Option<&crate::target_view::Targeted>,
+) -> Option<u32> {
+    classic_target
+        .and_then(|ct| ct.entity_id)
+        .and_then(|id| current.get(sim::SimId(id)))
+        .and_then(sim::target::number)
+        .or_else(|| targeted.and_then(|t| t.object))
+}
+
+/// Builds the privacy-filtered entities, pick targets, reticle points and LOS
+/// context for one frame.
+pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
+    let FrameWorldArgs {
         current,
         prev,
         alpha,
         level,
         own_seat,
         targeted_object,
-        dt_secs,
-        camera_taken,
-        ui_open,
-        notices,
-        sim_mod_id_by_index,
-        view_inputs,
-        view_inputs_by_mod,
-        allow_client_mods,
-        pointer,
-        ui_events_by_mod,
         camera,
-        mode_active_mods,
-        click_to_move,
         drawn,
         held_hover,
+        build_ext,
     } = args;
     let own_entity_state =
         own_seat.and_then(|seat| current.standing(seat).or_else(|| current.body(seat)));
@@ -1401,37 +1591,8 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
     let target_entity = targeted_object
         .and_then(|num| sim::target::entity(current, num))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
-    let talking = !current.talk.conversations.is_empty();
     let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
-    let mut flags = 0u32;
-    if current.paused_by.is_some() {
-        flags |= frame_flags::PAUSED;
-    }
-    if talking {
-        flags |= frame_flags::TALKING;
-    }
-    if camera_taken {
-        flags |= frame_flags::CAMERA_TAKEN;
-    }
-    if ui_open {
-        flags |= frame_flags::UI_OPEN;
-    }
-    if current.minigame.is_some() {
-        flags |= frame_flags::MINIGAME;
-    }
-    if click_to_move {
-        flags |= frame_flags::CLICK_TO_MOVE;
-    }
-    if current.in_combat {
-        flags |= frame_flags::IN_COMBAT;
-    }
-    if mod_abi::view::look_steer_permitted(allow_client_mods, full_ff) {
-        flags |= frame_flags::LOOK_STEER_ALLOWED;
-    }
-    if tsl {
-        flags |= frame_flags::TSL;
-    }
 
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, current));
     let standing = level.and_then(|lvl| lvl.module().map(|m| current.standings(m)));
@@ -1474,12 +1635,14 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
     let prev_pos: BTreeMap<u32, [f32; 3]> =
         prev.entities.iter().map(|e| (e.id.0, e.position)).collect();
 
-    let mut paired: Vec<(ViewEntity, ViewEntityExt)> = Vec::with_capacity(current.entities.len());
+    let _ = build_ext;
+    #[cfg(feature = "wasm-mods")]
+    let mut paired: Vec<(ViewEntity, Option<ViewEntityExt>)> =
+        Vec::with_capacity(current.entities.len());
+    #[cfg(not(feature = "wasm-mods"))]
+    let mut entities: Vec<ViewEntity> = Vec::with_capacity(current.entities.len());
     let mut visible_ids: BTreeSet<u32> = BTreeSet::new();
-    // Every object a world pick could hit. `session::view_rig::pick_world`
-    // skips the ones `view_pick_visible` hides from view mods.
     let mut pick_targets: Vec<session::view_rig::PickTarget> = Vec::new();
-    // Where the drawn models put each object's reticle point this frame.
     let mut reticle_points: BTreeMap<u32, [f32; 3]> = BTreeMap::new();
     if own_entity != mod_abi::NO_ID {
         visible_ids.insert(own_entity);
@@ -1493,17 +1656,11 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             ],
             None => e.position,
         };
-        // A creature's model is drawn from its soles, below its position.
         let soles = session::view_rig::soles_at(e, pos);
         if let Some(offset) = drawn.and_then(|d| d.offsets.get(&e.id.0)) {
             reticle_points.insert(e.id.0, std::array::from_fn(|i| soles[i] + offset[i]));
         }
         let facts = instances.as_ref().and_then(|inst| inst.of_entity(e));
-        // Skip entities that should never capture world cursor picks:
-        // - the player's own character (never highlight or select self),
-        // - opening or already-open doors (cursor passes through doorway to foes behind),
-        // - dead non-revivable fighters (bodybag placeables remain pickable),
-        // - non-usable decorative placeables (tables, props) when module facts exist.
         let door_open_or_opening =
             matches!(e.kind, sim::Kind::Object(sim::module::ObjectKind::Door, _))
                 && e.object.is_some_and(|o| o.state != 0 || o.opening_ms > 0)
@@ -1527,8 +1684,6 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             None
         } else {
             pick_kinds(&e.kind).map(|(kind, object_kind)| {
-                // A drawn creature is as wide as its appearance's hit radius
-                // and as tall as its posed model.
                 let (radius_m, height_m) = drawn
                     .and_then(|d| d.sizes.get(&e.id.0))
                     .copied()
@@ -1551,8 +1706,6 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
                 }
             })
         };
-        // Privacy filter: strip undetected floor mines/triggers (`ObjectKind::Trigger`
-        // without `trap::PARTY_SEES`) so view mods cannot build mine-radar cheats.
         if matches!(
             e.kind,
             sim::Kind::Object(sim::module::ObjectKind::Trigger, _)
@@ -1563,8 +1716,6 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             continue;
         }
         let sheet = e.sheet.or_else(|| facts.and_then(|f| f.sheet));
-        // In full friendly-fire (PvP) areas, other avatars are opponents rather
-        // than party allies so entity privacy applies to them as hostiles.
         let in_party = (!full_ff && matches!(e.kind, sim::Kind::Avatar(_)))
             || e.fighter.is_some_and(|f| f.mind.leader.is_some());
         let faction = e
@@ -1637,9 +1788,6 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             }
             pick_targets.push(target);
         }
-        // Entity privacy filter: never expose hidden, unseen invisible, or
-        // stealthed hostile fighters (including PvP opponents) to client-only
-        // `[view_wasm]` mods (prevents radar / stealth-reveal cheats).
         if let Some(f) = e.fighter.as_ref()
             && !view_entity_visible(
                 e.id.0 == own_entity,
@@ -1708,68 +1856,60 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             pad0: 0,
             pad1: 0,
         };
-
-        let aim_pos = e.player.map_or([pos[0], pos[1], pos[2] + 1.0], |p| {
-            let chest_u = sim::combat::mind::chest(&p);
-            [
-                pos[0],
-                pos[1],
-                pos[2] + (chest_u[2] - p.origin[2]) * asset_ja::UNIT,
-            ]
-        });
-        let velocity = e.player.map_or([0.0; 3], |p| {
-            [
-                p.velocity[0] * asset_ja::UNIT,
-                p.velocity[1] * asset_ja::UNIT,
-                p.velocity[2] * asset_ja::UNIT,
-            ]
-        });
-        let saber_style = e.fighter.and_then(|f| f.saber.style).map_or(0, |s| s as u8);
-        let saber_lit = u8::from(e.fighter.is_some_and(|f| f.saber.on));
-        let grounded = u8::from(e.player.is_some_and(|p| p.ground.is_some()));
-        let ext = ViewEntityExt {
-            id: e.id.0,
-            aim_pos,
-            velocity,
-            saber_style,
-            saber_lit,
-            grounded,
-            pad0: 0,
-            flags_ext: 0,
-            pad1: 0,
-        };
-        paired.push((entity, ext));
-    }
-    // Sort by `id` once so `READ_ENTITY_BY_ID`, `READ_ENTITY_EXT`, and
-    // `EntityGlow` all run in O(log N) with zero secondary index allocations.
-    paired.sort_unstable_by_key(|(e, _)| e.id);
-    let mut entities = Vec::with_capacity(paired.len());
-    let mut entities_ext = Vec::with_capacity(paired.len());
-    for (e, ext) in paired {
-        entities.push(e);
-        entities_ext.push(ext);
-    }
-
-    // Build a lazy, unremembered Arc LOS checker so frames that never call
-    // `has_los` avoid `sight_states` allocation and `has_los` never contends
-    // on or evicts the sim worker's memoized collision trace cache.
-    let los_checker: Option<wasm_host::LosChecker> = level.map(|lvl| {
-        let lvl = lvl.clone();
-        let door_states = lvl.states_in(current);
-        let sight_cell: OnceLock<Option<Vec<u8>>> = OnceLock::new();
-        Arc::new(move |a: [f32; 3], b: [f32; 3]| {
-            let sight = sight_cell.get_or_init(|| {
-                lvl.sight_states(door_states.as_deref(), None)
-                    .or_else(|| door_states.clone())
+        #[cfg(feature = "wasm-mods")]
+        {
+            let ext = build_ext.then(|| {
+                let aim_pos = e.player.map_or([pos[0], pos[1], pos[2] + 1.0], |p| {
+                    let chest_u = sim::combat::mind::chest(&p);
+                    [
+                        pos[0],
+                        pos[1],
+                        pos[2] + (chest_u[2] - p.origin[2]) * asset_ja::UNIT,
+                    ]
+                });
+                let velocity = e.player.map_or([0.0; 3], |p| {
+                    [
+                        p.velocity[0] * asset_ja::UNIT,
+                        p.velocity[1] * asset_ja::UNIT,
+                        p.velocity[2] * asset_ja::UNIT,
+                    ]
+                });
+                let saber_style = e.fighter.and_then(|f| f.saber.style).map_or(0, |s| s as u8);
+                let saber_lit = u8::from(e.fighter.is_some_and(|f| f.saber.on));
+                let grounded = u8::from(e.player.is_some_and(|p| p.ground.is_some()));
+                ViewEntityExt {
+                    id: e.id.0,
+                    aim_pos,
+                    velocity,
+                    saber_style,
+                    saber_lit,
+                    grounded,
+                    pad0: 0,
+                    flags_ext: 0,
+                    pad1: 0,
+                }
             });
-            let trace = lvl.line_unremembered(sight.as_deref(), a, b);
-            trace.fraction >= 1.0 && !trace.start_solid
-        }) as wasm_host::LosChecker
-    });
+            paired.push((entity, ext));
+        }
+        #[cfg(not(feature = "wasm-mods"))]
+        entities.push(entity);
+    }
+    #[cfg(feature = "wasm-mods")]
+    let (entities, entities_ext) = {
+        paired.sort_unstable_by_key(|(e, _)| e.id);
+        let mut entities = Vec::with_capacity(paired.len());
+        let mut entities_ext = Vec::with_capacity(if build_ext { paired.len() } else { 0 });
+        for (e, ext) in paired {
+            entities.push(e);
+            if let Some(ext) = ext {
+                entities_ext.push(ext);
+            }
+        }
+        (entities, entities_ext)
+    };
+    #[cfg(not(feature = "wasm-mods"))]
+    entities.sort_unstable_by_key(|e| e.id);
 
-    // The points the cursor's fallback measures to: each object a view mod
-    // may see, within the selection range of the player's character, at its
-    // reticle point (or the top of its pick cylinder when nothing is drawn).
     let own_soles = own_entity_state.map(session::view_rig::soles_of);
     let heads: Vec<(usize, [f32; 3])> = (pick_targets.iter().enumerate())
         .filter(|(_, target)| mod_abi::view::view_pick_visible(target.candidate))
@@ -1796,79 +1936,147 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         })
         .collect();
 
-    // The world pick: a ray from the camera through the cursor, against the
-    // level and every object a view mod may see. When the ray meets no object,
-    // the pick takes the object whose reticle point is nearest the cursor on
-    // the window, as KOTOR's cursor does, and marks it `pick_flags::NEAREST`.
-    let world_picker: Option<wasm_host::WorldPicker> = camera.map(|camera| {
-        let level = level.cloned();
-        let door_states = level.as_ref().and_then(|lvl| lvl.states_in(current));
+    let filtered_reticles: BTreeMap<u32, [f32; 3]> = reticle_points
+        .into_iter()
+        .filter(|(id, _)| visible_ids.contains(id))
+        .collect();
+    let level_owned = level.cloned();
+    let door_states = level_owned.as_ref().and_then(|lvl| lvl.states_in(current));
+
+    FrameWorld {
+        own_entity,
+        target_entity,
+        tsl,
+        #[cfg(feature = "wasm-mods")]
+        full_ff,
+        entities,
+        #[cfg(feature = "wasm-mods")]
+        entities_ext,
+        #[cfg(feature = "wasm-mods")]
+        visible_ids,
+        reticle_points: filtered_reticles,
+        pick_targets,
+        heads,
+        camera,
+        level: level_owned,
+        door_states,
+        sight_states: OnceLock::new(),
+        held_hover,
+    }
+}
+
+/// Builds the read-only per-frame input passed to every mounted view guest.
+#[cfg(feature = "wasm-mods")]
+pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameInput> {
+    let FrameInputArgs {
+        current,
+        prev,
+        alpha,
+        level,
+        own_seat,
+        targeted_object,
+        dt_secs,
+        camera_taken,
+        ui_open,
+        notices,
+        sim_mod_id_by_index,
+        view_inputs,
+        view_inputs_by_mod,
+        allow_client_mods,
+        pointer,
+        ui_events_by_mod,
+        camera,
+        mode_active_mods,
+        click_to_move,
+        drawn,
+        held_hover,
+    } = args;
+    let world = build_frame_world(FrameWorldArgs {
+        current,
+        prev,
+        alpha,
+        level,
+        own_seat,
+        targeted_object,
+        camera,
+        drawn,
+        held_hover,
+        build_ext: true,
+    });
+    let talking = !current.talk.conversations.is_empty();
+    let mut flags = 0u32;
+    if current.paused_by.is_some() {
+        flags |= frame_flags::PAUSED;
+    }
+    if talking {
+        flags |= frame_flags::TALKING;
+    }
+    if camera_taken {
+        flags |= frame_flags::CAMERA_TAKEN;
+    }
+    if ui_open {
+        flags |= frame_flags::UI_OPEN;
+    }
+    if current.minigame.is_some() {
+        flags |= frame_flags::MINIGAME;
+    }
+    if click_to_move {
+        flags |= frame_flags::CLICK_TO_MOVE;
+    }
+    if current.in_combat {
+        flags |= frame_flags::IN_COMBAT;
+    }
+    if mod_abi::view::look_steer_permitted(allow_client_mods, world.full_ff) {
+        flags |= frame_flags::LOOK_STEER_ALLOWED;
+    }
+    if world.tsl {
+        flags |= frame_flags::TSL;
+    }
+
+    let los_checker: Option<wasm_host::LosChecker> = world.level.clone().map(|lvl| {
+        let door_states = world.door_states.clone();
+        let sight_cell: OnceLock<Option<Vec<u8>>> = OnceLock::new();
+        Arc::new(move |a: [f32; 3], b: [f32; 3]| {
+            let sight = sight_cell.get_or_init(|| {
+                lvl.sight_states(door_states.as_deref(), None)
+                    .or_else(|| door_states.clone())
+            });
+            let trace = lvl.line_unremembered(sight.as_deref(), a, b);
+            trace.fraction >= 1.0 && !trace.start_solid
+        }) as wasm_host::LosChecker
+    });
+
+    let world_picker: Option<wasm_host::WorldPicker> = world.camera.map(|camera| {
+        let level = world.level.clone();
+        let door_states = world.door_states.clone();
+        let pick_targets = world.pick_targets;
+        let heads = world.heads;
+        let held_hover = world.held_hover;
         Arc::new(move |x: f32, y: f32, max_m: f32| {
-            let Some((origin, dir)) = camera.ray([x, y]) else {
-                return mod_abi::view::WorldPickResult {
-                    entity_id: mod_abi::NO_ID,
-                    ..Default::default()
-                };
-            };
-            let clear = |to: [f32; 3]| {
-                let trace = level
-                    .as_ref()
-                    .map(|lvl| lvl.line_unremembered(door_states.as_deref(), origin, to));
-                trace.is_none_or(|trace| trace.fraction >= 1.0 && !trace.start_solid)
-            };
-            let ground = level.as_ref().and_then(|lvl| {
-                let to: [f32; 3] = std::array::from_fn(|i| origin[i] + dir[i] * max_m);
-                let trace = lvl.line_unremembered(door_states.as_deref(), origin, to);
-                (trace.fraction < 1.0 && !trace.start_solid).then(|| session::view_rig::GroundHit {
-                    distance_m: trace.fraction * max_m,
-                    pos: trace.end,
-                    walkable: trace.plane.normal[2] >= 0.7,
-                })
-            });
-            let pick = session::view_rig::pick_world_held(
-                (origin, dir),
-                max_m,
+            pick_world_with(
+                camera,
+                level.as_ref(),
+                door_states.as_deref(),
                 &pick_targets,
-                ground,
+                &heads,
                 held_hover,
-            );
-            if pick.entity_id != mod_abi::NO_ID {
-                return pick;
-            }
-            let on_window = heads.iter().filter_map(|&(at, point)| {
-                let shown = camera.project(point)?;
-                let in_front = shown.flags & mod_abi::view::screen_flags::IN_FRONT != 0;
-                in_front.then_some(((at, point), [shown.x, shown.y]))
-            });
-            let near = session::view_rig::nearest_head(
-                [x, y],
-                camera.viewport,
-                on_window,
-                |(_, point)| clear(point),
-            );
-            let Some(target) = near.and_then(|(at, _)| pick_targets.get(at)) else {
-                return pick;
-            };
-            let mut result =
-                session::view_rig::pick_result(target, pick.world_pos, pick.distance_m);
-            result.flags |= mod_abi::view::pick_flags::NEAREST;
-            result.walkable = pick.walkable;
-            result
+                x,
+                y,
+                max_m,
+            )
         }) as wasm_host::WorldPicker
     });
-    let projector: Option<wasm_host::ScreenProjector> = camera.map(|camera| {
+    let projector: Option<wasm_host::ScreenProjector> = world.camera.map(|camera| {
         Arc::new(move |point: [f32; 3]| camera.project(point)) as wasm_host::ScreenProjector
     });
 
-    // Public (`all_peers`) mod components ONLY — NEVER expose `authority_components`,
-    // and filter rows to visible entities so hidden/stealthed fighters' rows never leak.
     let mut components: BTreeMap<String, Vec<(u32, Vec<u8>)>> = BTreeMap::new();
     for section in &current.mod_components {
         let full_name = format!("{}:{}", section.mod_id, section.component_id);
         let rows: Vec<(u32, Vec<u8>)> = section
             .rows
             .iter()
-            .filter(|(eid, _)| visible_ids.contains(&eid.0))
+            .filter(|(eid, _)| world.visible_ids.contains(&eid.0))
             .map(|(eid, bytes)| (eid.0, bytes.clone()))
             .collect();
         if !rows.is_empty() {
@@ -1890,13 +2098,13 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
             view_ms: current.time_ms,
             dt_secs,
             alpha,
-            own_entity,
-            target_entity,
-            entity_count: entities.len() as u32,
+            own_entity: world.own_entity,
+            target_entity: world.target_entity,
+            entity_count: world.entities.len() as u32,
             flags,
         },
-        entities,
-        entities_ext,
+        entities: world.entities,
+        entities_ext: world.entities_ext,
         view_inputs,
         view_inputs_by_mod,
         los_checker,
@@ -1908,9 +2116,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         world_picker,
         projector,
         mode_active_mods,
-        reticle_points: (reticle_points.into_iter())
-            .filter(|(id, _)| visible_ids.contains(id))
-            .collect(),
+        reticle_points: world.reticle_points,
     })
 }
 
@@ -1977,15 +2183,13 @@ pub(crate) fn wheel_notches(scroll: &bevy::input::mouse::AccumulatedMouseScroll)
 
 /// How far the cursor moves while a button is held, in pixels, before the
 /// hold counts as a drag.
-#[cfg(feature = "wasm-mods")]
 const DRAG_START_PX: f32 = 4.0;
 
-/// The mouse this frame for the view mods (View ABI v3). `ui_captured` is
+/// The mouse this frame for the view mods and the Classic HUD. `ui_captured` is
 /// true when a HUD control or an open screen is under the cursor.
 /// `drag_from` keeps where the cursor was when the left or right button
 /// went down.
-#[cfg(feature = "wasm-mods")]
-fn pointer_state(
+pub fn pointer_state(
     window: Option<(&Window, &bevy::window::CursorOptions)>,
     scripted: Option<&crate::scripted_input::ScriptedPointer>,
     buttons: Option<&ButtonInput<MouseButton>>,
@@ -2057,6 +2261,76 @@ fn pointer_state(
     state
 }
 
+/// Samples all currently held `kind = "view"` input tag bitmasks per mod ID
+/// across keyboard (`ModActions`) and gamepad (`ModPadMap` / default bindings).
+pub fn sample_held_view_inputs(
+    mod_keys: Option<&crate::settings::ModKeyMap>,
+    mod_actions: Option<&crate::pad::ModActions>,
+    mod_pads: Option<&crate::settings::ModPadMap>,
+    mode_ids: Option<&crate::combat_modes::CombatModeIds>,
+    active_modes: &crate::combat_modes::ActiveCombatModes,
+    gamepads: &Query<&Gamepad>,
+    allow_gamepad: bool,
+) -> BTreeMap<String, u64> {
+    let mut held_by_mod: BTreeMap<String, u64> = BTreeMap::new();
+    let Some(map) = mod_keys else {
+        return held_by_mod;
+    };
+    if let Some(actions) = mod_actions {
+        for &idx in &actions.held {
+            if let Some((entry, _)) = map.entries.get(idx)
+                && let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                && tag < 64
+            {
+                *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+            }
+        }
+    }
+    if allow_gamepad {
+        if let Some(pad_map) = mod_pads {
+            for (entry, chord) in &pad_map.entries {
+                if !crate::combat_modes::mod_input_active(
+                    &entry.mod_id,
+                    mode_ids,
+                    Some(active_modes),
+                ) {
+                    continue;
+                }
+                if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                    && tag < 64
+                    && let Some(chord) = *chord
+                    && gamepads
+                        .iter()
+                        .any(|gp| crate::settings::ModPadMap::chord_held(chord, gp))
+                {
+                    *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+                }
+            }
+        } else {
+            for (entry, _) in &map.entries {
+                if !crate::combat_modes::mod_input_active(
+                    &entry.mod_id,
+                    mode_ids,
+                    Some(active_modes),
+                ) {
+                    continue;
+                }
+                if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
+                    && tag < 64
+                    && let Some(btn_name) = entry.default_gamepad.as_deref()
+                    && let Some(chord) = crate::settings::mod_pad_chord(btn_name)
+                    && gamepads
+                        .iter()
+                        .any(|gp| crate::settings::ModPadMap::chord_held(chord, gp))
+                {
+                    *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
+                }
+            }
+        }
+    }
+    held_by_mod
+}
+
 #[cfg(feature = "wasm-mods")]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn step_view_mods(
@@ -2118,38 +2392,52 @@ pub(crate) fn step_view_mods(
         rtwp_debug,
         scripted_ptr,
         mode_gen,
+        active_caps,
+        native_hud,
     ): (
         ResMut<HudEvents>,
         ResMut<ModCursor>,
         ResMut<ModRigCamera>,
         Option<Res<crate::combat_modes::ClassicTarget>>,
-        Option<Res<crate::rtwp_debug::RtwpDebug>>,
+        Option<Res<crate::hud_api::RtwpDebugOverlayActive>>,
         Option<Res<crate::scripted_input::ScriptedPointer>>,
         Option<Res<crate::combat_modes::ModeGeneration>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
     ),
 ) {
     mod_camera.0 = None;
     mod_look_steer.0 = None;
     mod_world_markers.0.clear();
     mod_rig.0 = None;
+    let _ = notices.take_drained();
     let scene_changed = mode_gen.as_deref().is_some_and(|g| g.scene_changed);
     let mode_changed = mode_gen.as_deref().is_some_and(|g| g.mode_changed);
     if scene_changed || mode_changed {
         input_tracker.prev_held.clear();
         *drag_from = None;
     }
-    let ui_events = std::mem::take(&mut hud_events.view);
-    hud_events.wanted = !runtime.guests.is_empty();
+    let classic_active = native_hud.is_some()
+        && active_native_hud_mod(active_caps.as_deref(), Some(&runtime)).is_some();
+    hud_events.wanted = !runtime.guests.is_empty() || classic_active;
     // Zero-alloc fast path when no `[view_wasm]` mods are mounted.
     if runtime.guests.is_empty() {
-        if mod_cursor.mode.is_some() {
-            *mod_cursor = ModCursor::default();
-        }
-        if !notices.is_empty() {
-            notices.clear();
+        if !classic_active {
+            hud_events.view.clear();
+            if mod_cursor.mode.is_some() {
+                *mod_cursor = ModCursor::default();
+            }
+            if !notices.is_empty() {
+                notices.clear();
+            }
         }
         return;
     }
+    let ui_events = if classic_active {
+        hud_events.view.clone()
+    } else {
+        std::mem::take(&mut hud_events.view)
+    };
     let Some(presented) = presented.as_deref() else {
         notices.clear();
         return;
@@ -2173,6 +2461,9 @@ pub(crate) fn step_view_mods(
 
     let current = presented.0.current();
     let drained = notices.drain_through(current.tick);
+    if classic_active {
+        notices.set_drained(drained.clone());
+    }
     let ui_open = ui.as_deref().is_some_and(|u| u.stack.is_open());
     let cam_taken = camera_taken.as_deref().is_some_and(|c| c.0);
 
@@ -2203,65 +2494,15 @@ pub(crate) fn step_view_mods(
         viewport_h: last_cam.viewport_h,
     };
     let talking = !current.talk.conversations.is_empty();
-    let mut held_by_mod: BTreeMap<String, u64> = BTreeMap::new();
-    if let Some(map) = mod_keys.as_deref() {
-        // Consume keyboard/mouse `kind = "view"` inputs through `pad::ModActions`
-        // so UI/console/menu focus gating (`open_keys` / `kept_mods`) is honored.
-        if let Some(actions) = mod_actions.as_deref() {
-            for &idx in &actions.held {
-                if let Some((entry, _)) = map.entries.get(idx)
-                    && let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
-                    && tag < 64
-                {
-                    *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
-                }
-            }
-        }
-        // Check resolved `modpad.<mod>.<input>` (or `default_gamepad`) bindings
-        // on `View` inputs when gameplay has focus (not in UI or dialogue).
-        if !ui_open && !talking {
-            if let Some(pad_map) = mod_pads.as_deref() {
-                for (entry, chord) in &pad_map.entries {
-                    if !crate::combat_modes::mod_input_active(
-                        &entry.mod_id,
-                        mode_ids.as_deref(),
-                        Some(&active_modes),
-                    ) {
-                        continue;
-                    }
-                    if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
-                        && tag < 64
-                        && let Some(chord) = *chord
-                        && gamepads
-                            .iter()
-                            .any(|gp| crate::settings::ModPadMap::chord_held(chord, gp))
-                    {
-                        *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
-                    }
-                }
-            } else {
-                for (entry, _) in &map.entries {
-                    if !crate::combat_modes::mod_input_active(
-                        &entry.mod_id,
-                        mode_ids.as_deref(),
-                        Some(&active_modes),
-                    ) {
-                        continue;
-                    }
-                    if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
-                        && tag < 64
-                        && let Some(btn_name) = entry.default_gamepad.as_deref()
-                        && let Some(chord) = crate::settings::mod_pad_chord(btn_name)
-                        && gamepads
-                            .iter()
-                            .any(|gp| crate::settings::ModPadMap::chord_held(chord, gp))
-                    {
-                        *held_by_mod.entry(entry.mod_id.clone()).or_insert(0) |= 1u64 << tag;
-                    }
-                }
-            }
-        }
-    }
+    let held_by_mod = sample_held_view_inputs(
+        mod_keys.as_deref(),
+        mod_actions.as_deref(),
+        mod_pads.as_deref(),
+        mode_ids.as_deref(),
+        &active_modes,
+        &gamepads,
+        !ui_open && !talking,
+    );
     let mut view_inputs_by_mod: BTreeMap<String, ViewInputState> = BTreeMap::new();
     for mounted in &runtime.guests {
         let held = held_by_mod.get(&mounted.mod_id).copied().unwrap_or(0);
@@ -2333,15 +2574,7 @@ pub(crate) fn step_view_mods(
                 .map(|mounted| (mounted.mod_id.clone(), events.clone()))
                 .collect()
         };
-    let camera = (last_cam.viewport_w >= 1.0 && last_cam.viewport_h >= 1.0).then_some(
-        session::view_rig::ViewCamera {
-            pos: last_cam.pos,
-            yaw_deg: last_cam.yaw,
-            pitch_deg: last_cam.pitch,
-            fov_deg: last_cam.fov,
-            viewport: [last_cam.viewport_w, last_cam.viewport_h],
-        },
-    );
+    let camera = view_camera_of(&last_cam);
 
     let allow_client_mods = runtime.allow_client_mods;
     let click_to_move = ui
@@ -2353,12 +2586,8 @@ pub(crate) fn step_view_mods(
     let held_hover = (mod_cursor.pick)
         .filter(|pick| hover_hold && pick.entity_id != mod_abi::NO_ID)
         .map(|pick| pick.entity_id);
-    let targeted_object = classic_target
-        .as_deref()
-        .and_then(|ct| ct.entity_id)
-        .and_then(|id| current.get(sim::SimId(id)))
-        .and_then(sim::target::number)
-        .or_else(|| targeted.as_deref().and_then(|t| t.object));
+    let targeted_object =
+        resolve_targeted_object(current, classic_target.as_deref(), targeted.as_deref());
     let mut input_val = build_frame_input(FrameInputArgs {
         current,
         prev: presented.0.previous(),
@@ -2382,7 +2611,7 @@ pub(crate) fn step_view_mods(
         drawn: drawn.as_deref(),
         held_hover,
     });
-    if rtwp_debug.is_some_and(|d| d.on) {
+    if rtwp_debug.is_some_and(|d| d.0) {
         std::sync::Arc::make_mut(&mut input_val).info.flags |=
             mod_abi::view::frame_flags::DEBUG_OVERLAY;
     }
@@ -2757,27 +2986,51 @@ pub(crate) fn step_view_mods(
 }
 
 #[cfg(not(feature = "wasm-mods"))]
-fn step_view_mods(
+#[allow(clippy::type_complexity)]
+pub(crate) fn step_view_mods(
     mut notices: ResMut<IncomingModNotices>,
     mut mod_camera: ResMut<ModCameraCommand>,
     mut mod_look_steer: ResMut<ModLookSteer>,
     mut mod_world_markers: ResMut<ModWorldMarkers>,
-    (mut mod_cursor, mut mod_rig, mut hud_events): (
+    (
+        mut mod_cursor,
+        mut mod_rig,
+        mut hud_events,
+        mut input_tracker,
+        mode_gen,
+        active_caps,
+        native_hud,
+    ): (
         ResMut<ModCursor>,
         ResMut<ModRigCamera>,
         ResMut<HudEvents>,
+        ResMut<ViewInputTracker>,
+        Option<Res<crate::combat_modes::ModeGeneration>>,
+        Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
     ),
 ) {
     mod_camera.0 = None;
     mod_look_steer.0 = None;
     mod_world_markers.0.clear();
     mod_rig.0 = None;
-    if mod_cursor.mode.is_some() {
-        *mod_cursor = ModCursor::default();
+    let _ = notices.take_drained();
+    if mode_gen
+        .as_deref()
+        .is_some_and(|g| g.scene_changed || g.mode_changed)
+    {
+        input_tracker.prev_held.clear();
     }
-    hud_events.view.clear();
-    hud_events.wanted = false;
-    if !notices.is_empty() {
-        notices.clear();
+    let classic_active =
+        native_hud.is_some() && active_native_hud_mod(active_caps.as_deref(), None).is_some();
+    hud_events.wanted = classic_active;
+    if !classic_active {
+        if mod_cursor.mode.is_some() {
+            *mod_cursor = ModCursor::default();
+        }
+        hud_events.view.clear();
+        if !notices.is_empty() {
+            notices.clear();
+        }
     }
 }

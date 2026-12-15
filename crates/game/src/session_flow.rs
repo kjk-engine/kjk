@@ -44,6 +44,7 @@ pub struct RunContext {
         std::sync::Arc<crate::profile::LoadedProfile>,
     )>,
     pub bake: Option<std::path::PathBuf>,
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 impl RunContext {
@@ -376,6 +377,7 @@ fn solo_options<'a>(stage: &'a str, context: &RunContext) -> Result<play::Option
         made: None,
         profile: context.loaded_profile(),
         bake: context.bake.clone(),
+        combat_modes: context.combat_modes.clone(),
     })
 }
 
@@ -510,6 +512,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             chosen,
                             port,
                             profile.as_deref(),
+                            &context.combat_modes,
                             true,
                             &status,
                         )
@@ -540,6 +543,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             status: &status,
                             profile: context.loaded_profile(),
                             bake: context.bake.clone(),
+                            combat_modes: context.combat_modes.clone(),
                         },
                     )
                 })
@@ -625,6 +629,7 @@ pub(crate) fn host_from_lobby(
                     lobby: Some(net),
                     profile: context.loaded_profile(),
                     bake: context.bake.clone(),
+                    combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,
                 },
             )

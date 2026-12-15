@@ -22,6 +22,7 @@ use net::{NetTime, Peer, Transport};
 
 #[test]
 fn relay_sans_io_probes() {
+    approved_tests::init_stage_plugins();
     let probes = net::relay_probes::probes();
     let failures: Vec<String> = probes
         .list
@@ -340,6 +341,7 @@ fn run_handshake_and_exchange(
     let creds = Credentials {
         build: "test-build".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: "player".into(),
@@ -404,6 +406,7 @@ fn run_handshake_and_exchange(
 
 #[test]
 fn relay_live_direct_p2p_end_to_end() {
+    approved_tests::init_stage_plugins();
     let secret_msg = b"kjk-secret-snapshot-payload-never-in-cleartext";
     let stun = LoopbackStun::start();
     let signal = LoopbackSignal::start(stun.addr);
@@ -461,6 +464,7 @@ fn relay_live_direct_p2p_end_to_end() {
 #[test]
 #[ignore]
 fn relay_live_cloudflare_production() {
+    approved_tests::init_stage_plugins();
     let secret_msg = b"kjk-live-stun-p2p-smoke-test";
     let epoch = Instant::now();
     let clock = wall_clock(epoch);

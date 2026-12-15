@@ -47,23 +47,23 @@ merges it. What has gone wrong before, and the rule that prevents it:
   the parent commits the shared interface before either starts, and both
   code against it. Additions are fine; changing it is reported.
 * **The gate before every commit**, run from the worktree root:
-  `cargo fmt --all -- --check && cargo clippy -q -p <each changed crate>
-  --all-targets -- -D warnings`, then `cargo test --release -p approved_tests
-  -p launcher --test approved` (the owner-approved scenarios; `--features
-  rig` adds the timeline jolt ceilings, which need the game installs).
-  Naming `launcher` builds the tests with the same dependency features as
-  `kjk`, so they reuse its build instead of compiling the game and the
-  sim a second time. CI runs the plain `-p approved_tests`. A change to
-  what the verbs share with play also gets `cargo clippy -q -p launcher
-  --all-targets --no-default-features -- -D warnings`: the game without
-  the `probes` feature (the verbs that check and measure, and the layers'
-  probes).
-  Chain them so a failure stops the commit. Before a merge, clippy runs on
-  the whole workspace instead: `cargo clippy -q --workspace --all-targets
-  --all-features -- -D warnings`. The scoped clippy does not see a crate
-  that uses a changed one, and the whole workspace's run does. Write files
-  with LF endings: a CRLF edit once failed the fmt check after it was
-  committed.
+  `cargo fmt --all -- --check && cargo clippy -q --workspace --all-targets
+  --all-features -- -D warnings`, then `cargo test --release -p approved_tests
+  --test approved` (the owner-approved scenarios; `--features rig` adds the
+  timeline jolt ceilings, which need the game installs). The tests build the
+  layers with `probes`, and the default `kjk` builds them without it, so the
+  two builds don't share the sim. CI runs the plain `-p approved_tests`.
+  The launcher's default
+  features include `checks` (`kjk chain`, `kjk playthrough`, `kjk golden`,
+  `kjk report replay`) without `probes`; verbs that run the layers' probes
+  (`kjk sim probes`, `kjk gui probes`, `kjk combat …`, `kjk script …`,
+  `kjk bench`) need `--features probes` (`cargo probes …` or
+  `cargo kjk-probes`). A change to what the verbs
+  share with play also gets `cargo clippy -q -p launcher --all-targets
+  --no-default-features -- -D warnings`: the game without `checks` or
+  `probes`.
+  Chain them so a failure stops the commit. Write files with LF endings: a
+  CRLF edit once failed the fmt check after it was committed.
 * **The sim hash and format versions are numbered at merge.** Never edit
   `bumps/SIM_HASH` or a `VERSION` number on a branch: say the change in
   `bumps/<branch>.toml` (`sim = "why"`, `[formats] snapshot = "…"`) and

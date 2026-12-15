@@ -50,7 +50,7 @@ const QUIT: &str = "GBL_QUIT_SWOOP";
 pub(super) fn steer(
     (clock, rulebook): (Res<Clock>, Res<super::RuleBookRes>),
     level: Res<Static>,
-    mut inputs: ResMut<Inputs>,
+    (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     mut game: ResMut<Minigame>,
     mut scripts: ResMut<Scripts>,
     mut struck: ResMut<Struck>,
@@ -144,6 +144,7 @@ pub(super) fn steer(
         .collect();
     for (seat, command) in parked {
         inputs.0.insert(seat, command);
+        seat_inputs.insert(seat, command);
     }
 }
 

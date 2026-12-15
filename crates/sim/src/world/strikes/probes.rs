@@ -1,15 +1,22 @@
 //! The probes of `strikes` (`kjk sim probes`).
 
+use collision::UNIT;
+
 use super::super::covert::probes::Armed;
+use super::super::{Fighting, Id, Player, PlayerSheet, StepReason};
 use super::*;
-use crate::combat::Sheath;
 use crate::combat::damage::ROUND_MS;
 use crate::combat::saber::Move as SaberMove;
-use crate::combat::sheet::damage_types;
+use crate::combat::sheet::{Delivery, damage_types};
+use crate::combat::{Sheath, Weapon};
+use crate::input::buttons;
+use crate::math::{self, Vec3};
+use crate::module::Strike;
+use crate::motion::{self, Anim, AnimTable};
+use crate::snapshot::SimId;
 use crate::world::COMBAT_MS;
 use rules::creatures::beasts;
-
-const CADENCE_MS: i32 = ROUND_MS as i32;
+use sim_world::combat::strikes::{met_round, punch};
 
 /// The probe's routines (`probes`).
 const CATALOG: &str = r#"
@@ -479,7 +486,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
     checks
 }
 
-/// A blade turning a beast's attack (`sabers::strike_block`), asked
+/// A blade turning a beast's attack (`StagePlugin::strike_block`), asked
 /// directly: a Jedi with a lit lightsaber facing a beast 2 m ahead. Under
 /// JA's rules the blade turns an attack KOTOR's roll misses and none it
 /// hits, and none from behind. Under the Advanced rules a player holding
@@ -490,8 +497,8 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
 fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
     use crate::combat::saber::SaberRules;
     use crate::combat::{Fighter, Sheet};
-    use crate::world::sabers::{StrikeBlow, strike_block};
     use rules::duel::block;
+    use sim_world::StrikeBlow;
 
     let check = |ok: bool, what: String| if ok { Ok(what) } else { Err(what) };
     let sheet = Sheet::dev_jedi();
@@ -506,6 +513,7 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
     };
     // The most Stamina the Jedi's level allows.
     let full = crate::combat::saber::duel::standing::cap(sheet.level);
+    let stage_plugins = crate::default_stage_plugins();
     // Whether it was turned and the Stamina it took, for a fighter with
     // `points` of Stamina, block held or not.
     let turned = |rules: SaberRules, (held, points): (bool, u8), blow: StrikeBlow| {
@@ -516,15 +524,18 @@ fn block_checks() -> Vec<(&'static str, Result<String, String>)> {
         fighter.saber.duel.points = points;
         let mut rng = crate::rng::SimRng::new(7, 0);
         let player = rules.duel();
-        let turned = strike_block(
-            (rules, player),
-            &mut fighter,
-            &ps,
-            &sheet,
-            blow,
-            1000,
-            &mut rng,
-        );
+        let turned = stage_plugins.iter().any(|plugin| {
+            plugin.strike_block(
+                (rules, player),
+                &mut fighter,
+                &ps,
+                &sheet,
+                blow,
+                1000,
+                &mut rng,
+                &rules::DEFAULTS,
+            )
+        });
         (
             turned,
             i32::from(points) - i32::from(fighter.saber.duel.points),
@@ -1018,7 +1029,6 @@ pub fn fist_probes() -> Vec<(&'static str, Result<String, String>)> {
                 format!("{again:?}"),
             ),
         ),
-        ("punch_lands_from_a_doorway", doorway_punch()),
         ("punch_reaches_a_bulky_body", bulky_punch()),
     ]
 }
@@ -1151,14 +1161,6 @@ pub fn baton_probes() -> Vec<(&'static str, Result<String, String>)> {
             .iter()
             .any(|(_, anim)| matches!(anim, Anim::BOTH_MELEE1 | Anim::BOTH_MELEE2))
     };
-    let cadences: Vec<(u32, u16)> = (0..2)
-        .map(|chain| {
-            (
-                blow_cadence_ms(Some(baton_swing(chain)), &rules::DEFAULTS),
-                baton_swing(chain).interval_ms,
-            )
-        })
-        .collect();
     vec![
         (
             "baton_swings_in_turn",
@@ -1178,16 +1180,6 @@ pub fn baton_probes() -> Vec<(&'static str, Result<String, String>)> {
                     && late.len() == foe_took.len()
                     && late.iter().all(|ms| ms.unsigned_abs() < STEP_MS),
                 format!("{late:?} ms past the swings' hit moments"),
-            ),
-        ),
-        (
-            "baton_hit_paced_by_interval",
-            check(
-                cadences
-                    .iter()
-                    .all(|(cadence, interval)| *cadence == u32::from(*interval))
-                    && blow_cadence_ms(None, &rules::DEFAULTS) == CADENCE_MS as u32,
-                format!("baton cadences and intervals {cadences:?}"),
             ),
         ),
         (
@@ -1454,34 +1446,6 @@ fn bulky_punch() -> Result<String, String> {
 /// How many steps of `STEP_MS` last `ms`.
 fn steps_of(ms: u64) -> u64 {
     ms / STEP_MS
-}
-
-/// A thrower standing inside a bashable body's box (a force field's
-/// doorway) touches it, so whichever way it faces the body is in front of
-/// its punch (`nearest`, `in_front`).
-fn doorway_punch() -> Result<String, String> {
-    let origin = [1422.7007, 7747.086, 295.0653];
-    let door = collision::Body {
-        entity: 7 | super::super::BODY,
-        min: [35.2, 196.2, 6.9],
-        max: [36.5, 197.4, 9.9],
-        contents: collision::Contents::default(),
-    };
-    let faced: Vec<bool> = [0.0f32, 90.0, 175.3, 270.0]
-        .into_iter()
-        .map(|yaw| {
-            let ps = motion::MotionState::standing(origin, yaw);
-            let body = nearest(&door, ps.origin);
-            in_front(&ps, &[body], SimId(1), None, |_| true, &rules::DEFAULTS)
-                .is_some_and(|met| met.id == SimId(7))
-        })
-        .collect();
-    let detail = format!("met facing 0, 90, 175.3, 270 degrees: {faced:?}");
-    if faced.iter().all(|met| *met) {
-        Ok(detail)
-    } else {
-        Err(detail)
-    }
 }
 
 /// How long the sheathing run lasts: 2700 steps of 8 ms.

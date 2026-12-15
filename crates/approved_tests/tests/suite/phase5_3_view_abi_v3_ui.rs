@@ -77,6 +77,7 @@ fn vm_with_modes(known: &[&str], active: &[&str]) -> ViewModel {
 /// needs.
 #[test]
 fn view_abi_v3_versions_and_imports() {
+    approved_tests::init_stage_plugins();
     assert_eq!(VIEW_ABI_VERSION_V3, 3);
     for (version, supported) in [(0, false), (1, true), (2, true), (3, true)] {
         assert_eq!(view_abi_supported(version), supported, "version {version}");
@@ -127,6 +128,7 @@ fn view_abi_v3_versions_and_imports() {
 /// move. A pause does not stop it.
 #[test]
 fn frame_flags_mode_active_and_rig_block() {
+    approved_tests::init_stage_plugins();
     use frame_flags::*;
     // (flags, mode active, minigame, rig blocked)
     let cases = [
@@ -160,6 +162,7 @@ fn frame_flags_mode_active_and_rig_block() {
 /// they are set.
 #[test]
 fn bus_v2_key_cap_and_value_cleaning() {
+    approved_tests::init_stage_plugins();
     assert_eq!(MAX_MOD_BUS_KEYS, 256);
     assert_eq!(MAX_BUS_KEYS_PER_MOD, MAX_MOD_BUS_KEYS);
     let mut bus = UiDataBus::default();
@@ -214,6 +217,7 @@ fn bus_v2_key_cap_and_value_cleaning() {
 /// to a window position, and the moved control stays inside the frame.
 #[test]
 fn bus_v2_icon_and_position_bindings() {
+    approved_tests::init_stage_plugins();
     let gui = layout(
         r#"
 layout = "phase5_3"
@@ -275,6 +279,7 @@ bind_pos = "mod:hud:mark"
 /// event specs, and which event each pointer action reads.
 #[test]
 fn layout_events_and_actions() {
+    approved_tests::init_stage_plugins();
     // (field, spec, canonical form or None when the layout is refused)
     let cases = [
         ("on_right_click", "view:Attack:2", Some("view:attack:2")),
@@ -346,6 +351,7 @@ fn layout_events_and_actions() {
 /// combat mode is on and hide otherwise, as they always have.
 #[test]
 fn mipc28x6_controls_unhide_in_combat_mode() {
+    approved_tests::init_stage_plugins();
     assert_eq!(hud::LAYOUT, "mipc28x6");
     let off = vm_with_modes(&["kotor"], &[]);
     let mut on = vm_with_modes(&["kotor"], &["kotor"]);
@@ -414,6 +420,7 @@ fn mipc28x6_controls_unhide_in_combat_mode() {
 /// mode, is on.
 #[test]
 fn when_mode_active_condition() {
+    approved_tests::init_stage_plugins();
     // (TOML value, the field as parsed, or None when the layout is refused)
     let parses = [
         ("true", Some(Some(""))),
@@ -582,6 +589,7 @@ when_mode_active = "kotor"
 /// a hidden enemy or an undiscovered mine stands.
 #[test]
 fn world_pick_skips_what_a_view_mod_may_not_see() {
+    approved_tests::init_stage_plugins();
     let ray = ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     let target = |entity_id, x: f32, candidate, object_kind| PickTarget {
         entity_id,
@@ -670,6 +678,7 @@ fn world_pick_skips_what_a_view_mod_may_not_see() {
 /// A world point's window position, and the ray back through it.
 #[test]
 fn view_camera_projects_and_casts() {
+    approved_tests::init_stage_plugins();
     let camera = ViewCamera {
         pos: [0.0, 0.0, 1.0],
         yaw_deg: 30.0,
@@ -719,6 +728,7 @@ fn view_camera_projects_and_casts() {
 /// paused. The camera never stands more than 12 metres from the character.
 #[test]
 fn camera_rig_moves_by_real_time_within_12_metres() {
+    approved_tests::init_stage_plugins();
     assert_eq!(MAX_CAMERA_RIG_RADIUS_M, 12.0);
     let feet = [10.0, 20.0, 0.0];
     let pan = |pan| RigInput {
@@ -896,6 +906,7 @@ fn camera_rig_moves_by_real_time_within_12_metres() {
 /// Jedi Academy's crosshair hides.
 #[test]
 fn cursor_priority_stack() {
+    approved_tests::init_stage_plugins();
     use cursor_mode::{FREE, FREE_RMB_ORBIT, LOCKED};
     let free_mod = CursorContext {
         mod_mode: Some(FREE_RMB_ORBIT),
@@ -1012,6 +1023,7 @@ fn cursor_priority_stack() {
 /// The Options page's Combat Mode row and the combat options' defaults.
 #[test]
 fn options_combat_rows() {
+    approved_tests::init_stage_plugins();
     let vm = |ja_missing: bool, session_rules: Option<&str>, settings: &[(&str, &str)]| {
         let mut vm = ViewModel::default();
         vm.combat.ja_missing = ja_missing;
@@ -1151,6 +1163,7 @@ fn options_combat_rows() {
 /// - `hud::hover_tag_at` identifies visible interactive buttons and ignores hidden controls.
 #[test]
 fn classic_hud_float_banner_and_hover_regressions() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::gui::{Control, Gui, Rect};
     use ui::bus::BusValue;
     use ui::hud_layer::target_top;
@@ -1231,6 +1244,7 @@ fn classic_hud_float_banner_and_hover_regressions() {
 /// `SimWorld::mod_settings()` sync so ABI v7 `read_mod_setting` sees live Options edits.
 #[test]
 fn mod_settings_manifest_options_and_sim_world_sync() {
+    approved_tests::init_stage_plugins();
     let manifest = record::ModManifest::from_toml(
         r#"
 [mod]
@@ -1415,10 +1429,10 @@ default = "classic"
                 },
             ),
         )
-        .expect("insert combat tick hook");
+        .unwrap();
 
-    let mut world =
-        sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena world");
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), approved_tests::arena())
+        .expect("arena world");
     world.set_hooks(hooks);
 
     // Activate mode 0 and step once -> hook reads manifest defaults.
@@ -1492,6 +1506,7 @@ default = "classic"
 /// `ViewFrameInfo` layout, and its Options help text reflects live support.
 #[test]
 fn click_to_move_flag_and_help_text() {
+    approved_tests::init_stage_plugins();
     assert_eq!(frame_flags::CLICK_TO_MOVE, 1 << 7);
     assert_eq!(std::mem::size_of::<ViewFrameInfo>(), 32);
     assert_eq!(std::mem::align_of::<ViewFrameInfo>(), 8);
@@ -1519,6 +1534,7 @@ fn click_to_move_flag_and_help_text() {
 /// and clean restoration of JA controls when switched back.
 #[test]
 fn classic_kotor_controls_preset_and_hostile_target_cycle() {
+    approved_tests::init_stage_plugins();
     // Classic KOTOR active: A/D pan camera, Z/C strafe, Q/E cycle, LMB+RMB forward.
     let classic = resolve_controls(ClassicControlsInput {
         mode_active: true,
@@ -1609,6 +1625,7 @@ fn classic_kotor_controls_preset_and_hostile_target_cycle() {
 /// keyboard stealth is held, and native classic HUD buttons hit-test cleanly.
 #[test]
 fn tb_stealth_toggle_latch_and_classic_hud_buttons() {
+    approved_tests::init_stage_plugins();
     let mut latch = StealthToggleLatch::default();
     assert!(!latch.next_bit(false));
 
@@ -1821,6 +1838,7 @@ height = 120
 /// lines and floating feedback text/colors.
 #[test]
 fn mod_combat_log_and_floating_feedback_bridge() {
+    approved_tests::init_stage_plugins();
     let mut hooks = Hooks::default();
     hooks.mod_ids.insert(0, "kotor.rtwp".into());
     hooks.sim_modes.push(SimModeSpec {
@@ -1892,10 +1910,10 @@ fn mod_combat_log_and_floating_feedback_bridge() {
                 },
             ),
         )
-        .expect("insert combat tick hook");
+        .unwrap();
 
-    let mut world =
-        sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena()).expect("arena world");
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), approved_tests::arena())
+        .expect("arena world");
     world.set_hooks(hooks);
 
     let mut activate = sim::TickInput::default();
@@ -1971,6 +1989,7 @@ fn mod_combat_log_and_floating_feedback_bridge() {
 /// `SetModMode` actions. A mod that cannot be switched is never turned off.
 #[test]
 fn combat_mode_switches_send_set_mod_mode() {
+    approved_tests::init_stage_plugins();
     let spec = |mod_index, switchable| SimModeSpec {
         mod_index,
         caps: sim::hooks::ModeCaps::COMBAT_ACTION,

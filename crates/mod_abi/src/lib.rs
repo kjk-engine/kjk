@@ -20,7 +20,6 @@
 
 #![no_std]
 
-pub mod kotor_hud;
 pub mod sim_v7;
 pub mod view;
 pub mod wasm;

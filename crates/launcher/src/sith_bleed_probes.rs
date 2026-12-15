@@ -822,8 +822,9 @@ fn cast_key(data: &Bleed) -> Ran {
     let ticks = 150;
     for t in 0..ticks {
         let pressed = t < 20;
+        #[cfg(feature = "combat-action")]
         let used = if pressed {
-            kjk_game::bar_view::mod_cast_use(
+            game_action_hud::bar_view::mod_cast_use(
                 &last,
                 sim::Seat(0),
                 &data.stage.level,
@@ -833,6 +834,11 @@ fn cast_key(data: &Bleed) -> Ran {
                 true,
             )
         } else {
+            None
+        };
+        #[cfg(not(feature = "combat-action"))]
+        let used: Option<kjk_game::hud_api::BarUse> = {
+            let _ = (&pressed, &power_label, &target_id);
             None
         };
         let mut buttons = 0u16;

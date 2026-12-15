@@ -1188,7 +1188,7 @@ sets `gear::traits::WRIST_LAUNCHER`. The grenade button then fires instead of th
 launched row (`grenades::launched`, the executable's `ConvertGrenadeSpellID`), and the rockets and darts
 (`spells.2da` 185, 190–199), which stay carried without one (`grenades::usable`). What it fires is
 `projtype` `homing` (`grenades::homing`): straight along the aim at the executable's speed for the
-distance (`grenades::homing_speed`, `rules::grenades::launched`), bursting on the first thing it meets;
+distance (`combat_action::fire::homing_speed_with_rules`, `rules::grenades::launched`), bursting on the first thing it meets;
 `k_sup_grenade` is cast there with the body it met as its target. The body plays TSL's `b11a3`
 (Wrist_Launch) where it has it, in place of `throwgren`; droids play their own `throwgren` (HK-47's on
 its upper body, T3-M4's whole). `kjk combat grenades k1`: 20 checks.

@@ -7,7 +7,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::combat::Sheet;
-use crate::combat::sheet::Delivery;
+use crate::combat::bar::BarSimExt as _;
+use crate::combat::picks::PicksWire as _;
+use crate::combat::sheet::{Delivery, SheetSimExt as _};
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// The scripts' `NPC_AISTYLE_MELEE_ATTACK`: a creature set to it attacks

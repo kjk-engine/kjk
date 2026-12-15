@@ -2,7 +2,6 @@
 //! test binary. A file in this folder is built only when it is declared
 //! here, which `cargo xtask publish-check` checks.
 
-#[cfg(feature = "wasm")]
 #[path = "../classic_mock/mod.rs"]
 mod classic_mock;
 #[path = "../vanilla_gff/mod.rs"]
@@ -50,14 +49,11 @@ mod phase5_1_stage_replace_pause;
 mod phase5_2_sim_abi_v7;
 mod phase5_3_view_abi_v3_ui;
 mod phase5_4_odyssey_anim_nav;
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod phase5_5_classic_rtwp_slice;
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod phase5_6_k1_tsl_parity;
 mod phase5_7_coop_ai_runtime;
 mod phase5_8_parity_animation;
 mod phase5_8_parity_combat;
-#[cfg(all(feature = "wasm", feature = "script-mods"))]
 mod phase5_8_parity_pauses;
 mod phase5_8_parity_render;
 mod phase5_8_parity_targeting;

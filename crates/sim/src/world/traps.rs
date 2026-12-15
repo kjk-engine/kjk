@@ -287,11 +287,7 @@ pub(crate) fn spring(
     }
 }
 
-/// The mines that players' bolts met this step (`bolts::fly`), in the
-/// order the bolts met them. Only the authority fills it, and the scripts'
-/// step empties it (`shot`).
-#[derive(bevy_ecs::prelude::Resource, Default)]
-pub(crate) struct Shot(pub(crate) Vec<crate::SimId>);
+pub(crate) use sim_world::ShotTraps as Shot;
 
 /// Whether a player's bolt sets off the object `id` now
 /// (`traps::shootable`): a mine (a trigger of `facts`, its snapshot bits

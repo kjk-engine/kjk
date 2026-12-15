@@ -277,6 +277,7 @@ pub(crate) fn run(
         lobby: None,
         profile,
         bake,
+        combat_modes: crate::builtin_combat_modes(),
         allow_client_mods: args.allow_client_mods,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
@@ -296,6 +297,7 @@ pub(crate) fn run(
                     port,
                     guests,
                     spec.profile.as_deref(),
+                    &spec.combat_modes,
                     spec.allow_client_mods.unwrap_or(true),
                     &|_| {},
                 )?;

@@ -24,6 +24,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::combat::sheet::SheetSimExt as _;
+
 use crate::combat::Sheet;
 use crate::combat::passive;
 use crate::combat::sheet::{Ability, Feats, Powers};
@@ -85,49 +87,7 @@ pub struct Needs {
     pub abilities: [u8; 6],
 }
 
-/// Why a feat or power may not be picked (`Classes::why_not_feat`,
-/// `why_not_power`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unpickable {
-    /// The class's list does not hold it.
-    NotTheClass,
-    /// It is known already.
-    Known,
-    /// It needs this feat (or power) first.
-    Needs(u16),
-    /// It needs this total level (every class's levels added up).
-    Level(u8),
-    /// It needs this base attack bonus.
-    Bab(u8),
-    /// It needs this ability (`Ability` order) at least this score.
-    Ability(u8, u8),
-}
-
-/// Why a level asked for is not taken (`Classes::taken`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
-    /// The party has too little XP for the level.
-    Experience,
-    /// The character may not take a level in this class (`classes.2da`
-    /// row).
-    Class(u8),
-    /// The level's ability point is left unspent, or spent where the level
-    /// gives none.
-    Ability,
-    /// More feats are picked than the level gives (this many).
-    Feats(u8),
-    /// More powers are picked than the level gives (this many).
-    Powers(u8),
-    /// A skill (`skills.2da` row) is raised past the most ranks it may have
-    /// at the level.
-    Ranks { skill: u8, most: u8 },
-    /// More skill points are spent than the level gives.
-    SkillPoints { spent: u16, had: u16 },
-    /// A feat (`feat.2da` row) the character may not pick, and why.
-    Feat(u16, Unpickable),
-    /// A power (`spells.2da` row) the character may not pick, and why.
-    Power(u16, Unpickable),
-}
+pub use sim_world::notice::{LevelRefusal as Refusal, Unpickable};
 
 /// One companion's column of `feat.2da`: feats granted at a character level
 /// (1 to 254) and feats the companion may never pick (255).

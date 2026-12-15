@@ -234,6 +234,7 @@ pause_policy = "resume"
 /// sections. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn sim_manifest_parses_and_conflicts_are_refused() {
+    approved_tests::init_stage_plugins();
     let parsed = manifest("0.3", TACTICS).expect("the tactics mod parses");
     assert!(parsed.capabilities.sim_replace);
     assert_eq!(
@@ -398,6 +399,7 @@ fn sim_manifest_parses_and_conflicts_are_refused() {
 /// first-party hash. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn switching_a_sim_mode_mid_combat_keeps_the_fight_state() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(6, true, 0);
     let mut plain = SimWorld::from_snapshot(&start, level.clone()).expect("unmodded world");
     let mut modded = SimWorld::from_snapshot(&start, level).expect("modded world");
@@ -486,6 +488,7 @@ fn switching_a_sim_mode_mid_combat_keeps_the_fight_state() {
 /// never runs. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn paused_zero_dt_steps_change_orders_without_moving_time() {
+    approved_tests::init_stage_plugins();
     // The party's orders run only in a level with scripts, as the games'
     // levels have.
     let (level, _) = sim::timing::crowd(5, false, 0);
@@ -601,6 +604,7 @@ fn paused_zero_dt_steps_change_orders_without_moving_time() {
 /// approval)
 #[test]
 fn pre_resolved_blows_reach_the_damage_pipeline() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(5, true, 0);
     let mut world = SimWorld::from_snapshot(&start, level).expect("the crowd's world");
     let calls = Arc::new(Mutex::new(0u32));
@@ -721,7 +725,7 @@ struct Pair {
 
 impl Pair {
     fn new(hooks: Hooks) -> Pair {
-        let level = Level::arena();
+        let level = approved_tests::arena();
         let mut world = SimWorld::new(
             WorldConfig {
                 seed: 7,
@@ -738,6 +742,7 @@ impl Pair {
         let credentials = |name: &str| net::handshake::Credentials {
             build: "phase5-1".into(),
             rules_edition: 0,
+            combat_modes: Vec::new(),
             sync_capable: false,
             games: Vec::new(),
             name: name.into(),
@@ -857,6 +862,7 @@ impl Pair {
 /// lists the mode turned on. (proposed 2026-12-08, awaiting approval)
 #[test]
 fn paused_zero_dt_step_reaches_the_guest_with_time_frozen() {
+    approved_tests::init_stage_plugins();
     let mut pair = Pair::new(paused_mod_hooks(combat_mode(false)));
     for _ in 0..4 {
         pair.step(&TickInput::default());
@@ -911,6 +917,7 @@ fn paused_zero_dt_step_reaches_the_guest_with_time_frozen() {
 /// §1.4). (proposed 2026-12-09, awaiting approval)
 #[test]
 fn combat_ai_replacement_lets_generic_ai_queue_talents_directly() {
+    approved_tests::init_stage_plugins();
     use fmt_odyssey::ncs::{Const, Op};
     use script_ncs::vm::ObjectId;
     use sim::module::{ObjectData, Placement};
@@ -949,7 +956,7 @@ void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
         Talents::default(),
     );
 
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     let mut sheet = sim::combat::Sheet::commoner();
     sheet.feats.insert(FLURRY);
@@ -1027,6 +1034,7 @@ void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
 /// approval)
 #[test]
 fn paused_zero_dt_equip_and_weapon_swap_update_sheet_and_goods_without_moving_time() {
+    approved_tests::init_stage_plugins();
     use sim::combat::sheet::{Blaster, Delivery, Guards, Weapon, build};
     use sim::inventory::{Catalog as ItemCatalog, ItemFacts, PARTY, slots};
     use sim::module::{ObjectData, Placement};
@@ -1068,7 +1076,7 @@ fn paused_zero_dt_equip_and_weapon_swap_update_sheet_and_goods_without_moving_ti
     let library =
         Library::new(Catalog::default(), BTreeMap::new(), Talents::default()).with_items(items);
 
-    let proving = sim::determinism::proving_ground();
+    let proving = approved_tests::proving_ground();
     let mut data = (**proving.module().expect("proving ground module")).clone();
     let mut ally = ObjectData::unknown("probe_ally", [1.5, 0.0, 0.0], 0.0);
     ally.sheet = Some(sim::combat::Sheet::commoner());

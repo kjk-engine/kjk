@@ -472,7 +472,7 @@ unit = "m"
 range = [0.0, 200.0]
 summary = "A wrist launcher aims at the first thing along the character's aim within {grenades.launched.reach_m:bare} meters. This is the long range of KOTOR 2's powers and items."
 source = "TSL's spells.2da range L, ranges.2da row 4"
-see = "sim::combat::grenades::homing_speed"
+see = "combat_action::fire::homing_speed_with_rules"
 
 [launched.speed_per_log]
 name = "Speed by Distance"
@@ -481,7 +481,7 @@ unit = "m/s"
 range = [0.0, 100.0]
 summary = "A launched shot flies faster at farther targets. Its speed in meters per second is {grenades.launched.speed_per_log:bare} times the natural logarithm of the distance in meters, plus {grenades.launched.speed_base:bare}."
 source = "TSL's executable, CSWCObject::CalculateProjectileTimeToTarget"
-see = "sim::combat::grenades::homing_speed"
+see = "combat_action::fire::homing_speed_with_rules"
 
 [launched.speed_base]
 name = "Base Speed"
@@ -490,7 +490,7 @@ unit = "m/s"
 range = [0.0, 100.0]
 summary = "A launched shot flies {grenades.launched.speed_base:bare} meters per second faster than the Speed by Distance rule alone allows."
 source = "TSL's executable, CSWCObject::CalculateProjectileTimeToTarget"
-see = "sim::combat::grenades::homing_speed"
+see = "combat_action::fire::homing_speed_with_rules"
 
 [launched.homing_times]
 name = "Homing Speed"
@@ -499,4 +499,4 @@ unit = "×"
 range = [0.0, 10.0]
 summary = "A launched grenade, rocket or dart flies at {grenades.launched.homing_times:bare} times the speed that the rules above work out."
 source = "TSL's executable, CSWCObject::CalculateProjectileTimeToTarget"
-see = "sim::combat::grenades::homing_speed"
+see = "combat_action::fire::homing_speed_with_rules"

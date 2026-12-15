@@ -59,33 +59,7 @@ pub mod spells;
 pub mod troop;
 pub mod weapons;
 
-/// KOTOR's combat round (ms): a creature's attacks, its AI's turn
-/// (`OnEndCombatRound`) and a scene's blow (`CutsceneAttack`, landing at its
-/// half) all keep it.
-pub const ROUND_MS: u64 = rules::combat::timing::ROUND_MS;
-
-/// How long a character counts as in combat after it attacks or is hit
-/// (ms): reone's deactivation delay after its last round.
-pub const COMBAT_MS: u64 = rules::combat::timing::COMBAT_MS;
-
-/// What a player's weapon swap takes of a fight (ms): TSL makes it a combat
-/// round action (`CSWSCombatRound::AddSwitchWeaponsAction`), the swap at its
-/// start; here the weapon waits that long after what it was doing
-/// (`Fighter::weapon_wait_ms`). Out of a fight, and for a script's swap, it is
-/// instant.
-pub const SWAP_MS: i32 = rules::combat::timing::SWAP_MS;
-
-/// A d20 roll against a DC as KOTOR's d20 rules make it (an attack roll
-/// against defence, a saving throw against its DC): a natural 20 always
-/// succeeds, a natural 1 always fails, else `d20` + `bonus` ≥ `dc`
-/// (reone's attack roll; Aurora's saves) [verify: the K1 exe's saves].
-pub fn check(d20: i32, bonus: i32, dc: i32) -> bool {
-    match d20 {
-        20 => true,
-        1 => false,
-        _ => d20 + bonus >= dc,
-    }
-}
+pub use sim_world::combat::{COMBAT_MS, ROUND_MS, SWAP_MS, check};
 
 pub use damage::{Blow, FriendlyFire, PreResolved, Relation, Resolved, Source};
 pub use fighter::{Event, Fighter, Life, Location, Look, Outcome, Sheath};

@@ -38,121 +38,22 @@ const ACTION_BUTTONS: u16 = buttons::USE
     | buttons::SHIELD
     | buttons::STIM;
 
-/// What a rest is measured from: since when (sim ms; later than now while
-/// an idle plays out), or, `open`, from the step before the next one at
-/// rest; and the health and view it began with.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Rest {
-    pub since: u64,
-    pub open: bool,
-    pub hp: i32,
-    pub view: [f32; 3],
+pub use sim_world::combat::idle::{Acting, ActingOrigin, FIRE_AND_FORGET, LOOPED_ROWS, Rest};
+
+pub(crate) trait ActingWire {
+    fn encode(&self, out: &mut Writer);
+    fn decode(input: &mut Reader) -> Result<Acting, DecodeError>;
 }
 
-impl Rest {
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u64(self.since);
-        out.u8(u8::from(self.open));
-        out.u32(self.hp as u32);
-        for v in self.view {
-            out.f32(v);
-        }
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Rest, DecodeError> {
-        Ok(Rest {
-            since: input.u64()?,
-            open: input.u8()? != 0,
-            hp: input.u32()? as i32,
-            view: [input.f32()?, input.f32()?, input.f32()?],
-        })
-    }
-}
-
-/// The first fire-and-forget `ANIMATION_…` constant: those below loop.
-pub const FIRE_AND_FORGET: u16 = 100;
-/// Where the animations by `animations.2da` row that loop are numbered
-/// from (`asset_odyssey::creature::LOOPED`): from here they loop again.
-pub const LOOPED_ROWS: u16 = 20_000;
-
-/// What started an [`Acting`] clip, so a mode switch or the end of a
-/// conversation (`modes::end_combat_moves`) drops combat clips while
-/// keeping scripted poses, death poses, and skill-use clips.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum ActingOrigin {
-    /// A script's animation, dialogue pose, or death pose.
-    #[default]
-    Script = 0,
-    /// A combat move, item use, power cast, or combat exchange clip.
-    Combat = 1,
-    /// A skill use started outside combat (opening a lock, disarming,
-    /// recovering, or setting a mine).
-    Skill = 2,
-}
-
-impl ActingOrigin {
-    pub(crate) fn code(self) -> u8 {
-        self as u8
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
-        let at = input.at();
-        match input.u8()? {
-            0 => Ok(ActingOrigin::Script),
-            1 => Ok(ActingOrigin::Combat),
-            2 => Ok(ActingOrigin::Skill),
-            _ => Err(input.invalid("acting origin", at)),
-        }
-    }
-}
-
-/// An animation a script plays on a character (`ActionPlayAnimation`):
-/// its `ANIMATION_…` constant, from when (sim ms) and for how long (ms;
-/// `u32::MAX` until stopped). Views draw it as KOTOR's own clip; meanwhile
-/// the character does not idle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Acting {
-    pub animation: u16,
-    pub since: u64,
-    pub ms: u32,
-    pub origin: ActingOrigin,
-}
-
-impl Acting {
-    /// Whether it still plays at `now`.
-    pub fn playing(&self, now: u64) -> bool {
-        now < self.since.saturating_add(u64::from(self.ms))
-    }
-
-    /// Whether it plays on when its body's actions are cleared
-    /// (`ClearAllActions`, a conversation's end, the module left behind): a
-    /// body dying in place keeps its dying clip, and a loop played until
-    /// stopped (`u32::MAX`) loops on. TSL's executable empties the queue
-    /// but leaves the body in the animation it plays, until something else
-    /// plays (a walk, a fight, another animation). The broken droid 3CFD on
-    /// Peragus lies slumped so (`k_def_repairsp`) through every
-    /// conversation's end (`k_def_endconv` clears its actions) and after T3
-    /// leaves the hangar and comes back.
-    pub fn outlives_a_clear(self) -> bool {
-        self.animation == crate::combat::death::DIE || self.ms == u32::MAX
-    }
-
-    /// Whether it survives a combat-move clear (`modes::end_combat_moves`),
-    /// such as a mode switch or the end of a conversation that stopped the
-    /// world: death clips, looping scripted poses, scripted/dialogue clips,
-    /// and non-combat skill-use clips all survive; combat clips do not.
-    pub fn outlives_combat_clear(self) -> bool {
-        self.outlives_a_clear() || matches!(self.origin, ActingOrigin::Script | ActingOrigin::Skill)
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
+impl ActingWire for Acting {
+    fn encode(&self, out: &mut Writer) {
         out.u16(self.animation);
         out.u64(self.since);
         out.u32(self.ms);
         out.u8(self.origin.code());
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Acting, DecodeError> {
+    fn decode(input: &mut Reader) -> Result<Acting, DecodeError> {
         let animation = input.u16()?;
         let since = input.u64()?;
         let ms = input.u32()?;

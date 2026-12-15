@@ -19,6 +19,7 @@
 
 use collision::{Bodies, Extents, UNIT};
 
+use super::scene::HeldExt as _;
 use super::{
     Avatar, BODY, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, SHOT,
     Static, Streams, Targets, command_for, faction_of, sheet_of,
@@ -366,7 +367,7 @@ pub(super) fn force(
     mut streams: ResMut<Streams>,
     mut hits: ResMut<Hits>,
     mut spells: ResMut<super::scripts::SpellsAt>,
-    mut casts: ResMut<super::scripts::Casts>,
+    (mut casts, mut bolt_casts): (ResMut<super::scripts::Casts>, ResMut<sim_world::Casts>),
     mut shaped: ResMut<super::scripts::ShapedCasts>,
     mut ordered: ResMut<super::scripts::Ordered>,
     mut let_go: ResMut<super::scripts::LetGo>,
@@ -392,6 +393,7 @@ pub(super) fn force(
 ) {
     spells.0.clear();
     casts.0.clear();
+    bolt_casts.0.clear();
     shaped.0.clear();
     ordered.0.clear();
     let_go.0.clear();

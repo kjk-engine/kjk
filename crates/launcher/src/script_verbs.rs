@@ -20,6 +20,7 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::ncs::{Ncs, Op};
 use script_ncs::Catalog;
 use serde_json::json;
+use sim::walk::WalkerExt as _;
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 

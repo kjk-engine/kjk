@@ -32,7 +32,10 @@ impl Plugin for UseViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Asked>()
             .init_resource::<Dressing>()
-            .add_systems(Update, (send, dress).after(crate::ui_view::Stepped));
+            .add_systems(
+                Update,
+                (send, dress).after(crate::ui_view::HudEventsDispatched),
+            );
     }
 }
 

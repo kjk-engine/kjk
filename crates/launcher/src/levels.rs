@@ -74,13 +74,11 @@ impl Installers {
             return Ok(made.clone());
         }
         let anims = self.anims(discovery);
-        let made = Arc::new(Installer::open_with_profile(
-            discovery,
-            game,
-            anims,
-            true,
-            self.profile.as_deref(),
-        )?);
+        let made = Arc::new(
+            Installer::open_with_profile(discovery, game, anims, true, self.profile.as_deref())?
+                .with_combat_modes(crate::builtin_combat_modes())
+                .with_stage_plugins(crate::builtin_stage_plugins()),
+        );
         self.made.push(made.clone());
         Ok(made)
     }
@@ -145,7 +143,7 @@ impl Installers {
         place: Option<&sim::Place>,
         seats: u8,
     ) -> Result<Level, String> {
-        Ok(match place {
+        let level = match place {
             None if id.name == "arena" => Level::arena(),
             None if id.name == "course" => Level::new(
                 "course",
@@ -156,6 +154,16 @@ impl Installers {
             None if id.name == "ring" => kjk_game::stage::ring(&self.anims(discovery)),
             None => return Err(format!("{}: no such level without a module", id.name)),
             Some(place) => self.module(discovery, place, seats)?,
+        };
+        let level = if !level.combat_modes().has_builtin_modes() {
+            level.with_combat_modes(crate::builtin_combat_modes())
+        } else {
+            level
+        };
+        Ok(if level.explicit_stage_plugins().is_none() {
+            level.with_stage_plugins(crate::builtin_stage_plugins())
+        } else {
+            level
         })
     }
 

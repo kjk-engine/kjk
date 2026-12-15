@@ -52,6 +52,7 @@ macro_rules! layout {
 /// alignment and field offsets. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn value_types_keep_their_layout() {
+    approved_tests::init_stage_plugins();
     let rows = [
         layout!(SourceKind, 1, 1, []),
         layout!(DeliveryKind, 1, 1, []),
@@ -234,6 +235,7 @@ fn value_types_keep_their_layout() {
 /// entry more would not fit. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn status_calls_fit_the_io_buffer() {
+    approved_tests::init_stage_plugins();
     let call = |entries: usize| {
         output_offset(size_of::<StatusStep>())
             + entries * (size_of::<StatusEntry>() + size_of::<StatDelta>())

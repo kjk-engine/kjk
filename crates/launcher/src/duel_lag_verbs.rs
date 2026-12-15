@@ -49,7 +49,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use sim::combat::fighter::Outcome;
-use sim::combat::saber::{Style, power};
+use combat_action::sabers::power;
+use sim::combat::saber::Style;
 use sim::combat::{Fighter, Sheet};
 use sim::motion::{AnimTable, MotionState};
 use sim::{Command, Level, Seat, SimId, SimRng, SimWorld, Snapshot, StepReason, TickInput, step};

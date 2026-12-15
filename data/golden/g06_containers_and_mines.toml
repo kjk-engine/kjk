@@ -22,7 +22,6 @@ ui cursor off
 [stage.k1]
 module = "end_m01ab"
 class = "jedi"
-profile = "profiles/classic-k1.toml"
 
 [[expect]]
 at = "hover_locker"

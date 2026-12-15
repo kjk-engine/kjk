@@ -427,7 +427,7 @@ pub fn view_mods_checked(
             return Err(kjk_game::mod_hooks::unsupported(&manifest.id));
         }
         for target_id in &section.notices {
-            if target_id == &manifest.id && manifest.wasm.is_none() {
+            if target_id == &manifest.id && manifest.wasm.is_none() && manifest.sim.is_none() {
                 warnings.push(format!(
                     "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
                     manifest.id
@@ -438,10 +438,12 @@ pub fn view_mods_checked(
                         "{}: `[view_wasm].notices` subscribes to `{target_id}`, which is not in this profile",
                         manifest.id
                     )),
-                    Some((other, _)) if other.wasm.is_none() => warnings.push(format!(
-                        "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
-                        manifest.id
-                    )),
+                    Some((other, _)) if other.wasm.is_none() && other.sim.is_none() => {
+                        warnings.push(format!(
+                            "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
+                            manifest.id
+                        ))
+                    }
                     Some(_) => {}
                 }
             }

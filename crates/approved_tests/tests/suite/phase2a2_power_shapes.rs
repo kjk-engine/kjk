@@ -43,6 +43,7 @@ fn passes(group: &str, checks: &sim::probe::Checks, count: usize) {
 /// row with no impact script starts, and never for Force Lightning.
 #[test]
 fn power_shapes_on_the_proving_ground() {
+    approved_tests::init_stage_plugins();
     passes("power shapes", &sim::force_probes::shapes::probes(), 3);
 }
 
@@ -51,6 +52,7 @@ fn power_shapes_on_the_proving_ground() {
 /// casts as.
 #[test]
 fn shape_table() {
+    approved_tests::init_stage_plugins();
     let lightning = (MOD_ROW, Power::Lightning, 2);
     type Entries = Vec<(u16, Power, u8)>;
     let cases: [(&str, Entries, u16, Shape); 7] = [
@@ -109,6 +111,7 @@ fn shape_table() {
 /// engine does not know, is left out.
 #[test]
 fn declared_shapes() {
+    approved_tests::init_stage_plugins();
     let row_of = |label: &str| match label.to_ascii_uppercase().as_str() {
         "STORM_BOLT" => Some(MOD_ROW),
         "SECOND_BOLT" => Some(SECOND_ROW),
@@ -157,6 +160,7 @@ fn declared_shapes() {
 /// shape, no menu and no impact script is no Force power.
 #[test]
 fn codex_shows_mod_powers() {
+    approved_tests::init_stage_plugins();
     struct Profile(Vec<u8>);
     impl asset_odyssey::module::Source for Profile {
         fn read(&self, resref: &str, restype: fmt_odyssey::ResType) -> Option<Vec<u8>> {
@@ -209,6 +213,7 @@ fn codex_shows_mod_powers() {
 /// trick, speed, protect and absorb.
 #[test]
 fn refused_shapes() {
+    approved_tests::init_stage_plugins();
     let refused: Vec<&str> = SHAPE_NAMES
         .iter()
         .filter(|&&(name, power)| {
@@ -232,6 +237,7 @@ fn refused_shapes() {
 /// character knows it and Force Lightning.
 #[test]
 fn best_row_of_a_power() {
+    approved_tests::init_stage_plugins();
     let shapes = Shapes::from_rows([
         (MOD_ROW, Power::Lightning, 2),
         (SECOND_ROW, Power::Lightning, 1),
@@ -271,6 +277,7 @@ fn best_row_of_a_power() {
 /// caster, as Drain Life and Death Field do (`choose::heals_caster`).
 #[test]
 fn first_party_tests_count_mod_rows() {
+    approved_tests::init_stage_plugins();
     let shapes = Shapes::from_rows([(MOD_ROW, Power::Push, 1), (SECOND_ROW, Power::Drain, 2)]);
     let none = Shapes::none();
     let knows = [
@@ -319,6 +326,7 @@ fn first_party_tests_count_mod_rows() {
 /// facts. A first-party row is read by its number, whatever its facts say.
 #[test]
 fn powers_used_on_foes() {
+    approved_tests::init_stage_plugins();
     let damage = Some(SpellFacts {
         hostile: true,
         category: 0x0100,
@@ -362,6 +370,7 @@ fn powers_used_on_foes() {
 /// or of each warning.
 #[test]
 fn mod_check_of_power_files() {
+    approved_tests::init_stage_plugins();
     fn entry(by: &'static str, label: &'static str, shape: &'static str) -> Declared<'static> {
         Declared {
             by,

@@ -13,7 +13,7 @@ use script_host::{
 use sim::components::ModComponentTables;
 use sim::hooks::{HookKey, Hooks};
 use sim::kv::{ModKvStore, WorldColdBackend};
-use sim::{Level, SimWorld, SnapshotHash, StepReason, TickInput, WorldConfig};
+use sim::{SimWorld, SnapshotHash, StepReason, TickInput, WorldConfig};
 use sim_core::cold_cx::{
     ColdCx, KvNamespaceSpec, KvSync, KvValue, LEGACY_SCHEMA_VERSION, SaveUpgradeHook,
 };
@@ -51,6 +51,7 @@ impl ScriptRpcBridge for StubRpcBridge {
 
 #[test]
 fn sandbox_rejects_hot_hooks_disabled_ops_omitted_packages_and_bombs() {
+    approved_tests::init_stage_plugins();
     // 1. Forbidden hot hooks rejected at load time via `AST::iter_functions()`.
     for forbidden in ["on_tick", "on_update", "on_damage", "kjk_move_tick"] {
         let src = format!("fn {forbidden}(ctx) {{ 1 }}");
@@ -145,6 +146,7 @@ fn sandbox_rejects_hot_hooks_disabled_ops_omitted_packages_and_bombs() {
 
 #[test]
 fn shared_on_progress_budget_persists_across_nested_calls() {
+    approved_tests::init_stage_plugins();
     let src = r#"
         fn burn_half() {
             let acc = 0;
@@ -197,6 +199,7 @@ fn shared_on_progress_budget_persists_across_nested_calls() {
 
 #[test]
 fn cold_cx_atomic_rollback_on_script_fault_and_read_only_dialog_cond() {
+    approved_tests::init_stage_plugins();
     let src = r#"
         fn on_trigger(ctx) {
             kv_set("dirty_key", 999);
@@ -283,6 +286,7 @@ fn cold_cx_atomic_rollback_on_script_fault_and_read_only_dialog_cond() {
 
 #[test]
 fn rpc_bridge_and_record_get_work_and_charge_ops() {
+    approved_tests::init_stage_plugins();
     let src = r#"
         fn on_trigger(ctx) {
             let has = service_has("kjk.bounty@1");
@@ -341,6 +345,7 @@ fn rpc_bridge_and_record_get_work_and_charge_ops() {
 
 #[test]
 fn bounty_board_sample_end_to_end_and_deterministic_digest() {
+    approved_tests::init_stage_plugins();
     assert_eq!(SUPPORTED_ENGINE_API, "0.4");
 
     let mod_dir = approved_tests::workspace().join("samples/mods/bounty-board");
@@ -400,7 +405,7 @@ fn bounty_board_sample_end_to_end_and_deterministic_digest() {
         });
 
         let mut world =
-            SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("create world");
+            SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("create world");
         world.set_hooks(hooks);
 
         // Seed a legacy key to exercise `on_save_upgrade` (LEGACY -> 2).

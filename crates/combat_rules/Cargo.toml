@@ -1,0 +1,17 @@
+[package]
+name = "combat_rules"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared KOTOR combat rules used by both real-time and Classic combat."
+
+# Only `rules` and `sim_core`. `cargo xtask publish-check` and the approved
+# test `phase2a1_sim_core` fail when this crate names another one.
+[dependencies]
+rules.workspace = true
+sim_core.workspace = true
+
+[lints]
+workspace = true

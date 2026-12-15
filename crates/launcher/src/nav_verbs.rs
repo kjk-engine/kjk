@@ -21,6 +21,7 @@ use std::time::Instant;
 use collision::nav::NavMesh;
 use collision::{CollisionWorld, Contents, Extents, UNIT};
 use sim::motion;
+use sim::walk::WalkerExt as _;
 use vfs::Discovery;
 
 use crate::collision_verbs::{ClipChoice, load};

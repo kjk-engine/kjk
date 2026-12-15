@@ -68,7 +68,7 @@ fn build_jetpack_world(host: &Host, sim_bytes: &[u8], seats: u8) -> (SimWorld, L
     let mut mod_feat_rows = BTreeMap::new();
     mod_feat_rows.insert(0u32, vec![Some(JETPACK_FEAT_ROW)]);
 
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 99,
@@ -111,6 +111,7 @@ fn tick_input_for(seats: u8, cmd: Command) -> TickInput {
 
 #[test]
 fn mandalorian_jetpack_flight_hover_determinism_rollback_and_view() {
+    approved_tests::init_stage_plugins();
     let dir = mod_dir("mandalorian-jetpack");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "mandalorian-jetpack");
@@ -550,6 +551,7 @@ fn synth_damage_guest(abi_version: u32) -> Vec<u8> {
 /// `SimWorld` snapshot hashes.
 #[test]
 fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
+    approved_tests::init_stage_plugins();
     assert_eq!(ABI_VERSION_V3, 3);
     assert_eq!(ABI_VERSION_V4, 4);
     assert_eq!(ABI_VERSION_V5, 5);
@@ -608,7 +610,7 @@ fn sim_abi_v3_v4_v5_backwards_parity_on_v5_host() {
             )
             .expect("insert hook");
         let mut world =
-            SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("create world");
+            SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("create world");
         world.set_hooks(Hooks {
             damage: damage_hooks,
             ..Hooks::default()
@@ -710,6 +712,7 @@ fn synth_move_tick_guest(abi_version: u32) -> Vec<u8> {
 
 #[test]
 fn legacy_abi_v3_v4_cannot_export_kjk_move_tick() {
+    approved_tests::init_stage_plugins();
     let host = Host::with_cache(None).expect("wasm host");
     for old in [ABI_VERSION_V3, ABI_VERSION_V4] {
         let wasm = synth_move_tick_guest(old);
@@ -729,6 +732,7 @@ fn legacy_abi_v3_v4_cannot_export_kjk_move_tick() {
 
 #[test]
 fn multi_mod_motion_composition_isolation_and_claim_priority() {
+    approved_tests::init_stage_plugins();
     use sim::hooks::{CompRowRef, CompWrite, MotionCtx, MotionOut, motion_out_flags};
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -836,6 +840,7 @@ fn multi_mod_motion_composition_isolation_and_claim_priority() {
 
 #[test]
 fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
+    approved_tests::init_stage_plugins();
     use sim::hooks::{CompRowRef, CompWrite, MotionCtx, MotionOut, motion_out_flags};
 
     // 1. Negative gravity must safely lift an airborne actor without NaN in land().
@@ -859,7 +864,7 @@ fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
             ),
         )
         .unwrap();
-    let mut world = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("world");
+    let mut world = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("world");
     world.set_hooks(neg_hooks);
     let input = tick_input_for(1, Command::default());
     let mut snap = world.snapshot();
@@ -897,7 +902,8 @@ fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
             ),
         )
         .unwrap();
-    let mut world2 = SimWorld::new(WorldConfig::one_seat(), Level::arena()).expect("world2");
+    let mut world2 =
+        SimWorld::new(WorldConfig::one_seat(), approved_tests::arena()).expect("world2");
     world2.set_hooks(anim_hooks);
     let walk = tick_input_for(
         1,
@@ -925,6 +931,7 @@ fn negative_gravity_and_grounded_legs_anim_surviving_footsteps() {
 
 #[test]
 fn motion_host_gating_positional_feat_mask_and_cc_flags() {
+    approved_tests::init_stage_plugins();
     use sim::hooks::{CompRowRef, CompWrite, MotionCtx, MotionOut, motion_cc_flags};
     use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -1016,6 +1023,7 @@ fn motion_host_gating_positional_feat_mask_and_cc_flags() {
 
 #[test]
 fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
+    approved_tests::init_stage_plugins();
     use net::handshake::Credentials;
     use net::link;
     use net::session::{
@@ -1089,7 +1097,7 @@ fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
         }
     }
 
-    let level = Level::arena().with_mods(Some(Arc::new(TestProfile)));
+    let level = approved_tests::arena().with_mods(Some(Arc::new(TestProfile)));
     let mut world = SimWorld::new(
         WorldConfig {
             seed: 7,
@@ -1106,6 +1114,7 @@ fn client_detects_predicted_mod_component_divergence_and_rolls_back() {
     let creds = |name: &str| Credentials {
         build: "pr5-test".into(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.into(),

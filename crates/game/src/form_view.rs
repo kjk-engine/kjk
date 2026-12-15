@@ -18,7 +18,7 @@ pub struct FormViewPlugin;
 
 impl Plugin for FormViewPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Update, next_form.after(crate::ui_view::Stepped));
+        app.add_systems(Update, next_form.after(crate::ui_view::HudEventsDispatched));
     }
 }
 

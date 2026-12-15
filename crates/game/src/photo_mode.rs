@@ -661,7 +661,7 @@ impl Controls<'_, '_> {
         let bound_held = |action: Action| read.iter().any(|(of, on, _)| *of == action && *on);
         let axis = |plus: bool, minus: bool| f32::from(i8::from(plus) - i8::from(minus));
         let either = |key: f32, other: f32| if key != 0.0 { key } else { other };
-        let wheel = crate::pick_view::turned(&mut self.wheel);
+        let wheel = crate::hud_api::wheel_turned(&mut self.wheel);
         let mouse = crate::sim_host::mouse_look(
             self.motion.as_deref(),
             self.feel.as_deref(),

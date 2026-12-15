@@ -3,7 +3,7 @@
 use super::super::{Clock, Fighting, Id, Player};
 use super::*;
 use crate::action::Action;
-use crate::combat::fighter::Fighter;
+use crate::combat::fighter::{Fighter, FighterSimExt as _};
 use crate::combat::mind;
 use crate::combat::sheet::skills;
 use crate::input::{Command, Seat, TickInput, buttons};
@@ -727,6 +727,7 @@ impl Run {
             owner: ObjectId(owner.0),
             pc: ObjectId(pc.0),
             asker: ObjectId(asker.0),
+            partner: ObjectId::INVALID,
             dialog: dialog.into(),
             bark: false,
             cue: None,
@@ -2083,6 +2084,7 @@ fn store_for_running_conversation(run: &mut Run) -> Result<Vec<Case>, String> {
         owner: id(merchant),
         pc: id(host),
         asker: id(host),
+        partner: ObjectId::INVALID,
         dialog: "probe_shop".into(),
         bark: false,
         cue: None,

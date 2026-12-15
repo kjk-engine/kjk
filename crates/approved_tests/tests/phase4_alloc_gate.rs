@@ -94,6 +94,7 @@ impl ModHooks for ComponentOnlyMods {
 
 #[test]
 fn restore_from_reuses_history_and_cached_query_with_minimal_allocs() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(40, false, 0);
     let mut world = SimWorld::from_snapshot(&start, level.clone()).expect("world");
     let rate = TickRate::default();
@@ -134,6 +135,7 @@ fn restore_from_reuses_history_and_cached_query_with_minimal_allocs() {
 
 #[test]
 fn advance_only_mod_component_pruning_adds_zero_steady_state_allocs() {
+    approved_tests::init_stage_plugins();
     let (level, start) = sim::timing::crowd(40, false, 0);
     let rate = TickRate::default();
     let input = TickInput::default();

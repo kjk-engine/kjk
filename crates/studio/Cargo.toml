@@ -34,6 +34,7 @@ serde.workspace = true
 serde_json.workspace = true
 session.workspace = true
 sim.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action"] }
 store.workspace = true
 studio_core.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }

@@ -513,6 +513,7 @@ fn failing(save: &VanillaSave) -> Vec<String> {
 
 #[test]
 fn vanilla_save_reads_every_part() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     assert!(failing(&save).is_empty(), "{:?}", failing(&save));
     assert!(!save.compressed);
@@ -551,6 +552,7 @@ fn vanilla_save_reads_every_part() {
 
 #[test]
 fn global_booleans_first_name_in_highest_bit() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let globals = save.globals.as_ref().expect("GLOBALVARS.res");
     let set: Vec<&str> = globals
@@ -565,6 +567,7 @@ fn global_booleans_first_name_in_highest_bit() {
 
 #[test]
 fn global_numbers_are_signed_bytes() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let globals = save.globals.as_ref().expect("GLOBALVARS.res");
     let numbers: Vec<(&str, i8)> = globals
@@ -580,6 +583,7 @@ fn global_numbers_are_signed_bytes() {
 /// The facing of the first is 90 degrees, `(cos 90, sin 90, 0)`.
 #[test]
 fn global_locations_take_24_bytes() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let globals = save.globals.as_ref().expect("GLOBALVARS.res");
     let [(first, a), (second, b)] = &globals.locations[..] else {
@@ -600,6 +604,7 @@ fn global_locations_take_24_bytes() {
 /// position in the file's own catalog, whatever the names' order.
 #[test]
 fn global_names_pair_by_position() {
+    approved_tests::init_stage_plugins();
     let catalog = |names: &[&str]| {
         list(
             names
@@ -640,6 +645,7 @@ fn global_names_pair_by_position() {
 /// one is a fault that names the field.
 #[test]
 fn global_booleans_need_a_bit_for_each_name() {
+    approved_tests::init_stage_plugins();
     let read = |count: usize, size: usize| {
         let mut fields = globals_fields();
         fields.retain(|(label, _)| !matches!(*label, "CatBoolean" | "ValBoolean"));
@@ -684,6 +690,7 @@ fn global_booleans_need_a_bit_for_each_name() {
 /// have one.
 #[test]
 fn global_values_longer_than_needed_are_ignored() {
+    approved_tests::init_stage_plugins();
     let plain = Synthetic::new().read().globals.expect("GLOBALVARS.res");
     for label in ["ValBoolean", "ValNumber", "ValLocation", "ValString"] {
         let mut fields = globals_fields();
@@ -708,6 +715,7 @@ fn global_values_longer_than_needed_are_ignored() {
 /// `GLOBALVARS.res`. A save whose GFF files have that version reads.
 #[test]
 fn gff_version_2_reads() {
+    approved_tests::init_stage_plugins();
     let plain = Synthetic::new().read();
     let mut synthetic = Synthetic::new();
     for (name, bytes) in &mut synthetic.files {
@@ -723,6 +731,7 @@ fn gff_version_2_reads() {
 
 #[test]
 fn counts_that_do_not_match() {
+    approved_tests::init_stage_plugins();
     // (what is changed, the field named, the problem)
     let globals = |label: &'static str, value: GffValue| {
         let mut fields = globals_fields();
@@ -817,6 +826,7 @@ fn counts_that_do_not_match() {
 
 #[test]
 fn hit_points_count_from_their_base() {
+    approved_tests::init_stage_plugins();
     // (subrace, hit points [base, current, max], Force points, hp, fp)
     let cases = [
         // The K1 player at full health.
@@ -847,6 +857,7 @@ fn hit_points_count_from_their_base() {
 
 #[test]
 fn party_table_reads_labels_cut_short() {
+    approved_tests::init_stage_plugins();
     for (tutorials, label) in [(6, "K1"), (33, "KOTOR 2")] {
         let mut synthetic = Synthetic::new();
         *synthetic.file("PARTYTABLE.res") = gff(b"PT  ", party_fields(tutorials));
@@ -877,6 +888,7 @@ fn party_table_reads_labels_cut_short() {
 /// never into the root.
 #[test]
 fn party_table_fields_in_the_last_struct_of_a_list() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let party = save.party.as_ref().expect("PARTYTABLE.res");
     assert_eq!(
@@ -909,6 +921,7 @@ fn party_table_fields_in_the_last_struct_of_a_list() {
 /// card.
 #[test]
 fn pazaak_cards_end_with_the_cheat_flag() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let party = save.party.as_ref().expect("PARTYTABLE.res");
     assert_eq!(party.pazaak_cards, [2, 0, 1]);
@@ -927,6 +940,7 @@ fn pazaak_cards_end_with_the_cheat_flag() {
 /// included.
 #[test]
 fn event_queue_reads_every_event() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let game = save.game.as_ref().expect("SAVEGAME.sav");
     let archive = game.modules[0].archive.as_ref().expect("testmod.sav");
@@ -947,6 +961,7 @@ fn event_queue_reads_every_event() {
 /// row by row, lowest bit of each word first.
 #[test]
 fn area_map_grid() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let game = save.game.as_ref().expect("SAVEGAME.sav");
     let archive = game.modules[0].archive.as_ref().expect("testmod.sav");
@@ -1018,6 +1033,7 @@ fn area_map_grid() {
 /// `pifo.ifo` in an autosave. KOTOR 2 writes `pc.utc` in every save.
 #[test]
 fn player_character_found_where_the_game_keeps_it() {
+    approved_tests::init_stage_plugins();
     // The synthetic save's `pc.utc` has 89 hit points at most, and the
     // current module's primary player has 105.
     let player_max = |save: &VanillaSave| save.player().map(|player| player.hit_points.max);
@@ -1038,6 +1054,7 @@ fn player_character_found_where_the_game_keeps_it() {
 
 #[test]
 fn galaxy_map_mask_halves() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let map = save
         .party
@@ -1056,6 +1073,7 @@ fn galaxy_map_mask_halves() {
 
 #[test]
 fn equipped_slot_is_the_struct_id() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let game = save.game.as_ref().expect("SAVEGAME.sav");
     let atton = game.companions[0].creature.as_ref().expect("availnpc0.utc");
@@ -1077,6 +1095,7 @@ fn equipped_slot_is_the_struct_id() {
 
 #[test]
 fn locals_lowest_bit_first() {
+    approved_tests::init_stage_plugins();
     let save = Synthetic::new().read();
     let game = save.game.as_ref().expect("SAVEGAME.sav");
     let archive = game.modules[0].archive.as_ref().expect("testmod.sav");
@@ -1118,6 +1137,7 @@ fn locals_lowest_bit_first() {
 
 #[test]
 fn file_names_in_any_case() {
+    approved_tests::init_stage_plugins();
     let mut synthetic = Synthetic::new();
     for (name, _) in &mut synthetic.files {
         *name = match name.as_str() {
@@ -1166,6 +1186,7 @@ fn file_names_in_any_case() {
 
 #[test]
 fn nested_archives_both_signatures() {
+    approved_tests::init_stage_plugins();
     for outer in [ErfKind::Mod, ErfKind::Sav] {
         for inner in [ErfKind::Mod, ErfKind::Sav] {
             let mut synthetic = Synthetic::new();
@@ -1208,6 +1229,7 @@ fn switch(bytes: &[u8]) -> Vec<u8> {
 
 #[test]
 fn switch_files_decompress() {
+    approved_tests::init_stage_plugins();
     let plain = Synthetic::new().read();
     let files: Vec<(String, Vec<u8>)> = Synthetic::new()
         .all_files()
@@ -1248,6 +1270,7 @@ fn zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
 
 #[test]
 fn zip_contains_a_save() {
+    approved_tests::init_stage_plugins();
     let files = Synthetic::new().all_files();
     let inside = |folder: &str| -> Vec<(String, Vec<u8>)> {
         files
@@ -1304,6 +1327,7 @@ fn zip_contains_a_save() {
 
 #[test]
 fn autosave_player_in_pifo() {
+    approved_tests::init_stage_plugins();
     let mut synthetic = Synthetic::new();
     // A real `pifo.ifo` does not mark its player with `Mod_IsPrimaryPlr`.
     let player = creature("", 0, [0, 0, 13], [0, 0, 0]);
@@ -1366,6 +1390,7 @@ fn autosave_player_in_pifo() {
 /// part": the broken part fails alone, and every other part still reads.
 #[test]
 fn failing_part_by_part() {
+    approved_tests::init_stage_plugins();
     type Break = fn(&mut Synthetic);
     let cases: [(&str, Break, &str); 11] = [
         (
@@ -1472,6 +1497,7 @@ fn failing_part_by_part() {
 /// `PARTYTABLE.res`. They still read, and the missing files are reported.
 #[test]
 fn damaged_quicksave_reads_globals_and_party() {
+    approved_tests::init_stage_plugins();
     let files: Vec<(String, Vec<u8>)> = Synthetic::new()
         .files
         .into_iter()
@@ -1493,6 +1519,7 @@ fn damaged_quicksave_reads_globals_and_party() {
 
 #[test]
 fn limits_refuse_what_is_too_big() {
+    approved_tests::init_stage_plugins();
     // A file past 64 MiB.
     let mut files = Synthetic::new().all_files();
     files.retain(|(name, _)| name != "Screen.tga");
@@ -1843,6 +1870,7 @@ fn synthetic_seeds() -> Vec<Seed> {
 /// files.
 #[test]
 fn vanilla_save_fuzz() {
+    approved_tests::init_stage_plugins();
     let read = fuzz(0x5eed_0001, &synthetic_seeds(), None, 3000);
     assert_eq!(read, 3000);
 }
@@ -1853,6 +1881,7 @@ fn vanilla_save_fuzz() {
 #[test]
 #[ignore = "runs for minutes; run by hand with KJK_FUZZ_SECONDS"]
 fn vanilla_save_fuzz_long() {
+    approved_tests::init_stage_plugins();
     let seconds: u64 = std::env::var("KJK_FUZZ_SECONDS")
         .ok()
         .and_then(|value| value.parse().ok())
@@ -1994,6 +2023,7 @@ fn describe(save: &VanillaSave) -> String {
 #[test]
 #[ignore = "reads real saves, which stay outside the repository; run by hand with KJK_VANILLA_SAVES"]
 fn vanilla_saves_on_disk() {
+    approved_tests::init_stage_plugins();
     let Some(root) = std::env::var_os("KJK_VANILLA_SAVES") else {
         println!("KJK_VANILLA_SAVES is not set");
         return;
