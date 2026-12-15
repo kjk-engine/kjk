@@ -165,12 +165,13 @@ Every player in a co-op game needs `kjk v0.26.0-rc.1`. The network protocol and 
 ## Lightsaber dismemberment
 
 - Lightsabers now cut through a body along the path of the blade. This works on humanoids, robed characters, droids, beasts and turrets in both games. Before, a cut could only take a limb off at a joint.
-- A lightsaber's cut glows white-gold and orange at first. It then cools through red embers to charred black, over 1.65 seconds on flesh and 1.85 seconds on metal.
+- A lightsaber's cut glows like molten slag, white-gold and orange at first. Molten streaks run a few centimetres over the edge of the cut, and a thin ring of charred black surrounds it. The glow stays bright for about 3 seconds. It then cools through glowing embers to charred black over 18 seconds.
+- A fresh stump lights the area around it with a warm orange light for 12 seconds. At most four stumps light their surroundings at the same time.
 - Vibroblades and swords cut cleanly, with raw red flesh or bare steel and a sound of their own. Their cuts do not glow.
 - A vibroblade can only cut off an arm, a leg or the head, never the torso. A vibroblade kill cuts in 25% of cases under Full and in 16% under Classic. Some hits add 15% to that chance, such as a hit that kills several enemies at once.
 - Both parts of a cut body fall as separate ragdolls. Severed hands and dropped weapons rest on the floor.
 - A lightsaber swing that is sure to kill an unshielded enemy now kills as the blade crosses the enemy's middle. Before, the kill came as the blade left the body.
-- Cuts throw sparks and a flash along the cut. A droid's stump sparks now and then.
+- A cut starts with a white-hot flash and a short horizontal streak of light. It throws four kinds of sparks in the direction of the swing. Some sparks bounce on the floor and stay there as small glowing embers. A droid's stump sparks now and then.
 - In co-op, every player sees the same cut.
 - The Combat options page has three new rows. Lightsaber dismemberment can be Off, Classic or Full, and Full is the default. Under Classic, a lightsaber cuts on heavy kills and on about one in three ordinary kills. Under Full, it cuts on every fast slashing kill.
 - Dismemberment hit-stop freezes the game for a moment on heavy cuts, beheadings, kills of several enemies at once, and the last kill of a fight. It works only when the game is played alone. It is on by default.
