@@ -175,8 +175,9 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    none of the changed declarations keeps its module, and its pipelines
    keep drawing. Upstream dropped every variant of the shader and of every
    shader that imports it. Every variant is still dropped when the edit
-   touches the imports, the directives or a `const_assert`, or adds a
-   declaration under a name that an old declaration mentions.
+   touches the imports, the directives or a `const_assert`, removes a
+   declaration, or adds a declaration under a name that an old declaration
+   mentions.
    `ShaderCache::record_pipeline` takes the variant's shader defs, and
    `bevy_shader` depends on `wgsl-parse`, which WESL already uses. The
    tests of this patch are in `declarations.rs`
