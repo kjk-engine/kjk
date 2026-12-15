@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use bevy::app::{AppExit, MainScheduleOrder};
 use bevy::prelude::*;
 use bevy::render::render_resource::{CachedPipelineState, Extent3d, PipelineCache, TextureFormat};
-use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::render::{Render, RenderApp, RenderSystems};
 
 pub use path::{CameraPath, PathKey};
@@ -444,25 +444,83 @@ impl Recording {
     }
 }
 
-/// Saves a screenshot to `path` as `save_to_disk` does, and also an image
-/// in plain 8-bit RGBA, which Bevy cannot save. The UI catalogue's virtual
-/// screen is such an image, and its bytes are the colours as shown.
-pub fn save_unorm_too(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
-    let mut save = save_to_disk(path.clone());
+/// Saves a screenshot to `path` (`write_picture`).
+pub fn save_picture(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>) {
     move |captured: On<ScreenshotCaptured>| {
-        let image = &captured.image;
-        if image.texture_descriptor.format != TextureFormat::Rgba8Unorm {
-            return save(captured);
-        }
-        let size = image.size();
-        let pixels = image.data.clone().unwrap_or_else(Vec::new);
-        let written = ::image::RgbaImage::from_raw(size.x, size.y, pixels)
-            .ok_or("the image's bytes are not its size".to_string())
-            .and_then(|picture| picture.save(&path).map_err(|error| error.to_string()));
-        if let Err(why) = written {
+        if let Err(why) = write_picture(&captured.image, &path) {
             error!(target: "console", "{}: {why}", path.display());
         }
     }
+}
+
+/// Writes `image` to `path`. The file is written under a temporary name
+/// beside it and then renamed, so a program that waits for `path` never
+/// reads a picture that is not complete, and an older picture stays whole
+/// until the new one replaces it. A PNG is compressed with the fast
+/// setting, which writes a 3840x2160 picture in a fraction of the default's
+/// time. An image in plain 8-bit RGBA, such as the UI catalogue's virtual
+/// screen, is written with its bytes as they are, which Bevy cannot save.
+pub fn write_picture(image: &Image, path: &std::path::Path) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .ok_or("the picture's path has no file name")?;
+    let partial = path.with_file_name(format!(".{name}.part"));
+    let written = encode_picture(image, path, &partial)
+        .and_then(|()| std::fs::rename(&partial, path).map_err(|error| error.to_string()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    written
+}
+
+/// Writes `image` to `partial` in the format `path`'s extension names.
+fn encode_picture(
+    image: &Image,
+    path: &std::path::Path,
+    partial: &std::path::Path,
+) -> Result<(), String> {
+    use ::image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use ::image::{DynamicImage, ExtendedColorType, ImageEncoder, ImageFormat};
+    let size = image.size();
+    let (pixels, color) = if image.texture_descriptor.format == TextureFormat::Rgba8Unorm {
+        let pixels = image.data.clone().unwrap_or_else(Vec::new);
+        if pixels.len() != size.x as usize * size.y as usize * 4 {
+            return Err("the image's bytes are not its size".to_string());
+        }
+        (pixels, ExtendedColorType::Rgba8)
+    } else {
+        let picture = image
+            .clone()
+            .try_into_dynamic()
+            .map_err(|error| error.to_string())?;
+        let rgb = match picture {
+            // A floating point image is brought to 8-bit sRGB as Bevy's
+            // `save_to_disk` does. Values above 1.0 are clipped.
+            DynamicImage::ImageRgb32F(_) | DynamicImage::ImageRgba32F(_) => {
+                let linear = picture.into_rgb32f();
+                ::image::RgbImage::from_fn(linear.width(), linear.height(), |x, y| {
+                    let [r, g, b] = linear.get_pixel(x, y).0;
+                    ::image::Rgb(Srgba::from(LinearRgba::rgb(r, g, b)).to_u8_array_no_alpha())
+                })
+            }
+            // The alpha channel holds brightness when HDR is on, so it is
+            // left out, as Bevy's `save_to_disk` does.
+            picture => picture.to_rgb8(),
+        };
+        (rgb.into_raw(), ExtendedColorType::Rgb8)
+    };
+    let format = ImageFormat::from_path(path).map_err(|error| error.to_string())?;
+    let file = std::fs::File::create(partial).map_err(|error| error.to_string())?;
+    let mut writer = std::io::BufWriter::new(file);
+    if format == ImageFormat::Png {
+        PngEncoder::new_with_quality(&mut writer, CompressionType::Fast, FilterType::NoFilter)
+            .write_image(&pixels, size.x, size.y, color)
+    } else {
+        ::image::write_buffer_with_format(&mut writer, &pixels, size.x, size.y, color, format)
+    }
+    .map_err(|error| error.to_string())?;
+    std::io::Write::flush(&mut writer).map_err(|error| error.to_string())
 }
 
 /// The screenshot of `target`'s next frame.
@@ -712,7 +770,7 @@ fn run_queue(
                     let path = folder.0.join(format!("{name}.png"));
                     let done = Arc::new(AtomicBool::new(false));
                     let flag = done.clone();
-                    let mut save = save_unorm_too(path.clone());
+                    let mut save = save_picture(path.clone());
                     let named = match &active.command {
                         Command::ScreenshotOf(_, of) => {
                             Some(CaptureTarget::Image(captures.0[of].clone()))
