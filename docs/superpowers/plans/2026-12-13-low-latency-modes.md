@@ -437,12 +437,32 @@ The owner did not send the NVIDIA Control Panel settings or the log of the check
 
 ### Automatic limit below the refresh rate, 2026-12-14
 
-The owner agreed to the limit after the third test. While Low Latency Mode is on, the game now draws at most 97% of the screen's refresh rate in play (`display::with_low_latency_limit`). On the owner's 165 Hz screen that is 160 frames a second. A lower limit of the player's is used instead. With frame generation on, the game draws half of the limit as real frames, so 80 real frames a second on that screen. The limit applies only to a game with a window, and not with `KJK_UNCAPPED=1`. The `low_latency_limits` probe checks the numbers for 60, 144 and 165 Hz screens.
+The owner agreed to the limit after the third test. Commit e85c2c21e set it to 97% of the refresh rate for every screen. That version made two kinds of player worse off. On a screen with a fixed refresh rate and v-sync on, 58 frames a second on a 60 Hz screen show 2 frames twice each second. With v-sync off, the game drew 58 frames a second instead of up to 240.
+
+The owner then asked that no player be worse off, and suggested asking Gemini 4 Neon. Its advice, checked against the Vulkan spec and headers:
+
+- The Vulkan extension `VK_EXT_present_timing` (Vulkan 1.4.335, November 2025) tells whether the screen uses a variable refresh rate. `vkGetSwapchainTimingPropertiesEXT` returns `UINT64_MAX` as the `refreshInterval` in that case. NVIDIA's Vulkan driver notes list it in Windows driver 582.15, and Mesa has it from 26.1. DX12 and NVIDIA's and AMD's own libraries can't tell whether a window's swapchain uses the variable refresh rate right now.
+- NVIDIA's Reflex SDK caps below the refresh rate only with G-SYNC and v-sync on, at R - R² / 3600 frames a second for a screen of R Hz.
+- Other engines don't cap a screen with a fixed refresh rate below its refresh rate.
+
+The second version follows that advice (`display::RefreshHold`, `docs/LOW-LATENCY.md`). The limit is R - R² / 3600, so 157 on the owner's screen. It applies only when the driver reports a variable refresh rate and the screen holds the game at its refresh rate. That happens with kjk's v-sync on, or when the frame rate stays within 1% of the refresh rate for 2 seconds while kjk's v-sync is off and the pacer allows more. The game then assumes the driver syncs by itself. Every other player keeps the frame rate they had before the branch.
+
+| Player's screen | What the game does |
+|---|---|
+| Fixed refresh rate, v-sync on | No limit below the refresh rate, as before. |
+| Fixed refresh rate, v-sync off | Up to 240 frames a second, as before. |
+| Variable refresh rate, kjk's v-sync on | At most 157 frames a second on a 165 Hz screen. |
+| Variable refresh rate, v-sync forced by the driver | The same, after 2 seconds at the refresh rate. |
+| Variable refresh rate, v-sync off everywhere | Up to 240 frames a second, as before. |
+| DX12, macOS, or a driver without `VK_EXT_present_timing` | No limit below the refresh rate, as before. |
+
+With frame generation on, the limit counts presented frames, so the game draws 79 real frames a second on a 165 Hz screen with a variable refresh rate.
+
+Neon also suggested two changes that this branch does not make. Waiting for the present with `VK_KHR_present_wait` could lower the delay on screens with a fixed refresh rate. Frame generation's presenter could keep 2 frames instead of 3. Both need their own measurements.
 
 ### Not done yet
 
-- No test has run with the automatic limit on hardware. The next Windows test should check that NVIDIA's sleep works in every second without a limit of the player's, and what the limit does to the delay with frame generation.
-- On a screen with a fixed refresh rate and v-sync on, the limit makes the game miss a refresh now and then. On a 60 Hz screen, the game draws 58 frames a second, so the screen shows 2 frames twice each second. Screens with G-SYNC, FreeSync or another variable refresh rate don't do this. The game cannot tell the two kinds of screen apart.
+- No test has run the variable refresh rule on hardware. The next Windows test should check what driver 621.40 reports with the window and in fullscreen, and that NVIDIA's sleep works in every second once the limit applies. It should also measure the delay with frame generation.
 - AMD Anti-Lag has not run on any machine.
 - The other hardware tests in "Hardware tests" are still open.
 

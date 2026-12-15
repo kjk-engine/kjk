@@ -259,15 +259,53 @@ impl Surface {
     /// - The device the surface is configured with must have
     ///   `VK_NV_low_latency2` enabled whenever `enable` is true.
     pub unsafe fn set_latency_mode(&self, enable: bool) -> bool {
-        let Some(native) = self
-            .inner
+        self.native_surface()
+            .map(|native| native.set_latency_mode(enable))
+            .is_some()
+    }
+
+    /// kjk: makes every swapchain created from now on carry
+    /// `VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT` when `enable` is true,
+    /// so `vkGetSwapchainTimingPropertiesEXT` can report the screen's
+    /// refresh mode. It applies at the next `configure`.
+    ///
+    /// Returns `false` if the surface is a DXGI surface.
+    ///
+    /// # Safety
+    ///
+    /// - The device the surface is configured with must have
+    ///   `VK_EXT_present_timing` and its `presentTiming` feature enabled
+    ///   whenever `enable` is true.
+    pub unsafe fn set_present_timing(&self, enable: bool) -> bool {
+        self.native_surface()
+            .map(|native| native.set_present_timing(enable))
+            .is_some()
+    }
+
+    /// kjk: calls `f` with the raw Vulkan swapchain while this surface holds
+    /// its swapchain's lock, so no acquire or present on another thread
+    /// uses the swapchain at the same time. The Vulkan spec asks for that
+    /// with calls such as `vkGetSwapchainTimingPropertiesEXT`.
+    ///
+    /// Returns [`None`] without waiting when another thread holds the lock,
+    /// and when the surface is not configured or has a DXGI swapchain.
+    pub fn try_with_raw_native_swapchain<R>(
+        &self,
+        f: impl FnOnce(vk::SwapchainKHR) -> R,
+    ) -> Option<R> {
+        let swapchain = self.swapchain.try_write()?;
+        let raw = swapchain
+            .as_ref()?
+            .as_any()
+            .downcast_ref::<swapchain::NativeSwapchain>()?
+            .as_raw();
+        Some(f(raw))
+    }
+
+    fn native_surface(&self) -> Option<&swapchain::NativeSurface> {
+        self.inner
             .as_any()
             .downcast_ref::<swapchain::NativeSurface>()
-        else {
-            return false;
-        };
-        native.set_latency_mode(enable);
-        true
     }
 
     /// Set the present timing information which will be used for the next [presentation](crate::Queue::present()) of this surface,

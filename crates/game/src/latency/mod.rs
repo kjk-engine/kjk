@@ -129,6 +129,51 @@ pub struct DriverSupport {
     /// `VK_NV_low_latency2` is enabled, working, and the window's swapchain
     /// was made for it.
     pub nvidia: bool,
+    /// `VK_EXT_present_timing` is enabled, so the driver can say whether the
+    /// window's screen uses a variable refresh rate (`refresh_mode`).
+    pub present_timing: bool,
+}
+
+/// How the window's screen refreshes, as the graphics driver reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefreshMode {
+    /// The screen refreshes at a fixed rate.
+    Fixed,
+    /// The screen waits for each frame, up to its highest refresh rate. This
+    /// is G-SYNC, FreeSync or another variable refresh rate.
+    Variable,
+}
+
+impl RefreshMode {
+    /// The mode from `VkSwapchainTimingPropertiesEXT`. The spec says the
+    /// screen is in variable refresh mode when `refreshInterval` is
+    /// `UINT64_MAX`, and in fixed refresh mode when it equals
+    /// `refreshDuration`. A zero in either field means the driver can't
+    /// tell, and so does any other value, which the spec does not explain.
+    pub fn from_timing(refresh_duration: u64, refresh_interval: u64) -> Option<RefreshMode> {
+        match (refresh_duration, refresh_interval) {
+            (_, u64::MAX) => Some(RefreshMode::Variable),
+            (0, _) | (_, 0) => None,
+            (duration, interval) if duration == interval => Some(RefreshMode::Fixed),
+            _ => None,
+        }
+    }
+
+    fn from_u8(value: u8) -> Option<RefreshMode> {
+        match value {
+            1 => Some(RefreshMode::Fixed),
+            2 => Some(RefreshMode::Variable),
+            _ => None,
+        }
+    }
+
+    fn to_u8(mode: Option<RefreshMode>) -> u8 {
+        match mode {
+            None => 0,
+            Some(RefreshMode::Fixed) => 1,
+            Some(RefreshMode::Variable) => 2,
+        }
+    }
 }
 
 /// The method for `mode` on a computer whose driver offers `support`.
@@ -170,6 +215,9 @@ struct Shared {
     queue: Mutex<queue::Queue>,
     /// The number of frames the last wait of kjk's own limiter used.
     queued: AtomicU8,
+    /// The window's screen's refresh mode (`RefreshMode::to_u8`), as the
+    /// driver last reported it for the current swapchain.
+    refresh: AtomicU8,
 }
 
 fn shared() -> &'static Shared {
@@ -231,6 +279,13 @@ impl Shared {
 /// methods. `choose_method` decides it in `Last`, before `display::pace`.
 pub(crate) fn in_use() -> bool {
     shared().method() != Method::None
+}
+
+/// How the window's screen refreshes, or none while the driver has not
+/// said. Only Vulkan drivers with `VK_EXT_present_timing` say it, and
+/// `watch_refresh` asks them once a second.
+pub(crate) fn refresh_mode() -> Option<RefreshMode> {
+    RefreshMode::from_u8(shared().refresh.load(Ordering::Acquire))
 }
 
 /// The frame rate limit's wait, when `display::pace` leaves it to this
@@ -319,6 +374,8 @@ pub struct LatencyFacts {
     /// the end of the present, and to the end of the graphics card's work,
     /// in milliseconds.
     pub driver: Option<(f32, f32)>,
+    /// How the window's screen refreshes, when the driver said.
+    pub refresh: Option<RefreshMode>,
 }
 
 /// The facts for `performance.txt`.
@@ -330,6 +387,7 @@ pub fn facts(mode: LatencyMode) -> LatencyFacts {
         support: support(),
         spreads: shared.frames().spreads(),
         driver: driver_times(),
+        refresh: refresh_mode(),
     }
 }
 
@@ -372,6 +430,8 @@ impl Plugin for LatencyPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(First, frame_start)
             .add_systems(Last, (choose_method, log_delays));
+        #[cfg(any(windows, target_os = "linux"))]
+        app.add_systems(Last, watch_refresh);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(ExtractSchedule, note_render_frame);
         }
@@ -446,6 +506,28 @@ fn choose_method(
     shared
         .boost
         .store(mode == LatencyMode::Boost, Ordering::Release);
+}
+
+/// Asks the driver once a second how the window's screen refreshes. The
+/// answer can change when the window moves to another screen, or between a
+/// window and fullscreen. When the swapchain is busy on another thread, the
+/// last answer stays until the next try.
+#[cfg(any(windows, target_os = "linux"))]
+fn watch_refresh(mut asked: Local<Option<Instant>>) {
+    let now = Instant::now();
+    if asked.is_some_and(|asked| now - asked < Duration::from_secs(1)) {
+        return;
+    }
+    *asked = Some(now);
+    if let Some((duration, interval)) = vulkan::refresh_timing() {
+        let mode = RefreshMode::from_timing(duration, interval);
+        let before = shared()
+            .refresh
+            .swap(RefreshMode::to_u8(mode), Ordering::AcqRel);
+        if before != RefreshMode::to_u8(mode) {
+            info!(target: "latency", ?mode, duration, interval, "the screen's refresh mode");
+        }
+    }
 }
 
 /// How many frames kjk's own limiter lets the graphics card have while the
@@ -641,6 +723,10 @@ impl RenderLatencyHooks for Hooks {
     }
 
     fn surface_configuring(&self, surface: &Arc<wgpu::Surface<'static>>) {
+        // The new swapchain may show on another screen or in another mode.
+        shared()
+            .refresh
+            .store(RefreshMode::to_u8(None), Ordering::Release);
         #[cfg(any(windows, target_os = "linux"))]
         vulkan::surface_configuring(surface);
         #[cfg(not(any(windows, target_os = "linux")))]

@@ -122,8 +122,8 @@ in only about 40% of the measured seconds. While it slept, the delay until
 the present fell from 11.5 ms to 7.4 ms. While it did not, the delay was
 the same as with the mode off. With a frame rate limit of 160, just below
 the refresh rate, the driver slept in every measured second, and the delay
-was 7.3 ms. The game therefore sets a limit just below the refresh rate
-while the mode is on (see "Frame rate limits" below).
+was 7.3 ms. On a screen with a variable refresh rate, the game therefore
+sets a limit just below the refresh rate (see "Frame rate limits" below).
 
 The game does not use the names "NVIDIA Reflex" or "AMD Anti-Lag" in its
 menus, because the vendors' marks may need their approval.
@@ -146,19 +146,56 @@ that test runs keep their timing.
 
 ## Frame rate limits
 
-While Low Latency Mode is on, the game draws at most 97% of the screen's
-refresh rate in play (`display::with_low_latency_limit`). On a 165 Hz
-screen that is 160 frames a second, on a 144 Hz screen 139, and on a 60 Hz
-screen 58. When the player's own frame rate limit is lower, the player's
-limit is used instead. At the refresh rate itself, every frame waits in its
-present until the screen is ready, and NVIDIA's driver then often skips its
-sleep. Just below the refresh rate, no frame waits there.
+### The limit below the refresh rate
 
-This limit applies with any of the three methods. It applies only to a game
-with a window, and not with `KJK_UNCAPPED=1`, which the benchmark sets. It
-also needs the screen's refresh rate. When the window system does not report
-it, only the player's limit counts. `performance.txt` reports the limit in
-its "In play, kjk draws at most" line.
+At the refresh rate itself, every frame waits in its present until the
+screen is ready, and NVIDIA's driver then often skips its sleep. Just below
+the refresh rate, no frame waits there. Low Latency Mode therefore sets a
+limit just below the refresh rate, but only where the limit makes no
+player's game worse (`display::RefreshHold`):
+
+- The screen must use a variable refresh rate, such as G-SYNC or FreeSync.
+  Such a screen waits for each frame, so a frame rate just below its
+  refresh rate shows every frame once. On a screen with a fixed refresh
+  rate and v-sync on, the same limit would show some frames twice. On a
+  60 Hz screen at 58 frames a second, that happens twice a second.
+- The screen must hold the game at its refresh rate. That happens with
+  kjk's v-sync on, or when the graphics driver syncs by itself, for example
+  with v-sync forced in NVIDIA's control panel. The game notices the second
+  case when the frame rate stays within 1% of the refresh rate for 2
+  seconds while kjk's v-sync is off and the pacer allows more. With v-sync
+  off and no such sync, the game keeps drawing as fast as before, up to
+  240 frames a second. A game that the graphics card itself holds within
+  1% of the refresh rate for 2 seconds looks the same, and it gets the
+  limit too. On a 165 Hz screen that costs it at most 8 frames a second,
+  on a screen that has no tearing below its refresh rate.
+
+The limit is R - R² / 3600 frames a second for a screen of R Hz, rounded
+down. NVIDIA's Reflex SDK uses the same rule. That is 59 on a 60 Hz screen,
+138 at 144 Hz, 157 at 165 Hz and 224 at 240 Hz. When the player's own
+frame rate limit is lower, the player's limit is used instead.
+
+Only the graphics driver can say whether the screen uses a variable
+refresh rate. kjk asks it once a second through the Vulkan extension
+`VK_EXT_present_timing` (`latency::refresh_mode`). The spec says the screen
+uses a variable refresh rate when `vkGetSwapchainTimingPropertiesEXT`
+returns `UINT64_MAX` as the `refreshInterval`. The extension needs
+`VK_KHR_present_id2`, `VK_KHR_calibrated_timestamps` and the instance
+extension `VK_KHR_get_surface_capabilities2`, and the game turns them all on
+when the driver offers them. kjk's wgpu-hal copy makes the window's
+swapchain with `VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT` and holds the
+swapchain's lock during the query. NVIDIA's Vulkan driver notes list the
+extension in Windows driver 582.15 from December 2025, and Mesa has it from
+version 26.1. No test has yet checked what driver 621.40 reports. On DX12,
+on macOS, and with older drivers, the game never learns the refresh mode,
+so it sets no limit there.
+
+The limit applies with any of the three methods. It applies only to a game
+with a window, and not with `KJK_UNCAPPED=1`, which the benchmark sets.
+`performance.txt` says which refresh mode the driver reported, and reports
+the limit in its "In play, kjk draws at most" line.
+
+### Which limit applies
 
 Only one frame rate limit runs at a time. With AMD Anti-Lag or NVIDIA's
 mode and frame generation off, the driver applies the limit. kjk passes it
@@ -169,8 +206,8 @@ With frame generation on, kjk always applies the limit itself. Neither
 extension's specification says which presents the driver counts when
 generated frames are presented between real ones. The limit then counts
 presented frames, so the game draws half of it as real frames. On a 165 Hz
-screen with Low Latency Mode on, that is 80 real frames and 160 presented
-frames a second.
+screen with a variable refresh rate, the limit below the refresh rate
+allows 79 real frames and 157 presented frames a second.
 
 ## Frame generation
 

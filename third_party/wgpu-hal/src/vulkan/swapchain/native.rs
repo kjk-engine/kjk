@@ -26,6 +26,9 @@ pub(crate) struct NativeSurface {
     /// kjk: whether the swapchains made from now on carry
     /// `VkSwapchainLatencyCreateInfoNV` (`Surface::set_latency_mode`).
     latency_mode: core::sync::atomic::AtomicBool,
+    /// kjk: whether the swapchains made from now on carry
+    /// `VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT` (`Surface::set_present_timing`).
+    present_timing: core::sync::atomic::AtomicBool,
 }
 
 impl NativeSurface {
@@ -44,6 +47,7 @@ impl NativeSurface {
             #[cfg(windows)]
             hdr_source: hwnd.map(|wh| crate::auxil::dxgi::hdr::DxgiHdrSource::new(wh.0)),
             latency_mode: core::sync::atomic::AtomicBool::new(false),
+            present_timing: core::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -56,7 +60,18 @@ impl NativeSurface {
         self.latency_mode
             .store(enable, core::sync::atomic::Ordering::Release);
     }
+
+    /// kjk: see `Surface::set_present_timing`.
+    pub fn set_present_timing(&self, enable: bool) {
+        self.present_timing
+            .store(enable, core::sync::atomic::Ordering::Release);
+    }
 }
+
+/// kjk: `VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT`, which ash 0.38 does not
+/// know.
+const SWAPCHAIN_CREATE_PRESENT_TIMING: vk::SwapchainCreateFlagsKHR =
+    vk::SwapchainCreateFlagsKHR::from_raw(0x0000_0200);
 
 impl Drop for NativeSurface {
     fn drop(&mut self) {
@@ -216,6 +231,13 @@ impl Surface for NativeSurface {
                 .map(|f| device.shared.private_caps.map_texture_format(*f))
                 .collect();
             raw_view_formats.push(original_format);
+        }
+        // kjk: lets kjk ask whether the screen uses a variable refresh rate.
+        if self
+            .present_timing
+            .load(core::sync::atomic::Ordering::Acquire)
+        {
+            raw_flags |= SWAPCHAIN_CREATE_PRESENT_TIMING;
         }
 
         let mut info = vk::SwapchainCreateInfoKHR::default()

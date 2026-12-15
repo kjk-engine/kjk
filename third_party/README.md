@@ -235,9 +235,19 @@ sections are removed from `Cargo.toml`, because the examples are not copied.
    upstream wgpu-hal offers no way to add it. kjk calls the function only
    when the device has the extension. A surface made through DXGI returns
    `false` and is not changed.
+2. The same two files: a Vulkan surface can ask the driver how the screen
+   refreshes. `Surface::set_present_timing(true)` makes every later
+   swapchain of that surface carry `VK_SWAPCHAIN_CREATE_PRESENT_TIMING_BIT_EXT`.
+   kjk calls it only when the device has `VK_EXT_present_timing` and its
+   `presentTiming` feature. `Surface::try_with_raw_native_swapchain` calls a
+   function with the raw swapchain while it holds the surface's swapchain
+   lock, so no acquire or present on another thread uses the swapchain at
+   the same time. It does not wait for the lock. kjk uses it for
+   `vkGetSwapchainTimingPropertiesEXT`, which the Vulkan spec says needs the
+   swapchain to be externally synchronized.
 
-The change can be removed once upstream `wgpu-hal` lets an application
-extend the swapchain's create info.
+Both changes can be removed once upstream `wgpu-hal` lets an application
+extend the swapchain's create info and reach the swapchain under its lock.
 
 kjk also works around a fault of `wgpu-hal` 30, which kjk does not change.
 Its Metal backend hands a merged acceleration structure's transform buffer
