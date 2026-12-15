@@ -371,6 +371,7 @@ pub fn step_and_draw(
     presented: Option<Res<PresentedSnapshot>>,
     view: Option<Res<crate::play_view::View>>,
     time: Res<Time<Real>>,
+    held: Option<Res<console::AnimationTime>>,
     camera: Query<&GlobalTransform, SceneCamera>,
     globals: Query<&GlobalTransform>,
     mut meshes: ResMut<Assets<Mesh>>,
@@ -379,6 +380,12 @@ pub fn step_and_draw(
     mut cues: Option<ResMut<Cues>>,
     mut commands: Commands,
 ) {
+    let now_s = held
+        .as_deref()
+        .and_then(|h| h.0)
+        .map(f64::from)
+        .unwrap_or_else(|| time.elapsed_secs_f64());
+
     let gen_id = swap.map(|s| s.generation);
     if *seen_swap != gen_id {
         *seen_swap = gen_id;
@@ -399,7 +406,7 @@ pub fn step_and_draw(
             }
             fx.mesh_visible = false;
         }
-        fx.last_real_s = Some(time.elapsed_secs_f64());
+        fx.last_real_s = Some(now_s);
         return;
     }
 
@@ -440,8 +447,9 @@ pub fn step_and_draw(
         }
     }
 
-    // Step sparks & flashes in real time so hit-stop freezes enemies while sparks burst crisply.
-    let now_s = time.elapsed_secs_f64();
+    // Step sparks & flashes in real time during live play (so hit-stop freezes
+    // enemies while sparks burst crisply), and on held `AnimationTime` during
+    // deterministic `record` captures.
     let dt = fx
         .last_real_s
         .map_or(1.0 / 60.0, |was| (now_s - was).clamp(0.0, 0.05) as f32);

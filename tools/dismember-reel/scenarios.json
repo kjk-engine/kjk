@@ -1,0 +1,151 @@
+{
+  "defaults": {
+    "stage": "sandbox",
+    "body": "pmbim",
+    "head": "pmhc04",
+    "enemy": "g_sithtroop01",
+    "size": "1280x720",
+    "fps": 60,
+    "strength": 50
+  },
+  "scenarios": [
+    {
+      "id": "horizontal_waist",
+      "title": "Horizontal Waist Bisection (Strong L2R)",
+      "description": "3/4 front-right medium shot of a horizontal left-to-right Strong-style slash through the waist.",
+      "stage": "sandbox",
+      "body": "pmbim",
+      "head": "pmhc04",
+      "enemy": "g_sithtroop01",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 200ms; 640ms w; 140ms; 40ms d attack; 2500ms",
+      "camera": [204.85, 246.0, 1.62, 204.0, -15.0, 46.0],
+      "from_s": 1.4,
+      "to_s": 4.4,
+      "fps": 60,
+      "keyframes": [
+        { "t": 0.65, "label": "WINDUP" },
+        { "t": 0.90, "label": "IMPACT" },
+        { "t": 1.00, "label": "SLICE" },
+        { "t": 1.17, "label": "SPLIT" },
+        { "t": 1.47, "label": "FALL" },
+        { "t": 2.25, "label": "COOLING" }
+      ]
+    },
+    {
+      "id": "horizontal_r2l_closeup",
+      "title": "Horizontal Close-Up (Strong R2L)",
+      "description": "Tight front-left close-up of a horizontal right-to-left Strong-style slash highlighting the seared wound cap and sparks.",
+      "stage": "sandbox",
+      "body": "pmbim",
+      "head": "pmhc04",
+      "enemy": "g_sithtroop01",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 200ms; 640ms w; 140ms; 40ms a attack; 2500ms",
+      "camera": [200.05, 245.95, 1.48, -32.0, -13.0, 44.0],
+      "from_s": 1.4,
+      "to_s": 4.4,
+      "fps": 60,
+      "keyframes": [
+        { "t": 0.65, "label": "WINDUP" },
+        { "t": 0.90, "label": "IMPACT" },
+        { "t": 1.00, "label": "SLICE" },
+        { "t": 1.17, "label": "SPLIT" },
+        { "t": 1.47, "label": "FALL" },
+        { "t": 2.25, "label": "COOLING" }
+      ]
+    },
+    {
+      "id": "vertical_overhead",
+      "title": "Vertical Overhead Cleave (Strong T2B)",
+      "description": "Elevated front-right 3/4 shot of a vertical top-to-bottom overhead cleave splitting the Sith Trooper.",
+      "stage": "sandbox",
+      "body": "pmbim",
+      "head": "pmhc04",
+      "enemy": "g_sithtroop01",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 200ms; 640ms w; 140ms; 40ms attack; 2500ms",
+      "camera": [204.35, 245.65, 2.15, 204.5, -25.0, 46.0],
+      "from_s": 1.4,
+      "to_s": 4.4,
+      "fps": 60,
+      "keyframes": [
+        { "t": 0.65, "label": "WINDUP" },
+        { "t": 0.92, "label": "IMPACT" },
+        { "t": 1.05, "label": "SLICE" },
+        { "t": 1.25, "label": "SPLIT" },
+        { "t": 1.60, "label": "FALL" },
+        { "t": 2.30, "label": "COOLING" }
+      ]
+    },
+    {
+      "id": "diagonal_tl2br",
+      "title": "Diagonal Downward Cleave (Strong TL2BR)",
+      "description": "Low dramatic front-left 3/4 shot of a diagonal top-left to bottom-right slash.",
+      "stage": "sandbox",
+      "body": "pmbim",
+      "head": "pmhc04",
+      "enemy": "g_sithtroop01",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 200ms; 600ms w; 140ms; 40ms w d attack; 2500ms",
+      "camera": [199.55, 245.45, 1.18, -17.0, -5.0, 46.0],
+      "from_s": 1.4,
+      "to_s": 4.4,
+      "fps": 60,
+      "keyframes": [
+        { "t": 0.62, "label": "WINDUP" },
+        { "t": 0.88, "label": "IMPACT" },
+        { "t": 0.98, "label": "SLICE" },
+        { "t": 1.17, "label": "SPLIT" },
+        { "t": 1.50, "label": "FALL" },
+        { "t": 2.25, "label": "COOLING" }
+      ]
+    },
+    {
+      "id": "diagonal_tr2bl",
+      "title": "Diagonal Reverse Cleave (Strong TR2BL)",
+      "description": "Trooper-side right camera angle capturing a diagonal top-right to bottom-left slash.",
+      "stage": "sandbox",
+      "body": "pmbim",
+      "head": "pmhc04",
+      "enemy": "g_sithtroop01",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 200ms; 600ms w; 140ms; 40ms w a attack; 2500ms",
+      "camera": [204.55, 244.15, 1.38, 166.0, -10.0, 46.0],
+      "from_s": 1.4,
+      "to_s": 4.4,
+      "fps": 60,
+      "keyframes": [
+        { "t": 0.62, "label": "WINDUP" },
+        { "t": 0.88, "label": "IMPACT" },
+        { "t": 0.98, "label": "SLICE" },
+        { "t": 1.17, "label": "SPLIT" },
+        { "t": 1.50, "label": "FALL" },
+        { "t": 2.25, "label": "COOLING" }
+      ]
+    },
+    {
+      "id": "diagonal_bl2tr_rising",
+      "title": "Rising Diagonal Slash (Strong BL2TR)",
+      "description": "Trooper-side left camera angle capturing a rising bottom-left to top-right upward slash.",
+      "stage": "sandbox",
+      "body": "pmbim",
+      "head": "pmhc04",
+      "enemy": "g_sithtroop01",
+      "spawn_at_s": 0.4,
+      "moves": "200ms yaw -90; 150ms attack; 350ms; 100ms style; 200ms; 650ms w; 140ms; 40ms s d attack; 2500ms",
+      "camera": [199.85, 244.05, 1.42, 17.0, -10.0, 45.0],
+      "from_s": 1.4,
+      "to_s": 4.4,
+      "fps": 60,
+      "keyframes": [
+        { "t": 0.65, "label": "WINDUP" },
+        { "t": 0.90, "label": "IMPACT" },
+        { "t": 1.00, "label": "SLICE" },
+        { "t": 1.18, "label": "SPLIT" },
+        { "t": 1.50, "label": "FALL" },
+        { "t": 2.25, "label": "COOLING" }
+      ]
+    }
+  ]
+}
