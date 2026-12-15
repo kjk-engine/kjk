@@ -56,21 +56,43 @@ pub fn timed<T>(phase: &str, f: impl FnOnce() -> T) -> T {
 pub struct Laps {
     under: &'static str,
     last: Instant,
+    logged: bool,
 }
+
+/// A logged lap longer than this, in milliseconds, is a warning.
+const SLOW_MS: f64 = 2000.0;
 
 impl Laps {
     pub fn new(under: &'static str) -> Laps {
         Laps {
             under,
             last: Instant::now(),
+            logged: false,
+        }
+    }
+
+    /// Like `new`, and each lap is also a line in the log: a warning when
+    /// it took longer than `SLOW_MS`, so a stage that grows is seen.
+    pub fn logged(under: &'static str) -> Laps {
+        Laps {
+            logged: true,
+            ..Laps::new(under)
         }
     }
 
     pub fn lap(&mut self, phase: &str) {
-        record(
-            &format!("{}/{phase}", self.under),
-            self.last.elapsed().as_secs_f64() * 1000.0,
-        );
+        let ms = self.last.elapsed().as_secs_f64() * 1000.0;
+        record(&format!("{}/{phase}", self.under), ms);
+        if self.logged && ms > SLOW_MS {
+            warn!(
+                "{}: {phase} took {:.1} s, over {:.0} s",
+                self.under,
+                ms / 1000.0,
+                SLOW_MS / 1000.0
+            );
+        } else if self.logged {
+            info!("{}: {phase} took {ms:.0} ms", self.under);
+        }
         self.last = Instant::now();
     }
 }
