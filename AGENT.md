@@ -77,7 +77,8 @@ merges it. What has gone wrong before, and the rule that prevents it:
 * **Never push, never merge.** Report branch, commits, evidence, decisions
   made, quirks, and what is not done.
 * **Look work builds with `cargo kjk-dev` and `cargo studio-dev`.** They
-  build without ThinLTO and read the shaders from disk (`docs/BUILD.md`).
+  build our crates without ThinLTO into `target/dev/` and read the shaders
+  from disk (`docs/BUILD.md`).
   Measurements, pictures for a pull request, and anything compared with an
   earlier build use the plain release build.
 * **A worktree's own build folder, seeded.** A new worktree's `target/`

@@ -201,16 +201,6 @@ opt-level = 1
 [profile.release]
 incremental = true
 
-# Builds for look work (`cargo kjk-dev`, `cargo studio-dev`, docs/BUILD.md):
-# the release profile without rustc's local ThinLTO. With it, every edit of
-# the game redoes ThinLTO over all of the game's code generation units,
-# however small the edit. Same opt-level as release, so the code is the same
-# but for inlining across those units. Measurements, pictures for a pull
-# request and players' builds stay on release.
-[profile.release-dev]
-inherits = "release"
-lto = "off"
-
 # What players get (docs/RELEASE.md): `cargo build --profile dist -p
 # launcher --no-default-features`. Built once, so no incremental state;
 # fat LTO in one codegen unit at opt-level 3 with symbols stripped.
