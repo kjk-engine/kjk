@@ -8,7 +8,7 @@ import kjk::odyssey_bindings::{
     LIGHT_DYNAMIC_TYPE_ALL, TILE_MASK_WORDS, lights, params, shadows
 };
 import kjk::odyssey_helpers::{max3, safe_normalize};
-import kjk::odyssey_micro_shadow::{micro_shadow};
+@if(ROCK_WALL) import kjk::odyssey_micro_shadow::{micro_shadow};
 import kjk::odyssey_light_list::{combat_light_count, fight_point, light_at, reaches_room};
 import kjk::odyssey_casters::{Near};
 import kjk::odyssey_shadows::{light_visibility};
@@ -75,7 +75,11 @@ fn fight_light(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, has_norm
     var facing = 1.0;
     if has_normal && light.kind.x == 0u {
         let lambert = max(0.0, dot(normal, to_light / max(1e-4, distance)));
+@if(ROCK_WALL) {
         facing = COMBAT_WRAP + (1.0 - COMBAT_WRAP) * lambert * micro_shadow(lambert);
+} @else {
+        facing = COMBAT_WRAP + (1.0 - COMBAT_WRAP) * lambert;
+}
     }
     // A light fitting's trial light shines mostly out of its fitting. Only
     // `KJK_FOUND_LIGHTS` gives a light a cone (`FITTED_LIGHTS`).

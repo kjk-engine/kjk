@@ -4489,6 +4489,9 @@ pub struct OdysseyKey {
     /// Binds `GroundBound` (`OdysseyMaterial::ground`) and draws the
     /// ground's layers (`GROUND_LAYERS`), under Enhanced lighting alone.
     ground: bool,
+    /// Its ground is a rock wall (`OdysseyMaterial::wall`), and its variant
+    /// holds the rock wall's code and not the floor's (`ROCK_WALL`).
+    rock_wall: bool,
     /// Rain wets it or fills puddles on it, under Enhanced lighting
     /// (`WET_SURFACE`).
     wet: bool,
@@ -4599,6 +4602,7 @@ impl OdysseyKey {
                 && material.maps.as_ref().is_some_and(|m| m.coat),
             weather: material.weather.is_some(),
             ground: enhanced && !particles && material.ground,
+            rock_wall: enhanced && !particles && material.ground && material.wall,
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             slot_tint: material.slot_tint,
         }
@@ -5117,6 +5121,9 @@ impl Material for OdysseyMaterial {
             }
             if key.ground {
                 fragment.shader_defs.push("GROUND_LAYERS".into());
+            }
+            if key.rock_wall {
+                fragment.shader_defs.push("ROCK_WALL".into());
             }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());

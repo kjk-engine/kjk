@@ -515,15 +515,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
         let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
         let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
-        if ground.wall.x > 0.5 {
-            var contact = 1.0;
+        // A rock wall binds the rocks' params, whose `wall.x` is 1, and a
+        // floor the ground's, whose `wall.x` is 0 (`ground::GroundParams`).
+@if(ROCK_WALL) {
+        var contact = 1.0;
 @if(VERTEX_TANGENTS) {
-            contact = in.world_tangent.w;
+        contact = in.world_tangent.w;
 }
-            ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face, eye, contact);
-        } else {
-            ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
-        }
+        ground_px = wall_surface(in.world_position.xyz, view.mip_bias, face, eye, contact);
+} @else {
+        ground_px = ground_surface(in.world_position.xyz, lit, view.mip_bias, face, eye);
+}
         texel = vec4<f32>(ground_px.colour, 1.0);
     }
 }
@@ -794,11 +796,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     }
 @if(GROUND_LAYERS) {
     if ground_on && pbr_on && raw_has_normal {
-        if ground.wall.x > 0.5 {
-            shade_normal = wall_hit_normal;
-        } else {
-            shade_normal = ground_shading_normal(geom_normal, ground_px.normal);
-        }
+@if(ROCK_WALL) {
+        shade_normal = wall_hit_normal;
+} @else {
+        shade_normal = ground_shading_normal(geom_normal, ground_px.normal);
+}
     }
 }
     let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
@@ -1955,7 +1957,8 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // reaches, else the baked light's main direction, else the sky
     // straight above, a little to the side.
     // (A rock wall has no floor relief to march: `wall_surface`.)
-    if ground_on && pbr_on && raw_has_normal && ground.wall.x < 0.5 {
+@if(!ROCK_WALL) {
+    if ground_on && pbr_on && raw_has_normal {
         var ground_light = vec3<f32>(0.25, 0.94, 0.22);
         if dir_str > 0.12 {
             ground_light = dom_dir;
@@ -1965,6 +1968,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
         contact_vis = contact_vis * ground_shadow(normalize(ground_light));
     }
+}
 }
 }
 @if(HAS_HEIGHT_MAP) {

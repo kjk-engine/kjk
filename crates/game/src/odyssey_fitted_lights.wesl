@@ -4,7 +4,7 @@
 import kjk::odyssey_bindings::{BOX_CASTS, FIGHT_CORE, LUMA, VIS_ROOMS, shadows};
 @if(FITTED_LIGHTS) import kjk::odyssey_bindings::{fitted};
 @if(RAY_QUERIES) import kjk::odyssey_bindings::{scene_rays};
-import kjk::odyssey_micro_shadow::{micro_shadow};
+@if(ROCK_WALL) import kjk::odyssey_micro_shadow::{micro_shadow};
 @if(RAY_QUERIES) import kjk::odyssey_ray_shadows::{
     RAY_CHARS, RAY_PROPS, RAY_REACH, RAY_ROOM_DOORS, RAY_START, near_cone_hits, ray_blocks_fitted,
     ray_noise, ray_number
@@ -273,7 +273,11 @@ fn fitted_lights(
         var facing = 1.0;
         if has_normal {
             let lambert = max(0.0, dot(normal, toward));
+@if(ROCK_WALL) {
             facing = wrap + (1.0 - wrap) * lambert * micro_shadow(lambert);
+} @else {
+            facing = wrap + (1.0 - wrap) * lambert;
+}
         }
         // A fitting's light shines mostly out of its fitting. What is
         // beside or behind it keeps a third, so the panel a lamp sits in
