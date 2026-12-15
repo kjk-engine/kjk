@@ -31,3 +31,21 @@ A new system writes its shader code in a module of its own, not in `odyssey.wesl
 5. If it reads a prepass texture, it adds its file to `PREPASS_READERS` in `crates/approved_tests/tests/approved.rs`.
 
 `KJK_SHADER_DIR=src` reads the modules from disk like every other kjk shader, and an edit to a module recompiles the shader at once (`docs/RUN.md`).
+
+## In a look-dev build
+
+A look-dev build is one made with the `disk-shaders` feature, such as the ones `cargo kjk-dev` and `cargo studio-dev` make (`docs/BUILD.md`, "A build for look work"). In it, the main shader is built for fast edits. Players' builds have none of this.
+
+### Wide variants
+
+The main shader has one variant for each combination of feature switches that the scene uses. In a look-dev build, thirteen of those switches are tested at run time instead. They are listed in `SOFT_SWITCHES` in `crates/game/src/material.rs`, and they are called soft switches. The scene then draws with a few wide variants, and an edit of a function compiles those few in place of one variant per combination.
+
+- A soft switch is a switch of the material's key that only changes the fragment shader's statements. In a look-dev build the material's key leaves it out, and the material's own value of it is a bit of `OdysseyParams::switches` in its uniform.
+- When a variant is linked, each `@if` on a statement that names a soft switch becomes an ordinary `if` that tests that bit. The rewrite is in `third_party/bevy_shader/src/lookdev.rs`. It changes the text in place, so an error still points at the line of the file.
+- A wide variant has every soft switch on outside its functions, so that what one guards there (an import, a declaration, a struct member) is declared. So a soft switch may not be negated outside a function, and no `@else` may follow it there.
+- A block under a soft switch that declares a name the code after it uses would hide that name inside a run-time `if`. The rewrite moves such a declaration above the block, and picks its value with `select` when the branches give different values. It refuses a declaration whose value reads something the block did before it, or calls a function of the shader, because that value could change once it moves.
+- The rewrite fails with the file, the line and the reason when it cannot turn a soft switch into a run-time test. The variant then keeps its last version, and the error is in the log. The test `lookdev::tests::every_soft_switch_becomes_a_run_time_test` checks every module of the shader.
+
+`KJK_WIDE_SHADERS=off` draws a look-dev build with one variant per combination, as players' builds do. A wide variant draws the same picture as the variants it replaces. What it costs per frame is not measured: it runs the tests on every pixel, and its opaque surfaces carry `ALPHA_TEST`'s `discard`, which can turn off the early depth test. Frame times are only measured on the specialised variants.
+
+To make another switch soft, it must only change the fragment shader's statements: no pipeline state, no binding and nothing in the prepass. Add it to `SOFT_SWITCHES` and to `OdysseyKey::soft_switches` in the same place, and give it its wide value in `OdysseyKey::widened`.

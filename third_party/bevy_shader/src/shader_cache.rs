@@ -355,6 +355,9 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                                 &self.shaders,
                                 &constants_source,
                             );
+                            #[cfg(feature = "lookdev")]
+                            let shader_resolver =
+                                shader_resolver.for_link(&module_path, &compiler_options.features);
 
                             let compiled =
                                 wesl::compile(&module_path, &compiler_options, &shader_resolver)
@@ -602,6 +605,9 @@ impl<ShaderModule, RenderDevice> ShaderCache<ShaderModule, RenderDevice> {
                         &self.shaders,
                         &constants_source,
                     );
+                    #[cfg(feature = "lookdev")]
+                    let shader_resolver =
+                        shader_resolver.for_link(&module_path, &compiler_options.features);
 
                     let compiled = wesl::compile(&module_path, &compiler_options, &shader_resolver)
                         .map_err(|error| {
@@ -894,6 +900,10 @@ pub struct ShaderResolver<'a> {
     module_path_to_asset_id: &'a HashMap<wesl::syntax::ModulePath, AssetId<Shader>>,
     shaders: &'a HashMap<AssetId<Shader>, Shader>,
     constants_source: &'a str,
+    /// kjk: the root module of the link and its features, which the
+    /// look-dev rewrites read (`lookdev`).
+    #[cfg(feature = "lookdev")]
+    link: Option<(&'a wesl::syntax::ModulePath, &'a wesl::Features)>,
 }
 
 impl<'a> ShaderResolver<'a> {
@@ -909,7 +919,21 @@ impl<'a> ShaderResolver<'a> {
             module_path_to_asset_id,
             shaders,
             constants_source,
+            #[cfg(feature = "lookdev")]
+            link: None,
         }
+    }
+
+    /// kjk: the resolver of a link of `root` with `features`, whose modules
+    /// pass through the look-dev rewrites (`lookdev::rewrite`).
+    #[cfg(feature = "lookdev")]
+    pub fn for_link(
+        mut self,
+        root: &'a wesl::syntax::ModulePath,
+        features: &'a wesl::Features,
+    ) -> Self {
+        self.link = Some((root, features));
+        self
     }
 }
 
@@ -940,6 +964,21 @@ impl<'a> wesl::Resolver for ShaderResolver<'a> {
                 "shader asset not loaded".to_string(),
             )
         })?;
+        #[cfg(feature = "lookdev")]
+        if let Some((root, features)) = self.link {
+            match crate::lookdev::rewrite(root, &module_path, shader.source.as_str(), features) {
+                Ok(Some(text)) => return Ok(Cow::Owned(text.to_string())),
+                Ok(None) => {}
+                Err(why) => {
+                    return Err(wesl::error::ResolveError::Error(
+                        wesl::error::Diagnostic::from(wesl::Error::Custom(format!(
+                            "{}: {why}",
+                            shader.path
+                        ))),
+                    ));
+                }
+            }
+        }
         Ok(Cow::Borrowed(shader.source.as_str()))
     }
 

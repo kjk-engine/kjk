@@ -77,6 +77,10 @@ default-features = false
 [dependencies.wgsl-parse]
 version = "0.6.0"
 
+[features]
+# kjk: the rewrites of a shader's text in a look-dev build (`lookdev.rs`).
+lookdev = []
+
 [lints.clippy]
 alloc_instead_of_core = "warn"
 allow_attributes = "warn"

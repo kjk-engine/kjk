@@ -178,6 +178,8 @@ mod loot;
 pub use loot::pointer_probes as loot_pointer_probes;
 mod made;
 mod map_view;
+#[cfg(feature = "disk-shaders")]
+pub(crate) mod lookdev;
 pub mod material;
 pub mod material_maps;
 mod menu_figure;
