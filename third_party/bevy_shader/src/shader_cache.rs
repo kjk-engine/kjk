@@ -979,6 +979,10 @@ pub enum ShaderCacheError {
     ShaderImportNotYetAvailable,
     #[error("Could not create shader module: {0}")]
     CreateShaderModule(String),
+    /// kjk: the driver refused a pipeline (`PipelineCache`'s
+    /// `catch_refused_pipelines`).
+    #[error("Could not create pipeline: {0}")]
+    CreatePipeline(String),
 }
 
 #[cfg(test)]

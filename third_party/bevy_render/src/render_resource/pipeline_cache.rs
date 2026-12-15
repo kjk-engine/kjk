@@ -1071,7 +1071,7 @@ impl PipelineCache {
                 // its last one meanwhile, so it may be created off the
                 // render thread (`compile_reloads_off_thread`).
                 let off_thread =
-                    cached_pipeline.kept.is_some() && reload_report::reloads_off_thread();
+                    cached_pipeline.kept.is_some() && OFF_THREAD.load(Ordering::Relaxed);
                 cached_pipeline.state = match &cached_pipeline.descriptor {
                     PipelineDescriptor::RenderPipelineDescriptor(descriptor) => {
                         self.start_create_render_pipeline(off_thread, id, *descriptor.clone())
@@ -1116,6 +1116,10 @@ impl PipelineCache {
                 }
                 ShaderCacheError::CreateShaderModule(description) => {
                     error!("failed to create shader module: {}", description);
+                    return;
+                }
+                ShaderCacheError::CreatePipeline(description) => {
+                    error!("failed to create pipeline: {}", description);
                     return;
                 }
             },
@@ -1309,6 +1313,19 @@ fn pipeline_error_context(cached_pipeline: &CachedPipeline) -> String {
     }
 }
 
+/// kjk: whether a pipeline created again after a reload is created off the
+/// render thread on macOS (`compile_reloads_off_thread`).
+static OFF_THREAD: AtomicBool = AtomicBool::new(false);
+
+/// kjk: makes every pipeline that a shader reload creates again, and that
+/// keeps drawing its last one meanwhile, be created on a worker thread on
+/// macOS, as on other systems. Off by default: kjk turns it on when it
+/// reads its shaders from disk. Pipelines that are new are created as
+/// before.
+pub fn compile_reloads_off_thread(on: bool) {
+    OFF_THREAD.store(on, Ordering::Relaxed);
+}
+
 #[cfg(all(
     not(target_arch = "wasm32"),
     not(target_os = "macos"),
@@ -1397,9 +1414,9 @@ fn created<T>(
     if let Some(Some(wgpu::Error::Validation { description, .. })) =
         bevy_tasks::futures::now_or_never(scope.pop())
     {
-        return Err(ShaderCacheError::CreateShaderModule(format!(
-            "the pipeline {} was refused: {description}",
-            label.unwrap_or("without a label")
+        return Err(ShaderCacheError::CreatePipeline(format!(
+            "the driver refused {}: {description}",
+            label.unwrap_or("a pipeline without a label")
         )));
     }
     Ok(made)
