@@ -120,7 +120,9 @@ impl Plugin for PerfServerPlugin {
                     limit_in_flight
                         .in_set(RenderSystems::ExtractCommands)
                         .before(render_started),
-                    render_started.in_set(RenderSystems::ExtractCommands),
+                    render_started
+                        .in_set(RenderSystems::ExtractCommands)
+                        .after(crate::frames_in_flight::InFlightWait),
                     open_frame.in_set(RenderSystems::ExtractCommands),
                     (read_back, count_pipelines).in_set(RenderSystems::Cleanup),
                     render_ended.in_set(RenderSystems::PostCleanup),
