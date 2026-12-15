@@ -1,5 +1,5 @@
 //! Shared ECS data types, tick stages, and deterministic leaf helpers below
-//! both `sim` and extracted combat crates (`docs/realtime-combat-split-plan.md`).
+//! both `sim` and the combat crates (`combat_action`, `combat_rtwp`).
 //!
 //! This crate holds only ECS components, resources, the `Stage`/`Phase` table,
 //! the `StagePlugin` contract, and small leaf helpers. It contains no tick
