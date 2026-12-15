@@ -197,7 +197,10 @@ These builds go into `target/dev/`, so a release build never picks up a
 crate built without ThinLTO. The first time, `target/dev/release` starts as
 a copy of `target/release`: an APFS clone on macOS, which takes seconds and
 no disk. So the dependencies are never compiled again, and the first build
-compiles only our own crates. Build once with `cargo build --release`
+compiles only our own crates. On Linux the copy shares its blocks with
+`target/release` only on a file system that can, such as Btrfs or XFS. On
+other file systems, such as ext4, it is a full copy of `target/release`,
+which can take tens of gigabytes. On Windows it is always a full copy. Build once with `cargo build --release`
 before the first `cargo kjk-dev` in a new worktree. After a change to
 `Cargo.lock` or to the toolchain, each folder compiles the changed
 dependencies once.
