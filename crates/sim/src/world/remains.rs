@@ -322,8 +322,7 @@ pub(super) fn take_away(
                 }
                 let drops = state.items.held_by(id).any(|(_, item)| item.droppable);
                 if drops || corpse || state.purses.get(&id).is_some_and(|gold| *gold > 0) {
-                    let [x, y, z] = thing.position;
-                    let feet = [x, y, z + crate::motion::SOLE_Z * collision::UNIT];
+                    let feet = thing.feet();
                     // A corpse's body does not fade, so its remains wait
                     // only `BAG_AFTER_MS`.
                     let bag_after_ms = book.items.remains.bag_after_ms;

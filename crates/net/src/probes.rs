@@ -109,7 +109,7 @@ pub type Group = (&'static str, fn() -> Probes);
 
 /// Every group, in the order `all` runs them.
 pub fn groups() -> Vec<Group> {
-    vec![
+    let mut list: Vec<Group> = vec![
         ("wire", wire_probes),
         ("reliable", || reliable(RELIABLE_SECONDS)),
         ("rtt", rtt),
@@ -126,7 +126,10 @@ pub fn groups() -> Vec<Group> {
             crate::session::probes::transport_fix_probes,
         ),
         ("rewinds", crate::session::rewind_probes::probes),
-    ]
+    ];
+    #[cfg(feature = "relay")]
+    list.push(("relay", crate::relay_probes::probes));
+    list
 }
 
 /// Every probe.
@@ -458,6 +461,13 @@ pub fn wire_probes() -> Probes {
         Handshake::Deny {
             nonce: 11,
             refusal: Refusal::InUse,
+        },
+        Handshake::Deny {
+            nonce: 11,
+            refusal: Refusal::CombatModes {
+                host: vec![("test.mode".to_string(), "0.2.0".to_string())],
+                here: Vec::new(),
+            },
         },
     ];
     let sizes: Vec<(usize, bool)> = packets
@@ -832,6 +842,9 @@ pub fn rtt() -> Probes {
 fn host_credentials() -> Credentials {
     Credentials {
         build: "0192afa".to_string(),
+        rules_edition: 0,
+        combat_modes: Vec::new(),
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: "k1".to_string(),
             digest: [1; 32],
@@ -843,6 +856,7 @@ fn host_credentials() -> Credentials {
         }],
         name: "host".to_string(),
         reconnect: None,
+        client_mods: crate::wire::ClientModsSummary::default(),
     }
 }
 
@@ -1525,9 +1539,13 @@ pub fn handshake() -> Probes {
     };
     let largest = Credentials {
         build: "b".repeat(MAX_TEXT),
+        rules_edition: 0,
+        combat_modes: Vec::new(),
+        sync_capable: false,
         name: "n".repeat(MAX_TEXT),
         reconnect: Some(u64::MAX),
         games: (0..MAX_GAMES).map(game).collect(),
+        client_mods: crate::wire::ClientModsSummary::default(),
     };
     let trimmed = Credentials {
         games: vec![GameFingerprint {
@@ -1602,6 +1620,10 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::Password { .. } => "password",
         Refusal::InUse => "in use",
         Refusal::Stances { .. } => "stances",
+        Refusal::ClientMods { .. } => "client mods",
+        Refusal::RulesEdition { .. } => "rules edition",
+        Refusal::SyncUnavailable => "sync unavailable",
+        Refusal::CombatModes { .. } => "combat modes",
     }
 }
 

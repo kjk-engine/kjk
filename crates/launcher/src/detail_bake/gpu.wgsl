@@ -86,9 +86,11 @@ struct Params {
 // never ends there. The card then stops the command buffer, and wgpu waits
 // for it for ever (`ray_structures.rs` in the game has the same note).
 
-// The instance mask of the triangles that cast shadows. The lamps' glass has
-// a mask of its own and casts no shadow on the lights.
-const BLOCKERS: u32 = 1u;
+// The instance masks: the triangles that cast shadows, the lamps' glass,
+// which casts none on the lights, and the props that hold a light, in six
+// groups from bit 2 up (`HOLDER_GROUPS` in `gpu.rs`). A light's shadow rays
+// leave out the group of the prop that holds it (`Light::aim`'s w as integer float).
+const BLOCKERS: u32 = 0xfdu;
 
 const MODE_DIRECT_SOFT: u32 = 1u;
 const MODE_BOUNCE_NEW: u32 = 3u;
@@ -174,6 +176,16 @@ fn hit_any(origin: vec3<f32>, toward: vec3<f32>, reach: f32, mask: u32) -> bool 
     return hit.kind != RAY_QUERY_INTERSECTION_NONE;
 }
 
+// The first triangle a ray meets within `reach`. The query lives in its own
+// function: Naga zeroes a query declared in a loop body on each pass, and
+// Metal refuses to assign to a query.
+fn first_hit(origin: vec3<f32>, toward: vec3<f32>, reach: f32) -> RayIntersection {
+    var query: ray_query;
+    rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, 0xffu, 0.0, reach, origin, toward));
+    _ = rayQueryProceed(&query);
+    return rayQueryGetCommittedIntersection(&query);
+}
+
 // Whether a ray from `at` reaches `goal`. It stops `short` metres short, so
 // the light's own fitting casts no shadow on it.
 fn reaches(at: vec3<f32>, goal: vec3<f32>, short: f32, mask: u32) -> bool {
@@ -206,7 +218,7 @@ fn soft(light: u32, at: vec3<f32>) -> f32 {
     var seen = 0u;
     for (var k = 0u; k < count; k++) {
         let goal = lamp_points[light * count + k];
-        if reaches(at, goal.xyz, goal.w, BLOCKERS) {
+        if reaches(at, goal.xyz, goal.w, BLOCKERS & ~u32(lights[light].aim.w)) {
             seen += 1u;
         }
     }
@@ -246,10 +258,7 @@ fn counts(at: vec3<f32>, normal: vec3<f32>) -> bool {
     for (var k = 0u; k < total; k++) {
         let d = wall_dirs[k].xyz;
         let direction = side * d.x + up * d.y + normal * d.z;
-        var query: ray_query;
-        rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, 0xffu, 0.0, WALL_NEAR, at, direction));
-        _ = rayQueryProceed(&query);
-        let hit = rayQueryGetCommittedIntersection(&query);
+        let hit = first_hit(at, direction, WALL_NEAR);
         if hit.kind != RAY_QUERY_INTERSECTION_NONE && dot(tris[tri_of(hit)].normal.xyz, direction) >= 0.0 {
             backs += 1u;
         }
@@ -426,10 +435,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let phi = TAU * u2;
         let d = vec3<f32>(r * cos(phi), r * sin(phi), sqrt(1.0 - u1));
         let direction = side * d.x + up * d.y + normal * d.z;
-        var query: ray_query;
-        rayQueryInitialize(&query, scene, RayDesc(RAY_FLAG_NONE, 0xffu, 0.0, REACH, at, direction));
-        _ = rayQueryProceed(&query);
-        let hit = rayQueryGetCommittedIntersection(&query);
+        let hit = first_hit(at, direction, REACH);
         if hit.kind == RAY_QUERY_INTERSECTION_NONE {
             continue;
         }

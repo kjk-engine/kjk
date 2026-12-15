@@ -25,6 +25,7 @@ use vfs::{DirIndex, Game, WorkshopFolder};
 
 #[test]
 fn rulebook_apply_toml_validation_and_edition() {
+    approved_tests::init_stage_plugins();
     let base = RuleBook::defaults();
     assert!(base.is_default());
     assert_eq!(base.edition(), RuleBook::defaults().edition());
@@ -124,6 +125,7 @@ fn snapshot_digests(root: &Path) -> BTreeMap<String, [u8; 32]> {
 
 #[test]
 fn vfs_profile_staging_and_dirty_install_detection() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-phase0-vfs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let install_root = root.join("install");
@@ -328,19 +330,41 @@ fn vfs_profile_staging_and_dirty_install_detection() {
 }
 
 fn proving_with_hostile_target() -> Level {
-    let proving = sim::determinism::proving_ground();
+    let mut sheet = Sheet::dev_soldier();
+    sheet.max_hp = 200;
+    sheet.defence = 0;
+    proving_with_hostile(10.0, [0.0; 3], [0.0, 3.0, 0.0], sheet)
+}
+
+/// The two triangles of a flat square floor that reaches `half` metres from
+/// the origin on each axis.
+fn floor_triangles(half: f32) -> [[[f32; 3]; 3]; 2] {
+    let a = [-half, -half, 0.0];
+    let b = [half, -half, 0.0];
+    let c = [half, half, 0.0];
+    let d = [-half, half, 0.0];
+    [[a, b, c], [a, c, d]]
+}
+
+/// A flat floor `half` metres from the origin on each axis, with the
+/// player's entry at `entry` and one hostile creature at `target_at` that
+/// fights with `sheet`.
+fn proving_with_hostile(
+    half: f32,
+    entry: [f32; 3],
+    target_at: [f32; 3],
+    mut sheet: Sheet,
+) -> Level {
+    let proving = approved_tests::proving_ground();
     let mut module = (**proving.module().expect("proving ground module")).clone();
-    module.entry.position = [0.0, 0.0, 0.0];
+    module.entry.position = entry;
     module.entry.yaw = 90.0;
 
     let mut builder = LevelBuilder::new();
     let floor = Tag::level(Contents::SOLID, 1);
-    let a = [-10.0f32, -10.0, 0.0];
-    let b = [10.0f32, -10.0, 0.0];
-    let c = [10.0f32, 10.0, 0.0];
-    let d = [-10.0f32, 10.0, 0.0];
-    builder.triangle([a, b, c], floor);
-    builder.triangle([a, c, d], floor);
+    for triangle in floor_triangles(half) {
+        builder.triangle(triangle, floor);
+    }
 
     let mut target = match &module.placements[0] {
         Placement::Own(gate) => gate.clone(),
@@ -349,13 +373,10 @@ fn proving_with_hostile_target() -> Level {
     target.kind = ObjectKind::Creature;
     target.tag = "phase0_target".into();
     target.opens = Opens::Never;
-    target.position = [0.0, 3.0, 0.0];
+    target.position = target_at;
     target.faction = factions::HOSTILE_1;
-    let mut target_sheet = Sheet::dev_soldier();
-    target_sheet.faction = factions::HOSTILE_1;
-    target_sheet.max_hp = 200;
-    target_sheet.defence = 0;
-    target.sheet = Some(target_sheet);
+    sheet.faction = factions::HOSTILE_1;
+    target.sheet = Some(sheet);
     module.placements = vec![Placement::Own(target)];
     module.repute.rows = vec![vec![100, 0], vec![0, 100]];
 
@@ -389,6 +410,7 @@ fn target_hp(world: &mut SimWorld) -> i32 {
 
 #[test]
 fn live_simworld_rulebook_overrides_movement_and_combat() {
+    approved_tests::init_stage_plugins();
     let rate = TickRate::default();
 
     // 1) Movement speed override: identical custom RuleBooks remain deterministic,
@@ -415,7 +437,8 @@ fn live_simworld_rulebook_overrides_movement_and_combat() {
     };
 
     let run_walk = |rules: Arc<RuleBook>| {
-        let mut world = SimWorld::new_with_rules(cfg, Level::arena(), rules).expect("arena world");
+        let mut world =
+            SimWorld::new_with_rules(cfg, approved_tests::arena(), rules).expect("arena world");
         let mut input = TickInput::default();
         input.insert(
             Seat(0),
@@ -528,6 +551,7 @@ fn live_simworld_rulebook_overrides_movement_and_combat() {
 
 #[test]
 fn live_simworld_phase0b_rulebook_overrides() {
+    approved_tests::init_stage_plugins();
     let rate = TickRate::default();
 
     // 1) Phase 0B combat location multiplier override (`Location::per_mille_with_rules`):
@@ -599,7 +623,7 @@ fn live_simworld_phase0b_rulebook_overrides() {
     let cap_rules = Arc::new(cap_book);
 
     let grant_credits = |rules: Arc<RuleBook>| {
-        let level = sim::determinism::proving_ground().with_scripts(sim::probe::library_of(
+        let level = approved_tests::proving_ground().with_scripts(sim::probe::library_of(
             std::iter::empty(),
             Default::default(),
         ));
@@ -633,11 +657,107 @@ fn live_simworld_phase0b_rulebook_overrides() {
     assert_eq!(grant_credits(cap_rules), 250);
 }
 
+/// A hostile creature with bare hands, far from the player, walks to the
+/// player on a path (`minds::engage`). The walk must read the world's own
+/// rule book. With a short blocked time and a long step aside, the creature
+/// steps sideways on its way instead of walking in a straight line.
+#[test]
+fn live_simworld_rulebook_steers_a_melee_walk() {
+    approved_tests::init_stage_plugins();
+    const HALF: f32 = 12.0;
+    let rate = TickRate::default();
+    let mut brawler = Sheet::dev_soldier();
+    brawler.weapons = [None, None];
+    brawler.items = [None; 5];
+    let level = proving_with_hostile(HALF, [0.0, -10.0, 0.0], [0.0, 10.0, 0.0], brawler);
+    let mut module = (**level.module().expect("module")).clone();
+    module.repute = sim::module::Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
+    let mut nav = collision::nav::NavMesh::build(
+        &floor_triangles(HALF),
+        sim::walk::CLEARANCE * collision::UNIT,
+    );
+    if let Some(collision) = level.collision().level() {
+        nav.mark(collision);
+    }
+    let level = level
+        .with_module(module)
+        .with_scripts(sim::probe::library_of(
+            std::iter::empty(),
+            Default::default(),
+        ))
+        .with_nav(nav);
+    let cfg = WorldConfig {
+        seed: 29,
+        seats: 1,
+        wanderers: 0,
+        spawn: [0.0; 3],
+        yaw: 90.0,
+        sheet: Sheet::dev_soldier(),
+        guests: sim::Guests::Avatars,
+    };
+    let mut sidestep_book = RuleBook::defaults();
+    sidestep_book
+        .apply_toml("[walking.route]\nstall_ms = 100\nheadway = 16.0\nsidestep_ms = 5000\n")
+        .expect("valid walking.route patch");
+
+    // The creature starts 20 m from the player, straight ahead along the y
+    // axis. The run returns the world's hash at the end and the farthest the
+    // creature got from that straight line.
+    let run_walk = |rules: Arc<RuleBook>| {
+        let mut world = SimWorld::new_with_rules(cfg, level.clone(), rules).expect("walk world");
+        let start = world.snapshot();
+        let player = start.body(Seat(0)).expect("the player's body").id.0;
+        let creature = (start.entities.iter())
+            .find(|e| matches!(e.kind, Kind::Object(ObjectKind::Creature, 0)))
+            .expect("hostile creature exists")
+            .id
+            .0;
+        let mut widest = 0.0f32;
+        for tick in 1..=300 {
+            // The creature's script tells it to attack the player.
+            let mut state = world.script_state().clone();
+            state.intents.insert(
+                creature,
+                sim::script::actions::Intent {
+                    target: script_ncs::vm::ObjectId(player),
+                    passive: false,
+                    talent: None,
+                },
+            );
+            world.set_script_state(state);
+            let snap = step(
+                &mut world,
+                tick,
+                &TickInput::default(),
+                rate.msec(tick),
+                StepReason::Authority,
+            );
+            let at = (snap.entities.iter())
+                .find(|e| e.id.0 == creature)
+                .expect("hostile creature exists")
+                .position;
+            widest = widest.max(at[0].abs());
+        }
+        (world.snapshot().hash(), widest)
+    };
+
+    let (base_hash, base_widest) = run_walk(Arc::new(RuleBook::defaults()));
+    let sidestep_rules = Arc::new(sidestep_book);
+    let (side_hash_1, side_widest) = run_walk(Arc::clone(&sidestep_rules));
+    let (side_hash_2, _) = run_walk(sidestep_rules);
+    assert_eq!(side_hash_1, side_hash_2, "the walk stays deterministic");
+    assert_ne!(base_hash, side_hash_1, "the walking rules change the walk");
+    assert!(
+        side_widest > base_widest + 1.0,
+        "the creature steps aside under the changed rules: default={base_widest}, changed={side_widest}"
+    );
+}
+
 fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {
     let mut base = Setup::pinned();
     base.world.seats = seats;
     base.world.wanderers = wanderers;
-    let level = Level::arena();
+    let level = approved_tests::arena();
 
     // Warmup
     let mut warm = SimWorld::new(base.world, level.clone()).expect("warmup world");
@@ -683,6 +803,7 @@ fn bench_config(label: &str, seats: u8, wanderers: u32) -> (f64, f64) {
 
 #[test]
 fn arena_step_end_to_end_benchmark() {
+    approved_tests::init_stage_plugins();
     let (m40, _) = bench_config("arena 4 seats + 36 wanderers (40 actors)", 4, 36);
     let (m160, _) = bench_config("arena 4 seats + 156 wanderers (160 actors)", 4, 156);
     let _ = bench_config("arena 40 seats (40 actors)", 40, 0);
@@ -692,6 +813,7 @@ fn arena_step_end_to_end_benchmark() {
 
 #[test]
 fn net_client_handshake_and_prediction_with_runtime_rulebook() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, Refusal};
     use net::link::Config as LinkConfig;
@@ -710,16 +832,20 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
 
     let net_creds = |name: &str, book: &RuleBook| Credentials {
         build: format!("phase0-net-test:rules-{:016x}", book.handshake_edition()),
+        rules_edition: 0,
+        combat_modes: Vec::new(),
+        sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),
         reconnect: None,
+        client_mods: net::handshake::ClientModsSummary::default(),
     };
 
     let host_peer = net::Peer::Local(0);
     let ok_peer = net::Peer::Local(1);
     let bad_peer = net::Peer::Local(2);
     let rate = TickRate::default();
-    let level = Level::arena();
+    let level = approved_tests::arena();
 
     let world_cfg = WorldConfig {
         seed: 42,
@@ -944,6 +1070,7 @@ fn net_client_handshake_and_prediction_with_runtime_rulebook() {
 #[cfg(feature = "rig")]
 #[test]
 fn game_loaded_profile_rules_and_install_isolation() {
+    approved_tests::init_stage_plugins();
     let root = std::env::temp_dir().join(format!("kjk-phase0-game-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let install_dir = root.join("kotor1");
@@ -1187,6 +1314,7 @@ fn game_loaded_profile_rules_and_install_isolation() {
 
 #[test]
 fn vfs_profile_world_data_coop_fingerprint() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, GameFingerprint, Refusal};
     use net::link::Config as LinkConfig;
@@ -1349,6 +1477,9 @@ fn vfs_profile_world_data_coop_fingerprint() {
     // and accepts matching ModFolder.
     let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
         build: format!("phase1-0-coop:rules-{:016x}", rules::EDITION),
+        rules_edition: 0,
+        combat_modes: Vec::new(),
+        sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),
             digest: world.digest,
@@ -1356,12 +1487,13 @@ fn vfs_profile_world_data_coop_fingerprint() {
         }],
         name: name.to_string(),
         reconnect: None,
+        client_mods: net::handshake::ClientModsSummary::default(),
     };
 
     let host_peer = net::Peer::Local(0);
     let bad_peer = net::Peer::Local(1);
     let ok_peer = net::Peer::Local(2);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let cfg = WorldConfig {
         seed: 9,
         seats: 1,

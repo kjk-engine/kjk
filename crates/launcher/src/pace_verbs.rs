@@ -151,7 +151,8 @@ pub fn pace(
         let anims = std::sync::Arc::new(sim::motion::AnimTable::stand_in());
         let installer = crate::lifecycle::Installer::new(discovery, game, anims)?;
         let modules: Vec<String> = installer
-            .modules()
+            .base_resolver()?
+            .all_modules()
             .into_iter()
             .filter(|module| only.is_none_or(|only| module.starts_with(only)))
             .collect();

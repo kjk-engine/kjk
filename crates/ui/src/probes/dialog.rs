@@ -218,7 +218,7 @@ pub(super) fn all() -> Vec<Check> {
     let computers = [Some(true), Some(false), None].map(computer);
     let mut card_drawn = DrawList::default();
     if let Some(card) = &card {
-        let mut painter = Painter::new(&mut fake, Palette::K1);
+        let mut painter = Painter::new(&mut fake, Palette::k1());
         card.draw(Source::Skin, &mut painter, &mut card_drawn);
     }
     vec![
@@ -557,11 +557,11 @@ fn long_replies_scroll(fake: &mut Fake) -> Result<String, String> {
 /// green and the highlighted reply its pale grey (`skin::TSL_ENGINE`). In
 /// KOTOR 1, and with no campaign known, the screens' palette stays.
 fn campaign_colours() -> Result<String, String> {
-    use crate::skin::TSL_ENGINE;
+    use crate::skin::tsl_engine;
     use vfs::Game;
-    let screens = Palette::K1;
+    let screens = Palette::k1();
     let cases = [
-        (Some(Game::Kotor2), TSL_ENGINE.base, TSL_ENGINE.hilight),
+        (Some(Game::Kotor2), tsl_engine().base, tsl_engine().hilight),
         (Some(Game::Kotor1), screens.base, screens.hilight),
         (None, screens.base, screens.hilight),
     ];

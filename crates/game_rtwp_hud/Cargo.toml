@@ -1,0 +1,27 @@
+[package]
+name = "game_rtwp_hud"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Client-side Classic KOTOR combat (RTwP) HUD, cursor picking, reticles, target menu model, and diagnostics."
+
+[dependencies]
+bevy.workspace = true
+combat_rtwp_types.workspace = true
+console.workspace = true
+game.workspace = true
+golden.workspace = true
+mod_abi.workspace = true
+record.workspace = true
+serde_json.workspace = true
+session.workspace = true
+sim.workspace = true
+ui.workspace = true
+
+[features]
+probes = ["game/probes", "sim/probes"]
+
+[lints]
+workspace = true

@@ -13,7 +13,9 @@ use super::properties::{self, ALL_SAVES, Limit, OWN_TYPE, Property, Wearer};
 use super::{COLOUR_SLOT, Catalog, ItemFacts, PARTY, dress, rewear, slots};
 use crate::combat::damage::{self, Blow, FriendlyFire, Relation, Source};
 use crate::combat::gear::{self, Against, OnHit, Roll, immunity, on_hit, sides, traits};
-use crate::combat::sheet::{Ability, Rows, Weapon, damage_types, feats, races, skills};
+use crate::combat::sheet::{
+    Ability, Rows, SheetSimExt as _, Weapon, damage_types, feats, races, skills,
+};
 use crate::combat::{Fighter, Location, Outcome, Sheet, effects};
 use crate::probe::check;
 use crate::rng::SimRng;
@@ -647,7 +649,7 @@ fn slots_fitted() -> Checks {
         made(&mut state, "lens"),
         made(&mut state, "lens_rare"),
     );
-    let fitted = state.fit(&catalog, &mut out, saber, part, None);
+    let fitted = state.fit(&catalog, &mut out, saber, part, None, &rules::DEFAULTS);
     let held = state.items.get(&saber).cloned();
     let attack = held.as_ref().and_then(|held| {
         let facts = catalog.get("pistol")?;
@@ -663,7 +665,7 @@ fn slots_fitted() -> Checks {
                 )
             })
     });
-    let refused = state.fit(&catalog, &mut out, saber, rare, None);
+    let refused = state.fit(&catalog, &mut out, saber, rare, None, &rules::DEFAULTS);
     let out_again = state.unfit(&catalog, &mut out, saber, 3);
     let back = state
         .carried(PARTY)

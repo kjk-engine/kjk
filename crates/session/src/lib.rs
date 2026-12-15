@@ -14,8 +14,10 @@
 //!
 //! See `docs/LIFECYCLE.md`.
 
+pub mod area_additions;
 pub mod classes;
 pub mod codex;
+pub mod combat_mode;
 mod doors;
 pub mod encounters;
 pub mod imported;
@@ -26,6 +28,7 @@ pub mod links;
 pub mod lobby;
 mod minigame;
 pub mod mod_hooks;
+pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;
 mod objects;
 mod parallel;
@@ -33,6 +36,7 @@ mod pazaak;
 pub mod portraits;
 pub mod rows;
 mod sheets;
+pub mod view_rig;
 pub mod workshop;
 
 pub use collision_odyssey::Collision;
@@ -47,6 +51,7 @@ use asset_odyssey::module::{AreaIr, ModuleIr, ModuleRefusal, Source};
 use sim::motion::AnimTable;
 use sim::{Announcement, InstallError, Level, Mismatch, SimWorld, WorldConfig};
 
+pub use area_additions::AreaAdditions;
 pub use items::item_catalog;
 pub use library::{
     clip_names, clip_probes, dialog_animations, gather_probes, health_regeneration,
@@ -486,6 +491,72 @@ pub fn creature_facts(source: &dyn Source, name: &str) -> Option<sim::module::Ob
     sheets::creature_template(&mut sheets::Tables::new(source), name)
 }
 
+/// The global variables `source`'s `globalcat.2da` declares, by lowercase
+/// name, as a plan gives them to the scripts
+/// (`sim::module::ModuleData::globals`).
+pub fn global_catalog(source: &dyn Source) -> BTreeMap<String, sim::module::Global> {
+    sheets::globals(&mut sheets::Tables::new(source))
+}
+
+/// The item templates of the module `source` was opened with that lie in
+/// the module's own archives, each named for its module
+/// (`sim::inventory::own_template`), as a plan names them.
+pub fn module_item_catalog(source: &dyn Source, module: &str) -> sim::inventory::Catalog {
+    let mut tables = sheets::Tables::new(source);
+    items::own_catalog(&mut tables, source.own_names(ResType::UTI), module)
+}
+
+/// The factions' table, `repute.2da`, as a plan gives it to the scripts.
+pub fn faction_table(source: &dyn Source) -> sim::module::Repute {
+    sheets::repute(&mut sheets::Tables::new(source))
+}
+
+/// Pazaak's opponent decks, and the card each of `items`' templates is, as
+/// a plan gives them to the scripts.
+pub fn pazaak_decks(source: &dyn Source, items: &sim::inventory::Catalog) -> sim::pazaak::Decks {
+    pazaak::decks(&mut sheets::Tables::new(source), items)
+}
+
+/// The placements of `request`'s module, in the order a plan of it numbers
+/// them (`Level::placed`), without the area's collision, its scripts or its
+/// creatures' sheets. A plan's area takes a second or more to build, and
+/// this list takes a few milliseconds. The list comes from the same steps
+/// as the plan's own: the entry area's instances in GIT order
+/// (`module_data`), the encounters' templates, and kjk's encounter
+/// overrides, which can add a placement at the end or turn a creature into
+/// a waypoint. The link overrides of playtests change no placement's place
+/// and are left out, as play leaves them out.
+///
+/// The number returned with the list says how many of its placements come
+/// from the module's own data. kjk's encounter overrides add the rest
+/// after them, so the original games never had those.
+pub fn placements(
+    source: &dyn Source,
+    request: &Request,
+) -> Result<(sim::module::ModuleData, usize), PlanError> {
+    let module = request.module.as_str();
+    let ir = ModuleIr::build(module, source)
+        .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
+    let area = entry_area(&ir, module)?;
+    let talk = source.talk();
+    let (mut data, _) = objects::module_data(&request.game, &ir, area, &[], talk.as_deref())
+        .map_err(PlanError::Data)?;
+    objects::encounters(&mut data, &ir.areas[area]);
+    let own = data.placements.len();
+    let changes = encounters::built_in(&request.game, module).map_err(PlanError::Data)?;
+    encounters::apply(&mut data, &changes, request.players);
+    Ok((data, own))
+}
+
+/// The index of `ir`'s entry area, else its first.
+fn entry_area(ir: &ModuleIr, module: &str) -> Result<usize, PlanError> {
+    ir.areas
+        .iter()
+        .position(|area| area.resref == ir.entry_area)
+        .or((!ir.areas.is_empty()).then_some(0))
+        .ok_or(PlanError::NoArea(module.to_string()))
+}
+
 /// Resolves `request` through `source` (a resolver opened with the
 /// module), with the player skeleton's animation lengths.
 pub fn plan(
@@ -528,16 +599,26 @@ pub fn plan_with(
     cache: Option<&AreaCache>,
     progress: &dyn Fn(f32),
 ) -> Result<Plan, PlanError> {
+    plan_with_additions(source, request, anims, overrides, cache, None, progress)
+}
+
+/// Like [`plan_with`], applying optional Studio [`AreaAdditions`] (boxes,
+/// solid props and panels, and solid Jedi Academy prop triangles) from the
+/// install's `LevelData` when building collision and navigation faces.
+pub fn plan_with_additions(
+    source: &dyn Source,
+    request: &Request,
+    anims: Arc<AnimTable>,
+    overrides: Overrides,
+    cache: Option<&AreaCache>,
+    additions: Option<&AreaAdditions>,
+    progress: &dyn Fn(f32),
+) -> Result<Plan, PlanError> {
     let started = Instant::now();
     let module = request.module.as_str();
     let ir = ModuleIr::build(module, source)
         .map_err(|refusal| PlanError::Module(module.to_string(), refusal))?;
-    let area = ir
-        .areas
-        .iter()
-        .position(|area| area.resref == ir.entry_area)
-        .or((!ir.areas.is_empty()).then_some(0))
-        .ok_or(PlanError::NoArea(module.to_string()))?;
+    let area = entry_area(&ir, module)?;
     let links = if overrides.playtest_links {
         links::built_in(&request.game, module).map_err(PlanError::Data)?
     } else {
@@ -709,7 +790,7 @@ pub fn plan_with(
                         let from_store = baked.is_some();
                         let built = match baked {
                             Some(baked) => baked,
-                            None => build_area(source, request, area_ir, progress)?,
+                            None => build_area(source, request, area_ir, additions, progress)?,
                         };
                         if let Some(cache) = cache {
                             if !from_store {
@@ -894,16 +975,18 @@ const PLAN_NAV: f32 = 0.7;
 /// How far it has got once the area is built and kept.
 const PLAN_BUILT: f32 = 0.9;
 
-/// An area's collision (with the module's built-in clip) and its
-/// navigation mesh.
+/// An area's collision (with the module's built-in clip and any Studio
+/// [`AreaAdditions`]) and its navigation mesh.
 fn build_area(
     source: &dyn Source,
     request: &Request,
     area: &AreaIr,
+    additions: Option<&AreaAdditions>,
     progress: &dyn Fn(f32),
 ) -> Result<Area, PlanError> {
     let clip = collision_odyssey::built_in_clip(&request.game, &request.module)
         .map_err(PlanError::Data)?;
+    let clip = area_additions::apply_clip(clip, additions);
     let surfaces = collision_odyssey::Surfaces::read(source).ok_or(PlanError::NoSurfaces)?;
     let loader = collision_odyssey::Loader { source };
     let built = collision_odyssey::build_area(
@@ -914,7 +997,7 @@ fn build_area(
         &request.collision.options(),
     );
     progress(PLAN_COLLISION);
-    let walkable = built.nav_faces();
+    let walkable = area_additions::edit_nav_faces(built.nav_faces(), additions);
     let mut nav = collision::nav::NavMesh::build_with_walk_radius(
         &walkable,
         sim::walk::CLEARANCE * collision::UNIT,
@@ -927,6 +1010,8 @@ fn build_area(
             .get(idx as usize)
             .is_some_and(|inst| inst.kind == asset_odyssey::module::Kind::Placeable)
     });
+    nav.add_obstacles(&built.unwalkable_faces(&surfaces));
+    area_additions::apply_nav_links(&mut nav, &built.level, additions);
     Ok(Area {
         collision: Arc::new(built.level),
         nav: Arc::new(nav),

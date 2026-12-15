@@ -18,11 +18,15 @@
 //! and finds each by `traps::detects` (Awareness, a die and a base, less
 //! while running: `rules::traps::detect`; a flagged trap is found anyway). A party member's find is the
 //! party's: every member has it, the players see it and are told.
+//! After the detections, each step sets which traps the party sees
+//! (`party_sight`). A trap is seen while it is flagged, the party has
+//! detected it, or its faction is the party's or friendly to the party.
 //!
 //! Disarming and recovering (S7, S8): a seat's `Action::Disarm` or
 //! `Recover` on a trap the party sees, within reach, with Demolitions,
-//! takes `traps::DISARM_MS`; moving off, attacking or falling ends it with
-//! no check. Then `traps::disarm` or `recover` (out of combat taking
+//! takes `traps::DISARM_MS`. A trap that is not hostile to the party may
+//! only be recovered, and a disarm of it is refused (`disarmable`).
+//! Moving off, attacking or falling ends the attempt with no check. Then `traps::disarm` or `recover` (out of combat taking
 //! `rules::interaction::checks::TAKEN`) decides: done, the trap gone (a disarm runs its `OnDisarm`, a recover
 //! gives the party its kit); failed; or sprung on whoever tried.
 //!
@@ -64,7 +68,7 @@ use crate::combat::sheet::skills;
 use crate::input::{Seat, TickInput};
 use crate::inventory::{Catalog, PARTY};
 use crate::math::flat_distance as across;
-use crate::module::ObjectData;
+use crate::module::{ObjectData, Standing};
 use crate::notice::{Explosion, Notice, Sound};
 use crate::rng::SimRng;
 use crate::script::{
@@ -283,11 +287,7 @@ pub(crate) fn spring(
     }
 }
 
-/// The mines that players' bolts met this step (`bolts::fly`), in the
-/// order the bolts met them. Only the authority fills it, and the scripts'
-/// step empties it (`shot`).
-#[derive(bevy_ecs::prelude::Resource, Default)]
-pub(crate) struct Shot(pub(crate) Vec<crate::SimId>);
+pub(crate) use sim_world::ShotTraps as Shot;
 
 /// Whether a player's bolt sets off the object `id` now
 /// (`traps::shootable`): a mine (a trigger of `facts`, its snapshot bits
@@ -458,6 +458,7 @@ pub(crate) fn detect(
         .map(|thing| thing.id.0)
         .collect();
     let standing = view.module.repute.with(&state.reputation);
+    let mut found_now = Vec::new();
     for looker in view.things.iter().filter(|thing| {
         thing.hp.is_some_and(|(hp, _)| hp > 0) && thing.character.is_some_and(|c| !c.downed)
     }) {
@@ -483,8 +484,7 @@ pub(crate) fn detect(
             let kept = state.traps.get(&id.0);
             let faction = faction(state, id, facts);
             if kept.is_some_and(|kept| kept.detected_by.contains(&looker.id.0))
-                || faction == character.faction
-                || standing.of(character.faction, faction) >= book.world.factions.friendly_at_least
+                || !crate::traps::hostile(&standing, character.faction, faction, book)
                 || distance(middle(found), looker.position) - view.module.ranges.trap_radius_m
                     > book.traps.detect.range_m
             {
@@ -511,6 +511,7 @@ pub(crate) fn detect(
                 }
             }
             if found.trap & trap::PARTY_SEES == 0 {
+                found_now.push(id);
                 out.changes.push(Change::Trap {
                     object: id,
                     bits: found.trap | trap::PARTY_SEES,
@@ -524,6 +525,124 @@ pub(crate) fn detect(
             }
         }
     }
+    party_sight(
+        view,
+        state,
+        out,
+        (&party[..], &found_now[..]),
+        &standing,
+        book,
+    );
+}
+
+/// Sets which traps the party sees, after this step's detections. The
+/// original shows a trap to the player while the trap is flagged, the
+/// party has detected it, or the trap's faction is the party's or friendly
+/// to the party. A trap seen only for its faction is hidden again when its
+/// faction turns hostile. A trap the party detected or laid stays seen,
+/// because laying a mine counts the whole party as having detected it. The
+/// player is not told of a trap seen for its faction. TSL's Khoonda needs
+/// this: the militia's minefield there is spawned by a script and is
+/// friendly to the party. `found_now` holds the traps this step's
+/// detections already showed. A seen trap also carries `trap::HOSTILE`
+/// while it is hostile to the party by its real faction.
+fn party_sight(
+    view: &View,
+    state: &State,
+    out: &mut Out,
+    (party, found_now): (&[u32], &[ObjectId]),
+    standing: &Standing<'_>,
+    book: &rules::RuleBook,
+) {
+    let Some(party_faction) = party_faction(view) else {
+        return;
+    };
+    for found in armed_traps(view) {
+        let Some(facts) = found.facts.as_deref() else {
+            continue;
+        };
+        let flagged = facts.trap.as_ref().is_some_and(|trap| trap.flagged);
+        let detected = state
+            .traps
+            .get(&found.id.0)
+            .is_some_and(|kept| kept.detected_by.iter().any(|id| party.contains(id)));
+        let trap_faction = faction(state, found.id, facts);
+        let hostile = crate::traps::hostile(standing, party_faction, trap_faction, book);
+        let shown_now = found_now.contains(&found.id);
+        let sees = shown_now || flagged || detected || !hostile;
+        let before = if shown_now {
+            found.trap | trap::PARTY_SEES
+        } else {
+            found.trap
+        };
+        let mut bits = found.trap & !(trap::PARTY_SEES | trap::HOSTILE);
+        if sees {
+            bits |= trap::PARTY_SEES;
+        }
+        if sees && hostile {
+            bits |= trap::HOSTILE;
+        }
+        if bits != before {
+            out.changes.push(Change::Trap {
+                object: found.id,
+                bits,
+            });
+        }
+    }
+}
+
+/// The party's faction: its first member's.
+fn party_faction(view: &View) -> Option<u8> {
+    view.things
+        .iter()
+        .find_map(|thing| thing.character.filter(|c| c.party).map(|c| c.faction))
+}
+
+/// Whether the party may disarm the trap `target`. A mine of the party's
+/// own faction, or of a faction friendly to it, may only be recovered. The
+/// party's faction is the one `party_sight` judges `trap::HOSTILE` by, so
+/// the views never offer a disarm that the sim refuses.
+fn disarmable(view: &View, state: &State, target: &Thing, book: &rules::RuleBook) -> bool {
+    let (Some(facts), Some(party)) = (target.facts.as_deref(), party_faction(view)) else {
+        return false;
+    };
+    let standing = view.module.repute.with(&state.reputation);
+    crate::traps::hostile(&standing, party, faction(state, target.id, facts), book)
+}
+
+/// The kit a character lays next, as the lay picks it
+/// (`traps::laid_kit`): the deadliest kit the character can set. `worn` is
+/// the character's own sheet, and `fighter` holds what changes it at
+/// `now_ms`. The catalog and `traps.2da` are those of `level`.
+pub fn next_kit(
+    goods: &crate::inventory::Goods,
+    level: &Level,
+    (worn, fighter): (&crate::combat::sheet::Sheet, &crate::combat::Fighter),
+    now_ms: u64,
+    book: &rules::RuleBook,
+) -> Option<crate::traps::LaidKit> {
+    let (library, module) = level.scripts().zip(level.module())?;
+    let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
+    let in_combat = fighter.in_combat(now_ms);
+    let reach = character_reach(library, (worn, &now), in_combat, book);
+    crate::traps::laid_kit(goods, library.items(), &module.traps, reach)
+}
+
+/// A character's best check to lay a mine (`traps::lay_reach`), or none
+/// when it cannot use Demolitions (`stealth::total`). `worn` is the
+/// character's own sheet, and `now` is the sheet as its effects and items
+/// leave it.
+fn character_reach(
+    library: &Library,
+    (worn, now): (&crate::combat::sheet::Sheet, &crate::combat::sheet::Sheet),
+    in_combat: bool,
+    book: &rules::RuleBook,
+) -> Option<i16> {
+    let total = crate::stealth::total(Some(library), worn, now, skills::DEMOLITIONS)?;
+    let ranks = worn.skills[skills::DEMOLITIONS];
+    Some(crate::traps::lay_reach_with_rules(
+        total, ranks, in_combat, book,
+    ))
 }
 
 /// Whether the trap `id` was made by a party member.
@@ -578,7 +697,41 @@ pub(super) fn act(out: &mut Out, user: &Thing, toward: Option<[f32; 3]>, animati
     out.changes.push(Change::Animate {
         who: user.id,
         play: (animation, ms as u32),
+        origin: crate::combat::idle::ActingOrigin::Skill,
     });
+}
+
+/// Cancels any mine-laying skill use (`UseKind::Lay`) under way at a mode
+/// switch (`modes::transition`, step 7): removes the seat's `skill_uses`
+/// entry and clears the actor's mine-setting clip while leaving the mine kit
+/// untouched in inventory.
+pub(crate) fn cancel_laying(world: &mut bevy_ecs::prelude::World) {
+    let mut cancelled_actors = Vec::new();
+    {
+        let mut scripts = world.resource_mut::<super::scripts::Scripts>();
+        scripts.state.skill_uses.retain(|_, used| {
+            if used.kind == UseKind::Lay {
+                cancelled_actors.push(used.by);
+                false
+            } else {
+                true
+            }
+        });
+    }
+    if cancelled_actors.is_empty() {
+        return;
+    }
+    let mut q = world.query::<(&super::Id, &mut super::Fighting)>();
+    for (id, mut fighting) in q.iter_mut(world) {
+        if cancelled_actors.contains(&id.0.0)
+            && fighting
+                .0
+                .acting
+                .is_some_and(|acting| acting.animation == crate::traps::animations::SET)
+        {
+            fighting.0.acting = None;
+        }
+    }
 }
 
 /// The lay key's presses this step: a use begun, or refused. Each press
@@ -606,10 +759,15 @@ fn begin_laying(
             .iter()
             .find(|(of, _)| of == seat)
             .map_or(body, |&(_, own)| own);
+        let reach = user.character.and_then(|character| {
+            let sheets = (&character.worn, &character.sheet);
+            character_reach(library, sheets, character.in_combat, book)
+        });
         let kits = kits(state, library.items());
-        let best = crate::traps::best_kit(kits.iter().map(|(_, row)| *row));
+        let rows = kits.iter().map(|(_, row)| *row);
+        let best = crate::traps::best_kit(&view.module.traps, rows, reach);
         let kit = best.and_then(|best| kits.iter().find(|(_, row)| *row == best));
-        let (Some(&(item, _)), Some(_)) = (kit, total(library, user, skills::DEMOLITIONS)) else {
+        let (Some(&(item, _)), Some(_)) = (kit, reach) else {
             refuse(out, tell);
             continue;
         };
@@ -675,7 +833,7 @@ fn lay(
     let ranks = character.worn.skills[skills::DEMOLITIONS];
     let (got, laid) = crate::traps::lay_with_rules(total, ranks, roll, &trap_row, book);
     if laid.is_some() {
-        state.use_one(item);
+        state.use_kit_telling_module(view.module, item);
     }
     out.notices.push((
         Some(tell),
@@ -876,7 +1034,7 @@ fn mine_door(
     let Some(laid) = laid else {
         return false;
     };
-    state.use_one(item);
+    state.use_kit_telling_module(view.module, item);
     let set = (row, laid, total);
     if let Some(mine) = make_mine(view, level, state, out, user, set, door.position) {
         state.door_mines.insert(
@@ -1027,6 +1185,10 @@ pub(crate) fn skill_uses(
                 begin_lock_mine(view, library, state, out, *seat, user, tell, asked, book);
                 continue;
             }
+            Action::Bash(object) => {
+                super::locks::bash(view, state, user, object);
+                continue;
+            }
             Action::Unlock { object, spike } => {
                 let lock = super::locks::lock_of(view, object);
                 if busy(state, lock.map(|(lock, _)| lock.id)) {
@@ -1055,7 +1217,10 @@ pub(crate) fn skill_uses(
             refuse(out, tell);
             continue;
         };
-        if busy(state, Some(target.id)) || total(library, user, skills::DEMOLITIONS).is_none() {
+        if busy(state, Some(target.id))
+            || total(library, user, skills::DEMOLITIONS).is_none()
+            || (kind == UseKind::Disarm && !disarmable(view, state, target, book))
+        {
             refuse(out, tell);
             continue;
         }

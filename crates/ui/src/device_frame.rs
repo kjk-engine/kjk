@@ -7,7 +7,7 @@
 
 use crate::catalogue::Size;
 use crate::draw::{DrawList, Quad};
-use crate::paint::{CATALOGUE, opaque};
+use crate::paint::{catalogue, opaque};
 use crate::virtual_screen::{Placement, inches};
 
 /// How a part is drawn.
@@ -45,11 +45,6 @@ fn disc([x, y]: [f32; 2], radius: f32, style: Style) -> Part {
         style,
     )
 }
-
-const BODY: [f32; 4] = opaque(CATALOGUE.device.body);
-const SOLID: [f32; 4] = opaque(CATALOGUE.device.solid);
-const CONTROL: [f32; 4] = opaque(CATALOGUE.device.control);
-const LINE: [f32; 4] = opaque(CATALOGUE.device.line);
 
 /// The screen's width and height in millimetres: the diagonal of the
 /// size's typical screen (`virtual_screen::inches`) at the shape of its
@@ -235,6 +230,11 @@ pub fn draw(size: &Size, placed: &Placement, window: (f32, f32), line: f32) -> D
         size: window,
         ..DrawList::default()
     };
+    let device = catalogue().device;
+    let body = opaque(device.body);
+    let solid = opaque(device.solid);
+    let control = opaque(device.control);
+    let line_col = opaque(device.line);
     for part in parts_of(size) {
         let [x, y, w, h] = part.rect;
         let rect = [
@@ -244,15 +244,15 @@ pub fn draw(size: &Size, placed: &Placement, window: (f32, f32), line: f32) -> D
             h * k,
         ];
         let (fill, hole) = match part.style {
-            Style::Body => (BODY, Some(hole)),
-            Style::Solid => (SOLID, None),
-            Style::Control => (CONTROL, None),
+            Style::Body => (body, Some(hole)),
+            Style::Solid => (solid, None),
+            Style::Control => (control, None),
         };
         fill_round(&mut out, rect, part.radius * k, hole, fill);
-        outline_round(&mut out, rect, part.radius * k, line, LINE);
+        outline_round(&mut out, rect, part.radius * k, line, line_col);
         if let Some([x, y, w, h]) = hole {
             let grown = [x - line, y - line, w + 2.0 * line, h + 2.0 * line];
-            outline_round(&mut out, grown, 0.0, line, LINE);
+            outline_round(&mut out, grown, 0.0, line, line_col);
         }
     }
     out

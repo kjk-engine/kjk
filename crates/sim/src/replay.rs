@@ -139,14 +139,28 @@ pub struct Recording {
     /// recording read from a flight recorder's segment has `None`, because a
     /// segment does not carry it, and its profile is not checked.
     pub profile: Option<Option<[u8; 32]>>,
+    /// True when the recording carried the pre-Phase-3 `PROF` (v1) profile
+    /// digest format rather than the sim-only `PRF2` (v2) format.
+    pub profile_legacy_v1: bool,
+    /// Built-in native combat modes `(id, version)` registered on the level
+    /// that made the recording (`Level::combat_modes().mode_versions()`).
+    /// `None` for older recordings made before `CMB1` and for flight-recorder
+    /// segments, which are not checked.
+    pub combat_modes: Option<Vec<(String, String)>>,
 }
 
-/// The tag of the part of a recording's file that names its mod profile.
-/// The part follows the installs, and only a recording made with a profile
-/// has it, so the file of a recording made without one is the same as
-/// before profiles were recorded, and older recordings read as made without
-/// a profile.
+/// Legacy pre-Phase-3 tag (`PROF`, v1) naming a recording's raw-folder mod
+/// profile digest.
 const PROFILE_TAG: &[u8; 4] = b"PROF";
+/// Phase 3+ tag (`PRF2`, v2) naming a recording's sim-only mod profile digest.
+/// Only a recording made with a profile writes it, so unmodded recordings are
+/// unchanged.
+const PROFILE_TAG_V2: &[u8; 4] = b"PRF2";
+/// Optional tag (`CMB1`) naming the built-in combat modes `(id, version)`
+/// registered on the level that made the recording. Written only when at least
+/// one built-in mode is registered, so recordings without built-in modes stay
+/// unchanged.
+const COMBAT_MODES_TAG: &[u8; 4] = b"CMB1";
 
 /// Collects a recording while a host steps: the ticks kept as the
 /// recording's file has them (a few bytes each, where a `TickInput` held
@@ -184,6 +198,11 @@ impl Recorder {
                 installs: Vec::new(),
                 stances: Some(stances),
                 profile: Some(level.profile_digest()),
+                profile_legacy_v1: false,
+                // The encoding writes no modes section for an empty list, so
+                // an empty list is kept as `None`, the value decoding gives.
+                combat_modes: Some(level.combat_modes().mode_versions())
+                    .filter(|modes| !modes.is_empty()),
             },
             ticks: Writer::default(),
             count: 0,
@@ -306,6 +325,14 @@ impl Recording {
         if here == recorded {
             return Ok(());
         }
+        if self.profile_legacy_v1
+            && let Some(legacy) = recorded
+        {
+            return Err(format!(
+                "the recording was made with an older profile digest format (PROF v1, {}); re-record with this build or replay with converted replay checking",
+                short_hex(&legacy)
+            ));
+        }
         let named = |digest: Option<[u8; 32]>| match digest {
             Some(digest) => format!("the mod profile {}", short_hex(&digest)),
             None => "no mod profile".to_string(),
@@ -317,12 +344,47 @@ impl Recording {
         ))
     }
 
-    /// Whether the recording may play in `level`. Three checks run in this
-    /// order: the mod profile (`check_profile`), the level's data
-    /// (`LevelId::check`) and the stance sets (`check_stances`). The profile
-    /// is checked first, because a mod changes the level's data too, and
-    /// only the profile's message names the fix.
+    /// Whether `level` provides every built-in combat mode `(id, version)`
+    /// named by this recording's `CMB1` section. Recordings without a `CMB1`
+    /// section (such as all older recordings and flight segments) are accepted.
+    pub fn check_combat_modes(&self, level: &Level) -> Result<(), String> {
+        let Some(recorded) = &self.combat_modes else {
+            return Ok(());
+        };
+        if recorded.is_empty() {
+            return Ok(());
+        }
+        let here = level.combat_modes().mode_versions();
+        let mut problems = Vec::new();
+        for (id, version) in recorded {
+            match here.iter().find(|(have_id, _)| have_id == id) {
+                Some((_, have_ver)) if have_ver == version => {}
+                Some((_, have_ver)) => {
+                    problems.push(format!("{id} (recording {version}, build {have_ver})"));
+                }
+                None => {
+                    problems.push(format!("{id} ({version})"));
+                }
+            }
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the recording requires built-in combat modes not available in this build: {}",
+                problems.join(", ")
+            ))
+        }
+    }
+
+    /// Whether the recording may play in `level`. Four checks run in this
+    /// order: the built-in combat modes (`check_combat_modes`), the mod profile
+    /// (`check_profile`), the level's data (`LevelId::check`) and the stance
+    /// sets (`check_stances`). Modes and profile are checked first, because a
+    /// missing mode or mod changes the level's data too, and only their
+    /// messages name the fix.
     pub fn check_level(&self, level: &Level) -> Result<(), String> {
+        self.check_combat_modes(level)?;
         self.check_profile(level)?;
         self.level.check(level).map_err(|error| error.to_string())?;
         self.check_stances(level).map_err(|error| error.to_string())
@@ -634,8 +696,23 @@ impl Recording {
             announcement.write(&mut out);
         }
         if let Some(Some(profile)) = self.profile {
-            out.bytes(PROFILE_TAG);
+            let tag = if self.profile_legacy_v1 {
+                PROFILE_TAG
+            } else {
+                PROFILE_TAG_V2
+            };
+            out.bytes(tag);
             out.bytes(&profile);
+        }
+        if let Some(modes) = &self.combat_modes
+            && !modes.is_empty()
+        {
+            out.bytes(COMBAT_MODES_TAG);
+            out.u16(u16::try_from(modes.len()).expect("fewer than 2^16 combat modes"));
+            for (id, version) in modes {
+                out.string(id);
+                out.string(version);
+            }
         }
         out.0
     }
@@ -707,16 +784,44 @@ impl Recording {
                 Announcement::read(&mut input)?
             });
         }
-        let profile = match input.at() < bytes.len() {
-            true => {
-                let at = input.at();
-                if input.take(PROFILE_TAG.len())? != PROFILE_TAG {
-                    return Err(input.invalid("recording's profile tag", at));
+        let mut profile = Some(None);
+        let mut profile_legacy_v1 = false;
+        let mut seen_profile = false;
+        let mut combat_modes: Option<Vec<(String, String)>> = None;
+        while input.at() < bytes.len() {
+            let at = input.at();
+            let tag = input.take(PROFILE_TAG.len())?;
+            if tag == PROFILE_TAG_V2 {
+                if seen_profile {
+                    return Err(input.invalid("duplicate recording profile tag", at));
                 }
-                Some(input.array()?)
+                seen_profile = true;
+                profile = Some(Some(input.array()?));
+                profile_legacy_v1 = false;
+            } else if tag == PROFILE_TAG {
+                if seen_profile {
+                    return Err(input.invalid("duplicate recording profile tag", at));
+                }
+                seen_profile = true;
+                let digest: [u8; 32] = input.array()?;
+                profile = if converting { None } else { Some(Some(digest)) };
+                profile_legacy_v1 = true;
+            } else if tag == COMBAT_MODES_TAG {
+                if combat_modes.is_some() {
+                    return Err(input.invalid("duplicate recording combat modes tag", at));
+                }
+                let count = usize::from(input.u16()?);
+                let mut modes = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let id = input.string()?;
+                    let version = input.string()?;
+                    modes.push((id, version));
+                }
+                combat_modes = Some(modes);
+            } else {
+                return Err(input.invalid("recording's trailing section tag", at));
             }
-            false => None,
-        };
+        }
         input.finish()?;
         Ok(Recording {
             hz,
@@ -728,7 +833,9 @@ impl Recording {
             end,
             installs,
             stances: Some(stances),
-            profile: Some(profile),
+            profile,
+            profile_legacy_v1,
+            combat_modes,
         })
     }
 }
@@ -756,7 +863,11 @@ pub(crate) fn decode_tick(input: &mut Reader) -> Result<RecordedTick, DecodeErro
 
 fn decode_tick_converting(
     input: &mut Reader,
-    _replay_version: u32,
+    replay_version: u32,
 ) -> Result<RecordedTick, DecodeError> {
-    decode_tick(input)
+    let msec = u32::from(input.u16()?);
+    Ok(RecordedTick {
+        msec,
+        input: TickInput::decode_with_retired(input, replay_version < VERSION)?,
+    })
 }

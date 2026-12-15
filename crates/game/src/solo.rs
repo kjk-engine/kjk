@@ -38,7 +38,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use net::handshake::{Credentials, GameFingerprint, JoinKey};
+use net::handshake::{ClientModsSummary, Credentials, GameFingerprint, JoinKey};
 use net::io::{Loopback, Socket};
 use net::link::Config;
 use net::netem::Netem;
@@ -82,12 +82,55 @@ pub struct Hosted {
     after_break: Vec<(Seat, Action)>,
     /// `(mod_index, tag)` pairs of mod actions allowed to pass a tactical break.
     pause_actions: Vec<(u16, u16)>,
+    /// Sorted switchable `mod_index` values that replace `items.combat`.
+    items_combat_switchable: Vec<u16>,
+    /// True if a non-switchable mod replaces `items.combat`.
+    items_combat_always: bool,
+    /// Cached value from the latest `Break` so `resume_waiting` can wake the
+    /// paused sim when an inventory `Action::UseItem` arrives while `items.combat`
+    /// is replaced.
+    items_combat_active: bool,
+}
+
+/// The break as the last snapshot has it, for the host's commands
+/// (`Hosted::commands_for`): who called it, if one is active.
+#[derive(Clone, Debug, Default)]
+pub struct Break {
+    pub paused_by: Option<Seat>,
+    pub active_modes: Vec<u16>,
+}
+
+impl Break {
+    pub fn of(snapshot: &sim::Snapshot) -> Self {
+        Self {
+            paused_by: snapshot.paused_by,
+            active_modes: snapshot.active_sim_modes.clone(),
+        }
+    }
+
+    /// Returns whether `mod_index` is active in this break snapshot.
+    pub fn is_mode_active(&self, mod_index: u16) -> bool {
+        self.active_modes.contains(&mod_index)
+    }
 }
 
 impl Hosted {
+    fn items_combat_active(&self, break_: &Break) -> bool {
+        self.items_combat_always
+            || self
+                .items_combat_switchable
+                .iter()
+                .any(|&idx| break_.is_mode_active(idx))
+    }
+
     fn passes_break(&self, seat: Seat, action: &Action) -> bool {
+        self.passes_break_with(seat, action, self.items_combat_active)
+    }
+
+    fn passes_break_with(&self, seat: Seat, action: &Action, items_combat: bool) -> bool {
         match action {
             Action::Mod { mod_index, tag, .. } => self.pause_actions.contains(&(*mod_index, *tag)),
+            Action::UseItem { .. } => items_combat,
             _ => sim::party::passes_break(seat, action),
         }
     }
@@ -125,17 +168,21 @@ impl Hosted {
         &mut self.server
     }
 
-    pub(crate) fn commands_for(&mut self, tick: u64, paused_by: Option<Seat>) -> TickInput {
+    pub(crate) fn commands_for(&mut self, tick: u64, break_: &Break) -> TickInput {
+        let items_combat = self.items_combat_active(break_);
+        self.items_combat_active = items_combat;
         let mut input = self.server.commands_for(tick);
         let mut actions = std::mem::take(&mut self.after_break);
         actions.extend(self.server.actions());
-        let ends = paused_by.is_none_or(|by| {
-            actions.iter().any(|(seat, action)| {
-                *action == Action::Resume && sim::party::may_resume(by, *seat)
-            })
-        });
+        // The tick ends the break when the sim's own rule would end it with
+        // these actions (`sim::party::take_calls`): any seat's `Action::Resume`.
+        let ends = break_.paused_by.is_none()
+            || sim::party::take_calls(break_.paused_by, &actions).is_none();
         for (seat, action) in actions {
-            if ends || action == Action::Resume || self.passes_break(seat, &action) {
+            if ends
+                || action == Action::Resume
+                || self.passes_break_with(seat, &action, items_combat)
+            {
                 input.act(seat, action);
             } else {
                 self.after_break.push((seat, action));
@@ -210,17 +257,20 @@ pub struct Solo {
     screens: Vec<sim::notice::Screen>,
     sounds: Vec<sim::notice::Sound>,
     explosions: Vec<sim::notice::Explosion>,
+    mod_notices: Vec<crate::view_mods::ModNoticeBatch>,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
 }
 
 /// What a host listens with: its socket (or the co-op lobby already
-/// listening on one), the build and data every player must match, and the
-/// join password's key, if it has one.
+/// listening on one), the build and data every player must match, the
+/// join password's key if it has one, and whether client-only mods are
+/// allowed.
 pub struct Listen {
     pub socket: Listening,
     pub credentials: Credentials,
     pub join_key: Option<JoinKey>,
+    pub allow_client_mods: bool,
 }
 
 /// Where a host's players come in: a socket nobody listens on yet, or the
@@ -241,6 +291,10 @@ pub struct OpenNet {
     recv_buffer: Option<usize>,
     /// The host's Steam ID, where Steam is beside the socket.
     steam: Option<u64>,
+    /// The host's short join code (`XXX-XXX`), where a relay is beside the socket.
+    relay_code: Option<String>,
+    /// Shared flag cleared if the hosted signaling room expires or is revoked.
+    relay_room_alive: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Each lobby slot's simulation seat when the game starts
     /// (`seat_slots`); empty keeps each slot in the seat of its number.
     seats: Vec<(usize, Seat)>,
@@ -260,19 +314,35 @@ impl OpenNet {
         credentials: Credentials,
         join_key: Option<JoinKey>,
     ) -> Result<OpenNet, String> {
+        Self::open_with_policy(socket, seats, credentials, join_key, true)
+    }
+
+    /// Like [`Self::open`], enforcing `allow_client_mods` during lobby handshakes.
+    pub fn open_with_policy(
+        socket: Netem<Socket>,
+        seats: u8,
+        credentials: Credentials,
+        join_key: Option<JoinKey>,
+        allow_client_mods: bool,
+    ) -> Result<OpenNet, String> {
         let (host_end, client_end) = Loopback::pair(clock());
         let config = server_config(seats, TickRate::default(), true, join_key, credentials);
-        let mut server = Server::lobby(config);
+        let mut server = Server::lobby(config).with_allow_client_mods(allow_client_mods);
         server.in_process(host_end.remote());
         let address = socket.inner().udp_end().and_then(|udp| udp.address());
         let recv_buffer = socket.inner().recv_buffer();
         let steam = socket.inner().steam_id();
+        let relay_code = socket.inner().relay_code().map(str::to_string);
+        let relay_room_alive = socket.inner().relay_room_alive();
         let hosted = Arc::new(Mutex::new(Hosted {
             server,
             host_end,
             waiting: VecDeque::new(),
             after_break: Vec::new(),
             pause_actions: Vec::new(),
+            items_combat_switchable: Vec::new(),
+            items_combat_always: false,
+            items_combat_active: false,
         }));
         let net = NetThread::spawn(socket, hosted.clone(), clock())
             .map_err(|error| format!("the net thread: {error}"))?;
@@ -283,6 +353,8 @@ impl OpenNet {
             address,
             recv_buffer,
             steam,
+            relay_code,
+            relay_room_alive,
             seats: Vec::new(),
         })
     }
@@ -305,6 +377,19 @@ impl OpenNet {
     /// Whether Steam is beside the socket, so friends can be invited.
     pub fn steam(&self) -> bool {
         self.steam.is_some()
+    }
+
+    /// The room's join code (`XXX-XXX`), where a relay is beside the socket
+    /// and the signaling room is still active.
+    pub fn relay_code(&self) -> Option<&str> {
+        if self
+            .relay_room_alive
+            .as_ref()
+            .is_some_and(|alive| !alive.load(std::sync::atomic::Ordering::Relaxed))
+        {
+            return None;
+        }
+        self.relay_code.as_deref()
     }
 
     /// Opens Steam's invite dialog for this game, where Steam is beside the
@@ -378,22 +463,33 @@ pub fn credentials_with_rules(
     games: Vec<GameFingerprint>,
     book: &rules::RuleBook,
 ) -> Credentials {
+    credentials_with_rules_and_client_mods(name, games, book, &[])
+}
+
+/// [`credentials_with_rules`] summarizing the active client-only mod IDs as a
+/// fixed-size count and digest for handshake policy enforcement.
+pub fn credentials_with_rules_and_client_mods(
+    name: &str,
+    games: Vec<GameFingerprint>,
+    book: &rules::RuleBook,
+    client_mods: &[String],
+) -> Credentials {
     Credentials {
-        build: format!(
-            "{} rules {:016x}",
-            env!("KJK_GIT_SHA"),
-            book.handshake_edition()
-        ),
+        build: crate::build_stamp().git_sha.to_string(),
+        rules_edition: book.handshake_edition(),
+        combat_modes: Vec::new(),
+        sync_capable: false,
         games,
         name: name.to_string(),
         reconnect: None,
+        client_mods: ClientModsSummary::from_ids(client_mods),
     }
 }
 
 /// Whether this build had changes outside a commit: only the same dirty
 /// build may play with it, and both sides say so.
 pub fn dirty() -> bool {
-    env!("KJK_GIT_SHA").ends_with("-dirty")
+    crate::build_stamp().git_sha.ends_with("-dirty")
 }
 
 /// The process's network clock: microseconds since it was first read.
@@ -462,12 +558,18 @@ impl Solo {
         folder: &Path,
         rules: Arc<rules::RuleBook>,
     ) -> Result<Solo, String> {
-        let (socket, credentials, join_key) = match listen {
-            Some(listen) => (Some(listen.socket), listen.credentials, listen.join_key),
+        let (socket, credentials, join_key, allow_client_mods) = match listen {
+            Some(listen) => (
+                Some(listen.socket),
+                listen.credentials,
+                listen.join_key,
+                listen.allow_client_mods,
+            ),
             None => (
                 None,
                 credentials_with_rules("local", Vec::new(), &rules),
                 None,
+                true,
             ),
         };
         let hosting = socket.is_some();
@@ -489,9 +591,25 @@ impl Solo {
             stances: stances.map_or_else(Vec::new, |sets| sets.base_ids()),
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
-        let pause_actions: Vec<(u16, u16)> = level
-            .mods()
-            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
+        let pause_actions = level.pause_actions();
+        let mut items_combat_switchable = Vec::new();
+        let mut items_combat_always = false;
+        for spec in level.sim_mode_specs() {
+            if spec.caps.contains(sim::hooks::ModeCaps::ITEMS_COMBAT) {
+                if spec.switchable {
+                    items_combat_switchable.push(spec.mod_index);
+                } else {
+                    items_combat_always = true;
+                }
+            }
+        }
+        items_combat_switchable.sort_unstable();
+        items_combat_switchable.dedup();
+        let initial_break = Break::of(start);
+        let initial_items_combat = items_combat_always
+            || items_combat_switchable
+                .iter()
+                .any(|&idx| initial_break.is_mode_active(idx));
         let (hosted, client_end, net, address, recv_buffer) = match socket {
             // The lobby's players are kept: each is welcomed into its seat
             // now that the world exists.
@@ -500,6 +618,10 @@ impl Solo {
                 {
                     let mut locked = lock(&open.hosted);
                     locked.pause_actions = pause_actions;
+                    locked.items_combat_switchable = items_combat_switchable;
+                    locked.items_combat_always = items_combat_always;
+                    locked.items_combat_active = initial_items_combat;
+                    locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.begin(now(), config, request, &open.seats);
                 }
                 let OpenNet {
@@ -518,7 +640,8 @@ impl Solo {
                     _ => None,
                 };
                 let (host_end, client_end) = Loopback::pair(clock());
-                let mut server = Server::new(config, request);
+                let mut server =
+                    Server::new(config, request).with_allow_client_mods(allow_client_mods);
                 // The host's own player is in this process: a long frame (a
                 // pipeline warm-up) stalls both sides, so neither times the
                 // other out.
@@ -532,6 +655,9 @@ impl Solo {
                     waiting: VecDeque::new(),
                     after_break: Vec::new(),
                     pause_actions,
+                    items_combat_switchable,
+                    items_combat_always,
+                    items_combat_active: initial_items_combat,
                 }));
                 let net = socket
                     .map(|socket| NetThread::spawn(socket, hosted.clone(), clock()))
@@ -596,6 +722,7 @@ impl Solo {
             screens: Vec::new(),
             sounds: Vec::new(),
             explosions: Vec::new(),
+            mod_notices: Vec::new(),
             recv_buffer,
         })
     }
@@ -688,7 +815,18 @@ impl Solo {
                         } => {
                             bevy::log::warn!(
                                 target: "net",
-                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (budget {limit} bytes; occurrence {count})"
+                                "mod {mod_id:?} component sections added {bytes} bytes to a snapshot frame (limit {limit} bytes; occurrence {count})"
+                            );
+                        }
+                        ServerEvent::ModNoticesDropped {
+                            peer,
+                            seat,
+                            dropped,
+                        } => {
+                            bevy::log::warn!(
+                                target: "net",
+                                "dropped {dropped} mod notices for seat {} ({peer}) because its reliable window reached half capacity",
+                                seat.0
                             );
                         }
                         event => bevy::log::info!(target: "net", "{event:?}"),
@@ -712,10 +850,26 @@ impl Solo {
                     ClientEvent::Ended(why) => {
                         bevy::log::error!(target: "net", "the local client left: {why}");
                     }
+                    ClientEvent::Welcome(welcome) => {
+                        self.mod_notices
+                            .retain(|batch| batch.epoch == welcome.epoch);
+                    }
+                    ClientEvent::Installed { epoch, .. } => {
+                        self.mod_notices.retain(|batch| batch.epoch == epoch);
+                    }
                     ClientEvent::Notice(text) => self.notices.push(text),
                     ClientEvent::Screen(screen) => self.screens.push(screen),
                     ClientEvent::Sound(sound) => self.sounds.push(sound),
                     ClientEvent::Explosion(explosion) => self.explosions.push(explosion),
+                    ClientEvent::ModNotices {
+                        tick,
+                        epoch,
+                        notices,
+                    } => self.mod_notices.push(crate::view_mods::ModNoticeBatch {
+                        tick,
+                        epoch,
+                        notices,
+                    }),
                     _ => {}
                 }
             }
@@ -754,10 +908,11 @@ impl Solo {
     }
 
     /// Whether a resume waits for the next tick: while a break holds, the
-    /// host steps for it (its caller's or the host's ends the break,
-    /// another's is told no, `Notice::NotYourBreak`). A leader or solo mode
-    /// change from the first seat counts too (`sim::party::passes_break`):
-    /// the host steps one tick for it, and the break holds again after it.
+    /// host steps for it (any seat's Resume ends the break). An action that
+    /// passes a break counts too (`sim::party::passes_break`, and a mod action
+    /// whose input declared `pause_policy = "run_zero_dt"`). The host steps
+    /// one tick for it. No time passes in that tick, and the break holds
+    /// on after it.
     pub fn resume_waiting(&self) -> bool {
         let hosted = lock(&self.hosted);
         hosted
@@ -791,12 +946,17 @@ impl Solo {
     }
 
     /// The commands the server has for `tick`, by seat, with the players'
-    /// actions that came since the last tick. A tick the break `paused_by`
-    /// holds after (no resume from its caller or the host) takes only the
-    /// resumes and the first seat's leader and solo mode changes
-    /// (`sim::party::passes_break`): the rest wait for the tick that ends it.
-    pub fn commands_for(&mut self, tick: u64, paused_by: Option<Seat>) -> TickInput {
-        lock(&self.hosted).commands_for(tick, paused_by)
+    /// actions that came since the last tick. A tick after which the break
+    /// `break_` still holds takes only the resumes and the actions that
+    /// pass a break. The break holds on when no seat sent `Action::Resume`
+    /// (`sim::party::take_calls`). The actions that pass are the first seat's
+    /// leader, solo mode, and `[sim]` mod mode orders, another seat's
+    /// companion pick, any seat's equipment, weapon-set and AI style changes
+    /// (`sim::party::passes_break`), and the mod actions whose input
+    /// declared `pause_policy = "run_zero_dt"`. The rest wait for the tick
+    /// that ends the break.
+    pub fn commands_for(&mut self, tick: u64, break_: &Break) -> TickInput {
+        lock(&self.hosted).commands_for(tick, break_)
     }
 
     /// The ticks `inputs` were made for were not stepped: a tick before
@@ -863,6 +1023,17 @@ impl Solo {
         self.flush();
     }
 
+    /// Sends a discrete mod notice to `seat` without pumping.
+    pub(crate) fn record_mod_notice(&mut self, seat: Seat, notice: sim::notice::ModNotice) {
+        lock(&self.hosted).server.mod_notice(seat, notice);
+    }
+
+    /// Sends a discrete mod notice to `seat`.
+    pub fn mod_notice(&mut self, seat: Seat, notice: sim::notice::ModNotice) {
+        self.record_mod_notice(seat, notice);
+        self.flush();
+    }
+
     /// Pumps the session and wakes `net_thread` once after a batch of landed ticks.
     pub(crate) fn flush(&mut self) {
         self.pump();
@@ -908,6 +1079,16 @@ impl Solo {
     /// The mines that went off for this player since the last call.
     pub fn take_explosions(&mut self) -> Vec<sim::notice::Explosion> {
         std::mem::take(&mut self.explosions)
+    }
+
+    /// Discrete mod notice batches delivered for this player since the last call.
+    pub fn take_mod_notices(&mut self) -> Vec<crate::view_mods::ModNoticeBatch> {
+        std::mem::take(&mut self.mod_notices)
+    }
+
+    /// The host server's current install epoch.
+    pub fn epoch(&self) -> u16 {
+        lock(&self.hosted).server.epoch()
     }
 
     /// The seat this machine's own player sits in, once welcomed.

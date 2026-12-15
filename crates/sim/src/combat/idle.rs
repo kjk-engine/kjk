@@ -5,7 +5,8 @@
 //! It is busy when it moves, presses an action button or a move key, is
 //! hurt, aims, charges, swings or shoots, gestures or channels the Force,
 //! is knocked down or blocking, changes weapon (a player), holds fists or a
-//! baton, or plays a script's animation (`Acting`). It is at rest when it is
+//! baton, holds a gun out, or plays a script's animation (`Acting`). It is
+//! at rest when it is
 //! not busy, its legs play one of the two stances, its view has hardly
 //! turned since the rest began, and neither part is held. What the rest is
 //! measured from is the fighter's `Rest`, part of its snapshot.
@@ -37,84 +38,35 @@ const ACTION_BUTTONS: u16 = buttons::USE
     | buttons::SHIELD
     | buttons::STIM;
 
-/// What a rest is measured from: since when (sim ms; later than now while
-/// an idle plays out), or, `open`, from the step before the next one at
-/// rest; and the health and view it began with.
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Rest {
-    pub since: u64,
-    pub open: bool,
-    pub hp: i32,
-    pub view: [f32; 3],
+pub use sim_world::combat::idle::{Acting, ActingOrigin, FIRE_AND_FORGET, LOOPED_ROWS, Rest};
+
+pub(crate) trait ActingWire {
+    fn encode(&self, out: &mut Writer);
+    fn decode(input: &mut Reader) -> Result<Acting, DecodeError>;
 }
 
-impl Rest {
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u64(self.since);
-        out.u8(u8::from(self.open));
-        out.u32(self.hp as u32);
-        for v in self.view {
-            out.f32(v);
-        }
-    }
-
-    pub(crate) fn decode(input: &mut Reader) -> Result<Rest, DecodeError> {
-        Ok(Rest {
-            since: input.u64()?,
-            open: input.u8()? != 0,
-            hp: input.u32()? as i32,
-            view: [input.f32()?, input.f32()?, input.f32()?],
-        })
-    }
-}
-
-/// The first fire-and-forget `ANIMATION_…` constant: those below loop.
-pub const FIRE_AND_FORGET: u16 = 100;
-/// Where the animations by `animations.2da` row that loop are numbered
-/// from (`asset_odyssey::creature::LOOPED`): from here they loop again.
-pub const LOOPED_ROWS: u16 = 20_000;
-
-/// An animation a script plays on a character (`ActionPlayAnimation`):
-/// its `ANIMATION_…` constant, from when (sim ms) and for how long (ms;
-/// `u32::MAX` until stopped). Views draw it as KOTOR's own clip; meanwhile
-/// the character does not idle.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Acting {
-    pub animation: u16,
-    pub since: u64,
-    pub ms: u32,
-}
-
-impl Acting {
-    /// Whether it still plays at `now`.
-    pub fn playing(&self, now: u64) -> bool {
-        now < self.since.saturating_add(u64::from(self.ms))
-    }
-
-    /// Whether it plays on when its body's actions are cleared
-    /// (`ClearAllActions`, a conversation's end, the module left behind): a
-    /// body dying in place keeps its dying clip, and a loop played until
-    /// stopped (`u32::MAX`) loops on. TSL's executable empties the queue
-    /// but leaves the body in the animation it plays, until something else
-    /// plays (a walk, a fight, another animation). The broken droid 3CFD on
-    /// Peragus lies slumped so (`k_def_repairsp`) through every
-    /// conversation's end (`k_def_endconv` clears its actions) and after T3
-    /// leaves the hangar and comes back.
-    pub fn outlives_a_clear(self) -> bool {
-        self.animation == crate::combat::death::DIE || self.ms == u32::MAX
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
+impl ActingWire for Acting {
+    fn encode(&self, out: &mut Writer) {
         out.u16(self.animation);
         out.u64(self.since);
         out.u32(self.ms);
+        out.u8(self.origin.code());
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Acting, DecodeError> {
+    fn decode(input: &mut Reader) -> Result<Acting, DecodeError> {
+        let animation = input.u16()?;
+        let since = input.u64()?;
+        let ms = input.u32()?;
+        let origin = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH) {
+            ActingOrigin::decode(input)?
+        } else {
+            ActingOrigin::Script
+        };
         Ok(Acting {
-            animation: input.u16()?,
-            since: input.u64()?,
-            ms: input.u32()?,
+            animation,
+            since,
+            ms,
+            origin,
         })
     }
 }
@@ -170,6 +122,15 @@ pub fn check_with_rules(
     let idle_rules = &book.combat.idle;
     let charging = fighter.shooting.charging_from.is_some() || fighter.pack.charging_from.is_some();
     let in_hand = kit.hands[usize::from(fighter.hand.min(1))];
+    // A gun out keeps its holder from idling. JA's stand idles are made for
+    // a body with empty hands or a lightsaber. Played with a gun, their arms
+    // leave the gun's grip and lower it, so the gun looks put away and then
+    // drawn again. A gun put away does not keep the holder busy.
+    let gun_out = !fighter.weapon_away(now)
+        && kit
+            .hands
+            .iter()
+            .any(|held| matches!(held, Held::Blaster(_)));
     let saber = &fighter.saber;
     let busy = ps.velocity.iter().any(|&speed| speed != 0.0)
         || command.attacks()
@@ -187,6 +148,7 @@ pub fn check_with_rules(
         || saber.blocked != Blocked::None
         || saber.change != Change::None
         || in_hand == Held::Other
+        || gun_out
         || fighter.acting.is_some_and(|acting| acting.playing(now))
         || (player && command.weapon != fighter.hand && kit.held(command.weapon) != Held::Nothing);
     let turn = |axis: usize| ps.view[axis] - fighter.rest.view[axis];

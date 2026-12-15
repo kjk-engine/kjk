@@ -69,8 +69,20 @@ static FINISHED: AtomicBool = AtomicBool::new(false);
 /// Whether the setup comes before the menu: a game is not found, or the
 /// setup was never done.
 pub fn needed(discovery: &Discovery) -> bool {
-    Settings::load().value(DONE).is_none()
-        || Game::ALL.iter().any(|game| discovery.get(*game).is_none())
+    needed_for_profile(discovery, false)
+}
+
+/// Like [`needed`], but when `odyssey_only` is true (Odyssey-native profile),
+/// Jedi Academy is optional and only at least one KOTOR install is required.
+pub fn needed_for_profile(discovery: &Discovery, odyssey_only: bool) -> bool {
+    if Settings::load().value(DONE).is_none() {
+        return true;
+    }
+    if odyssey_only {
+        discovery.get(Game::Kotor1).is_none() && discovery.get(Game::Kotor2).is_none()
+    } else {
+        Game::ALL.iter().any(|game| discovery.get(*game).is_none())
+    }
 }
 
 /// Whether this run's setup finished.

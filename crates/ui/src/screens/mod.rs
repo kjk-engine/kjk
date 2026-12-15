@@ -8,6 +8,7 @@ pub mod bark;
 pub mod campaign;
 pub mod catalogue_list;
 pub mod chargen;
+pub mod combat_options;
 pub mod companion_places;
 pub mod computer;
 pub mod console;
@@ -40,6 +41,7 @@ pub mod party;
 pub mod pazaak;
 pub mod photo;
 pub mod report;
+pub mod save_groups;
 pub mod save_load;
 pub mod status_summary;
 pub mod store;
@@ -169,6 +171,12 @@ pub const SCREENS: &[Registered] = &[
     worded("save_name", |then, _| {
         boxed(save_load::SaveName::new(then?))
     }),
+    worded("save_delete", |then, _| {
+        boxed(save_groups::DeleteSaves::new(then?))
+    }),
+    worded("save_rename", |then, _| {
+        boxed(save_groups::RenameBox::new(then?)?)
+    }),
     worded("inventory", |then, _| match then {
         Some(item) => boxed(tab::Tab::new(pages::Inventory::at_datapad(
             item.parse().ok()?,
@@ -177,6 +185,9 @@ pub const SCREENS: &[Registered] = &[
     }),
     worded("key_entry", |then, vm| {
         boxed(key_mapping::KeyEntry::new(then?, vm))
+    }),
+    screen(combat_options::NAME, |_| {
+        boxed(combat_options::CombatOptions::default())
     }),
     screen("options_keymap", |vm| {
         boxed(key_mapping::KeyMapping::new(vm))
@@ -250,11 +261,18 @@ pub const SCREENS: &[Registered] = &[
     page("options_gameplay"),
     page("options_mouse"),
     page("options_controller"),
+    page("options_aim_assist"),
+    page("options_aim_hip"),
+    page("options_aim_ads"),
     page("options_interface"),
     page("options_sabers"),
     page("options_sound"),
     page("options_camera"),
+    page("options_camera_default"),
+    page("options_camera_melee"),
     page("options_camera_guns"),
+    page("options_reticle"),
+    page("options_health_fx"),
     page(crate::feedback::PAGE),
 ];
 
@@ -419,6 +437,71 @@ pub(crate) fn stack_under(
     }
 }
 
+/// `gui`'s controls `tags` moved up or down together, so that the first of
+/// them starts where the control `to` starts. Nothing without both.
+pub(crate) fn raise_to(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], to: &str) {
+    let (Some(first), Some(to)) = (tags.first().and_then(|tag| gui.find(tag)), gui.find(to)) else {
+        return;
+    };
+    let by = to.extent.top - first.extent.top;
+    shift(gui, tags, by);
+}
+
+/// `gui`'s controls `tags` moved down by the height of the control `like`
+/// and `gap`: room for one more such control above them. Nothing without
+/// `like`.
+pub(crate) fn lower_by(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str, gap: i32) {
+    let Some(like) = gui.find(like) else {
+        return;
+    };
+    let by = like.extent.height + gap;
+    shift(gui, tags, by);
+}
+
+/// `gui`'s controls `tags` made as tall as the control `like`, each keeping
+/// its top: check boxes as tall as a button, so more fit. Nothing without
+/// `like`.
+pub(crate) fn as_tall(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], like: &str) {
+    let Some(height) = gui.find(like).map(|like| like.extent.height) else {
+        return;
+    };
+    for control in &mut gui.controls {
+        if tags.contains(&control.tag.as_str()) {
+            control.extent.height = height;
+        }
+    }
+}
+
+/// `gui`'s control `tag` made shorter by the height of the control `like`
+/// and `gap`: room under it for one such control. Nothing without either.
+pub(crate) fn shorter_by(gui: &mut fmt_odyssey::gui::Gui, tag: &str, like: &str, gap: i32) {
+    let Some(by) = gui.find(like).map(|like| like.extent.height + gap) else {
+        return;
+    };
+    if let Some(control) = gui.controls.iter_mut().find(|control| control.tag == tag) {
+        control.extent.height -= by;
+    }
+}
+
+/// `gui`'s controls `tags` moved `by` pixels down (up below 0).
+fn shift(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str], by: i32) {
+    for control in &mut gui.controls {
+        if tags.contains(&control.tag.as_str()) {
+            control.extent.top += by;
+        }
+    }
+}
+
+/// Every focus link of `gui`'s controls cleared, so the arrows and the pad
+/// move the focus to the nearest control in the direction pressed. A page
+/// whose controls were moved around uses this, as its layout's links no
+/// longer match where the controls stand.
+pub(crate) fn unlink(gui: &mut fmt_odyssey::gui::Gui) {
+    for control in &mut gui.controls {
+        control.moveto = None;
+    }
+}
+
 /// The id after the highest id of `gui`'s controls, for a control a screen
 /// adds to its layout.
 pub(crate) fn next_id(gui: &fmt_odyssey::gui::Gui) -> i32 {
@@ -494,5 +577,44 @@ pub(crate) fn look_like(gui: &mut fmt_odyssey::gui::Gui, (tag, like): (&str, &st
             moveto: control.moveto.take(),
             ..like
         };
+    }
+}
+
+/// How tall the rows of the item lists are drawn, as a share of the height
+/// their layout gives them: seven ninths. Five ninths (the share measured
+/// on KOTOR 2's save list) made them too short, and the full height too
+/// tall, so the share is halfway between. kjk's save list keeps the row
+/// height its layout gives it.
+pub(crate) const ITEM_ROW_SHARE: f32 = 7.0 / 9.0;
+
+/// Makes the rows of the item lists named `tags` in `gui`
+/// `ITEM_ROW_SHARE` of the height their layout gives them.
+/// The icon beside each row's words is as tall as its row, so it shrinks
+/// with it. A KOTOR 1 item row (`ProtoItem`) keeps its height.
+pub(crate) fn fit_item_rows(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str]) {
+    use fmt_odyssey::gui::{Control, Kind};
+    fn find<'a>(controls: &'a mut [Control], tag: &str) -> Option<&'a mut Control> {
+        for control in controls {
+            if control.tag == tag {
+                return Some(control);
+            }
+            if let Some(found) = find(&mut control.children, tag) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    for tag in tags {
+        let Some(proto) = find(&mut gui.controls, tag).and_then(|list| list.proto.as_deref_mut())
+        else {
+            continue;
+        };
+        if proto.kind == Kind::ProtoItem {
+            continue;
+        }
+        let tall = (proto.extent.height as f32 * ITEM_ROW_SHARE).round() as i32;
+        if tall > 0 {
+            proto.extent.height = tall;
+        }
     }
 }

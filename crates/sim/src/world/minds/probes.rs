@@ -743,13 +743,32 @@ fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
     let eye = mind::eye(&ps);
     let chest = target_entry.chest();
 
+    let stage_plugins = crate::default_stage_plugins();
+    let action_mind = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind())
+        .ok_or("no ActionMind stage plugin registered")?;
+    let action_mind_probes = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
+    let doors = |_: u32| crate::snapshot::ObjectState::default();
+    let nav = super::LevelMindNav {
+        level: &level,
+        states: None,
+        doors: &doors,
+        book,
+    };
+    let target_view = target_entry.target_view();
+
     let eye_sees = level.sees(None, eye, chest);
-    let muzzle_clear = super::shot_clear(
-        &level,
-        None,
-        (ps.origin, ps.eye_height),
+    let muzzle_clear = action_mind_probes.shot_clear(
+        &nav,
+        ps.origin,
+        ps.eye_height,
         chest,
-        (Blaster::Repeater, false),
+        Blaster::Repeater,
+        false,
         book,
     );
     if !eye_sees || muzzle_clear {
@@ -759,39 +778,39 @@ fn gunner_reposition_when_doorframe_blocks_muzzle() -> Result<String, String> {
     }
 
     let mut gunner_mind = crate::combat::ai::Mind::default();
-    let gun = super::Gun {
+    let gun = sim_world::mind::GunSpec {
         reach: f32::MAX,
         blaster: Blaster::Repeater,
         pair: false,
         ally: false,
         still: false,
     };
-    let visible = |from, to| level.sees(None, from, to);
-    let doors = |_: u32| crate::snapshot::ObjectState::default();
     // Pick a think tick for SimId(1): (now + 53) % think_ms < 8.
     let think_ms = book.ai.tempo.think_ms;
     let now = think_ms - (53 % think_ms);
-    let cmd = super::shoot(
+    let cmd = action_mind.shoot(
         &mut gunner_mind,
         crate::snapshot::SimId(1),
         &ps,
-        &target_entry,
+        &target_view,
         gun,
-        (now, 8),
-        (&level, None, &doors),
-        (&visible, &[]),
+        now,
+        8,
+        &[],
+        &nav,
         book,
     );
     let attacked_blocked = cmd.buttons & crate::input::buttons::ATTACK != 0;
     let Some(spot) = gunner_mind.troop.spot else {
         return Err("shoot did not choose a repositioning spot when muzzle was blocked".into());
     };
-    let spot_clear = super::shot_clear(
-        &level,
-        None,
-        (spot, ps.eye_height),
+    let spot_clear = action_mind_probes.shot_clear(
+        &nav,
+        spot,
+        ps.eye_height,
         chest,
-        (Blaster::Repeater, false),
+        Blaster::Repeater,
+        false,
         book,
     );
     if gunner_mind.troop.sees || attacked_blocked || !spot_clear {
@@ -926,30 +945,31 @@ fn gunner_spot_fallback_when_target_near_doorway() -> Result<String, String> {
     let ps = MotionState::standing([0.05 / UNIT, 0.40 / UNIT, -SOLE_Z], -90.0);
     let target_entry = seen_gun_target(2, [0.50, -3.40], factions::HOSTILE_1);
     let chest = target_entry.chest();
-    let visible = |from, to| level.sees(None, from, to);
+    let stage_plugins = crate::default_stage_plugins();
+    let action_mind = stage_plugins
+        .iter()
+        .find_map(|plugin| plugin.action_mind_probes())
+        .ok_or("no ActionMindProbes stage plugin registered")?;
+    let doors = |_: u32| crate::snapshot::ObjectState::default();
+    let nav = super::LevelMindNav {
+        level: &level,
+        states: None,
+        doors: &doors,
+        book,
+    };
+    let target_view = target_entry.target_view();
     let clear = |at: crate::math::Vec3| {
-        super::shot_clear(
-            &level,
-            None,
-            (at, ps.eye_height),
+        action_mind.shot_clear(
+            &nav,
+            at,
+            ps.eye_height,
             chest,
-            (Blaster::Repeater, false),
+            Blaster::Repeater,
+            false,
             book,
         )
     };
-    let doors = |_: u32| crate::snapshot::ObjectState::default();
-    let Some(spot) = super::spot_for(
-        &level,
-        &ps,
-        &target_entry,
-        super::SpotChecks {
-            visible: &visible,
-            clear: &clear,
-            others: &[],
-        },
-        &doors,
-        book,
-    ) else {
+    let Some(spot) = action_mind.spot_for(&nav, &ps, &target_view, &clear, &[], book) else {
         return Err("spot_for returned None when target was closer than avoid".into());
     };
     let has_clear = clear(spot);

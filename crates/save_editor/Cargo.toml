@@ -20,10 +20,14 @@ asset_odyssey.workspace = true
 blake3.workspace = true
 edit.workspace = true
 fmt_odyssey.workspace = true
+fonts.workspace = true
 saves.workspace = true
+# The import of saves of the original games (`model::import`).
+save_import.workspace = true
 serde_json.workspace = true
 session.workspace = true
 sim.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action"] }
 store.workspace = true
 vfs.workspace = true
 eframe = { workspace = true, optional = true }
@@ -31,6 +35,11 @@ egui = { workspace = true, optional = true }
 egui_extras = { workspace = true, optional = true }
 rfd = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
+
+# A window program on Windows has no console of its own: the command line
+# attaches to the console of the program that started it.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [features]
 default = ["app"]

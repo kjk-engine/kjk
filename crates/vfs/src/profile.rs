@@ -30,6 +30,8 @@ pub enum LayerKind {
     ModFolder,
     /// Declarative TSLPatcher mod folder materialized virtually into `store::Store`.
     TslPatch,
+    /// Canonical `KJKM` v1 `.kjkmod` archive mounted directly with zero extraction (PR 4.4).
+    KjkMod,
 }
 
 impl LayerKind {
@@ -42,6 +44,7 @@ impl LayerKind {
             LayerKind::MovieDuels => "movie_duels",
             LayerKind::ModFolder => "mod_folder",
             LayerKind::TslPatch => "tsl_patch",
+            LayerKind::KjkMod => "kjkmod",
         }
     }
 
@@ -54,6 +57,7 @@ impl LayerKind {
             "movie_duels" | "movie-duels" | "movieduels" => Ok(LayerKind::MovieDuels),
             "mod_folder" | "mod-folder" | "modfolder" => Ok(LayerKind::ModFolder),
             "tsl_patch" | "tsl-patch" | "tslpatch" | "tslpatcher" => Ok(LayerKind::TslPatch),
+            "kjkmod" | "kjk_mod" | "kjk-mod" => Ok(LayerKind::KjkMod),
             other => Err(format!("unknown layer kind: {other:?}")),
         }
     }
@@ -92,6 +96,7 @@ pub struct PowerShape {
 /// style's number. `player`, `templates` and `tags` name the characters who
 /// take it, as a row of `data/duel_stances.toml` does. The `record` crate
 /// reads these files.
+/// A lightsaber style declared by a mod (`styles/*.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SaberStyle {
     pub id: String,
@@ -103,47 +108,19 @@ pub struct SaberStyle {
     pub player: bool,
     pub templates: Vec<String>,
     pub tags: Vec<String>,
+    /// Optional `feat.2da` labels (rank 1..=3) that unlock this style directly
+    /// as a selectable melee feat line (works with or without Movie Duels).
+    pub unlock_feats: Vec<String>,
+    /// Optional HUD display name override.
+    pub display_name: Option<String>,
+    /// Optional HUD badge RGB color override (0..=255 per channel).
+    pub hud_color: Option<[u8; 3]>,
     /// The id of the mod that declares it.
     pub by: String,
     /// The position of that mod in the profile's load order. It orders the
     /// style among the mods' hooks (`sim::hooks::HookKey::mod_index`).
     pub load_index: u32,
 }
-
-impl SaberStyle {
-    /// The style as a row: the ID, the base style, the skeleton, the three
-    /// multipliers (damage, swing time, block cost), whether a player's
-    /// character takes it, its templates, its tags, and the declaring mod
-    /// with its position in the load order.
-    pub fn row(&self) -> StyleRow {
-        (
-            self.id.clone(),
-            self.base.clone(),
-            self.skeleton.clone(),
-            [
-                self.damage_permille,
-                self.swing_time_permille,
-                self.block_cost_permille,
-            ],
-            self.player,
-            self.templates.clone(),
-            self.tags.clone(),
-            (self.by.clone(), self.load_index),
-        )
-    }
-}
-
-/// A lightsaber style as a row (`SaberStyle::row`).
-pub type StyleRow = (
-    String,
-    String,
-    String,
-    [u32; 3],
-    bool,
-    Vec<String>,
-    Vec<String>,
-    (String, u32),
-);
 
 /// Serializable mod-staging profile (`profiles/<name>.toml`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -343,7 +320,11 @@ fn parse_layer(index: usize, tbl: &Table) -> Result<ProfileLayer, String> {
         }
     };
 
-    if matches!(kind, LayerKind::ModFolder | LayerKind::TslPatch) && path.is_none() {
+    if matches!(
+        kind,
+        LayerKind::ModFolder | LayerKind::TslPatch | LayerKind::KjkMod
+    ) && path.is_none()
+    {
         return Err(format!(
             "profile layer {name:?} with kind `{}` requires a `path`",
             kind.as_str()
@@ -572,6 +553,16 @@ pub struct MountedLayer {
     pub path: PathBuf,
     pub namespace: Option<String>,
     pub materialized_path: Option<PathBuf>,
+    /// Directly mounted `KJKM` v1 archive for [`LayerKind::KjkMod`] (zero disk extraction).
+    pub archive: Option<Arc<crate::kjkm::KjkmArchive>>,
+}
+
+/// One mod layer of a [`ProfileMount`]: a folder of loose files, or a
+/// packed mod.
+#[derive(Clone, Copy, Debug)]
+pub enum MountedMod<'a> {
+    Folder(&'a Path),
+    Archive(&'a Arc<crate::kjkm::KjkmArchive>),
 }
 
 /// Scoped virtual mount state for a [`Profile`].
@@ -598,6 +589,25 @@ impl ProfileMount {
         install_root: &Path,
         clean_manifest: Option<&CleanManifest>,
     ) -> io::Result<Self> {
+        Self::stage_opened(
+            profile,
+            base_dir,
+            install_root,
+            clean_manifest,
+            &BTreeMap::new(),
+        )
+    }
+
+    /// Like [`Self::stage`], mounting the packed mods in `opened`, by their
+    /// file's path, as they are. A packed mod that is not in `opened` is
+    /// opened here.
+    pub fn stage_opened(
+        profile: Profile,
+        base_dir: Option<&Path>,
+        install_root: &Path,
+        clean_manifest: Option<&CleanManifest>,
+        opened: &BTreeMap<PathBuf, Arc<crate::kjkm::KjkmArchive>>,
+    ) -> io::Result<Self> {
         if !install_root.is_dir() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
@@ -612,6 +622,7 @@ impl ProfileMount {
             if !layer.enabled {
                 continue;
             }
+            let mut archive = None;
             let resolved = match layer.kind {
                 LayerKind::Install | LayerKind::Override | LayerKind::Workshop => {
                     install_root.to_path_buf()
@@ -641,6 +652,29 @@ impl ProfileMount {
                     }
                     path
                 }
+                LayerKind::KjkMod => {
+                    let raw = layer.path.as_ref().ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            format!("kjkmod layer {:?} missing path", layer.name),
+                        )
+                    })?;
+                    let path = resolve_layer_path(base_dir, raw);
+                    archive = Some(match opened.get(&path) {
+                        Some(kept) => Arc::clone(kept),
+                        None => Arc::new(crate::kjkm::KjkmArchive::open(&path).map_err(|err| {
+                            io::Error::new(
+                                io::ErrorKind::InvalidData,
+                                format!(
+                                    "opening kjkmod layer {:?} ({}): {err}",
+                                    layer.name,
+                                    path.display()
+                                ),
+                            )
+                        })?),
+                    });
+                    path
+                }
                 LayerKind::MovieDuels => match &layer.path {
                     Some(raw) => resolve_layer_path(base_dir, raw),
                     None => install_root.to_path_buf(),
@@ -652,6 +686,7 @@ impl ProfileMount {
                 path: resolved,
                 namespace: layer.namespace.clone(),
                 materialized_path: None,
+                archive,
             });
         }
 
@@ -661,6 +696,15 @@ impl ProfileMount {
             active_layers,
             materialized_overlays: Vec::new(),
             purity,
+        })
+    }
+
+    /// Returns enabled direct-mounted `KJKM` v1 archive layers `(name, archive)` in ascending precedence.
+    pub fn kjkm_archives(&self) -> impl Iterator<Item = (&str, &Arc<crate::kjkm::KjkmArchive>)> {
+        self.active_layers.iter().filter_map(|layer| {
+            (layer.kind == LayerKind::KjkMod)
+                .then(|| layer.archive.as_ref().map(|a| (layer.name.as_str(), a)))
+                .flatten()
         })
     }
 
@@ -741,6 +785,26 @@ impl ProfileMount {
         self.materialized_overlays.push((name, path));
     }
 
+    /// Every mod layer in ascending profile precedence: `ModFolder` layers,
+    /// materialized `TslPatch` layers and packed mods (`KjkMod`).
+    pub fn mod_layers(&self) -> impl Iterator<Item = (&str, MountedMod<'_>)> {
+        self.active_layers.iter().filter_map(|layer| {
+            let name = layer.name.as_str();
+            match layer.kind {
+                LayerKind::ModFolder => Some((name, MountedMod::Folder(layer.path.as_path()))),
+                LayerKind::TslPatch => layer
+                    .materialized_path
+                    .as_deref()
+                    .map(|path| (name, MountedMod::Folder(path))),
+                LayerKind::KjkMod => layer
+                    .archive
+                    .as_ref()
+                    .map(|archive| (name, MountedMod::Archive(archive))),
+                _ => None,
+            }
+        })
+    }
+
     /// Returns all active virtual overlay directories (`ModFolder` layers and
     /// materialized `TslPatch` layers) in ascending profile precedence.
     pub fn overlay_dirs(&self) -> impl Iterator<Item = (&str, &Path)> {
@@ -757,8 +821,8 @@ impl ProfileMount {
     }
 
     /// Deterministic BLAKE3 digest of all active virtual world overlays (`override`
-    /// / `workshop` toggles, enabled `ModFolder` files, and materialized virtual overlays
-    /// in ascending precedence).
+    /// / `workshop` toggles, enabled `ModFolder` files, materialized virtual overlays
+    /// and packed mods, together in ascending precedence).
     ///
     /// Returns `Ok(None)` when the profile is equivalent to an unprofiled stock mount
     /// (`uses_override() && uses_workshop() && no overlay_dirs`), so stock-equivalent
@@ -775,36 +839,513 @@ impl ProfileMount {
     ) -> io::Result<Option<[u8; 32]>> {
         let uses_override = self.profile.uses_override();
         let uses_workshop = self.profile.uses_workshop();
-        let overlay_dirs: Vec<(&str, &Path)> = self.overlay_dirs().collect();
-        if uses_override && uses_workshop && overlay_dirs.is_empty() {
+        let mod_layers: Vec<(&str, MountedMod<'_>)> = self.mod_layers().collect();
+        if uses_override && uses_workshop && mod_layers.is_empty() {
             return Ok(None);
         }
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(b"kjk-profile-world-v1\0");
         hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
-        for (idx, (_, dir)) in overlay_dirs.iter().enumerate() {
-            hasher.update(b"layer\0");
-            hasher.update(&(idx as u32).to_le_bytes());
-            let owned_index;
-            let index = if let Some(cached) = built.get(*dir) {
-                cached.as_ref()
-            } else {
-                owned_index = DirIndex::build(dir)?;
-                &owned_index
-            };
-            for (rel, disk_path) in index.iter() {
-                if let Some(name) = rel.rsplit('/').next()
-                    && crate::system_file(name)
-                {
-                    continue;
+        // The layers in the profile's load order. Each kind counts its own
+        // layers, so a profile of only folders or only packed mods hashes
+        // the same bytes as when folders and packed mods were hashed in two
+        // separate passes.
+        let (mut folders, mut archives) = (0u32, 0u32);
+        for (_, layer) in &mod_layers {
+            match layer {
+                MountedMod::Folder(dir) => {
+                    hasher.update(b"layer\0");
+                    hasher.update(&folders.to_le_bytes());
+                    folders += 1;
+                    let owned_index;
+                    let index = if let Some(cached) = built.get(*dir) {
+                        cached.as_ref()
+                    } else {
+                        owned_index = DirIndex::of_mod_folder(dir)?;
+                        &owned_index
+                    };
+                    // A cached index may come from a plain walk, so the files
+                    // that are not part of the mod are left out here too.
+                    for (rel, disk_path) in index.iter() {
+                        if crate::not_part_of_mod(rel) {
+                            continue;
+                        }
+                        hasher.update(&(rel.len() as u64).to_le_bytes());
+                        hasher.update(rel.as_bytes());
+                        hasher.update(&blake3_file(disk_path)?);
+                    }
                 }
-                hasher.update(&(rel.len() as u64).to_le_bytes());
-                hasher.update(rel.as_bytes());
-                hasher.update(&blake3_file(disk_path)?);
+                MountedMod::Archive(archive) => {
+                    hasher.update(b"kjkmod\0");
+                    hasher.update(&archives.to_le_bytes());
+                    archives += 1;
+                    hasher.update(&archive.mod_digest());
+                }
             }
         }
         Ok(Some(*hasher.finalize().as_bytes()))
+    }
+
+    /// Simulation-only BLAKE3 digest of all active virtual world overlays,
+    /// using conservative additive TXI checks when no install stock lookup is
+    /// provided. Prefer [`Self::sim_content_digest_with_stock`] when an install
+    /// is open.
+    pub fn sim_content_digest_with(
+        &self,
+        built: &BTreeMap<PathBuf, Arc<DirIndex>>,
+    ) -> io::Result<(Option<[u8; 32]>, OverlayTxiImpact)> {
+        self.sim_content_digest_with_stock(built, None)
+    }
+
+    /// Simulation-only BLAKE3 digest of all active virtual world overlays:
+    /// - Loose sim-affecting files in `override/` and mod root are hashed
+    ///   last-wins by `(resref, restype)`.
+    /// - Single-copy module archives (`modules/*.rim`, `modules/*_s.rim`) are
+    ///   hashed last-wins by relative path.
+    /// - Stacked module archives (`modules/*.mod`, `modules/*_dlg.erf`, and
+    ///   other non-`.rim` sim module files) plus `lips/*.mod` archives whose
+    ///   ERF resource table contains any sim-affecting `ResType` are hashed in
+    ///   load order across every overlay copy.
+    /// - Texture `.txi`/`.tpc` stems are hashed as `(stem, effective_additive)`
+    ///   only when their effective additive flag differs from `stock` (or
+    ///   conservatively when `stock` is `None`).
+    ///
+    /// Returns `Ok((None, impact))` when the profile uses stock
+    /// `override`/`workshop` toggles and contributes zero sim-affecting overlay
+    /// resources and zero additive-TXI diffs against stock.
+    pub fn sim_content_digest_with_stock(
+        &self,
+        built: &BTreeMap<PathBuf, Arc<DirIndex>>,
+        stock: Option<&crate::resolver::StockTxiLookup>,
+    ) -> io::Result<(Option<[u8; 32]>, OverlayTxiImpact)> {
+        let uses_override = self.profile.uses_override();
+        let uses_workshop = self.profile.uses_workshop();
+        // Folders and packed mods in load order, each file by `sim_entry`.
+        let mut collected = CollectedSimOverlays::default();
+        for (_, layer) in self.mod_layers() {
+            match layer {
+                MountedMod::Folder(dir) => {
+                    let owned_index;
+                    let index = if let Some(cached) = built.get(dir) {
+                        cached.as_ref()
+                    } else {
+                        owned_index = DirIndex::of_mod_folder(dir)?;
+                        &owned_index
+                    };
+                    collect_sim_overlay_files(
+                        self.profile.game,
+                        folder_rows(index),
+                        &mut collected,
+                    )?;
+                }
+                MountedMod::Archive(archive) => {
+                    collect_sim_overlay_files(
+                        self.profile.game,
+                        archive_rows(archive),
+                        &mut collected,
+                    )?;
+                }
+            }
+        }
+
+        let diffs =
+            crate::resolver::diff_additive_txi(&collected.txi_flags, &collected.tpc_flags, stock);
+        let impact = OverlayTxiImpact {
+            txi_flags: collected.txi_flags,
+            tpc_flags: collected.tpc_flags,
+            diffs,
+        };
+
+        if uses_override
+            && uses_workshop
+            && collected.resolved_override.is_empty()
+            && collected.resolved_rim_modules.is_empty()
+            && collected.stacked_modules.is_empty()
+            && impact.diffs.is_empty()
+        {
+            return Ok((None, impact));
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-profile-sim-world-v3\0");
+        hasher.update(&[u8::from(uses_override), u8::from(uses_workshop)]);
+        hasher.update(b"override\0");
+        for ((resref, restype), file) in &collected.resolved_override {
+            hasher.update(&(resref.len() as u64).to_le_bytes());
+            hasher.update(resref.as_bytes());
+            hasher.update(&restype.0.to_le_bytes());
+            hasher.update(&file.digest()?);
+        }
+        hasher.update(b"rim_modules\0");
+        for (rel, file) in &collected.resolved_rim_modules {
+            hasher.update(&(rel.len() as u64).to_le_bytes());
+            hasher.update(rel.as_bytes());
+            hasher.update(&file.digest()?);
+        }
+        hasher.update(b"stacked_modules\0");
+        for (rel, files) in &collected.stacked_modules {
+            hasher.update(&(rel.len() as u64).to_le_bytes());
+            hasher.update(rel.as_bytes());
+            hasher.update(&(files.len() as u64).to_le_bytes());
+            for file in files {
+                hasher.update(&file.digest()?);
+            }
+        }
+        hasher.update(b"additive_txi\0");
+        for (stem, &effective) in &impact.diffs {
+            hasher.update(&(stem.len() as u64).to_le_bytes());
+            hasher.update(stem.as_bytes());
+            hasher.update(&[u8::from(effective)]);
+        }
+        Ok((Some(*hasher.finalize().as_bytes()), impact))
+    }
+}
+
+/// Winning loose `.txi` and embedded `.tpc` additive flags collected across
+/// active virtual profile overlays, together with the `(stem, effective_additive)`
+/// diffs against the stock layers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OverlayTxiImpact {
+    pub txi_flags: BTreeMap<String, bool>,
+    pub tpc_flags: BTreeMap<String, bool>,
+    pub diffs: BTreeMap<String, bool>,
+}
+
+#[derive(Default)]
+struct CollectedSimOverlays {
+    resolved_override: BTreeMap<(String, fmt_odyssey::ResType), SimFile>,
+    resolved_rim_modules: BTreeMap<String, SimFile>,
+    stacked_modules: BTreeMap<String, Vec<SimFile>>,
+    txi_flags: BTreeMap<String, bool>,
+    tpc_flags: BTreeMap<String, bool>,
+}
+
+impl CollectedSimOverlays {
+    /// Whether any file was collected that changes the simulation, and the
+    /// texture files whose additive blending differs from `stock`.
+    fn impact(
+        &self,
+        stock: Option<&crate::resolver::StockTxiLookup>,
+    ) -> (bool, BTreeMap<String, bool>) {
+        let diffs = crate::resolver::diff_additive_txi(&self.txi_flags, &self.tpc_flags, stock);
+        let has_sim = !self.resolved_override.is_empty()
+            || !self.resolved_rim_modules.is_empty()
+            || !self.stacked_modules.is_empty()
+            || !diffs.is_empty();
+        (has_sim, diffs)
+    }
+}
+
+/// A file of a mod that can change the simulation, on disk in a mod folder
+/// or as an entry of a packed mod.
+#[derive(Clone, Debug)]
+enum SimFile {
+    Disk(PathBuf),
+    Entry(Arc<crate::kjkm::KjkmArchive>, String),
+}
+
+impl SimFile {
+    /// The BLAKE3 hash of the file's bytes. A packed entry's hash is the one
+    /// its archive records, which is the hash of the same bytes, so a file
+    /// hashes the same in a folder and in an archive.
+    fn digest(&self) -> io::Result<[u8; 32]> {
+        match self {
+            SimFile::Disk(path) => blake3_file(path),
+            SimFile::Entry(archive, path) => archive
+                .entry(path)
+                .map(|entry| entry.file_blake3)
+                .ok_or_else(|| io::Error::other(format!("{path} is not in the archive"))),
+        }
+    }
+
+    /// The bytes of a packed entry, at most the archive's limit for one
+    /// entry.
+    fn entry_bytes(archive: &crate::kjkm::KjkmArchive, path: &str) -> io::Result<Vec<u8>> {
+        archive
+            .read_entry_bounded(path, crate::kjkm::MAX_ENTRY_UNCOMPRESSED as u64)
+            .map_err(|error| io::Error::other(format!("{path}: {error:?}")))
+    }
+
+    /// Whether the texture file sets `blending additive`.
+    fn sets_additive_blending(
+        &self,
+        restype: fmt_odyssey::ResType,
+        size: u64,
+        modified: Option<u128>,
+    ) -> io::Result<bool> {
+        match self {
+            SimFile::Disk(path) => {
+                crate::resolver::cached_path_sets_additive_blending(restype, path, size, modified)
+            }
+            SimFile::Entry(archive, path) => Ok(fmt_odyssey::texture::file_sets_additive_blending(
+                restype,
+                &Self::entry_bytes(archive, path)?,
+            )),
+        }
+    }
+
+    /// Whether the lips archive holds a resource of a simulation type, or
+    /// cannot be read cleanly.
+    fn lips_have_sim_resources(&self) -> bool {
+        match self {
+            SimFile::Disk(path) => erf_has_sim_resources(path),
+            SimFile::Entry(archive, path) => Self::entry_bytes(archive, path)
+                .map_or(true, |bytes| erf_bytes_have_sim_resources(&bytes)),
+        }
+    }
+}
+
+/// One file of a mod layer for [`collect_sim_overlay_files`]: its path
+/// inside the mod, the file, its size and its modification time when known.
+type SimRow<'a> = (&'a str, SimFile, u64, Option<u128>);
+
+fn folder_rows(index: &DirIndex) -> impl Iterator<Item = SimRow<'_>> {
+    index
+        .iter_with_meta()
+        .map(|(rel, path, size, modified)| (rel, SimFile::Disk(path.to_path_buf()), size, modified))
+}
+
+fn archive_rows(archive: &Arc<crate::kjkm::KjkmArchive>) -> impl Iterator<Item = SimRow<'_>> {
+    archive.entries().iter().map(|entry| {
+        (
+            entry.path.as_str(),
+            SimFile::Entry(archive.clone(), entry.path.clone()),
+            u64::from(entry.uncompressed_len),
+            None,
+        )
+    })
+}
+
+/// Checks whether a single mod or materialized overlay directory contains any
+/// simulation-affecting resource files (in mod root, `override/`, `modules/`,
+/// or `lips/*.mod` with sim-affecting entries) or any `.txi`/`.tpc` texture
+/// setting `blending additive` (conservatively, with no install stock lookup).
+pub fn dir_sim_file_impact(game: Game, dir: &Path) -> io::Result<(bool, BTreeMap<String, bool>)> {
+    dir_sim_file_impact_with_stock(game, dir, None, None)
+}
+
+/// Like [`dir_sim_file_impact`], reusing `cached_index` when already built and
+/// comparing `.txi`/`.tpc` additive flags against `stock` when an install is open.
+pub fn dir_sim_file_impact_with_stock(
+    game: Game,
+    dir: &Path,
+    cached_index: Option<&DirIndex>,
+    stock: Option<&crate::resolver::StockTxiLookup>,
+) -> io::Result<(bool, BTreeMap<String, bool>)> {
+    if !dir.is_dir() {
+        return Ok((false, BTreeMap::new()));
+    }
+    let owned_index;
+    let index = match cached_index {
+        Some(idx) => idx,
+        None => {
+            owned_index = DirIndex::of_mod_folder(dir)?;
+            &owned_index
+        }
+    };
+    let mut collected = CollectedSimOverlays::default();
+    collect_sim_overlay_files(game, folder_rows(index), &mut collected)?;
+    Ok(collected.impact(stock))
+}
+
+/// Like [`dir_sim_file_impact_with_stock`] for a packed mod. It counts the
+/// same files as for the mod's folder.
+pub fn archive_sim_file_impact_with_stock(
+    game: Game,
+    archive: &Arc<crate::kjkm::KjkmArchive>,
+    stock: Option<&crate::resolver::StockTxiLookup>,
+) -> io::Result<(bool, BTreeMap<String, bool>)> {
+    let mut collected = CollectedSimOverlays::default();
+    collect_sim_overlay_files(game, archive_rows(archive), &mut collected)?;
+    Ok(collected.impact(stock))
+}
+
+/// Returns whether `dir` contains any `.txi` or `.tpc` files in `override/` or
+/// the mod root (checked by file name only, without reading any file contents).
+pub fn dir_has_txi_or_tpc(game: Game, dir: &Path) -> io::Result<bool> {
+    if !dir.is_dir() {
+        return Ok(false);
+    }
+    let index = DirIndex::of_mod_folder(dir)?;
+    for (rel, _) in index.iter() {
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        let in_scope = if let Some(rest) = rel.strip_prefix("override/") {
+            crate::resolver::read_from_override(game, rest)
+        } else {
+            !rel.contains('/') && rel != "dialog.tlk" && crate::resolver::resource_file(rel)
+        };
+        if !in_scope {
+            continue;
+        }
+        if let Some((_, ext)) = name.rsplit_once('.')
+            && let Some(rt) = fmt_odyssey::ResType::from_extension(ext)
+            && matches!(rt, fmt_odyssey::ResType::TXI | fmt_odyssey::ResType::TPC)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Maximum ERF header + key/resource table size inspected before falling back
+/// to treating an archive as sim-affecting (64 MiB).
+const MAX_ERF_TABLE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Inspects only the ERF header and key/resource tables of a `lips/*.mod`
+/// archive, returning `true` if any entry has a sim-affecting `ResType` or if
+/// the archive cannot be parsed cleanly (default-strict).
+pub fn erf_has_sim_resources(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return true;
+    };
+    let mut header = [0u8; fmt_odyssey::erf::HEADER_LEN];
+    if file.read_exact(&mut header).is_err() {
+        return true;
+    }
+    let Ok(table_end) = fmt_odyssey::erf::Erf::table_end(&header) else {
+        return true;
+    };
+    if table_end > MAX_ERF_TABLE_BYTES {
+        return true;
+    }
+    let mut buf = vec![0u8; table_end];
+    buf[..fmt_odyssey::erf::HEADER_LEN].copy_from_slice(&header);
+    if table_end > fmt_odyssey::erf::HEADER_LEN
+        && file
+            .read_exact(&mut buf[fmt_odyssey::erf::HEADER_LEN..])
+            .is_err()
+    {
+        return true;
+    }
+    erf_bytes_have_sim_resources(&buf)
+}
+
+/// Like [`erf_has_sim_resources`] for the bytes of a `lips/*.mod` archive.
+fn erf_bytes_have_sim_resources(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.get(..fmt_odyssey::erf::HEADER_LEN) else {
+        return true;
+    };
+    let Ok(table_end) = fmt_odyssey::erf::Erf::table_end(header) else {
+        return true;
+    };
+    let Some(table) = bytes.get(..table_end) else {
+        return true;
+    };
+    let Ok(erf) = fmt_odyssey::erf::Erf::parse(table) else {
+        return true;
+    };
+    erf.entries
+        .iter()
+        .any(|entry| fmt_odyssey::is_sim_restype(entry.restype))
+}
+
+/// Collects the files of one mod layer that change the simulation, by
+/// [`crate::sim_entry`], into `out`. A mod folder and a packed mod give the
+/// same rows for the same files.
+fn collect_sim_overlay_files<'a>(
+    game: Game,
+    rows: impl Iterator<Item = SimRow<'a>>,
+    out: &mut CollectedSimOverlays,
+) -> io::Result<()> {
+    use crate::SimEntry;
+    // Within a single overlay's `override/`, top-level files beat subfolders
+    // and alphabetical first wins, matching `Resolver::folder`. Mod-root files
+    // sit above `override/` within the same overlay (`Resolver::base_with_options`).
+    let mut override_entries: Vec<(&str, fmt_odyssey::ResType, SimFile, u64, Option<u128>)> =
+        Vec::new();
+    let mut root_entries: Vec<(&str, fmt_odyssey::ResType, SimFile, u64, Option<u128>)> =
+        Vec::new();
+
+    for (rel, file, size, modified) in rows {
+        match crate::sim_entry(game, rel) {
+            Some(SimEntry::Override(restype)) => {
+                let rest = &rel["override/".len()..];
+                override_entries.push((rest, restype, file, size, modified));
+            }
+            Some(SimEntry::Root(restype)) => {
+                root_entries.push((rel, restype, file, size, modified))
+            }
+            // `Resolver::with_module` picks one `.rim` / `_s.rim` copy (last overlay wins).
+            Some(SimEntry::SingleModule) => {
+                out.resolved_rim_modules.insert(rel.to_string(), file);
+            }
+            // `modules/*.mod` and `modules/*_dlg.erf` stack across overlays in load order.
+            Some(SimEntry::StackedModule) => {
+                out.stacked_modules
+                    .entry(rel.to_string())
+                    .or_default()
+                    .push(file);
+            }
+            Some(SimEntry::Lips) if file.lips_have_sim_resources() => {
+                out.stacked_modules
+                    .entry(rel.to_string())
+                    .or_default()
+                    .push(file);
+            }
+            // The record readers hash their own data.
+            Some(SimEntry::Lips | SimEntry::ModData) | None => {}
+        }
+    }
+
+    override_entries.sort_by_key(|(rest, ..)| (rest.contains('/'), *rest));
+    for entries in [override_entries, root_entries] {
+        let mut layer = LayerSimSlot::default();
+        for (rel, restype, file, size, modified) in entries {
+            let name = rel.rsplit('/').next().unwrap_or(rel);
+            let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+            layer.record(stem, restype, file, size, modified)?;
+        }
+        layer.merge_into(out);
+    }
+    Ok(())
+}
+
+#[derive(Default)]
+struct LayerSimSlot {
+    resolved_override: BTreeMap<(String, fmt_odyssey::ResType), SimFile>,
+    txi_flags: BTreeMap<String, bool>,
+    tpc_flags: BTreeMap<String, bool>,
+}
+
+impl LayerSimSlot {
+    fn record(
+        &mut self,
+        stem: &str,
+        restype: fmt_odyssey::ResType,
+        file: SimFile,
+        size: u64,
+        modified: Option<u128>,
+    ) -> io::Result<()> {
+        if matches!(
+            restype,
+            fmt_odyssey::ResType::TXI | fmt_odyssey::ResType::TPC
+        ) {
+            let stem_lower = stem.to_ascii_lowercase();
+            let target = match restype {
+                fmt_odyssey::ResType::TXI => &mut self.txi_flags,
+                fmt_odyssey::ResType::TPC => &mut self.tpc_flags,
+                _ => unreachable!(),
+            };
+            if target.contains_key(&stem_lower) {
+                return Ok(());
+            }
+            let additive = file.sets_additive_blending(restype, size, modified)?;
+            target.insert(stem_lower, additive);
+            return Ok(());
+        }
+        if fmt_odyssey::is_sim_restype(restype) {
+            self.resolved_override
+                .entry((stem.to_ascii_lowercase(), restype))
+                .or_insert(file);
+        }
+        Ok(())
+    }
+
+    fn merge_into(self, out: &mut CollectedSimOverlays) {
+        out.resolved_override.extend(self.resolved_override);
+        out.txi_flags.extend(self.txi_flags);
+        out.tpc_flags.extend(self.tpc_flags);
     }
 }
 
@@ -813,20 +1354,104 @@ impl ProfileMount {
 /// in place changes it, and reading it opens no file. A folder reached
 /// through a link is not entered.
 pub fn folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    stamp_folders(folders, |_| false, false)
+}
+
+/// The content-hash stamp of mod folders (`installs::OPENED` cache). Each
+/// file's BLAKE3 content hash is cached in memory by `(path, size, mtime)`
+/// once its modification time is past the filesystem's racy window, so
+/// unchanged files are not re-read while a file saved twice in quick
+/// succession still produces a new stamp. It leaves out the files that are
+/// not part of a mod ([`crate::not_part_of_mod`]), so a commit to a mod's
+/// git repository or a change to its kjk Studio project leaves it the same.
+pub fn mod_folders_stamp<'a>(folders: impl IntoIterator<Item = &'a Path>) -> [u8; 32] {
+    stamp_folders(folders, crate::not_part_of_mod, true)
+}
+
+struct CachedModFileHash {
+    size: u64,
+    modified_ns: u128,
+    cached_at: std::time::SystemTime,
+    digest: [u8; 32],
+}
+
+static MOD_FILE_HASH_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, CachedModFileHash>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
+/// Minimum age before a `(size, mtime)` cache hit is trusted without
+/// re-reading the file's bytes, guarding against two quick writes that land
+/// on the same filesystem timestamp tick with equal length.
+const RACY_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn cached_mod_file_digest(path: &Path, meta: &fs::Metadata) -> Option<[u8; 32]> {
+    let size = meta.len();
+    let modified = meta.modified().ok();
+    let modified_ns = modified
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |since| since.as_nanos());
+    let now = std::time::SystemTime::now();
+    if let Some(mtime) = modified
+        && now
+            .duration_since(mtime)
+            .is_ok_and(|age| age >= RACY_WINDOW)
+        && let Ok(cache) = MOD_FILE_HASH_CACHE.lock()
+        && let Some(entry) = cache.get(path)
+        && entry.size == size
+        && entry.modified_ns == modified_ns
+        && entry
+            .cached_at
+            .duration_since(mtime)
+            .is_ok_and(|age| age >= RACY_WINDOW)
+    {
+        return Some(entry.digest);
+    }
+    let digest = blake3_file(path).ok()?;
+    if let Ok(mut cache) = MOD_FILE_HASH_CACHE.lock() {
+        cache.insert(
+            path.to_path_buf(),
+            CachedModFileHash {
+                size,
+                modified_ns,
+                cached_at: std::time::SystemTime::now(),
+                digest,
+            },
+        );
+    }
+    Some(digest)
+}
+
+fn stamp_folders<'a>(
+    folders: impl IntoIterator<Item = &'a Path>,
+    skip: fn(&str) -> bool,
+    hash_contents: bool,
+) -> [u8; 32] {
     let folders: std::collections::BTreeSet<&Path> = folders.into_iter().collect();
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kjk-folders-stamp-v1\n");
+    hasher.update(if hash_contents {
+        b"kjk-mod-folders-stamp-v2\n"
+    } else {
+        b"kjk-folders-stamp-v1\n"
+    });
     for folder in folders {
         hasher.update(folder.as_os_str().as_encoded_bytes());
         hasher.update(b"\n");
-        stamp_folder(&mut hasher, folder);
+        stamp_folder(&mut hasher, folder, folder, skip, hash_contents);
     }
     *hasher.finalize().as_bytes()
 }
 
-/// Adds the path, size and modification time of each file under `dir` to
-/// `hasher`, in name order (`folders_stamp`).
-fn stamp_folder(hasher: &mut blake3::Hasher, dir: &Path) {
+/// Adds each file under `dir`, a folder inside `root`, to `hasher`, in name
+/// order (`folders_stamp` / `mod_folders_stamp`). Leaves out each file and
+/// folder whose path inside `root` `skip` refuses. A folder's path ends with
+/// `/`.
+fn stamp_folder(
+    hasher: &mut blake3::Hasher,
+    root: &Path,
+    dir: &Path,
+    skip: fn(&str) -> bool,
+    hash_contents: bool,
+) {
     let Ok(entries) = fs::read_dir(dir) else {
         hasher.update(b"unreadable\n");
         return;
@@ -837,21 +1462,37 @@ fn stamp_folder(hasher: &mut blake3::Hasher, dir: &Path) {
         let Ok(link) = fs::symlink_metadata(&path) else {
             continue;
         };
+        let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
+        let rel = match link.is_dir() {
+            true => format!("{rel}/"),
+            false => rel.into_owned(),
+        };
+        if skip(&rel) {
+            continue;
+        }
         if link.is_dir() {
-            stamp_folder(hasher, &path);
+            stamp_folder(hasher, root, &path, skip, hash_contents);
             continue;
         }
         let Ok(meta) = fs::metadata(&path) else {
             continue;
         };
-        let modified = meta
-            .modified()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0, |since| since.as_nanos());
         hasher.update(path.as_os_str().as_encoded_bytes());
-        hasher.update(&meta.len().to_le_bytes());
-        hasher.update(&modified.to_le_bytes());
+        if hash_contents {
+            if let Some(digest) = cached_mod_file_digest(&path, &meta) {
+                hasher.update(&digest);
+            } else {
+                hasher.update(b"unreadable-file\n");
+            }
+        } else {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_nanos());
+            hasher.update(&meta.len().to_le_bytes());
+            hasher.update(&modified.to_le_bytes());
+        }
     }
 }
 

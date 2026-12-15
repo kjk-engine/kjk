@@ -16,11 +16,12 @@ use vfs::{DirIndex, Game};
 
 use crate::id::{RecordId, gff_file_type};
 use crate::patch::{
-    FieldOp, FieldValue, RecordPatch, parse_record_file, validate_gff_label, validate_patch_offline,
+    FieldOp, FieldValue, RecordPatch, parse_record_toml, validate_gff_label, validate_patch_offline,
 };
-use crate::scripts::compile_mod_scripts;
+use crate::pkg::{ModSource, ModSources};
+use crate::scripts::compile_mod_scripts_in;
 use crate::solver::SolvedMod;
-use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines, resolve_text_keys};
+use crate::text::{LineNumbers, TalkLine, assign, mod_text_lines_in, resolve_text_keys};
 use fmt_odyssey::text::CodePage;
 
 const MAX_REC_DIR_DEPTH: usize = 32;
@@ -129,6 +130,10 @@ pub struct RecordDB {
     conflicts: Vec<ConflictDiagnostic>,
     /// The talk-table lines the mods add (`text/*.toml`), numbered.
     talk_lines: Vec<TalkLine>,
+    /// Talk-table line numbers referenced via `@mod.key` inside record patches.
+    referenced_talk_strrefs: BTreeSet<u32>,
+    /// Mod IDs that contributed record patches or compiled scripts to this DB.
+    contributing_mods: BTreeSet<String>,
 }
 
 struct PendingTwoDaRef {
@@ -150,6 +155,7 @@ struct TwoDaState {
 struct ProvenanceTracker {
     provenance: BTreeMap<(RecordId, String), FieldOrigin>,
     add_only_list_fields: BTreeSet<(RecordId, String)>,
+    keyed_list_items: BTreeMap<(RecordId, String, String), FieldOrigin>,
     conflicts: Vec<ConflictDiagnostic>,
 }
 
@@ -157,7 +163,9 @@ impl ProvenanceTracker {
     fn delete_key(record: &RecordId) -> &'static str {
         match record {
             RecordId::TwoDa { .. } => "(row)",
-            RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => "(record)",
+            RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } | RecordId::Custom { .. } => {
+                "(record)"
+            }
         }
     }
 
@@ -186,6 +194,7 @@ impl ProvenanceTracker {
                 });
             }
         }
+        self.keyed_list_items.retain(|(r, _, _), _| r != record);
         self.provenance.insert(
             (record.clone(), del_key.to_string()),
             FieldOrigin {
@@ -211,6 +220,48 @@ impl ProvenanceTracker {
                 previous_file: prev.file,
             });
         }
+    }
+
+    fn record_keyed_list_item(
+        &mut self,
+        record: &RecordId,
+        field_lower: &str,
+        item_key: &str,
+        mod_id: &str,
+        file: &str,
+    ) {
+        let key = (
+            record.clone(),
+            field_lower.to_string(),
+            item_key.to_string(),
+        );
+        if let Some(prev) = self.keyed_list_items.get(&key)
+            && prev.mod_id != mod_id
+        {
+            self.conflicts.push(ConflictDiagnostic {
+                record: record.clone(),
+                field: format!("{field_lower}[{item_key}]"),
+                winner_mod: mod_id.to_string(),
+                winner_file: file.to_string(),
+                previous_mod: prev.mod_id.clone(),
+                previous_file: prev.file.clone(),
+            });
+        }
+        self.keyed_list_items.insert(
+            key,
+            FieldOrigin {
+                mod_id: mod_id.to_string(),
+                file: file.to_string(),
+            },
+        );
+    }
+
+    fn clear_keyed_list_item(&mut self, record: &RecordId, field_lower: &str, item_key: &str) {
+        self.keyed_list_items.remove(&(
+            record.clone(),
+            field_lower.to_string(),
+            item_key.to_string(),
+        ));
     }
 
     fn record_field(
@@ -305,53 +356,107 @@ enum GffKey {
 
 impl RecordDB {
     /// Scans `records/*.rec.toml` from `mods` in solved order and builds a
-    /// merged [`RecordDB`]. It also numbers the talk-table lines of the
-    /// mods' text files (`text/*.toml`) after the lines of `base`'s talk
-    /// table, puts their numbers in place of the text keys in the records,
-    /// and compiles the mods' scripts (`.nss`) against `base` with the
-    /// merged tables.
+    /// merged [`RecordDB`]. It numbers talk-table lines of sim-affecting mods
+    /// first (in `sim_mod_indices` order), followed by any text-only mods
+    /// referenced by a sim mod's records, and finally unreferenced client-only
+    /// mods, so inserting or reordering client-only text mods never shifts sim
+    /// strrefs. It then substitutes those numbers for text keys in the records
+    /// and compiles the mods' scripts (`.nss`) against `base` with the merged
+    /// tables.
     pub fn build(
         game: Game,
         index: &DirIndex,
         base: &Resolver,
         mods: &[SolvedMod],
     ) -> Result<Self, RecordError> {
-        let talk_lines = mods_talk_lines(base, mods)?;
-        let numbers = LineNumbers::of(&talk_lines);
-        let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::new();
-        for m in mods {
-            let records_dir = m.root.join("records");
-            if !records_dir.is_dir() {
-                continue;
-            }
-            let files = collect_rec_files(&records_dir, &records_dir)?;
+        let stock = vfs::resolver::StockTxiLookup::from_resolver(base);
+        let sources = ModSources::default();
+        let sim_indices = crate::sim_mod_indices_with_stock(mods, None, Some(&stock), &sources);
+        Self::build_with_sim_indices(game, index, base, mods, &sim_indices, &sources)
+    }
+
+    /// Like [`Self::build`], reusing precomputed `sim_indices` (`(sim_mod_index,
+    /// solved_pos)`) so callers do not rescan mod folders. Each mod is read
+    /// from its source in `sources`, so a packed mod is not opened again.
+    pub fn build_with_sim_indices(
+        game: Game,
+        index: &DirIndex,
+        base: &Resolver,
+        mods: &[SolvedMod],
+        sim_indices: &[(u32, usize)],
+        sources: &ModSources,
+    ) -> Result<Self, RecordError> {
+        let opened: Vec<ModSource> = mods
+            .iter()
+            .map(|m| sources.get(&m.root))
+            .collect::<Result<_, String>>()
+            .map_err(RecordError::Io)?;
+        // Parse record patches first so any text-only mod referenced by a sim
+        // mod's `@mod.key` is numbered alongside the sim mods instead of after
+        // unrelated client-only text mods.
+        let mut parsed_by_mod: Vec<(usize, Vec<RecordPatch>)> = Vec::new();
+        let mut referenced_text_mods: BTreeSet<String> = BTreeSet::new();
+        for (pos, (m, source)) in mods.iter().zip(&opened).enumerate() {
             let mut mod_patches = Vec::new();
-            for (rel, full_path) in files {
-                let display = format!("{}/records/{rel}", m.manifest.id);
-                let mut parsed =
-                    parse_record_file(&full_path, &display).map_err(RecordError::Parse)?;
-                for patch in &mut parsed {
-                    resolve_text_keys(patch, &numbers).map_err(|detail| {
-                        invalid_patch(&m.manifest.id, &patch.source_file, &patch.record, detail)
-                    })?;
+            for (rel, text) in mod_record_files_in(source).map_err(RecordError::Io)? {
+                let display = format!("{}/{rel}", m.manifest.id);
+                let parsed = parse_record_toml(&text, &display).map_err(RecordError::Parse)?;
+                for patch in &parsed {
+                    for (id, _) in crate::text::patch_text_keys(patch) {
+                        referenced_text_mods.insert(id);
+                    }
                 }
-                mod_patches.append(&mut parsed);
+                mod_patches.extend(parsed);
             }
             if !mod_patches.is_empty() {
-                loaded.push((m.manifest.id.clone(), mod_patches));
+                parsed_by_mod.push((pos, mod_patches));
             }
+        }
+
+        let ordered_positions = talk_line_mod_order(mods, sim_indices, &referenced_text_mods);
+        let talk_lines = mods_talk_lines(base, mods, &opened, &ordered_positions)?;
+        let numbers = LineNumbers::of(&talk_lines);
+        let mut loaded: Vec<(String, Vec<RecordPatch>)> = Vec::with_capacity(parsed_by_mod.len());
+        let mut referenced_talk_strrefs = BTreeSet::new();
+        let mut contributing_mods = BTreeSet::new();
+        for (pos, mut mod_patches) in parsed_by_mod {
+            let mod_id = &mods[pos].manifest.id;
+            for patch in &mut mod_patches {
+                for (id, key) in crate::text::patch_text_keys(patch) {
+                    if let Some(strref) = numbers.get(&id, &key) {
+                        referenced_talk_strrefs.insert(strref);
+                    }
+                }
+                resolve_text_keys(patch, &numbers).map_err(|detail| {
+                    invalid_patch(mod_id, &patch.source_file, &patch.record, detail)
+                })?;
+            }
+            contributing_mods.insert(mod_id.clone());
+            loaded.push((mod_id.clone(), mod_patches));
         }
         let mut db = Self::build_from_patches(game, index, base, mods, &loaded)?;
         db.talk_lines = talk_lines;
-        let folders: Vec<(&str, &Path)> = mods
+        db.referenced_talk_strrefs = referenced_talk_strrefs;
+        let folders: Vec<(&str, ModSource)> = mods
             .iter()
-            .map(|m| (m.manifest.id.as_str(), m.root.as_path()))
+            .zip(&opened)
+            .map(|(m, source)| (m.manifest.id.as_str(), source.clone()))
             .collect();
         let merged = match db.global_layer() {
             Some(layer) => base.with_layer(layer),
             None => base.clone(),
         };
-        let compiled = compile_mod_scripts(&merged, game, &folders).map_err(RecordError::Script)?;
+        for (m, source) in mods.iter().zip(&opened) {
+            if !crate::scripts::mod_scripts_in(source, game)
+                .map_err(RecordError::Script)?
+                .is_empty()
+            {
+                contributing_mods.insert(m.manifest.id.clone());
+            }
+        }
+        db.contributing_mods = contributing_mods;
+        let compiled =
+            compile_mod_scripts_in(&merged, game, &folders).map_err(RecordError::Script)?;
         for (resref, bytes) in compiled {
             db.global_resources
                 .insert((resref, ResType::NCS), bytes.into());
@@ -518,7 +623,7 @@ impl RecordDB {
         for (mod_id, patches) in mod_patches {
             for patch in patches {
                 let (key, kind) = match &patch.record {
-                    RecordId::TwoDa { .. } => continue,
+                    RecordId::TwoDa { .. } | RecordId::Custom { .. } => continue,
                     RecordId::OverrideGff { kind, resref, .. } => {
                         (GffKey::Global(*kind, resref.clone()), *kind)
                     }
@@ -582,7 +687,7 @@ impl RecordDB {
                         true,
                         is_add_only_list,
                     );
-                    apply_gff_op(
+                    let touched = apply_gff_op(
                         &mut gff.root,
                         field_key,
                         op,
@@ -593,6 +698,18 @@ impl RecordDB {
                         base,
                         &mut raw_twoda_cache,
                     )?;
+                    for removed_key in touched.removed_keys {
+                        tracker.clear_keyed_list_item(&patch.record, &field_lower, &removed_key);
+                    }
+                    for added_key in touched.added_keys {
+                        tracker.record_keyed_list_item(
+                            &patch.record,
+                            &field_lower,
+                            &added_key,
+                            mod_id,
+                            &patch.source_file,
+                        );
+                    }
                 }
 
                 gffs.insert(key, Some(gff));
@@ -625,6 +742,11 @@ impl RecordDB {
             }
         }
 
+        let contributing_mods: BTreeSet<String> = mod_patches
+            .iter()
+            .filter(|(_, patches)| !patches.is_empty())
+            .map(|(id, _)| id.clone())
+            .collect();
         Ok(Self {
             game,
             solved_mods: solved_mods.to_vec(),
@@ -634,6 +756,8 @@ impl RecordDB {
             provenance: tracker.provenance,
             conflicts: tracker.conflicts,
             talk_lines: Vec::new(),
+            referenced_talk_strrefs: BTreeSet::new(),
+            contributing_mods,
         })
     }
 
@@ -755,15 +879,122 @@ impl RecordDB {
         }
         *hasher.finalize().as_bytes()
     }
+
+    /// Simulation-only BLAKE3 digest for multiplayer join handshakes.
+    ///
+    /// Returns `None` when no records, compiled scripts, or record deletions
+    /// exist (for example a profile with only client-only mods or pure
+    /// `text/`-only mods, whose lines are verified per-module by
+    /// `Announcement::check` if any script reads them). Excludes non-contributing
+    /// client-only mods from the hashed mod list so inserting a client-only mod
+    /// never alters `sim_digest`.
+    pub fn sim_digest(&self) -> Option<[u8; 32]> {
+        if self.global_resources.is_empty()
+            && self.module_resources.is_empty()
+            && self.deleted_records.is_empty()
+        {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-record-db-sim-v2\n");
+        hasher.update(self.game.key().as_bytes());
+        hasher.update(b"\n");
+        for m in &self.solved_mods {
+            if !self.contributing_mods.contains(&m.manifest.id) {
+                continue;
+            }
+            hasher.update(m.manifest.id.as_bytes());
+            hasher.update(b"@");
+            hasher.update(m.manifest.version.as_bytes());
+            hasher.update(b"\n");
+        }
+        hasher.update(b"global\n");
+        for ((resref, restype), bytes) in &self.global_resources {
+            hasher.update(resref.as_bytes());
+            hasher.update(&restype.0.to_le_bytes());
+            hasher.update(&(bytes.len() as u64).to_le_bytes());
+            hasher.update(bytes);
+        }
+        hasher.update(b"modules\n");
+        for (module, resources) in &self.module_resources {
+            hasher.update(module.as_bytes());
+            hasher.update(b"\n");
+            for ((resref, restype), bytes) in resources {
+                hasher.update(resref.as_bytes());
+                hasher.update(&restype.0.to_le_bytes());
+                hasher.update(&(bytes.len() as u64).to_le_bytes());
+                hasher.update(bytes);
+            }
+        }
+        hasher.update(b"deleted\n");
+        for id in &self.deleted_records {
+            hasher.update(id.to_string().as_bytes());
+            hasher.update(b"\n");
+        }
+        let referenced_lines: Vec<&TalkLine> = self
+            .talk_lines
+            .iter()
+            .filter(|line| self.referenced_talk_strrefs.contains(&line.strref))
+            .collect();
+        if !referenced_lines.is_empty() {
+            hasher.update(b"talk\n");
+            for line in referenced_lines {
+                for part in [line.by.as_bytes(), line.key.as_bytes(), &line.text] {
+                    hasher.update(&(part.len() as u64).to_le_bytes());
+                    hasher.update(part);
+                }
+                hasher.update(&line.strref.to_le_bytes());
+            }
+        }
+        Some(*hasher.finalize().as_bytes())
+    }
 }
 
-/// The talk-table lines of the text files of `mods`, in load order, each
-/// mod's by key, numbered after the lines of `base`'s talk table and
-/// written in its code page.
-fn mods_talk_lines(base: &Resolver, mods: &[SolvedMod]) -> Result<Vec<TalkLine>, RecordError> {
+/// Orders mod positions for talk-line numbering: sim-affecting mods first (in
+/// `sim_mod_indices` order), then any text-only mod whose ID is referenced by a
+/// record patch (in solved load order), then all remaining client-only mods (in
+/// solved load order).
+fn talk_line_mod_order(
+    mods: &[SolvedMod],
+    sim_indices: &[(u32, usize)],
+    referenced_text_mods: &BTreeSet<String>,
+) -> Vec<usize> {
+    let mut seen = vec![false; mods.len()];
+    let mut order = Vec::with_capacity(mods.len());
+    for &(_, pos) in sim_indices {
+        if pos < mods.len() && !seen[pos] {
+            seen[pos] = true;
+            order.push(pos);
+        }
+    }
+    for (pos, m) in mods.iter().enumerate() {
+        if !seen[pos] && referenced_text_mods.contains(&m.manifest.id) {
+            seen[pos] = true;
+            order.push(pos);
+        }
+    }
+    for (pos, already) in seen.into_iter().enumerate() {
+        if !already {
+            order.push(pos);
+        }
+    }
+    order
+}
+
+/// The talk-table lines of the text files of `mods`, in `ordered_positions`
+/// order, each mod's by key, numbered after the lines of `base`'s talk table
+/// and written in its code page. `sources` holds each mod's opened source,
+/// at the mod's position.
+fn mods_talk_lines(
+    base: &Resolver,
+    mods: &[SolvedMod],
+    sources: &[ModSource],
+    ordered_positions: &[usize],
+) -> Result<Vec<TalkLine>, RecordError> {
     let mut lines = Vec::new();
-    for m in mods {
-        lines.extend(mod_text_lines(&m.root, &m.manifest.id).map_err(RecordError::Text)?);
+    for &pos in ordered_positions {
+        let by = &mods[pos].manifest.id;
+        lines.extend(mod_text_lines_in(&sources[pos], by).map_err(RecordError::Text)?);
     }
     if lines.is_empty() {
         return Ok(Vec::new());
@@ -796,6 +1027,7 @@ fn layer_from_parts(
                     offset: 0,
                     size: bytes.len() as u64,
                     held: Some(bytes.clone()),
+                    kjkm: None,
                 },
             );
         }
@@ -806,6 +1038,19 @@ fn layer_from_parts(
         resources,
         hidden,
     })
+}
+
+/// The text of every `records/**/*.rec.toml` file of the mod at `mod_root`,
+/// a mod folder or a packed mod, with its path inside the mod, in path
+/// order.
+pub fn mod_record_files(mod_root: &Path) -> Result<Vec<(String, String)>, String> {
+    mod_record_files_in(&ModSource::open(mod_root)?)
+}
+
+/// The record files of a mod, read from its opened `source`, as
+/// [`mod_record_files`] says.
+pub fn mod_record_files_in(source: &ModSource) -> Result<Vec<(String, String)>, String> {
+    source.texts("records", ".rec.toml", true)
 }
 
 /// Recursively collects `*.rec.toml` files under `dir`, returning `(rel_path, full_path)`
@@ -879,15 +1124,10 @@ pub fn scan_static_conflicts(
     let mut tracker = ProvenanceTracker::default();
 
     for m in solved_mods {
-        let records_dir = m.root.join("records");
-        if !records_dir.is_dir() {
-            continue;
-        }
-        let files = collect_rec_files(&records_dir, &records_dir).map_err(|e| e.to_string())?;
-        for (rel, full_path) in files {
+        for (rel, text) in mod_record_files(&m.root)? {
             file_count += 1;
-            let display = format!("{}/records/{rel}", m.manifest.id);
-            let patches = parse_record_file(&full_path, &display)?;
+            let display = format!("{}/{rel}", m.manifest.id);
+            let patches = parse_record_toml(&text, &display)?;
             for patch in patches {
                 patch_count += 1;
                 if patch.record.game() != expected_game {
@@ -1229,6 +1469,30 @@ fn load_raw_gff(
     }
 }
 
+#[derive(Default)]
+struct KeyedListChanges {
+    added_keys: Vec<String>,
+    removed_keys: Vec<String>,
+}
+
+/// The field that uniquely identifies entries of a struct list (compared
+/// without case), when the list has one. For `global.jrl`'s `Categories` list,
+/// each quest is keyed by its `Tag` (decision D24).
+fn keyed_list_field(record: &RecordId, field_path: &str) -> Option<&'static str> {
+    if matches!(
+        record,
+        RecordId::OverrideGff {
+            kind: ResType::JRL,
+            resref,
+            ..
+        } if resref.eq_ignore_ascii_case("global")
+    ) && field_path.eq_ignore_ascii_case("Categories")
+    {
+        return Some("Tag");
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_gff_op(
     root: &mut GffStruct,
@@ -1240,7 +1504,7 @@ fn apply_gff_op(
     twodas: &BTreeMap<String, TwoDaState>,
     base: &Resolver,
     raw_cache: &mut BTreeMap<String, Option<TwoDa>>,
-) -> Result<(), RecordError> {
+) -> Result<KeyedListChanges, RecordError> {
     if field_path.is_empty() {
         return Err(invalid_patch(mod_id, file, record, "empty field path"));
     }
@@ -1258,7 +1522,7 @@ fn apply_gff_op(
     let Some(target_struct) = navigate_struct(root, parents, create_missing)
         .map_err(|detail| invalid_patch(mod_id, file, record, detail))?
     else {
-        return Ok(());
+        return Ok(KeyedListChanges::default());
     };
 
     match op {
@@ -1266,12 +1530,13 @@ fn apply_gff_op(
             target_struct
                 .fields
                 .retain(|f| !f.label.eq_ignore_ascii_case(leaf.as_bytes()));
-            Ok(())
+            Ok(KeyedListChanges::default())
         }
         FieldOp::Set(val) => {
             let resolved = resolve_field_value(val, mod_id, file, record, twodas, base, raw_cache)?;
             set_struct_field(target_struct, leaf, &resolved)
-                .map_err(|detail| invalid_patch(mod_id, file, record, detail))
+                .map_err(|detail| invalid_patch(mod_id, file, record, detail))?;
+            Ok(KeyedListChanges::default())
         }
         FieldOp::ListMut { add, remove } => {
             let mut resolved_remove = Vec::with_capacity(remove.len());
@@ -1286,8 +1551,15 @@ fn apply_gff_op(
                     item, mod_id, file, record, twodas, base, raw_cache,
                 )?);
             }
-            mutate_struct_list(target_struct, leaf, &resolved_add, &resolved_remove)
-                .map_err(|detail| invalid_patch(mod_id, file, record, detail))
+            let key_field = keyed_list_field(record, field_path);
+            mutate_struct_list(
+                target_struct,
+                leaf,
+                &resolved_add,
+                &resolved_remove,
+                key_field,
+            )
+            .map_err(|detail| invalid_patch(mod_id, file, record, detail))
         }
     }
 }
@@ -1459,7 +1731,7 @@ fn update_existing_gff_value(
             Ok(())
         }
         (GffValue::String(bytes), FieldValue::Str(s)) => {
-            *bytes = s.as_bytes().to_vec();
+            *bytes = fmt_odyssey::code_page_bytes(s);
             Ok(())
         }
         (GffValue::ResRef(bytes), FieldValue::Str(s)) => {
@@ -1467,7 +1739,7 @@ fn update_existing_gff_value(
             Ok(())
         }
         (GffValue::LocString(loc), FieldValue::Str(s)) => {
-            loc.strings = vec![(0, s.as_bytes().to_vec())];
+            loc.strings = vec![(0, fmt_odyssey::code_page_bytes(s))];
             Ok(())
         }
         (GffValue::LocString(loc), FieldValue::Table(map)) => {
@@ -1517,7 +1789,7 @@ fn new_gff_value(val: &FieldValue, label: &str) -> Result<GffValue, String> {
             }
         }
         FieldValue::Float(f) => Ok(GffValue::Float((*f as f32).to_bits())),
-        FieldValue::Str(s) => Ok(GffValue::String(s.as_bytes().to_vec())),
+        FieldValue::Str(s) => Ok(GffValue::String(fmt_odyssey::code_page_bytes(s))),
         FieldValue::Array(items) => {
             let mut structs = Vec::with_capacity(items.len());
             for item in items {
@@ -1588,7 +1860,7 @@ fn table_to_locstring(
         let FieldValue::Str(s) = text_val else {
             return Err(format!("`{label}.text` must be a string"));
         };
-        strings.push((0u32, s.as_bytes().to_vec()));
+        strings.push((0u32, fmt_odyssey::code_page_bytes(s)));
     }
     Ok(LocString { strref, strings })
 }
@@ -1598,7 +1870,8 @@ fn mutate_struct_list(
     label: &str,
     add: &[FieldValue],
     remove: &[FieldValue],
-) -> Result<(), String> {
+    key_field: Option<&str>,
+) -> Result<KeyedListChanges, String> {
     validate_gff_label(label, label)?;
     let pos = target
         .fields
@@ -1619,36 +1892,78 @@ fn mutate_struct_list(
         return Err(format!("field `{label}` is not a GFF list"));
     };
 
+    let mut changes = KeyedListChanges::default();
     for rem in remove {
-        match rem {
-            FieldValue::Table(criteria) => {
-                items.retain(|st| !struct_matches_criteria(st, criteria));
+        items.retain(|st| {
+            let matched = match rem {
+                FieldValue::Table(criteria) => struct_matches_criteria(st, criteria, key_field),
+                scalar => struct_matches_scalar(st, scalar),
+            };
+            if matched
+                && let Some(kf) = key_field
+                && let Some(key) = st.resref(kf)
+            {
+                changes.removed_keys.push(key);
             }
-            scalar => {
-                items.retain(|st| !struct_matches_scalar(st, scalar));
-            }
-        }
+            !matched
+        });
     }
 
     for add_item in add {
         let FieldValue::Table(map) = add_item else {
             return Err(format!("list `{label}` `add` elements must be TOML tables"));
         };
-        items.push(table_to_struct(map)?);
+        let added = table_to_struct(map)?;
+        if let Some(kf) = key_field
+            && let Some(key) = added.resref(kf)
+        {
+            if let Some(first) = items
+                .iter()
+                .position(|st| st.resref(kf).as_deref() == Some(key.as_str()))
+            {
+                items[first] = added;
+                let mut i = first + 1;
+                while i < items.len() {
+                    if items[i].resref(kf).as_deref() == Some(key.as_str()) {
+                        items.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+            } else {
+                items.push(added);
+            }
+            changes.added_keys.push(key);
+        } else {
+            items.push(added);
+        }
     }
 
-    Ok(())
+    Ok(changes)
 }
 
-fn struct_matches_criteria(st: &GffStruct, criteria: &BTreeMap<String, FieldValue>) -> bool {
+fn struct_matches_criteria(
+    st: &GffStruct,
+    criteria: &BTreeMap<String, FieldValue>,
+    key_field: Option<&str>,
+) -> bool {
     if criteria.is_empty() {
         return false;
     }
     criteria.iter().all(|(k, expected)| {
+        let case_insensitive = key_field.is_some_and(|kf| k.eq_ignore_ascii_case(kf));
         st.fields
             .iter()
             .rfind(|f| f.label.eq_ignore_ascii_case(k.as_bytes()))
-            .is_some_and(|f| gff_value_equals(&f.value, expected))
+            .is_some_and(|f| {
+                if case_insensitive && let FieldValue::Str(s) = expected {
+                    f.value
+                        .resref()
+                        .is_some_and(|got| got.eq_ignore_ascii_case(s.trim()))
+                } else {
+                    gff_value_equals(&f.value, expected)
+                }
+            })
     })
 }
 
@@ -1662,11 +1977,11 @@ fn gff_value_equals(val: &GffValue, expected: &FieldValue) -> bool {
         (v, FieldValue::Int(i)) => v.int() == Some(*i),
         (GffValue::Float(bits), FieldValue::Float(f)) => (*f as f32).to_bits() == *bits,
         (GffValue::Double(bits), FieldValue::Float(f)) => f.to_bits() == *bits,
-        (GffValue::String(bytes) | GffValue::ResRef(bytes), FieldValue::Str(s)) => {
-            bytes == s.as_bytes()
-        }
+        (GffValue::String(bytes), FieldValue::Str(s)) => bytes == &fmt_odyssey::code_page_bytes(s),
+        (GffValue::ResRef(bytes), FieldValue::Str(s)) => bytes == s.as_bytes(),
         (GffValue::LocString(loc), FieldValue::Str(s)) => {
-            loc.strings.iter().any(|(_, text)| text == s.as_bytes())
+            let encoded = fmt_odyssey::code_page_bytes(s);
+            loc.strings.iter().any(|(_, text)| text == &encoded)
         }
         _ => false,
     }

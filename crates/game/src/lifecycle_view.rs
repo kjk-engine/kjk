@@ -351,10 +351,12 @@ pub fn picture_probes() -> sim::probe::Checks {
 /// waited for that much longer.
 #[cfg(feature = "probes")]
 fn aged(picture: &mut Picture, seconds: f32) {
+    let delta = std::time::Duration::from_secs_f32(seconds);
     picture.wait = picture.wait.take().map(|wait| PictureWait {
-        since: (wait.since)
-            .checked_sub(std::time::Duration::from_secs_f32(seconds))
-            .unwrap_or(wait.since),
+        since: wait.since.checked_sub(delta).unwrap_or(wait.since),
+        settled_since: wait
+            .settled_since
+            .map(|since| since.checked_sub(delta).unwrap_or(since)),
         ..wait
     });
 }
@@ -719,7 +721,7 @@ fn loading_screen(
             Vec4::ONE
         } else {
             let campaign = ui.as_ref().and_then(|ui| ui.vm.session.campaign);
-            let palette = campaign.map_or(ui::paint::Palette::K1, ui::paint::Palette::of);
+            let palette = campaign.map_or_else(ui::paint::Palette::k1, ui::paint::Palette::of);
             let [r, g, b] = palette.base;
             Vec4::new(r, g, b, 1.0)
         };

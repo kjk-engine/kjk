@@ -1,0 +1,812 @@
+//! PR 4.4 Agent-first `kjk mod` packaging, Ed25519 trust, and automated
+//! verification commands (`keygen`, `pack`, `sign`, `verify`, `test`) with
+//! structured `KJK-*` diagnostic codes and fix hints.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use map_build::copied::{CopiedRoomError, check_dir_copied_stock_rooms};
+use record::pkg::{Compression, KjkmArchive, ModSource};
+use record::trust::{
+    TofuStore, TrustRing, generate_signing_key, hex_encode, read_key_file, sign_kjkm, verify_kjkm,
+    write_key_file,
+};
+use serde_json::{Value, json};
+use vfs::Discovery;
+
+use crate::cli_mod::OutputFormat;
+
+/// Compression CLI selector for `kjk mod pack`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum PackCompression {
+    Store,
+    Deflate,
+    Lz4,
+}
+
+impl From<PackCompression> for Compression {
+    fn from(c: PackCompression) -> Self {
+        match c {
+            PackCompression::Store => Compression::Store,
+            PackCompression::Deflate => Compression::Deflate,
+            PackCompression::Lz4 => Compression::Lz4,
+        }
+    }
+}
+
+fn diag_error(
+    format: OutputFormat,
+    code: &str,
+    message: impl AsRef<str>,
+    hint: &str,
+) -> (ExitCode, String) {
+    let message = message.as_ref();
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "error",
+            "diagnostics": [{
+                "code": code,
+                "severity": "error",
+                "message": message,
+                "hint": hint,
+            }]
+        })
+        .to_string(),
+        OutputFormat::Text => format!("error[{code}]: {message}\n  hint: {hint}"),
+    };
+    (ExitCode::from(2), out)
+}
+
+/// Generates a fresh Ed25519 mod signing keypair (`kjk mod keygen`).
+pub fn exec_keygen(out_path: &Path, format: OutputFormat) -> (ExitCode, String) {
+    let key = match generate_signing_key() {
+        Ok(k) => k,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-P001",
+                err,
+                "Check OS cryptographic RNG availability and retry.",
+            );
+        }
+    };
+    if let Err(err) = write_key_file(out_path, &key) {
+        return diag_error(
+            format,
+            "KJK-P001",
+            err,
+            "Ensure the output directory is writable.",
+        );
+    }
+    let pubkey = hex_encode(key.verifying_key().as_bytes());
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "ok",
+            "key_file": out_path.display().to_string(),
+            "public_key": pubkey,
+        })
+        .to_string(),
+        OutputFormat::Text => format!(
+            "Wrote Ed25519 signing keypair to {}\npublic_key = {pubkey}",
+            out_path.display()
+        ),
+    };
+    (ExitCode::SUCCESS, out)
+}
+
+/// Packs a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (`kjk mod pack`),
+/// optionally signing it with an Ed25519 key in one step.
+pub fn exec_pack(
+    dir: &Path,
+    out_path: Option<&Path>,
+    compression: PackCompression,
+    key_path: Option<&Path>,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let discovery = kjk_game::discover();
+    exec_pack_with_discovery(dir, out_path, compression, key_path, format, &discovery)
+}
+
+/// Like [`exec_pack`], using an explicit [`vfs::Discovery`] to locate the stock
+/// game install when checking `modules/*.mod` files for copied stock room files
+/// (decision D26).
+pub fn exec_pack_with_discovery(
+    dir: &Path,
+    out_path: Option<&Path>,
+    compression: PackCompression,
+    key_path: Option<&Path>,
+    format: OutputFormat,
+    discovery: &Discovery,
+) -> (ExitCode, String) {
+    let manifest_path = dir.join("mod.toml");
+    let manifest = match record::ModManifest::from_file(&manifest_path) {
+        Ok(m) => m,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-M001",
+                err,
+                "Fix mod.toml schema errors (`kjk mod check <dir>`) before packing.",
+            );
+        }
+    };
+    if let Err(err) = record::check_level_files(&manifest, &ModSource::Dir(dir.to_path_buf())) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix level file or capability errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    let mut map_warnings = Vec::new();
+    if let Err(err) = crate::cli_mod::maps_and_cuts_checked(
+        manifest.game,
+        &[(&manifest, dir)],
+        true,
+        discovery,
+        &mut map_warnings,
+    ) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix map recipe or cut reference errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    if let Err(err) = crate::cli_mod::ja_assets_checked(&[(&manifest, dir)], discovery) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Fix Jedi Academy asset, cut digest or sky errors (`kjk mod check <dir>`) before packing.",
+        );
+    }
+    if let Err((code, err, hint)) = check_redistributable_mod_archives(&manifest, dir, discovery) {
+        return diag_error(format, code, err, hint);
+    }
+    if matches!(format, OutputFormat::Text) {
+        eprintln!("{}", pack_limits_text());
+    }
+    let mut bytes = match KjkmArchive::pack_dir(dir, compression.into()) {
+        Ok(b) => b,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-M002",
+                err.to_string(),
+                "Ensure all entry paths are lowercase ASCII without Windows reserved names or symlinks escaping the mod folder.",
+            );
+        }
+    };
+    let mut signed_pubkey: Option<String> = None;
+    if let Some(kp) = key_path {
+        let sk = match read_key_file(kp) {
+            Ok(k) => k,
+            Err(err) => {
+                return diag_error(
+                    format,
+                    "KJK-P002",
+                    err,
+                    "Generate a keypair with `kjk mod keygen --out <key.toml>`.",
+                );
+            }
+        };
+        bytes = match sign_kjkm(&bytes, &sk) {
+            Ok(b) => b,
+            Err(err) => {
+                return diag_error(
+                    format,
+                    "KJK-P002",
+                    err,
+                    "Verify archive integrity before signing.",
+                );
+            }
+        };
+        signed_pubkey = Some(hex_encode(sk.verifying_key().as_bytes()));
+    }
+    let parsed = match KjkmArchive::from_bytes(Arc::from(bytes.as_slice())) {
+        Ok(a) => Arc::new(a),
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-P001",
+                err.to_string(),
+                "Packed archive failed self-verification.",
+            );
+        }
+    };
+    let target: PathBuf = out_path.map(Path::to_path_buf).unwrap_or_else(|| {
+        let parent = dir.parent().unwrap_or_else(|| Path::new("."));
+        parent.join(format!("{}-{}.kjkmod", manifest.id, manifest.version))
+    });
+    if let Some(parent) = target.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(err) = fs::create_dir_all(parent)
+    {
+        return diag_error(
+            format,
+            "KJK-P001",
+            format!("creating {}: {err}", parent.display()),
+            "Ensure the output parent directory is writable.",
+        );
+    }
+    if let Err(err) = fs::write(&target, &bytes) {
+        return diag_error(
+            format,
+            "KJK-P001",
+            format!("writing {}: {err}", target.display()),
+            "Check disk space and permissions for the output path.",
+        );
+    }
+    let digest = hex_encode(&parsed.mod_digest());
+    let affects_sim = record::classify_mod_sim_impact_in(
+        &manifest,
+        &ModSource::Archive(Arc::clone(&parsed)),
+        None,
+        None,
+        None,
+    )
+    .is_sim_affecting();
+    let warnings = pack_sync_warnings(&manifest, &parsed, bytes.len() as u64, affects_sim);
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "ok",
+            "mod_id": manifest.id,
+            "version": manifest.version,
+            "output": target.display().to_string(),
+            "bytes": bytes.len(),
+            "entries": parsed.entries().len(),
+            "mod_digest": digest,
+            "signed_by": signed_pubkey,
+            "redistributable": manifest.redistributable,
+            "limits": {
+                "compressed_bytes": vfs::kjkm::MAX_ARCHIVE_BYTES,
+                "uncompressed_bytes": vfs::kjkm::MAX_TOTAL_UNCOMPRESSED,
+                "entry_bytes": vfs::kjkm::MAX_ENTRY_UNCOMPRESSED,
+                "entries": vfs::kjkm::MAX_ENTRIES,
+                "path_bytes": vfs::kjkm::MAX_PATH_BYTES,
+                "sync_limit_bytes": net::mod_sync::MAX_SYNC_ARCHIVE_BYTES,
+            },
+            "warnings": warnings,
+        })
+        .to_string(),
+        OutputFormat::Text => format!(
+            "Packed {} v{} ({} entries, {} bytes) -> {}\nmod_digest = {digest}{}{}",
+            manifest.id,
+            manifest.version,
+            parsed.entries().len(),
+            bytes.len(),
+            target.display(),
+            signed_pubkey
+                .as_deref()
+                .map_or_else(String::new, |pk| format!("\nsigned_by  = {pk}")),
+            warnings
+                .iter()
+                .map(|warning| format!("\nwarning: {warning}"))
+                .collect::<String>()
+        ),
+    };
+    (ExitCode::SUCCESS, out)
+}
+
+/// Checks that a redistributable KOTOR mod does not contain copied stock room
+/// files (models, walkmeshes or lightmap textures), delegating to the shared
+/// checker in `map_build::copied` (plan section 5.10, decision D26).
+fn check_redistributable_mod_archives(
+    manifest: &record::ModManifest,
+    dir: &Path,
+    discovery: &Discovery,
+) -> Result<(), (&'static str, String, &'static str)> {
+    check_dir_copied_stock_rooms(
+        &manifest.id,
+        manifest.game,
+        manifest.redistributable,
+        dir,
+        discovery,
+    )
+    .map_err(|err| match err {
+        CopiedRoomError::MissingInstall { .. } => (
+            "KJK-M003",
+            err.to_string(),
+            "Install the game (or set its directory environment variable) so `kjk mod pack` can verify `modules/*.mod`, or set `redistributable = false` in mod.toml.",
+        ),
+        CopiedRoomError::Copied(_) => (
+            "KJK-M003",
+            err.to_string(),
+            "Store new maps as recipes in `maps/<module>.toml` instead of copying stock room files, or set `redistributable = false` in mod.toml.",
+        ),
+        CopiedRoomError::InvalidArchive { .. } => (
+            "KJK-M002",
+            err.to_string(),
+            "Fix or rebuild the broken `modules/*.mod` archive.",
+        ),
+        CopiedRoomError::Io(_) => (
+            "KJK-M002",
+            err.to_string(),
+            "Ensure the mod folder and stock game install are readable.",
+        ),
+    })
+}
+
+/// The hard limits of a packed mod, which `kjk mod pack` names before it
+/// starts.
+fn pack_limits_text() -> String {
+    const MIB: u64 = 1024 * 1024;
+    format!(
+        "A packed mod may be at most {} MiB packed and {} MiB unpacked. \
+         One file in it may be at most {} MiB. \
+         It may hold at most {} files, and a file's path may be at most {} bytes long. \
+         Co-op lobby sync sends redistributable mods up to {} MiB.",
+        vfs::kjkm::MAX_ARCHIVE_BYTES as u64 / MIB,
+        vfs::kjkm::MAX_TOTAL_UNCOMPRESSED / MIB,
+        vfs::kjkm::MAX_ENTRY_UNCOMPRESSED as u64 / MIB,
+        vfs::kjkm::MAX_ENTRIES,
+        vfs::kjkm::MAX_PATH_BYTES,
+        net::mod_sync::MAX_SYNC_ARCHIVE_BYTES / MIB,
+    )
+}
+
+/// Advisory co-op sync warnings for a packed redistributable mod:
+/// 1. Each entry denied by the co-op sync filename filter (`.rim`, `.erf`,
+///    `.mod`, `dialog.tlk`, etc.).
+/// 2. When a sim-affecting redistributable archive exceeds the 64 MiB co-op
+///    sync limit, suggesting moving `bakes/` into a separate client-only mod.
+pub fn pack_sync_warnings(
+    manifest: &record::ModManifest,
+    archive: &KjkmArchive,
+    archive_bytes: u64,
+    affects_sim: bool,
+) -> Vec<String> {
+    if !manifest.redistributable {
+        return Vec::new();
+    }
+    let mut warnings: Vec<String> = archive
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| net::mod_sync::is_denied_sync_filename(path))
+        .map(|path| {
+            format!(
+                "{path} is not sent to players who join a game. The mod is marked \
+                 redistributable, but co-op mod sync refuses commercial game archive, save, and executable files."
+            )
+        })
+        .collect();
+
+    if affects_sim && archive_bytes > net::mod_sync::MAX_SYNC_ARCHIVE_BYTES {
+        const MIB_F64: f64 = (1024 * 1024) as f64;
+        // Round up to 0.1 MiB so an archive slightly above 64 MiB never prints "64.0 MiB".
+        let archive_mib = ((archive_bytes as f64 / MIB_F64) * 10.0).ceil() / 10.0;
+        let bake_bytes: u64 = archive
+            .entries()
+            .iter()
+            .filter(|entry| entry.path.starts_with("bakes/"))
+            .map(|entry| u64::from(entry.compressed_len))
+            .fold(0u64, u64::saturating_add);
+        if bake_bytes > 0 {
+            let bake_mib = bake_bytes as f64 / MIB_F64;
+            warnings.push(format!(
+                "This packed mod is {archive_mib:.1} MiB (including {bake_mib:.1} MiB of lightmap bakes), \
+                 which is larger than the 64 MiB co-op sync limit, so hosts cannot send it to joining players. \
+                 Move the bakes into a separate client-only mod so co-op players can sync the main mod."
+            ));
+        } else {
+            warnings.push(format!(
+                "This packed mod is {archive_mib:.1} MiB, which is larger than the 64 MiB co-op sync limit, \
+                 so hosts cannot send it to joining players. Move any lighting bakes or large visual assets into \
+                 a separate client-only mod so co-op players can sync the main mod."
+            ));
+        }
+    }
+
+    warnings
+}
+
+/// Signs an existing `.kjkmod` archive with an Ed25519 secret key (`kjk mod sign`).
+pub fn exec_sign(
+    archive_path: &Path,
+    key_path: &Path,
+    out_path: Option<&Path>,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let raw = match fs::read(archive_path) {
+        Ok(b) => b,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-P001",
+                format!("reading {}: {err}", archive_path.display()),
+                "Provide a valid `.kjkmod` archive created by `kjk mod pack`.",
+            );
+        }
+    };
+    let sk = match read_key_file(key_path) {
+        Ok(k) => k,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-P002",
+                err,
+                "Generate a keypair with `kjk mod keygen --out <key.toml>`.",
+            );
+        }
+    };
+    let signed = match sign_kjkm(&raw, &sk) {
+        Ok(b) => b,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-P002",
+                err,
+                "Ensure the input file is a valid KJKM v1 archive.",
+            );
+        }
+    };
+    let target = out_path.unwrap_or(archive_path);
+    if let Err(err) = fs::write(target, &signed) {
+        return diag_error(
+            format,
+            "KJK-P001",
+            format!("writing {}: {err}", target.display()),
+            "Ensure the destination path is writable.",
+        );
+    }
+    let parsed = KjkmArchive::from_bytes(Arc::from(signed.as_slice())).expect("just signed");
+    let pubkey = hex_encode(sk.verifying_key().as_bytes());
+    let digest = hex_encode(&parsed.mod_digest());
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "ok",
+            "output": target.display().to_string(),
+            "mod_digest": digest,
+            "public_key": pubkey,
+        })
+        .to_string(),
+        OutputFormat::Text => format!(
+            "Signed {} (mod_digest={digest}, public_key={pubkey})",
+            target.display()
+        ),
+    };
+    (ExitCode::SUCCESS, out)
+}
+
+/// Verifies a `.kjkmod` archive's container integrity, manifest, and Ed25519
+/// signature against the trust ring and TOFU key store (`kjk mod verify`).
+pub fn exec_verify(
+    archive_path: &Path,
+    trust_ring_path: Option<&Path>,
+    trusted_keys_path: Option<&Path>,
+    trust_tofu: bool,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let archive = match KjkmArchive::open(archive_path) {
+        Ok(a) => Arc::new(a),
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-P001",
+                err.to_string(),
+                "Re-pack the mod with `kjk mod pack` or re-download the archive.",
+            );
+        }
+    };
+    let source = ModSource::Archive(Arc::clone(&archive));
+    let manifest = match source.manifest() {
+        Ok(m) => m,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-M001",
+                err,
+                "Archive contains an invalid mod.toml manifest.",
+            );
+        }
+    };
+    // Verify every entry decompresses and matches its BLAKE3 digest.
+    for entry in archive.entries() {
+        if let Err(err) = archive.read_entry(&entry.path) {
+            return diag_error(
+                format,
+                "KJK-P001",
+                err.to_string(),
+                "Archive payload is corrupted; re-pack or re-download.",
+            );
+        }
+    }
+    let foreign: Vec<&str> = archive
+        .entries()
+        .iter()
+        .map(|entry| entry.path.as_str())
+        .filter(|path| vfs::not_part_of_mod(path))
+        .collect();
+    if !foreign.is_empty() {
+        return diag_error(
+            format,
+            "KJK-P001",
+            format!(
+                "the archive has {} file(s) that are not part of a mod, such as {}",
+                foreign.len(),
+                foreign[0]
+            ),
+            "Re-pack the mod with `kjk mod pack`, which leaves out system files, .git/, .claude/, .kjk-studio/, a top-level target/ folder and *.ndb files.",
+        );
+    }
+    if let Err(err) = record::check_level_files(&manifest, &source) {
+        return diag_error(
+            format,
+            "KJK-M001",
+            err,
+            "Archive contains invalid level files or missing capabilities.",
+        );
+    }
+    let ring = match trust_ring_path {
+        Some(p) => match TrustRing::from_file(p) {
+            Ok(r) => r,
+            Err(err) => {
+                return diag_error(
+                    format,
+                    "KJK-P003",
+                    err,
+                    "Check trust_ring.toml syntax and hex pubkeys.",
+                );
+            }
+        },
+        None => TrustRing::default(),
+    };
+    let mut tofu = match trusted_keys_path {
+        Some(p) => match TofuStore::from_file(p) {
+            Ok(t) => t,
+            Err(err) => {
+                return diag_error(
+                    format,
+                    "KJK-P003",
+                    err,
+                    "Check trusted_keys.toml syntax and hex pubkeys.",
+                );
+            }
+        },
+        None => TofuStore::default(),
+    };
+    let verdict = verify_kjkm(&archive, &manifest.id, &ring, &tofu);
+    if verdict.is_hard_error() {
+        return diag_error(
+            format,
+            "KJK-P003",
+            verdict.to_string(),
+            "Do NOT load this archive; signature is invalid, revoked, or conflicts with the pinned TOFU key.",
+        );
+    }
+    if trust_tofu
+        && let record::trust::TrustVerdict::UntrustedNewKey { pubkey } = verdict
+        && let Some(tofu_path) = trusted_keys_path
+        && let Err(err) = tofu
+            .pin(&manifest.id, pubkey)
+            .and_then(|()| tofu.save_to_file(tofu_path))
+    {
+        return diag_error(
+            format,
+            "KJK-P003",
+            err,
+            "Ensure trusted_keys.toml is writable.",
+        );
+    }
+    let digest = hex_encode(&archive.mod_digest());
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "ok",
+            "mod_id": manifest.id,
+            "version": manifest.version,
+            "entries": archive.entries().len(),
+            "mod_digest": digest,
+            "trust": verdict.badge(),
+            "trust_detail": verdict.to_string(),
+        })
+        .to_string(),
+        OutputFormat::Text => format!(
+            "Verified {} v{} ({} entries)\nmod_digest = {digest}\ntrust      = {} ({})",
+            manifest.id,
+            manifest.version,
+            archive.entries().len(),
+            verdict.badge(),
+            verdict
+        ),
+    };
+    (ExitCode::SUCCESS, out)
+}
+
+/// Automated mod verification harness (`kjk mod test`).
+pub fn exec_test(
+    path: &Path,
+    verify_stateless: bool,
+    verify_determinism: bool,
+    verify_rollback: bool,
+    verify_view: bool,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let source = match ModSource::open(path) {
+        Ok(s) => s,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-M001",
+                err,
+                "Pass a mod folder or `.kjkmod` archive path.",
+            );
+        }
+    };
+    let manifest = match source.manifest() {
+        Ok(m) => m,
+        Err(err) => {
+            return diag_error(
+                format,
+                "KJK-M001",
+                err,
+                "Run `kjk mod check <path>` to fix manifest issues.",
+            );
+        }
+    };
+
+    let run_all = !verify_stateless && !verify_determinism && !verify_rollback && !verify_view;
+    let mut checks: Vec<Value> = Vec::new();
+    let mut failures: Vec<Value> = Vec::new();
+
+    if (run_all || verify_stateless)
+        && let Some(wasm) = &manifest.wasm
+    {
+        match source
+            .read_file(&wasm.module, record::MOST_WASM_BYTES)
+            .and_then(|bytes| session::mod_hooks::checked_module(&manifest.id, &bytes, wasm))
+        {
+            Ok(exports) => checks.push(json!({
+                "check": "wasm_stateless_sandbox",
+                "status": "ok",
+                "exports": exports,
+            })),
+            Err(err) => failures.push(json!({
+                "code": "KJK-W001",
+                "check": "wasm_stateless_sandbox",
+                "message": err,
+                "hint": "Rebuild the guest with `kjk mod build` and ensure no forbidden imports/globals/floats are used.",
+            })),
+        }
+    }
+
+    if (run_all || verify_view)
+        && let Some(view) = &manifest.view_wasm
+    {
+        match source
+            .read_file(&view.module, record::MOST_WASM_BYTES)
+            .and_then(|bytes| session::mod_hooks::checked_view_module(&manifest.id, &bytes))
+        {
+            Ok(()) => checks.push(json!({
+                "check": "view_wasm_sandbox",
+                "status": "ok",
+            })),
+            Err(err) => failures.push(json!({
+                "code": "KJK-W002",
+                "check": "view_wasm_sandbox",
+                "message": err,
+                "hint": "Verify `[view_wasm]` exports `kjk_view_frame` and passes `wasm_host::validate_view`.",
+            })),
+        }
+    }
+
+    if run_all || verify_determinism {
+        let level = sim::Level::arena();
+        let step_world = || -> Result<(sim::SnapshotHash, sim::SnapshotHash), String> {
+            let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
+                .map_err(|e| e.to_string())?;
+            let input = sim::TickInput::default();
+            for tick in 1..=60u64 {
+                let _ = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
+            }
+            let snap = world.snapshot();
+            Ok((snap.hash(), snap.authority_hash()))
+        };
+        match (step_world(), step_world()) {
+            (Ok(a), Ok(b)) if a == b => checks.push(json!({
+                "check": "determinism",
+                "status": "ok",
+                "ticks": 60,
+                "hash": a.0.to_string(),
+                "authority_hash": a.1.to_string(),
+            })),
+            (Ok(a), Ok(b)) => failures.push(json!({
+                "code": "KJK-W001",
+                "check": "determinism",
+                "message": format!("determinism divergence: run1={:?} vs run2={:?}", a, b),
+                "hint": "Remove non-deterministic state or unseeded RNG from hooks.",
+            })),
+            (Err(err), _) | (_, Err(err)) => failures.push(json!({
+                "code": "KJK-W001",
+                "check": "determinism",
+                "message": err,
+                "hint": "Inspect mod hooks and component descriptors.",
+            })),
+        }
+    }
+
+    if run_all || verify_rollback {
+        let level = sim::Level::arena();
+        let run_rollback = || -> Result<bool, String> {
+            let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
+                .map_err(|e| e.to_string())?;
+            let input = sim::TickInput::default();
+            let mut snap_mid = None;
+            for tick in 1..=40u64 {
+                let snap = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
+                if tick == 20 {
+                    snap_mid = Some(snap);
+                }
+            }
+            let end_first = world.snapshot().authority_hash();
+            world
+                .restore_from(snap_mid.as_ref().expect("tick 20"), &level)
+                .map_err(|e| e.to_string())?;
+            for tick in 21..=40u64 {
+                let _ = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
+            }
+            let end_second = world.snapshot().authority_hash();
+            Ok(end_first == end_second)
+        };
+        match run_rollback() {
+            Ok(true) => checks.push(json!({
+                "check": "rollback_rewind",
+                "status": "ok",
+                "rewind_ticks": 20,
+            })),
+            Ok(false) => failures.push(json!({
+                "code": "KJK-W001",
+                "check": "rollback_rewind",
+                "message": "authority_hash diverged after 20-tick rewind and replay",
+                "hint": "Ensure all hook state lives in Snapshot components/KV rather than WASM globals.",
+            })),
+            Err(err) => failures.push(json!({
+                "code": "KJK-W001",
+                "check": "rollback_rewind",
+                "message": err,
+                "hint": "Check restore_from state restoration.",
+            })),
+        }
+    }
+
+    let ok = failures.is_empty();
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": if ok { "ok" } else { "error" },
+            "mod_id": manifest.id,
+            "checks": checks,
+            "diagnostics": failures,
+        })
+        .to_string(),
+        OutputFormat::Text => {
+            if ok {
+                format!("PASS {} ({} checks passed)", manifest.id, checks.len())
+            } else {
+                format!(
+                    "FAIL {} ({} passed, {} failed): {}",
+                    manifest.id,
+                    checks.len(),
+                    failures.len(),
+                    serde_json::to_string_pretty(&failures).unwrap_or_else(|_| "[]".to_string())
+                )
+            }
+        }
+    };
+    (
+        if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(2)
+        },
+        out,
+    )
+}

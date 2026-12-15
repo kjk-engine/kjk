@@ -54,7 +54,14 @@ pub(crate) struct PlayArgs {
     /// same Jedi, who also throws its saber: Advanced Throw
     /// Lightsaber); `:N` sets its Jedi Defense tier (0
     /// to 3), e.g. `jedi:3`; `@ROW` puts the blaster of that
-    /// `baseitems.2da` row in its first hand, e.g. `soldier@77`
+    /// `baseitems.2da` row in its first hand, e.g. `soldier@77`.
+    /// A `soldier`, `jedi` or `master` without `@ROW` and without
+    /// `--made` plays the test character, except on an arena. The test
+    /// character has the face with long swept-back hair and wears a Jedi
+    /// robe. It holds a lightsaber, and a blaster pistol waits in its
+    /// second weapon set (B swaps to it). A run with the Classic combat
+    /// mod plays K1's own level-1 soldier instead of the plain `soldier`,
+    /// made by quick creation (`soldier:1` keeps the developer soldier)
     #[arg(long, default_value = "soldier")]
     class: String,
     /// Commands to run, e.g. 'anim 2.5; screenshot run; quit'
@@ -93,9 +100,10 @@ pub(crate) struct PlayArgs {
     /// Academy's) or `advanced` (kjk's Advanced rules; docs/SABER-RULES.md)
     #[arg(long, value_parser = parse_saber_rules)]
     saber_rules: Option<sim::combat::saber::SaberRules>,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
+    /// The combat mode this run starts in, over the setting: `classic`, `ja`,
+    /// `advanced`, or a registered combat mode id
     #[arg(long)]
-    profile: Option<std::path::PathBuf>,
+    combat_mode: Option<String>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -108,7 +116,8 @@ pub(crate) struct Start {
     /// `arena@MODULE`, the arena's Jedi and keys on a real area (lit
     /// `end_m01ab`, dark `lev_m40ac`: the combat lights' test beds), or
     /// `sandbox`, the same in the Star Forge's partly lit hall (the main
-    /// menu options' Debug), with a terminal that edits the character.
+    /// menu options' Debug), with a terminal that edits the character, or
+    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,
@@ -225,6 +234,81 @@ const MADE_CLASSES: [&str; 6] = [
     "sentinel",
 ];
 
+/// The `classes.2da` row of K1's Soldier, the class a Classic run's player
+/// starts as.
+const CLASSIC_SOLDIER: u8 = 0;
+
+/// Whether a run of `profile` starts in the Classic combat mode. A
+/// non-switchable built-in mode providing KOTOR's HUD (`ui.kotor_hud`) always
+/// starts in Classic mode; otherwise a switchable mode providing KOTOR's HUD
+/// must be present and chosen by the Combat Mode option (`classic_chosen`).
+fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool {
+    let modes = crate::builtin_combat_modes();
+    if modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        !desc.switchable && desc.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD)
+    }) {
+        return true;
+    }
+    let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(profile, &modes)
+    else {
+        return false;
+    };
+    classic_chosen(
+        kjk_game::settings::Settings::load().values_shown(),
+        kjk_game::combat_modes::combat_options_view_with_modes(
+            profile,
+            &modes,
+            kjk_game::combat_modes::ja_missing(),
+        ),
+        &mode,
+    )
+}
+
+/// Whether the Combat Mode option chooses the mode of the mod `mode`, with
+/// the settings `settings` and the modes and installs that `combat`
+/// describes. The session makes the same choice when it starts
+/// (`combat_choice`). A setting that names no mode the session offers falls
+/// back to the saber rules' mode, or to the first mod mode when Jedi Academy
+/// is not installed.
+pub(crate) fn classic_chosen(
+    settings: std::collections::BTreeMap<String, String>,
+    combat: ui::vm::CombatOptionsView,
+    mode: &str,
+) -> bool {
+    let vm = ui::vm::ViewModel {
+        settings,
+        combat,
+        ..ui::vm::ViewModel::default()
+    };
+    ui::screens::combat_options::combat_choice(&vm)
+        == ui::screens::combat_options::CombatChoice::Mod(mode.to_string())
+}
+
+/// The character a run without `--made` plays, made by quick creation: its
+/// class, its portrait and its name, as `--made` takes them.
+///
+/// A K1 run that starts in the Classic mode on a module stage starts with
+/// K1's own level-1 soldier instead of the developer soldier that `--class
+/// soldier` names. The game makes that soldier by quick creation from
+/// `classes.2da` and the feats that `feat.2da` grants a soldier. The soldier
+/// wears the first seat's default portrait, and wears and holds nothing, as
+/// the original's player does at the start of the Endar Spire. The run keeps
+/// the developer soldier when the player asks for any other class, plays on
+/// an arena stage, or sets a skill, feat, power, Force points or alignment by
+/// hand. A TSL run keeps TSL's normal start, because row 0 of TSL's
+/// `classes.2da` is not one of TSL's player classes.
+pub(crate) fn classic_start(
+    classic: bool,
+    k1: bool,
+    arena: bool,
+    class: &str,
+    by_hand: bool,
+) -> Option<(u8, String, String)> {
+    (classic && k1 && !arena && class == "soldier" && !by_hand)
+        .then(|| (CLASSIC_SOLDIER, String::new(), String::new()))
+}
+
 /// `--saber-rules`' name (`SaberRules::name`), held for the run over the
 /// setting (`settings::hold_saber_rules`).
 pub(crate) fn parse_saber_rules(text: &str) -> Result<sim::combat::saber::SaberRules, String> {
@@ -248,7 +332,12 @@ pub(crate) fn parse_made(text: &str) -> Result<(u8, String, String), String> {
 }
 
 /// `kjk play`: the stage (or a recording) loaded while the window opens.
-pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
+pub(crate) fn run(
+    args: PlayArgs,
+    size: (u32, u32),
+    profile_flag: Option<&std::path::Path>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     let PlayArgs {
         start,
         body,
@@ -268,12 +357,16 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         seat,
         aim,
         saber_rules,
-        profile,
+        combat_mode,
     } = args;
-    let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     let Start {
         stage,
         arrive,
@@ -291,6 +384,56 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
     let stage = stage.unwrap_or_else(|| "course".to_string());
     if let Some(rules) = saber_rules {
         kjk_game::settings::hold_saber_rules(rules);
+    }
+    if let Some(requested) = combat_mode {
+        let modes = crate::builtin_combat_modes();
+        let resolved = if requested.eq_ignore_ascii_case("classic") {
+            let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(
+                profile.as_deref(),
+                &modes,
+            ) else {
+                eprintln!(
+                    "--combat-mode classic: this build has no built-in Classic combat mode and no profile mode provides it"
+                );
+                return ExitCode::from(2);
+            };
+            mode
+        } else if requested.eq_ignore_ascii_case("ja") {
+            #[cfg(not(feature = "combat-action"))]
+            {
+                eprintln!(
+                    "--combat-mode ja: this build was compiled without real-time combat (`combat-action`)"
+                );
+                return ExitCode::from(2);
+            }
+            #[cfg(feature = "combat-action")]
+            {
+                if saber_rules.is_none() {
+                    kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::Ja);
+                }
+                "ja".to_string()
+            }
+        } else if requested.eq_ignore_ascii_case("advanced") {
+            #[cfg(not(feature = "combat-action"))]
+            {
+                eprintln!(
+                    "--combat-mode advanced: this build was compiled without real-time combat (`combat-action`)"
+                );
+                return ExitCode::from(2);
+            }
+            #[cfg(feature = "combat-action")]
+            {
+                if saber_rules.is_none() {
+                    kjk_game::settings::hold_saber_rules(
+                        sim::combat::saber::SaberRules::DuelAdvanced,
+                    );
+                }
+                "advanced".to_string()
+            }
+        } else {
+            requested
+        };
+        kjk_game::settings::hold_combat_mode(resolved);
     }
     if walk {
         kjk_game::walk::hold();
@@ -338,6 +481,31 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let arena = stage == "arena"
+        || stage == "floors"
+        || stage == kjk_game::arena::SANDBOX
+        || stage.starts_with("arena:")
+        || stage.starts_with("arena@");
+    let by_hand = !skills.is_empty()
+        || !feats.is_empty()
+        || !powers.is_empty()
+        || force_points.is_some()
+        || alignment.is_some();
+    let k1 =
+        installs::game_of_module_for(&discover(), &stage, profile.as_deref()) == vfs::Game::Kotor1;
+    let made = made.or_else(|| {
+        classic_start(
+            classic_at_start(profile.as_deref()),
+            k1,
+            arena,
+            &class,
+            by_hand,
+        )
+    });
+    // The player is the test character (`persona::Made::Kit`) unless a
+    // character was made, the stage is an arena, `--class` is a droid, or
+    // `@ROW` picked the weapon in hand.
+    let kit = !arena && made.is_none() && kit_class(&class);
     let options = play::Options {
         aim: aim.as_deref(),
         stage: &stage,
@@ -352,15 +520,10 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         seats: 1,
         guests: sim::Guests::Avatars,
         // The arena's own Jedi unless another class is asked for.
-        sheet: match if stage == "arena"
-            || stage == "floors"
-            || stage == kjk_game::arena::SANDBOX
-            || stage.starts_with("arena:")
-            || stage.starts_with("arena@")
-        {
+        sheet: match if arena {
             arena_sheet(&class)
         } else {
-            player_sheet(&class)
+            player_sheet(&class).map(|sheet| if kit { kit_sheet(sheet) } else { sheet })
         } {
             Ok(sheet) => sim::combat::Sheet {
                 good_evil: alignment.unwrap_or(sheet.good_evil),
@@ -398,8 +561,11 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
                 class: *class,
                 portrait,
                 name,
-            }),
+            })
+            .or(kit.then_some(persona::Made::Kit)),
         profile,
+        bake,
+        combat_modes: crate::builtin_combat_modes(),
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),
@@ -411,6 +577,8 @@ pub(crate) fn run(args: PlayArgs, size: (u32, u32)) -> ExitCode {
         headless,
         size,
         Some(options.stage),
+        run_profile,
+        run_bake,
         || {
             play::load(&discover(), &options).map(|mut loaded| {
                 loaded.view.audit_log = audit_log;
@@ -483,6 +651,25 @@ fn arena_sheet(class: &str) -> Result<sim::combat::Sheet, String> {
         sim::combat::picks::Picks::choose(&mut sheet, 0, row);
     }
     Ok(sheet)
+}
+
+/// Whether `--class` names a sheet the test character can play: `soldier`,
+/// `jedi` or `master`, with or without a Jedi Defense tier, and with no
+/// weapon picked by `@ROW`.
+fn kit_class(class: &str) -> bool {
+    !class.contains('@') && matches!(class.split(':').next(), Some("soldier" | "jedi" | "master"))
+}
+
+/// `sheet` holding what the test character holds (`persona::Made::Kit`):
+/// the Jedi's lightsaber in the right hand and nothing in the left. The
+/// sheet's own weapons are a pair the game refuses, such as a blaster
+/// pistol beside a vibroblade. The items the character is given replace
+/// these weapons once the world is made.
+fn kit_sheet(sheet: sim::combat::Sheet) -> sim::combat::Sheet {
+    sim::combat::Sheet {
+        weapons: [sim::combat::Sheet::dev_jedi().weapons[0], None],
+        ..sheet
+    }
 }
 
 /// The sheet `--class` names: `soldier`, `jedi` or `master`, after a colon

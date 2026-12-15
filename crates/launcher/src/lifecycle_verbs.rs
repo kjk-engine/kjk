@@ -528,6 +528,7 @@ pub fn cycle_verb(
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     }
     .encode();
     let loaded = sim::Save::decode(&save)

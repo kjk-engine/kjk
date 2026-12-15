@@ -21,6 +21,7 @@ use std::time::Instant;
 use collision::nav::NavMesh;
 use collision::{CollisionWorld, Contents, Extents, UNIT};
 use sim::motion;
+use sim::walk::WalkerExt as _;
 use vfs::Discovery;
 
 use crate::collision_verbs::{ClipChoice, load};
@@ -126,6 +127,7 @@ pub fn nav(
         }
     };
     let walkable = loaded.collision.nav_faces();
+    let unwalkable = loaded.collision.unwalkable_faces(&loaded.surfaces);
     let is_placeable = |idx: u32| {
         loaded
             .area()
@@ -141,6 +143,7 @@ pub fn nav(
     );
     let tagged = mesh.mark(&loaded.collision.level);
     mesh.compute_clearance(&is_placeable);
+    let obstacles = mesh.add_obstacles(&unwalkable);
     let bake_ms = started.elapsed().as_secs_f64() * 1000.0;
     let mut again = NavMesh::build_with_walk_radius(
         &walkable,
@@ -149,6 +152,7 @@ pub fn nav(
     );
     again.mark(&loaded.collision.level);
     again.compute_clearance(&is_placeable);
+    again.add_obstacles(&unwalkable);
     let again = again.digest();
     let digest = mesh.digest();
     let same = digest == again;
@@ -178,6 +182,23 @@ pub fn nav(
         &by_size[..by_size.len().min(8)]
     );
     outln!("  {tagged} faces under a door or placeable (every route below passes them)");
+    outln!(
+        "  {obstacles} obstacles for scripted walks (groups of upright faces that cannot be walked on and stand inside the floor), from {} walkmesh faces that cannot be walked on",
+        unwalkable.len()
+    );
+    for (index, obstacle) in mesh.obstacles.iter().enumerate() {
+        let [low, high] = obstacle.bounds();
+        outln!(
+            "  obstacle {index}: {} walls from {:.2} m to {:.2} m high, within ({:.2}, {:.2}) to ({:.2}, {:.2})",
+            obstacle.walls.len(),
+            obstacle.low,
+            obstacle.high,
+            low[0],
+            low[1],
+            high[0],
+            high[1]
+        );
+    }
     let mut wok_boundary_edges = 0usize;
     let mut wok_boundary_m = 0.0f64;
     let mut pwk_footprint_edges = 0usize;
@@ -393,7 +414,15 @@ pub fn nav(
 }
 
 /// `kjk collision walk`.
-pub fn walk(discovery: &Discovery, game: &str, module: &str, routes: usize, seed: u64) -> ExitCode {
+/// With `pair` (the feet, metres), one walk from its first point to its
+/// second in place of drawn ones, allowed 30 s.
+pub fn walk(
+    discovery: &Discovery,
+    game: &str,
+    module: &str,
+    (routes, seed): (usize, u64),
+    pair: Option<([f32; 3], [f32; 3])>,
+) -> ExitCode {
     use sim::{Kind, Seat, SimWorld, StepReason, TickInput, TickRate, step};
     // Its scenes left out: a trigger's conversation holds the walker where
     // it stands (the North Apartments' interrogation, Sarna's party).
@@ -462,22 +491,29 @@ pub fn walk(discovery: &Discovery, game: &str, module: &str, routes: usize, seed
     let pick = |state: &mut u64| {
         origin_of(mesh.faces[pool[(draw(state) % pool.len() as u64) as usize]].centre)
     };
+    let routes = if pair.is_some() { 1 } else { routes };
     for _ in 0..routes {
         // A pair with a way between them (the rest lie behind locked doors).
-        let (from, goal, first) = loop {
+        let (from, goal, first) = if let Some((from, to)) = pair {
+            (origin_of(from), origin_of(to), Vec::new())
+        } else { loop {
             let (from, goal) = (pick(&mut state), pick(&mut state));
             if let Some(first) = sim::walk::route(&level, from, goal, &states_of(&start)) {
                 break (from, goal, first);
             }
             behind += 1;
-        };
+        } };
         let mut length = 0.0;
         let mut at = from;
         for corner in &first {
             length += collision::nav::flat_length(at, *corner);
             at = *corner;
         }
-        let allowed = (3.0 * length / motion::BASE_SPEED * 1000.0) as u64 + 2000;
+        let allowed = if pair.is_some() {
+            30_000
+        } else {
+            (3.0 * length / motion::BASE_SPEED * 1000.0) as u64 + 2000
+        };
         let mut snapshot = start.clone();
         snapshot.entities[me].player = Some(motion::MotionState::standing(from, 0.0));
         let mut walker =
@@ -496,7 +532,17 @@ pub fn walk(discovery: &Discovery, game: &str, module: &str, routes: usize, seed
                     walk.waypoint.map(|p| p.map(|v| v.round()))
                 ));
             }
-            if walk.arrived(&player) {
+            // A chosen walk arrives at its goal's height too: on the upper
+            // floor, not under it.
+            let level_with = pair.is_none() || (player.origin[2] - goal[2]).abs() <= 20.0;
+            if walk.arrived(&player) && level_with {
+                if pair.is_some() {
+                    outln!(
+                        "  arrived at {:?} after {} ms",
+                        player.origin.map(|v| (v * UNIT * 100.0).round() / 100.0),
+                        last.time_ms - start.time_ms
+                    );
+                }
                 break Ok(last.time_ms - start.time_ms);
             }
             if last.time_ms - start.time_ms > allowed {

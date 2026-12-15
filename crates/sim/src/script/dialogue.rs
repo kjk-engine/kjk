@@ -81,6 +81,26 @@ fn skippable(dlg: &Dlg, entry: u32) -> bool {
             .is_none_or(|node| !node.unskippable)
 }
 
+/// Whether a skip that arrives at `now` (ms) ends the line `c` shows, as
+/// the conversations' pass takes one. The line must be up and not yet
+/// played out, it must have shown for `skip_after_ms`, and its node must
+/// be skippable (`skippable`). A reply shown before it runs (`chosen`) is
+/// another matter: a skip runs it. A view that sends a skip which ends the
+/// line stops the line's voice at once, before the world has ended it.
+pub fn skip_ends_line(
+    library: &super::Library,
+    c: &Conversation,
+    now: u64,
+    skip_after_ms: u64,
+) -> bool {
+    c.chosen.is_none()
+        && c.until_ms != u64::MAX
+        && now >= c.shown_ms + skip_after_ms
+        && library
+            .dialogue(&c.dialog)
+            .is_some_and(|dlg| skippable(dlg, c.entry))
+}
+
 /// How long a line a seat's body says waits on that seat's locked
 /// conversation (ms) before it plays without it (R4): a tenth of K1's
 /// lines have a party member speaking, so the wait must never stall.
@@ -824,7 +844,7 @@ impl Conversation {
     /// (`View::host`) one where `id` is its PC: leading through a companion,
     /// the host's character is in the conversation that companion stands
     /// in, as one player's always was.
-    fn takes_part(&self, id: ObjectId, host: [ObjectId; 2]) -> bool {
+    pub(crate) fn takes_part(&self, id: ObjectId, host: [ObjectId; 2]) -> bool {
         self.involves(id) || self.pc == id && host.contains(&self.listener)
     }
 
@@ -1515,13 +1535,14 @@ impl Step<'_> {
 
     /// Whether a link may be taken: its condition, and TSL's second one
     /// joined by `Logic`, each turned by its `Not`. A script that is
-    /// missing or returns no int does not hold, `Not` or not (xoreos; reone
-    /// holds it).
+    /// missing or returns no int counts as FALSE, and its `Not` turns that
+    /// to TRUE, as TSL's executable does (xoreos fails it whatever `Not`
+    /// says; reone passes it).
     fn holds(&mut self, link: &Link, id: u32, owner: ObjectId, pc: ObjectId) -> bool {
         let mut test = |call: &Call, not: bool| -> Option<bool> {
             (!call.script.is_empty()).then(|| {
-                self.call(call, id, owner, pc)
-                    .is_some_and(|returned| (returned != 0) != not)
+                let returned = self.call(call, id, owner, pc).unwrap_or(0);
+                (returned != 0) != not
             })
         };
         let first = test(&link.active, link.not);

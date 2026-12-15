@@ -63,12 +63,16 @@ pub struct LobbyHost {
     port: u16,
     steam: bool,
     address: String,
+    join_code: Option<String>,
     /// The state last sent to the guests.
     sent: Option<Lobby>,
     /// A save being read after Change Save.
     changing: Option<Mutex<Receiver<Result<Chosen, String>>>>,
     /// Why the last save chosen was refused, for the feedback line.
     notice: Option<String>,
+    /// Prepared Phase 4.7 co-op lobby sync catalog for this host's active
+    /// profile (after running the section 5.10 copied-room check).
+    sync_plan: Option<crate::mod_sync::HostSyncPlan>,
 }
 
 /// The game a save is of: its meta's word, else the game of the module it
@@ -362,25 +366,72 @@ pub fn open(
     port: u16,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
+    let empty = sim::CombatModeRegistry::new();
+    open_with_profile(discovery, chosen, port, None, &empty, true, status)
+}
+
+/// Like [`open`], staging `profile` (for runtime rules and client-only mod
+/// metadata) and enforcing `allow_client_mods` on joining players.
+pub fn open_with_profile(
+    discovery: &vfs::Discovery,
+    chosen: Chosen,
+    port: u16,
+    profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+    allow_client_mods: bool,
+    status: &dyn Fn(String),
+) -> Result<LobbyHost, String> {
+    let active_rules = profile
+        .map(|loaded| std::sync::Arc::clone(&loaded.rules))
+        .unwrap_or_else(|| std::sync::Arc::new(rules::RuleBook::defaults()));
     let games = [Install::JediAcademy, chosen.game];
-    let data = crate::world_data(discovery, &games, status)?;
-    let credentials = crate::solo::credentials("host", data);
+    let (data, client_only_mods) =
+        crate::world_data_and_client_mods(discovery, &games, profile, status)?;
+    let advertised = if allow_client_mods {
+        client_only_mods.as_slice()
+    } else {
+        &[]
+    };
+    let credentials = crate::solo::credentials_with_rules_and_client_mods(
+        "host",
+        data,
+        &active_rules,
+        advertised,
+    )
+    .with_combat_modes(combat_modes.mode_versions());
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
     let socket = net::netem::Netem::new(socket, crate::netem_conditions(None)?);
-    let net = OpenNet::open(socket, SLOTS as u8, credentials, None)?;
+    let net = OpenNet::open_with_policy(socket, SLOTS as u8, credentials, None, allow_client_mods)?;
     let steam = net.steam();
     let port = net.address().map_or(port, |address| address.port());
     let address =
-        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip} : {port}"));
+        local_address().map_or_else(|| format!("port {port}"), |ip| format!("{ip}:{port}"));
+    let join_code = net.relay_code().map(str::to_string);
     info!(
         target: "lobby",
         party = ?chosen.current,
         companions = ?chosen.companions.iter().map(|c| (c.npc, c.choice)).collect::<Vec<_>>(),
         "the lobby opened"
     );
-    let lobby = lobby_of(&chosen);
+    let sync_plan = profile
+        .filter(|loaded| loaded.profile.game == chosen.game)
+        .map(|loaded| {
+            let plan = crate::mod_sync::build_host_sync_plan(loaded, discovery);
+            for skipped in &plan.skipped {
+                warn!(
+                    target: "lobby",
+                    mod_id = %skipped.mod_id,
+                    reason = %skipped.reason,
+                    "mod excluded from co-op lobby sync catalog"
+                );
+            }
+            plan
+        });
+    let mut lobby = lobby_of(&chosen);
+    lobby.allow_client_mods = allow_client_mods;
+    lobby.set_client_mods(0, advertised.to_vec());
     Ok(LobbyHost {
         lobby,
         chosen,
@@ -388,9 +439,11 @@ pub fn open(
         port,
         steam,
         address,
+        join_code,
         sent: None,
         changing: None,
         notice: None,
+        sync_plan,
     })
 }
 
@@ -415,6 +468,15 @@ pub fn lobby_of(chosen: &Chosen) -> Lobby {
 }
 
 impl LobbyHost {
+    /// The host's prepared co-op lobby mod-sync catalog for this save's game,
+    /// if opened with a matching profile.
+    ///
+    /// Live wire delivery of `SyncOffer` / `SyncChunk` messages awaits
+    /// `net::session::Server` transport integration.
+    pub fn sync_plan(&self) -> Option<&crate::mod_sync::HostSyncPlan> {
+        self.sync_plan.as_ref()
+    }
+
     /// Applies the server's lobby events, its players' delays, and a save
     /// read after Change Save.
     fn take_network(&mut self) {
@@ -463,9 +525,15 @@ impl LobbyHost {
         use net::session::ServerEvent as Event;
         match event {
             Event::LobbyJoined { slot, name } => {
-                self.lobby.join_at(slot, name.clone());
+                let mods = self.net.as_ref().map_or_else(Vec::new, |net| {
+                    net.with_server(|server| server.slot_client_mods(slot))
+                });
+                self.lobby.join_at_with_mods(slot, name.clone(), mods);
                 let playing = self.lobby.playing(slot);
                 info!(target: "lobby", slot, name, ?playing, "a player joined the lobby");
+            }
+            Event::LobbyClientMods { slot, mods } => {
+                self.lobby.set_client_mods(slot, mods);
             }
             Event::LobbyLeft { slot } => {
                 info!(target: "lobby", slot, "a player left the lobby");
@@ -496,9 +564,14 @@ impl LobbyHost {
 
     /// The lobby as this host's screen shows it.
     pub fn view(&self) -> LobbyView {
+        let join_code = self.net.as_ref().map_or_else(
+            || self.join_code.clone(),
+            |net| net.relay_code().map(str::to_string),
+        );
         LobbyView {
             host: true,
             address: self.address.clone(),
+            join_code,
             steam: self.steam,
             ..view(&self.lobby, 0)
         }
@@ -684,6 +757,7 @@ pub fn view(lobby: &Lobby, own_slot: usize) -> LobbyView {
         companions,
         slots,
         address: String::new(),
+        join_code: None,
         steam: false,
     }
 }
@@ -863,12 +937,17 @@ fn start(world: &mut World, mut host: LobbyHost) {
         let mut ui = world.resource_mut::<Ui>();
         ui.vm.lobby = None;
     }
+    let context = world
+        .get_resource::<crate::session_flow::RunContext>()
+        .cloned()
+        .unwrap_or_else(crate::session_flow::RunContext::default);
     let job = crate::session_flow::host_from_lobby(
         save,
         chosen.character.clone(),
         chosen.game,
         host.port,
         net,
+        context,
     );
     crate::session_flow::show_job(world, job, image);
 }
@@ -896,8 +975,32 @@ pub fn headless(
     guests: usize,
     status: &dyn Fn(String),
 ) -> Result<Started, String> {
+    let empty = sim::CombatModeRegistry::new();
+    headless_with_profile(discovery, id, port, guests, None, &empty, true, status)
+}
+
+/// Like [`headless`], passing `profile`, `combat_modes`, and `allow_client_mods` to the lobby.
+#[allow(clippy::too_many_arguments)]
+pub fn headless_with_profile(
+    discovery: &vfs::Discovery,
+    id: &str,
+    port: u16,
+    guests: usize,
+    profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+    allow_client_mods: bool,
+    status: &dyn Fn(String),
+) -> Result<Started, String> {
     let chosen = choose(discovery, Some(id.to_string()), None, None)?;
-    let mut host = open(discovery, chosen, port, status)?;
+    let mut host = open_with_profile(
+        discovery,
+        chosen,
+        port,
+        profile,
+        combat_modes,
+        allow_client_mods,
+        status,
+    )?;
     outln!("lobby open on {}", host.address);
     let started = std::time::Instant::now();
     loop {
@@ -974,6 +1077,7 @@ mod probes {
             skills: [0; 8],
             name: "Dax Tyrell".into(),
             feats: Vec::new(),
+            id: None,
         }
     }
 

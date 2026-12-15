@@ -10,13 +10,13 @@ use crate::draw::{DrawList, TextureId};
 use crate::paint::{Painter, Palette, rect_of};
 use crate::screens::floaty::{OverheadArt, bars};
 use crate::screens::hud::{
-    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, bar_extra, busy,
+    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, banner, bar_extra, busy,
     busy_marks, crosshair, cycle_badges, duel_bars, effect_icons, float_at, floated, known, place,
     portrait_at, solo_at, solo_beside_portrait, state, to_top, watch_at,
 };
 use crate::vm::{
-    Bar, BarSlot, Busy, DuelBars, EffectIcon, HudView, KeyLabel, MemberView, OverheadView,
-    RequestsView, TargetAction, TargetView, ViewModel,
+    Bar, BarSlot, Busy, CallsView, DuelBars, EffectIcon, HudView, KeyLabel, MemberView,
+    OverheadView, RequestsView, TargetAction, TargetView, ViewModel,
 };
 
 fn at(gui: &Gui, tag: &str) -> Option<(i32, i32)> {
@@ -147,6 +147,75 @@ pub(super) fn unknown_tags() -> Vec<Check> {
         "hud_unknown_tags",
         expect(&format!("kept {tags:?}"), tags == [SWAP])
             .map(|()| "a mod's renamed and added controls are left out".into()),
+    )]
+}
+
+/// KOTOR's combat message at the top middle shows one line at a time, as
+/// KOTOR's pause panel sets the words of its one label. Two layers write
+/// into that label. The HUD shows the Classic mode's banner there, and the
+/// banner layer shows the line of a break or a ready check.
+///
+/// With the Classic mode paused for Enemy Sighted in a game with one player,
+/// only the mode's "PAUSED: Enemy Sighted" shows, and the break's plain
+/// "Paused" does not. In a game with two players, only the break's "Paused
+/// by player 2" shows. Without the mode, the break's "Paused" shows alone.
+pub(super) fn one_top_banner() -> Vec<Check> {
+    const MODE: &str = "test.classic_mode";
+    let mut label = button("LBL_CMBTMODEMSG", [219, 4, 314, 36], b"");
+    label.own.bind_text = Some(format!("mod:{MODE}:banner"));
+    label.own.bind_visible = Some(format!("mod:{MODE}:banner_on"));
+    label.own.unhide = true;
+    let vm = |mode: bool, line: &str, only_paused: bool| {
+        let mut vm = ViewModel {
+            hud: Some(HudView::default()),
+            calls: CallsView {
+                banner: Some(line.into()),
+                only_paused,
+                ..CallsView::default()
+            },
+            ..ViewModel::default()
+        };
+        if mode {
+            vm.bus.populate_modes([MODE], [MODE]);
+            vm.bus.populate_mode_parts(Some(MODE), true);
+            vm.bus.populate_core(None, None, false, true);
+            crate::rtwp::publish(
+                &mut vm.bus,
+                MODE,
+                &crate::rtwp::HudInput {
+                    paused: true,
+                    pause_reason: Some(1),
+                    ..crate::rtwp::HudInput::default()
+                },
+            );
+        }
+        vm
+    };
+    // The words that each layer draws in the label, the HUD's first.
+    let lines = |vm: &ViewModel| {
+        let mut hud = state(&label, vm);
+        vm.bus.apply_bindings(&label, &mut hud);
+        [hud, banner(&label, vm)]
+            .into_iter()
+            .filter(|drawn| !drawn.hidden)
+            .map(|drawn| {
+                drawn
+                    .text
+                    .map(|text| String::from_utf8_lossy(&text).into_owned())
+            })
+            .collect::<Vec<_>>()
+    };
+    let seen = [
+        lines(&vm(true, "Paused", true)),
+        lines(&vm(true, "Paused by player 2", false)),
+        lines(&vm(false, "Paused", true)),
+    ];
+    let wanted = ["PAUSED: Enemy Sighted", "Paused by player 2", "Paused"]
+        .map(|line| vec![Some(line.to_string())]);
+    vec![check(
+        "hud_one_top_banner",
+        expect(&format!("lines {seen:?}"), seen == wanted)
+            .map(|()| "the top banner shows one line at a time".into()),
     )]
 }
 
@@ -615,7 +684,7 @@ pub(super) fn action_bar() -> Vec<Check> {
         action_keys(
             &gui,
             &vm,
-            &mut Painter::new(&mut fake, Palette::K1),
+            &mut Painter::new(&mut fake, Palette::k1()),
             &mut out,
         );
         (0..10)
@@ -626,7 +695,7 @@ pub(super) fn action_bar() -> Vec<Check> {
                 let icon = state(label, &vm);
                 // A dimmed icon is drawn, and drawn faded and grey.
                 let mut painted = DrawList::default();
-                Painter::new(&mut fake, Palette::K1).control(label, &icon, &mut painted);
+                Painter::new(&mut fake, Palette::k1()).control(label, &icon, &mut painted);
                 let faded = !painted.quads.is_empty()
                     && painted
                         .quads
@@ -739,7 +808,7 @@ pub(super) fn all() -> Vec<Check> {
     // How far the dot's quads reach left, up, right and down of the middle
     // of the 1280 by 720 frame, and whether its top band is narrower than
     // the dot is wide.
-    let dot = crosshair(&gui, 1.0, Palette::K1.base);
+    let dot = crosshair(&gui, 1.0, Palette::k1().base);
     let reach = dot.iter().fold([0.0f32; 4], |reach, quad| {
         let [left, top, width, height] = quad.rect;
         [
@@ -772,12 +841,14 @@ pub(super) fn all() -> Vec<Check> {
             lit: vec!["LBL_PLOTXP"],
             minimap: None,
             stealth: false,
+            can_stealth: false,
             solo: false,
             form: None,
             feat: None,
             busy: None,
             poisoned: false,
             duel: None,
+            classic_bar: Vec::new(),
         }),
         party: vec![MemberView {
             may_level: true,
@@ -920,7 +991,7 @@ pub(super) fn all() -> Vec<Check> {
         busy(
             &gui,
             vm,
-            &mut Painter::new(&mut fake, Palette::K1),
+            &mut Painter::new(&mut fake, Palette::k1()),
             &mut out,
         );
         let names = |id| fake.named(id);
@@ -959,6 +1030,7 @@ pub(super) fn all() -> Vec<Check> {
     let action = |icon: &str, label: &[u8]| TargetAction {
         icon: icon.into(),
         label: label.to_vec(),
+        ..TargetAction::default()
     };
     let target = TargetView {
         name: b"Metal Box".to_vec(),
@@ -973,7 +1045,10 @@ pub(super) fn all() -> Vec<Check> {
         busy: false,
         progress: None,
         point: None,
+        reticle: None,
+        arrow: None,
         cycle: None,
+        classic_columns: false,
     };
     let looking = |target: Option<TargetView>| ViewModel {
         target,
@@ -1031,7 +1106,10 @@ pub(super) fn all() -> Vec<Check> {
         busy: false,
         progress: None,
         point: None,
+        reticle: None,
+        arrow: None,
         cycle: None,
+        classic_columns: false,
     };
     let revived_half = looking(Some(TargetView {
         progress: Some(0.5),

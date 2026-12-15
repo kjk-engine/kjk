@@ -123,7 +123,7 @@ The names are constants in `mod_abi::wasm`.
 | `init_post_load` | `void init_post_load(void)` | Runs once after loading, with 100,000,000 units of fuel. The init numbers are in the I/O buffer while it runs (section "Init numbers"). The host saves the module's image after it. |
 | `io_buffer` | `uint8_t *io_buffer(void)` | Returns the address of the I/O buffer: 4,096 bytes (`IO_BYTES`), at an address that is a multiple of 8. `mod_abi::export_io_buffer!()` defines it. |
 | `kjk_abi_version` | `uint32_t kjk_abi_version(void)` | Returns `mod_abi::wasm::ABI_VERSION`. `mod_abi::export_io_buffer!()` defines it. |
-| `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (32 bytes, including `spell`, `lasting_count`, `comp_count`) followed by `LastingView`s (32 bytes each) and packed `CompHeader` + aligned payload rows for attacker/target. The output is a `DamageMod` (16 bytes) followed by an optional target component write trailer (`u32 count`, then `CompWriteHeader` + payload). |
+| `kjk_on_damage` | `int32_t kjk_on_damage(const uint8_t *input, uint32_t input_len, uint8_t *output, uint32_t output_len)` | The input is a `DamageCtx` (32 bytes, including `spell`, `lasting_count`, `comp_count`) followed by `LastingView`s (32 bytes each) and packed `CompHeader` + aligned payload rows for attacker/target. The output is a `DamageMod` (16 bytes) followed by either a direct `NOTICE_TRAILER_MAGIC` notice block or a `u32` component write count (`0..=16`), packed `CompWriteHeader` + payload records, and an optional trailing notice block. |
 | `kjk_tick` | the same | The input is a `StatusStep` (16 bytes): the step's end `now_ms`, its length `dt_ms`, and the number of entries `count`. The output is `count` `StatusEntry`s (40 bytes each) followed by `count` `StatDelta`s (8 bytes each), at most 85 of each (`MOST_STATUS_ENTRIES`). |
 | `kjk_apply` | the same | The input is a `CastCtx` (96 bytes). The output is an `EffectCmds` (164 bytes). |
 | `kjk_score` | the same | The input is an `AiView` (1,048 bytes). The output is a `TacticBids` (68 bytes). |
@@ -303,8 +303,9 @@ limit does not prevent this. A mod must not recurse deeply.
 
 ## The adapters
 
-`WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic` and
-`WasmSaberMove` each keep a `GuestHandle` and implement one hook trait.
+`WasmDamageHook`, `WasmStatusEffect`, `WasmPowerEffect`, `WasmAiTactic`,
+`WasmSaberMove`, `WasmModAction`, and `WasmComponentTick` each keep a
+`GuestHandle` and implement one hook trait.
 Each hook call is one guest call, except that `WasmStatusEffect` writes
 `tick_all` and makes one guest call for every 85 entries of the step. Its
 `tick` passes a single entry the same way. `new(&handle)` refuses a guest
@@ -336,7 +337,7 @@ kjk_on_damage = 0
 - `module` is the module's file, a `.wasm` file inside the mod's folder.
 - `[wasm.hooks]` lists each hook function the module offers, with its
   priority. A hook with a lower priority runs first. The section must list
-  at least one function, and only the five names of the table above.
+  at least one function, and only the seven names of the table above.
 - `rules` and `rows` name the init numbers (section "Init numbers").
   Together they may name at most 64.
 
@@ -399,9 +400,12 @@ them.
 
 ### What peers and replays compare
 
-- The profile's digest (`ProfileMount::content_digest`) hashes every file
-  in each mod's folder, so it includes each module's bytes. Co-op peers
-  compare it as the world group `profile`.
+- The profile's simulation digest (`ProfileMount::sim_content_digest_with_stock`)
+  hashes only simulation-affecting files across the active layers, including
+  each `[wasm]` module's bytes. Co-op peers compare it as the world group
+  `profile`. Presentation-only files and `[view_wasm]` modules stay out of
+  this digest, while local caches still key by the full content digest of
+  every active layer.
 - The WASM modules of all the profile's mods are also one world group,
   `wasm`. Its digest hashes each WASM mod's ID and the BLAKE3 hash of its
   module's bytes, in load order. When two peers have different builds of a
@@ -414,15 +418,16 @@ them.
 - A mod's ID is at most 64 bytes long (`record::MOST_MOD_ID_BYTES`), so that
   an ID with a group prefix fits in a co-op refusal (96 bytes) and in a join
   request (128 bytes).
-- A recording names the digest of the profile its level was built with
-  (`Recording::profile`). The file has it as an extra part after the
-  installs, which starts with the tag `PROF`. A recording made without a
-  profile has no such part, so its file is the same as before, and older
-  recordings read as made without a profile. The format's version did not
-  change. A replay in a level built with another profile, or without the
-  recording's, stops before the first step with a message that says which
-  profile the recording needs. `kjk sim replay --profile <file>` replays a
-  recording with a profile.
+- A recording names the sim-affecting digest of the profile its level was
+  built with (`Recording::profile`). The file has it as an extra part after
+  the installs, which starts with the tag `PRF2` (older recordings written
+  before sim-only digests used `PROF`). A recording made without a profile
+  has no such part, so its file is the same as before, and older recordings
+  read as made without a profile. The format's version did not change. A
+  replay in a level built with another profile, or without the recording's,
+  stops before the first step with a message that says which profile the
+  recording needs. `kjk sim replay --profile <file>` replays a recording
+  with a profile.
 
 ### Building a mod's module
 
@@ -517,12 +522,366 @@ hook that writes a list longer than its limit makes a `BadOutput` fault.
 The cache test changes a byte of a cached file, cuts one short and empties
 one, and each time the module is compiled again with the same outputs.
 
-The workflow `.github/workflows/wasm-determinism.yml` runs the test and the
-layout test on Linux, Windows and macOS when `crates/wasm_host`,
-`crates/mod_abi`, `crates/sim_core`, these tests, the manifest of
-`approved_tests`, `crates/collision/src/trig.rs`, `rust-toolchain.toml`,
-`Cargo.lock` or the workflow change. A pull request that changes any of
-them therefore runs the WASM tests there. The `ci` workflow runs only the
-layout test, which needs no Wasmtime, and its clippy job builds
-`wasm_host`. Each system writes its
-digests to a file, and the last job compares the three files.
+The workflow `.github/workflows/wasm-determinism.yml` runs the WASM host,
+mod, ABI layout, timing, handshake, notice, view WASM, and sample view mod
+tests on Linux, Windows, and macOS when `crates/wasm_host`,
+`crates/mod_abi`, `crates/sim_core`, the sample mod crates, sim hook and
+notice sources, `crates/record/src/manifest.rs`, `crates/session/src/mod_hooks.rs`,
+these tests, the manifest of `approved_tests`, `crates/collision/src/trig.rs`,
+`rust-toolchain.toml`, `Cargo.lock`, or the workflow change. A pull request
+that changes any of them therefore runs the WASM tests there. The `ci`
+workflow runs the non-WASM tests (`phase2a3_mod_abi_layout`,
+`phase3_handshake`, `phase3_net_notices`, `phase3_ui_data_bus`, and
+`phase3_ui_tokens_vfs`), which need no Wasmtime, and its clippy job checks
+`wasm_host`. Each system writes its digests to a file, and the last job
+compares the three files.
+
+## Discrete mod notices (ABI v4)
+
+Sim WASM modules built against `ABI_VERSION = 4` can append a
+`NOTICE_TRAILER_MAGIC` (`0x4E4F_5443`) block after their hook output in
+`kjk_on_damage`, `kjk_on_action`, and `kjk_component_tick` to emit discrete
+`ModNotice` events (`mod_abi::wasm::write_notice_trailer`). Modules built
+against `ABI_VERSION = 3` remain accepted.
+
+In `kjk_on_damage`, the host accepts two trailer layouts after `DamageMod`:
+- Direct notice trailer: write `NOTICE_TRAILER_MAGIC` immediately after
+  `DamageMod` when the hook emits no component updates. Because valid component
+  write counts are `0..=16`, the magic word is never parsed as a component
+  write count.
+- Component writes followed by notices: write a `u32` component write count
+  (`0..=16`), the packed `CompWriteHeader` records and payloads, and then the
+  `NOTICE_TRAILER_MAGIC` block immediately after the last aligned write.
+
+In `kjk_component_tick`, `most_component_rows(stride)` reserves
+`NOTICE_TRAILER_RESERVE` (640 bytes) after every batch so even a full batch
+leaves room for 8 notices totaling 512 payload bytes. In `kjk_on_action`, the
+host validates `EffectCmds::valid()` on both ABI v3 and ABI v4 and faults with
+`BadOutput` without applying commands or notices if `len` exceeds
+`MOST_EFFECT_CMDS`.
+
+The host drains notices at the end of `SimWorld::advance` and enforces a
+256-byte per-notice payload limit, 8 notices and 512 payload bytes per mod per
+tick, and 16 notices and 1,024 payload bytes per seat per tick. Over co-op, the
+host sends one batched `Message::ModNotices` (wire ID 24) per seat per tick
+tagged with the simulation tick and scene epoch, and the client drops batches
+from stale epochs and releases current-epoch batches once the presented
+snapshot reaches their tick.
+
+## Client-side view WASM modules (View ABI v1)
+
+A mod with `capabilities.view_wasm = true` and a `[view_wasm]` section runs a
+sandboxed presentation module on the client (`crates/wasm_host/src/view.rs`).
+This section describes View ABI v1. The section "View ABI v2 and v3" below
+lists the hostcalls that later versions add. View mods reuse the engine's
+`wasmtime::Engine` and compiled-module cache.
+
+### Manifest and subscriptions
+
+A `[view_wasm]` table accepts `module` (a `.wasm` relative path inside the mod
+folder), `priority` (integer, default 0; lower runs first), `components`
+(`["<sim_mod_id>:<component_id>"]` for `all_peers` components), `targets`
+(`["<sim_mod_id>"]` for `send_mod_input`), and `notices` (`["<sim_mod_id>"]`,
+unique mod IDs for discrete notices). A view mod receives only notices emitted
+by sim mods listed in its `[view_wasm].notices` array, and `ViewNoticeHeader::mod_index`
+is the 0-based position in that array rather than the profile's load-order
+`sim_mod_index`. `kjk mod check` validates `[view_wasm].notices` entries and
+warns on profile checks when a subscribed mod is missing or has no `[wasm]`
+section.
+
+### Exports, imports, and hostcalls
+
+Required exports are `memory`, `kjk_view_abi_version() -> i32`,
+`kjk_view_init()`, and `kjk_view_frame()`. Allowed imports are the `"kjk"`
+trig functions and these `"kjk_view"` hostcalls:
+
+- Reads:
+  - `read_frame_info(dst_ptr) -> i32`: writes a 32-byte `ViewFrameInfo`.
+    `view_ms` matches `presented.current().time_ms` (frozen during pause).
+    `own_entity` is the local player's active character ID and `target_entity`
+    is the entity currently under the player's target block (or `NO_ID`).
+  - `read_entities_batch(start, dst_ptr, dst_cap) -> i32`: writes 48-byte
+    `ViewEntity` records starting at index `start`. `pos` is in game space
+    (Z up, metres) at the entity's movement-box origin, which sits 0.61 m
+    (24 units) above a player's soles. `yaw` is facing in degrees, `faction` is
+    the effective faction ID, `entity_flags::HOSTILE` marks enemies of the
+    local player's party, and `anim_id` is the torso `sim::motion::Anim` index
+    (0 when the entity has no movement state).
+  - `read_entity_by_id(entity_id, dst_ptr) -> i32`: writes one `ViewEntity`.
+  - `read_component_batch(comp_idx, start, dst_ptr, dst_cap) -> i32`: writes
+    packed `ViewCompHeader` + 4-byte-aligned rows for subscribed `all_peers`
+    component `comp_idx`, starting at row `start`. `authority_only` components
+    are never exposed.
+  - `read_notices_batch(start, dst_ptr, dst_cap) -> i32`: writes packed
+    `ViewNoticeHeader` + 4-byte-aligned payloads starting at index `start` in
+    this view mod's filtered notice list.
+- VFX (64 total VFX commands per frame; 16 total dynamic lights per frame):
+  - `emit_visual(row, entity_id, x, y, z) -> i32`: spawns a `visualeffects.2da`
+    row at `entity_id` or world position `(x, y, z)`.
+  - `emit_burst(x, y, z, nx, ny, nz, r, g, b, count, radius, life_ms) -> i32`:
+    spawns `count` (clamped to `1..=128`) colored sprite particles oriented in
+    a hemisphere around `(nx, ny, nz)` expanding up to `radius` metres over
+    `life_ms`.
+  - `emit_beam(x0, y0, z0, x1, y1, z1, r, g, b, width, life_ms) -> i32`:
+    draws a colored 3D beam line from `(x0, y0, z0)` to `(x1, y1, z1)` with
+    width `width` (clamped to `0.01..=2.0` m) over `life_ms`.
+  - `emit_light_pulse(x, y, z, r, g, b, strength, radius, life_ms) -> i32` and
+    `emit_entity_glow(entity_id, r, g, b, strength, life_ms) -> i32`: emit
+    dynamic point lights. Both count toward the 16-light per-frame limit.
+- Audio (16 one-shot triggers per frame; 8 active loops per mod):
+  - `emit_audio_2d(path_ptr, path_len, gain, rate) -> i32`: plays a 2D clip
+    with clamped `gain` (`0.0..=2.0`) and `rate` (`0.25..=4.0`).
+  - `emit_audio_3d(path_ptr, path_len, x, y, z, entity_id, channel, gain, rate) -> i32`:
+    plays a spatial clip on that view mod's isolated channel `channel` (`0..=255`;
+    channel 0 is additive, and channels `1..=255` replace an earlier sound on
+    the same entity, mod, and channel).
+  - `hold_audio_loop(path_ptr, path_len, x, y, z, gain, rate) -> i32`: keeps a
+    3D loop playing while called each frame.
+  - `stop_audio_channel(entity_id, channel) -> i32`: stops queued and active
+    sounds on `entity_id` in this view mod's own `channel` slot without
+    affecting base-game channels or other mods.
+  - Audio paths must pass `mod_abi::view::is_safe_mod_rel_path` (relative ASCII
+    path with `/` separators, no `\`, `:`, NUL, `..`, `.`, or leading `/`);
+    invalid paths return `-1` immediately in the WASM host. Before reading, the
+    host canonicalizes both the mod folder and target file to block escaping
+    symbolic links, caps raw reads at 4 MiB, checks remaining space in the
+    16 MiB per-mod decoded cache before decoding, decodes clips off the main
+    thread (preloading `<mod_root>/audio/` at mount), and remembers up to 256
+    failed or over-limit paths in a negative cache.
+- `UiDataBus` (64 distinct keys per mod; 128-byte UTF-8 text cap; per-frame
+  writes coalesced in a map keyed by bus key):
+  - `bus_set_bool`, `bus_set_i64`, `bus_set_f32`, `bus_set_ratio`,
+    `bus_set_str`, `bus_set_color`, and `bus_remove(key_ptr, key_len) -> i32`.
+  - Every key is automatically prefixed as `mod:<mod_id>:<key>`.
+  - `bus_remove` deletes a key written by the mod and frees its slot in the
+    64-key limit. View ABI v1 has no icon or position values. View ABI v3
+    adds them (section "The UI data bus, version 2").
+- Actions:
+  - `send_mod_input(target_idx, input_id_ptr, input_id_len, payload_ptr, payload_len) -> i32`:
+    sends a declared `Action` input to `targets[target_idx]` with up to 64
+    payload bytes, limited to 4 actions per simulation tick (not per rendered
+    frame).
+- Camera:
+  - `set_camera_additive` and `set_camera_override`: both limit the camera
+    position to 5 m from the stock camera position and trace it against solid
+    walls. FOV delta is clamped to `-30..=+35`, override FOV to `20..=120`, and
+    blend to `0..=1`. The player's `Aim` ray is recomputed from the final
+    placed camera. Mod camera commands are ignored during conversations,
+    cutscenes, fixed script cameras, spectating another player, and photo mode.
+
+### Isolation, session resets, and fault recovery
+
+View guests keep a live `Store` across frames, allow non-exported mutable
+globals and linear memory growth up to 16 MiB (256 pages via `ResourceLimiter`),
+and debit fuel inside every `"kjk_view"` hostcall (`50 + bytes/4` on batch
+reads, `20` on single reads and outputs, `VIEW_FRAME_FUEL = 2_000_000`). On
+`SceneSwap` or any trap or fuel exhaustion, partial frame outputs are
+discarded, the mod's `UiDataBus` keys are cleared, and the host instantiates a
+fresh `Store` from `InstancePre` and runs `kjk_view_init()`. Three consecutive
+faults disable the guest until the next `SceneSwap`; a second circuit-breaker
+trip disables it for the rest of the session.
+
+Between sessions, `ViewModRuntime` unmounts when leaving to the main menu or
+starting an unprofiled or client-mod-disallowed session, resets every guest,
+audio clip cache, and `mod:` bus key at every session install, keys profile
+mounts by a content digest over the view mods and sim mod indices, and skips
+any view mod that fails to load with a logged warning without aborting later
+mods.
+
+## Engine API 0.3
+
+A mod with `engine_api = "0.3"` in its `mod.toml` may use everything in
+this section. The game still loads mods that declare `"0.1"` or `"0.2"`.
+Engine API 0.3 is frozen: a later version of kjk keeps every struct
+layout, hostcall name and value below as it is, and adds new ones only
+under a new version number.
+
+### Sim ABI v7
+
+A sim module returns 7 from `kjk_abi_version()` to use these hooks and
+imports. The host also runs modules that return 3, 4, 5 or 6
+(`mod_abi::wasm::ABI_VERSION_V3` to `ABI_VERSION`).
+
+Version 7 adds two exports. Both run on the host only. A co-op client
+never runs them, and client prediction never runs them either.
+
+| Export | C signature | What it does |
+|---|---|---|
+| `kjk_combat_tick` | `int32_t kjk_combat_tick(const CombatStepCtx *ctx, uint32_t dt_ms)` | Runs once per step while the game is running. The host does not run it while the game is paused, while a conversation or a cutscene holds the world, or during a minigame or a game of pazaak. One call may use up to 4,000,000 units of fuel (`COMBAT_TICK_FUEL`). |
+| `kjk_on_mode_change` | `int32_t kjk_on_mode_change(const ModeChangeCtx *ctx, uint32_t is_active)` | Runs when a player turns the mod's switchable `[sim]` mode on or off. `ctx->flags` has bit 0 (`mode_change_flags::INITIAL`) set for the first call after the game loads the profile, and bit 1 (`mode_change_flags::PAUSED`) set when the switch happens while the game is paused. |
+
+Both hooks read the world through the imports of the module `"kjk_sim"`
+and change it only by emitting commands. The imports are these:
+
+- `list_active_combatants`, `read_actor_summary`, `read_combat_sheet`,
+  `has_feat`, `has_power` and `query_inventory_consumables` read
+  characters, their sheets and their items. A combatant's
+  `PLAYER_CONTROLLED` flag marks the character a seat's commands move.
+  That is the seat's own character, or the companion who leads the party
+  in its place. While a companion leads, the seat's own character does not
+  have the flag, and the mod's AI fights with it as with any other party
+  member. Doors and placeables are not combatants, so
+  `read_actor_summary` finds none for them.
+- `check_relation`, `has_los` and `distance_m` compare two characters.
+  `has_los` traces a line of sight through the level.
+- `has_seen(observer, other)` returns 1 when the engine's perception says
+  that `observer` sees `other` now, and 0 when it does not. A character
+  always counts as seeing itself. A combat mode can use it for K1's rule
+  that a defender's Dexterity counts only against an attacker the defender
+  has seen.
+- `query_round_anim` reads the combat round a character is playing, and
+  `read_script_queue_head` reads the first action in a character's script
+  queue.
+- `read_component` and `write_component` read and write the mod's own
+  components (`[components.<id>]`).
+- `rng_next_u32` returns the next number of the mod's own random sequence.
+  Each mod has a sequence of its own, saved with the game, so one mod's
+  draws never change another mod's numbers.
+- `read_mod_setting` reads a value the player chose for one of the mod's
+  `[settings.<key>]` (`docs/MODS.md`).
+- `emit_sim_cmd` asks the host to carry out a command (below).
+
+Each read costs 25 units of fuel (`FUEL_SIM_QUERY`). A read of a sheet or
+of an inventory costs 100 (`FUEL_SIM_SHEET_QUERY`), a line of sight costs
+75 (`FUEL_SIM_LOS_QUERY`), and each command costs 50 (`FUEL_SIM_CMD`). An
+import that fails returns a negative code: -1 when the data is not
+available, -2 when the id names nothing, -3 for a bad pointer, -4 when the
+mod may not do this, -5 when a limit is reached, -6 for a command the host
+refuses, and -7 for a command that may not run while the game is paused.
+
+`emit_sim_cmd` takes one of 17 commands (`mod_abi::sim_v7::sim_cmd`). One
+hook call may emit at most 128 commands (`MAX_SIM_CMDS_PER_TICK`). The host
+checks every command before it keeps it, and it carries out the commands
+after the hook returns, in the order the mods emitted them.
+
+| Tag | Command | What it does |
+|---|---|---|
+| 1 | `DEAL_COMBAT_BLOW` | Deals one blow from one character to another. |
+| 2 | `PLAY_COMBAT_EXCHANGE` | Plays a paired attack and answer between two characters. Every peer receives the exchange in the snapshot, so both bodies play their clips at the same moment. |
+| 3 | `START_CAST_POWER` | Starts a Force power. |
+| 4 | `USE_CONSUMABLE` | Uses a medpac, a stim, a shield, a grenade or another item. |
+| 5 | `SET_NAV_GOAL` | Walks or runs a character to a point or to another character. With `nav_flags::FACE_TARGET`, the character turns toward the goal when it arrives. |
+| 6 | `CANCEL_NAV_GOAL` | Stops such a walk. |
+| 7 | `FORCE_LEAP` | Makes a character leap at another character. |
+| 8 | `ADVANCE_SCRIPT_ACTION` | Finishes the first action of a character's script queue. |
+| 9 | `FIRE_SCRIPT_EVENT` | Fires a script event, such as the end of a combat round, on a character. |
+| 10 | `SET_FIGHTER_TARGET` | Sets the character a fighter attacks. |
+| 11 | `SET_COMBAT_UNTIL` | Keeps a character in combat until a given time. |
+| 12 | `SWITCH_WEAPON_SET` | Swaps a character's weapon set. |
+| 13 | `APPLY_TEMP_ROUND_MOD` | Changes a character's numbers for one combat round. |
+| 14 | `EMIT_COMBAT_LOG` | Writes a line to the combat log. |
+| 15 | `EMIT_FLOATING_FEEDBACK` | Shows floating text over a character. |
+| 16 | `REQUEST_PAUSE` | Pauses the game, or resumes a pause the mod started (section "Co-op pauses and mode switches"). |
+| 17 | `EMIT_MOD_NOTICE` | Sends a notice to the mod's view module (section "Discrete mod notices"). |
+
+While the game is paused, only seven commands run: `SET_FIGHTER_TARGET`,
+`SWITCH_WEAPON_SET`, `CANCEL_NAV_GOAL`, `EMIT_COMBAT_LOG`,
+`EMIT_FLOATING_FEEDBACK`, `REQUEST_PAUSE` and `EMIT_MOD_NOTICE`. Any
+other command returns -7 (`SIM_ERR_PAUSED_FORBIDDEN`).
+
+Under `locomotion_mode = "ground_nav"`, a character's body and its
+player's camera turn separately. A `SET_NAV_GOAL` with `FACE_TARGET` turns
+the body toward the goal at the ground-nav turn rate after it arrives, and
+a `FORCE_LEAP` turns the body toward its target. Neither turns the camera
+of the player who plays that character.
+
+### View ABI v2, v3 and v4
+
+A view module returns 1, 2, 3 or 4 from `kjk_view_abi_version()`. The host
+runs all four. The host refuses a module that imports a hostcall of a
+higher version than the one it returns.
+
+View ABI v2 adds six hostcalls. They are `read_entity_ext`,
+`read_entities_ext_batch`, `read_view_inputs`, `has_los`, `set_look_steer`
+and `set_world_marker`.
+
+View ABI v3 adds seven hostcalls:
+
+- `set_cursor_mode` chooses one of three cursors. The first is the
+  game's own locked cursor with its crosshair. The second is a free,
+  visible cursor. The third is a free cursor that hides while the player
+  holds the right mouse button, so the player can turn the camera.
+- `read_pointer_state` reads the cursor's position and its buttons.
+- `read_ui_events` reads the right-clicks and wheel ticks that the
+  player made over the mod's layout controls.
+- `pick_world_at_cursor` finds the character or the point of the level
+  under the cursor.
+- `project_world_to_screen` turns a point of the level into a point on
+  the screen.
+- `bus_set_icon` and `bus_set_pos` write the two new values of the UI data
+  bus (below).
+
+The struct layouts of v1 and v2 are the same in v3.
+
+View ABI v4 adds one hostcall and two flags:
+
+- `read_reticle_point(entity_id, dst) -> i32` writes the point where the
+  original games centre an object's targeting reticle, as three `f32`
+  values in metres. It returns 12 when it writes the point. It returns 0
+  when the engine has no point for the object, for example before its
+  model is drawn. It also returns 0 for an entity that is not in the
+  module's entity list, such as a hidden enemy. The engine
+  takes the point from the object's posed model. For a creature it is the
+  `head_g` node of the body model, then the `head_g` node of the head
+  model, then the body model's `rootdummy` node. For a door or a placeable
+  it is the model's `lookathook` node. `host::reticle_point` wraps the
+  call.
+- `frame_flags::IN_COMBAT` is set while the party is in combat, which is
+  KOTOR's combat mode. KOTOR draws the selected hostile target's reticle
+  as four red triangles while this mode is on.
+- `pick_flags::NEAREST` marks a world pick that met no object along the
+  cursor's ray. When the ray meets no object, the pick takes the object
+  whose reticle point is nearest the cursor on the window, as KOTOR's
+  cursor does. That point must be within 10% of the window's diagonal of
+  the cursor. The object must be within 30 metres of the player's
+  character, in front of the camera, and in sight of the camera. The
+  pick's `world_pos`, `distance_m` and `walkable` still describe where the
+  ray met the level.
+
+A world pick in any version stands a creature's pick cylinder on its soles.
+The cylinder's radius is the creature's `hitradius` from `appearance.2da`,
+and its height is the height of its drawn model. When the player's Steady
+Hover option is on, a pick keeps the object the cursor was over on the
+last frame while the ray still meets that object.
+
+The struct layouts of v1 and v2 are the same in v4.
+
+### The UI data bus, version 2
+
+The UI data bus is the table of values that view modules write and that
+layout files read. Version 2 adds two kinds of value and five layout
+keys. `docs/UI-LAYOUTS.md` describes each layout key in full.
+
+- An `Icon` value names a picture. `bus_set_icon` writes it, and a
+  control with `bind_icon` shows that picture.
+- A `Vec2` value is a point on the screen with a flag that says whether
+  it is shown. `bus_set_pos` writes it, and a control with `bind_pos`
+  moves to that point, or hides when the flag is off.
+- `unhide = true` shows a control of the game's own HUD again after a
+  mod's layout hid it.
+- `when_mode_active = true` draws a control, and lets the player click it,
+  only while the mod's switchable `[sim]` mode is on.
+- `on_right_click`, `on_wheel_up` and `on_wheel_down` send a right-click
+  or a wheel tick over the control to one of the mod's declared inputs.
+  The mod's view module also reads the event with `read_ui_events`.
+
+### Co-op pauses and mode switches
+
+- Only the first player, who is the host's player, can turn a switchable
+  `[sim]` mode on or off. The host's player can do this while the game is
+  paused. That switch runs in a step in which no time passes, and the
+  game stays paused after it. The mod's `kjk_on_mode_change` then sees
+  `mode_change_flags::PAUSED`.
+- A mod asks for an automatic pause with `REQUEST_PAUSE` and a reason tag.
+  The engine records the pause as made by the host's seat and stores
+  `ModPauseState` in the snapshot. A mod can no longer resume: `REQUEST_PAUSE`
+  refuses `pause_flags::RESUME` and `pause_flags::FORCE` with
+  `SIM_ERR_INVALID_CMD`.
+- Any player may end any pause with `Action::Resume`, in both modes.
+- A mod key with `pause_policy = "resume"` sends that player's `Action::Resume`
+  before its action, ending the pause immediately.
+- `may_command(actor)` returns 1 when the seat calling the running
+  `kjk_on_action` hook may command `actor` (the seat's own controlled body,
+  including a lent companion, or for the host's seat any party member no
+  player controls) and 0 otherwise. `ActionCtx::reserved` carries the caller's
+  seat in bits `0..=7`, bit 8 when set, and bit 9 while paused.

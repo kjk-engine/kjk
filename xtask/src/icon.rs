@@ -36,21 +36,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let ico = root.join("crates/launcher/kjk.ico");
     let frames = ICO_SIZES
         .iter()
-        .map(|&size| {
-            let png = encode_png(&render(size, false)?)?;
-            image::codecs::ico::IcoFrame::with_encoded(
-                png,
-                size,
-                size,
-                image::ExtendedColorType::Rgba8,
-            )
-            .map_err(|error| format!("{}: {error}", ico.display()))
-        })
+        .map(|&size| Ok((size, encode_png(&render(size, false)?)?)))
         .collect::<Result<Vec<_>, String>>()?;
-    let file =
-        std::fs::File::create(&ico).map_err(|error| format!("{}: {error}", ico.display()))?;
-    image::codecs::ico::IcoEncoder::new(file)
-        .encode_images(&frames)
+    std::fs::write(&ico, ico_file(&frames))
         .map_err(|error| format!("{}: {error}", ico.display()))?;
     for (path, size) in [
         (root.join("crates/game/icon.png"), WINDOW_SIZE),
@@ -140,6 +128,37 @@ fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
         .map_err(|error| format!("icon: {error}"))?;
     Ok(png)
+}
+
+/// An `.ico` holding each frame as a PNG, as Windows reads them since Vista:
+/// a 6-byte header, a 16-byte entry per frame (its size, 32 bits per pixel,
+/// its length and where it starts), then the PNGs. Written here rather than
+/// with the `image` crate's `ico` feature, which would turn on BMP and ICO
+/// decoding in every crate the approved tests build. Their `image` then
+/// differs from `kjk`'s, and the tests would build the game a second time.
+fn ico_file(frames: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let count = frames.len() as u16;
+    let mut file = Vec::new();
+    for field in [0u16, 1, count] {
+        file.extend(field.to_le_bytes());
+    }
+    let mut offset = 6 + 16 * frames.len() as u32;
+    for (size, png) in frames {
+        // 256 pixels and more are written as 0.
+        let side = u8::try_from(*size).unwrap_or(0);
+        file.extend([side, side, 0, 0]);
+        // No colour planes, as the `image` crate wrote them, so the file
+        // stays the same byte for byte.
+        file.extend(0u16.to_le_bytes());
+        file.extend(32u16.to_le_bytes());
+        file.extend((png.len() as u32).to_le_bytes());
+        file.extend(offset.to_le_bytes());
+        offset += png.len() as u32;
+    }
+    for (_, png) in frames {
+        file.extend(png);
+    }
+    file
 }
 
 fn save(image: &RgbaImage, path: &Path) -> Result<(), String> {

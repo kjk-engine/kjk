@@ -20,7 +20,7 @@
 use ::session::lobby::{Collision, Companion, Game, Lobby, Playing, SLOTS, Slot, Summary};
 use sim::script::party_choice::Choice;
 
-use crate::wire::{MAX_TEXT, Reader, WireError, put_text, put_u16, put_varint};
+use crate::wire::{MAX_CLIENT_MODS, MAX_TEXT, Reader, WireError, put_text, put_u16, put_varint};
 
 /// The most companions a lobby lists (KOTOR 2 has 12).
 const MAX_COMPANIONS: usize = 16;
@@ -68,6 +68,7 @@ pub fn put_lobby(out: &mut Vec<u8>, lobby: &Lobby) {
     out.push(lobby.collision.code());
     out.push(u8::from(lobby.show_replies));
     out.push(lobby.cheats.code());
+    out.push(u8::from(lobby.allow_client_mods));
     let companions = &lobby.companions[..lobby.companions.len().min(MAX_COMPANIONS)];
     out.push(companions.len() as u8);
     for companion in companions {
@@ -95,6 +96,11 @@ pub fn put_lobby(out: &mut Vec<u8>, lobby: &Lobby) {
         }
         out.push(u8::from(slot.ready));
         put_u16(out, slot.delay_ms);
+        let mods = &slot.client_mods[..slot.client_mods.len().min(MAX_CLIENT_MODS)];
+        out.push(mods.len() as u8);
+        for id in mods {
+            put_text(out, id);
+        }
     }
 }
 
@@ -126,6 +132,7 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
     let collision = Collision::from_code(input.u8("collision")?).ok_or(invalid("collision"))?;
     let show_replies = flag(input, "show replies")?;
     let cheats = sim::cheats::Rule::from_code(input.u8("cheats")?).ok_or(invalid("cheats"))?;
+    let allow_client_mods = flag(input, "allow client mods")?;
     let count = input.count("companions", MAX_COMPANIONS)?;
     let companions = (0..count)
         .map(|_| {
@@ -153,11 +160,19 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
             2 => Playing::Droid,
             _ => return Err(invalid("playing")),
         };
+        let ready = flag(input, "ready")?;
+        let delay_ms = input.u16("delay")?;
+        let mod_count = input.count("slot client mods", MAX_CLIENT_MODS)?;
+        let mut client_mods = Vec::with_capacity(mod_count);
+        for _ in 0..mod_count {
+            client_mods.push(input.text("slot client mod")?);
+        }
         *slot = Some(Slot {
             name,
             playing,
-            ready: flag(input, "ready")?,
-            delay_ms: input.u16("delay")?,
+            ready,
+            delay_ms,
+            client_mods,
         });
     }
     Ok(Lobby {
@@ -166,6 +181,7 @@ pub fn read_lobby(input: &mut Reader<'_>) -> Result<Lobby, WireError> {
         collision,
         show_replies,
         cheats,
+        allow_client_mods,
         companions,
         with_party,
         slots,

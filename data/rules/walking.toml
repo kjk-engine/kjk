@@ -603,3 +603,103 @@ range = [0.0, 2.0]
 summary = "Within {walking.steering.corner_blend_m:bare} meters of an intermediate route corner, a scripted walker aims {walking.steering.corner_blend_m:bare} meters along the next leg when the chord keeps to passable walkmesh floor."
 source = "ours"
 see = "sim::walk::kotor_step"
+
+[links]
+title = "Navigation Links"
+applies = ["kind:creature", "kind:companion", "kind:player"]
+summary = """
+A level may join separate walkmesh faces with jump links and one-way drop
+links. The route planner adds {walking.links.drop_penalty_mm} to a drop link
+and {walking.links.jump_penalty_mm} to a jump link, so a character still
+prefers short stairs or ramps when they exist. In Jedi Academy movement, a
+jumping character takes off within {walking.links.take_off:m} of the link's
+start once its forward speed reaches {walking.links.run_up:bare} times its
+running speed. Each crossing phase has its own time limit, so a blocked
+character abandons the link and plans a new route instead of stalling.
+"""
+
+[links.take_off]
+name = "Take-Off Distance"
+value = 24.0
+unit = "units"
+range = [12.0, 96.0]
+summary = "In Jedi Academy movement, a character jumps when it is within {walking.links.take_off:m} of a jump link's take-off point."
+source = "ours"
+see = "sim::walk::Walker::command_round_avoid"
+
+[links.run_up]
+name = "Run-Up Speed"
+value = 0.85
+unit = "×"
+range = [0.0, 1.0]
+summary = "In Jedi Academy movement, a character jumps once its forward speed along the link reaches {walking.links.run_up:bare} times its own running speed, or once it reaches the take-off lip."
+source = "ours"
+see = "sim::walk::Walker::command_round_avoid"
+
+[links.drop_penalty_mm]
+name = "Drop Link Penalty"
+type = "u32"
+value = 1500
+unit = "mm"
+range = [0, 1000000]
+summary = "The route planner adds {walking.links.drop_penalty_mm} of path cost to each drop link."
+source = "ours"
+see = "collision::nav::NavMesh::route_profile_with_links"
+
+[links.jump_penalty_mm]
+name = "Jump Link Penalty"
+type = "u32"
+value = 3000
+unit = "mm"
+range = [0, 1000000]
+summary = "The route planner adds {walking.links.jump_penalty_mm} of path cost to each jump link."
+source = "ours"
+see = "collision::nav::NavMesh::route_profile_with_links"
+
+[links.align_timeout_ms]
+name = "Run-Up Time Limit"
+type = "u64"
+value = 1500
+unit = "ms"
+range = [250, 10000]
+summary = "A character that spends {walking.links.align_timeout_ms:s} trying to line up and accelerate for a jump link abandons the crossing and plans a new route."
+source = "ours"
+see = "sim::walk::Walker::command_round_avoid"
+
+[links.jump_timeout_ms]
+name = "Jump Time Limit"
+type = "u64"
+value = 2500
+unit = "ms"
+range = [500, 15000]
+summary = "A character that stays in transit across a jump link for {walking.links.jump_timeout_ms:s} without landing abandons the crossing and plans a new route."
+source = "ours"
+see = "sim::walk::Walker::command_round_avoid"
+
+[links.drop_timeout_ms]
+name = "Drop Time Limit"
+type = "u64"
+value = 4000
+unit = "ms"
+range = [500, 20000]
+summary = "A character that stays in transit across a drop link for {walking.links.drop_timeout_ms:s} without landing abandons the crossing and plans a new route."
+source = "ours"
+see = "sim::walk::Walker::command_round_avoid"
+
+[links.land_radius]
+name = "Landing Radius"
+value = 24.0
+unit = "units"
+range = [12.0, 96.0]
+summary = "A character completes a link crossing once it stands on the floor within {walking.links.land_radius:m} horizontally and one step vertically of the landing point."
+source = "ours"
+see = "sim::walk::Walker::command_round_avoid"
+
+[links.arc_lip_m]
+name = "Jump Arc Lip"
+value = 0.30
+unit = "m"
+range = [0.10, 1.50]
+summary = "In GroundNav mode, a jump link arc rises {walking.links.arc_lip_m:bare} meters above the higher of its take-off and landing heights."
+source = "ours"
+see = "sim::world::ground_nav::step_link_arc"

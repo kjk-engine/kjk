@@ -26,8 +26,6 @@ pub const SIGHT: f32 = rules::minds::looking::SIGHT;
 /// `ai.hands.pitch_share`), changing every `AIM_EVERY_MS`.
 pub const AIM_ERROR: f32 = hands::AIM_ERROR;
 pub const AIM_EVERY_MS: u64 = hands::AIM_EVERY_MS;
-/// It fires while its view is within this many degrees of its aim.
-pub const FIRE_CONE: f32 = hands::FIRE_CONE;
 /// A melee creature closes to this distance (units).
 pub const REACH: f32 = hands::REACH;
 /// A scene's fighter (one a conversation films) comes to a stop this far
@@ -53,62 +51,9 @@ const SWINGS: [(i8, i8); 7] = [
     (-127, -127),
 ];
 
-/// Where a character's eye is (units).
-pub fn eye(player: &MotionState) -> Vec3 {
-    let [x, y, z] = player.origin;
-    [x, y, z + player.eye_height]
-}
-
-/// How far above the eye a player's crosshair line runs: the third-person
-/// camera looks along the view at a point this high over the eye (JA's
-/// `cg_thirdPersonVertOffset`), so the screen's middle is on that line.
-pub const CROSSHAIR_ABOVE_EYE: f32 = hands::CROSSHAIR_ABOVE_EYE;
-
-/// `Command::aim`'s step (units): 1.27 cm, the line ±63 units (1.6 m) off
-/// the third-person one at most, past where the eyes are ever drawn.
-pub const AIM_STEP: f32 = 0.5;
-
-/// Where a player's crosshair line passes over it (units): the line through
-/// the middle of its screen, along its view; its shots go to what it meets.
-/// JA's third-person camera looks along the view at a point
-/// `CROSSHAIR_ABOVE_EYE` over the eye; a camera elsewhere (the player's own
-/// eyes) moves the line by its command's `aim` (`aim_for`).
-pub fn crosshair(player: &MotionState) -> Vec3 {
-    let [x, y, z] = eye(player);
-    let [dx, dy, dz] = player.command_aim.map(|step| f32::from(step) * AIM_STEP);
-    [x + dx, y + dy, z + CROSSHAIR_ABOVE_EYE + dz]
-}
-
-/// The `Command::aim` of a camera at `camera` (units) looking along
-/// `player`'s view: how far its line runs off the third-person one, across
-/// the view (a way along it moves the line not), in `AIM_STEP`s.
-pub fn aim_for(player: &MotionState, camera: Vec3) -> [i8; 3] {
-    let [x, y, z] = eye(player);
-    let off = math::sub(camera, [x, y, z + CROSSHAIR_ABOVE_EYE]);
-    let (forward, ..) = math::angle_vectors(player.view);
-    let across = math::mad(off, -math::dot(off, forward), forward);
-    across.map(|units| (units / AIM_STEP).round().clamp(-127.0, 127.0) as i8)
-}
-
-/// Its chest: what others aim at (units).
-pub fn chest(player: &MotionState) -> Vec3 {
-    chest_of(player, None)
-}
-
-/// What others aim at of a body (units): a humanoid's chest, the middle of
-/// JA's box; a body met where its model is drawn (`world::body`), the
-/// middle of its model's height over its origin (a hovering droid's, not
-/// the floor under it).
-pub fn chest_of(player: &MotionState, bulk: Option<&crate::module::Bulk>) -> Vec3 {
-    let [x, y, z] = player.origin;
-    match bulk {
-        Some(bulk) => {
-            let middle = (bulk.min[2] + bulk.max[2]) * 0.5 / collision::UNIT;
-            [x, y, z + crate::motion::SOLE_Z + middle]
-        }
-        None => [x, y, z + player.maxs_z * 0.5],
-    }
-}
+pub use sim_world::muzzle::{
+    AIM_STEP, CROSSHAIR_ABOVE_EYE, aim_for, chest, chest_of, crosshair, eye,
+};
 
 /// Where a creature looks at `target` (units): a gunner at its chest, where
 /// its shots go (they fly along its view); anyone else into its eyes, as
@@ -122,63 +67,13 @@ pub fn look_at(target: &MotionState, attack: Attack) -> Vec3 {
     }
 }
 
-/// The pitch and yaw (degrees; pitch positive looking down) that look from
-/// `from` at `to`.
-pub fn aim(from: Vec3, to: Vec3) -> (f32, f32) {
-    let d = math::sub(to, from);
-    let flat = math::flat_length(d);
-    (math::atan2_deg(-d[2], flat), math::atan2_deg(d[1], d[0]))
-}
-
-/// `a` − `b` in degrees, in (−180, 180] (by whole turns: the sim's
-/// floats keep to + − × ÷).
-pub fn turn(a: f32, b: f32) -> f32 {
-    let mut d = a - b;
-    while d > 180.0 {
-        d -= 360.0;
-    }
-    while d <= -180.0 {
-        d += 360.0;
-    }
-    d
-}
+use sim_world::combat::ai::hash;
+pub use sim_world::combat::ai::{FIRE_CONE, blow_from_with_rules, dice, looking, turn, turned};
+pub use sim_world::muzzle::aim;
 
 /// A number in [−1, 1] from `time_ms`'s window and `id`: the aim's wander.
 fn wander(time_ms: u64, id: SimId, salt: u64) -> f32 {
     hash(time_ms / AIM_EVERY_MS, id, salt)
-}
-
-/// A number in [0, 1) from a window's number, `id` and `salt`: a mind's
-/// dice.
-pub fn dice(window: u64, id: SimId, salt: u64) -> f32 {
-    ((hash(window, id, salt) + 1.0) * 0.5).min(0.999_999)
-}
-
-/// The pitch and yaw (degrees) a view at `player`'s turns to in `msec` on
-/// its way to `pitch`, `yaw`, at `rate` degrees a second (JA's NPCs turn
-/// toward their goal angles; pitch at yaw's rate).
-pub fn turned(player: &MotionState, (pitch, yaw): (f32, f32), rate: f32, msec: u32) -> (f32, f32) {
-    let most = rate * msec as f32 / 1000.0;
-    let toward = |from: f32, to: f32| from + turn(to, from).clamp(-most, most);
-    (toward(player.view[0], pitch), toward(player.view[1], yaw))
-}
-
-/// A number in [−1, 1] from a window's number, `id` and `salt`
-/// (`rng::hashed`).
-fn hash(window: u64, id: SimId, salt: u64) -> f32 {
-    crate::rng::hashed(window, id.0, salt) * 2.0 - 1.0
-}
-
-/// The command that turns `player`'s view to `pitch`, `yaw` (the view is
-/// the command's angles plus the deltas the sim keeps).
-pub fn looking(player: &MotionState, pitch: f32, yaw: f32) -> Command {
-    let short = |degrees: f32, axis: usize| {
-        math::degrees_to_short(degrees).wrapping_sub(player.view_offset[axis])
-    };
-    Command {
-        angles: [short(pitch, 0), short(yaw, 1), player.command_angles[2]],
-        ..Command::default()
-    }
 }
 
 /// How a creature attacks its target.
@@ -198,11 +93,6 @@ pub enum Attack {
 /// comes before it attacks (`ai.hands.blow_share` of it).
 pub fn blow_from(reach: f32) -> f32 {
     blow_from_with_rules(reach, &rules::DEFAULTS)
-}
-
-/// [`blow_from`] reading a live [`rules::RuleBook`].
-pub fn blow_from_with_rules(reach: f32, book: &rules::RuleBook) -> f32 {
-    reach * book.ai.hands.blow_share
 }
 
 /// What a creature does this tick about `target` (looked at `at`, units:

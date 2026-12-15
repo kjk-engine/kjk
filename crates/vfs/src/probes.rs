@@ -750,8 +750,11 @@ fn workshop_module_rims() -> Result<String, String> {
         ],
     )?;
     let (written, index) = workshop_install("ws-list", &files, &items)?;
-    let modules = Resolver::modules(&index);
+    let modules = Resolver::base(Game::Kotor2, &index, TextureQuality::High)
+        .map(|base| base.all_modules())
+        .map_err(|error| error.to_string());
     remove(&written);
+    let modules = modules?;
     if modules != ["m01", "m02"] {
         return Err(format!("modules {modules:?}, TSL has m01 and m02"));
     }

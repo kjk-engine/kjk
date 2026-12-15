@@ -9,7 +9,9 @@
 //! a mod's, the developers' warp, the module list) is hidden; the
 //! downloadable-content notice shows the build. A layout without that
 //! notice (KOTOR 2's before Aspyr's update, which widescreen mods start
-//! from) gets Aspyr's. Back does nothing here.
+//! from) gets Aspyr's. Back does nothing here. Up on the top button moves
+//! the focus to the bottom one, and Down on the bottom button to the top
+//! one (`Screen::focus_wraps`).
 
 use fmt_odyssey::gui::{Control, Gui, Kind, Rect, Text};
 
@@ -176,5 +178,10 @@ impl Screen for MainMenu {
 
     fn first_focus(&self) -> Option<&str> {
         Some("BTN_NEWGAME")
+    }
+
+    /// Up on Solo goes to Exit, and Down on Exit goes to Solo.
+    fn focus_wraps(&self) -> bool {
+        true
     }
 }

@@ -1,0 +1,10 @@
+# Off-mesh navigation link crossings persist across snapshots, saves, and
+# rollbacks (`Snapshot::link_crossings`, left out of `Snapshot::first_party_hash()`
+# so zero-link recordings stay bit-exact), and GroundNav client click-walks
+# request validated link crossings via `Action::CrossLink` (tag 86).
+[formats]
+snapshot = "active off-mesh navigation link crossings in progress (`Snapshot::link_crossings`)."
+replay = "a player's routed target-walk in GroundNav mode requests a validated link crossing (`Action::CrossLink`, tag 86)."
+
+[migrations]
+snapshot = "old saves read no active navigation link crossings"

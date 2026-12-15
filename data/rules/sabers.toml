@@ -224,8 +224,9 @@ damage when the blade leaves the body or when the attack ends.
 detail = """
 The damage roll is the weapon's own damage roll. It includes the weapon's
 properties and the bonus of the saber style's feat. The damage is then
-multiplied by the attacker's chance to hit. A block or a clash can stop an
-attack only if the attack roll against that target misses.
+multiplied by the attacker's chance to hit. When two blades meet, they always
+clash. A passive block stops an attack only if the attack roll against that
+target misses.
 """
 applies = ["kind:lightsaber", "kind:melee"]
 
@@ -821,11 +822,30 @@ applies = ["kind:lightsaber", "kind:melee", "feat:JEDI_DEFENSE", "feat:ADVANCED_
 
 [defence.against_blades]
 name = "Block Arc Against Blades"
-value = 0.25
+value = 0.10
 range = [0.0, 1.0]
 summary = "Against a blade or a thrown lightsaber, the block arc's limit is {sabers.defence.against_blades} lower, so the arc is wider."
-source = "JA: whether a blade can block"
+source = "the owner's combat overhaul (2026-12): narrower passive arcs than JA's 0.25 so side swings reach past a passive guard"
 see = "sim::combat::saber::defence::in_arc"
+applies = ["kind:lightsaber", "kind:melee"]
+
+[defence.torso_radius]
+name = "Torso Cylinder Radius"
+value = 7.5
+unit = "units"
+range = [0.0, 24.0]
+summary = "The game traces a swinging blade's direction against a circle of radius {sabers.defence.torso_radius:m} around the defender to find where the cut enters the body. A horizontal swing that wraps around the side of the defender enters outside the front block arc even when the attacker stands in front."
+source = "the owner's combat overhaul (2026-12): hybrid torso-cylinder block arc (QUIRKS.md Q-0084)"
+see = "sim::combat::saber::defence::blade_arc_check"
+applies = ["kind:lightsaber", "kind:melee"]
+
+[defence.rear_floor]
+name = "Behind the Defender"
+value = 0.0
+range = [-1.0, 1.0]
+summary = "A character never blocks a swing from an attacker standing behind them. The cosine of the angle between the defender's facing and the direction to the attacker must be above {sabers.defence.rear_floor}."
+source = "the owner's combat overhaul (2026-12): preserves QUIRKS.md Q-0084 rear-attacker check"
+see = "sim::combat::saber::defence::blade_arc_check"
 applies = ["kind:lightsaber", "kind:melee"]
 
 [defence.parry_edge]
@@ -1039,6 +1059,15 @@ range = [0, 10]
 summary = "When the defender is also attacking and both have equal power, the defender's parry is crushed {sabers.clash.crush_tie} times. Otherwise both attacks bounce."
 source = "JA"
 see = "sim::combat::saber::clash::resolve"
+
+[clash.state_crush_margin]
+name = "Strong Style Guard Crush Margin"
+value = 1
+range = [0, 10]
+summary = "Under Jedi Academy's rules, an attack in the strong style breaks a passive block on the first hit when the attacker's move power plus style level exceeds the defender's style level plus defense level by at least {sabers.clash.state_crush_margin:bare}."
+source = "the owner's combat overhaul (2026-12): strong style breaks weaker passive guards on first hit"
+see = "sim::combat::saber::clash::resolve"
+applies = ["kind:lightsaber", "kind:melee"]
 
 [smash]
 title = "Striking a Thrown Lightsaber"

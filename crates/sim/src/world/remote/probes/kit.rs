@@ -7,6 +7,7 @@ use super::super::super::drivers::probes::poke;
 use super::super::super::{Fighting, Id, Player, SimWorld, Streams};
 use super::super::{Remotes, kit};
 use crate::combat::Fighter;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::sheet::{Sheet, factions, flags};
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::math;
@@ -77,7 +78,7 @@ fn range(seats: u8) -> Result<Range, String> {
     };
     let (gate, way_out) = (placed("gate")?, placed("way_out")?);
     let mut data = (**proving.module().ok_or("the ground has no module")?).clone();
-    let creature = |tag: &str, faction: u8, flag: u8, size: u8| {
+    let creature = |tag: &str, faction: u8, flag: u16, size: u8| {
         let mut sheet = Sheet::commoner();
         sheet.faction = faction;
         sheet.flags |= flag;

@@ -218,13 +218,14 @@ pub(crate) fn hostile_to_party(
     objects: &Instances,
     entity: &EntityState,
 ) -> bool {
-    let Some(fighter) = entity.fighter else {
+    let Some(fighter) = entity.fighter.as_ref() else {
         return false;
     };
-    let Some(sheet) = entity
-        .sheet
-        .or_else(|| objects.of_entity(entity).and_then(|facts| facts.sheet))
-    else {
+    let Some(sheet) = entity.sheet.as_ref().or_else(|| {
+        objects
+            .of_entity(entity)
+            .and_then(|facts| facts.sheet.as_ref())
+    }) else {
         return false;
     };
     let standing = level.module().map(|module| snapshot.standings(module));

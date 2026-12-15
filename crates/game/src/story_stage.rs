@@ -407,6 +407,7 @@ impl Staged {
         let screens = self.stack.screens().zip(self.stack.layouts());
         let screens = (screens.zip(frame.layers))
             .map(|((screen, layout), list)| Shown {
+                role: ui::over_play::LayerRole::Screen,
                 screen: screen.0.to_string(),
                 layout: layout.to_string(),
                 list,
@@ -493,17 +494,34 @@ impl Staged {
 /// window's middle: one hurt with most of its Stamina, one with little of
 /// either, both of a level 8 character.
 fn stand_in_overhead() -> Vec<ui::vm::OverheadView> {
-    use crate::duel_view::{HEALTH, bar, points};
+    const HEALTH: [f32; 3] = [0.85, 0.16, 0.14];
+    const POINTS: [[f32; 3]; 4] = [
+        [0.32, 0.32, 0.32],
+        [0.50, 0.50, 0.50],
+        [0.68, 0.68, 0.68],
+        [0.86, 0.86, 0.86],
+    ];
+    let bar = |share: f32, [r, g, b]: [f32; 3]| ui::vm::Bar {
+        share,
+        color: [r, g, b, 1.0],
+    };
     let cap = sim::combat::saber::duel::standing::cap(8);
     [([0.4, 0.36], 0.8, cap), ([0.6, 0.34], 0.3, cap / 5)]
         .into_iter()
-        .map(|(over, health, stamina)| ui::vm::OverheadView {
-            over,
-            alpha: 1.0,
-            bars: Some(ui::vm::DuelBars {
-                points: points(stamina, cap, 0.0),
-            }),
-            health: bar(health, HEALTH, true),
+        .map(|(over, health, stamina)| {
+            let band = rules::duel::hud::GAUGE_BANDS
+                .iter()
+                .position(|&under| stamina < under)
+                .unwrap_or(rules::duel::hud::GAUGE_BANDS.len());
+            let share = (f32::from(stamina) / f32::from(cap.max(1))).min(1.0);
+            ui::vm::OverheadView {
+                over,
+                alpha: 1.0,
+                bars: Some(ui::vm::DuelBars {
+                    points: bar(share, POINTS[band]),
+                }),
+                health: bar(health, HEALTH),
+            }
         })
         .collect()
 }
@@ -749,7 +767,8 @@ fn saved_lobby(discovery: &Discovery, id: String) -> Result<ui::vm::LobbyView, S
     lobby.join("Kalle".into());
     outln!("lobby facts {}", lobby_facts(&chosen, &lobby));
     Ok(ui::vm::LobbyView {
-        address: "192.168.1.20 : 7777".into(),
+        address: "192.168.1.20:7777".into(),
+        join_code: Some("K4P-9TX".into()),
         steam: true,
         ..crate::lobby_host::view(&lobby, 0)
     })
@@ -966,7 +985,8 @@ fn stand_in_lobby(
     }
     ui::vm::LobbyView {
         host: own == 0,
-        address: "192.168.1.20 : 7777".into(),
+        address: "192.168.1.20:7777".into(),
+        join_code: (own == 0).then(|| "K4P-9TX".into()),
         steam: own == 0,
         ..crate::lobby_host::view(&lobby, own)
     }

@@ -27,6 +27,7 @@ const GROUPS: &[Group] = &[
     ("grunts", kjk_game::grunts::probes),
     ("sound pause", kjk_game::sound::pause_probes),
     ("event clock", sim::combat::fighter::event_clock_probes),
+    ("injection lands", sim::combat::items::injection_probes),
     ("battle music", kjk_game::battle_music::probes),
     ("destroyed placeables", kjk_game::going_view::probes),
     ("conversation music", kjk_game::ambience::talk_music_probes),
@@ -34,10 +35,14 @@ const GROUPS: &[Group] = &[
     ("menu figure", kjk_game::menu_figure_probes),
     ("sound groups", asset_odyssey::sound::group_probes),
     ("pad", kjk_game::pad::probes),
+    #[cfg(feature = "combat-action")]
+    ("aim assist", game_action_hud::aim_assist::probes),
+    ("stim effect", kjk_game::stim_fx::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", kjk_game::legacy_blend_probes),
+    ("entity culling", kjk_game::entity_cull_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
     ("klm lightmap", klm_lightmap_probes),
@@ -51,6 +56,7 @@ const GROUPS: &[Group] = &[
     ),
     ("cut-out surfaces", kjk_game::material::cutout_probes),
     ("alpha mips", kjk_game::scene::alpha_mip_probes),
+    ("grass culling", kjk_game::grass::culling_probes),
     ("texture sort key", kjk_game::material::sort_key_probes),
     ("room objects", kjk_game::material::room_object_probes),
     ("scene visuals", kjk_game::scene::visual_probes),
@@ -59,9 +65,15 @@ const GROUPS: &[Group] = &[
     ("phase5 visuals", kjk_game::material::phase5_probes),
     ("phase6 rt", phase6_rt_probes),
     ("visual settings", kjk_game::visual_settings::probes),
-    ("item_keys", kjk_game::pick_view::probes),
-    ("action_bar", kjk_game::bar_view::probes::probes),
-    ("power_wheel", kjk_game::wheel_view::probes::probes),
+    #[cfg(feature = "combat-action")]
+    ("item_keys", game_action_hud::pick_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("lock-on", game_action_hud::lock_on::probes),
+    #[cfg(feature = "combat-action")]
+    ("action_bar", game_action_hud::bar_view::probes::probes),
+    ("reticle nodes", kjk_game::target_view::reticle_node_probes),
+    #[cfg(feature = "combat-action")]
+    ("power_wheel", game_action_hud::wheel_view::probes::probes),
     ("bindings", kjk_game::settings::binding_probes),
     ("hide interface", kjk_game::hide_probes),
     ("world beside a menu", kjk_game::world_rest_probes),
@@ -86,6 +98,7 @@ const GROUPS: &[Group] = &[
     ("effect aim", kjk_game::script_fx::aim_probes),
     ("beam source", kjk_game::script_fx::beam_source_probes),
     ("holograms", kjk_game::glow_shell::hologram_probes),
+    ("target glow", kjk_game::target_glow::probes),
     ("hologram templates", hologram_templates),
     ("line video effect", kjk_game::video_effect::line_probes),
     ("stunt events", crate::play_view::stunt_heard_probes),
@@ -115,6 +128,7 @@ const GROUPS: &[Group] = &[
     ("save refusals", saves::refusal_probes),
     ("save safety", saves::safety_probes),
     ("save story", saves::story_probes),
+    ("save bookmarks", saves::bookmark_probes),
     ("startup files", saves::startup_probes),
     ("checkpoint saves", saves::checkpoint_probes),
     ("settings file", kjk_game::settings::file_probes),
@@ -136,7 +150,8 @@ const GROUPS: &[Group] = &[
     ("loading hold", kjk_game::sim_host::loading_hold_probes),
     ("sim worker queue", kjk_game::sim_worker::queue_probes),
     ("view clock", kjk_game::sim_host::view_clock_probes),
-    ("duel bars", kjk_game::duel_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("duel bars", game_action_hud::duel_view::probes),
     ("report", kjk_game::report::probes),
     ("report verbs", crate::report_verbs::probes),
     ("minigame", sim::minigame::probes::probes),
@@ -148,7 +163,13 @@ const GROUPS: &[Group] = &[
     ("pazaak view", crate::pazaak_view::probes),
     ("feats", sim::feats::probes),
     ("feat list", kjk_game::character::feat_list_probes),
+    (
+        "upgrade requirements",
+        kjk_game::character::upgrade_requirement_probes,
+    ),
     ("muzzles", kjk_game::cast::muzzle_probes),
+    ("grenade hand", kjk_game::cast::grenade_probes),
+    ("gun ready", kjk_game::cast::ready_probes),
     ("destroys", sim::destroys::probes),
     ("remains by tag", sim::remains::wave_probes),
     ("floor items", sim::floor_probes::probes),
@@ -159,37 +180,48 @@ const GROUPS: &[Group] = &[
     ("regeneration", sim::regen_probes::probes),
     ("force points", sim::force_points_probes::probes),
     ("min1hp damaged", sim::held_probes::probes),
-    ("duel rules", sim::trace::duel_probes::probes),
-    ("grab", sim::combat::grab::grab_probes),
-    ("grapples", sim::trace::grapple_probes::probes),
+    ("duel rules", duel_rules_probes),
+    ("grab", combat_action::grapples::grab_probes),
+    ("grapples", crate::grapple_probes::probes),
     ("grapple contacts", kjk_game::grapple_view::probes),
-    ("duelling", sim::trace::duelling_probes::probes),
+    ("duelling", duelling_probes),
     ("targeted", sim::trace::duelling_probes::targeted::probes),
     ("deflection", sim::trace::deflection_probes::probes),
     ("saber falls", sim::trace::saber_fall_probes::probes),
-    ("stance sets", sim::trace::stance_probes::probes),
+    ("stance sets", stance_sets_probes),
     ("weapon sets", sim::weapon_set_probes::probes),
     ("aim", sim::aim_probes::probes),
-    ("bloom", sim::combat::bloom_probes::probes),
+    ("bloom", bloom_probes),
     ("bloom shots", sim::bloom_shot_probes::probes),
     ("camera kick", crate::play_view::kick_probes),
     ("shoulder camera", crate::play_view::shoulder_probes),
     ("firing motion", kjk_game::recoil::probes),
     ("bolt hits", kjk_game::bolt_hits::probes),
+    ("first person tuning", kjk_game::fp_tune::probes),
+    ("first person guns", kjk_game::fp_hands::probes),
+    ("first person poses", kjk_game::fp_pose_probes::probes),
+    ("part blends", kjk_game::aim_pose_probes::blend_probes),
+    ("holster key", kjk_game::holster_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("pistol grip key", game_action_hud::grip_view::probes),
     ("bolt burns", kjk_game::body_marks::probes),
     ("armour burns", kjk_game::body_marks::armour_probes::probes),
-    ("reticle view", kjk_game::reticle_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("reticle view", game_action_hud::reticle_view::probes),
     ("disruptor beams", kjk_game::shot_fx::probes),
     ("computer camera feeds", kjk_game::terminal::feed_probes),
     ("debug terminal menu", kjk_game::debug_terminal::probes),
     ("commands", commands::probes::probes),
-    ("block reticle view", kjk_game::block_reticle_view::probes),
+    #[cfg(feature = "combat-action")]
+    ("block reticle view", game_action_hud::block_reticle_view::probes),
     ("equip numbers", kjk_game::character::probes),
     (
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),
-    ("hitmarkers", kjk_game::hitmarker_view::probes),
+    ("interaction stepping", kjk_game::target_view::stepping_probes),
+    #[cfg(feature = "combat-action")]
+    ("hitmarkers", game_action_hud::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
     ("bulks", sim::bulk_probes::probes),
     ("instances", sim::instance_probes::probes),
@@ -238,8 +270,8 @@ const GROUPS: &[Group] = &[
     ("sheath", sim::strikes::sheath_probes),
     ("blade taken", sim::strikes::blade_taken_probes),
     ("bystander", sim::strikes::bystander_probes),
-    ("fists", sim::strikes::fist_probes),
-    ("baton", sim::strikes::baton_probes),
+    ("fists", fist_probes),
+    ("baton", baton_probes),
     ("minds", sim::minds_probes),
     ("battle ring", sim::battle_ring_probes),
     ("pace", sim::pace_probes::probes),
@@ -463,4 +495,43 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
+}
+
+fn bloom_probes() -> sim::probe::Checks {
+    let mut checks = combat_action::fire::bloom_probes::probes();
+    checks.extend(sim::combat::bloom_probes::probes());
+    checks
+}
+
+fn duel_rules_probes() -> sim::probe::Checks {
+    let mut checks = sim::trace::duel_probes::probes();
+    checks.extend(combat_action::sabers::probes::duel_probes());
+    checks
+}
+
+fn duelling_probes() -> sim::probe::Checks {
+    let mut checks = combat_action::mind::pace_probes::probes();
+    checks.extend(sim::trace::duelling_probes::probes());
+    checks.extend(combat_action::sabers::probes::duelling_probes());
+    checks
+}
+
+fn stance_sets_probes() -> sim::probe::Checks {
+    let mut checks = sim::trace::stance_probes::probes();
+    checks.extend(combat_action::sabers::probes::stance_probes());
+    checks
+}
+
+fn fist_probes() -> sim::probe::Checks {
+    let mut checks = sim::strikes::fist_probes();
+    let at = checks.len().saturating_sub(1);
+    checks.insert(at, combat_action::strikes::doorway_punch_probe());
+    checks
+}
+
+fn baton_probes() -> sim::probe::Checks {
+    let mut checks = sim::strikes::baton_probes();
+    let at = checks.len().min(3);
+    checks.insert(at, combat_action::strikes::baton_cadence_probe());
+    checks
 }

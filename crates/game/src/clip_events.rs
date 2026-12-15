@@ -135,6 +135,7 @@ pub fn probes() -> sim::probe::Checks {
                 animation: 10,
                 since,
                 ms: 1500,
+                origin: Default::default(),
             };
             let (loaded, begun) = (acting(4000), acting(5000));
             // A save loaded at 5.1 s, 1.1 s into a clip begun at 4.0 s.

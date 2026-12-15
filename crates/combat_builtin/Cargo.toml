@@ -1,0 +1,26 @@
+[package]
+name = "combat_builtin"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Single list of built-in combat stage plugins and combat modes."
+
+# Only `combat_api`, `sim_world`, and the optional combat crates (`combat_action`,
+# `combat_rtwp`). `cargo xtask publish-check` and `phase2a1_sim_core` enforce
+# `rules::audit::FIREWALLS`.
+[dependencies]
+combat_api.workspace = true
+sim_world.workspace = true
+combat_action = { workspace = true, optional = true }
+combat_rtwp = { workspace = true, optional = true }
+
+[features]
+default = ["combat-action", "combat-rtwp"]
+combat-action = ["dep:combat_action"]
+combat-rtwp = ["dep:combat_rtwp"]
+probes = ["combat_action?/probes"]
+
+[lints]
+workspace = true

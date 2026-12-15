@@ -29,7 +29,7 @@
 //! - `tick [N] [key=value]`: N ticks of commands, keys by seat (`f0 r0 u0
 //!   b0 t0 w0 p0`, `f1 ...`: the axes, the buttons as names joined by `+`
 //!   (`attack alt walk use style force grip lightning drain`), the duel
-//!   modes' held bits (`h0=block+kick`), the degrees
+//!   modes' held bits and the low ready (`h0=block+kick`, `h0=low`), the degrees
 //!   turned from looking at the other, the weapon hand, the power row the
 //!   force button casts);
 //! - `until SEAT locked|unlocked|down|gripped|disarmed N [key=value]`: up to N ticks, ending
@@ -64,6 +64,7 @@ use super::record::{Record, Trace};
 use super::scenario::{Scenario, float, int, pairs};
 use crate::combat::Fighter;
 use crate::combat::damage::FriendlyFire;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::mind;
 use crate::combat::saber::throw::Flight;
 use crate::combat::saber::{Move, SaberRules, Style, Thrown};
@@ -180,7 +181,7 @@ pub(super) fn duel_skeleton() -> Result<SkeletonData, String> {
 
 /// Which animations a duel's table leaves out (`anims`).
 #[derive(Clone, PartialEq)]
-pub(crate) enum Missing {
+pub enum Missing {
     None,
     /// About one in nine.
     Sparse,
@@ -191,7 +192,7 @@ pub(crate) enum Missing {
 /// The animations: each a run of the skeleton's frames found from its
 /// name (4 to 33 frames of 30 to 79 ms), with the skeleton; some left out
 /// as `missing` says.
-pub(crate) fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
+pub fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
     let table = AnimTable::from_lookup(|name| {
         let h = blake3::hash(name.as_bytes());
         let b = h.as_bytes();
@@ -484,7 +485,7 @@ struct Keys {
     power: u16,
     /// The held bits beyond the buttons (`Command::holds`: `block kick aim
     /// feat`).
-    holds: u8,
+    holds: u16,
     /// Degrees looked up (negative) or down from where it would look.
     pitch: f32,
     /// A creature to look at (its number among the placed) instead of the
@@ -498,7 +499,7 @@ struct Keys {
 /// `Command::holds` bits the names also press. The word `alt` holds the
 /// alternate attack and a blaster's aim. The word `feat` holds a blaster's
 /// feat attack.
-fn button_names(word: &str) -> Result<(u16, u8), String> {
+fn button_names(word: &str) -> Result<(u16, u16), String> {
     if let Ok(bits) = word.parse::<u16>() {
         return Ok((bits, 0));
     }
@@ -532,7 +533,7 @@ fn button_names(word: &str) -> Result<(u16, u8), String> {
 }
 
 /// `Command::holds` by names joined by `+` (`block kick aim feat`).
-fn hold_names(word: &str) -> Result<u8, String> {
+fn hold_names(word: &str) -> Result<u16, String> {
     let mut bits = 0;
     for name in word.split('+') {
         bits |= match name {
@@ -540,6 +541,7 @@ fn hold_names(word: &str) -> Result<u8, String> {
             "kick" => crate::input::holds::KICK,
             "aim" => crate::input::holds::AIM,
             "feat" => crate::input::holds::FEAT,
+            "low" => crate::input::holds::LOWERED,
             "grab" => crate::input::holds::GRAB,
             other => return Err(format!("no hold {other}")),
         };
@@ -806,6 +808,7 @@ impl Duel {
                     roster: None,
                     mod_components: Vec::new(),
                     authority_components: Vec::new(),
+                    awaited: Vec::new(),
                 });
                 start.stash = crate::snapshot::Stash::new(left);
             }
@@ -908,7 +911,6 @@ impl Duel {
     /// frames, the attack held as `pressed`, both facing, the lock's
     /// distance apart along the line); the world made again from it.
     fn lock(&mut self, att: u8, def: u8, kind: Kind2) -> Result<(), String> {
-        use crate::combat::saber::lock;
         let (_, level, last) = self.world.as_mut().ok_or("before begin")?;
         let mut start = last.clone();
         let anims = level.anims().clone();
@@ -924,22 +926,28 @@ impl Duel {
                 .and_then(|f| f.saber.style)
                 .unwrap_or(Style::Medium)
         };
-        let opening = lock::opening(
-            kind.0,
-            style(&start.entities[ia]),
-            style(&start.entities[id]),
-        );
+        let stage_plugins = level.stage_plugins();
+        let (attacker_open, defender_open, distance) = stage_plugins
+            .iter()
+            .find_map(|plugin| {
+                plugin.lock_opening(
+                    kind.0,
+                    style(&start.entities[ia]),
+                    style(&start.entities[id]),
+                )
+            })
+            .ok_or_else(|| "no stage plugin provides lock_opening".to_string())?;
         let now = start.time_ms;
         let ids = (start.entities[ia].id, start.entities[id].id);
         let at = start.entities[ia].player.ok_or("no player")?.origin;
         for (index, (anim, fraction), enemy, yaw) in [
-            (ia, opening.attacker, ids.1, 0.0f32),
-            (id, opening.defender, ids.0, 180.0),
+            (ia, attacker_open, ids.1, 0.0f32),
+            (id, defender_open, ids.0, 180.0),
         ] {
             let entity = &mut start.entities[index];
             let mut ps = entity.player.ok_or("no player")?;
             ps.origin = if index == id {
-                [at[0] + opening.distance, at[1], at[2]]
+                [at[0] + distance, at[1], at[2]]
             } else {
                 at
             };
@@ -948,16 +956,18 @@ impl Duel {
             ps.velocity = [0.0; 3];
             entity.player = Some(ps);
             let f = entity.fighter.as_mut().ok_or("no fighter")?;
+            let info = anims.get(anim);
+            let frame = info.first_frame + (info.frames as f32 * fraction) as i32;
             f.saber.lock = Some(crate::combat::saber::Lock {
                 enemy,
                 anim,
-                frame: lock::first_frame(&anims, anim, fraction),
+                frame,
                 hits: 0,
                 advance: false,
                 pressed: f.last_command.buttons & buttons::ATTACK != 0,
                 checked_ms: now,
             });
-            f.saber.lock_until = now + lock::LOCK_MS;
+            f.saber.lock_until = now + rules::saber_locks::contest::LOCK_MS;
             f.saber.blocked = crate::combat::saber::Blocked::None;
             f.saber.current_move = Move::NONE;
             f.weapon_wait_ms = 0;
@@ -1207,12 +1217,15 @@ fn mod_style(a: &[String], entry: usize) -> Result<crate::combat::saber::styles:
             mod_index: 0,
             entry: entry as u32,
         },
+        unlock_feat_rows: Vec::new(),
+        display_name: None,
+        hud_color: None,
     })
 }
 
 /// Plays the duel scenario `text` (its first) with no trace: every tick's
 /// snapshot, for a probe.
-pub(super) fn play(text: &str) -> Result<Vec<Snapshot>, String> {
+pub fn play(text: &str) -> Result<Vec<Snapshot>, String> {
     let scenarios = super::scenario::parse(text)?;
     let scenario = scenarios.first().ok_or("no scenario")?;
     let mut duel = Duel::new();
@@ -1523,16 +1536,15 @@ fn drive(
             // `lock ATT DEF KIND`: a lock of `KIND` (`top diag_tr diag_tl
             // diag_br diag_bl r l`) started between the two seats.
             "lock" => {
-                use crate::combat::saber::lock::Kind as K;
                 let (att, def): (u8, u8) = (int(word(0)?)?, int(word(1)?)?);
                 let kind = match word(2)? {
-                    "top" => K::Top,
-                    "diag_tr" => K::TopRight,
-                    "diag_tl" => K::TopLeft,
-                    "diag_br" => K::BottomRight,
-                    "diag_bl" => K::BottomLeft,
-                    "r" => K::R,
-                    "l" => K::L,
+                    "top" => 0,
+                    "diag_tr" => 1,
+                    "diag_tl" => 2,
+                    "diag_br" => 3,
+                    "diag_bl" => 4,
+                    "r" => 5,
+                    "l" => 6,
                     other => return Err(at(format!("no lock kind {other}"))),
                 };
                 duel.lock(att, def, Kind2(kind)).map_err(at)?;
@@ -2077,6 +2089,6 @@ pub fn random(seed: u64, n: u64) -> Vec<Scenario> {
     out
 }
 
-/// A lock's kind, as the `lock` directive names it.
+/// A lock's kind index, as the `lock` directive names it.
 #[derive(Clone, Copy)]
-struct Kind2(crate::combat::saber::lock::Kind);
+struct Kind2(u8);

@@ -3,6 +3,7 @@
 
 mod catalog;
 mod fonts;
+mod import;
 mod locate;
 mod session;
 mod write;
@@ -45,5 +46,7 @@ pub fn all() -> Vec<Probe> {
             "write_meta_follows_player_k1",
             write::meta_follows_player_k1(),
         ),
+        ("import_command_line", import::command_line()),
+        ("import_unread_refused", import::unread_refused()),
     ]
 }

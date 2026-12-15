@@ -210,6 +210,7 @@ pub(crate) fn saved_and_loaded(
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let loaded =
         sim::Save::decode(&save.encode()).map_err(|e| format!("the save does not read: {e:?}"))?;

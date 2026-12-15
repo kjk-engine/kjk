@@ -207,6 +207,7 @@ fn bid_cases() -> Vec<BidCase> {
 /// would not be.
 #[test]
 fn bid_refusals() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
     let wrong: Vec<_> = bid_cases()
         .into_iter()
@@ -232,6 +233,7 @@ type Side = (bool, u32);
 /// not a heal. Between two of the same kind, only a higher score wins.
 #[test]
 fn heal_priority() {
+    approved_tests::init_stage_plugins();
     let cases: [(Side, Option<Side>, bool); 7] = [
         ((false, 1000), Some((true, 520)), false),
         ((false, MOST_BID_PERMILLE), Some((true, 501)), false),
@@ -291,6 +293,7 @@ fn tactics(hooks: &[ModBids]) -> HookList<dyn AiTactic> {
 /// is no winner.
 #[test]
 fn bid_scores_are_bounded() {
+    approved_tests::init_stage_plugins();
     let view = AiView::default();
     let any = |_: &TacticBid| true;
     let not_row_2 = |bid: &TacticBid| bid.row != 2;
@@ -343,6 +346,7 @@ fn bid_scores_are_bounded() {
 /// neither qualifies and no bid wins.
 #[test]
 fn non_heal_bid_does_not_block_heal_bid() {
+    approved_tests::init_stage_plugins();
     let book = &rules::DEFAULTS;
     let view = AiView::default();
     let hurt = Scene {
@@ -433,6 +437,7 @@ fn effects(slots: &[(u16, u64)]) -> Effects {
 /// effects of one row fill one entry.
 #[test]
 fn running_rows_are_listed_once() {
+    approved_tests::init_stage_plugins();
     let now = 10_000;
     let mixed = effects(&[
         (282, 12_000),
@@ -456,6 +461,7 @@ fn running_rows_are_listed_once() {
 /// effect of the row ends within `RENEW_WITHIN_MS`, and not before.
 #[test]
 fn a_bid_renews_only_an_ending_effect() {
+    approved_tests::init_stage_plugins();
     let now = 10_000;
     let cases: [(&[(u16, u64)], bool); 4] = [
         (&[(282, now + RENEW_WITHIN_MS + 1)], false),
@@ -486,6 +492,7 @@ fn a_bid_renews_only_an_ending_effect() {
 /// (`sim::tactic_probes`).
 #[test]
 fn tactic_view() {
+    approved_tests::init_stage_plugins();
     let checks = sim::tactic_probes();
     for (name, result) in &checks {
         println!("{name}: {result:?}");

@@ -13,7 +13,12 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use script_ncs::vm::ObjectId;
 pub use sim_core::{CellId, SimId, SnapshotHash};
 
-use crate::combat::fighter::Life;
+use crate::combat::bar::BarSimExt as _;
+use crate::combat::fighter::{FighterSimExt as _, Life};
+use crate::combat::force::ChannelSimExt as _;
+use crate::combat::missiles::MissileWire as _;
+use crate::combat::picks::PicksWire as _;
+use crate::combat::sheet::SheetSimExt as _;
 use crate::combat::{Fighter, Missile, Sheet};
 use crate::input::Seat;
 use crate::inventory::Goods;
@@ -572,275 +577,7 @@ pub enum Kind {
     Missile,
 }
 
-/// What changes about an object of the area.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ObjectState {
-    /// A door's state: 0 closed, 1 and 2 open one way or the other (its
-    /// collision follows it). A placeable's look (`look`). A sound object's: `sound::AS_PLACED` (its
-    /// template's `Active`), `sound::PLAYING` or `sound::STOPPED` (a
-    /// script's). A waypoint's map note: `pin::AS_PLACED` (its
-    /// `MapNoteEnabled`), `pin::ON` or `pin::OFF` (`SetMapPinEnabled`). 0
-    /// for the rest.
-    pub state: u8,
-    /// A sound object's volume a script set (1 + 0..=127); 0 its
-    /// template's.
-    pub volume: u8,
-    /// A sound object's speed a script fixed (`SoundObjectSetFixedVariance`:
-    /// 1 + hundredths); 0 its template's.
-    pub pitch: u16,
-    /// How many times scripts started a sound object (`SoundObjectPlay`),
-    /// counting round: each start plays it from its first sound at once.
-    pub plays: u8,
-    /// How long a script's stop fades a sound object out (ms,
-    /// `SoundObjectFadeAndStop`); 0 at once.
-    pub fade: u16,
-    /// Who stands in a trigger, or in an open exit door's doorway, or has
-    /// a container open: bit n for seat n (so seats stop at `MAX_SEATS`),
-    /// so entering fires once.
-    pub tenants: u64,
-    /// A door's or placeable's lock as scripts (`SetLocked`, the lock
-    /// actions), keys and Security (`world::locks`) left it: `lock::PLACED`
-    /// (its `Locked`), `lock::LOCKED` or `lock::UNLOCKED`.
-    pub lock: u8,
-    /// The hit points a door or placeable lost to blows and scripts'
-    /// damage (`world::objects`); what it had is its data's.
-    pub damage: u16,
-    /// A trap's state the views need (`trap::DISABLED`,
-    /// `trap::PARTY_SEES`); 0 for the rest.
-    pub trap: u8,
-    /// Hidden by `EnableRendering(oObject, FALSE)`: not drawn or targeted.
-    pub hidden: bool,
-    /// A door a player closed (`world::uses`). When a player or a companion
-    /// in the party opens it again, its `OnOpen` does not run. Anything else
-    /// that opens it clears this: a script, a character outside the party, a
-    /// key or a blow.
-    pub player_closed: bool,
-    /// A door's or placeable's faction a script set
-    /// (`ChangeToStandardFaction`), so views on snapshots see it without
-    /// reading script state; `None` keeps its template's `faction`.
-    pub faction: Option<u8>,
-    /// Remaining duration (ms) of a door's opening animation after
-    /// transitioning from closed to open; counts down to 0 each running step.
-    pub opening_ms: u16,
-}
-
-/// `ObjectState::trap`'s bits.
-pub mod trap {
-    /// Disabled (`SetTrapDisabled`): it springs no more and is not drawn.
-    pub const DISABLED: u8 = 1;
-    /// The party detected it, or laid it: drawn for the players, and
-    /// theirs to disarm or recover.
-    pub const PARTY_SEES: u8 = 2;
-    /// Every bit there is.
-    pub(crate) const ALL: u8 = DISABLED | PARTY_SEES;
-}
-
-/// `ObjectState::lock`'s values.
-pub mod lock {
-    pub const PLACED: u8 = 0;
-    pub const LOCKED: u8 = 1;
-    pub const UNLOCKED: u8 = 2;
-}
-
-impl ObjectState {
-    /// A placed object no longer in play (destroyed): its collision solid in
-    /// no state (`collision::GONE`), a way through where it stood (the
-    /// Unknown World's temple shield the ritual's script destroys).
-    pub const GONE: ObjectState = ObjectState {
-        state: collision::GONE,
-        volume: 0,
-        pitch: 0,
-        plays: 0,
-        fade: 0,
-        tenants: 0,
-        lock: 0,
-        damage: 0,
-        trap: 0,
-        hidden: false,
-        player_closed: false,
-        faction: None,
-        opening_ms: 0,
-    };
-
-    fn start_opening(&mut self, open_ms: u16) {
-        // Only hold opening collision/visibility for doors that actually have an
-        // `opening1` clip duration (`open_ms > 0`); doors with `open_ms == 0`
-        // have no opening clip and open immediately.
-        self.opening_ms = open_ms;
-    }
-
-    /// Whether an opening door still blocks collision and visibility until
-    /// `DOOR_CLEAR_FRACTION` of its opening duration has elapsed.
-    pub fn blocking_opening(&self, open_ms: u16) -> bool {
-        if self.state == 0 || self.opening_ms == 0 || open_ms == 0 {
-            return false;
-        }
-        let clear_remaining = ((1.0 - rules::interaction::using::DOOR_CLEAR_FRACTION)
-            * f32::from(open_ms))
-        .round() as u16;
-        self.opening_ms > clear_remaining
-    }
-
-    /// A door opened to `state` by anything but a player's use. The door
-    /// forgets that a player closed it.
-    pub fn open_by_other(&mut self, state: u8, open_ms: u16) {
-        if self.state == 0 && state != 0 {
-            self.start_opening(open_ms);
-        }
-        self.state = state;
-        self.player_closed = false;
-    }
-
-    /// A door a player closes.
-    pub(crate) fn close_by_player(&mut self) {
-        self.state = 0;
-        self.opening_ms = 0;
-        self.player_closed = true;
-    }
-
-    /// A door a player opens: whether it opens quietly, which it does when
-    /// a player closed it last.
-    pub(crate) fn reopen_by_player(&mut self, state: u8, open_ms: u16) -> bool {
-        if self.state == 0 && state != 0 {
-            self.start_opening(open_ms);
-        }
-        self.state = state;
-        std::mem::take(&mut self.player_closed)
-    }
-
-    /// Whether the door or placeable is locked: as it was last locked or
-    /// unlocked, else as placed.
-    pub fn locked(&self, placed: crate::module::Opens) -> bool {
-        match self.lock {
-            lock::LOCKED => true,
-            lock::UNLOCKED => false,
-            _ => placed == crate::module::Opens::Locked,
-        }
-    }
-
-    /// Whether the door opens when used or run into: one that is not
-    /// scenery and not locked.
-    pub fn opens(&self, placed: crate::module::Opens) -> bool {
-        placed != crate::module::Opens::Never && !self.locked(placed)
-    }
-
-    /// A door's or placeable's hit points now and at most: its data's,
-    /// less what it lost; `None` where its data gives none.
-    pub fn hit_points(&self, facts: &crate::module::ObjectData) -> Option<(i32, i32)> {
-        facts
-            .hit_points
-            .map(|(now, most)| (now - i32::from(self.damage), most))
-    }
-
-    /// Broken by blows (`world::objects`): its hit points gone. A broken
-    /// door stands open for good.
-    pub fn broken(&self, facts: &crate::module::ObjectData) -> bool {
-        self.damage > 0 && self.hit_points(facts).is_some_and(|(now, _)| now <= 0)
-    }
-
-    /// A waypoint's note on the map while it shows: as placed, else as a
-    /// script last set it.
-    pub fn map_note<'f>(
-        &self,
-        facts: &'f crate::module::ObjectData,
-    ) -> Option<&'f crate::module::MapNote> {
-        let note = facts.map_note.as_ref()?;
-        match self.state {
-            pin::ON => Some(note),
-            pin::OFF => None,
-            _ => note.enabled.then_some(note),
-        }
-    }
-
-    /// Whether blows may break it open (`module::bashable`).
-    pub fn bashable(&self, facts: &crate::module::ObjectData) -> bool {
-        crate::module::bashable(facts, self.locked(facts.opens), self.hit_points(facts))
-    }
-}
-
-/// A waypoint's map note as placed, or shown or hidden by a script
-/// (`ObjectState::state`).
-pub mod pin {
-    pub const AS_PLACED: u8 = 0;
-    pub const ON: u8 = 1;
-    pub const OFF: u8 = 2;
-}
-
-/// A placeable's look (`ObjectState::state`): its `AnimationState` as
-/// placed, then as the scripts' animations leave it (`look::of_animation`).
-/// Each loops its model's clip of that name (`default`, `open`, `close`,
-/// `dead`, `on`, `off`, `animloop01` on), a change playing its way there
-/// first (`off2on`, `on2off`, `close2open`, `open2close`): the views'
-/// (`launcher::own_fx`).
-pub mod look {
-    pub const DEFAULT: u8 = 0;
-    pub const OPEN: u8 = 1;
-    pub const CLOSED: u8 = 2;
-    pub const DEAD: u8 = 3;
-    pub const ON: u8 = 4;
-    pub const OFF: u8 = 5;
-    /// `animloop01` looping; `ANIMLOOP + n - 1` the `n`th, to the tenth.
-    pub const ANIMLOOP: u8 = 16;
-    /// The scripts' `ANIMATION_PLACEABLE_*` (200 on).
-    const ACTIVATE: u16 = 200;
-    const ANIMLOOPS: u16 = 10;
-
-    /// The transition clip each `ANIMATION_PLACEABLE_*` constant plays on
-    /// its way to its look. Activate plays `off2on`, deactivate `on2off`,
-    /// open `close2open` and close `open2close`.
-    pub const TRANSITIONS: [(u16, &str); 4] = [
-        (ACTIVATE, "off2on"),
-        (ACTIVATE + 1, "on2off"),
-        (ACTIVATE + 2, "close2open"),
-        (ACTIVATE + 3, "open2close"),
-    ];
-
-    /// The look `ANIMATION_PLACEABLE_*` constant `animation` leaves a
-    /// placeable in: activate, deactivate, open, close, then its ten loops.
-    pub fn of_animation(animation: u16) -> Option<u8> {
-        match animation.checked_sub(ACTIVATE)? {
-            0 => Some(ON),
-            1 => Some(OFF),
-            2 => Some(OPEN),
-            3 => Some(CLOSED),
-            n if n < 4 + ANIMLOOPS => Some(ANIMLOOP + (n - 4) as u8),
-            _ => None,
-        }
-    }
-
-    /// The name of the clip look `state` loops (`animations.2da`'s
-    /// placeable rows).
-    pub fn clip_name(state: u8) -> String {
-        match state {
-            OPEN => "open".into(),
-            CLOSED => "close".into(),
-            DEAD => "dead".into(),
-            ON => "on".into(),
-            OFF => "off".into(),
-            n if n >= ANIMLOOP => format!("animloop{:02}", n - ANIMLOOP + 1),
-            _ => "default".into(),
-        }
-    }
-
-    /// A look a placeable may be placed in (its `AnimationState`).
-    pub fn placed(state: u32) -> u8 {
-        u8::try_from(state)
-            .ok()
-            .filter(|state| *state <= OFF)
-            .unwrap_or(DEFAULT)
-    }
-}
-
-/// What scripts set of the world's sound (the ambience's hook,
-/// `docs/SOUND.md`): sound objects' states (`ObjectState`) and
-/// the area's tracks (`AreaSound`). A view plays the area's own (its ARE,
-/// its UTS) where these say nothing.
-pub mod sound {
-    /// As placed (the template's), started or stopped by a script.
-    pub const AS_PLACED: u8 = 0;
-    pub const PLAYING: u8 = 1;
-    pub const STOPPED: u8 = 2;
-}
+pub use sim_world::object::{ObjectState, lock, look, pin, sound, trap};
 
 /// A track of the area's (music, battle music, ambience) as scripts set
 /// it: started or stopped (`sound::*`), the day's and night's track
@@ -1222,40 +959,7 @@ pub struct Transition {
     pub tag: String,
 }
 
-/// An exit a player walked into, waiting for the rest of the party (P16;
-/// `world::party`): where it leads, the door or trigger, who asked, who is
-/// ready (a bit per seat), and when it was asked (sim ms).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReadyCheck {
-    pub module: String,
-    pub tag: String,
-    pub via: SimId,
-    pub asked_by: Seat,
-    pub ready: u64,
-    pub since_ms: u64,
-}
-
-impl ReadyCheck {
-    fn encode(&self, out: &mut Writer) {
-        out.string(&self.module);
-        out.string(&self.tag);
-        out.u32(self.via.0);
-        out.u8(self.asked_by.0);
-        out.u64(self.ready);
-        out.u64(self.since_ms);
-    }
-
-    fn decode(input: &mut Reader) -> Result<ReadyCheck, DecodeError> {
-        Ok(ReadyCheck {
-            module: input.string()?,
-            tag: input.string()?,
-            via: SimId(input.u32()?),
-            asked_by: Seat(input.u8()?),
-            ready: input.u64()?,
-            since_ms: input.u64()?,
-        })
-    }
-}
+pub use sim_world::party::ReadyCheck;
 
 /// What a player's body is in (R10), as its portrait's icon shows it:
 /// asking the host in, playing pazaak, trading, talking, the first that
@@ -1297,6 +1001,93 @@ pub struct Stashed {
     pub mod_components: Vec<crate::components::ComponentSection>,
     /// Stashed `authority_only` mod component sections for this module (Phase 2B.3).
     pub authority_components: Vec<crate::components::ComponentSection>,
+    /// The creatures a story restore kept in it (`saves::Story::restore`),
+    /// which the next arrival makes from the module's templates
+    /// (`crate::reconcile`). Play never leaves one here.
+    pub awaited: Vec<Awaited>,
+}
+
+/// A creature of a module left that a story restore kept only by what the
+/// story says of it. The restore does not have the module's templates, so
+/// the creature has no entity until the party next arrives. The arrival
+/// makes it from its template, as entity `id`, without its spawn script,
+/// and stocks its template's items (`crate::reconcile`). Its locals wait
+/// under `id` in the scripts' state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Awaited {
+    pub id: SimId,
+    /// Its number in the stash's numbering: a placement's, or one past the
+    /// placements for a creature made in play (`Stashed::spawned`).
+    pub number: u32,
+    /// Where the origin of its collision box stands (units) and which way
+    /// it faces (degrees). With none, it stands where its placement puts it.
+    pub at: Option<([f32; 3], f32)>,
+    /// Its hit points (hundredths). With none, it has the hit points its
+    /// template places it with.
+    pub hp: Option<i32>,
+    /// The faction a script put it in. With none, it keeps its template's.
+    pub faction: Option<u8>,
+}
+
+fn encode_awaited(awaited: &[Awaited], out: &mut Writer) {
+    out.u32(awaited.len() as u32);
+    for creature in awaited {
+        out.u32(creature.id.0);
+        out.u32(creature.number);
+        out.u8(u8::from(creature.at.is_some()));
+        if let Some(([x, y, z], yaw)) = creature.at {
+            for value in [x, y, z, yaw] {
+                out.f32(value);
+            }
+        }
+        out.u8(u8::from(creature.hp.is_some()));
+        if let Some(hp) = creature.hp {
+            out.u32(hp as u32);
+        }
+        out.u8(u8::from(creature.faction.is_some()));
+        if let Some(faction) = creature.faction {
+            out.u8(faction);
+        }
+    }
+}
+
+fn decode_awaited(input: &mut Reader) -> Result<Vec<Awaited>, DecodeError> {
+    fn flag(input: &mut Reader, what: &'static str) -> Result<bool, DecodeError> {
+        let at = input.at();
+        match input.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(input.invalid(what, at)),
+        }
+    }
+    (0..input.u32()?)
+        .map(|_| {
+            let id = SimId(input.u32()?);
+            let number = input.u32()?;
+            let at = if flag(input, "awaited place flag")? {
+                Some(([input.f32()?, input.f32()?, input.f32()?], input.f32()?))
+            } else {
+                None
+            };
+            let hp = if flag(input, "awaited hit points flag")? {
+                Some(input.u32()? as i32)
+            } else {
+                None
+            };
+            let faction = if flag(input, "awaited faction flag")? {
+                Some(input.u8()?)
+            } else {
+                None
+            };
+            Ok(Awaited {
+                id,
+                number,
+                at,
+                hp,
+                faction,
+            })
+        })
+        .collect()
 }
 
 /// The modules left, by name, shared: they change only at an install, so a
@@ -1346,11 +1137,19 @@ impl Stash {
             crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
             crate::components::encode_sections(&stashed.mod_components, &mut out);
             crate::components::encode_sections(&stashed.authority_components, &mut out);
+            encode_awaited(&stashed.awaited, &mut out);
         }
-        let ids_end = modules
+        let entities = modules
             .iter()
             .flat_map(|stashed| &stashed.entities)
-            .map(|entity| entity.id.0.saturating_add(1))
+            .map(|entity| entity.id);
+        let awaited = modules
+            .iter()
+            .flat_map(|stashed| &stashed.awaited)
+            .map(|creature| creature.id);
+        let ids_end = entities
+            .chain(awaited)
+            .map(|id| id.0.saturating_add(1))
             .max()
             .unwrap_or(0);
         let digest = *blake3::hash(&out.0).as_bytes();
@@ -1419,6 +1218,11 @@ impl Stash {
                     encode_entities_first_party(&stashed.entities, &mut out);
                     encode_spawned(&stashed.spawned, &mut out);
                     crate::reconcile::encode(stashed.roster.as_deref(), &mut out);
+                    // Only when there are some, so the hash of a stash
+                    // without them stays what older builds made it.
+                    if !stashed.awaited.is_empty() {
+                        encode_awaited(&stashed.awaited, &mut out);
+                    }
                 }
                 *blake3::hash(&out.0).as_bytes()
             }
@@ -1474,6 +1278,11 @@ impl Stash {
                 } else {
                     (Vec::new(), Vec::new())
                 };
+            let awaited = if input.since(crate::since::snapshot::VANILLA_IMPORT_PHASE_2B_STORY) {
+                decode_awaited(input)?
+            } else {
+                Vec::new()
+            };
             modules.push(Stashed {
                 place,
                 entities,
@@ -1481,6 +1290,7 @@ impl Stash {
                 roster,
                 mod_components,
                 authority_components,
+                awaited,
             });
         }
         Ok(Stash::new(modules))
@@ -1817,18 +1627,77 @@ pub struct Snapshot {
     /// The session's cheat rule, and whether a cheat was ever carried out
     /// outside an arena level (`world::cheats`).
     pub cheats: crate::cheats::Cheats,
+    /// Active paired combat choreography exchanges emitted by mods or grounded
+    /// `ForceLeap` landings (PR 5.4). Synced to solo and co-op views; omitted
+    /// from `first_party_hash()`.
+    pub combat_exchanges: Vec<crate::world::ground_nav::CombatExchange>,
+    /// `ForceLeap` arcs in the air, in actor order (PR 5.4). A loaded save
+    /// and a co-op guest's prediction finish them as the authority does.
+    /// Only a `[sim]` mod starts one, so they are omitted from
+    /// `first_party_hash()` like `combat_exchanges`.
+    pub force_leaps: Vec<crate::world::ground_nav::ForceLeapArc>,
+    /// Active mod-requested pause (`ModPauseState`: owning mod index and
+    /// reason tag), carried across snapshots, late join, and rollback.
+    /// `None` when no mod pause holds. Left out of `first_party_hash()`.
+    pub mod_pause: Option<ModPause>,
+    /// Number of world-holding conversations started so far (`scene::Held`),
+    /// passed as `CombatStepCtx::conversations` so only world-holding
+    /// conversations clear the party's Enemy Sighted memory and stale round
+    /// blows. Left out of `first_party_hash()`.
+    pub world_conversations: u32,
+    /// The AI style (`NPC_AISTYLE_*`) of each party member that its scripts
+    /// or a player set one for, in id order. The scripts' party table holds
+    /// it (`script::party::Party::ai_styles`); this is made again each step
+    /// for the Character Sheet. It is left out of `first_party_hash()`.
+    pub ai_styles: Vec<(SimId, u8)>,
+    /// Active ground-nav goals requested by `[sim]` mods
+    /// (`SimCmd::SetNavGoal`), in rising actor id order. Empty in unmodded
+    /// runs and left out of `first_party_hash()`.
+    pub mod_nav_goals: Vec<(SimId, crate::world::ground_nav::NavGoalEntry)>,
+    /// Active arrival-facing goals owned by `[sim]` mods (`ModFacingGoals`),
+    /// in rising actor id order. Empty in unmodded runs and left out of
+    /// `first_party_hash()`.
+    pub mod_facing_goals: Vec<(SimId, crate::world::ground_nav::FacingGoalEntry)>,
+    /// Active off-mesh navigation link crossings in progress
+    /// (`ActiveLinkCrossings`), in rising actor id order. Empty on levels
+    /// without navigation links and left out of `first_party_hash()`.
+    pub link_crossings: Vec<(SimId, crate::walk::LinkCrossing)>,
     pub(crate) shared: SimRng,
     pub(crate) authority: SimRng,
     pub(crate) next_id: u32,
     /// The next `CellId` to hand out when the party enters an unvisited
     /// module (Phase 2B.1).
     pub next_cell: u32,
+    /// The `sim_mod_index` of each switchable `[sim]` mod that is turned on
+    /// now, in ascending order with no repeats (PR 5.1). A `[sim]` mod that
+    /// is not switchable is always active and is never listed here.
+    /// `Action::SetModMode` changes the list. It is left out of
+    /// `first_party_hash`.
+    pub active_sim_modes: Vec<u16>,
+    /// Monotonic counter incremented on every mode switch transaction that
+    /// goes ahead (`ActiveSimModes::epoch`, Phase C). Left out of
+    /// `first_party_hash()`.
+    pub mode_epoch: u32,
+    /// Switchable mode change waiting for a blocking state (conversation,
+    /// leader Pazaak/minigame, or area change) to end
+    /// (`ActiveSimModes::pending`, Phase C). Left out of `first_party_hash()`.
+    pub pending_mode_switch: Option<crate::PendingModeSwitch>,
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
     pub mod_components: Vec<crate::components::ComponentSection>,
     /// The active cell's `authority_only` mod component sections (Phase 2B.3).
     /// Saved and replayed on the host; never sent to clients and omitted from
     /// `Snapshot::hash`.
     pub authority_components: Vec<crate::components::ComponentSection>,
+    /// World-scoped `all_peers` mod KV sections (PR 4.3, `<= 1 KiB/mod`,
+    /// `<= 4 KiB/profile`). Covered by `Snapshot::hash()` and synced to peers.
+    pub mod_kv: Vec<crate::kv::KvSection>,
+    /// World-scoped `authority_only` mod KV sections + per-mod RNG counters
+    /// (PR 4.3). Saved and replayed on the host; never sent to clients and
+    /// omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
+    pub authority_kv: Vec<crate::kv::KvSection>,
+    /// Authority-only deferred mod events carried across ticks (PR 4.3 / 4.5).
+    /// Omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
+    pub deferred_mod_events: Vec<sim_core::cold_cx::DeferredModEvent>,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1849,6 +1718,22 @@ impl Snapshot {
         SnapshotHash(*blake3::hash(&self.encode_state()).as_bytes())
     }
 
+    /// Host-only determinism hash covering [`Self::hash`] plus every
+    /// authority-only mod state surface (`authority_components`, `authority_kv`
+    /// including per-mod RNG counters, and `deferred_mod_events`). Never sent
+    /// on the wire or compared against client `Snapshot::hash()`.
+    pub fn authority_hash(&self) -> SnapshotHash {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-authority-hash-v1\0");
+        hasher.update(&self.hash().0);
+        let mut auth = Writer::default();
+        crate::components::encode_sections(&self.authority_components, &mut auth);
+        crate::kv::encode_kv_sections(&self.authority_kv, true, &mut auth);
+        crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut auth);
+        hasher.update(&auth.0);
+        SnapshotHash(*hasher.finalize().as_bytes())
+    }
+
     /// BLAKE3 of the first-party state, leaving out the snapshot format
     /// version and the fields Phase 2B adds so the converted replay check
     /// can compare a branch against a corpus recorded on its base
@@ -1862,6 +1747,18 @@ impl Snapshot {
     /// - `Fighter::last_command.extra`: mod input bits (2B.2).
     /// - `mod_components`, `authority_components`, and stashed mod component
     ///   sections (2B.3).
+    /// - Head `active_sim_modes`: which switchable `[sim]` mods are turned
+    ///   on (PR 5.1). A world without such mods always has an empty list, so
+    ///   leaving it out keeps unmodded recordings equal to their base.
+    /// - Tail `combat_exchanges` and `force_leaps`: paired combat choreography
+    ///   exchanges and `ForceLeap` arcs (PR 5.4), empty in unmodded runs and
+    ///   left out so unmodded equivalence is unchanged.
+    /// - Tail `ai_styles`, `mod_nav_goals`, `mod_facing_goals`, `mod_pause`,
+    ///   `world_conversations`, and `link_crossings`: the party members' AI
+    ///   styles, active `[sim]` mod navigation/facing goals, mod pause
+    ///   ownership/reason, world-holding conversation count, and active
+    ///   off-mesh navigation link crossings. A recording made before them has
+    ///   none of them, so they are left out.
     pub fn first_party_hash(&self) -> SnapshotHash {
         SnapshotHash(*blake3::hash(&self.encode_first_party_state()).as_bytes())
     }
@@ -2135,7 +2032,7 @@ impl Snapshot {
     }
 
     /// Whether a shot that `shooter` fires may stop on `target`'s body, as
-    /// the sim decides it for its shots (`world::firing`): its crosshair's
+    /// the sim decides it for its shots (`combat_action::fire`): its crosshair's
     /// line passes through every other body. With friendly fire off, a
     /// party member's shot passes through the party (`Targets::met_by`).
     /// A shot stops on a character only if the shooter's mind attacks it,
@@ -2284,6 +2181,21 @@ impl Snapshot {
     /// too.
     pub fn talk_for(&self, seat: Seat) -> Option<&Conversation> {
         self.stands_in(seat).or_else(|| self.talk.party())
+    }
+
+    /// Whether `talk` hears a skip that seat `seat` sends now, as the
+    /// conversations' pass hears one (`dialogue::advance`): `talk` is the
+    /// conversation the seat answers (`talk_for`, not one it only
+    /// watches), the seat drives a body, and the conversation is not held
+    /// (`Conversation::on_hold`: paused by a script, or waiting on a party
+    /// member). Whether the skip then ends the line is
+    /// `dialogue::skip_ends_line`'s. A view stops a line's voice on a skip
+    /// only where both hold, so a skip the world does not hear never
+    /// leaves the line waiting out its time in silence.
+    pub fn hears_skip(&self, seat: Seat, talk: &Conversation) -> bool {
+        self.body(seat).is_some()
+            && self.talk_for(seat).is_some_and(|mine| mine.id == talk.id)
+            && !talk.on_hold()
     }
 
     /// The conversation `seat`'s body stands in (R3), if any.
@@ -2555,24 +2467,27 @@ impl Snapshot {
         census
     }
 
-    /// The whole state: what `hash` covers, then the host-only component
-    /// sections and the stash's bytes.
+    /// The whole state: what `hash` covers, then the host-only component/KV
+    /// sections and deferred mod events, and the stash's bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut out = self.encode_state();
         let mut authority = Writer::default();
         crate::components::encode_sections(&self.authority_components, &mut authority);
+        crate::kv::encode_kv_sections(&self.authority_kv, true, &mut authority);
+        crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut authority);
         out.extend_from_slice(&authority.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
 
-    /// The encoding up to the authority-only component sections and the stash's bytes.
+    /// The encoding up to the authority-only sections and the stash's bytes.
     fn encode_state(&self) -> Vec<u8> {
         let mut out = Writer::default();
         self.encode_head(&mut out);
         encode_entities(&self.entities, &mut out);
         self.encode_tail(&mut out);
         crate::components::encode_sections(&self.mod_components, &mut out);
+        crate::kv::encode_kv_sections(&self.mod_kv, false, &mut out);
         out.0
     }
 
@@ -2593,15 +2508,39 @@ impl Snapshot {
         self.encode_head(&mut head);
         let mut tail = Writer::default();
         self.encode_tail_hot(&mut tail);
+        let (mod_components, entities) = if self.mod_components.is_empty() {
+            (
+                crate::components::empty_sections_bytes(),
+                self.entities.iter().map(Snapshot::record_parts).collect(),
+            )
+        } else {
+            let entity_ids: Vec<SimId> = self.entities.iter().map(|e| e.id).collect();
+            let (headers, per_entity_mods) =
+                crate::components::split_sections_for_parts(&self.mod_components, &entity_ids);
+            let entities = self
+                .entities
+                .iter()
+                .zip(per_entity_mods)
+                .map(|(entity, mods)| {
+                    let mut part = Snapshot::record_parts(entity);
+                    part.mods = mods;
+                    part
+                })
+                .collect();
+            (headers, entities)
+        };
         Parts {
             head: head.0,
-            entities: self.entities.iter().map(Snapshot::record_parts).collect(),
+            entities,
             tail: tail.0,
             tail_cold: self.encode_tail_cold_parts(),
-            mod_components: crate::components::encode_sections_arc(&self.mod_components),
+            mod_components,
+            mod_kv: crate::kv::encode_kv_sections_arc(&self.mod_kv, false),
             authority_components: crate::components::encode_sections_arc(
                 &self.authority_components,
             ),
+            authority_kv: crate::kv::encode_kv_sections_arc(&self.authority_kv, true),
+            deferred_mod_events: crate::kv::encode_deferred_events_arc(&self.deferred_mod_events),
             stash: self.stash.clone(),
         }
     }
@@ -2625,6 +2564,7 @@ impl Snapshot {
             id: entity.id,
             hot: Arc::from(hot.0),
             cold,
+            mods: crate::components::empty_entity_mods(),
         }
     }
 
@@ -2635,7 +2575,11 @@ impl Snapshot {
         Snapshot::read(
             &parts.state(),
             Some(&parts.stash),
-            Some(&parts.authority_components),
+            Some((
+                &parts.authority_components,
+                &parts.authority_kv,
+                &parts.deferred_mod_events,
+            )),
             VERSION,
             &mut { Versions::THIS_BUILD },
         )
@@ -2660,6 +2604,19 @@ impl Snapshot {
         out.u32(self.next_id);
         if !first_party {
             out.u32(self.next_cell);
+            out.u16(self.active_sim_modes.len() as u16);
+            for &mod_index in &self.active_sim_modes {
+                out.u16(mod_index);
+            }
+            out.u32(self.mode_epoch);
+            match self.pending_mode_switch {
+                Some(pending) => {
+                    out.u8(1);
+                    out.u16(pending.mod_index);
+                    out.u8(u8::from(pending.active));
+                }
+                None => out.u8(0),
+            }
         }
         out.u8(self.seats_held);
         if first_party {
@@ -2766,6 +2723,20 @@ impl Snapshot {
         out.u16(self.damage_taken.party());
         out.u16(self.damage_taken.enemies());
         self.cheats.encode(out);
+        if !first_party {
+            crate::world::ground_nav::CombatExchange::encode_list(&self.combat_exchanges, out);
+            crate::world::ground_nav::ForceLeapArc::encode_list(&self.force_leaps, out);
+            out.u8(u8::try_from(self.ai_styles.len()).expect("fewer than 256 party members"));
+            for (who, style) in &self.ai_styles {
+                out.u32(who.0);
+                out.u8(*style);
+            }
+            crate::world::ground_nav::NavGoalEntry::encode_list(&self.mod_nav_goals, out);
+            crate::world::ground_nav::FacingGoalEntry::encode_list(&self.mod_facing_goals, out);
+            encode_mod_pause(self.mod_pause, out);
+            out.u32(self.world_conversations);
+            crate::walk::LinkCrossing::encode_list(&self.link_crossings, out);
+        }
     }
 
     fn encode_tail_cold_parts(&self) -> [Arc<[u8]>; 7] {
@@ -2811,7 +2782,7 @@ impl Snapshot {
     fn read(
         bytes: &[u8],
         stash: Option<&Stash>,
-        authority_override: Option<&[u8]>,
+        authority_override: Option<(&[u8], &[u8], &[u8])>,
         oldest: u32,
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
@@ -2825,6 +2796,38 @@ impl Snapshot {
         let next_id = input.u32()?;
         let has_cells = input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B);
         let mut next_cell = if has_cells { input.u32()? } else { 0 };
+        let mut active_sim_modes = Vec::new();
+        if input.since(crate::since::snapshot::PHASE5_1_STAGE_REPLACE_PAUSE) {
+            let at = input.at();
+            let count = input.u16()?;
+            for _ in 0..count {
+                let mod_index = input.u16()?;
+                if active_sim_modes
+                    .last()
+                    .is_some_and(|&last| last >= mod_index)
+                {
+                    return Err(input.invalid("active sim modes", at));
+                }
+                active_sim_modes.push(mod_index);
+            }
+        }
+        let (mode_epoch, pending_mode_switch) =
+            if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH) {
+                let epoch = input.u32()?;
+                let at = input.at();
+                let pending = match input.u8()? {
+                    0 => None,
+                    1 => {
+                        let mod_index = input.u16()?;
+                        let active = decode_bool(&mut input, "pending mode switch active")?;
+                        Some(crate::PendingModeSwitch { mod_index, active })
+                    }
+                    _ => return Err(input.invalid("pending mode switch flag", at)),
+                };
+                (epoch, pending)
+            } else {
+                (0, None)
+            };
         let at = input.at();
         let seats_held = input.u8()?;
         if seats_held > crate::MAX_SEATS {
@@ -2868,6 +2871,15 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            (combat_exchanges, force_leaps),
+            (
+                ai_styles,
+                mod_nav_goals,
+                mod_facing_goals,
+                mod_pause,
+                world_conversations,
+                link_crossings,
+            ),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
             let in_combat = decode_bool(&mut input, "in combat flag")?;
@@ -2898,6 +2910,57 @@ impl Snapshot {
                 crate::cheats::Cheats::decode(&mut input)?
             } else {
                 Default::default()
+            };
+            // Older snapshots stored no mod choreography. After loading one,
+            // no exchange plays and no `ForceLeap` is in the air.
+            let choreography = if input.since(crate::since::snapshot::PHASE5_4_ODYSSEY_ANIM_NAV) {
+                (
+                    crate::world::ground_nav::CombatExchange::decode_list(&mut input)?,
+                    crate::world::ground_nav::ForceLeapArc::decode_list(&mut input)?,
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            // Snapshots written between `PHASE5_7A_RUNTIME_COOP_AI` and
+            // `PHASE5_9D_COOP_CLASSIC` stored the retired co-op unpause rule
+            // byte (0 or 1) and an 8-byte ready mask; validate the rule byte
+            // and drop both values.
+            let calls = if input.since(crate::since::snapshot::PHASE5_7A_RUNTIME_COOP_AI) {
+                if !input.since(crate::since::snapshot::PHASE5_9D_COOP_CLASSIC) {
+                    skip_retired_unpause(&mut input)?;
+                }
+                let ai_styles = decode_ai_styles(&mut input)?;
+                let has_owner_mod = input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH);
+                let mod_nav_goals =
+                    crate::world::ground_nav::NavGoalEntry::decode_list(&mut input, has_owner_mod)?;
+                let mod_facing_goals = if input.since(crate::since::snapshot::PHASE5_9C_MODE_SWITCH)
+                {
+                    crate::world::ground_nav::FacingGoalEntry::decode_list(&mut input)?
+                } else {
+                    Vec::new()
+                };
+                let (mod_pause, world_conversations) =
+                    if input.since(crate::since::snapshot::PHASE5_9D_COOP_CLASSIC) {
+                        (decode_mod_pause(&mut input)?, input.u32()?)
+                    } else {
+                        (None, 0)
+                    };
+                let link_crossings =
+                    if input.since(crate::since::snapshot::PORT_KJK_STUDIO_NAV_LINKS) {
+                        crate::walk::LinkCrossing::decode_list(&mut input)?
+                    } else {
+                        Vec::new()
+                    };
+                (
+                    ai_styles,
+                    mod_nav_goals,
+                    mod_facing_goals,
+                    mod_pause,
+                    world_conversations,
+                    link_crossings,
+                )
+            } else {
+                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new())
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -2933,6 +2996,8 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                choreography,
+                calls,
             )
         } else {
             let spawned = Arc::new(decode_spawned(&mut input)?);
@@ -3024,17 +3089,43 @@ impl Snapshot {
                 waiting,
                 damage_taken,
                 cheats,
+                (Vec::new(), Vec::new()),
+                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new()),
             )
         };
+        let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
         let mod_components = if has_cells {
             crate::components::decode_sections(&mut input)?
         } else {
             Vec::new()
         };
-        let authority_components = match authority_override {
-            Some(bytes) => crate::components::decode_sections_blob(bytes)?,
-            None if has_cells => crate::components::decode_sections(&mut input)?,
-            None => Vec::new(),
+        let mod_kv = if has_phase4_state {
+            crate::kv::decode_kv_sections(&mut input, false)?
+        } else {
+            Vec::new()
+        };
+        let (authority_components, authority_kv, deferred_mod_events) = match authority_override {
+            Some((comp_bytes, kv_bytes, ev_bytes)) => (
+                crate::components::decode_sections_blob(comp_bytes)?,
+                crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
+                crate::kv::decode_deferred_events_blob(ev_bytes)?,
+            ),
+            None => {
+                let auth_comp = if has_cells {
+                    crate::components::decode_sections(&mut input)?
+                } else {
+                    Vec::new()
+                };
+                let (auth_kv, deferred) = if has_phase4_state {
+                    (
+                        crate::kv::decode_kv_sections(&mut input, true)?,
+                        crate::kv::decode_deferred_events(&mut input)?,
+                    )
+                } else {
+                    (Vec::new(), Vec::new())
+                };
+                (auth_comp, auth_kv, deferred)
+            }
         };
         let mut stash = match stash {
             Some(stash) => stash.clone(),
@@ -3101,12 +3192,26 @@ impl Snapshot {
             waiting,
             damage_taken,
             cheats,
+            combat_exchanges,
+            force_leaps,
+            mod_pause,
+            world_conversations,
+            ai_styles,
+            mod_nav_goals,
+            mod_facing_goals,
+            link_crossings,
             shared,
             authority,
             next_id,
             next_cell,
+            active_sim_modes,
+            mode_epoch,
+            pending_mode_switch,
             mod_components,
             authority_components,
+            mod_kv,
+            authority_kv,
+            deferred_mod_events,
             seats_held,
         })
     }
@@ -3159,22 +3264,7 @@ pub struct Progress {
     pub unjoined_switch: bool,
 }
 
-/// A line of feedback floating over an object (`DisplayFeedBackText`: a
-/// `feedbacktext.2da` row's talk-table line, "Resisted", "Immune", "Saved";
-/// a skill check's outcome over its user, `locks::floats`): over whom (its
-/// id), the strref (0: the row has none, which KOTOR shows as "BAD
-/// STRREF"), and when (sim ms).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Feedback {
-    pub over: u32,
-    pub strref: u32,
-    pub at_ms: u64,
-}
-
-impl Feedback {
-    /// How long KOTOR floats it (`CSWCObject::SetFeedbackInfo`'s).
-    pub const SHOWN_MS: u64 = rules::engine::shown::FEEDBACK_MS;
-}
+pub use sim_world::mod_state::Feedback;
 
 /// The in-game screens as scripts leave them (I35, `docs/UI.md`): TSL's
 /// map jammed (`DisableMap`: the party table's `PT_DISABLEMAP`; the map page
@@ -3517,12 +3607,14 @@ impl Progress {
     }
 }
 
-/// One entity's split network record: per-tick hot state + `Arc`-memoized cold sheet.
+/// One entity's split network record: per-tick hot state, `Arc`-memoized cold
+/// sheet, and optional per-entity packed `all_peers` mod component rows (PR 4.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityPart {
     pub id: SimId,
     pub hot: Arc<[u8]>,
     pub cold: Arc<[u8]>,
+    pub mods: Arc<[u8]>,
 }
 
 /// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
@@ -3538,9 +3630,16 @@ pub struct Parts {
     pub tail_cold: [Arc<[u8]>; 7],
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
     pub mod_components: Arc<[u8]>,
+    /// World-scoped `all_peers` mod KV sections (PR 4.3).
+    pub mod_kv: Arc<[u8]>,
     /// The active cell's `authority_only` mod component sections (Phase 2B.3).
     /// Saved and replayed on the host; never sent to clients and omitted from `Parts::hash`.
     pub authority_components: Arc<[u8]>,
+    /// World-scoped `authority_only` mod KV sections + RNG counters (PR 4.3).
+    /// Never sent to clients and omitted from `Parts::hash`.
+    pub authority_kv: Arc<[u8]>,
+    /// Authority-only deferred mod events (PR 4.3 / 4.5). Never sent to clients.
+    pub deferred_mod_events: Arc<[u8]>,
     pub stash: Stash,
 }
 
@@ -3552,7 +3651,10 @@ impl Default for Parts {
             tail: Vec::new(),
             tail_cold: std::array::from_fn(|_| empty_bytes()),
             mod_components: crate::components::empty_sections_bytes(),
+            mod_kv: crate::kv::empty_kv_bytes(),
             authority_components: crate::components::empty_sections_bytes(),
+            authority_kv: crate::kv::empty_kv_bytes(),
+            deferred_mod_events: crate::kv::empty_deferred_events_bytes(),
             stash: Stash::default(),
         }
     }
@@ -3563,13 +3665,15 @@ impl Parts {
     pub fn bytes(&self) -> Vec<u8> {
         let mut out = self.state();
         out.extend_from_slice(&self.authority_components);
+        out.extend_from_slice(&self.authority_kv);
+        out.extend_from_slice(&self.deferred_mod_events);
         out.extend_from_slice(self.stash.bytes());
         out
     }
 
     /// The snapshot's hash (`Snapshot::hash`): of the head, the records,
-    /// the tail (hot + cold), and `mod_components`, not `authority_components`
-    /// or the stash's bytes.
+    /// the tail (hot + cold), `mod_components`, and `mod_kv`, not
+    /// authority-only sections or the stash's bytes.
     pub fn hash(&self) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.head);
@@ -3582,7 +3686,12 @@ impl Parts {
         for cold in &self.tail_cold {
             hasher.update(cold);
         }
-        hasher.update(&self.mod_components);
+        crate::components::hash_sections_from_parts(
+            &self.mod_components,
+            &self.entities,
+            &mut hasher,
+        );
+        hasher.update(&self.mod_kv);
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
@@ -3594,8 +3703,16 @@ impl Parts {
             .map(|entity| entity.hot.len() + entity.cold.len())
             .sum();
         let cold: usize = self.tail_cold.iter().map(|blob| blob.len()).sum();
+        let mods_est: usize = self.entities.iter().map(|entity| entity.mods.len()).sum();
         let mut out = Vec::with_capacity(
-            self.head.len() + 4 + records + self.tail.len() + cold + self.mod_components.len(),
+            self.head.len()
+                + 4
+                + records
+                + self.tail.len()
+                + cold
+                + self.mod_components.len()
+                + mods_est
+                + self.mod_kv.len(),
         );
         out.extend_from_slice(&self.head);
         out.extend_from_slice(&self.count().to_le_bytes());
@@ -3607,7 +3724,12 @@ impl Parts {
         for blob in &self.tail_cold {
             out.extend_from_slice(blob);
         }
-        out.extend_from_slice(&self.mod_components);
+        crate::components::materialize_sections_from_parts(
+            &self.mod_components,
+            &self.entities,
+            &mut out,
+        );
+        out.extend_from_slice(&self.mod_kv);
         out
     }
 
@@ -3687,6 +3809,60 @@ fn decode_paused_by(input: &mut Reader) -> Result<Option<Seat>, DecodeError> {
         1 => Ok(Some(Seat(input.u8()?))),
         _ => Err(input.invalid("break flag", at)),
     }
+}
+
+pub use sim_world::mod_state::ModPause;
+
+fn encode_mod_pause(mod_pause: Option<ModPause>, out: &mut Writer) {
+    match mod_pause {
+        None => out.u8(0),
+        Some(p) => {
+            out.u8(1);
+            out.u32(p.owner_mod);
+            out.u16(p.reason_tag);
+        }
+    }
+}
+
+fn decode_mod_pause(input: &mut Reader) -> Result<Option<ModPause>, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => Ok(None),
+        1 => Ok(Some(ModPause {
+            owner_mod: input.u32()?,
+            reason_tag: input.u16()?,
+        })),
+        _ => Err(input.invalid("mod pause flag", at)),
+    }
+}
+
+/// Reads and validates the retired co-op unpause rule byte (0 or 1) and
+/// 8-byte ready mask written between `PHASE5_7A_RUNTIME_COOP_AI` and
+/// `PHASE5_9D_COOP_CLASSIC`, then drops both values.
+fn skip_retired_unpause(input: &mut Reader) -> Result<(), DecodeError> {
+    let at = input.at();
+    let rule = input.u8()?;
+    if rule > 1 {
+        return Err(input.invalid("unpause rule", at));
+    }
+    let _ready = input.u64()?;
+    Ok(())
+}
+
+/// The party members' AI styles (`Snapshot::ai_styles`), in strictly
+/// rising id order.
+fn decode_ai_styles(input: &mut Reader) -> Result<Vec<(SimId, u8)>, DecodeError> {
+    let count = input.u8()?;
+    let mut styles: Vec<(SimId, u8)> = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let at = input.at();
+        let who = SimId(input.u32()?);
+        if styles.last().is_some_and(|(last, _)| *last >= who) {
+            return Err(input.invalid("AI style order", at));
+        }
+        styles.push((who, input.u8()?));
+    }
+    Ok(styles)
 }
 
 fn decode_ready(input: &mut Reader) -> Result<Option<ReadyCheck>, DecodeError> {
@@ -4114,6 +4290,10 @@ pub(crate) fn encode_sheet_as(sheet: &Sheet, out: &mut Writer, versions: crate::
     if launcher {
         out.u8(sheet.mastery);
     }
+    if versions.snapshot >= crate::since::snapshot::PHASE5_9G_FORCE_RULES.1 {
+        out.bytes(&sheet.force_levels);
+        out.u8((sheet.flags >> 8) as u8);
+    }
 }
 
 /// Reads what `encode_sheet` wrote. A snapshot older than a part reads
@@ -4139,6 +4319,10 @@ pub(crate) fn decode_sheet(input: &mut Reader) -> Result<Sheet, DecodeError> {
     }
     if with_launcher {
         sheet.mastery = input.u8()?;
+    }
+    if input.since(crate::since::snapshot::PHASE5_9G_FORCE_RULES) {
+        sheet.force_levels = input.array()?;
+        sheet.flags |= u16::from(input.u8()?) << 8;
     }
     Ok(sheet)
 }
@@ -4225,8 +4409,13 @@ fn decode_entity(
             damage: input.u16()?,
             trap: {
                 let at = input.at();
+                let all = if input.since(crate::since::snapshot::BUG_FIXES_2026_12_11) {
+                    trap::ALL
+                } else {
+                    trap::ALL & !trap::HOSTILE
+                };
                 match input.u8()? {
-                    bits if bits & !trap::ALL == 0 => bits,
+                    bits if bits & !all == 0 => bits,
                     _ => return Err(input.invalid("trap", at)),
                 }
             },

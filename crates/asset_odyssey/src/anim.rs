@@ -136,42 +136,6 @@ impl AnimationIr {
             events: animation.events.clone(),
         }
     }
-
-    /// Clears orientation keys from tracks whose every key equals the clip's
-    /// own source model rest orientation for that node, while keeping the
-    /// `NodeTrack` in `self.tracks`.
-    ///
-    /// Keeping the track ensures `bind`, `held_nodes`, and zero-length pose
-    /// clips continue to bind the node and reset it to the target model's own
-    /// rest pose via `local()`, rather than leaving the node held or snapping a
-    /// child model's differently-oriented rest node (such as `teethUa`/
-    /// `teethLa` on `n_admoffh` and `pmhc01` under `S_Male02`) to the
-    /// supermodel's pivot.
-    pub fn strip_rest_orientations(&mut self, nodes: &[crate::model::NodeIr]) {
-        // 0.9995 (~1.8°) tolerates 10-bit compressed quaternion rounding
-        // while leaving genuine small rotations intact.
-        const REST_COS: f32 = 0.999_5;
-        for track in &mut self.tracks {
-            if track.orientations.is_empty() {
-                continue;
-            }
-            let Some(rest) = nodes
-                .iter()
-                .find(|node| node.name.eq_ignore_ascii_case(&track.node))
-                .map(|node| normalised(node.rotation))
-            else {
-                continue;
-            };
-            let rest_only = track.orientations.iter().all(|&(_, q)| {
-                let q = normalised(q);
-                let dot = q[0] * rest[0] + q[1] * rest[1] + q[2] * rest[2] + q[3] * rest[3];
-                dot.abs() >= REST_COS
-            });
-            if rest_only {
-                track.orientations.clear();
-            }
-        }
-    }
 }
 
 impl AnimationIr {
@@ -264,6 +228,245 @@ pub fn pose(model: &ModelIr, clip: &AnimationIr, scale: f32, at: f32) -> Vec<Mat
         worlds.push(crate::model::multiply(&parent, &local));
     }
     worlds
+}
+
+fn quat_mul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [
+        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+    ]
+}
+
+fn quat_abs_dot(a: [f32; 4], b: [f32; 4]) -> f32 {
+    let a = normalised(a);
+    let b = normalised(b);
+    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3])
+        .abs()
+        .clamp(0.0, 1.0)
+}
+
+/// Flags for each node of `model` that is animated, carries a rigid
+/// (unskinned) mesh of its own, and has no animated children.
+///
+/// Only leaf rigid attachments (such as teeth, eyes, and eyelids) can hold the
+/// target model's own rest orientation under a borrowed supermodel clip.
+/// Interior skeletal joints with animated children (such as the shoulders,
+/// hips, and thighs of `l_drdprot` under `c_drdprot`, whose local rest
+/// rotations cancel out down the limb chain) must play the supermodel's keys
+/// together. Holding an interior joint at rest freezes its limb or twists its
+/// children out of alignment.
+fn leaf_rigid_flags(model: &ModelIr) -> Vec<bool> {
+    let mut leaf_rigid = vec![false; model.nodes.len()];
+    for mesh in model.meshes.iter().filter(|mesh| !mesh.skinned) {
+        if let Some(flag) = leaf_rigid.get_mut(mesh.node) {
+            *flag = true;
+        }
+    }
+    for node in &model.nodes {
+        if node.animated
+            && let Some(parent) = node.parent
+            && let Some(flag) = leaf_rigid.get_mut(parent)
+        {
+            *flag = false;
+        }
+    }
+    for (flag, node) in leaf_rigid.iter_mut().zip(&model.nodes) {
+        if !node.animated {
+            *flag = false;
+        }
+    }
+    leaf_rigid
+}
+
+fn world_rotation(model: &ModelIr, node: usize) -> [f32; 4] {
+    let mut chain = Vec::new();
+    let mut cur = Some(node);
+    while let Some(idx) = cur {
+        chain.push(idx);
+        cur = model.nodes[idx].parent;
+    }
+    chain
+        .into_iter()
+        .rev()
+        .fold([0.0, 0.0, 0.0, 1.0], |acc, idx| {
+            normalised(quat_mul(acc, normalised(model.nodes[idx].rotation)))
+        })
+}
+
+/// Cosine of half the maximum rest-pose orientation difference (`cos(60° / 2) =
+/// cos(30°) = sqrt(3) / 2`) tolerated on an animated leaf rigid-mesh node
+/// before a borrowed supermodel clip is rejected or stripped (avoiding
+/// platform `libm` `acos`, as `REST_COS` does).
+///
+/// Full-install census across both KOTOR 1 and KOTOR 2 shows that every broken
+/// rigid attachment is a leaf rigid mesh diverging by 90° to 180° (`n_rakata`
+/// and `l_rakata` eyes on stalks, heads with flipped `teethUa` or `teethLa`,
+/// `pmbtest` eyelids, and `l_drdprot02` thumbs). Articulated interior joints
+/// with animated children (`l_drdprot` and `l_drdprot02` shoulders, hips, and
+/// thighs) cancel out down their limb chains and must play the supermodel's
+/// keys together.
+pub const RIGID_REST_TURN_LIMIT_COS: f32 = 0.866_025_4;
+
+/// Animated leaf node names (lowercase) of `target` that carry a rigid
+/// (unskinned) mesh of their own, have no animated children, and whose rest
+/// coordinate frame diverges from `parent`'s matching node by more than 60°
+/// (`RIGID_REST_TURN_LIMIT_COS`, either in local rotation or, when parent
+/// names differ, in parent world rotation).
+pub fn unsafe_rigid_nodes(target: &ModelIr, parent: &ModelIr) -> std::collections::HashSet<String> {
+    let leaf_rigid = leaf_rigid_flags(target);
+    let mut unsafe_nodes = std::collections::HashSet::new();
+    for (idx, own) in target.nodes.iter().enumerate() {
+        if !leaf_rigid[idx] {
+            continue;
+        }
+        let Some(shared_idx) = parent.node_index(&own.name) else {
+            continue;
+        };
+        let shared = &parent.nodes[shared_idx];
+        let local_mismatch =
+            quat_abs_dot(own.rotation, shared.rotation) < RIGID_REST_TURN_LIMIT_COS;
+        let parent_mismatch = match (own.parent, shared.parent) {
+            (Some(0), Some(0)) | (None, None) => false,
+            (Some(bp), Some(sp))
+                if target.nodes[bp]
+                    .name
+                    .eq_ignore_ascii_case(&parent.nodes[sp].name) =>
+            {
+                false
+            }
+            (bp, sp) => {
+                let bw = bp.map_or([0.0, 0.0, 0.0, 1.0], |p| world_rotation(target, p));
+                let sw = sp.map_or([0.0, 0.0, 0.0, 1.0], |p| world_rotation(parent, p));
+                quat_abs_dot(bw, sw) < RIGID_REST_TURN_LIMIT_COS
+            }
+        };
+        if local_mismatch || parent_mismatch {
+            unsafe_nodes.insert(own.name.to_ascii_lowercase());
+        }
+    }
+    unsafe_nodes
+}
+
+/// Whether `clip` avoids turning any node in `unsafe_nodes`.
+pub fn clip_avoids_nodes(
+    clip: &AnimationIr,
+    unsafe_nodes: &std::collections::HashSet<String>,
+) -> bool {
+    !clip.tracks.iter().any(|track| {
+        !track.orientations.is_empty() && unsafe_nodes.contains(&track.node.to_ascii_lowercase())
+    })
+}
+
+/// Returns a copy of `clip` with orientation keys cleared on every track whose
+/// node is in `unsafe_nodes`, keeping the `NodeTrack` in place so `bind` and
+/// `local` hold those nodes at the target model's own rest orientation
+/// (as `clip_holding_rigid_rest` does).
+pub fn clip_without_node_orientations(
+    clip: &AnimationIr,
+    unsafe_nodes: &std::collections::HashSet<String>,
+) -> AnimationIr {
+    let mut stripped = clip.clone();
+    for track in &mut stripped.tracks {
+        if !track.orientations.is_empty() && unsafe_nodes.contains(&track.node.to_ascii_lowercase())
+        {
+            track.orientations.clear();
+        }
+    }
+    stripped
+}
+
+/// Whether a clip borrowed from `parent` is safe to play on `target` (a body
+/// or hung head): every animated leaf node of `target` that carries a rigid
+/// (unskinned) mesh of its own, has no animated children, and is turned by
+/// `clip` rests within 60° (`RIGID_REST_TURN_LIMIT_COS`) of `parent`'s
+/// matching node.
+pub fn clip_fits_model(target: &ModelIr, parent: &ModelIr, clip: &AnimationIr) -> bool {
+    let unsafe_nodes = unsafe_rigid_nodes(target, parent);
+    unsafe_nodes.is_empty() || clip_avoids_nodes(clip, &unsafe_nodes)
+}
+
+/// How near two rotations must be to count as the same rest (their
+/// quaternions' dot product): 0.9995, about 1.8°. It allows for the rounding
+/// of compressed orientation keys and still tells a real small turn apart.
+pub const REST_COS: f32 = 0.999_5;
+
+/// The animated leaf nodes of `target` that carry a rigid (unskinned) mesh of
+/// their own, have no animated children, and whose rest is turned from the
+/// rest of `parent`'s node of the same name. Each lowercase node name comes
+/// with the rest rotation of `parent`'s node, in a list so that rests from
+/// several models can be gathered under one name.
+///
+/// A supermodel can key such a node at its own rest for a whole clip. In
+/// both games, `S_Male02` keys `teethUa` and `teethLa` at their rest in every
+/// frame. A head hung on a body of that chain, such as `n_admoffh` or
+/// `pmhc01`, has teeth meshes of its own that rest turned another way. If
+/// those teeth take the supermodel's keys, they stick out of the mouth like
+/// prongs (https://github.com/kjk-engine/kjk/issues/1099).
+///
+/// Skinned bones and interior joints with animated children are left out. A
+/// body's arms take the supermodel's keys, as the original game sets them,
+/// even when the body's rest pose differs. `N_Sullustan`'s arms rest held
+/// out, while `S_Female02`'s rest hanging down
+/// (https://github.com/kjk-engine/kjk/issues/1187). `L_DrdProt`'s `Hip` rests
+/// turned 180° relative to `C_DrdProt`'s `Hip`, cancelled out by its child
+/// thighs; holding `Hip` at rest in `cpause1` while its thighs take the
+/// supermodel's keys turns both legs backward.
+pub fn rigid_rest_turns(
+    target: &ModelIr,
+    parent: &ModelIr,
+) -> std::collections::HashMap<String, Vec<[f32; 4]>> {
+    let leaf_rigid = leaf_rigid_flags(target);
+    let mut turns = std::collections::HashMap::new();
+    for (index, own) in target.nodes.iter().enumerate() {
+        if !leaf_rigid[index] {
+            continue;
+        }
+        let Some(shared) = parent.node_index(&own.name).map(|at| &parent.nodes[at]) else {
+            continue;
+        };
+        if quat_abs_dot(own.rotation, shared.rotation) < REST_COS {
+            turns.insert(own.name.to_ascii_lowercase(), vec![shared.rotation]);
+        }
+    }
+    turns
+}
+
+/// A copy of `clip` without the orientation keys of some tracks. A track
+/// loses them when its node is in `turns` (`rigid_rest_turns`) and every key
+/// equals one of the rests listed for that node, the rest of the node in
+/// the clip's own model. The track itself stays,
+/// so `bind` still binds its node and `local` holds the node at the target's
+/// own rest. Returns `None` when no track loses its keys, and the clip then
+/// plays unchanged.
+pub fn clip_holding_rigid_rest(
+    clip: &AnimationIr,
+    turns: &std::collections::HashMap<String, Vec<[f32; 4]>>,
+) -> Option<AnimationIr> {
+    let holds = |track: &NodeTrack| {
+        let Some((_, rests)) =
+            (turns.iter()).find(|(node, _)| node.eq_ignore_ascii_case(&track.node))
+        else {
+            return false;
+        };
+        !track.orientations.is_empty()
+            && rests.iter().any(|&rest| {
+                (track.orientations.iter()).all(|&(_, key)| quat_abs_dot(key, rest) >= REST_COS)
+            })
+    };
+    let at: Vec<usize> = (clip.tracks.iter().enumerate())
+        .filter(|(_, track)| holds(track))
+        .map(|(at, _)| at)
+        .collect();
+    if at.is_empty() {
+        return None;
+    }
+    let mut held = clip.clone();
+    for at in at {
+        held.tracks[at].orientations.clear();
+    }
+    Some(held)
 }
 
 fn normalised(q: [f32; 4]) -> [f32; 4] {

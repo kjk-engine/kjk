@@ -1,0 +1,21 @@
+[workspace]
+
+[package]
+name = "mandalorian_jetpack"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+mod_abi = { path = "../../../../crates/mod_abi" }
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

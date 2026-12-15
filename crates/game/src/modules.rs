@@ -11,6 +11,27 @@ use fmt_odyssey::tlk::Tlk;
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
+pub(crate) fn saber_style_row(s: &vfs::profile::SaberStyle) -> asset_odyssey::module::StyleRow {
+    asset_odyssey::module::StyleRow {
+        id: s.id.clone(),
+        base: s.base.clone(),
+        skeleton: s.skeleton.clone(),
+        moves: [
+            s.damage_permille,
+            s.swing_time_permille,
+            s.block_cost_permille,
+        ],
+        player: s.player,
+        templates: s.templates.clone(),
+        tags: s.tags.clone(),
+        unlock_feats: s.unlock_feats.clone(),
+        display_name: s.display_name.clone(),
+        hud_color: s.hud_color,
+        by: s.by.clone(),
+        load_index: s.load_index,
+    }
+}
+
 pub struct ResolverSource<'a>(pub &'a Resolver);
 
 impl Source for ResolverSource<'_> {
@@ -35,7 +56,7 @@ impl Source for ResolverSource<'_> {
     }
 
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-        self.0.saber_style_rows()
+        self.0.saber_styles().iter().map(saber_style_row).collect()
     }
 
     fn exists(&self, resref: &str, restype: ResType) -> bool {
@@ -62,12 +83,6 @@ impl Source for ResolverSource<'_> {
     }
 }
 
-/// Module names: each `modules/*.rim` that is not `_s.rim`, and each
-/// `modules/*.mod`, the Workshop items' too (`Resolver::modules`).
-pub fn module_names(index: &DirIndex) -> Vec<String> {
-    Resolver::modules(index)
-}
-
 fn mdl_type() -> ResType {
     ResType::MDL
 }
@@ -92,10 +107,6 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let names = match only {
-        Some(name) => vec![name.to_ascii_lowercase()],
-        None => module_names(&index),
-    };
     // The install's shared layers, opened once; each module stacks on them.
     let base = match Resolver::base(game, &index, TextureQuality::High) {
         Ok(base) => base,
@@ -103,6 +114,10 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
             eprintln!("{error}");
             return ExitCode::FAILURE;
         }
+    };
+    let names = match only {
+        Some(name) => vec![name.to_ascii_lowercase()],
+        None => base.all_modules(),
     };
     let tlk = base.talk.get();
     let mut refused = Vec::new();

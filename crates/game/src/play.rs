@@ -109,6 +109,10 @@ pub struct Options<'a> {
     pub made: Option<crate::persona::Made<'a>>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<Arc<crate::profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// Everything a play run needs: the scene to draw, the sim to host, the
@@ -376,6 +380,12 @@ pub fn compose(
     );
     let (mut fog, mut cameras, mut cutscene_models) = (None, Vec::new(), BTreeMap::new());
     let mut instance_models = BTreeMap::new();
+    let mut lamps = Vec::new();
+    let mut sun = None;
+    let mut game = None;
+    let mut ambient_effects = Vec::new();
+    let mut lighting_mode = crate::fitted_lights::Mode::Off;
+    let mut level_data = Arc::new(crate::level_data::LevelData::default());
     let mut pull_backs = Vec::new();
     let mut map = None;
     let mut own_fx = Vec::new();
@@ -385,7 +395,9 @@ pub fn compose(
     let mut probes = Default::default();
     let (mut lightmaps, mut baked, mut dark_unlit) = (false, false, false);
     let mut stored_lightmaps = BTreeMap::new();
-    let (mut fitted_lights, mut water_sdf) = (None, None);
+    let (mut fitted_lights, mut water_sdf, mut surroundings, mut rain_map, mut look, mut runoff) =
+        (None, None, None, None, None, None);
+    let mut beams = None;
     let mut name = body.label.clone();
     // A module's scene comes first: its rooms and doors name their models
     // by index.
@@ -402,8 +414,14 @@ pub fn compose(
         own_fx = module.own_fx;
         grass = module.grass;
         weather = module.weather;
+        ambient_effects = module.ambient_effects;
+        sun = module.sun;
+        game = module.game;
         doors = module.doors;
         instance_models = module.instance_models;
+        lamps = module.lamps;
+        lighting_mode = module.lighting_mode;
+        level_data = module.level_data;
         pull_backs = module.pull_backs;
         map = module.map;
         creature_views = module.creature_views;
@@ -425,6 +443,11 @@ pub fn compose(
         stored_lightmaps = module.stored_lightmaps;
         fitted_lights = module.fitted_lights;
         water_sdf = module.water_sdf;
+        surroundings = module.surroundings;
+        rain_map = module.rain_map;
+        look = module.look;
+        runoff = module.runoff;
+        beams = module.beams;
     }
     let mut blades = Vec::new();
     let mut arms = BTreeMap::new();
@@ -463,19 +486,28 @@ pub fn compose(
     let scene = LoadedScene {
         loose: None,
         name,
+        game,
         models,
         textures,
         images: Default::default(),
         missing,
         missing_body_textures,
         default_envmap: None,
+        camera_styles: Default::default(),
         probes,
         lightmaps,
         baked,
+        lighting_mode,
+        level_data,
         dark_unlit,
         stored_lightmaps,
         fitted_lights,
         water_sdf,
+        surroundings,
+        rain_map,
+        look,
+        runoff,
+        beams,
         entry: None,
         missing_models,
         rooms,
@@ -498,10 +530,13 @@ pub fn compose(
         effects: viewer::Effects::default(),
         doors,
         instance_models,
+        lamps,
+        sun,
         creature_views,
         arms,
         grass,
         weather,
+        ambient_effects,
         sound,
     };
     (scene, bodies)
@@ -674,21 +709,70 @@ pub fn load_for(
 ) -> Result<Loaded, String> {
     let script = options.moves.map(Script::parse).transpose()?;
     use crate::launch_times::timed;
-    let stack = &timed("ja/archives", || viewer_ja::stack(discovery))?;
+    // A profile that draws its characters the Odyssey-native way boots
+    // without Jedi Academy (`JaAssets::StandIn`). With Jedi Academy
+    // installed, every profile loads its files, so the cast can still
+    // switch between the two rig modes while the game runs.
+    let ja_installed = discovery.get(vfs::Game::JediAcademy).is_some();
+    if let Some(loaded) = options.profile.as_deref() {
+        crate::installs::check_ja_assets_requirement(&loaded.solved_mods, ja_installed)?;
+    }
+    let proving_ground_stand_in = !ja_installed
+        && options.replay.is_none()
+        && options.save.is_none()
+        && options.story.is_none()
+        && options.stage == "course";
+    let odyssey_profile =
+        !crate::installs::ja_required_with_modes(options.profile.as_deref(), &options.combat_modes);
+    let ja_assets = session::odyssey_anim::JaAssets::plan(
+        ja_installed,
+        odyssey_profile || proving_ground_stand_in,
+    );
+    let stand_in = ja_assets == session::odyssey_anim::JaAssets::StandIn;
+    let stack = &if stand_in {
+        if proving_ground_stand_in && !odyssey_profile {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is not installed: proving ground runs on stand-ins"
+            );
+        } else {
+            bevy::log::info!(
+                target: "installs",
+                "Jedi Academy is not installed: the Odyssey-native profile runs on stand-ins"
+            );
+        }
+        vfs::ja::JaStack {
+            pk3s: Vec::new(),
+            folders: Vec::new(),
+            problems: Vec::new(),
+        }
+    } else {
+        timed("ja/archives", || viewer_ja::stack(discovery))?
+    };
     log_ja_mod(discovery, stack);
     // The sim is built from JA's own files alone (`Files::base`): a mod
     // folder (Movie Duels) lends the view its hilts and stances, nothing
     // more.
     let own = Files::base(stack);
     let all = Files::new(stack);
-    let (glm, gla, gla_path) = timed("ja/body and skeleton", || {
-        viewer_ja::glm_and_gla(&own, stage::JA_BODY)
-    })?;
-    let cfg = viewer_ja::animation_cfg(&own, &gla_path)?;
-    let anims = timed("ja/animation table", || stage::anim_table(&own, &gla, &cfg))?;
+    let (glm, gla, cfg, anims) = if stand_in {
+        (
+            stand_in_glm(),
+            asset_ja::default_gla(stage::JA_BODY),
+            AnimationConfig::default(),
+            sim::motion::AnimTable::stand_in(),
+        )
+    } else {
+        let (glm, gla, gla_path) = timed("ja/body and skeleton", || {
+            viewer_ja::glm_and_gla(&own, stage::JA_BODY)
+        })?;
+        let cfg = viewer_ja::animation_cfg(&own, &gla_path)?;
+        let anims = timed("ja/animation table", || stage::anim_table(&own, &gla, &cfg))?;
+        (glm, gla, cfg, anims)
+    };
     // With Movie Duels, its stance sets in the sim, and their frames lent
     // to the view's skeleton at the same numbers as to the sim's.
-    let (anims, gla) = if sets && crate::stance_sets::wanted() {
+    let (anims, gla) = if sets && !stand_in && crate::stance_sets::wanted() {
         let (anims, lent, note) = timed("ja/stance sets", || {
             stage::with_stance_sets(anims, &all, &gla, &cfg)
         });
@@ -753,10 +837,12 @@ pub fn load_for(
         .unwrap_or_else(|| Arc::new(rules::RuleBook::defaults()));
     let (stage, ja) = std::thread::scope(|scope| {
         let profile = options.profile.as_deref();
+        let bake = options.bake.as_deref();
+        let combat_modes = &options.combat_modes;
         let stage_anims = Arc::new(anims.clone());
         let stage = scope.spawn(move || {
             timed("kotor stage", || {
-                Stage::named_with_profile(
+                Stage::named_with_profile_and_modes(
                     discovery,
                     stage_name,
                     arrive,
@@ -765,10 +851,12 @@ pub fn load_for(
                     seats,
                     players,
                     profile,
+                    bake,
+                    combat_modes,
                 )
             })
         });
-        let ja = load_ja([&own, &all], &cfg, &glm, gla, options.quirks);
+        let ja = load_ja([&own, &all], &cfg, &glm, gla, (options.quirks, stand_in));
         (stage.join().expect("the stage's thread does not panic"), ja)
     });
     let mut stage = stage?
@@ -785,7 +873,7 @@ pub fn load_for(
         sabers,
         blade_textures,
         lost_blade_textures,
-        effects,
+        mut effects,
         powers,
         blades,
         mut sounds,
@@ -797,6 +885,17 @@ pub fn load_for(
         anims.get(sim::motion::Anim::BOTH_ROLL_F).length_ms()
     )];
     notes.extend(ja_notes);
+    if let Some(installer) = stage.installer.as_ref() {
+        let ambient = crate::ambient_fx::names(Some(installer.level_data()));
+        if !ambient.is_empty() {
+            let extra_fx = crate::combat_fx::load(&own, &ambient, &[], &mut notes);
+            let extra_sounds: Vec<String> = extra_fx.sounds().map(String::from).collect();
+            if !extra_sounds.is_empty() {
+                sounds.extend(crate::sound::load(&own, extra_sounds, &mut notes));
+            }
+            effects.extend(extra_fx);
+        }
+    }
     // KOTOR 1 for the bodies and the weapons (JA's own body on the course
     // goes without both).
     // The module stage's installer has the base layers open already.
@@ -860,6 +959,24 @@ pub fn load_for(
             (world, Some(first))
         }
         (None, None, None) => {
+            // A stage whose module no plan installs (a Jedi Academy
+            // level's) arrives at the place asked for: its module's entry
+            // is moved there.
+            let at_entry = (options.at)
+                .filter(|_| stage.plan.is_none())
+                .and_then(|at| Some((at, stage.level.module()?.as_ref().clone())));
+            if let Some((at, module)) = at_entry {
+                let entry = sim::module::Spot {
+                    position: at.soles,
+                    yaw: at.facing,
+                };
+                stage.level = stage
+                    .level
+                    .clone()
+                    .with_module(sim::module::ModuleData { entry, ..module });
+            }
+            let at_entry =
+                (options.at).is_some() && stage.plan.is_none() && stage.level.module().is_some();
             let (world, first) = stage.world_with_rules(1, Arc::clone(&active_rules))?;
             let mut world =
                 stage::with_followers(world, options.followers, stage.installer.as_deref())?;
@@ -912,7 +1029,7 @@ pub fn load_for(
             // A companion talked to (`--party`) is there once it joins; any
             // other is talked to first, as before.
             let talk_later = !options.party.is_empty();
-            if let Some(at) = options.at {
+            if let Some(at) = options.at.filter(|_| !at_entry) {
                 crate::by_hand::place(&mut world, at)?;
             }
             if let Some(talk) = options.talk.as_ref().filter(|_| !talk_later) {
@@ -950,9 +1067,10 @@ pub fn load_for(
     let (mut seat_models, mut body_rigs) = (Vec::new(), Vec::new());
     let weapon_sabers = crate::weapons::sheet_lightsabers(&options.sheet);
     let mut made = crate::loose_parts::Wearables::new();
+    let stand_in_body = stage.name == "course" && resolver.is_err() && options.bodies.is_empty();
     for wear in &wears {
         let ja = wear.body.eq_ignore_ascii_case("ja");
-        let (mut body_models, found, lost, body_rig): Body = if ja {
+        let (mut body_models, found, lost, body_rig): Body = if ja || stand_in_body {
             let skin = viewer_ja::skin_beside(&own, stage::JA_BODY);
             let ir = asset_ja::model(&glm, gla, &skin);
             let models = vec![Placed::at(ir, stage.spawn)];
@@ -974,7 +1092,11 @@ pub fn load_for(
         missing.extend(lost);
         // The sheet's weapons in the body's hands (hung again as the sheet
         // holds them once the player is drawn, `cast`).
-        let held = hang(&mut body_models, &weapon_models, ja.then_some(&rig.hands));
+        let held = hang(
+            &mut body_models,
+            &weapon_models,
+            (ja || stand_in_body).then_some(&rig.hands),
+        );
         if let Ok(resolver) = &resolver {
             let held_models = held.iter().flatten().map(|&model| &body_models[model]);
             let (found, lost) = viewer::textures(resolver, held_models);
@@ -1001,9 +1123,20 @@ pub fn load_for(
     let weapon_sounds = crate::weapon_sounds::WeaponSounds::read(resolver.as_deref());
     timed("kotor sounds", || {
         let files = weapon_sounds.files();
+        let (ui_tokens, _, _) = resolver.as_deref().map_or_else(
+            || {
+                (
+                    std::sync::Arc::clone(ui::tokens::UiTokens::embedded()),
+                    Vec::new(),
+                    Vec::new(),
+                )
+            },
+            ui::tokens::UiTokens::layer_from_vfs,
+        );
+        let ui_resrefs = crate::ui_sounds::resrefs(&ui_tokens);
         let resrefs = crate::power_fx::kotor_sounds()
             .into_iter()
-            .chain(crate::ui_sounds::resrefs())
+            .chain(ui_resrefs.iter().map(String::as_str))
             .chain(files.iter().map(String::as_str));
         sounds.load_kotor(
             resolver.as_deref(),
@@ -1053,6 +1186,22 @@ pub fn load_for(
     let yaw = saved
         .and_then(|(save, ..)| save.snapshot.own(sim::Seat(0))?.player)
         .map_or(stage.yaw, |player| player.view[1]);
+    let resolved_profile = stage
+        .installer
+        .as_ref()
+        .and_then(|installer| installer.loaded_profile().cloned().map(Arc::new))
+        .or_else(|| options.profile.clone());
+    let odyssey_driver = crate::installs::presentation_odyssey_driver_with_modes(
+        resolved_profile.as_deref(),
+        level.combat_modes(),
+    );
+    let mut mod_inputs = resolved_profile
+        .as_ref()
+        .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
+            loaded.inputs.clone()
+        });
+    let tsl = level.module().is_some_and(|m| m.game == "tsl");
+    mod_inputs.merge_combat_modes(level.combat_modes(), tsl);
     let sim = SimSetup {
         setup: sim::determinism::Setup {
             world: sim::WorldConfig {
@@ -1081,12 +1230,8 @@ pub fn load_for(
         seat: sim::Seat(options.seat),
         step_policy: crate::sim_host::StepPolicy::from_env(),
         rules: active_rules,
-        mod_inputs: options
-            .profile
-            .as_ref()
-            .map_or_else(session::mod_hooks::ModInputs::default, |loaded| {
-                loaded.inputs.clone()
-            }),
+        mod_inputs,
+        view_profile: resolved_profile,
     };
     let view = PlayViewSetup {
         bodies,
@@ -1102,6 +1247,8 @@ pub fn load_for(
         sim_blades: options.sim_blades,
         audit_log: None,
         wields: crate::stance::Wields::read(resolver.as_deref()),
+        odyssey_driver,
+        ja_available: ja_assets.ja_available(),
     };
     let hud = timed("hud", || {
         crate::hud::load(discovery, Game::Kotor1, stage.installer.clone())
@@ -1136,6 +1283,21 @@ pub(crate) fn from_save(
 ) -> Result<(sim::SimWorld, sim::Announcement), String> {
     if let Some(restamp) = save.restamp(level)? {
         bevy::log::warn!(target: "save-migrate", "{restamp}");
+    }
+    let diff = save.diff_mods(level);
+    if !diff.removed.is_empty() {
+        bevy::log::warn!(
+            target: "save-migrate",
+            "sim mods absent from active profile (component rows stripped, authority KV kept dormant): {:?}",
+            diff.removed
+        );
+    }
+    if !diff.upgraded.is_empty() {
+        bevy::log::info!(
+            target: "save-migrate",
+            "upgrading {} mod state schema(s) before load",
+            diff.upgraded.len()
+        );
     }
     let mut world = save.world_with_rules(level, seats, tick, rules)?;
     for gone in world.stances_gone() {
@@ -1176,6 +1338,7 @@ pub(crate) fn from_save(
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     bevy::log::info!(
         target: "saves",
@@ -1230,22 +1393,41 @@ struct Ja {
     notes: Vec<String>,
 }
 
+/// The JA body of a session without Jedi Academy
+/// (`JaAssets::StandIn`): no surfaces, and the one bone of
+/// `asset_ja::default_gla`.
+fn stand_in_glm() -> Glm {
+    Glm {
+        name: stage::JA_BODY.to_string(),
+        animation: String::new(),
+        bone_count: 1,
+        surfaces: Vec::new(),
+        lods: Vec::new(),
+    }
+}
+
 /// `[base, all]`: JA's own files, which everything is read from but a
-/// mod's hilts and stances, and with the mod folder's over them.
+/// mod's hilts and stances, and with the mod folder's over them. Without
+/// Jedi Academy (`stand_in`) the files are empty: the sabers are
+/// `Sabers::stand_in`, and the effects, powers, blades and sounds that are
+/// not found go to the notes.
 fn load_ja(
     [files, all]: [&Files; 2],
     cfg: &AnimationConfig,
     glm: &Glm,
     gla: &'static fmt_ja::ghoul2::Gla,
-    quirks: bool,
+    (quirks, stand_in): (bool, bool),
 ) -> Result<Ja, String> {
     use crate::launch_times::timed;
     let mut notes = Vec::new();
     // The view's own choices (`settings::stored`): the JA hilts KOTOR's
     // lightsabers are drawn with.
     let stored = crate::settings::stored();
-    let (sabers, hilt_textures) =
-        weapons::Sabers::load(files)?.with_hilts([files, all], &stored, &mut notes);
+    let (sabers, hilt_textures) = if stand_in {
+        (weapons::Sabers::stand_in(), BTreeMap::new())
+    } else {
+        weapons::Sabers::load(files)?.with_hilts([files, all], &stored, &mut notes)
+    };
     // The hilts' notes say which hilt each lightsaber is drawn with, or why
     // KOTOR's stays. They go to the log, so a report shows them.
     for note in &notes {
@@ -1360,12 +1542,14 @@ fn kotor_body(
         acted,
         loose,
         head_arc_v,
+        head_rigid,
     } = dressed;
     let body_rig = BodyRig::new(&models[0].ir, rig, hold)
         .walking(gait)
         .with_acted(acted)
         .wearing(loose)
-        .with_head_arc_v(head_arc_v);
+        .with_head_arc_v(head_arc_v)
+        .holding_head(head_rigid);
     let body_rig = Arc::new(body_rig);
     Ok((models, textures, missing, Some(body_rig)))
 }
@@ -1385,6 +1569,8 @@ pub(crate) struct Dressed {
     /// The solver of its robe skirts and capes (`loose_parts::worn`).
     pub(crate) loose: Option<Arc<crate::loose_parts::Model>>,
     pub head_arc_v: Option<f32>,
+    /// How the clips of the body's chain may move the head's rigid nodes.
+    pub head_rigid: viewer::HeadRigid,
 }
 
 /// `wear`'s body (in its texture) standing at `at`, dressed, in an area
@@ -1413,6 +1599,12 @@ pub(crate) fn dress(
                 .ok_or("headhook: not in the body")?;
             Some((head, hook_node, body.nodes[hook_node].world))
         }
+    };
+    let head_rigid = match &head {
+        Some((head, _, _)) => {
+            viewer::head_rigid_in_chain(cache, resolver, resolver.game, &body, head)?
+        }
+        None => viewer::HeadRigid::default(),
     };
     let hands = viewer::clip(cache, resolver, Game::Kotor1, &body, HANDS)?
         .ok_or(format!("{HANDS}: in no model of {body_name}'s chain"))?;
@@ -1452,6 +1644,7 @@ pub(crate) fn dress(
         acted,
         loose,
         head_arc_v: wear.head_arc_v,
+        head_rigid,
     })
 }
 

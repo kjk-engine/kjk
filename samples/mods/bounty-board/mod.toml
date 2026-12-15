@@ -1,0 +1,32 @@
+[mod]
+id = "bounty-board"
+name = "Bounty Board (Tier-2 Cold Scripts Sample)"
+version = "0.2.0"
+schema_version = 2
+redistributable = true
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "Demonstrates host-only Tier-2 Rhai cold event scripts, unified ModKvStore, ModEventBus, and SaveUpgradeHook."
+
+[[provides]]
+interface = "kjk.bounty@1"
+overridable = true
+
+[capabilities]
+kv = true
+scripts = true
+
+[kv]
+max_bytes = 8192
+max_keys = 64
+all_peers_max_bytes = 512
+exported_prefixes = ["bounty.public."]
+
+[scripts]
+entry = "scripts/bounty_board.rhai"
+priority = 10
+topics = ["bounty.*"]
+entities = ["bounty_target_taris", "bounty_target_nar_shaddaa"]
+quests = ["bounty_taris_01"]

@@ -18,7 +18,7 @@ use super::SimWorld;
 use crate::action::Action;
 use crate::combat::Sheet;
 use crate::combat::bar::FeatLine;
-use crate::combat::picks::{Melee, Picks, Shown};
+use crate::combat::picks::{Melee, Picks, PicksWire as _, Shown};
 use crate::combat::saber::{Kit, Style};
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, Weapon, feats};
 use crate::combat::specials::Special;
@@ -301,10 +301,12 @@ fn blows_carry() -> Result<String, String> {
         }
     }
     let unfeated = Kit::default();
+    let strong_whole = WHOLE * u32::from(styles::STRONG_DAMAGE) / 1000;
     check(
         wrong.is_empty()
             && unfeated.paced(Style::Fast, QUICK_MS) == QUICK_MS
-            && unfeated.paced(Style::Strong, WHOLE) == WHOLE,
+            && unfeated.paced(Style::Medium, WHOLE) == WHOLE
+            && unfeated.paced(Style::Strong, WHOLE) == strong_whole,
         format!("wrong: {wrong:?}"),
     )
 }

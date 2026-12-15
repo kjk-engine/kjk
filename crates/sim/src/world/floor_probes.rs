@@ -202,9 +202,13 @@ pub fn probes() -> Checks {
         .iter()
         .find(|(id, _)| pistol.first().is_some_and(|(pistol, ..)| pistol == id))
         .map(|(_, lying)| *lying);
+    let floor_z = at.map(|p| p[2] + crate::motion::SOLE_Z * collision::UNIT);
     let placed = where_lies
         .zip(at)
-        .is_some_and(|(lying, at)| crate::math::flat_distance(lying.at, at) < 0.01);
+        .zip(floor_z)
+        .is_some_and(|((lying, at), floor_z)| {
+            crate::math::flat_distance(lying.at, at) < 0.01 && (lying.at[2] - floor_z).abs() < 0.05
+        });
     let cells = held(CELLS);
     let save = saved(state).map(|loaded| {
         loaded.lying_in(&module).count() == lying.len() && loaded.floor == state.floor

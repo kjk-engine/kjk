@@ -1,0 +1,15 @@
+[[records]]
+record = "tsl:2da/feat/FEAT_JETPACK"
+
+[records.fields]
+name = "@mandalorian-jetpack.jetpack_name"
+description = "@mandalorian-jetpack.jetpack_desc"
+icon = "ifeat_gearhead1"
+mincharlevel = "1"
+pips = "1"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"

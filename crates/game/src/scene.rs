@@ -77,14 +77,14 @@ pub struct SceneContent(pub Box<LoadedScene>);
 /// The camera's direction in game space, kept so the fly controls and
 /// `camera` commands agree on it.
 #[derive(Component)]
-pub(crate) struct FlyCamera {
+pub struct FlyCamera {
     pub(crate) yaw: f32,
     pub(crate) pitch: f32,
 }
 
 /// A module room's root entity: index into `LoadedScene::rooms`.
 #[derive(Component)]
-struct RoomOf(usize);
+pub(crate) struct RoomOf(pub(crate) usize);
 
 /// A placed model's root: its index in `LoadedScene::models` and its node
 /// entities (in the model's node order), for systems that pose it live.
@@ -110,6 +110,10 @@ pub(crate) struct Culling {
     /// The rooms the VIS and the fog pick, before the occlusion queries
     /// (`room_queries`) leave out those hidden behind walls.
     picked: Vec<bool>,
+    /// Where the camera stood (its place and turn, in Bevy's space) when
+    /// the rooms were last picked, by `cull_rooms` or by
+    /// `cull_rooms_at_cut`. `None` before the first pick.
+    picked_at: Option<(Vec3, Quat)>,
     /// The room the controlled character (the one the local seat's body
     /// is) last stood in. It stays when that character steps off every
     /// floor, as the original keeps its last room.
@@ -117,6 +121,17 @@ pub(crate) struct Culling {
     /// What the rooms give a fight's light (its room, the rooms it does
     /// not reach), worked out when the scene is spawned.
     pub(crate) fight: crate::fight_rooms::FightRooms,
+}
+
+/// Whether two boxes, each its lowest and highest corner, come within
+/// `margin` of each other on every axis.
+pub(crate) fn boxes_meet(
+    (low, high): (Vec3, Vec3),
+    (other_low, other_high): (Vec3, Vec3),
+    margin: f32,
+) -> bool {
+    let margin = Vec3::splat(margin);
+    (low - margin).cmple(other_high).all() && (high + margin).cmpge(other_low).all()
 }
 
 impl Culling {
@@ -137,6 +152,24 @@ impl Culling {
 
     pub(crate) fn shown(&self) -> &[bool] {
         &self.shown
+    }
+
+    /// Puts in `out` the rooms whose model's bounds, grown by `margin`
+    /// metres, meet the box from `low` to `high` (game space). A room that
+    /// is only seen (a sky) is left out, because its bounds can hold the
+    /// whole area. `out` stays empty for a box that meets no room.
+    pub(crate) fn rooms_meeting(
+        &self,
+        rooms: &[RoomView],
+        (low, high): (Vec3, Vec3),
+        margin: f32,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        out.extend((0..rooms.len().min(self.bounds.len())).filter(|&index| {
+            !crate::fight_rooms::seen_only(&rooms[index])
+                && self.bounds[index].is_some_and(|room| boxes_meet((low, high), room, margin))
+        }));
     }
 
     /// The rooms the camera's eye at `eye` (game space) is in. Over a
@@ -238,6 +271,50 @@ impl Culling {
             None => true,
         }
     }
+
+    /// Which of `rooms` show to an eye at `eye` (game space), one flag per
+    /// room, before the occlusion queries. `here` holds the rooms whose
+    /// lists decide what shows (`shown_from`). The fog ends `fog_far`
+    /// metres from the eye, or never in an area without fog
+    /// (`room_visible`).
+    fn pick(
+        &self,
+        rooms: &[RoomView],
+        here: Option<&[usize]>,
+        eye: Vec3,
+        fog_far: f32,
+    ) -> Vec<bool> {
+        (0..rooms.len())
+            .map(|index| self.room_visible(rooms, here, eye, fog_far, index))
+            .collect()
+    }
+}
+
+/// The names of the rooms `current` of `rooms`, joined by a plus. Off every
+/// floor the camera can be in two rooms at once, and then both are named.
+/// `None` when the camera is in no room.
+fn room_names(rooms: &[RoomView], current: Option<&[usize]>) -> Option<String> {
+    current.map(|here| {
+        (here.iter())
+            .map(|&index| rooms[index].name.as_str())
+            .collect::<Vec<_>>()
+            .join("+")
+    })
+}
+
+/// Logs the line a change of the picked rooms writes, such as
+/// "room m01aa_07a: 12 of 15 rooms visible". `name` is the camera's room or
+/// rooms (`room_names`), and `picked` holds one flag per room. When `cut`
+/// is set, the rooms were picked on the frame of a camera cut
+/// (`cull_rooms_at_cut`), and the line ends with "after a camera cut".
+fn log_picked(name: Option<&str>, picked: &[bool], cut: bool) {
+    info!(
+        "room {}: {} of {} rooms visible{}",
+        name.unwrap_or("(none)"),
+        picked.iter().filter(|&&shown| shown).count(),
+        picked.len(),
+        if cut { " after a camera cut" } else { "" }
+    );
 }
 
 /// The tag a mesh of room `room` carries. It is the room's index plus 1,
@@ -253,7 +330,7 @@ fn owner_tag(model: usize) -> bevy::mesh::MeshTag {
     bevy::mesh::MeshTag::new(crate::shadows::OWNER_TAG | model as u32)
 }
 
-pub(crate) fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
+pub fn span(points: impl IntoIterator<Item = Vec3>) -> Option<(Vec3, Vec3)> {
     points.into_iter().fold(None, |span, at| match span {
         None => Some((at, at)),
         Some((low, high)) => Some((low.min(at), high.max(at))),
@@ -283,7 +360,7 @@ pub(crate) fn room_bounds(loaded: &crate::viewer::LoadedScene) -> Vec<Option<(Ve
 
 /// The model's corners in its own frame, before it is placed: the lowest
 /// and the highest of its meshes' vertices at rest.
-pub(crate) fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
+pub fn local_bounds(placed: &crate::viewer::Placed) -> Option<(Vec3, Vec3)> {
     span(placed.ir.meshes.iter().flat_map(|mesh| {
         let node = to_mat4(&placed.ir.nodes[mesh.node].world);
         mesh.positions
@@ -370,6 +447,7 @@ impl Plugin for ScenePlugin {
         // still hold the world as drawn, and resolving them over the frame
         // undid every pass between whenever it drew anything.
         app.add_plugins(bevy_post_process::msaa_writeback::MsaaWritebackPlugin);
+        app.add_plugins(crate::sky_box::SkyBoxPlugin);
         app.add_plugins(ExtractComponentPlugin::<EncodedView>::default());
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app.add_systems(
@@ -381,6 +459,7 @@ impl Plugin for ScenePlugin {
             );
         }
         app.add_plugins(crate::visual_settings::VisualSettingsPlugin)
+            .add_plugins(crate::shader_checks::ShaderDiskPlugin)
             .add_plugins((
                 OdysseyMaterialPlugin,
                 crate::shell::ShellPlugin,
@@ -413,7 +492,13 @@ impl Plugin for ScenePlugin {
                 crate::rt_direct::RtDirectPlugin,
                 crate::fixed_bounds::FixedBoundsPlugin,
                 crate::loose_view::LooseViewPlugin,
+                crate::entity_cull::EntityCullPlugin,
             ))
+            .add_plugins((
+                crate::detail_normals::DetailNormalsPlugin,
+                crate::surroundings::SurroundingsPlugin,
+            ))
+            .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
             .add_systems(Startup, spawn_camera)
             .add_systems(Update, crate::walk::step)
             .add_systems(
@@ -425,6 +510,7 @@ impl Plugin for ScenePlugin {
                     update_water_sdf,
                     spawn_scene,
                     clear_to_fog,
+                    area_far_plane,
                     crate::warmup::start,
                 )
                     .chain()
@@ -477,6 +563,7 @@ impl Plugin for ScenePlugin {
                 Update,
                 (show_during, follow_paths).before(bevy::transform::TransformSystems::Propagate),
             );
+        add_cut_culling(app);
     }
 
     fn finish(&self, app: &mut App) {
@@ -505,11 +592,11 @@ impl Plugin for ScenePlugin {
 
 /// The game's Z-up space to Bevy's Y-up: game +Z becomes +Y and game +Y
 /// becomes -Z (Bevy's forward).
-pub(crate) fn game_to_bevy() -> Quat {
+pub fn game_to_bevy() -> Quat {
     Quat::from_rotation_x(-FRAC_PI_2)
 }
 
-pub(crate) fn to_mat4(m: &Matrix) -> Mat4 {
+pub fn to_mat4(m: &Matrix) -> Mat4 {
     loose_wear::skin::to_mat4(m)
 }
 
@@ -528,7 +615,7 @@ pub(crate) fn camera_transform(pose: &CameraPose) -> Transform {
 
 /// Where a placed model's root sits in game space: its offset, turned by
 /// its facing, then its attachment (a head's `headhook`).
-pub(crate) fn placement(placed: &Placed) -> Mat4 {
+pub fn placement(placed: &Placed) -> Mat4 {
     let frame = Mat4::from_rotation_translation(
         Quat::from_rotation_z(placed.facing),
         Vec3::from_array(placed.offset),
@@ -546,8 +633,9 @@ pub(crate) fn placement(placed: &Placed) -> Mat4 {
 pub(crate) fn mesh_usage(
     placed: &Placed,
     part: &asset_odyssey::model::MeshIr,
+    creature: bool,
 ) -> RenderAssetUsages {
-    if part.skin.is_some() || placed.attach.is_some() {
+    if creature || part.skin.is_some() || placed.attach.is_some() {
         RenderAssetUsages::default()
     } else {
         RenderAssetUsages::RENDER_WORLD
@@ -950,12 +1038,42 @@ pub(crate) fn camera_view() -> impl Bundle {
     )
 }
 
-/// The scene camera's clip planes (`NEAR_M`, Bevy's far), which a view that
-/// set its own (a minigame's) puts back when it gives the camera up.
+/// The scene camera's clip planes (`NEAR_M`, and the area's far plane), which
+/// a view that set its own (a minigame's) puts back when it gives the
+/// camera up.
 pub(crate) fn view_clip() -> PerspectiveProjection {
     PerspectiveProjection {
         near: NEAR_M,
+        far: f32::from_bits(AREA_FAR.load(std::sync::atomic::Ordering::Relaxed)),
         ..default()
+    }
+}
+
+/// The loaded area's far plane, in metres: Bevy's 1,000 m, unless the
+/// area's look file sets its own (`look_file::Look::view_far`).
+static AREA_FAR: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(1000.0_f32.to_bits());
+
+/// Gives the scene cameras the new area's far plane. A look file's sky may
+/// stand farther than 1,000 m, such as the Refugee Landing Pad's sky dome
+/// at about 1,105 m.
+fn area_far_plane(
+    scene: Res<SceneContent>,
+    mut cameras: Query<&mut Projection, crate::lifecycle_view::SceneCamera>,
+) {
+    let far = scene
+        .0
+        .look
+        .as_deref()
+        .and_then(|look| look.view_far)
+        .unwrap_or(PerspectiveProjection::default().far);
+    AREA_FAR.store(far.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    for mut projection in &mut cameras {
+        if matches!(&*projection, Projection::Perspective(p) if p.far != far)
+            && let Projection::Perspective(perspective) = &mut *projection
+        {
+            perspective.far = far;
+        }
     }
 }
 
@@ -1045,6 +1163,51 @@ fn apply_camera_request(
     }
 }
 
+/// How the fly controls take the keys and the mouse, where a program sets
+/// it (the level editor). Without it, W, A, S, D, Q and E always fly and the
+/// right mouse button looks.
+#[derive(Resource, Default)]
+pub struct FlyControls {
+    /// The keys fly only while the right mouse button is held, as in a
+    /// scene editor's viewport: the same keys pick tools otherwise.
+    pub keys_need_look: bool,
+    /// Nothing moves the camera: a text field has the keys, or the pointer
+    /// is over a panel.
+    pub paused: bool,
+    /// The keys that fly, as the program sets them (the level editor's
+    /// keys file). Without them, W, A, S, D, Q and E fly and Shift flies
+    /// faster.
+    pub keys: Option<FlyKeys>,
+}
+
+/// The keys that fly the camera: each direction's, and those that fly
+/// faster while held.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlyKeys {
+    pub forward: Vec<KeyCode>,
+    pub back: Vec<KeyCode>,
+    pub left: Vec<KeyCode>,
+    pub right: Vec<KeyCode>,
+    pub down: Vec<KeyCode>,
+    pub up: Vec<KeyCode>,
+    pub faster: Vec<KeyCode>,
+}
+
+impl FlyKeys {
+    /// W, A, S, D, Q and E, and Shift to fly faster.
+    fn standard() -> FlyKeys {
+        FlyKeys {
+            forward: vec![KeyCode::KeyW],
+            back: vec![KeyCode::KeyS],
+            left: vec![KeyCode::KeyA],
+            right: vec![KeyCode::KeyD],
+            down: vec![KeyCode::KeyQ],
+            up: vec![KeyCode::KeyE],
+            faster: vec![KeyCode::ShiftLeft],
+        }
+    }
+}
+
 /// The way a free camera looking along `yaw` and `pitch` (degrees, the
 /// pitch above the level) flies forward, and the way to its right, which
 /// stays level (game space).
@@ -1069,7 +1232,7 @@ type FlyCameraOwners<'w> = (
 /// cursor, and nothing moves while a screen is open (a bug report's box
 /// takes typing).
 pub(crate) fn fly(
-    time: Res<Time>,
+    (time, controls): (Res<Time>, Option<Res<FlyControls>>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     buttons: Option<Res<ButtonInput<MouseButton>>>,
     motion: Option<Res<AccumulatedMouseMotion>>,
@@ -1093,6 +1256,9 @@ pub(crate) fn fly(
     let (Some(keys), Some(buttons), Some(motion)) = (keys, buttons, motion) else {
         return;
     };
+    if controls.as_ref().is_some_and(|controls| controls.paused) {
+        return;
+    }
     let walk = crate::walk::on();
     if walk && screens.is_some_and(|open| open.0) {
         return;
@@ -1101,6 +1267,11 @@ pub(crate) fn fly(
         && windows
             .iter()
             .any(|cursor| cursor.grab_mode != bevy::window::CursorGrabMode::None);
+    let keys_fly = !controls
+        .as_ref()
+        .is_some_and(|controls| controls.keys_need_look)
+        || buttons.pressed(MouseButton::Right)
+        || grabbed;
     for (mut transform, mut fly) in &mut cameras {
         let turned = (buttons.pressed(MouseButton::Right) || grabbed) && motion.delta != Vec2::ZERO;
         if turned {
@@ -1109,23 +1280,34 @@ pub(crate) fn fly(
             fly.pitch = (fly.pitch - motion.delta.y * 0.15).clamp(-most, most);
         }
         let (forward, right) = fly_axes(fly.yaw, fly.pitch);
+        let standard;
+        let fly_keys = match controls
+            .as_ref()
+            .and_then(|controls| controls.keys.as_ref())
+        {
+            Some(fly_keys) => fly_keys,
+            None => {
+                standard = FlyKeys::standard();
+                &standard
+            }
+        };
         let mut step = Vec3::ZERO;
-        for (key, direction) in [
-            (KeyCode::KeyW, forward),
-            (KeyCode::KeyS, -forward),
-            (KeyCode::KeyD, right),
-            (KeyCode::KeyA, -right),
-            (KeyCode::KeyE, Vec3::Z),
-            (KeyCode::KeyQ, -Vec3::Z),
+        for (codes, direction) in [
+            (&fly_keys.forward, forward),
+            (&fly_keys.back, -forward),
+            (&fly_keys.right, right),
+            (&fly_keys.left, -right),
+            (&fly_keys.up, Vec3::Z),
+            (&fly_keys.down, -Vec3::Z),
         ] {
-            if keys.pressed(key) {
+            if keys_fly && keys.any_pressed(codes.iter().copied()) {
                 step += direction;
             }
         }
         if !turned && step == Vec3::ZERO {
             continue;
         }
-        let speed = if keys.pressed(KeyCode::ShiftLeft) {
+        let speed = if keys.any_pressed(fly_keys.faster.iter().copied()) {
             20.0
         } else {
             5.0
@@ -1593,6 +1775,170 @@ struct PendingStaticPart {
     uv2: Vec<[f32; 2]>,
     colors: Vec<[f32; 4]>,
     indices: Vec<u32>,
+    ray_tris: Option<Vec<crate::ray_structures::RayTriLocal>>,
+}
+
+/// Decoded small mip (`<= 64 px`) of a diffuse texture for fast per-triangle
+/// UV sampling when building `RayTriSurface` metadata at scene spawn.
+struct SmallTex {
+    width: usize,
+    height: usize,
+    rgba: Vec<u8>,
+}
+
+impl SmallTex {
+    fn from_ir(texture: &TextureIr) -> Option<Self> {
+        let size = |level: usize| {
+            (
+                (texture.width as usize >> level).max(1),
+                (texture.height as usize >> level).max(1),
+            )
+        };
+        let level = (0..texture.mips.len())
+            .find(|&level| size(level).0.max(size(level).1) <= 64)
+            .or(texture.mips.len().checked_sub(1))?;
+        let (width, height) = size(level);
+        let data = &texture.mips[level];
+        let rgba = match texture.encoding {
+            Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone())?,
+            Encoding::Rgba16Float => asset_odyssey::lightmap::decode_rgba16f(data, width, height)?,
+            Encoding::Bc1 | Encoding::Bc1Holes => {
+                fmt_odyssey::dxt::decode(data, width, height, false)?
+            }
+            Encoding::Bc3 => fmt_odyssey::dxt::decode(data, width, height, true)?,
+        };
+        if rgba.len() < width * height * 4 {
+            return None;
+        }
+        Some(Self {
+            width,
+            height,
+            rgba,
+        })
+    }
+
+    fn sample_srgb(&self, uv: [f32; 2]) -> [f32; 3] {
+        let u = uv[0].rem_euclid(1.0);
+        let v = uv[1].rem_euclid(1.0);
+        let x = ((u * self.width as f32).floor() as usize).min(self.width - 1);
+        let y = ((v * self.height as f32).floor() as usize).min(self.height - 1);
+        let o = (y * self.width + x) * 4;
+        [
+            f32::from(self.rgba[o]) / 255.0,
+            f32::from(self.rgba[o + 1]) / 255.0,
+            f32::from(self.rgba[o + 2]) / 255.0,
+        ]
+    }
+}
+
+/// Builds per-triangle local-space surface metadata (`RayTriLocal`) for a room mesh part.
+#[allow(clippy::too_many_arguments)]
+fn build_ray_tris(
+    positions: &[[f32; 3]],
+    uv1: &[[f32; 2]],
+    indices: &[u32],
+    xform: Mat4,
+    tex: Option<&SmallTex>,
+    self_illum: [f32; 3],
+    diffuse: [f32; 3],
+    lamp_texels: bool,
+) -> Vec<crate::ray_structures::RayTriLocal> {
+    let glow_lin = [
+        self_illum[0].max(0.0).powf(2.2),
+        self_illum[1].max(0.0).powf(2.2),
+        self_illum[2].max(0.0).powf(2.2),
+    ];
+    let has_glow = glow_lin[0].max(glow_lin[1]).max(glow_lin[2]) > 0.005;
+    let mut out = Vec::with_capacity(indices.len() / 3);
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        let (Some(pa), Some(pb), Some(pc)) = (
+            positions.get(a as usize),
+            positions.get(b as usize),
+            positions.get(c as usize),
+        ) else {
+            out.push(crate::ray_structures::RayTriLocal {
+                albedo_flags: crate::ray_structures::pack_albedo_flags([0.42; 3], false),
+                emissive_rgb9e5: 0,
+                local_normal: [0.0, 0.0, 1.0],
+            });
+            continue;
+        };
+        let wa = xform.transform_point3(Vec3::from_array(*pa));
+        let wb = xform.transform_point3(Vec3::from_array(*pb));
+        let wc = xform.transform_point3(Vec3::from_array(*pc));
+        let n = (wb - wa).cross(wc - wa).normalize_or_zero();
+        let (lin_rgb, max_srgb) = if let Some(tex) = tex {
+            let ua = uv1.get(a as usize).copied().unwrap_or([0.5, 0.5]);
+            let ub = uv1.get(b as usize).copied().unwrap_or([0.5, 0.5]);
+            let uc = uv1.get(c as usize).copied().unwrap_or([0.5, 0.5]);
+            let taps = [
+                [(ua[0] + ub[0] + uc[0]) / 3.0, (ua[1] + ub[1] + uc[1]) / 3.0],
+                [
+                    0.6 * ua[0] + 0.2 * ub[0] + 0.2 * uc[0],
+                    0.6 * ua[1] + 0.2 * ub[1] + 0.2 * uc[1],
+                ],
+                [
+                    0.2 * ua[0] + 0.6 * ub[0] + 0.2 * uc[0],
+                    0.2 * ua[1] + 0.6 * ub[1] + 0.2 * uc[1],
+                ],
+                [
+                    0.2 * ua[0] + 0.2 * ub[0] + 0.6 * uc[0],
+                    0.2 * ua[1] + 0.2 * ub[1] + 0.6 * uc[1],
+                ],
+            ];
+            let mut sum_lin = [0.0f32; 3];
+            let mut max_s = 0.0f32;
+            for uv in taps {
+                let s = tex.sample_srgb(uv);
+                max_s = max_s.max(s[0].max(s[1]).max(s[2]));
+                sum_lin[0] += s[0].powf(2.2);
+                sum_lin[1] += s[1].powf(2.2);
+                sum_lin[2] += s[2].powf(2.2);
+            }
+            (
+                [sum_lin[0] * 0.25, sum_lin[1] * 0.25, sum_lin[2] * 0.25],
+                max_s,
+            )
+        } else {
+            let d = [
+                diffuse[0].clamp(0.0, 1.0).powf(2.2),
+                diffuse[1].clamp(0.0, 1.0).powf(2.2),
+                diffuse[2].clamp(0.0, 1.0).powf(2.2),
+            ];
+            (d, diffuse[0].max(diffuse[1]).max(diffuse[2]))
+        };
+        let albedo = [
+            lin_rgb[0].clamp(0.03, 0.85),
+            lin_rgb[1].clamp(0.03, 0.85),
+            lin_rgb[2].clamp(0.03, 0.85),
+        ];
+        let emissive = if has_glow {
+            let lamp_mask = if lamp_texels {
+                let t = ((max_srgb - 0.65) / 0.25).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            } else {
+                1.0
+            };
+            [
+                lin_rgb[0] * glow_lin[0] * lamp_mask,
+                lin_rgb[1] * glow_lin[1] * lamp_mask,
+                lin_rgb[2] * glow_lin[2] * lamp_mask,
+            ]
+        } else {
+            [0.0; 3]
+        };
+        let is_emissive = emissive[0].max(emissive[1]).max(emissive[2]) > 0.01;
+        out.push(crate::ray_structures::RayTriLocal {
+            albedo_flags: crate::ray_structures::pack_albedo_flags(albedo, is_emissive),
+            emissive_rgb9e5: if is_emissive {
+                crate::ray_structures::pack_rgb9e5(emissive)
+            } else {
+                0
+            },
+            local_normal: n.to_array(),
+        });
+    }
+    out
 }
 
 /// The lowercase names of the nodes `clip` keys, by a track or a controller setting.
@@ -1803,11 +2149,16 @@ pub(crate) struct Spawner<'t> {
     pub textures: BTreeMap<&'t str, Handle<Image>>,
     irs: &'t BTreeMap<String, TextureIr>,
     shared: Option<&'t SharedImages>,
+    /// The area's default environment map (`are.DefaultEnvMap`), used when a
+    /// texture's TXI specifies `envmaptexture DEFAULT`.
+    pub default_envmap: Option<&'t str>,
     /// True when `irs` belongs to `SceneContent` (area meshes can look up stock
     /// textures in `SceneContent` lazily instead of storing a fallback `Arc`).
     in_scene_textures: bool,
     /// The cut-out textures' images with rescaled mips (`Cutouts`).
     cutouts: Cutouts<'t>,
+    /// Decoded `<= 64 px` diffuse mips cached per spawn for building `RayTriSurface`.
+    small_tex: BTreeMap<&'t str, Option<SmallTex>>,
     /// The stored lightmaps that baked ones replace in `irs`
     /// (`LoadedScene::stored_lightmaps`). Empty but for an area's scene.
     stored: &'t BTreeMap<String, TextureIr>,
@@ -1866,6 +2217,11 @@ pub(crate) struct Spawner<'t> {
     /// Deduplicated immutable `Mesh` assets shared across identical instances (`(handle, whole_skin_bounds)`).
     mesh_cache: std::collections::HashMap<MeshCacheKey, (Handle<Mesh>, bool)>,
     rest_box: Option<(Vec3, Vec3)>,
+    /// The glow maps, height maps and paint coats of its materials.
+    pub(crate) maps: crate::material_maps::AreaMaps,
+    /// Its area's look file, when it has one: the materials take its
+    /// weather (`weather_of`).
+    pub(crate) look: Option<Arc<crate::look_file::Look>>,
 }
 
 /// The images an area's textures were uploaded as, by texture name. Every
@@ -1891,6 +2247,13 @@ pub struct SharedImages {
     /// Cut-out images that spawns reserved and a material uses. The
     /// `build_cutouts` system builds them before the frame is drawn.
     cutout_jobs: std::sync::Mutex<Vec<(Arc<TextureIr>, VariantImages)>>,
+    /// The area's look of the maps and its prepared height maps
+    /// (`material_maps::AreaMaps::of_area`). Everything spawned in the area
+    /// later draws its maps with them too.
+    maps: std::sync::Mutex<crate::material_maps::AreaMaps>,
+    /// The area's look file. Everything spawned in the area later takes its
+    /// weather too.
+    look: std::sync::Mutex<Option<Arc<crate::look_file::Look>>>,
 }
 
 /// A texture's name, its variant and its frame (`SharedImages::images`).
@@ -1900,6 +2263,20 @@ type ImageKey = (String, u8, u16);
 type VariantImages = (Handle<Image>, Option<(Vec<Handle<Image>>, f32)>);
 
 impl SharedImages {
+    /// Puts `texture` in the place of the stock image uploaded as `name`,
+    /// so every mesh drawn with that image shows the new one. False when no
+    /// image of that name is loaded.
+    pub fn replace(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> bool {
+        let Some(id) = self.known().get(&(name.to_string(), 0, 0)).copied() else {
+            return false;
+        };
+        if images.get_strong_handle(id).is_none() {
+            return false;
+        }
+        let _ = images.insert(id, material_image(texture));
+        true
+    }
+
     /// The stock (`variant = 0`) image of texture `name`: the one uploaded before when it is
     /// still loaded, else `texture` uploaded now.
     fn image(&self, name: &str, texture: &TextureIr, images: &mut Assets<Image>) -> Handle<Image> {
@@ -2014,7 +2391,7 @@ fn fill_variant(
         return;
     }
     let texture = match rescale {
-        true => Cow::Owned(rescaled_cutout_ir(texture)),
+        true => Cow::Owned(rescaled_cutout_ir(texture, material::PUNCH_THROUGH_CUT)),
         false => Cow::Borrowed(texture),
     };
     if !images.contains(base.id()) {
@@ -2106,10 +2483,52 @@ impl<'t> Cutouts<'t> {
     }
 }
 
-fn rescaled_cutout_ir(texture: &TextureIr) -> TextureIr {
+/// A copy of `texture` whose mip levels' alpha is scaled up (by at most 2.5
+/// times) so each level keeps the first level's coverage at the alpha test
+/// `cut`.
+pub(crate) fn rescaled_cutout_ir(texture: &TextureIr, cut: f32) -> TextureIr {
     let mut rescaled = texture.clone();
-    rescaled.rescale_alpha_mips_for_coverage(material::PUNCH_THROUGH_CUT, 2.5);
+    rescaled.rescale_alpha_mips_for_coverage(cut, 2.5);
     rescaled
+}
+
+/// The weather a material of the area takes (`material::WeatherParams`),
+/// or none in an area without a look file. A room's floor takes the
+/// puddles. A room's surface, or one with a `_rm` map, gets wet. Water
+/// takes neither.
+fn weather_of(
+    look: Option<&crate::look_file::AreaLook>,
+    is_room: bool,
+    not_water: bool,
+    has_rm: bool,
+) -> Option<crate::material::WeatherParams> {
+    let look = look?;
+    let water = if is_room && not_water {
+        look.water_amount
+    } else {
+        0.0
+    };
+    let wet = if not_water && (is_room || has_rm) {
+        look.wet
+    } else {
+        Vec4::ZERO
+    };
+    let rain = if look.rain.is_some() && wet != Vec4::ZERO {
+        Vec4::new(look.rain_amount(), 1.0, 0.0, 0.0)
+    } else {
+        Vec4::ZERO
+    };
+    Some(crate::material::WeatherParams {
+        area: Vec4::new(
+            water,
+            look.dry_floor_roughness,
+            look.height_fog_density,
+            look.height_fog_floor_y,
+        ),
+        wet,
+        rain,
+        sky: look.sky_fog.extend(look.puddle_band),
+    })
 }
 
 impl<'t> Spawner<'t> {
@@ -2138,7 +2557,18 @@ impl<'t> Spawner<'t> {
             .iter()
             .map(|(name, texture)| (name.as_str(), shared.image(name, texture, images)))
             .collect();
-        Self::with_images(textures, handles, area, images, Some(shared))
+        let mut spawner = Self::with_images(textures, handles, area, images, Some(shared));
+        spawner.maps = shared
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .share();
+        spawner.look = shared
+            .look
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        spawner
     }
 
     fn with_images(
@@ -2157,8 +2587,10 @@ impl<'t> Spawner<'t> {
             textures: handles,
             irs: textures,
             shared,
+            default_envmap: None,
             in_scene_textures: false,
             cutouts: Cutouts::default(),
+            small_tex: BTreeMap::new(),
             stored: &NO_STORED,
             frames,
             area,
@@ -2181,6 +2613,8 @@ impl<'t> Spawner<'t> {
             stunt_nodes: std::collections::HashSet::new(),
             mesh_cache: std::collections::HashMap::new(),
             rest_box: None,
+            maps: crate::material_maps::AreaMaps::default(),
+            look: None,
         };
         spawner.prepare_enhanced(enhanced, images);
         spawner
@@ -2290,6 +2724,10 @@ impl<'t> Spawner<'t> {
                 Name::new(placed.ir.name.clone()),
             ))
             .id();
+        // A sky box follows the camera (`sky_box`).
+        if crate::sky_box::is_sky(&placed.ir.name) {
+            commands.entity(model_root).insert(crate::sky_box::SkyBox);
+        }
         commands.entity(parent).add_child(model_root);
         let room_merge = is_room && self.room.is_some() && material::merge_rooms_enabled();
         let prop_merge = !is_room
@@ -2367,6 +2805,11 @@ impl<'t> Spawner<'t> {
         };
         let mut pending_merges: BTreeMap<StaticMergeKey, Vec<PendingStaticPart>> = BTreeMap::new();
         let mut parts = Vec::new();
+        let mut room_flat_light = if is_room && self.area.baked && !self.area.dark_unlit {
+            crate::room_flat_light::light(&placed.ir, &placed.ir.meshes, self.irs)
+        } else {
+            Vec::new()
+        };
         for (part_index, part) in placed.ir.meshes.iter().enumerate() {
             // The mesh's baked light, where the bake gave every vertex one.
             // The bake lit the mesh with its long triangles split
@@ -2386,6 +2829,7 @@ impl<'t> Spawner<'t> {
                 (Some(_), Some(divided)) => divided,
                 _ => part,
             };
+            let light = light.or_else(|| room_flat_light.get_mut(part_index)?.take());
             let merge = (room_merge || prop_merge).then(|| StaticMerge {
                 part_index,
                 dynamic: &dyn_nodes,
@@ -2452,6 +2896,21 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(crate::ray_structures::RayRoom(room));
+                    let total_tris: usize = bucket
+                        .iter()
+                        .filter_map(|p| p.ray_tris.as_ref().map(Vec::len))
+                        .sum();
+                    if total_tris > 0 {
+                        let mut merged_tris = Vec::with_capacity(total_tris);
+                        for p in &bucket {
+                            if let Some(tris) = &p.ray_tris {
+                                merged_tris.extend_from_slice(tris);
+                            }
+                        }
+                        commands
+                            .entity(child)
+                            .insert(crate::ray_structures::RayTriSurface(Arc::new(merged_tris)));
+                    }
                 }
             } else if let Some(owner) = self.owner {
                 commands.entity(child).insert(owner_tag(owner));
@@ -2542,7 +3001,7 @@ impl<'t> Spawner<'t> {
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
         let textures = &self.textures;
-        let usage = mesh_usage(placed, part);
+        let usage = mesh_usage(placed, part, self.bakes);
         let texture = part
             .texture
             .as_deref()
@@ -2697,11 +3156,30 @@ impl<'t> Spawner<'t> {
         } else {
             0.0
         };
+        let own_glow = material::decal_glow(part.self_illum, diffuse);
+        // In a room, `light` is the bake's light that `room_flat_light`
+        // found for a mesh without a lightmap. A mesh that has a look of its
+        // own keeps it instead (`room_flat_light::takes_light`). A mesh that
+        // takes the light shows it in place of its dim grey glow, which
+        // would only add to it.
+        let light = light.filter(|_| {
+            !is_room
+                || crate::room_flat_light::takes_light(
+                    own_glow,
+                    switched > 0.0,
+                    [classic_surface, enhanced_surface]
+                        .iter()
+                        .any(|surface| matches!(surface, Surface::BlendVertex | Surface::Lighten)),
+                )
+        });
+        let flat_lit = is_room && light.is_some();
         let lighting = Lighting {
             self_illum: if switched > 0.0 {
                 [switched * crate::fitted_lights::SWITCHED_GLOW; 3]
+            } else if flat_lit {
+                [0.0; 3]
             } else {
-                material::decal_glow(part.self_illum, diffuse)
+                own_glow
             },
             ambient: part.ambient,
             diffuse: part.diffuse,
@@ -2719,7 +3197,17 @@ impl<'t> Spawner<'t> {
         // The env map named by any of the mesh's textures (xoreos takes
         // the last one that names one): a cube map, else a flat texture
         // sphere-mapped (`sphere_envmap`).
-        let envmap_name = facts.iter().rev().find_map(|facts| facts.envmap.as_deref());
+        let envmap_name = facts
+            .iter()
+            .rev()
+            .find_map(|facts| facts.envmap.as_deref())
+            .and_then(|name| {
+                if name.eq_ignore_ascii_case("default") {
+                    self.default_envmap
+                } else {
+                    Some(name)
+                }
+            });
         let envmap = envmap_name.and_then(|name| self.irs.get_key_value(name));
         let sphere = envmap.is_some_and(|(_, texture)| texture.faces.len() != 6);
         let envmap = envmap.map(|(name, _)| name.as_str());
@@ -2741,6 +3229,9 @@ impl<'t> Spawner<'t> {
         // reads the light from its vertex colours.
         let mut bits = lighting.bits();
         bits[10] |= u32::from(light.is_some()) << 4;
+        // A prop's glow that stands in for the room's light
+        // (`Placed::room_glow`) takes a material of its own too.
+        bits[10] |= u32::from(placed.room_glow) << 6;
         let enhanced_cutout_can_rescale = enhanced_surface == Surface::Cutout
             && material::alpha_mip_coverage_enabled()
             && texture
@@ -2796,7 +3287,7 @@ impl<'t> Spawner<'t> {
                     let (bump_handle, bump_is_normal, bump_scale) = if water_opt.is_none() {
                         let scale = diffuse.and_then(|facts| facts.bump_scale);
                         if let Some((normal_handle, normal_ir)) = texture.and_then(|name| {
-                            let companion = format!("{}_n", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_n");
                             Some((
                                 textures.get(companion.as_str()).cloned()?,
                                 self.irs.get(companion.as_str()),
@@ -2825,7 +3316,7 @@ impl<'t> Spawner<'t> {
                     };
                     let rm_handle = if water_opt.is_none() {
                         texture.and_then(|name| {
-                            let companion = format!("{}_rm", name.to_ascii_lowercase());
+                            let companion = crate::material_maps::companion_key(name, "_rm");
                             textures.get(companion.as_str()).cloned()
                         })
                     } else {
@@ -2834,6 +3325,34 @@ impl<'t> Spawner<'t> {
                     let dir_handle = lightmap.and_then(|name| {
                         let companion = format!("{name}{}", crate::viewer::DIR_LIGHTMAP_SUFFIX);
                         textures.get(companion.as_str()).cloned()
+                    });
+                    // Water, including the opaque water and the shore that
+                    // modern water draws, has its own surface and none of the
+                    // maps. A surface whose texels' alpha cuts holes in it
+                    // takes no height map: the depth prepass cuts the holes
+                    // where the texture lies, not where the height map
+                    // shifts it. A mesh that fades and whose animation
+                    // brings its alpha back to 1 is drawn whole with the
+                    // same maps, so its whole surface counts too.
+                    let any_water = water_opt.is_some()
+                        || material::is_opaque_water(texture, diffuse)
+                        || material::is_shore_water(texture, diffuse);
+                    let keyed_whole = (part.alpha < 1.0).then(|| surface_at(1.0, enhanced, true));
+                    let holes = !opaque
+                        && [Some(surface), whole, keyed_whole]
+                            .into_iter()
+                            .flatten()
+                            .any(|surface| {
+                                matches!(surface, Surface::Cutout | Surface::OpaqueAlpha)
+                            });
+                    let maps = texture.filter(|_| !any_water).and_then(|name| {
+                        self.maps.of(
+                            name,
+                            rm_handle.is_some(),
+                            !holes,
+                            |companion| textures.get(companion).cloned(),
+                            self.irs,
+                        )
                     });
                     let diffuse_handle = if enhanced && surface == Surface::Cutout {
                         cutout_diffuse.clone().or_else(|| handle(texture))
@@ -2853,7 +3372,14 @@ impl<'t> Spawner<'t> {
                     .opaque_texture(opaque)
                     .linear_lightmap(linear_lightmap)
                     .bump_map(bump_handle, bump_is_normal, bump_scale)
+                    .weather(weather_of(
+                        crate::look_file::Look::area(self.look.as_deref()),
+                        is_room,
+                        water_opt.is_none(),
+                        rm_handle.is_some(),
+                    ))
                     .pbr_rm(rm_handle)
+                    .maps(maps)
                     .dir_lightmap(dir_handle)
                     .water_if(water_opt.map(|(alpha, bump)| (handle(bump), alpha)))
                     .opaque_water(
@@ -2862,6 +3388,7 @@ impl<'t> Spawner<'t> {
                     .shore_water(water_opt.is_none() && material::is_shore_water(texture, diffuse))
                     .lamp_texels(switched > 0.0)
                     .vertex_light(light.is_some())
+                    .room_glow(placed.room_glow)
                     .culled(culled)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
@@ -3028,6 +3555,27 @@ impl<'t> Spawner<'t> {
                 usage_bits: usage.bits(),
                 cell_xy,
             };
+            let ray_tris = if ray_room {
+                let small = texture.and_then(|name| {
+                    self.small_tex
+                        .entry(name)
+                        .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
+                        .as_ref()
+                });
+                let xform = merge.rest.get(part.node).copied().unwrap_or(Mat4::IDENTITY);
+                Some(build_ray_tris(
+                    &part.positions,
+                    &part.uv1,
+                    &part.indices,
+                    xform,
+                    small,
+                    lighting.self_illum,
+                    part.diffuse,
+                    switched > 0.0,
+                ))
+            } else {
+                None
+            };
             merge
                 .buckets
                 .entry(key)
@@ -3052,6 +3600,7 @@ impl<'t> Spawner<'t> {
                     },
                     colors,
                     indices: part.indices.clone(),
+                    ray_tris,
                 });
             if self.area.shadowed && !is_room && surface.is_opaque() {
                 self.solid = true;
@@ -3072,7 +3621,21 @@ impl<'t> Spawner<'t> {
                 let (parent_entity, local_xform) =
                     node_parent(model_root, nodes, rest_xforms, part.node);
                 for piece in &pieces {
-                    let mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    let mut mesh = odyssey_mesh(part, usage, lightmap.is_some(), Some(piece));
+                    if let Some(light) = &light {
+                        // The piece's vertices, in the order `odyssey_mesh`
+                        // numbers them.
+                        let mut seen = std::collections::BTreeSet::new();
+                        let colours: Vec<[f32; 4]> = (piece.iter())
+                            .filter(|&&corner| seen.insert(corner))
+                            .map(|&corner| {
+                                light
+                                    .get(corner as usize)
+                                    .map_or([1.0; 4], |[r, g, b]| [*r, *g, *b, 1.0])
+                            })
+                            .collect();
+                        mesh.insert_attribute(Mesh::ATTRIBUTE_COLOR, colours);
+                    }
                     let child = commands
                         .spawn((
                             Mesh3d(stores.meshes.add(mesh)),
@@ -3086,6 +3649,7 @@ impl<'t> Spawner<'t> {
                     commands.entity(parent_entity).add_child(child);
                 }
                 tally.drawn += 1;
+                tally.vertex_lit += usize::from(light.is_some());
                 tally.split[0] += 1;
                 tally.split[1] += pieces.len();
                 return Vec::new();
@@ -3199,6 +3763,27 @@ impl<'t> Spawner<'t> {
                     commands
                         .entity(child)
                         .insert(crate::ray_structures::RayRoom(room));
+                    let small = texture.and_then(|name| {
+                        self.small_tex
+                            .entry(name)
+                            .or_insert_with(|| self.irs.get(name).and_then(SmallTex::from_ir))
+                            .as_ref()
+                    });
+                    let tris = build_ray_tris(
+                        &part.positions,
+                        &part.uv1,
+                        &part.indices,
+                        Mat4::IDENTITY,
+                        small,
+                        lighting.self_illum,
+                        part.diffuse,
+                        switched > 0.0,
+                    );
+                    if !tris.is_empty() {
+                        commands
+                            .entity(child)
+                            .insert(crate::ray_structures::RayTriSurface(Arc::new(tris)));
+                    }
                 }
             } else if let Some(owner) = self.owner {
                 commands.entity(child).insert(owner_tag(owner));
@@ -3554,7 +4139,13 @@ fn update_water_sdf(
 /// room the VIS leaves out beyond an open door, a gap in a wall) shows as
 /// the far fog does.
 fn clear_to_fog(scene: Res<SceneContent>, mut commands: Commands) {
-    let rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    let mut rgb = scene.0.fog.as_ref().map_or([0.0; 3], |fog| fog.color);
+    // An area's look file may set its own fog colour.
+    if let Some(colour) =
+        crate::look_file::Look::area(scene.0.look.as_deref()).and_then(|look| look.fog_color)
+    {
+        rgb = colour;
+    }
     commands.insert_resource(AreaFogColor(rgb));
     commands.insert_resource(ClearColor(Color::srgb(rgb[0], rgb[1], rgb[2])));
 }
@@ -3588,17 +4179,37 @@ pub(crate) fn spawn_scene(
         bounds,
         shown: Vec::new(),
         picked: Vec::new(),
+        picked_at: None,
         controlled_room: None,
     };
     queries.reset(&culling.bounds);
     let (images, mut stores) = assets.split();
+    *loaded
+        .images
+        .look
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = loaded.look.clone();
     let mut spawner = Spawner::sharing(
         &loaded.textures,
         loaded.area_light(),
         images,
         &loaded.images,
     );
+    if !loaded.name.is_empty() {
+        spawner.maps = crate::material_maps::AreaMaps::of_area(
+            loaded.look.as_deref().map(|look| &look.table),
+            &loaded.models,
+            &loaded.textures,
+            |aux| images.add(material_image(aux)),
+        );
+        *loaded
+            .images
+            .maps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = spawner.maps.share();
+    }
     spawner.in_scene_textures = true;
+    spawner.default_envmap = loaded.default_envmap.as_deref();
     spawner.prepare_enhanced(lighting.is_some_and(|l| l.enhanced()), images);
     spawner.stored = &loaded.stored_lightmaps;
     // Lights in Bevy world space: model offset and bearing, then the
@@ -3658,6 +4269,25 @@ pub(crate) fn spawn_scene(
             flagged += usize::from(light.shadow && !light.ambient_only);
             lights.push(gpu);
             light_rooms.push(room);
+        }
+    }
+    // A mod's sun (`sun`): in place of the game's, the first light that
+    // reaches a sun's distance, or as a sun of its own where there is none.
+    if let Some(sun) = &loaded.sun {
+        let gpu = GpuLight {
+            position_radius: (game_to_bevy() * Vec3::from_array(sun.at)).extend(sun.radius),
+            color_multiplier: Vec3::from_array(sun.colour).extend(sun.multiplier),
+            kind: UVec4::new(0, 2, 0, 0),
+            ..Default::default()
+        };
+        match (lights.iter()).position(|light: &GpuLight| {
+            light.position_radius.w >= crate::shadows::SUN_RADIUS && light.kind.x == 0
+        }) {
+            Some(at) => lights[at] = gpu,
+            None => {
+                lights.push(gpu);
+                light_rooms.push(None);
+            }
         }
     }
     // `KJK_FOUND_LIGHTS=<file>`: the lights of that file join the area's
@@ -3736,10 +4366,20 @@ pub(crate) fn spawn_scene(
             Err(error) => warn!("KJK_FOUND_LIGHTS: {path}: {error}"),
         }
     }
-    // `KJK_FITTED_LIGHTS=on`: the area's own light fittings shine
-    // (`fitted_lights`). They reach the rooms and every object, as a
-    // fight's light does. A trial's switch.
-    if crate::fitted_lights::wanted_in_rt(loaded.baked) {
+    // Record the scene's resolved lighting mode so `fitted_lights::in_shaders()`
+    // turns `FITTED_LIGHTS` on for scenes with mod lighting and off again for
+    // areas without it (finding 10). `settings::follow_area` runs before
+    // `spawn_scene` when `SettingsPlugin` is active; checking here as well
+    // re-specializes existing materials in viewer-only apps without settings.
+    let fitted_before = crate::fitted_lights::in_shaders();
+    crate::fitted_lights::note_scene_mode(loaded.lighting_mode);
+    if crate::fitted_lights::in_shaders() != fitted_before {
+        for _ in stores.materials.iter_mut() {}
+    }
+    // `KJK_FITTED_LIGHTS=on` or mod lighting (D23): the area's own light fittings
+    // shine (`fitted_lights`). They reach the rooms and every object, as a
+    // fight's light does.
+    if crate::fitted_lights::wanted_in_rt_mode(loaded.lighting_mode, loaded.baked) {
         let prebuilt = if std::env::var_os("KJK_FITTED_DUMP").is_none()
             && loaded.lit
             && let Some(prebuilt) = loaded.fitted_lights.clone()
@@ -4285,13 +4925,11 @@ fn cull_rooms(
     let controlled_moved = !scene.is_changed() && culling.see_controlled(controlled.0, all.len());
     let moved = camera.is_changed() || controlled_moved || culling.picked.len() != all.len();
     let current = moved.then(|| culling.eye_rooms(all, eye));
+    culling.picked_at = Some((camera.translation, camera.rotation));
     let mut picked_changed = false;
     if let Some(current) = &current {
-        let fog_far = scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far);
         let from = culling.shown_from(current.clone());
-        let picked: Vec<bool> = (0..all.len())
-            .map(|index| culling.room_visible(all, from.as_deref(), eye, fog_far, index))
-            .collect();
+        let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
         *exempt = (0..all.len())
             .map(|index| {
                 from.as_deref().is_none_or(|here| here.contains(&index))
@@ -4316,15 +4954,8 @@ fn cull_rooms(
         ((camera.translation, camera.rotation), frustum),
         doors_moved || pose_changed,
     );
-    let shown_changed = shown != culling.shown;
-    if shown_changed {
-        for (room, mut visibility) in &mut rooms {
-            visibility.set_if_neq(if shown[room.0] {
-                Visibility::Inherited
-            } else {
-                Visibility::Hidden
-            });
-        }
+    if shown != culling.shown {
+        show_rooms(&mut rooms, &shown);
         culling.shown = shown;
     }
     let occluded_count = (0..all.len())
@@ -4340,6 +4971,15 @@ fn cull_rooms(
     if !picked_changed && !facts.wanted() {
         return;
     }
+    let current = current.unwrap_or_else(|| culling.eye_rooms(all, eye));
+    let name = room_names(all, current.as_deref());
+    let name = name.as_deref();
+    if picked_changed {
+        log_picked(name, &culling.picked, false);
+    }
+    if !facts.wanted() {
+        return;
+    }
     // `visible` lists the rooms the VIS and the fog pick, which do not
     // depend on when the GPU answers. `occluded` lists those of them the
     // queries hide this frame.
@@ -4347,27 +4987,6 @@ fn cull_rooms(
         .filter(|&index| culling.picked[index])
         .map(|index| all[index].name.as_str())
         .collect();
-    // Off every floor the camera can be in two rooms at once: both are
-    // named, joined by a plus.
-    let current = current.unwrap_or_else(|| culling.eye_rooms(all, eye));
-    let name = current.map(|here| {
-        (here.iter())
-            .map(|&index| all[index].name.as_str())
-            .collect::<Vec<_>>()
-            .join("+")
-    });
-    let name = name.as_deref();
-    if picked_changed {
-        info!(
-            "room {}: {} of {} rooms visible",
-            name.unwrap_or("(none)"),
-            visible.len(),
-            all.len()
-        );
-    }
-    if !facts.wanted() {
-        return;
-    }
     let occluded: Vec<&str> = (0..all.len())
         .filter(|&index| culling.picked[index] && !culling.shown[index])
         .map(|index| all[index].name.as_str())
@@ -4388,6 +5007,88 @@ fn cull_rooms(
             "answer_lag_frames": occlusion.lag(),
         }),
     );
+}
+
+/// How far from the eye, in metres, the fog of `scene` hides everything.
+/// In an area without fog it is infinite.
+fn fog_far(scene: &SceneContent) -> f32 {
+    scene.0.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
+}
+
+/// Shows each room whose flag in `shown` is set and hides the others. A
+/// room past the end of `shown` shows.
+fn show_rooms(rooms: &mut Query<(&RoomOf, &mut Visibility)>, shown: &[bool]) {
+    for (room, mut visibility) in rooms {
+        visibility.set_if_neq(if shown.get(room.0).copied().unwrap_or(true) {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Adds `cull_rooms_at_cut` to `app`. It runs after the camera is placed
+/// and the transforms are propagated, and before the rooms' visibility is
+/// propagated to their meshes.
+pub(crate) fn add_cut_culling(app: &mut App) {
+    app.add_systems(
+        PostUpdate,
+        cull_rooms_at_cut
+            .after(bevy::transform::TransformSystems::Propagate)
+            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+    );
+}
+
+/// Picks the rooms again on the frame the camera cuts to a new view. This
+/// is a deliberate difference from K1 (Q-0770).
+///
+/// A conversation, a cutscene and a script place the camera in
+/// `PostUpdate` (`play_view::draw`). `cull_rooms` has already picked the
+/// rooms in `Update` by then, from where the camera stood before. Without
+/// this pass the first frame of the new view would show the old view's
+/// rooms. The new view's own rooms would be missing, and the clear colour
+/// would show where they belong. K1 also picks its rooms one frame late
+/// after a cut.
+///
+/// The camera has cut when it moved more than 1 metre or turned more than
+/// 0.18 radians since the rooms were last picked (`room_queries::is_cut`).
+/// The occlusion queries hide no room on the frame of a cut, so the rooms
+/// picked here are the rooms that show. On the next frame `cull_rooms`
+/// sees the same cut, shows the same rooms and asks the queries again.
+/// The lights (`pick_lights`) and the grass still follow the camera one
+/// frame later.
+fn cull_rooms_at_cut(
+    scene: Option<Res<SceneContent>>,
+    cameras: Query<&Transform, With<FlyCamera>>,
+    mut rooms: Query<(&RoomOf, &mut Visibility)>,
+    mut culling: ResMut<Culling>,
+) {
+    let (Some(scene), Ok(camera)) = (scene, cameras.single()) else {
+        return;
+    };
+    let all = &scene.0.rooms;
+    let now = (camera.translation, camera.rotation);
+    let cut = (culling.picked_at).is_some_and(|before| crate::room_queries::is_cut(before, now));
+    if !cut || all.is_empty() || culling.picked.len() != all.len() {
+        return;
+    }
+    let eye = game_to_bevy().inverse() * camera.translation;
+    let current = culling.eye_rooms(all, eye);
+    let from = culling.shown_from(current.clone());
+    let picked = culling.pick(all, from.as_deref(), eye, fog_far(&scene));
+    culling.picked_at = Some(now);
+    if picked != culling.picked {
+        log_picked(
+            room_names(all, current.as_deref()).as_deref(),
+            &picked,
+            true,
+        );
+    }
+    if picked != culling.shown {
+        show_rooms(&mut rooms, &picked);
+    }
+    culling.shown.clone_from(&picked);
+    culling.picked = picked;
 }
 
 /// The lights that come and go beside the scene's own, as `pick_lights`
@@ -5349,6 +6050,13 @@ fn follow_paths(
     }
 }
 
+/// `part` as the scene draws a lightmapped mesh of a level, for a program
+/// that changes such a mesh while it is shown (the level editor's rooms
+/// tool) to put in the old one's place.
+pub fn level_mesh(part: &asset_odyssey::model::MeshIr) -> Mesh {
+    odyssey_mesh(part, RenderAssetUsages::RENDER_WORLD, true, None)
+}
+
 /// `part` as a Bevy mesh: its positions, normals and diffuse UVs, the
 /// lightmap's UVs when `lightmapped`; every triangle, or only `piece`'s
 /// (corner indices into `part.positions`), its vertices numbered anew so
@@ -6152,6 +6860,8 @@ pub(crate) fn background_geometry_probe() -> Result<String, String> {
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<ShaderBuffer>>();
     world.init_resource::<crate::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
 
     let parent = world.spawn_empty().id();
     let area = AreaLight {
@@ -6404,6 +7114,8 @@ fn headgear_owner_tag_probe() -> Result<String, String> {
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<ShaderBuffer>>();
     world.init_resource::<crate::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
 
     let parent = world.spawn_empty().id();
     let area = AreaLight::ambient([0.5; 3]);
@@ -7218,7 +7930,7 @@ fn shared_images_variant_isolation_probe() -> Result<String, String> {
     let h1 = shared.image_variant(
         "fence",
         1,
-        || Cow::Owned(rescaled_cutout_ir(&ir)),
+        || Cow::Owned(rescaled_cutout_ir(&ir, material::PUNCH_THROUGH_CUT)),
         &mut images,
     );
     let h0_cached = shared.image("fence", &ir, &mut images);
@@ -7396,6 +8108,8 @@ fn batching_probe_spawn<T>(
     world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
     world.init_resource::<Assets<ShaderBuffer>>();
     world.init_resource::<crate::dangly::SwaySlots>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<crate::saber_capsule::Looks>();
     let root = world.spawn(Transform::IDENTITY).id();
     let mut state: SystemState<(Commands, ModelAssets)> = SystemState::new(&mut world);
     let read = {

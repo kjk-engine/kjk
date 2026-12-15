@@ -60,7 +60,7 @@
 //! with `Refusal::Timeout` after `GIVE_UP_US`.
 
 use crate::wire::{COOKIE_LEN, Handshake, PROOF_LEN, PROTOCOL_VERSION, WireError, peek_prefix};
-pub use crate::wire::{Credentials, GameFingerprint, Refusal};
+pub use crate::wire::{ClientModsSummary, Credentials, GameFingerprint, Refusal};
 use crate::{MAX_DATAGRAM, NetTime, Peer};
 use std::net::{IpAddr, SocketAddr};
 
@@ -383,6 +383,10 @@ fn hash_peer(hasher: &mut blake3::Hasher, peer: Peer) {
             hasher.update(&[7]);
             hasher.update(&id.to_le_bytes());
         }
+        Peer::Relay(id) => {
+            hasher.update(&[8]);
+            hasher.update(&id.to_le_bytes());
+        }
     }
 }
 
@@ -415,6 +419,11 @@ fn hash_host(hasher: &mut blake3::Hasher, peer: Peer) {
         Peer::Steam(id) => {
             hasher.update(&[7]);
             hasher.update(&id.to_le_bytes());
+        }
+        // Bucket all join-code peers together for rate limits so joining a
+        // room multiple times cannot multiply wrong-password guess rates.
+        Peer::Relay(_) => {
+            hasher.update(&[8]);
         }
     }
 }

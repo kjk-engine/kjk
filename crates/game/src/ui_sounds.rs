@@ -37,18 +37,43 @@ use crate::sound::{Added, Cue, Cues, Now};
 use crate::ui_view::Ui;
 use ui::intent::GuiSound;
 
-pub const QUEST_NEW: &str = ui::tokens::sound::QUEST_NEW;
-pub const QUEST_COMPLETE: &str = ui::tokens::sound::QUEST_COMPLETE;
+pub fn quest_new(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("quest-new")
+}
+pub fn quest_complete(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("quest-complete")
+}
 const LOCKPICK: &str = "gui_lockpick";
 const MINE_DISARM: &str = "gui_minedisarm";
 const MINE_ARM: &str = "gui_minearm";
-pub const PAZAAK_DRAW: &str = ui::tokens::sound::PAZAAK_DRAW;
-pub const PAZAAK_SIDE: &str = ui::tokens::sound::PAZAAK_SIDE;
-pub const PAZAAK_TURN: &str = ui::tokens::sound::PAZAAK_TURN;
-pub const PAZAAK_SET_WON: &str = ui::tokens::sound::PAZAAK_SET_WON;
-pub const PAZAAK_SET_LOST: &str = ui::tokens::sound::PAZAAK_SET_LOST;
-pub const PAZAAK_MATCH_WON: &str = ui::tokens::sound::PAZAAK_MATCH_WON;
-pub const PAZAAK_MATCH_LOST: &str = ui::tokens::sound::PAZAAK_MATCH_LOST;
+pub fn pazaak_draw(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-draw")
+}
+pub fn pazaak_side(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-side")
+}
+pub fn pazaak_turn(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-turn")
+}
+pub fn pazaak_set_won(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-set-won")
+}
+pub fn pazaak_set_lost(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-set-lost")
+}
+pub fn pazaak_match_won(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-match-won")
+}
+pub fn pazaak_match_lost(tokens: &ui::tokens::UiTokens) -> &str {
+    tokens.sound("pazaak-match-lost")
+}
+
+/// The active runtime UI tokens on `ui`, falling back to embedded defaults
+/// when screen assets have not opened yet.
+pub(crate) fn active_tokens(ui: Option<&Ui>) -> &ui::tokens::UiTokens {
+    ui.and_then(|ui| ui.assets.as_ref())
+        .map_or_else(|| ui::tokens::UiTokens::embedded().as_ref(), |a| a.tokens())
+}
 
 /// The engine's skill animations and the sound each plays.
 const SKILLS: [(u16, &str); 5] = [
@@ -63,28 +88,33 @@ const SKILLS: [(u16, &str); 5] = [
 /// first on a load or a join.
 const FRESH_MS: u64 = 500;
 
-/// The resrefs this plays, for the bank.
-pub fn resrefs() -> Vec<&'static str> {
-    let mut resrefs = vec![
-        QUEST_NEW,
-        QUEST_COMPLETE,
-        PAZAAK_DRAW,
-        PAZAAK_SIDE,
-        PAZAAK_TURN,
-        PAZAAK_SET_WON,
-        PAZAAK_SET_LOST,
-        PAZAAK_MATCH_WON,
-        PAZAAK_MATCH_LOST,
-    ];
-    resrefs.extend(SKILLS.iter().map(|(_, sound)| *sound));
+/// The resrefs this plays for the active `tokens`, for the bank.
+pub fn resrefs(tokens: &ui::tokens::UiTokens) -> Vec<String> {
+    let mut resrefs: Vec<String> = [
+        quest_new(tokens),
+        quest_complete(tokens),
+        pazaak_draw(tokens),
+        pazaak_side(tokens),
+        pazaak_turn(tokens),
+        pazaak_set_won(tokens),
+        pazaak_set_lost(tokens),
+        pazaak_match_won(tokens),
+        pazaak_match_lost(tokens),
+    ]
+    .into_iter()
+    .filter(|name| !name.is_empty())
+    .map(str::to_string)
+    .collect();
+    resrefs.extend(SKILLS.iter().map(|(_, sound)| (*sound).to_string()));
+    resrefs.sort();
     resrefs.dedup();
     resrefs
 }
 
-/// `resref` heard now, wherever the listener is.
+/// `resref` heard now, wherever the listener is, alike in both ears.
 pub fn cue(presented: &Presented, resref: &str) -> Cue {
     Cue {
-        falloff: Falloff::Everywhere,
+        falloff: Falloff::Unplaced,
         ..Cue::at(
             format!("k1/{resref}"),
             Vec3::ZERO,
@@ -92,6 +122,10 @@ pub fn cue(presented: &Presented, resref: &str) -> Cue {
         )
     }
 }
+
+/// System set containing the system that drains [`Heard`] and plays GUI sounds.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UiSoundsPlayed;
 
 pub struct UiSoundsPlugin;
 
@@ -101,7 +135,9 @@ impl Plugin for UiSoundsPlugin {
             Update,
             (
                 skills,
-                (level_up, screens).chain().after(crate::ui_view::Stepped),
+                (level_up, screens.in_set(UiSoundsPlayed))
+                    .chain()
+                    .after(crate::ui_view::Stepped),
             ),
         );
     }
@@ -120,16 +156,18 @@ fn level_up(ui: Res<Ui>, mut heard: ResMut<Heard>, mut lit: Local<bool>) {
     *lit = now;
 }
 
-/// What a sound's label names (`guisounds.2da`), read once.
+/// What a sound's label names (`guisounds.2da`), read once per game, and each
+/// sound's clip, read once per game.
 #[derive(Default)]
 pub(crate) struct Rows {
+    game: Option<vfs::Game>,
     resrefs: BTreeMap<GuiSound, Option<String>>,
-    /// Those read into the bank.
-    read: std::collections::BTreeSet<String>,
+    /// The clips read, by resref. None for one that could not be read.
+    clips: BTreeMap<String, Option<audio::Clip>>,
 }
 
 /// The screens' sounds, played now.
-fn screens(
+pub(crate) fn screens(
     mut ui: ResMut<Ui>,
     mut heard: ResMut<Heard>,
     (mut now, mut added): (ResMut<Now>, ResMut<Added>),
@@ -145,14 +183,23 @@ fn screens(
     play(assets, heard.0.drain(..), (&mut now, &mut added), &mut rows);
 }
 
-/// `sounds` played now, read from `assets`' install as each is first
-/// played.
+/// `sounds` played now. Each sound's clip is read from `assets`' install
+/// the first time it plays, and goes into the bank every time it plays.
+/// The bank is made anew when a game starts or a save loads
+/// (`sound::install`), so a clip put there only once, the first time it
+/// played in the main menu, was gone in the game, and the buttons there
+/// were silent.
 pub(crate) fn play(
     assets: &mut ui::assets::GuiAssets,
     sounds: impl Iterator<Item = GuiSound>,
     (now, added): (&mut Now, &mut Added),
     rows: &mut Rows,
 ) {
+    if rows.game != Some(assets.game) {
+        rows.game = Some(assets.game);
+        rows.resrefs.clear();
+        rows.clips.clear();
+    }
     for sound in sounds {
         let resref = rows
             .resrefs
@@ -161,16 +208,21 @@ pub(crate) fn play(
         let Some(resref) = resref.clone() else {
             continue;
         };
-        let name = format!("k1/{resref}");
-        if rows.read.insert(resref.clone()) {
-            match crate::sound::kotor_file(assets.resolver(), &resref)
+        let clip = rows.clips.entry(resref.clone()).or_insert_with(|| {
+            let clip = crate::sound::kotor_file(assets.resolver(), &resref)
                 .map(|bytes| audio::Clip::kotor(&bytes))
-            {
-                Some(Ok(clip)) => added.0.push((name.clone(), clip)),
-                _ => warn!(target: "sound", "interface sound {resref} not read"),
+                .and_then(Result::ok);
+            if clip.is_none() {
+                warn!(target: "sound", "interface sound {resref} not read");
             }
-        }
-        now.0.push(name);
+            clip
+        });
+        let Some(clip) = clip else {
+            continue;
+        };
+        let name = format!("k1/{resref}");
+        added.0.push((name.clone(), clip.clone()));
+        now.0.push(name.into());
     }
 }
 

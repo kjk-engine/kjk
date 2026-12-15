@@ -10,10 +10,18 @@ publish.workspace = true
 bevy_ecs.workspace = true
 blake3.workspace = true
 collision.workspace = true
+combat_api.workspace = true
+combat_rules.workspace = true
 fmt_odyssey.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
 sim_core.workspace = true
+sim_world.workspace = true
+
+# The `trace` example chooses the real-time combat stages, as the launcher
+# does.
+[dev-dependencies]
+combat_action.workspace = true
 
 # The formats' bumps pending on the branch (build.rs).
 [build-dependencies]
@@ -21,7 +29,7 @@ bumps.workspace = true
 
 [features]
 # The probes (`kjk <layer> probes`): checks, not the game.
-probes = ["script_ncs/probes"]
+probes = ["script_ncs/probes", "sim_world/probes"]
 
 [lints]
 workspace = true

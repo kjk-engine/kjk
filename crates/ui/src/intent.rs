@@ -27,6 +27,13 @@ pub struct CharacterDesc {
     /// A save from before feats were picked has none: the game's.
     #[serde(default)]
     pub feats: Vec<u16>,
+    /// A number given to the character as its new game starts, the same in
+    /// every save of that game. The save screens group the saves by
+    /// character with it (`saves::character_key`). A character made before
+    /// kjk gave out these numbers has none, and is told apart by the rest
+    /// of what was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<u64>,
 }
 
 /// Start a game, join one, or leave one.
@@ -119,6 +126,12 @@ pub enum GameAction {
     SwitchWeapons {
         who: u32,
     },
+    /// Set the AI style (`NPC_AISTYLE_*`) of companion `who`. The
+    /// Character Sheet's AI Style button sends it.
+    AiStyle {
+        who: u32,
+        style: u8,
+    },
     /// Party member `who` uses an item the party carries (by object id) on
     /// itself, by the same rule.
     UseItem {
@@ -186,6 +199,12 @@ pub enum GameAction {
     Bar {
         who: u32,
         edit: BarEdit,
+    },
+    /// A declared sim mod action input pressed from a bound UI control
+    /// (`on_press = "<sim_mod_id>:<input_id>"`).
+    ModInput {
+        mod_id: String,
+        input_id: String,
     },
 }
 
@@ -274,6 +293,12 @@ pub enum GuiSound {
     /// The upgrade bench's Assemble: both games give that button this
     /// sound in place of the default click.
     Upgrade,
+    /// Clicking a world target or queueing a target/action-bar ability
+    /// (`guisounds.2da` row 6 `Action_Menu_Use`, `gui_actuse`).
+    ActionMenuUse,
+    /// Cycling a target or action-bar column (`guisounds.2da` row 7
+    /// `Action_Menu_Scroll`, `gui_actscroll`).
+    ActionMenuScroll,
 }
 
 impl GuiSound {
@@ -289,6 +314,8 @@ impl GuiSound {
             GuiSound::InventoryDrop => "Inventory_Drop",
             GuiSound::LevelUp => "Level_Up_Notify",
             GuiSound::Upgrade => "Upgrade",
+            GuiSound::ActionMenuUse => "Action_Menu_Use",
+            GuiSound::ActionMenuScroll => "Action_Menu_Scroll",
         }
     }
 }
@@ -389,6 +416,10 @@ pub enum Intent {
     },
     /// Delete the save with this id.
     DeleteSave(String),
+    /// Bookmark the save with this id (true), or take its bookmark away.
+    BookmarkSave(String, bool),
+    /// Give the save with this id (the first) this name (the second).
+    RenameSave(String, String),
     /// The party fallen (I30 P13): the host loads its latest save, for
     /// every seat.
     ReloadLatest,

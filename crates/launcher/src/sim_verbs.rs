@@ -281,7 +281,7 @@ pub fn replay(
             .unwrap_or(Vec::new());
         let anims = std::sync::Arc::new(kjk_game::stage::anims(discovery).0);
         let players = recording.start.place.as_ref().map_or(1, |place| place.players);
-        kjk_game::stage::Stage::named_with_profile(
+        kjk_game::stage::Stage::named_with_profile_and_modes(
             discovery,
             &name,
             None,
@@ -290,6 +290,8 @@ pub fn replay(
             recording.start.seats(),
             players,
             profile.as_deref(),
+            None,
+            &crate::builtin_combat_modes(),
         )
         .map(|stage| stage.with_factions(&hostile, &[]).level)
     });
@@ -572,6 +574,7 @@ pub fn save(setup: &Setup, ticks: u64, then: u64, file: &Path) -> ExitCode {
         stances: run.world.stance_ids(),
         power_labels: run.world.power_labels(),
         feat_labels: run.world.feat_labels(),
+        mods: run.world.saved_mods(),
     };
     let bytes = save.encode();
     if let Err(error) = std::fs::write(file, &bytes) {

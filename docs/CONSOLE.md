@@ -245,17 +245,29 @@ Wait for a duration (2s, 500ms), frame count (30f), or state (world, loading, lo
 
 Available: --cmds scripts only. Example: `wait world`
 
+### `await WORDS`
+
+Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s).
+
+Available: --cmds scripts only. Example: `await /rtwp/round/in_combat == true 10s`
+
 ### `screenshot [NAME]`
 
 Save the next settled frame as NAME.png in the run folder.
 
 Available: --cmds scripts only. Example: `screenshot hall`
 
-### `film TIME [NAME]`
+### `film TIME [NAME] [FPS]`
 
-Capture every frame for TIME (real time) as raw RGB to NAME.rgb.
+Capture every frame for TIME (real time) as raw RGB to NAME.rgb. With FPS (like 30fps, from 16 to 120), the game's time moves exactly 1/FPS of a second for each frame, and the film clock starts again at 0.
 
-Available: --cmds scripts only. Example: `film 8s fight`
+Available: --cmds scripts only. Example: `film 80s pad 30fps`
+
+### `path FILE`
+
+Move the camera along the keys of FILE on the film clock, which starts at 0, or let it go with "path off".
+
+Available: --cmds scripts only. Example: `path keys.txt`
 
 ### `dump [NAME]`
 
@@ -334,3 +346,9 @@ Available: anywhere. Example: `ui open inventory`
 Play a visualeffects.2da row on a tagged creature for a duration, with an optional beam source tag.
 
 Available: in-game. Example: `vfx 2007 end_trask 9`
+
+### `rtwp [SUB] [STATE]`
+
+Toggle or configure the Classic KOTOR RTwP diagnostic overlay (`rtwp debug [on|off]`).
+
+Available: anywhere. Example: `rtwp debug on`

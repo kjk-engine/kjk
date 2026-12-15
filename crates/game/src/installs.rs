@@ -30,7 +30,16 @@ pub struct Install {
     notes: Vec<String>,
     patch_errors: Vec<String>,
     profile_mount: Option<ProfileMount>,
-    profile_digest: Option<[u8; 32]>,
+    /// Sim-only profile digest used for multiplayer join checks and replays.
+    sim_profile_digest: Option<[u8; 32]>,
+    /// Full content digest of every profile layer (including `ModFolder`,
+    /// materialized `TslPatch`, `Override`/`Workshop` toggles, full `RecordDB`,
+    /// rules, powers, styles, WASM, inputs, and components) for local caches.
+    full_profile_digest: OnceLock<Option<[u8; 32]>>,
+    /// Winning `.txi`/`.tpc` additive flags and stock diffs in active mod overlays.
+    mod_txi_impact: vfs::profile::OverlayTxiImpact,
+    /// Client-only mod IDs active in this profile (display metadata / duel policy).
+    client_only_mods: Vec<String>,
     record_db: Option<Arc<record::RecordDB>>,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
@@ -42,6 +51,9 @@ pub struct Install {
     loaded: Option<crate::profile::LoadedProfile>,
     /// The profile's WASM mods, in load order (`mod_hooks::wasm_mods`).
     wasm_mods: Vec<crate::mod_hooks::WasmMod>,
+    /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) built once
+    /// from the profile's layers through `ModSource` (plan section 5.6).
+    level_data: Arc<crate::level_data::LevelData>,
     /// The profile's mods as its levels carry them, loaded by the first plan
     /// that succeeds (`mods`). A load that fails is not kept, so the next
     /// plan tries again.
@@ -75,12 +87,114 @@ fn default_vpatch_store() -> store::Store {
         .unwrap_or_else(|_| store::Store::at(std::env::temp_dir().join("kjk-vpatch-store")))
 }
 
+/// Whether a non-switchable mod of `loaded` forces `[presentation].anim_driver
+/// = "odyssey_native"` regardless of the active locomotion mode. Switchable
+/// combat modes (e.g. Classic KOTOR RTwP) follow the live `LocomotionMode`
+/// instead so `F7` seamlessly cross-fades between `OdysseyNative` and
+/// `JaHybrid` when Jedi Academy assets are installed.
+pub fn presentation_odyssey_driver(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    presentation_odyssey_driver_with_modes(loaded, &sim::CombatModeRegistry::new())
+}
+
+/// Like [`presentation_odyssey_driver`], also checking built-in native combat
+/// modes in `combat_modes`.
+pub fn presentation_odyssey_driver_with_modes(
+    loaded: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+) -> bool {
+    let from_modes = combat_modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        !desc.switchable && desc.anim_driver == sim::hooks::ModeAnimDriver::OdysseyNative
+    });
+    from_modes
+        || loaded.is_some_and(|loaded| {
+            loaded.solved_mods.iter().any(|solved| {
+                let switchable = solved.manifest.sim.as_ref().is_some_and(|s| s.switchable);
+                !switchable
+                    && solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                        == Some(record::AnimDriver::OdysseyNative)
+            })
+        })
+}
+
+/// Whether `loaded` requests Odyssey-native animation (either via
+/// `[presentation].anim_driver = "odyssey_native"` or `[sim].locomotion_mode =
+/// "ground_nav"`). Such a profile boots without Jedi Academy installed
+/// (`play::load_for`, `session::odyssey_anim::JaAssets`).
+pub fn odyssey_native_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    odyssey_native_with_modes(loaded, &sim::CombatModeRegistry::new())
+}
+
+/// Like [`odyssey_native_profile`], also checking built-in native combat modes
+/// in `combat_modes`.
+pub fn odyssey_native_with_modes(
+    loaded: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+) -> bool {
+    let from_modes = combat_modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        desc.anim_driver == sim::hooks::ModeAnimDriver::OdysseyNative || desc.ground_nav
+    });
+    from_modes
+        || loaded.is_some_and(|loaded| {
+            loaded.solved_mods.iter().any(|solved| {
+                solved.manifest.presentation.as_ref().map(|p| p.anim_driver)
+                    == Some(record::AnimDriver::OdysseyNative)
+                    || solved.manifest.sim.as_ref().map(|s| s.locomotion_mode)
+                        == Some(record::LocomotionMode::GroundNav)
+            })
+        })
+}
+
+/// Whether Jedi Academy assets are required for `loaded`: `true` whenever an
+/// active mod declares `ja_assets` (in every walking mode, decision D25), or
+/// when the profile does not operate in Odyssey-native mode
+/// ([`odyssey_native_profile`]).
+pub fn ja_required_for_profile(loaded: Option<&crate::profile::LoadedProfile>) -> bool {
+    ja_required_with_modes(loaded, &sim::CombatModeRegistry::new())
+}
+
+/// Like [`ja_required_for_profile`], also checking built-in native combat modes
+/// in `combat_modes`.
+pub fn ja_required_with_modes(
+    loaded: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
+) -> bool {
+    let needs_ja_assets = loaded.is_some_and(|loaded| {
+        loaded
+            .solved_mods
+            .iter()
+            .any(|solved| solved.manifest.capabilities.ja_assets)
+    });
+    needs_ja_assets || !odyssey_native_with_modes(loaded, combat_modes)
+}
+
+/// Refuses a profile whose active mods declare `ja_assets` when Jedi Academy
+/// is not installed, naming the mod in the error message (decision D25).
+pub fn check_ja_assets_requirement(
+    solved_mods: &[record::SolvedMod],
+    ja_installed: bool,
+) -> Result<(), String> {
+    if !ja_installed
+        && let Some(solved) = solved_mods
+            .iter()
+            .find(|solved| solved.manifest.capabilities.ja_assets)
+    {
+        return Err(format!(
+            "Mod {:?} requires Jedi Academy assets (capability `ja_assets`), but Jedi Academy is not installed (set {}).",
+            solved.manifest.id,
+            Game::JediAcademy.env_var()
+        ));
+    }
+    Ok(())
+}
+
 /// `game`'s install, opened once a process (a caller asking while another
 /// thread opens it waits for that one; one that failed is tried again).
 /// A game not found says why its folder was refused, when one was.
 pub fn open(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
-    opened(found, None)
+    opened(found, None, discovery.get(Game::JediAcademy))
 }
 
 /// Opens `game`'s install with a validated staging profile without mutating
@@ -104,15 +218,40 @@ pub fn open_with_profile_in_store(
     manifest: Option<&CleanManifest>,
     store: &store::Store,
 ) -> Result<Arc<Install>, String> {
+    open_with_profile_in_store_with_ja(
+        discovery,
+        game,
+        loaded,
+        manifest,
+        store,
+        discovery.get(Game::JediAcademy),
+    )
+}
+
+/// Like [`open_with_profile_in_store`], taking the Jedi Academy install as an
+/// explicit argument instead of reading it from `discovery` (plan section 5.6).
+pub fn open_with_profile_in_store_with_ja(
+    discovery: &Discovery,
+    game: Game,
+    loaded: &crate::profile::LoadedProfile,
+    manifest: Option<&CleanManifest>,
+    store: &store::Store,
+    ja: Option<&vfs::Install>,
+) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
-    let mount = ProfileMount::stage(
+    let mount = ProfileMount::stage_opened(
         loaded.profile.clone(),
         Some(&loaded.base_dir),
         &found.data_root,
         manifest,
+        &loaded.sources.archives(),
     )
     .map_err(|e| e.to_string())?;
-    opened(found, Some((loaded.profile.digest(), mount, loaded, store)))
+    opened(
+        found,
+        Some((loaded.profile.digest(), mount, loaded, store)),
+        ja,
+    )
 }
 
 /// The campaigns this machine may begin a new game of: the KOTOR games
@@ -131,7 +270,7 @@ pub fn campaigns(discovery: &Discovery) -> Vec<Game> {
 pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
     let has = |game| {
         open(discovery, game).is_ok_and(|install| {
-            Resolver::modules(&install.index)
+            Resolver::modules_of_install(&install.index)
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(module))
         })
@@ -163,11 +302,12 @@ fn opened(
         &crate::profile::LoadedProfile,
         &store::Store,
     )>,
+    ja: Option<&vfs::Install>,
 ) -> Result<Arc<Install>, String> {
     let key_part = profile.as_ref().map(|(digest, mount, loaded, store)| {
         (
             *digest,
-            content_stamp(mount, loaded),
+            content_stamp(mount, loaded, ja),
             store.root().to_path_buf(),
         )
     });
@@ -199,97 +339,232 @@ fn opened(
     let started = Instant::now();
     let index = Arc::new(DirIndex::of_install(found).map_err(|error| error.to_string())?);
     let index_ms = started.elapsed().as_secs_f64() * 1000.0;
-    let (power_shapes, saber_styles, wasm_mods) = match &profile {
-        Some((_, _, loaded, _)) => {
-            let solved_mods = &loaded.solved_mods;
-            let (mut shapes, mut styles) = (Vec::new(), Vec::new());
-            for (load_index, solved) in (0u32..).zip(solved_mods.iter()) {
+    let (
+        profile_mount,
+        sim_profile_digest,
+        mod_txi_impact,
+        record_db,
+        power_shapes,
+        saber_styles,
+        wasm_mods,
+        level_data,
+        client_only_mods,
+        loaded,
+        purity,
+        patch_errors,
+        pre_base,
+    ) = match profile {
+        Some((_, mut mount, loaded, store)) => {
+            let mut level_data = crate::level_data::LevelData::from_profile(
+                &loaded.solved_mods,
+                &loaded.sources,
+                ja,
+            )?;
+            let map_provider = if !level_data.maps.is_empty()
+                && matches!(found.game, Game::Kotor1 | Game::Kotor2)
+            {
+                let ja_source = level_data
+                    .ja_stack_if_loaded()
+                    .map(map_build::JaInstall::Stack)
+                    .or_else(|| ja.cloned().map(map_build::JaInstall::Install));
+                let provider = Arc::new(map_build::MapProvider::new(
+                    found.game,
+                    &index,
+                    TextureQuality::High,
+                    level_data.maps.clone(),
+                    level_data.cuts.clone(),
+                    ja_source,
+                    Some(store.clone()),
+                ));
+                level_data.set_map_provider(Arc::clone(&provider));
+                Some(provider)
+            } else {
+                None
+            };
+            let level_data = Arc::new(level_data);
+            let mut materialization =
+                materialize_profile_patches(found.game, &index, &mut mount, store)?;
+            // Prebuild each virtual mod folder's directory index once so stock
+            // classification and sim overlay hashing reuse the same walk.
+            for (_, dir) in mount.overlay_dirs() {
+                if !materialization.built_indices.contains_key(dir) {
+                    let built = DirIndex::of_mod_folder(dir).map_err(|error| error.to_string())?;
+                    materialization
+                        .built_indices
+                        .insert(dir.to_path_buf(), Arc::new(built));
+                }
+            }
+            for solved in &loaded.solved_mods {
+                if !materialization.built_indices.contains_key(&solved.root) && solved.root.is_dir()
+                {
+                    let built =
+                        DirIndex::of_mod_folder(&solved.root).map_err(|error| error.to_string())?;
+                    materialization
+                        .built_indices
+                        .insert(solved.root.clone(), Arc::new(built));
+                }
+            }
+            let stock = vfs::resolver::StockTxiLookup::from_index(found.game, &index);
+            let refined =
+                loaded.with_install_classification(&materialization.built_indices, &stock)?;
+            let solved_mods = refined.solved_mods.as_slice();
+            let (mut shapes, mut styles, mut sim_mod_order) = (Vec::new(), Vec::new(), Vec::new());
+            for &(sim_index, pos) in &refined.sim_mod_indices {
+                let solved = &solved_mods[pos];
                 let (root, id) = (&solved.root, &solved.manifest.id);
-                shapes.extend(record::mod_power_shapes(root, id)?);
+                sim_mod_order.push((sim_index, id.clone()));
+                let source = refined.sources.get(root)?;
+                shapes.extend(record::mod_power_shapes_in(&source, id)?);
                 styles.extend(
-                    record::mod_saber_styles(root, id)?
+                    record::mod_saber_styles_in(&source, id)?
                         .into_iter()
                         .map(|style| record::SaberStyle {
-                            load_index,
+                            load_index: sim_index,
                             ..style
                         }),
                 );
             }
-            (shapes, styles, crate::mod_hooks::wasm_mods(solved_mods)?)
-        }
-        None => (Vec::new(), Vec::new(), Vec::new()),
-    };
-    let loaded = profile.as_ref().map(|(_, _, loaded, _)| (*loaded).clone());
-    let (profile_mount, profile_digest, record_db, purity, patch_errors, pre_base) = match profile {
-        Some((_, mut mount, loaded, store)) => {
-            let solved_mods = loaded.solved_mods.as_slice();
-            let materialization =
-                materialize_profile_patches(found.game, &index, &mut mount, store)?;
+            let wasm_mods =
+                crate::mod_hooks::wasm_mods_with_indices(solved_mods, &refined.sim_mod_indices)?;
             let (record_db, pre_base) = materialize_profile_records(
                 found.game,
                 &index,
                 &mount,
-                solved_mods,
+                &refined,
                 materialization.reusable_pre_base,
+                map_provider.as_ref(),
             )?;
             let purity = mount.purity.clone();
-            let mut profile_digest = mount
-                .content_digest_with(&materialization.built_indices)
+            let (sim_overlay_digest, mod_txi_impact) = mount
+                .sim_content_digest_with_stock(&materialization.built_indices, Some(&stock))
                 .map_err(|error| error.to_string())?;
-            if let Some(ref db) = record_db {
-                let rec_digest = db.digest();
+            let rec_sim_digest = record_db.as_deref().and_then(record::RecordDB::sim_digest);
+            let has_sim_inputs = refined.inputs.has_sim_inputs();
+            let has_components = !refined.components.is_empty();
+            let has_powers = !shapes.is_empty();
+            let has_styles = !styles.is_empty();
+            let has_wasm = !wasm_mods.is_empty();
+            let has_sim_mods = !sim_mod_order.is_empty();
+            let settings_digest = crate::mod_hooks::settings_digest(&refined.mod_settings);
+            // The rule values that the profile's mods set decide how the
+            // simulation runs, so co-op peers must agree on them. A profile
+            // whose mods set no rule leaves the section out and keeps the
+            // digest it had before this section existed.
+            let has_mod_rules = loaded.mod_rule_count > 0;
+            let areas_sim_digest = level_data.areas_sim_digest();
+            let maps_sim_digest = level_data.maps_sim_digest();
+
+            let sim_profile_digest = if sim_overlay_digest.is_some()
+                || rec_sim_digest.is_some()
+                || has_sim_inputs
+                || has_components
+                || has_powers
+                || has_styles
+                || has_wasm
+                || has_sim_mods
+                || settings_digest.is_some()
+                || has_mod_rules
+                || areas_sim_digest.is_some()
+                || maps_sim_digest.is_some()
+            {
                 let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-with-records-v1\n");
-                if let Some(base_digest) = profile_digest {
+                hasher.update(b"kjk-profile-sim-v2\n");
+                if let Some(base_digest) = sim_overlay_digest {
+                    hasher.update(b"overlay\n");
                     hasher.update(&base_digest);
                 }
-                hasher.update(b"record_db\n");
-                hasher.update(&rec_digest);
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
-            if !loaded.inputs.input_ranges.is_empty() || !loaded.inputs.pause_actions.is_empty() {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-with-inputs-v1\n");
-                if let Some(base_digest) = profile_digest {
-                    hasher.update(&base_digest);
+                if has_sim_mods {
+                    hasher.update(b"sim_mods\n");
+                    for (sim_idx, mod_id) in &sim_mod_order {
+                        hasher.update(&sim_idx.to_le_bytes());
+                        hasher.update(&(mod_id.len() as u64).to_le_bytes());
+                        hasher.update(mod_id.as_bytes());
+                    }
                 }
-                hasher.update(&loaded.inputs.digest());
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
-            if !loaded.components.is_empty() {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-with-components-v1\n");
-                if let Some(base_digest) = profile_digest {
-                    hasher.update(&base_digest);
+                if has_powers {
+                    hasher.update(b"powers\n");
+                    hasher.update(&record::power_shapes_digest(&shapes));
                 }
-                hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
-            if profile_digest.is_none() && !wasm_mods.is_empty() {
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(b"kjk-profile-wasm-only-v1\n");
-                for wasm in &wasm_mods {
-                    hasher.update(wasm.id.as_bytes());
-                    hasher.update(&wasm.digest);
+                if has_styles {
+                    hasher.update(b"styles\n");
+                    hasher.update(&record::saber_styles_digest(&styles));
                 }
-                profile_digest = Some(*hasher.finalize().as_bytes());
-            }
+                if has_wasm {
+                    hasher.update(b"wasm_meta\n");
+                    hasher.update(&crate::mod_hooks::wasm_meta_digest(&wasm_mods));
+                }
+                if let Some(rec_digest) = rec_sim_digest {
+                    hasher.update(b"record_db\n");
+                    hasher.update(&rec_digest);
+                }
+                if has_sim_inputs {
+                    hasher.update(b"inputs\n");
+                    hasher.update(&refined.inputs.digest());
+                }
+                if has_components {
+                    hasher.update(b"components\n");
+                    hasher.update(&crate::mod_hooks::components_digest(&refined.components));
+                }
+                if let Some(settings) = settings_digest {
+                    hasher.update(b"settings\n");
+                    hasher.update(&settings);
+                }
+                if has_mod_rules {
+                    hasher.update(b"mod_rules\n");
+                    hasher.update(&mod_rules_digest(&loaded.rules));
+                }
+                if let Some(areas_sim) = areas_sim_digest {
+                    hasher.update(b"areas_sim\n");
+                    hasher.update(&areas_sim);
+                }
+                if let Some(maps_sim) = maps_sim_digest {
+                    hasher.update(b"maps_sim\n");
+                    hasher.update(&maps_sim);
+                }
+                Some(*hasher.finalize().as_bytes())
+            } else {
+                None
+            };
+            let client_only_mods = refined.client_only_mods.clone();
             (
                 Some(mount),
-                profile_digest,
+                sim_profile_digest,
+                mod_txi_impact,
                 record_db,
+                shapes,
+                styles,
+                wasm_mods,
+                level_data,
+                client_only_mods,
+                Some(refined),
                 purity,
                 materialization.errors,
                 pre_base,
             )
         }
-        None => (None, None, None, InstallPurity::Unknown, Vec::new(), None),
+        None => (
+            None,
+            None,
+            vfs::profile::OverlayTxiImpact::default(),
+            None,
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Arc::new(crate::level_data::LevelData::default()),
+            Vec::new(),
+            None,
+            InstallPurity::Unknown,
+            Vec::new(),
+            None,
+        ),
     };
     let mut notes: Vec<String> = [found.workshop_note(), found.ja_mod_note()]
         .into_iter()
         .flatten()
         .collect();
     notes.extend(patch_errors.iter().cloned());
+    notes.extend(level_data.changes.iter().map(ToString::to_string));
+    notes.extend(level_data.notes.iter().cloned());
     let install = Arc::new(Install {
         game: found.game,
         index,
@@ -297,12 +572,16 @@ fn opened(
         notes,
         patch_errors,
         profile_mount,
-        profile_digest,
+        sim_profile_digest,
+        full_profile_digest: OnceLock::new(),
+        mod_txi_impact,
+        client_only_mods,
         record_db,
         power_shapes: power_shapes.into(),
         saber_styles: saber_styles.into(),
         loaded,
         wasm_mods,
+        level_data,
         mods: OnceLock::new(),
         purity,
         fingerprint: OnceLock::new(),
@@ -313,29 +592,90 @@ fn opened(
     Ok(install)
 }
 
-/// What an install opened with a profile depends on besides the profile's
-/// text: the profile's rule book, and the files in its layers' folders and
-/// its mods' folders (`vfs::profile::folders_stamp`). A file rebuilt in
-/// place, such as a mod's `.wasm` module, changes the stamp, so the next
-/// open reads the folders again instead of serving the old install.
-fn content_stamp(mount: &ProfileMount, loaded: &crate::profile::LoadedProfile) -> [u8; 32] {
+/// The digest of a rule book for `sim_profile_digest`: the book's edition,
+/// which covers every rule value, and each number that a mod defines for
+/// itself (`mods.<id>.<key>`), by its mod's ID and its key.
+fn mod_rules_digest(rules: &rules::RuleBook) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(b"kjk-install-stamp-v1\n");
+    hasher.update(b"kjk-mod-rules-v1\n");
+    hasher.update(&rules.edition().to_le_bytes());
+    for (id, key, number) in rules.mods.iter() {
+        for text in [id, key] {
+            hasher.update(&(text.len() as u64).to_le_bytes());
+            hasher.update(text.as_bytes());
+        }
+        hasher.update(&number.to_bits().to_le_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+/// What an install opened with a profile depends on besides the profile's
+/// text: the profile's rule book, the install folder's file sizes and times
+/// (`folders_stamp`), the content hashes of every mod folder layer
+/// (`mod_folders_stamp`), the `mod_digest` of every packed archive layer, and
+/// the explicit Jedi Academy install when any mod uses `ja_assets` (plan
+/// section 0 item 4 and section 5.6).
+fn content_stamp(
+    mount: &ProfileMount,
+    loaded: &crate::profile::LoadedProfile,
+    ja: Option<&vfs::Install>,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"kjk-install-stamp-v2\n");
     hasher.update(&loaded.rules.edition().to_le_bytes());
     for (id, key, number) in loaded.rules.mods.iter() {
         hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
     }
-    let folders = mount
-        .active_layers
-        .iter()
-        .map(|layer| layer.path.as_path())
-        .chain(
-            loaded
-                .solved_mods
-                .iter()
-                .map(|solved| solved.root.as_path()),
-        );
-    hasher.update(&vfs::profile::folders_stamp(folders));
+    // The install's own layers sit at the install's folder, stamped by sizes
+    // and times. Mod folders use cached content hashes; packed archives use
+    // their `mod_digest`.
+    let mut install_dirs = Vec::new();
+    let mut mod_dirs = Vec::new();
+    for layer in &mount.active_layers {
+        match layer.kind {
+            LayerKind::Install
+            | LayerKind::Override
+            | LayerKind::Workshop
+            | LayerKind::MovieDuels => install_dirs.push(layer.path.as_path()),
+            LayerKind::ModFolder | LayerKind::TslPatch => mod_dirs.push(layer.path.as_path()),
+            LayerKind::KjkMod => {
+                hasher.update(b"kjkmod\n");
+                hasher.update(layer.path.as_os_str().as_encoded_bytes());
+                hasher.update(b"\n");
+                if let Some(archive) = &layer.archive {
+                    hasher.update(&archive.mod_digest());
+                } else {
+                    hasher.update(b"missing\n");
+                }
+            }
+        }
+    }
+    for solved in &loaded.solved_mods {
+        if solved.root.is_dir() {
+            mod_dirs.push(solved.root.as_path());
+        } else if let Ok(source) = loaded.sources.get(&solved.root)
+            && let Some(digest) = source.archive_digest()
+        {
+            hasher.update(b"solved-kjkmod\n");
+            hasher.update(solved.root.as_os_str().as_encoded_bytes());
+            hasher.update(b"\n");
+            hasher.update(&digest);
+        }
+    }
+    hasher.update(&vfs::profile::folders_stamp(install_dirs));
+    hasher.update(&vfs::profile::mod_folders_stamp(mod_dirs));
+    if let Some(ja) = ja {
+        hasher.update(b"ja\n");
+        hasher.update(ja.data_root.as_os_str().as_encoded_bytes());
+        hasher.update(b"\n");
+        if loaded
+            .solved_mods
+            .iter()
+            .any(|solved| solved.manifest.capabilities.ja_assets)
+        {
+            hasher.update(&vfs::profile::folders_stamp([ja.data_root.as_path()]));
+        }
+    }
     *hasher.finalize().as_bytes()
 }
 
@@ -405,10 +745,14 @@ fn materialize_profile_patches(
 
     for (active_idx, profile_idx, layer_name, mod_path, namespace) in patch_layers {
         let prefix_mount = mount.prefix_mount(active_idx);
-        let prefix_overlay_count = prefix_mount.overlay_dirs().count();
+        // A resolver fits the prefix when it mounts as many mod layers, mod
+        // folders and packed mods alike. A failed patch leaves the mount
+        // unchanged, so its resolver stays good for the next prefix only
+        // while no mod layer comes in between.
+        let prefix_layer_count = prefix_mount.mod_layers().count();
         let need_rebuild = last_resolver
             .as_ref()
-            .is_none_or(|resolver| resolver.overlay_dirs.len() != prefix_overlay_count);
+            .is_none_or(|resolver| resolver.mod_layers.len() != prefix_layer_count);
         if need_rebuild {
             let pre_patch =
                 Resolver::base_with_profile(game, index, TextureQuality::High, &prefix_mount)
@@ -475,7 +819,7 @@ fn materialize_profile_patches(
         .retain(|layer| layer.kind != LayerKind::TslPatch || layer.materialized_path.is_some());
 
     if let Some(resolver) = last_resolver
-        && resolver.overlay_dirs.len() == mount.overlay_dirs().count()
+        && resolver.mod_layers.len() == mount.mod_layers().count()
     {
         out.reusable_pre_base = Some(resolver);
     }
@@ -493,28 +837,41 @@ fn materialize_profile_records(
     game: Game,
     index: &DirIndex,
     mount: &ProfileMount,
-    solved_mods: &[record::SolvedMod],
+    loaded: &crate::profile::LoadedProfile,
     reusable_pre_base: Option<Resolver>,
+    map_provider: Option<&Arc<map_build::MapProvider>>,
 ) -> Result<(Option<Arc<record::RecordDB>>, Option<Resolver>), String> {
+    let solved_mods = loaded.solved_mods.as_slice();
     if !matches!(game, Game::Kotor1 | Game::Kotor2) || solved_mods.is_empty() {
         return Ok((None, reusable_pre_base));
     }
     let mut has_content = false;
     for solved in solved_mods {
-        has_content |= solved.root.join("records").is_dir()
-            || solved.root.join("text").is_dir()
-            || !record::mod_scripts(&solved.root, game)?.is_empty();
+        let source = loaded.sources.get(&solved.root)?;
+        has_content |= !source.list_subdir("records", "")?.is_empty()
+            || !source.list_subdir("text", "")?.is_empty()
+            || !record::mod_scripts_in(&source, game)?.is_empty();
     }
     if !has_content {
         return Ok((None, reusable_pre_base));
     }
-    let pre_rec = match reusable_pre_base {
+    let mut pre_rec = match reusable_pre_base {
         Some(pre) => pre,
         None => Resolver::base_with_profile(game, index, TextureQuality::High, mount)
             .map_err(|error| error.to_string())?,
     };
-    let db = record::RecordDB::build(game, index, &pre_rec, solved_mods)
-        .map_err(|error| error.to_string())?;
+    if let Some(provider) = map_provider {
+        pre_rec = pre_rec.with_provider(Arc::clone(provider) as Arc<dyn vfs::ResourceProvider>);
+    }
+    let db = record::RecordDB::build_with_sim_indices(
+        game,
+        index,
+        &pre_rec,
+        solved_mods,
+        &loaded.sim_mod_indices,
+        &loaded.sources,
+    )
+    .map_err(|error| error.to_string())?;
     if db.is_empty() {
         return Ok((None, Some(pre_rec)));
     }
@@ -535,8 +892,9 @@ fn materialize_profile_records(
 pub fn warm(discovery: &Discovery) {
     for found in &discovery.installs {
         let found = found.clone();
+        let ja = discovery.get(Game::JediAcademy).cloned();
         std::thread::spawn(move || {
-            if let Ok(install) = opened(&found, None) {
+            if let Ok(install) = opened(&found, None, ja.as_ref()) {
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
@@ -765,9 +1123,9 @@ impl Install {
         Some(self.fingerprint.get_or_init(|| print))
     }
 
-    /// The world data two machines compare (`Fingerprint::world`), with
-    /// what KOTOR 2 lends KOTOR 1's data (`WorldData::with_lent`) and any
-    /// active virtual profile mod layers (`WorldData::with_profile`).
+    /// The world data for local collision/template/patcher caches
+    /// (`Fingerprint::world`), with what KOTOR 2 lends KOTOR 1's data
+    /// (`WorldData::with_lent`) and any active virtual profile mod layers.
     pub fn world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
         let lent = self.base().ok().and_then(Resolver::lent_digest);
         let wasm: Vec<(String, [u8; 32])> = self
@@ -778,8 +1136,186 @@ impl Install {
         print
             .world()
             .with_lent(lent)
-            .with_profile(self.profile_digest)
+            .with_profile(self.full_profile_digest())
             .with_wasm_mods(&wasm)
+    }
+
+    /// Simulation-only world data for multiplayer join handshakes
+    /// (`Fingerprint::sim_world`), excluding presentation-only override files
+    /// and client-only mods while still catching additive-TXI overrides and
+    /// all sim-affecting profile layers.
+    pub fn sim_world(&self, print: &Fingerprint) -> vfs::fingerprint::WorldData {
+        let lent = self.base().ok().and_then(Resolver::lent_digest);
+        let wasm: Vec<(String, [u8; 32])> = self
+            .wasm_mods
+            .iter()
+            .map(|wasm| (wasm.id.clone(), wasm.digest))
+            .collect();
+        let combined_diffs = if self.mod_txi_impact.txi_flags.is_empty()
+            && self.mod_txi_impact.tpc_flags.is_empty()
+        {
+            print.additive_txi_diffs.clone()
+        } else {
+            let mut merged_txi = print.override_txi_flags.clone();
+            merged_txi.extend(
+                self.mod_txi_impact
+                    .txi_flags
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v)),
+            );
+            let mut merged_tpc = print.override_tpc_flags.clone();
+            merged_tpc.extend(
+                self.mod_txi_impact
+                    .tpc_flags
+                    .iter()
+                    .map(|(k, &v)| (k.clone(), v)),
+            );
+            let stock = match self.base.get().and_then(|(res, _)| res.as_ref().ok()) {
+                Some(resolver) => vfs::resolver::StockTxiLookup::from_resolver(resolver),
+                None => vfs::resolver::StockTxiLookup::from_index(self.game, &self.index),
+            };
+            vfs::resolver::diff_additive_txi(&merged_txi, &merged_tpc, Some(&stock))
+        };
+        print
+            .sim_world_with_additive_diffs(&combined_diffs)
+            .with_lent(lent)
+            .with_profile(self.sim_profile_digest)
+            .with_wasm_mods(&wasm)
+    }
+
+    /// Active client-only mod IDs in this profile (lobby metadata / duel policy).
+    pub fn client_only_mods(&self) -> &[String] {
+        &self.client_only_mods
+    }
+
+    /// The active `ProfileMount`, if opened with a profile.
+    pub fn profile_mount(&self) -> Option<&ProfileMount> {
+        self.profile_mount.as_ref()
+    }
+
+    /// The loaded profile this install was opened with, if any.
+    pub fn loaded_profile(&self) -> Option<&crate::profile::LoadedProfile> {
+        self.loaded.as_ref()
+    }
+
+    /// The sim-only profile digest computed for this install, used by
+    /// multiplayer join checks and replay headers.
+    pub fn sim_profile_digest(&self) -> Option<[u8; 32]> {
+        self.sim_profile_digest
+    }
+
+    /// Alias for [`Self::sim_profile_digest`].
+    pub fn profile_digest(&self) -> Option<[u8; 32]> {
+        self.sim_profile_digest
+    }
+
+    /// Full content digest of every active profile layer (`ModFolder`,
+    /// materialized `TslPatch`, `Override`/`Workshop` toggles, full `RecordDB`,
+    /// rules, powers, styles, WASM, inputs, and components), computed lazily
+    /// for local caches (`Install::world` and `Install::fast_world_digest`).
+    pub fn full_profile_digest(&self) -> Option<[u8; 32]> {
+        *self.full_profile_digest.get_or_init(|| {
+            let edition = (self.loaded.as_ref()).map_or(0, |loaded| loaded.rules.edition());
+            self.full_profile_digest_at_edition(edition)
+        })
+    }
+
+    /// [`Self::full_profile_digest`] as it would be if the rule book's
+    /// edition were `edition`. Every rule edit changes the edition, so the
+    /// golden tests compare their full digests at the fixed edition they
+    /// were recorded at, and check this at the real edition against
+    /// [`Self::full_profile_digest`].
+    #[doc(hidden)]
+    pub fn full_profile_digest_at_edition(&self, edition: u64) -> Option<[u8; 32]> {
+        let mount = self.profile_mount.as_ref()?;
+        let overlay_digest = mount.content_digest().ok().flatten();
+        let rec_digest = self.record_db.as_deref().map(record::RecordDB::digest);
+        let has_powers = !self.power_shapes.is_empty();
+        let has_styles = !self.saber_styles.is_empty();
+        let has_wasm = !self.wasm_mods.is_empty();
+        let has_inputs = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| !loaded.inputs.entries.is_empty());
+        let has_components = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| !loaded.components.is_empty());
+        let has_rules = self
+            .loaded
+            .as_ref()
+            .is_some_and(|loaded| loaded.applied_rule_count > 0);
+        let maps_sim = self.level_data.maps_sim_digest();
+        let maps_visual = self.level_data.maps_visual_digest();
+        if overlay_digest.is_none()
+            && rec_digest.is_none()
+            && !has_powers
+            && !has_styles
+            && !has_wasm
+            && !has_inputs
+            && !has_components
+            && !has_rules
+            && self.level_data.areas_sim_digest().is_none()
+            && maps_sim.is_none()
+            && maps_visual.is_none()
+        {
+            return None;
+        }
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(b"kjk-profile-full-v1\n");
+        hasher.update(&mount.profile.digest());
+        if let Some(base_digest) = overlay_digest {
+            hasher.update(b"overlay\n");
+            hasher.update(&base_digest);
+        }
+        if let Some(loaded) = &self.loaded {
+            hasher.update(b"rules\n");
+            hasher.update(&edition.to_le_bytes());
+            for (id, key, number) in loaded.rules.mods.iter() {
+                hasher.update(format!("{id}.{key}={}\n", number.to_bits()).as_bytes());
+            }
+            if has_inputs {
+                hasher.update(b"inputs\n");
+                hasher.update(&loaded.inputs.digest());
+            }
+            if has_components {
+                hasher.update(b"components\n");
+                hasher.update(&crate::mod_hooks::components_digest(&loaded.components));
+            }
+            if let Some(settings) = crate::mod_hooks::settings_digest(&loaded.mod_settings) {
+                hasher.update(b"settings\n");
+                hasher.update(&settings);
+            }
+        }
+        if has_powers {
+            hasher.update(b"powers\n");
+            hasher.update(&record::power_shapes_digest(&self.power_shapes));
+        }
+        if has_styles {
+            hasher.update(b"styles\n");
+            hasher.update(&record::saber_styles_digest(&self.saber_styles));
+        }
+        if has_wasm {
+            hasher.update(b"wasm_meta\n");
+            hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
+        }
+        if let Some(rec_digest) = rec_digest {
+            hasher.update(b"record_db\n");
+            hasher.update(&rec_digest);
+        }
+        if let Some(areas_sim) = self.level_data.areas_sim_digest() {
+            hasher.update(b"areas_sim\n");
+            hasher.update(&areas_sim);
+        }
+        if let Some(maps_sim) = maps_sim {
+            hasher.update(b"maps_sim\n");
+            hasher.update(&maps_sim);
+        }
+        if let Some(maps_visual) = maps_visual {
+            hasher.update(b"maps_visual\n");
+            hasher.update(&maps_visual);
+        }
+        Some(*hasher.finalize().as_bytes())
     }
 
     /// The mods of the profile the install was opened with, as its levels
@@ -793,7 +1329,7 @@ impl Install {
         if let Some(mods) = self.mods.get() {
             return Ok(mods.clone());
         }
-        let loaded_mods = match (&self.loaded, self.profile_digest) {
+        let loaded_mods = match (&self.loaded, self.sim_profile_digest) {
             (Some(loaded), Some(digest)) => {
                 let base = match self.wasm_mods.is_empty() {
                     true => None,
@@ -803,14 +1339,17 @@ impl Install {
                     let table = base?.two_da(table)?;
                     u16::try_from(table.find("label", label)?).ok()
                 };
-                let mods = crate::mod_hooks::hooks_of_full(
+                let mods = crate::mod_hooks::hooks_of_full_with_mirrors(
                     &loaded.rules,
                     &self.wasm_mods,
                     &rows,
                     digest,
                     &loaded.inputs,
                     &loaded.components,
-                )?;
+                    &loaded.mirrors,
+                )?
+                .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone())
+                .with_mod_settings(loaded.mod_settings.clone());
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,
@@ -825,13 +1364,28 @@ impl Install {
         &self.wasm_mods
     }
 
+    /// Merged Studio level data (`areas/`, `maps/`, `lighting/`, `bakes/`,
+    /// `ja/cuts/`) loaded for this install.
+    pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
+        &self.level_data
+    }
+
+    /// Lazy [`map_build::MapProvider`] serving this install's recipe maps, if
+    /// the profile defines any `maps/<module>.toml`.
+    pub fn map_provider(&self) -> Option<&Arc<map_build::MapProvider>> {
+        self.level_data.map_provider()
+    }
+
     /// Whether this install was opened with a virtual profile mount.
     pub fn is_profiled(&self) -> bool {
         self.profile_mount.is_some()
     }
 
-    /// Fast metadata-only world digest for local disk caching when
-    /// `fingerprint()` is unavailable (never imported or files changed).
+    /// World digest for local disk caching (`area_cache`, collision bakes,
+    /// templates) when `fingerprint()` is unavailable or a profile is active.
+    /// Covers base install and `override/` metadata plus the full content
+    /// digest of every active profile layer (including `ModFolder`,
+    /// materialized `TslPatch`, and `Override`/`Workshop` toggles).
     pub fn fast_world_digest(&self) -> Option<[u8; 32]> {
         let mut world = vfs::fingerprint::fast_world_digest(self.game, &self.index).ok()?;
         let lent = self.base().ok().and_then(Resolver::lent_digest);
@@ -842,15 +1396,16 @@ impl Install {
                 hasher.update(&lent);
             }
             if let Some(mount) = &self.profile_mount {
-                hasher.update(b"kjk-profile-v1");
+                hasher.update(b"kjk-profile-v2");
                 hasher.update(&mount.profile.digest());
-                for layer in &mount.active_layers {
-                    if layer.kind != vfs::profile::LayerKind::ModFolder {
-                        continue;
-                    }
-                    let index = DirIndex::build(&layer.path).ok()?;
-                    hasher.update(&(layer.name.len() as u64).to_le_bytes());
-                    hasher.update(layer.name.as_bytes());
+                hasher.update(&[
+                    u8::from(mount.profile.uses_override()),
+                    u8::from(mount.profile.uses_workshop()),
+                ]);
+                for (layer_name, dir) in mount.overlay_dirs() {
+                    let index = DirIndex::of_mod_folder(dir).ok()?;
+                    hasher.update(&(layer_name.len() as u64).to_le_bytes());
+                    hasher.update(layer_name.as_bytes());
                     for (rel, path, size, modified) in index.iter_with_meta() {
                         let (size, modified) = match modified {
                             Some(modified) => (size, modified),
@@ -873,7 +1428,7 @@ impl Install {
             }
             world = *hasher.finalize().as_bytes();
         }
-        if let Some(profile) = self.profile_digest {
+        if let Some(profile) = self.full_profile_digest() {
             let mut hasher = blake3::Hasher::new();
             hasher.update(&world);
             hasher.update(vfs::fingerprint::PROFILE_GROUP.as_bytes());
@@ -911,6 +1466,10 @@ impl Install {
                 .map_err(|error| error.to_string()),
             };
             if let Ok(base) = &mut base {
+                if let Some(provider) = self.level_data.map_provider() {
+                    *base =
+                        base.with_provider(Arc::clone(provider) as Arc<dyn vfs::ResourceProvider>);
+                }
                 if let Some(layer) = self
                     .record_db
                     .as_deref()

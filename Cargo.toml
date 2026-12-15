@@ -22,6 +22,13 @@ asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
+sim_world = { path = "crates/sim_world" }
+combat_action = { path = "crates/combat_action" }
+combat_api = { path = "crates/combat_api" }
+combat_builtin = { path = "crates/combat_builtin", default-features = false }
+combat_rules = { path = "crates/combat_rules" }
+combat_rtwp = { path = "crates/combat_rtwp" }
+combat_rtwp_types = { path = "crates/combat_rtwp_types" }
 mod_abi = { path = "crates/mod_abi" }
 wasm_host = { path = "crates/wasm_host" }
 original_find = { path = "crates/original_find" }
@@ -34,13 +41,21 @@ audio = { path = "crates/audio" }
 movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
 script_ncs = { path = "crates/script_ncs" }
+script_host = { path = "crates/script_host" }
 store = { path = "crates/store" }
+fonts = { path = "crates/fonts" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
+level_data = { path = "crates/level_data" }
+map_build = { path = "crates/map_build" }
+studio_core = { path = "crates/studio_core" }
 ui = { path = "crates/ui" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
+save_import = { path = "crates/save_import" }
 game = { path = "crates/game" }
+game_action_hud = { path = "crates/game_action_hud" }
+game_rtwp_hud = { path = "crates/game_rtwp_hud" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
 replay_corpus = { path = "crates/replay_corpus" }
@@ -62,19 +77,30 @@ kira = { version = "0.12.5", default-features = false, features = ["cpal", "cpal
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "mp3", "flac"] }
 miniz_oxide = "0.9.1"
 lz4_flex = "0.14.0"
-blake3 = "1"
+blake3 = "=1.8.7"
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
+rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
+getrandom = "0.3"
 libc = "0.2"
 # The setup's folder picker: the platform's own dialog (Windows, macOS; the
 # XDG portal on Linux and the Steam Deck).
 rfd = { version = "0.17.2", default-features = false, features = ["xdg-portal"] }
 steamworks = "0.13"
+# Join-code STUN UDP hole-punching (`net/relay`): pure-Rust STUN + E2E AEAD +
+# blocking HTTPS signaling (no tokio, no OpenSSL, no TURN).
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "json"] }
+x25519-dalek = { version = "2.0.1", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1.8"
 # `kjk original`'s copy of an original game: each file cloned where the
 # disk can (APFS, Btrfs, XFS, ReFS), else copied.
 reflink-copy = "0.1.33"
 # The save editor's window (`crates/save_editor`, its `app` feature alone):
 # OpenGL through glow, X11 and Wayland for Linux and the Steam Deck's
 # desktop; tables that draw only the rows in view. No fonts of egui's own
-# (`default_fonts` off): the editor reads the system's (`model::fonts`).
+# (`default_fonts` off): the editor reads the system's (the `fonts` crate).
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11"] }
 egui = "0.37"
 egui_extras = { version = "0.37", default-features = false }
@@ -83,7 +109,9 @@ save_editor = { path = "crates/save_editor", default-features = false }
 # without task pools, reflection and backtraces.
 bevy_ecs = { version = "0.20.1", default-features = false, features = ["std"] }
 console = { path = "crates/console" }
+perf_job = { path = "crates/perf_job" }
 commands = { path = "crates/commands" }
+golden = { path = "crates/golden" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # A Rust parser for `approved_tests::sim_areas`. Bevy's derive macros already
@@ -111,6 +139,9 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_anti_alias",
     "keyboard",
     "mouse",
+    # KOTOR's mouse cursors while a mod's combat mode frees the cursor
+    # (`view_mods::show_mod_cursor`).
+    "custom_cursor",
     # The first-run setup (`game::setup`): its screen comes before any game
     # is found, so it draws with Bevy's own UI and font, not KOTOR's.
     "bevy_ui",
@@ -124,6 +155,10 @@ bevy = { version = "0.20.1", default-features = false, features = [
     "bevy_picking",
     "ui_picking",
     "bevy_gilrs",
+    # The aim assist's debug drawing of its cones and target
+    # (`game::aim_assist`), off unless the player turns it on.
+    "bevy_gizmos",
+    "bevy_gizmos_render",
     "bevy_log",
     "png",
     "trace",
@@ -200,3 +235,9 @@ bevy_shader = { path = "third_party/bevy_shader" }
 wgpu-core = { path = "third_party/wgpu-core" }
 gilrs = { path = "third_party/gilrs" }
 gilrs-core = { path = "third_party/gilrs-core" }
+# kjk Studio's move, rotate and scale handles (transform-gizmo-egui), carried
+# in third_party/ with egui's default_fonts omitted so OFL-1.1 / Ubuntu font
+# licences stay out of the dependency graph until Studio moves to egui 0.37
+# (third_party/README.md).
+transform-gizmo = { path = "third_party/transform-gizmo" }
+transform-gizmo-egui = { path = "third_party/transform-gizmo-egui" }

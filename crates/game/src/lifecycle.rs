@@ -51,6 +51,13 @@ pub struct Installer {
     /// Its plans open the sealed ways whatever the process does
     /// (`playtest_links`).
     links: bool,
+    /// Optional `--bake <folder>` override for module scenes.
+    bake_folder: Option<std::path::PathBuf>,
+    /// Native combat modes attached to every level planned by this installer.
+    combat_modes: sim::CombatModeRegistry,
+    /// Explicit stage plugins attached to every level planned by this
+    /// installer, when set.
+    stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -277,10 +284,9 @@ impl<'a> ItemSearch<'a> {
 }
 
 impl Installer {
-    /// Every module of the install, by name.
-    #[cfg(feature = "probes")]
-    pub fn modules(&self) -> Vec<String> {
-        Resolver::modules(&self.install.index)
+    /// The install-refined loaded profile active on this installer, if any.
+    pub fn loaded_profile(&self) -> Option<&crate::profile::LoadedProfile> {
+        self.install.loaded_profile()
     }
 
     /// The installer of `game`'s install, its plans taking the import
@@ -328,7 +334,44 @@ impl Installer {
             anims,
             areas,
             links: false,
+            bake_folder: None,
+            combat_modes: sim::CombatModeRegistry::new(),
+            stage_plugins: None,
         })
+    }
+
+    /// Attaches `combat_modes` to every level planned by this installer.
+    pub fn with_combat_modes(self, combat_modes: sim::CombatModeRegistry) -> Self {
+        Installer {
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// Attaches explicit stage plugins to every level planned by this
+    /// installer.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim::StagePlugin>]>>,
+    ) -> Self {
+        Installer {
+            stage_plugins: Some(stage_plugins.into()),
+            ..self
+        }
+    }
+
+    /// Native combat modes attached to levels planned by this installer.
+    pub fn combat_modes(&self) -> &sim::CombatModeRegistry {
+        &self.combat_modes
+    }
+
+    /// Sets an explicit `--bake <folder>` override for scenes loaded by this
+    /// installer.
+    pub fn with_bake_folder(self, bake_folder: Option<std::path::PathBuf>) -> Self {
+        Installer {
+            bake_folder,
+            ..self
+        }
     }
 
     /// The same, its plans opening the ways the games keep sealed
@@ -358,6 +401,16 @@ impl Installer {
     /// Whether its plans keep and take areas in the store.
     pub fn bakes(&self) -> bool {
         self.areas.bakes()
+    }
+
+    /// The opened install this installer reads from.
+    pub fn install(&self) -> &Arc<Install> {
+        &self.install
+    }
+
+    /// The install's merged level data (`areas/`, `lighting/`, `bakes/`).
+    pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
+        self.install.level_data()
     }
 
     /// The install's files.
@@ -401,22 +454,47 @@ impl Installer {
             .with_players(snapshot.players_for(module))
     }
 
+    /// Studio collision and navigation additions for `module` from this
+    /// install's `LevelData`.
+    fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
+        let level_data = self.install.level_data();
+        let area = level_data.area(module).cloned().map(Arc::new);
+        let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
+        if area.is_none() && ja_prop_triangles.is_empty() {
+            None
+        } else {
+            Some(session::AreaAdditions {
+                area,
+                ja_prop_triangles,
+            })
+        }
+    }
+
     /// Plans `request`, and builds its scene when `scene` is asked for.
     /// `request`'s plan without the module's encounter overrides (I28): the
     /// module as the game has it, for before-and-after reports.
     #[cfg(feature = "probes")]
     pub fn plan_without_encounters(&self, request: &Request) -> Result<session::Plan, String> {
         let resolver = self.resolver(&request.module)?;
-        let mut plan = session::plan_with(
+        let additions = self.area_additions(&request.module);
+        let mut plan = session::plan_with_additions(
             &ResolverSource(&resolver),
             request,
             self.anims.clone(),
             self.overrides(false),
             Some(&self.areas),
+            additions.as_ref(),
             &|_| {},
         )
         .map_err(|error| error.to_string())?;
-        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        plan.level = plan
+            .level
+            .clone()
+            .with_mods(self.install.mods()?)
+            .with_combat_modes(self.combat_modes.clone());
+        if let Some(plugins) = &self.stage_plugins {
+            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        }
         Ok(plan)
     }
 
@@ -441,17 +519,19 @@ impl Installer {
         let resolver = self.resolver(&request.module)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
+        let additions = self.area_additions(&request.module);
         // The scene needs only the module's IR, read again for it (a few
         // milliseconds): it is built beside the plan rather than after.
         let ((plan, plan_ms), scene) = std::thread::scope(|scope| {
             let scene = scene.then(|| scope.spawn(|| self.scene(&resolver, &request.module)));
             let started = Instant::now();
-            let plan = session::plan_with(
+            let plan = session::plan_with_additions(
                 &ResolverSource(&resolver),
                 request,
                 self.anims.clone(),
                 self.overrides(true),
                 Some(&self.areas),
+                additions.as_ref(),
                 &|done| progress(OPENED + done * (PLANNED - OPENED)),
             );
             let plan_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -460,7 +540,14 @@ impl Installer {
             ((plan, plan_ms), scene)
         });
         let mut plan = plan.map_err(|error| error.to_string())?;
-        plan.level = plan.level.clone().with_mods(self.install.mods()?);
+        plan.level = plan
+            .level
+            .clone()
+            .with_mods(self.install.mods()?)
+            .with_combat_modes(self.combat_modes.clone());
+        if let Some(plugins) = &self.stage_plugins {
+            plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
+        }
         let (scene, scene_ms) = match scene {
             Some(built) => {
                 let (mut scene, ms) = built?;
@@ -528,7 +615,14 @@ impl Installer {
                     crate::ambience::preread(resolver, module, resref)
                 })
             });
-            let scene = viewer::module_scene(resolver, self.game, &ir, area);
+            let scene = viewer::module_scene_with(
+                resolver,
+                self.game,
+                &ir,
+                area,
+                Arc::clone(self.install.level_data()),
+                self.bake_folder.as_deref(),
+            );
             (
                 scene,
                 sound.join().expect("the sound's thread does not panic"),

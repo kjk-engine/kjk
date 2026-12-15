@@ -38,6 +38,8 @@ pub mod items;
 pub mod journal;
 pub mod levelling;
 mod locks;
+
+use crate::module::ObjectDataSimExt as _;
 mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).
@@ -79,7 +81,7 @@ pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
 pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
-pub use engine::{last, local};
+pub use engine::{last, local, local_owner};
 pub use hooks::{Holder, Hook};
 pub use presentation::ENGINE_SCRIPTS;
 
@@ -414,6 +416,9 @@ pub struct Talent {
     /// The row has a name (`name` not blank or 0) and an icon
     /// (`iconresref`), as every power a screen shows has.
     pub shown: bool,
+    /// `spells.2da` `innate` level (used for item-cast `ResistForce` caster
+    /// level: `2 * innate - 1`).
+    pub innate: u8,
 }
 
 impl Talent {
@@ -605,6 +610,24 @@ impl HealthRegeneration {
     }
 }
 
+/// K1's Force point regeneration (`regeneration.2da`, rows `InCombat` and
+/// `OutOfCombat`, column `forceregen`): each second a party member regains
+/// `forceregen * scale * (max_fp + bonus_fp)`, floored at `floor_per_s`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct K1ForceRegeneration {
+    pub in_combat: f32,
+    pub out_of_combat: f32,
+}
+
+impl K1ForceRegeneration {
+    /// K1's shipped `regeneration.2da` `forceregen` rates (`0.0` in combat,
+    /// `1.0` out of combat).
+    pub const K1_SHIPPED: K1ForceRegeneration = K1ForceRegeneration {
+        in_combat: 0.0,
+        out_of_combat: 1.0,
+    };
+}
+
 /// TSL's Force point regeneration (`regeneration.2da`'s `fpregentime`,
 /// `outofcombatfpbase`, `incombatfpbase`, `wismodbonus`;
 /// `CSWSCreature::HandleFPRegeneration`): the seconds a whole pool takes at
@@ -689,6 +712,7 @@ pub fn alien_sound<'a>(
 }
 
 /// A level's compiled scripts and the routines they are compiled against.
+#[derive(Clone)]
 pub struct Library {
     routines: Routines,
     programs: BTreeMap<String, Program>,
@@ -756,6 +780,7 @@ pub struct Library {
     appearance_rates: Vec<Option<(f32, f32)>>,
     regeneration: Option<Regeneration>,
     health_regeneration: Option<HealthRegeneration>,
+    k1_force_regeneration: Option<K1ForceRegeneration>,
     /// TSL's `influence.2da`: each companion tag's base influence
     /// (`script::influence`); none in K1.
     influence: Vec<(String, u8)>,
@@ -970,6 +995,7 @@ impl Library {
             appearance_rates: Vec::new(),
             regeneration: None,
             health_regeneration: None,
+            k1_force_regeneration: None,
             influence: Vec::new(),
             presentation: Presentation::default(),
             rows: rules::rows::RowMaps::default(),
@@ -1032,7 +1058,7 @@ impl Library {
         }
         let mut hasher = blake3::Hasher::new();
         hasher.update(&self.digest);
-        styles.digest(&mut hasher);
+        crate::combat::saber::styles::digest(&styles, &mut hasher);
         self.styles = styles;
         self.digest = *hasher.finalize().as_bytes();
         self
@@ -1092,6 +1118,24 @@ impl Library {
         }
         self.voices = voices;
         self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// This library with the conversation `name` added, or put in place of
+    /// the one of that name, and in its digest: a conversation written in
+    /// the level editor played where nothing names it yet (`kjk
+    /// try-conversation`).
+    pub fn with_dialogue(mut self, name: &str, dlg: Dlg) -> Library {
+        let name = name.to_ascii_lowercase();
+        let mut out = crate::wire::Writer::default();
+        crate::pack::encode_dlg(&dlg, &mut out);
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"dialogue");
+        hasher.update(name.as_bytes());
+        hasher.update(&out.0);
+        self.digest = *hasher.finalize().as_bytes();
+        self.dialogues.insert(name, dlg);
         self
     }
 
@@ -1506,6 +1550,28 @@ impl Library {
     /// K1's natural healing, where the game has it.
     pub fn health_regeneration(&self) -> Option<HealthRegeneration> {
         self.health_regeneration
+    }
+
+    /// K1's `regeneration.2da` `forceregen` column (`K1ForceRegeneration`),
+    /// in the digest when read.
+    pub fn with_k1_force_regeneration(mut self, rates: Option<K1ForceRegeneration>) -> Library {
+        let Some(rates) = rates else {
+            return self;
+        };
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.digest);
+        hasher.update(b"k1 force regeneration");
+        for v in [rates.in_combat, rates.out_of_combat] {
+            hasher.update(&v.to_le_bytes());
+        }
+        self.k1_force_regeneration = Some(rates);
+        self.digest = *hasher.finalize().as_bytes();
+        self
+    }
+
+    /// K1's `regeneration.2da` `forceregen` rates, where the game has them.
+    pub fn k1_force_regeneration(&self) -> Option<K1ForceRegeneration> {
+        self.k1_force_regeneration
     }
 
     /// TSL's `influence.2da` (lowercase tag, base influence), in the digest
@@ -2105,6 +2171,39 @@ impl Library {
             .then_some(name.as_str())
     }
 
+    /// All `spells.2da` rows that have a compiled impact script in this
+    /// library (`CombatLevel::impact_spells`).
+    pub(crate) fn impact_rows(&self) -> std::collections::BTreeSet<u16> {
+        self.talents
+            .impacts
+            .iter()
+            .enumerate()
+            .filter_map(|(row, name)| {
+                self.programs
+                    .contains_key(&key(name))
+                    .then(|| u16::try_from(row).ok())
+                    .flatten()
+            })
+            .collect()
+    }
+
+    /// This library with the script `name` added, or put in place of the
+    /// one of that name, and in its digest: a script written in the level
+    /// editor run where nothing names it yet (`kjk try-script`).
+    pub fn with_script(mut self, name: &str, ncs: Ncs) -> Library {
+        let bytes = ncs.write();
+        let mut out = crate::wire::Writer::default();
+        out.bytes(&self.digest);
+        out.string("script");
+        out.string(&key(name));
+        out.bytes(&bytes);
+        self.digest = *blake3::hash(&out.0).as_bytes();
+        self.digests
+            .insert(key(name), *blake3::hash(&bytes).as_bytes());
+        self.programs.insert(key(name), Program::new(ncs));
+        self
+    }
+
     pub fn program(&self, name: &str) -> Option<&Program> {
         self.programs.get(&key(name))
     }
@@ -2254,6 +2353,21 @@ pub struct Thing {
 }
 
 impl Thing {
+    /// Its Odyssey world-space feet / floor position (metres). Creatures store
+    /// Quake/JA hull-centre Z in `position` (`floor_z - SOLE_Z * UNIT`), so
+    /// NWScript coordinate queries (`GetPosition`, `GetLocation`,
+    /// `ActionPutDownItem`, remains spawns) must convert creatures to feet Z
+    /// while static objects (placeables, doors, waypoints) already sit on the
+    /// floor.
+    pub fn feet(&self) -> [f32; 3] {
+        let [x, y, z] = self.position;
+        if self.character.is_some() {
+            [x, y, z + crate::motion::SOLE_Z * collision::UNIT]
+        } else {
+            [x, y, z]
+        }
+    }
+
     /// Its tag, lowercase; empty for none.
     pub fn tag(&self) -> &str {
         self.facts.as_ref().map_or("", |facts| facts.tag.as_str())
@@ -2286,9 +2400,16 @@ impl Thing {
     }
 
     /// Whether a script's attack may still break it: as `bashable`, locked
-    /// or not (KOTOR's attack of an object is no Bash of a lock).
+    /// or not (KOTOR's attack of an object is no Bash of a lock). A door that
+    /// stands open is attacked no more, because KOTOR lets no one target an
+    /// open door. TSL's Telos force fields open to Bao-Dur's blow and stay
+    /// locked, so his attack ends when the field opens.
     pub fn breakable(&self) -> bool {
-        (self.facts.as_deref()).is_some_and(|facts| crate::module::bashable(facts, true, self.hp))
+        let open_door =
+            self.kind == Some(ObjectKind::Door) && self.open.is_some_and(|state| state != 0);
+        !open_door
+            && (self.facts.as_deref())
+                .is_some_and(|facts| crate::module::bashable(facts, true, self.hp))
     }
 }
 
@@ -2401,6 +2522,9 @@ pub struct Character {
     /// combat round only for a character with no action of that kind, and a
     /// new round's `ClearAllActions` would break the use off.
     pub item_use: Option<u16>,
+    /// The main character's level when this creature spawned under KOTOR 2's
+    /// `autobalance.2da` (`Fighter::spawn_player_level`), or `0` when unscaled.
+    pub spawn_player_level: u8,
 }
 
 /// The world as scripts read it this step: things in id order, the
@@ -2460,7 +2584,7 @@ pub struct View<'a> {
     pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// Whether a way leads a character standing at the first place to the
     /// second (metres), through the doors as they stand (`walk::route`).
-    pub leads: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
+    pub leads: &'a dyn Fn(Option<ObjectId>, [f32; 3], [f32; 3]) -> bool,
     /// Whether sight runs clear from the first place to the second
     /// (metres), through the doors as they stand.
     pub sees: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
@@ -2478,6 +2602,25 @@ pub struct View<'a> {
     /// Whether a conversation holds the world this step (S1,
     /// `world::scene::Held`).
     pub held: bool,
+    /// Whether an active `[sim]` mod replaces `"decide.combat_ai"` (PR 5.1):
+    /// when true, generic combat AI scripts queue their talents directly
+    /// instead of leaving them to the game's real-time chooser
+    /// (`Engine::leaves_talent_to_chooser`).
+    pub combat_ai_replaced: bool,
+    /// Whether the active level's navigation mesh carries off-mesh links
+    /// (enabling height-aware move arrival on stacked storeys, Finding 22).
+    pub has_nav_links: bool,
+}
+
+/// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
+/// creator's sheet while the creator still exists and falls back to
+/// `stored_dc` once the creator is gone, and `ResistForce` uses `level`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AreaEffectCast {
+    pub creator: ObjectId,
+    pub stored_dc: i32,
+    pub last_power: Option<u16>,
+    pub level: u8,
 }
 
 /// A power cast this step (`world::powers`), for its impact script (I22
@@ -2498,6 +2641,12 @@ pub struct Cast {
     /// the impact's own run reads it: code it defers rolls for itself
     /// (`Cast::deferred`), so it is never written to a snapshot.
     pub rolled: Vec<(ObjectId, bool)>,
+    /// Whether this cast came from an item (`ResistForce` uses `2 * innate - 1`
+    /// as caster level).
+    pub from_item: bool,
+    /// When this cast runs on behalf of an area effect, its creator, fallback
+    /// DC, power row, and caster level.
+    pub area_effect: Option<AreaEffectCast>,
 }
 
 impl Cast {
@@ -2870,7 +3019,11 @@ pub enum Change {
     },
     /// `who` plays an `ANIMATION_…` constant for `ms` (`u32::MAX`: until
     /// stopped), from now.
-    Animate { who: ObjectId, play: (u16, u32) },
+    Animate {
+        who: ObjectId,
+        play: (u16, u32),
+        origin: crate::combat::idle::ActingOrigin,
+    },
     /// As `Animate`, but a body already playing that clip goes on with it.
     KeepAnimating { who: ObjectId, play: (u16, u32) },
     /// Conversation `talk`'s line has `who` play a gesture for `ms`
@@ -3471,7 +3624,11 @@ impl Step<'_> {
     /// send away a companion another player is busy with is refused, the
     /// screen kept open (R11).
     fn choose_party(&mut self) -> Option<Pending> {
-        let &(player, picks) = self.view.chosen.first()?;
+        let &(player, picks) = self
+            .view
+            .chosen
+            .iter()
+            .find(|(player, _)| self.view.party.first() == Some(player))?;
         let scripted = self.state.party.selection.is_some();
         let selection = match self.state.party.selection.take() {
             Some(selection) => selection,
@@ -3855,6 +4012,7 @@ impl Step<'_> {
                             self.out.changes.push(Change::Animate {
                                 who,
                                 play: (*animation, *ms),
+                                origin: crate::combat::idle::ActingOrigin::Script,
                             });
                         }
                         now >= started + u64::from(*ms)
@@ -3884,7 +4042,11 @@ impl Step<'_> {
                         Some((at, _))
                             if flat(thing.position, at)
                                 <= (self.arrival(thing, to, *range))
-                                    .max(self.book.scripts.moves.arrival_floor) =>
+                                    .max(self.book.scripts.moves.arrival_floor)
+                                && (!self.view.has_nav_links
+                                    || (-self.book.walking.searches.floor_above_m
+                                        ..=self.book.walking.searches.floor_below_m)
+                                        .contains(&(thing.position[2] - at[2]))) =>
                         {
                             self.moved(thing, started, Ended::Arrived, at);
                             true
@@ -3948,7 +4110,7 @@ impl Step<'_> {
                                         + self.book.scripts.moves.check_ms
                                 && force_ms.is_none()
                                 && matches!(to, Target::Point(..))
-                                && !(self.view.leads)(thing.position, at) =>
+                                && !(self.view.leads)(Some(who), thing.position, at) =>
                         {
                             self.moved(thing, started, Ended::NoWay, at);
                             true
@@ -4378,7 +4540,7 @@ impl Step<'_> {
         } else {
             self.state.carry(self.out, item, AREA.0);
             let lying = crate::inventory::Lying {
-                at: thing.position,
+                at: thing.feet(),
                 yaw: thing.yaw,
             };
             self.state.floor.insert(item.0, (module, lying));
@@ -4510,6 +4672,8 @@ impl Step<'_> {
                 at,
                 caught,
                 rolled: Vec::new(),
+                from_item: false,
+                area_effect: None,
             });
         }
         now >= started + u64::from(ms)
@@ -4524,6 +4688,7 @@ impl Step<'_> {
             self.out.changes.push(Change::Animate {
                 who,
                 play: (once, u32::from(talent.conjure_ms)),
+                origin: crate::combat::idle::ActingOrigin::Combat,
             });
         }
         let end = started + u64::from(talent.cast_ms);
@@ -5115,6 +5280,7 @@ pub fn run_due_with_rules(
             step.out.changes.push(Change::Animate {
                 who,
                 play: (play, (actions::ROUND_MS / 2) as u32),
+                origin: crate::combat::idle::ActingOrigin::Combat,
             });
         }
     }
@@ -5268,6 +5434,7 @@ fn light_cutscene_sabers(view: &View, state: &State, out: &mut Out) {
             Change::Animate {
                 who,
                 play: (animation, _),
+                ..
             }
             | Change::KeepAnimating {
                 who,

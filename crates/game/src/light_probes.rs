@@ -100,7 +100,7 @@ const FLOOR_REACH: f32 = 3.0;
 /// How far a probe's side looks (metres).
 const SIGHT_REACH: f32 = 20.0;
 /// The slot of `AXES` read off the floor: the light from above.
-const FROM_ABOVE: usize = 2;
+pub(crate) const FROM_ABOVE: usize = 2;
 /// A side that sees nothing, in a probe whose other sides see nothing
 /// either, takes this share of the light from above.
 const UNSEEN_SHARE: f32 = 0.5;
@@ -696,7 +696,7 @@ impl Pixels {
 
     /// `texture`'s first level no larger than `MIP_SIDE`, decoded. `None`
     /// when that level does not decode.
-    fn of(texture: &TextureIr) -> Option<Pixels> {
+    fn of(texture: &TextureIr, most: usize) -> Option<Pixels> {
         let size = |level: usize| {
             (
                 (texture.width as usize >> level).max(1),
@@ -706,7 +706,7 @@ impl Pixels {
         let level = (0..texture.mips.len())
             .find(|&level| {
                 let (w, h) = size(level);
-                w.max(h) <= MIP_SIDE
+                w.max(h) <= most
             })
             .or(texture.mips.len().checked_sub(1))?;
         let (width, height) = size(level);
@@ -1551,18 +1551,30 @@ pub fn bake_cached(
 }
 
 /// `texture`'s place among the bake's `maps`, decoded the first time it is
-/// asked for (`Pixels::of`). `None` when it does not decode.
+/// asked for (`Pixels::of`), at most `MIP_SIDE` texels on a side. A room cut
+/// from a Jedi Academy level is read whole (`map_build::whole_lightmap`) so
+/// its 2x2 triangle blocks do not blur into their neighbours. `None` when it
+/// does not decode.
 fn pixels_of<'t>(
     (name, texture): (&'t String, &'t TextureIr),
     (map_of, maps): (&mut HashMap<&'t str, Option<usize>>, &mut Vec<Pixels>),
 ) -> Option<usize> {
     *map_of.entry(name.as_str()).or_insert_with(|| {
-        Pixels::of(texture).map(|pixels| {
+        let most = if map_build::whole_lightmap(name) {
+            usize::MAX
+        } else {
+            MIP_SIDE
+        };
+        Pixels::of(texture, most).map(|pixels| {
             maps.push(pixels);
             maps.len() - 1
         })
     })
 }
+
+/// The most one area lamp lights a model with, as `odyssey.wesl`'s
+/// `LAMP_MOST` caps it.
+const LAMP_MOST: f32 = 2.0;
 
 fn smoothstep(low: f32, high: f32, x: f32) -> f32 {
     let t = ((x - low) / (high - low)).clamp(0.0, 1.0);
@@ -1602,8 +1614,8 @@ pub fn without_lamps(
         // lights. Its share is not added back: the probes' light never
         // grows past what the lightmaps hold.
         let strength = (lamp.color_multiplier.truncate()
-            * (reach * lamp.color_multiplier.w * falloff))
-            .max(Vec3::ZERO);
+            * (reach * lamp.color_multiplier.w * falloff).min(LAMP_MOST))
+        .max(Vec3::ZERO);
         let facing = if lamp.kind.x != 0 {
             1.0
         } else {

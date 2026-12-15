@@ -5,10 +5,9 @@
 //! also traces rays against them (`ray_debug`).
 //!
 //! The structures can be built on a card that offers ray queries
-//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`), except under Metal
-//! (`RayQueries::available`). The Odyssey material's layout
-//! and Bevy's buffers are then made for them when the plugins finish
-//! (`available`). They are built and traced only while Shadows is at Ultra
+//! (`WgpuFeatures::EXPERIMENTAL_RAY_QUERY`, `RayQueries::available`). The
+//! Odyssey material's layout and Bevy's buffers are then made for them when
+//! the plugins finish (`available`). They are built and traced only while Shadows is at Ultra
 //! and the anti-aliasing is TAA or DLSS (`RayQueries::traced`). Under MSAA,
 //! Ultra draws as High does. `KJK_RAYS=on` makes a run use Ultra whatever
 //! Shadows says. With `KJK_RAYS=off` the render device is made without ray
@@ -69,6 +68,7 @@
 //! The Odyssey material binds the top-level structure at binding 17 and the
 //! numbers buffer at binding 18 (`material`).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
@@ -129,6 +129,15 @@ const DOOR_CHUNK_GEOMETRIES: usize = 64;
 /// The numbers buffer's length. A placeable's or door's mesh past its region
 /// keeps an instance of its own.
 const NUMBERS: usize = 8192;
+
+/// Capacity of the merged-room geometry metadata table (`room_geoms`, 8 bytes/entry).
+const ROOM_GEOMS: usize = 8192;
+
+/// Initial capacity (in triangles) of the per-triangle room surface table (`room_tris`, 12 bytes/tri).
+const INITIAL_ROOM_TRIS: usize = 131_072;
+
+/// Bytes per GPU triangle record (`RayTri`: 3 x `u32` = 12 bytes).
+const ROOM_TRI_BYTES: u64 = 12;
 
 /// The doors' numbers start here in the numbers buffer. The placeables'
 /// come before them.
@@ -242,15 +251,8 @@ pub fn set_traced_in_shaders(traced: bool) {
 pub struct RayQueries {
     /// The render device has `WgpuFeatures::EXPERIMENTAL_RAY_QUERY`.
     pub offered: bool,
-    /// The card offers ray queries, the backend is not Metal, and `KJK_RAYS`
-    /// is not `off`. The options then offer Shadows at Ultra.
-    ///
-    /// wgpu 29's Metal shaders cannot walk a ray query's candidate hits.
-    /// Naga writes `rayQueryProceed` as a flag that stays true and drops
-    /// `rayQueryConfirmIntersection`, so `ray_visibility`'s loop never ends
-    /// and the GPU abandons the whole frame, which then shows black. Every
-    /// shadow ray needs that loop to leave out the fragment's own body and
-    /// the lights that do not cast from a caster (`ray_blocks`).
+    /// The card offers ray queries and `KJK_RAYS` is not `off`. The options
+    /// then offer Shadows at Ultra.
     pub available: bool,
     /// The structures are built and traced this frame. They are available,
     /// Shadows is at Ultra or `KJK_RAYS=on` asks for it, and the
@@ -260,6 +262,9 @@ pub struct RayQueries {
     /// pipelines compile (`lifecycle_view::SceneHold`). Structures are kept
     /// empty without rebuilding BLAS/TLAS until the hold lifts.
     pub held: bool,
+    /// The backend is Metal. A merged structure's matrices are then written
+    /// as Metal reads them (`matrix_bytes`).
+    pub metal: bool,
 }
 
 /// On a door's model root. Its meshes get structures as a placeable's do.
@@ -289,11 +294,105 @@ struct RayProps(Vec<PropDraw>);
 #[derive(Component, Clone, Copy, Debug)]
 pub struct RayRoom(pub usize);
 
-/// One room mesh: its mesh, and where it is placed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Local-space per-triangle surface metadata for a static room mesh (`RayTriSurface`).
+///
+/// Packed on upload into 12-byte GPU `RayTri` records (`w0 = srgb8 albedo + flags`,
+/// `w1 = rgb9e5 HDR linear emission`, `w2 = octahedral world normal`).
+#[derive(Clone, Copy, Debug)]
+pub struct RayTriLocal {
+    pub albedo_flags: u32,
+    pub emissive_rgb9e5: u32,
+    pub local_normal: [f32; 3],
+}
+
+/// Attached alongside `RayRoom` so `settle_rooms` can upload per-triangle albedo,
+/// emission, and true geometric normals without enabling `ALLOW_RAY_HIT_VERTEX_RETURN`.
+#[derive(Component, Clone)]
+pub struct RayTriSurface(pub Arc<Vec<RayTriLocal>>);
+
+/// Packs linear RGB albedo (`[0..1]`) as sRGB8 in the low 24 bits and `has_emissive` in bit 24.
+pub fn pack_albedo_flags(linear_rgb: [f32; 3], has_emissive: bool) -> u32 {
+    let ch = |v: f32| -> u32 {
+        let s = v.clamp(0.0, 1.0).powf(1.0 / 2.2);
+        (s * 255.0).round().clamp(0.0, 255.0) as u32
+    };
+    ch(linear_rgb[0])
+        | (ch(linear_rgb[1]) << 8)
+        | (ch(linear_rgb[2]) << 16)
+        | (u32::from(has_emissive) << 24)
+}
+
+/// Packs non-negative HDR linear RGB radiance into standard shared-exponent RGB9E5.
+pub fn pack_rgb9e5(rgb: [f32; 3]) -> u32 {
+    let r = if rgb[0].is_finite() {
+        rgb[0].clamp(0.0, 65408.0)
+    } else {
+        0.0
+    };
+    let g = if rgb[1].is_finite() {
+        rgb[1].clamp(0.0, 65408.0)
+    } else {
+        0.0
+    };
+    let b = if rgb[2].is_finite() {
+        rgb[2].clamp(0.0, 65408.0)
+    } else {
+        0.0
+    };
+    let max_c = r.max(g).max(b);
+    if max_c < 1e-7 {
+        return 0;
+    }
+    let mut exp_shared = (max_c.log2().floor() as i32 + 16).clamp(0, 31) as u32;
+    let mut denom = 2.0f32.powi(exp_shared as i32 - 24);
+    if (max_c / denom).round() as u32 >= 512 && exp_shared < 31 {
+        exp_shared += 1;
+        denom *= 2.0;
+    }
+    let rm = (r / denom).round().clamp(0.0, 511.0) as u32;
+    let gm = (g / denom).round().clamp(0.0, 511.0) as u32;
+    let bm = (b / denom).round().clamp(0.0, 511.0) as u32;
+    rm | (gm << 9) | (bm << 18) | (exp_shared << 27)
+}
+
+/// Encodes a unit world-space normal into 2x16-bit octahedral snorm (`pack2x16snorm` layout).
+pub fn pack_oct_normal(n: Vec3) -> u32 {
+    let n = if n.length_squared() > 1e-8 {
+        n.normalize()
+    } else {
+        Vec3::Y
+    };
+    let s = n.x.abs() + n.y.abs() + n.z.abs();
+    let mut p = Vec2::new(n.x, n.y) / s.max(1e-6);
+    if n.z < 0.0 {
+        let sx = if p.x >= 0.0 { 1.0 } else { -1.0 };
+        let sy = if p.y >= 0.0 { 1.0 } else { -1.0 };
+        p = Vec2::new((1.0 - p.y.abs()) * sx, (1.0 - p.x.abs()) * sy);
+    }
+    let q = |v: f32| -> u32 { (v.clamp(-1.0, 1.0) * 32767.0).round() as i16 as u16 as u32 };
+    q(p.x) | (q(p.y) << 16)
+}
+
+/// One room mesh: its mesh, where it is placed, its room index, and optional per-triangle surface data.
+#[derive(Clone)]
 struct RoomDraw {
     mesh: AssetId<Mesh>,
     placed: Mat4,
+    room: u8,
+    tris: Option<Arc<Vec<RayTriLocal>>>,
+}
+
+impl PartialEq for RoomDraw {
+    fn eq(&self, other: &Self) -> bool {
+        self.mesh == other.mesh
+            && self.placed == other.placed
+            && self.room == other.room
+            && match (&self.tris, &other.tris) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 /// The rooms' meshes, listed in the main world while the structures are
@@ -399,9 +498,10 @@ impl Plugin for RayStructuresPlugin {
             .is_some_and(|adapter| Backends::from(adapter.backend) == Backends::METAL);
         let queries = RayQueries {
             offered,
-            available: offered && !metal && asked() != Some(false),
+            available: offered && asked() != Some(false),
             traced: false,
             held: false,
+            metal,
         };
         AVAILABLE.store(queries.available, Ordering::Relaxed);
         info!(
@@ -614,6 +714,12 @@ pub struct RayStructures {
     /// the mesh's own instance would carry it. The shader reads it at a hit on
     /// a merged structure (`odyssey.wesl`'s `ray_number`).
     numbers: Buffer,
+    /// Per-geometry header for merged room BLAS geometries (`vec2<u32>`: `first_tri`, `(tri_count << 8) | room`).
+    room_geoms: Buffer,
+    /// Per-triangle packed room surface table (`3 x u32` = 12 bytes/tri: albedo+flags, rgb9e5 emission, oct normal).
+    room_tris: Buffer,
+    /// Allocated triangle capacity of `room_tris`.
+    room_tris_cap: usize,
     posed: HashMap<PosedKey, Posed>,
     swayed: HashMap<PosedKey, Posed>,
     last_skinned: Option<BufferId>,
@@ -649,6 +755,16 @@ impl RayStructures {
     pub(crate) fn numbers(&self) -> &Buffer {
         &self.numbers
     }
+
+    /// Per-geometry headers for merged room BLAS geometries (`rt_gi.wesl`).
+    pub(crate) fn room_geoms(&self) -> &Buffer {
+        &self.room_geoms
+    }
+
+    /// Per-triangle room albedo, emission, and world normals (`rt_gi.wesl`).
+    pub(crate) fn room_tris(&self) -> &Buffer {
+        &self.room_tris
+    }
 }
 
 /// Makes the top-level structure, the empty stand-in structure, and the
@@ -673,6 +789,18 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
+    let room_geoms = device.create_buffer(&BufferDescriptor {
+        label: Some("ray_structures_room_geoms"),
+        size: (ROOM_GEOMS * 8) as u64,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let room_tris = device.create_buffer(&BufferDescriptor {
+        label: Some("ray_structures_room_tris"),
+        size: (INITIAL_ROOM_TRIS as u64) * ROOM_TRI_BYTES,
+        usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("ray_structures_first"),
     });
@@ -682,6 +810,9 @@ fn init(mut commands: Commands, device: Res<RenderDevice>, queue: Res<RenderQueu
         tlas,
         empty_tlas,
         numbers,
+        room_geoms,
+        room_tris,
+        room_tris_cap: INITIAL_ROOM_TRIS,
         posed: HashMap::new(),
         swayed: HashMap::new(),
         last_skinned: None,
@@ -771,7 +902,16 @@ fn gather_props(
 #[allow(clippy::type_complexity)]
 fn gather_rooms(
     queries: Res<RayQueries>,
-    rooms: Query<(Entity, &Mesh3d, &GlobalTransform), With<RayRoom>>,
+    rooms: Query<
+        (
+            Entity,
+            &Mesh3d,
+            &GlobalTransform,
+            &RayRoom,
+            Option<&RayTriSurface>,
+        ),
+        With<RayRoom>,
+    >,
     changed: Query<
         (Entity, Ref<Mesh3d>),
         (
@@ -818,12 +958,14 @@ fn gather_rooms(
     }
     let frame = list.frame;
     let mut made = Vec::with_capacity(list.list.len());
-    for (entity, mesh, placed) in &rooms {
+    for (entity, mesh, placed, ray_room, tri_surf) in &rooms {
         list.seen.entry(entity).or_insert(frame);
         if !list.moving.contains(&entity) {
             let draw = RoomDraw {
                 mesh: mesh.id(),
                 placed: placed.to_matrix(),
+                room: ray_room.0.min(255) as u8,
+                tris: tri_surf.map(|s| Arc::clone(&s.0)),
             };
             made.push((entity, draw));
         }
@@ -871,6 +1013,24 @@ fn rows(placed: Mat4) -> [f32; 12] {
     out[4..8].copy_from_slice(&rows.y_axis.to_array());
     out[8..12].copy_from_slice(&rows.z_axis.to_array());
     out
+}
+
+/// The bytes of a geometry's matrix in a merged structure's transform
+/// buffer. wgpu takes three rows of four floats (`rows`), as Vulkan does.
+/// wgpu 30's Metal backend hands the buffer to Metal as it is, and Metal
+/// reads it as four columns of three floats. So under Metal the matrix is
+/// written as columns, or each geometry stands at a scrambled place and no
+/// ray meets it.
+fn matrix_bytes(rows: [f32; 12], metal: bool) -> [u8; MATRIX_BYTES as usize] {
+    let values = match metal {
+        false => rows,
+        true => std::array::from_fn(|at| rows[(at % 3) * 4 + at / 3]),
+    };
+    let mut bytes = [0; MATRIX_BYTES as usize];
+    for (at, value) in values.into_iter().enumerate() {
+        bytes[at * 4..at * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
 }
 
 /// A placed vertex is already in the world.
@@ -1009,7 +1169,7 @@ fn geometries_per(device: &RenderDevice) -> usize {
 fn merged_parts(
     device: &RenderDevice,
     inputs: &[Input],
-    per: usize,
+    (per, metal): (usize, bool),
     label: &'static str,
 ) -> Vec<Part> {
     inputs
@@ -1018,9 +1178,7 @@ fn merged_parts(
         .map(|(at, chunk)| {
             let mut bytes = Vec::with_capacity(chunk.len() * MATRIX_BYTES as usize);
             for input in chunk {
-                for value in input.placed {
-                    bytes.extend_from_slice(&value.to_le_bytes());
-                }
+                bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
             }
             let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
                 label: Some(label),
@@ -1085,14 +1243,12 @@ fn part_entries<'a>(parts: &'a [Part], inputs: &'a [Input], per: usize) -> Vec<B
 fn merged_one_part(
     device: &RenderDevice,
     inputs: &[Input],
-    base: u32,
+    (base, metal): (u32, bool),
     label: &'static str,
 ) -> Part {
     let mut bytes = Vec::with_capacity(inputs.len() * MATRIX_BYTES as usize);
     for input in inputs {
-        for value in input.placed {
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        bytes.extend_from_slice(&matrix_bytes(input.placed, metal));
     }
     let transforms = device.create_buffer_with_data(&BufferInitDescriptor {
         label: Some(label),
@@ -1176,7 +1332,7 @@ fn region_and_chunk(kind: usize, device_per: usize) -> (usize, usize, usize) {
 fn settle_props(
     (merged, kind): (&mut MergedProps, usize),
     props: &[PropDraw],
-    (frame, device_per): (u32, usize),
+    (frame, device_per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
     (device, queue, numbers): (&RenderDevice, &RenderQueue, &Buffer),
 ) -> Vec<(usize, Vec<Input>)> {
@@ -1275,7 +1431,7 @@ fn settle_props(
         }
         if !inputs.is_empty() {
             let base = (from + chunk_idx * chunk_cap) as u32;
-            let part = merged_one_part(device, &inputs, base, label);
+            let part = merged_one_part(device, &inputs, (base, metal), label);
             queue.write_buffer(numbers, u64::from(base) * 4, &written);
             merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
             rebuilt.push((chunk_idx, inputs));
@@ -1315,7 +1471,7 @@ fn settle_props(
             }
             if !inputs.is_empty() {
                 let base = (from + chunk_idx * chunk_cap) as u32;
-                let part = merged_one_part(device, &inputs, base, label);
+                let part = merged_one_part(device, &inputs, (base, metal), label);
                 queue.write_buffer(numbers, u64::from(base) * 4, &written);
                 merged.chunks[chunk_idx] = Some(PropChunk { part, keys });
                 rebuilt.push((chunk_idx, inputs));
@@ -1338,9 +1494,10 @@ fn settle_props(
 fn settle_rooms(
     merged: &mut MergedRooms,
     (rooms, generation): (&[RoomDraw], u64),
-    (frame, per): (u32, usize),
+    (frame, per, metal): (u32, usize, bool),
     buffers: (&RenderAssets<RenderMesh>, &MeshAllocator),
-    device: &RenderDevice,
+    (device, queue): (&RenderDevice, &RenderQueue),
+    surfaces: (&Buffer, &mut Buffer, &mut usize),
 ) -> Option<Vec<Input>> {
     if merged.seen != generation {
         merged.seen = generation;
@@ -1359,10 +1516,14 @@ fn settle_rooms(
     if complete || !look {
         return None;
     }
-    let inputs: Vec<Input> = rooms
-        .iter()
-        .filter_map(|room| input_of(room.mesh, buffers, true, rows(room.placed)))
-        .collect();
+    let mut inputs: Vec<Input> = Vec::with_capacity(rooms.len());
+    let mut kept_rooms: Vec<&RoomDraw> = Vec::with_capacity(rooms.len());
+    for room in rooms {
+        if let Some(input) = input_of(room.mesh, buffers, true, rows(room.placed)) {
+            inputs.push(input);
+            kept_rooms.push(room);
+        }
+    }
     let wanted = (generation, inputs.len());
     if merged.wanted != Some(wanted) {
         merged.wanted = Some(wanted);
@@ -1372,9 +1533,58 @@ fn settle_rooms(
     if merged.built == Some(wanted) || frame.wrapping_sub(merged.since) < STABLE_FRAMES {
         return None;
     }
-    merged.parts = merged_parts(device, &inputs, per, "ray_structures_rooms");
+    merged.parts = merged_parts(device, &inputs, (per, metal), "ray_structures_rooms");
     merged.meshes = rooms.iter().map(|room| room.mesh).collect();
     merged.built = Some(wanted);
+
+    // Upload per-geometry headers and per-triangle surface records in exact `inputs` order.
+    let (room_geoms, room_tris, room_tris_cap) = surfaces;
+    let geom_count = kept_rooms.len().min(ROOM_GEOMS);
+    let mut geom_bytes = Vec::with_capacity(geom_count * 8);
+    let mut tri_bytes = Vec::new();
+    let mut tri_cursor = 0u32;
+    for room in kept_rooms.iter().take(geom_count) {
+        let first_tri = tri_cursor;
+        let tri_count = if let Some(tris) = room.tris.as_deref() {
+            tri_bytes.reserve(tris.len() * ROOM_TRI_BYTES as usize);
+            for t in tris.iter() {
+                let wn = room
+                    .placed
+                    .transform_vector3(Vec3::from_array(t.local_normal))
+                    .normalize_or_zero();
+                let packed_n = pack_oct_normal(wn);
+                tri_bytes.extend_from_slice(&t.albedo_flags.to_le_bytes());
+                tri_bytes.extend_from_slice(&t.emissive_rgb9e5.to_le_bytes());
+                tri_bytes.extend_from_slice(&packed_n.to_le_bytes());
+            }
+            let n = tris.len().min(0x00ff_ffff) as u32;
+            tri_cursor = tri_cursor.saturating_add(n);
+            n
+        } else {
+            0
+        };
+        let meta = (tri_count << 8) | u32::from(room.room);
+        geom_bytes.extend_from_slice(&first_tri.to_le_bytes());
+        geom_bytes.extend_from_slice(&meta.to_le_bytes());
+    }
+    if !geom_bytes.is_empty() {
+        queue.write_buffer(room_geoms, 0, &geom_bytes);
+    }
+    let total_tris = tri_cursor as usize;
+    if total_tris > *room_tris_cap {
+        let new_cap = total_tris.next_power_of_two().max(INITIAL_ROOM_TRIS);
+        *room_tris = device.create_buffer(&BufferDescriptor {
+            label: Some("ray_structures_room_tris"),
+            size: (new_cap as u64) * ROOM_TRI_BYTES,
+            usage: BufferUsages::STORAGE | BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        *room_tris_cap = new_cap;
+    }
+    if !tri_bytes.is_empty() {
+        queue.write_buffer(room_tris, 0, &tri_bytes);
+    }
+
     if !inputs.is_empty() {
         ROOM_BUILDS.fetch_add(1, Ordering::Relaxed);
     }
@@ -1583,7 +1793,7 @@ pub(crate) fn build(
         settle_props(
             (&mut structures.merged_props[kind], kind),
             &props,
-            (frame, per),
+            (frame, per, queries.metal),
             buffers,
             (&device, &queue, &structures.numbers),
         )
@@ -1633,12 +1843,17 @@ pub(crate) fn build(
     let room_inputs = settle_rooms(
         &mut structures.merged_rooms,
         (&rooms, structures.rooms_generation),
-        (frame, per),
+        (frame, per, queries.metal),
         buffers,
-        &device,
+        (&device, &queue),
+        (
+            &structures.room_geoms,
+            &mut structures.room_tris,
+            &mut structures.room_tris_cap,
+        ),
     );
-    for at in 0..structures.merged_rooms.parts.len() {
-        instances.push((Of::Rooms(at), IDENTITY, ROOM));
+    for (at, part) in structures.merged_rooms.parts.iter().enumerate() {
+        instances.push((Of::Rooms(at), IDENTITY, ROOM | (part.base & 0xffff)));
     }
     let room_meshes = rooms.len();
     structures.rooms = rooms;

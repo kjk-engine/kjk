@@ -16,6 +16,7 @@ use record::{
 use rules::RuleBook;
 use serde_json::json;
 use sim::combat::mod_powers::{self, Declared, Defined};
+use vfs::kjkm::MAX_ENTRY_UNCOMPRESSED;
 use vfs::profile::{LayerKind, Profile, ProfileLayer};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Game};
@@ -28,6 +29,8 @@ pub enum ModTemplate {
     Tier1Records,
     #[value(name = "tier1-hybrid")]
     Tier1Hybrid,
+    #[value(name = "studio")]
+    Studio,
 }
 
 impl ModTemplate {
@@ -36,6 +39,7 @@ impl ModTemplate {
             ModTemplate::Tier1Rules => "tier1-rules",
             ModTemplate::Tier1Records => "tier1-records",
             ModTemplate::Tier1Hybrid => "tier1-hybrid",
+            ModTemplate::Studio => "studio",
         }
     }
 
@@ -95,6 +99,21 @@ impl ModTemplate {
                     include_str!("../templates/mod/tier1-hybrid/README.md"),
                 ),
             ],
+            ModTemplate::Studio => &[
+                ("mod.toml", include_str!("../templates/mod/studio/mod.toml")),
+                (
+                    "areas/example.toml",
+                    include_str!("../templates/mod/studio/areas/example.toml"),
+                ),
+                (
+                    "lighting/kinds.toml",
+                    include_str!("../templates/mod/studio/lighting/kinds.toml"),
+                ),
+                (
+                    "README.md",
+                    include_str!("../templates/mod/studio/README.md"),
+                ),
+            ],
         }
     }
 }
@@ -111,7 +130,7 @@ pub enum ModCommand {
     New {
         /// Target folder for the new mod (must not already contain files).
         dir: PathBuf,
-        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`).
+        /// Starter template (`tier1-rules`, `tier1-records`, `tier1-hybrid`, `studio`).
         #[arg(long, value_enum)]
         template: ModTemplate,
         /// Target game key (`k1`, `tsl`, or `ja`).
@@ -139,10 +158,33 @@ pub enum ModCommand {
         strict: bool,
     },
     /// Build a mod's WASM module from the Rust crate in its `wasm/` folder
-    /// and copy it to the file `[wasm].module` names.
+    /// (and/or `view_wasm/` for hybrid mods) and copy it to the manifest path.
     Build {
         /// The mod's folder.
         dir: PathBuf,
+    },
+    /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
+    Bench {
+        /// Optional path to a mod folder or `mod.toml` (omit for unmodded baseline only).
+        path: Option<PathBuf>,
+        /// Number of timed simulation ticks per run (after warm-up).
+        #[arg(long, default_value_t = 1250)]
+        ticks: u64,
+        /// Number of alternating benchmark runs.
+        #[arg(long, default_value_t = 7)]
+        runs: usize,
+        /// Number of ticks rewound and re-predicted per run.
+        #[arg(long, default_value_t = 50)]
+        rewind: u64,
+        /// Number of actors in the proving-ground crowd (minimum 4).
+        #[arg(long, default_value_t = 40)]
+        actors: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
     },
     /// Compare a virtual/patched mod directory semantically against a legacy reference folder.
     LegacyParity {
@@ -154,6 +196,94 @@ pub enum ModCommand {
         /// Only compare files present in `source` (ignore untouched files in `against`).
         #[arg(long)]
         only_source: bool,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Run automated mod verification checks (stateless sandbox, determinism, rollback, view WASM).
+    Test {
+        /// Path to a mod folder or `.kjkmod` archive.
+        path: PathBuf,
+        #[arg(long)]
+        verify_stateless: bool,
+        #[arg(long)]
+        verify_determinism: bool,
+        #[arg(long)]
+        verify_rollback: bool,
+        #[arg(long)]
+        verify_view: bool,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Generate a fresh Ed25519 signing keypair for `.kjkmod` archives.
+    Keygen {
+        /// Destination path for the keypair TOML file.
+        #[arg(long)]
+        out: PathBuf,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Pack a mod folder into a canonical `KJKM` v1 `.kjkmod` archive (optionally signing it).
+    Pack {
+        /// Mod folder containing `mod.toml`.
+        dir: PathBuf,
+        /// Output `.kjkmod` file path (defaults to `<parent>/<id>-<version>.kjkmod`).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Compression method (`store`, `deflate`, or `lz4`).
+        #[arg(long, value_enum, default_value_t = crate::cli_mod_pkg::PackCompression::Deflate)]
+        compression: crate::cli_mod_pkg::PackCompression,
+        /// Optional Ed25519 key file to sign the archive immediately after packing.
+        #[arg(long)]
+        key: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Sign an existing `.kjkmod` archive with an Ed25519 secret key (`SIG1` trailer).
+    Sign {
+        /// Path to the `.kjkmod` archive.
+        archive: PathBuf,
+        /// Path to the Ed25519 signing key file.
+        #[arg(long)]
+        key: PathBuf,
+        /// Optional output path (overwrites `archive` in place if omitted).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Verify a `.kjkmod` archive's integrity, manifest, Ed25519 signature, and trust ring/TOFU.
+    Verify {
+        /// Path to the `.kjkmod` archive.
+        archive: PathBuf,
+        /// Optional path to `trust_ring.toml`.
+        #[arg(long)]
+        trust_ring: Option<PathBuf>,
+        /// Optional path to local TOFU `trusted_keys.toml`.
+        #[arg(long)]
+        trusted_keys: Option<PathBuf>,
+        /// Pin a new unpinned valid signing key into `--trusted-keys` (TOFU).
+        #[arg(long)]
+        trust_tofu: bool,
         /// Output format (`text` or `json`).
         #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
         format: OutputFormat,
@@ -189,6 +319,19 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
             Ok(text) => (ExitCode::SUCCESS, false, text),
             Err(text) => (ExitCode::from(2), false, text),
         },
+        ModCommand::Bench {
+            path,
+            ticks,
+            runs,
+            rewind,
+            actors,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = exec_bench(path.as_deref(), ticks, runs, rewind, actors, effective);
+            (code, effective == OutputFormat::Json, text)
+        }
         ModCommand::LegacyParity {
             source,
             against,
@@ -198,6 +341,79 @@ pub(crate) fn run(cmd: ModCommand) -> ExitCode {
         } => {
             let effective = if json { OutputFormat::Json } else { format };
             let (code, text) = exec_legacy_parity(&source, &against, only_source, effective);
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Test {
+            path,
+            verify_stateless,
+            verify_determinism,
+            verify_rollback,
+            verify_view,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_test(
+                &path,
+                verify_stateless,
+                verify_determinism,
+                verify_rollback,
+                verify_view,
+                effective,
+            );
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Keygen { out, format, json } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_keygen(&out, effective);
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Pack {
+            dir,
+            out,
+            compression,
+            key,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_pack(
+                &dir,
+                out.as_deref(),
+                compression,
+                key.as_deref(),
+                effective,
+            );
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Sign {
+            archive,
+            key,
+            out,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) =
+                crate::cli_mod_pkg::exec_sign(&archive, &key, out.as_deref(), effective);
+            (code, effective == OutputFormat::Json, text)
+        }
+        ModCommand::Verify {
+            archive,
+            trust_ring,
+            trusted_keys,
+            trust_tofu,
+            format,
+            json,
+        } => {
+            let effective = if json { OutputFormat::Json } else { format };
+            let (code, text) = crate::cli_mod_pkg::exec_verify(
+                &archive,
+                trust_ring.as_deref(),
+                trusted_keys.as_deref(),
+                trust_tofu,
+                effective,
+            );
             (code, effective == OutputFormat::Json, text)
         }
     };
@@ -227,7 +443,7 @@ pub fn exec_new(
     if game == Game::JediAcademy
         && matches!(
             template,
-            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid
+            ModTemplate::Tier1Records | ModTemplate::Tier1Hybrid | ModTemplate::Studio
         )
     {
         return (
@@ -338,6 +554,18 @@ pub fn exec_new(
 
 /// Validates a Tier-1 mod directory/`mod.toml` or staging profile `.toml`.
 pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+    let discovery = kjk_game::discover();
+    exec_check_with_discovery(path, format, strict, &discovery)
+}
+
+/// Like [`exec_check`], using an explicit [`vfs::Discovery`] to locate game
+/// installs for stock texture comparisons.
+pub fn exec_check_with_discovery(
+    path: &Path,
+    format: OutputFormat,
+    strict: bool,
+    discovery: &vfs::Discovery,
+) -> (ExitCode, String) {
     if !path.exists() {
         return check_error(
             path,
@@ -361,9 +589,9 @@ pub fn exec_check(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode,
         } else {
             path
         };
-        check_single_mod(path, mod_dir, format, strict)
+        check_single_mod(path, mod_dir, format, strict, discovery)
     } else {
-        check_profile(path, format, strict)
+        check_profile(path, format, strict, discovery)
     }
 }
 
@@ -372,15 +600,26 @@ fn check_single_mod(
     mod_dir: &Path,
     format: OutputFormat,
     strict: bool,
+    discovery: &vfs::Discovery,
 ) -> (ExitCode, String) {
     let manifest_path = mod_dir.join("mod.toml");
     let manifest = match ModManifest::from_file(&manifest_path) {
         Ok(m) => m,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let source = record::ModSource::Dir(mod_dir.to_path_buf());
+    let level = match record::check_level_files(&manifest, &source) {
+        Ok(level) => level,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
 
     let mut book = RuleBook::defaults();
     let mut warnings = Vec::new();
+    if level.files > 0
+        && let Err(err) = area_links_checked(&[(&manifest, mod_dir)], &mut warnings)
+    {
+        return check_error(display_path, "mod", format, &err);
+    }
 
     let (rule_files, rule_changes) = match validate_mod_rules(mod_dir, &manifest.id, &mut book) {
         Ok(res) => res,
@@ -456,6 +695,15 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let view_wasm_modules =
+        match crate::cli_mod_wasm::view_mods_checked(&mods, false, &mut warnings) {
+            Ok(modules) => modules,
+            Err(err) => return check_error(display_path, "mod", format, &err),
+        };
+    let ui_layouts = match ui_assets_checked(&mods, &mut warnings) {
+        Ok(count) => count,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     if let Err(err) = inputs_checked(&mods, &spell_labels, &unseen) {
         return check_error(display_path, "mod", format, &err);
     }
@@ -503,12 +751,72 @@ fn check_single_mod(
         );
     }
 
+    let stock = if matches!(manifest.game, Game::Kotor1 | Game::Kotor2) {
+        discovery
+            .get(manifest.game)
+            .and_then(|found| vfs::DirIndex::of_install(found).ok())
+            .map(|index| vfs::resolver::StockTxiLookup::from_index(manifest.game, &index))
+    } else {
+        None
+    };
+    if stock.is_none()
+        && matches!(manifest.game, Game::Kotor1 | Game::Kotor2)
+        && record::mod_has_txi_or_tpc_files(&manifest, mod_dir)
+    {
+        warnings.push(format!(
+            "no {} install was found, so .txi and .tpc textures could not be compared against stock layers. Any additive texture is conservatively labelled sim-affecting, and a .txi that removes a stock additive flag cannot be detected without an install",
+            manifest.game.key()
+        ));
+    }
+
+    let ja_check = match ja_assets_checked(&[(&manifest, mod_dir)], discovery) {
+        Ok(check) => check,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let map_check = match maps_and_cuts_checked(
+        manifest.game,
+        &[(&manifest, mod_dir)],
+        true,
+        discovery,
+        &mut warnings,
+    ) {
+        Ok(check) => check,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let mut skipped_checks = Vec::new();
+    if scripts.compiled.is_none() {
+        skipped_checks.push(scripts.said(manifest.game));
+    }
+    if ja_check.checked.is_none()
+        && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+    if map_check.kotor_checked.is_none()
+        && let Some(line) = map_check.said(manifest.game)
+    {
+        skipped_checks.push(line);
+    }
+
     let ok = !strict || warnings.is_empty();
     let code = if ok {
         ExitCode::SUCCESS
     } else {
         ExitCode::from(2)
     };
+
+    let sim_impact =
+        record::classify_mod_sim_impact_with_stock(&manifest, mod_dir, None, None, stock.as_ref());
+    let impact_label = match sim_impact {
+        record::ModSimImpact::SimAffecting => "sim-affecting",
+        record::ModSimImpact::ClientOnly => "client-only",
+    };
+    let ja_clause = ja_check
+        .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
+    let map_clause = map_check
+        .said(manifest.game)
+        .map_or_else(String::new, |line| format!(", {line}"));
 
     let out = match format {
         OutputFormat::Json => json!({
@@ -521,6 +829,7 @@ fn check_single_mod(
             "game": manifest.game.key(),
             "tier": manifest.tier,
             "engine_api": manifest.engine_api,
+            "sim_impact": sim_impact,
             "rule_files": rule_files,
             "rule_overrides": rule_changes,
             "record_files": rec_files.iter().map(|(r, _)| r).collect::<Vec<_>>(),
@@ -528,19 +837,27 @@ fn check_single_mod(
             "power_shapes": power_count,
             "saber_styles": style_count,
             "wasm_hooks": wasm_hooks,
+            "view_wasm_modules": view_wasm_modules,
+            "ui_layouts": ui_layouts,
             "text_lines": text_count,
+            "level_files": level.files,
+            "level_capabilities": level.needs.iter().map(|need| need.key()).collect::<Vec<_>>(),
+            "ja_assets_checked": ja_check.checked,
+            "kotor_map_rooms_checked": map_check.kotor_checked,
+            "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: mod {} v{} ({}, tier {}, api {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: mod {} v{} ({}, tier {}, api {}, {}): {} rule override(s) in {} file(s), {} record patch(es) in {} file(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             manifest.id,
             manifest.version,
             manifest.game.key(),
             manifest.tier,
             manifest.engine_api,
+            impact_label,
             rule_changes,
             rule_files.len(),
             record_count,
@@ -549,6 +866,9 @@ fn check_single_mod(
             style_count,
             wasm_hooks.len(),
             text_count,
+            level.files,
+            ja_clause,
+            map_clause,
             scripts.said(manifest.game),
             warnings.len(),
         ),
@@ -658,12 +978,7 @@ fn profile_table(loaded: &LoadedProfile) -> impl Fn(&str) -> Defined + '_ {
 
 /// The warning for a mod `id` whose capability `name` (`claimed`) does not
 /// match whether it has `name/*.toml` files (`files`), if they differ.
-fn capability_mismatch(
-    id: &str,
-    name: &str,
-    claimed: bool,
-    files: &[(String, PathBuf)],
-) -> Option<String> {
+fn capability_mismatch(id: &str, name: &str, claimed: bool, files: &[String]) -> Option<String> {
     match (claimed, files.is_empty()) {
         (true, true) => Some(format!(
             "{id}: `capabilities.{name} = true` but no `{name}/*.toml` files found"
@@ -721,7 +1036,12 @@ fn styles_checked(mods: &[(&ModManifest, &Path)]) -> Result<(usize, Vec<String>)
     Ok((styles.len(), warnings))
 }
 
-fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, String) {
+fn check_profile(
+    path: &Path,
+    format: OutputFormat,
+    strict: bool,
+    discovery: &vfs::Discovery,
+) -> (ExitCode, String) {
     let loaded = match LoadedProfile::from_file(path) {
         Ok(loaded) => loaded,
         Err(err) => return check_error(path, "profile", format, &err),
@@ -833,6 +1153,15 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let view_wasm_modules = match crate::cli_mod_wasm::view_mods_checked(&mods, true, &mut warnings)
+    {
+        Ok(modules) => modules,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let ui_layouts = match ui_assets_checked(&mods, &mut warnings) {
+        Ok(count) => count,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
     if let Err(err) = inputs_checked(&mods, &defined, &table) {
         return check_error(path, "profile", format, &err);
     }
@@ -855,6 +1184,37 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let (level_files, level_changes) = match profile_level_files_checked(&mods) {
+        Ok(res) => res,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    if level_files > 0
+        && let Err(err) = area_links_checked(&mods, &mut warnings)
+    {
+        return check_error(path, "profile", format, &err);
+    }
+    let ja_check = match ja_assets_checked(&mods, discovery) {
+        Ok(check) => check,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let map_check = match maps_and_cuts_checked(game, &mods, false, discovery, &mut warnings) {
+        Ok(check) => check,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let mut skipped_checks = Vec::new();
+    if scripts.compiled.is_none() {
+        skipped_checks.push(scripts.said(loaded.profile.game));
+    }
+    if ja_check.checked.is_none()
+        && let Some(line) = ja_check.said()
+    {
+        skipped_checks.push(line);
+    }
+    if map_check.kotor_checked.is_none()
+        && let Some(line) = map_check.said(loaded.profile.game)
+    {
+        skipped_checks.push(line);
+    }
 
     let ok = !strict || (conflicts.is_empty() && warnings.is_empty());
     let code = if ok {
@@ -868,6 +1228,12 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
         .iter()
         .map(|m| m.manifest.id.as_str())
         .collect();
+    let ja_clause = ja_check
+        .said()
+        .map_or_else(String::new, |line| format!(", {line}"));
+    let map_clause = map_check
+        .said(loaded.profile.game)
+        .map_or_else(String::new, |line| format!(", {line}"));
     let out = match format {
         OutputFormat::Json => json!({
             "status": if ok { "ok" } else { "error" },
@@ -884,14 +1250,21 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             "power_shapes": power_count,
             "saber_styles": style_count,
             "wasm_hooks": wasm_hooks,
+            "view_wasm_modules": view_wasm_modules,
+            "ui_layouts": ui_layouts,
             "text_lines": text_count,
+            "level_files": level_files,
+            "level_changes": level_changes,
+            "ja_assets_checked": ja_check.checked,
+            "kotor_map_rooms_checked": map_check.kotor_checked,
+            "skipped_checks": skipped_checks,
             "scripts_compiled": scripts.compiled,
             "warnings": warnings,
             "edition": format!("{:016x}", loaded.rules.edition()),
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {}, {} warning(s)",
+            "{}: profile {} ({}): {} layer(s), {} solved mod(s), {} rule override(s), {} record patch(es), {} field conflict(s), {} power shape(s), {} lightsaber style(s), {} WASM hook(s), {} text line(s), {} level file(s), {} level replacement(s){}{}, {}, {} warning(s)",
             if ok { "ok" } else { "error" },
             loaded.profile.name,
             loaded.profile.game.key(),
@@ -904,15 +1277,139 @@ fn check_profile(path: &Path, format: OutputFormat, strict: bool) -> (ExitCode, 
             style_count,
             wasm_hooks.len(),
             text_count,
+            level_files,
+            level_changes.len(),
+            ja_clause,
+            map_clause,
             scripts.said(loaded.profile.game),
             warnings.len(),
         ),
     };
-    let out = match (format, warnings.is_empty()) {
-        (OutputFormat::Text, false) => format!("{out}\n{}", warning_lines(&warnings)),
-        _ => out,
-    };
+    let mut out = out;
+    if matches!(format, OutputFormat::Text) {
+        if !level_changes.is_empty() {
+            let lines: Vec<String> = level_changes.iter().map(ToString::to_string).collect();
+            out = format!("{out}\n{}", lines.join("\n"));
+        }
+        if !warnings.is_empty() {
+            out = format!("{out}\n{}", warning_lines(&warnings));
+        }
+    }
     (code, out)
+}
+
+/// Validates `ui/tokens.json` and `ui/*.toml` layout files across `mods`
+/// (Phase 3.5), layering tokens in profile order and verifying every layout
+/// file parses cleanly against the active token table.
+fn ui_assets_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<usize, String> {
+    let mut tokens = ui::tokens::UiTokens::embedded().as_ref().clone();
+    let mut owners = BTreeMap::new();
+    let mut diags = Vec::new();
+    // Each mod's source and every file under its `ui/` folder, read once
+    // from a mod folder and a packed mod alike.
+    let sources = mods
+        .iter()
+        .map(|&(manifest, dir)| {
+            let source = record::ModSource::open(dir)?;
+            let files = source.names("ui", "", true)?;
+            Ok((manifest, source, files))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (manifest, source, files) in &sources {
+        let tokens_file = files
+            .iter()
+            .find(|rel| rel.eq_ignore_ascii_case("ui/tokens.json"));
+        if let Some(rel) = tokens_file {
+            let json = source
+                .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|e| format!("{}: read ui/tokens.json: {e}", manifest.id))?;
+            tokens
+                .apply_override_json(&manifest.id, &json, &mut owners, &mut diags)
+                .map_err(|e| format!("{}: ui/tokens.json: {e}", manifest.id))?;
+        }
+    }
+    for diag in diags {
+        warnings.push(format!(
+            "UI token `{}` overridden by `{}` (previously set by `{}`)",
+            diag.token, diag.winner_mod, diag.earlier_mod
+        ));
+    }
+    let layout_tokens = tokens.as_layout_tokens();
+    let mut layout_count = 0usize;
+    let mut surface_replacers: std::collections::BTreeMap<ui::assets::Surface, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    let mut surface_layout_mods: std::collections::BTreeMap<ui::assets::Surface, Vec<&str>> =
+        std::collections::BTreeMap::new();
+    for (manifest, source, files) in &sources {
+        for surface in ui::assets::Surface::ALL {
+            if manifest.replaces.iter().any(|r| r == surface.as_str()) {
+                surface_replacers
+                    .entry(surface)
+                    .or_default()
+                    .push(manifest.id.as_str());
+            }
+        }
+        if files.is_empty() {
+            if manifest.capabilities.ui {
+                warnings.push(format!(
+                    "{}: `capabilities.ui = true` but no `ui/` folder found",
+                    manifest.id
+                ));
+            }
+            continue;
+        }
+        let layouts = files.iter().filter_map(|rel| {
+            let name = rel.get("ui/".len()..)?;
+            (!name.contains('/') && name.to_ascii_lowercase().ends_with(".toml"))
+                .then_some((rel, name))
+        });
+        for (rel, file_name) in layouts {
+            for surface in ui::assets::Surface::ALL {
+                let stem = format!("{}.toml", surface.layout_name());
+                if file_name.eq_ignore_ascii_case(&stem) {
+                    surface_layout_mods
+                        .entry(surface)
+                        .or_default()
+                        .push(manifest.id.as_str());
+                }
+            }
+            let text = source
+                .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+                .map_err(|e| format!("{}: read {rel}: {e}", manifest.id))?;
+            let label = format!("{}/ui/{file_name}", manifest.id);
+            ui::layout_files::parse(&label, &text, &layout_tokens)?;
+            layout_count += 1;
+        }
+    }
+    for (surface, replacers) in &surface_replacers {
+        if let Some((winner, earlier)) = replacers.split_last() {
+            for prev in earlier {
+                if prev != winner {
+                    warnings.push(format!(
+                        "Surface replacement conflict: `{winner}` overrides `{prev}` (both declare `replaces = [\"{}\"]`)",
+                        surface.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    for (surface, layout_mods) in &surface_layout_mods {
+        if let Some((winner, earlier)) = layout_mods.split_last() {
+            for prev in earlier {
+                if prev != winner {
+                    warnings.push(format!(
+                        "Surface layout conflict: `{winner}/ui/{}.toml` overrides `{prev}/ui/{}.toml`",
+                        surface.layout_name(),
+                        surface.layout_name(),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(layout_count)
 }
 
 /// Validates `[inputs.<id>]` declarations across `mods`: default key binding
@@ -959,17 +1456,13 @@ fn inputs_checked(
     Ok(())
 }
 
-/// Every record patch of `mods` (each a manifest and its folder), with the
-/// ID of its mod, in load order.
+/// Every record patch of `mods` (each a manifest and its folder or packed
+/// archive), with the ID of its mod, in load order.
 fn mods_patches(mods: &[(&ModManifest, &Path)]) -> Result<Vec<(String, RecordPatch)>, String> {
     let mut patches = Vec::new();
-    for (manifest, dir) in mods {
-        let records = dir.join("records");
-        if !records.is_dir() {
-            continue;
-        }
-        for (rel, full) in collect_rec_files(&records, &records).map_err(|err| err.to_string())? {
-            let parsed = parse_record_file(&full, &format!("{}/records/{rel}", manifest.id))?;
+    for (manifest, root) in mods {
+        for (rel, text) in record::mod_record_files(root)? {
+            let parsed = record::parse_record_toml(&text, &format!("{}/{rel}", manifest.id))?;
             patches.extend(parsed.into_iter().map(|p| (manifest.id.clone(), p)));
         }
     }
@@ -1054,6 +1547,518 @@ impl ScriptCheck {
             ),
         }
     }
+}
+
+/// What `kjk mod check` found of Jedi Academy assets referenced by mods'
+/// level files (`areas/*.toml` Jedi Academy props and effects, or the
+/// `ja_assets` capability; decision D25).
+pub(crate) struct JaCheck {
+    /// How many Jedi Academy assets were verified against an install, or
+    /// `None` when checks were skipped because Jedi Academy is missing.
+    checked: Option<usize>,
+    /// Why checks were skipped when `checked` is `None`.
+    not_checked: &'static str,
+}
+
+impl JaCheck {
+    fn skipped(why: &'static str) -> Self {
+        Self {
+            checked: None,
+            not_checked: why,
+        }
+    }
+
+    fn said(&self) -> Option<String> {
+        match self.checked {
+            Some(0) => None,
+            Some(count) => Some(format!("{count} Jedi Academy asset(s) checked")),
+            None => Some(format!(
+                "Jedi Academy asset checks skipped, because {}",
+                self.not_checked
+            )),
+        }
+    }
+}
+
+/// What `kjk mod check` found of KOTOR source rooms referenced by `maps/*.toml`.
+pub(crate) struct MapRoomCheck {
+    /// How many KOTOR room models were verified against the stock install, or
+    /// `None` when checks were skipped because no game install was found.
+    kotor_checked: Option<usize>,
+    /// Why checks were skipped when `kotor_checked` is `None`.
+    not_checked: &'static str,
+}
+
+impl MapRoomCheck {
+    fn skipped(why: &'static str) -> Self {
+        Self {
+            kotor_checked: None,
+            not_checked: why,
+        }
+    }
+
+    fn said(&self, game: Game) -> Option<String> {
+        match self.kotor_checked {
+            Some(0) => None,
+            Some(count) => Some(format!("{count} KOTOR map room(s) checked")),
+            None => Some(format!(
+                "KOTOR map room checks skipped, because {}",
+                self.not_checked.replace("{game}", game.key())
+            )),
+        }
+    }
+}
+
+/// Validates every mod's level files (`areas/`, `lighting/`, `bakes/`,
+/// `maps/`, `ja/`) offline and merges `areas/`, `maps/`, `ja/cuts/`,
+/// `lighting/kinds.toml` and `bakes/` across `mods` in load order so every
+/// entry or unit that a later mod replaces or removes in an earlier mod is
+/// reported.
+fn profile_level_files_checked(
+    mods: &[(&ModManifest, &Path)],
+) -> Result<(usize, Vec<level_data::Change>), String> {
+    let mut total_files = 0usize;
+    let mut area_layers: BTreeMap<String, Vec<(String, level_data::AreaFile)>> = BTreeMap::new();
+    let mut map_layers: BTreeMap<String, Vec<(String, level_data::MapFile)>> = BTreeMap::new();
+    let mut cut_layers: BTreeMap<String, Vec<(String, level_data::CutFile)>> = BTreeMap::new();
+    let mut kind_layers: Vec<(String, level_data::KindsFile)> = Vec::new();
+    let mut bake_layers: BTreeMap<String, Vec<String>> = BTreeMap::new();
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        let summary = record::check_level_files(manifest, &source)?;
+        total_files += summary.files;
+        if summary.files == 0 {
+            continue;
+        }
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Area(module))) = level_data::LevelPath::of(&rel) {
+                let area = level_data::AreaFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                area_layers
+                    .entry(module)
+                    .or_default()
+                    .push((manifest.id.clone(), area));
+            }
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel) {
+                let map = level_data::MapFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                map_layers
+                    .entry(module)
+                    .or_default()
+                    .push((manifest.id.clone(), map));
+            }
+        }
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            if let Some(Ok(level_data::LevelPath::Cut(stem))) = level_data::LevelPath::of(&rel) {
+                let cut = level_data::CutFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                cut_layers
+                    .entry(stem)
+                    .or_default()
+                    .push((manifest.id.clone(), cut));
+            }
+        }
+        for (rel, text) in source.texts("lighting", ".toml", false)? {
+            if rel.eq_ignore_ascii_case("lighting/kinds.toml") {
+                let kinds = level_data::KindsFile::parse(&text)
+                    .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+                kind_layers.push((manifest.id.clone(), kinds));
+            }
+        }
+        let mut bake_modules = BTreeSet::new();
+        for rel in source.list_subdir("bakes", "")? {
+            if let Some(Ok(level_data::LevelPath::Bake { module, .. })) =
+                level_data::LevelPath::of(&rel)
+            {
+                bake_modules.insert(module);
+            }
+        }
+        for module in bake_modules {
+            bake_layers
+                .entry(module)
+                .or_default()
+                .push(manifest.id.clone());
+        }
+    }
+
+    let mut changes = Vec::new();
+    for layers in area_layers.values() {
+        if let Some(merged) =
+            level_data::merge_areas(layers.iter().map(|(id, area)| (id.as_str(), area)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    for (module, layers) in &map_layers {
+        let file = format!("maps/{module}.toml");
+        if let Some(merged) =
+            level_data::merge_unit(&file, layers.iter().map(|(id, map)| (id.as_str(), map)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    for (stem, layers) in &cut_layers {
+        let file = format!("ja/cuts/{stem}.toml");
+        if let Some(merged) =
+            level_data::merge_unit(&file, layers.iter().map(|(id, cut)| (id.as_str(), cut)))
+        {
+            changes.extend(merged.changes);
+        }
+    }
+    let merged_kinds =
+        level_data::merge_kinds(kind_layers.iter().map(|(id, kinds)| (id.as_str(), kinds)));
+    changes.extend(merged_kinds.changes);
+    for (module, owners) in bake_layers {
+        let file = format!("bakes/{module}/");
+        let mut prev: Option<String> = None;
+        for by in owners {
+            if let Some(from) = prev.replace(by.clone()) {
+                changes.push(level_data::Change {
+                    file: file.clone(),
+                    entry: String::new(),
+                    from,
+                    by,
+                    removed: false,
+                });
+            }
+        }
+    }
+    Ok((total_files, changes))
+}
+
+/// Validates navigation links in every mod's `areas/<module>.toml` against
+/// `collision::jumps::min_run_speed_mps` (decisions D6 and D22). Refuses
+/// links whose rise exceeds 1.27 m or whose minimum running speed exceeds
+/// `JA_RUN_SPEED_MPS` (6.35 m/s), and emits a warning when a jump link needs
+/// more than KOTOR's normal 4.0 m/s running speed.
+fn area_links_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    use collision::jumps::{JA_RUN_SPEED_MPS, KOTOR_RUN_SPEED_MPS, PLAIN_JUMP, min_run_speed_mps};
+    use level_data::area::LinkKind;
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            if !matches!(
+                level_data::LevelPath::of(&rel),
+                Some(Ok(level_data::LevelPath::Area(_)))
+            ) {
+                continue;
+            }
+            let area = level_data::AreaFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            for link in &area.links {
+                let drop = link.kind == LinkKind::Drop;
+                let min_speed =
+                    min_run_speed_mps(link.from, link.to, PLAIN_JUMP, drop).map_err(|why| {
+                        format!("mod {}: {rel}: link {:?}: {why}", manifest.id, link.name)
+                    })?;
+                if link.kind == LinkKind::Jump {
+                    if min_speed > JA_RUN_SPEED_MPS {
+                        return Err(format!(
+                            "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, which exceeds the maximum running speed of {JA_RUN_SPEED_MPS:.2} m/s",
+                            manifest.id, link.name
+                        ));
+                    }
+                    if min_speed > KOTOR_RUN_SPEED_MPS {
+                        warnings.push(format!(
+                            "mod {}: {rel}: jump link {:?} needs at least {min_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
+                            manifest.id, link.name
+                        ));
+                    } else if let Ok(rev_speed) =
+                        min_run_speed_mps(link.to, link.from, PLAIN_JUMP, false)
+                        && rev_speed > KOTOR_RUN_SPEED_MPS
+                        && rev_speed <= JA_RUN_SPEED_MPS
+                    {
+                        warnings.push(format!(
+                            "mod {}: {rel}: jump link {:?} return jump needs at least {rev_speed:.2} m/s, above KOTOR's normal {KOTOR_RUN_SPEED_MPS:.1} m/s running speed",
+                            manifest.id, link.name
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Checks every map recipe (`maps/<module>.toml`) across `mods`:
+/// - Every Jedi Academy room must name a cut (and a room within that cut)
+///   provided by the mod or a required mod.
+/// - Every KOTOR room must name a room model that exists in the stock game
+///   install (skipped cleanly without a warning when no install is present).
+pub(crate) fn maps_and_cuts_checked(
+    game: Game,
+    mods: &[(&ModManifest, &Path)],
+    alone: bool,
+    discovery: &vfs::Discovery,
+    warnings: &mut Vec<String>,
+) -> Result<MapRoomCheck, String> {
+    let mut maps: BTreeMap<String, (String, String, level_data::MapFile)> = BTreeMap::new();
+    let mut cuts_by_level: BTreeMap<String, level_data::CutFile> = BTreeMap::new();
+    let mut has_unfound_required = false;
+
+    for &(manifest, root) in mods {
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Cut(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let cut = level_data::CutFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            cuts_by_level.insert(map_build::ja_files::level_path(&cut.level), cut);
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel)
+            else {
+                continue;
+            };
+            let map = level_data::MapFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            maps.insert(module, (manifest.id.clone(), rel, map));
+        }
+
+        // When checking a single mod that declares required mods, also load
+        // cuts from any required mod sitting beside it on disk.
+        if alone && !manifest.requires_mods.is_empty() {
+            let parent = root.parent();
+            for req_id in &manifest.requires_mods {
+                let found_req = parent.and_then(|dir| find_sibling_mod(dir, req_id));
+                let Some(req_path) = found_req else {
+                    has_unfound_required = true;
+                    continue;
+                };
+                if let Ok(req_source) = record::ModSource::open(&req_path)
+                    && let Ok(req_cuts) = req_source.texts("ja/cuts", ".toml", false)
+                {
+                    for (rel, text) in req_cuts {
+                        if let Some(Ok(level_data::LevelPath::Cut(_))) =
+                            level_data::LevelPath::of(&rel)
+                            && let Ok(cut) = level_data::CutFile::parse(&text)
+                        {
+                            cuts_by_level
+                                .entry(map_build::ja_files::level_path(&cut.level))
+                                .or_insert(cut);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut kotor_rooms: Vec<(String, String, String)> = Vec::new();
+    for (mod_id, rel, map) in maps.values() {
+        for room in &map.rooms {
+            match &room.source {
+                level_data::map::RoomSource::Ja { level, room: name } => {
+                    let norm = map_build::ja_files::level_path(level);
+                    match cuts_by_level.get(&norm) {
+                        Some(cut) => {
+                            let valid_room =
+                                cut.rest == *name || cut.rooms.iter().any(|r| r == name);
+                            if !valid_room {
+                                return Err(format!(
+                                    "mod {mod_id}: {rel}: Jedi Academy room {name:?} is not defined in the cut for `{norm}`"
+                                ));
+                            }
+                        }
+                        None if alone && has_unfound_required => {
+                            warnings.push(format!(
+                                "mod {mod_id}: {rel}: no cut for Jedi Academy level `{norm}` was found in this mod. A required mod must provide it; check the profile to verify"
+                            ));
+                        }
+                        None => {
+                            return Err(format!(
+                                "mod {mod_id}: {rel}: Jedi Academy room {name:?} references `{norm}`, which has no cut file in `ja/cuts/`"
+                            ));
+                        }
+                    }
+                }
+                level_data::map::RoomSource::Kotor { model } => {
+                    kotor_rooms.push((mod_id.clone(), rel.clone(), model.clone()));
+                }
+            }
+        }
+    }
+
+    if kotor_rooms.is_empty() || !matches!(game, Game::Kotor1 | Game::Kotor2) {
+        return Ok(MapRoomCheck {
+            kotor_checked: Some(0),
+            not_checked: "",
+        });
+    }
+    let Some(found) = discovery.get(game) else {
+        return Ok(MapRoomCheck::skipped("no {game} install was found"));
+    };
+    let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
+    let stock = map_build::StockKotorSource::new(game, &index, TextureQuality::High);
+    for (mod_id, rel, model) in &kotor_rooms {
+        if !stock.has_room(model)? {
+            return Err(format!(
+                "mod {mod_id}: {rel}: KOTOR room model `{model}` was not found in the stock {} install",
+                game.key()
+            ));
+        }
+    }
+    Ok(MapRoomCheck {
+        kotor_checked: Some(kotor_rooms.len()),
+        not_checked: "",
+    })
+}
+
+/// Finds a sibling required mod in `dir` by folder name, exact `{req_id}.kjkmod`,
+/// or a versioned `{req_id}-*.kjkmod` archive produced by `kjk mod pack`.
+fn find_sibling_mod(dir: &Path, req_id: &str) -> Option<PathBuf> {
+    let folder = dir.join(req_id);
+    if folder.is_dir() {
+        return Some(folder);
+    }
+    let packed = dir.join(format!("{req_id}.kjkmod"));
+    if packed.is_file() {
+        return Some(packed);
+    }
+    let prefix = format!("{req_id}-");
+    let mut candidates: Vec<PathBuf> = fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&prefix) && name.ends_with(".kjkmod"))
+        })
+        .collect();
+    candidates.sort();
+    for path in &candidates {
+        if let Ok(source) = record::ModSource::open(path)
+            && let Ok(bytes) = source.read_file("mod.toml", 64 * 1024)
+            && let Ok(text) = std::str::from_utf8(&bytes)
+            && let Ok(manifest) = record::ModManifest::from_toml(text)
+            && manifest.id == req_id
+        {
+            return Some(path.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
+/// Checks Jedi Academy prop models, ambient effects, cut `.bsp` digests and
+/// map sky boxes referenced in `mods` against an installed Jedi Academy copy
+/// (decision D25). When no Jedi Academy install is found, returns
+/// [`JaCheck::skipped`] without adding a warning so `kjk mod check --strict`
+/// still passes.
+pub(crate) fn ja_assets_checked(
+    mods: &[(&ModManifest, &Path)],
+    discovery: &vfs::Discovery,
+) -> Result<JaCheck, String> {
+    let mut needs_ja = false;
+    let mut refs: Vec<(String, String, String)> = Vec::new();
+    let mut cuts: BTreeMap<String, (String, String, level_data::CutFile)> = BTreeMap::new();
+    let mut skies: BTreeMap<String, Option<(String, String, String, String)>> = BTreeMap::new();
+    for &(manifest, root) in mods {
+        if manifest.capabilities.ja_assets {
+            needs_ja = true;
+        }
+        let source = record::ModSource::open(root)?;
+        for (rel, text) in source.texts("areas", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Area(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let area = level_data::AreaFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            for prop in &area.props {
+                if prop.source == level_data::area::Source::Ja {
+                    needs_ja = true;
+                    refs.push((
+                        manifest.id.clone(),
+                        rel.clone(),
+                        fmt_ja::game_path(&prop.model),
+                    ));
+                }
+            }
+            for effect in &area.effects {
+                needs_ja = true;
+                refs.push((
+                    manifest.id.clone(),
+                    rel.clone(),
+                    format!("effects/{}.efx", effect.played_name()),
+                ));
+            }
+        }
+        for (rel, text) in source.texts("ja/cuts", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Cut(_))) = level_data::LevelPath::of(&rel) else {
+                continue;
+            };
+            let cut = level_data::CutFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            needs_ja = true;
+            cuts.insert(
+                map_build::ja_files::level_path(&cut.level),
+                (manifest.id.clone(), rel, cut),
+            );
+        }
+        for (rel, text) in source.texts("maps", ".toml", false)? {
+            let Some(Ok(level_data::LevelPath::Map(module))) = level_data::LevelPath::of(&rel)
+            else {
+                continue;
+            };
+            let map = level_data::MapFile::parse(&text)
+                .map_err(|err| format!("mod {}: {rel}: {err}", manifest.id))?;
+            if map
+                .rooms
+                .iter()
+                .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }))
+            {
+                needs_ja = true;
+            }
+            let entry = map.ja_sky.map(|farbox| {
+                needs_ja = true;
+                (manifest.id.clone(), rel, map.module, farbox)
+            });
+            skies.insert(module, entry);
+        }
+    }
+    if !needs_ja {
+        return Ok(JaCheck {
+            checked: Some(0),
+            not_checked: "",
+        });
+    }
+    let Some(found) = discovery.get(Game::JediAcademy) else {
+        return Ok(JaCheck::skipped("no Jedi Academy install was found"));
+    };
+    let index = DirIndex::of_install(found).map_err(|err| err.to_string())?;
+    let stack = vfs::ja::JaStack::open(&index);
+    let base = stack.base();
+    for (mod_id, rel, asset) in &refs {
+        if !base.contains_key(asset.as_str()) {
+            return Err(format!(
+                "mod {mod_id}: {rel}: Jedi Academy asset `{asset}` was not found in the Jedi Academy install"
+            ));
+        }
+    }
+    let files = map_build::ja_files::Files::with_store(&stack, None);
+    for (mod_id, rel, cut) in cuts.values() {
+        map_build::check_ja_cut_digest(&files, cut)
+            .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+    }
+    let mut sky_count = 0usize;
+    for (mod_id, rel, module, farbox) in skies.values().flatten() {
+        map_build::ja::build_sky(&files, module, farbox)
+            .map_err(|err| format!("mod {mod_id}: {rel}: {err}"))?;
+        sky_count += 1;
+    }
+    Ok(JaCheck {
+        checked: Some(refs.len() + cuts.len() + sky_count),
+        not_checked: "",
+    })
 }
 
 /// Compiles the scripts of the solved mods `mods` against the clean install
@@ -1451,6 +2456,245 @@ fn sanitize_mod_id(raw: &str) -> String {
     } else {
         trimmed
     }
+}
+
+/// Benchmarks unmodded sim step/rewind latency and (when `path` is given) the
+/// `[wasm]` and `[view_wasm]` modules of a mod folder or `mod.toml`.
+#[cfg(feature = "probes")]
+pub fn exec_bench(
+    path: Option<&Path>,
+    ticks: u64,
+    runs: usize,
+    rewind: u64,
+    actors: u32,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let actors = actors.max(4);
+    let ticks = ticks.max(1);
+    let runs = runs.max(1);
+    let rewind = rewind.min(ticks);
+
+    let bench_err = |msg: &str| {
+        let out = match format {
+            OutputFormat::Json => json!({
+                "schema_version": 1,
+                "status": "error",
+                "error": msg,
+            })
+            .to_string(),
+            OutputFormat::Text => msg.to_string(),
+        };
+        (ExitCode::from(2), out)
+    };
+
+    let mut mod_id: Option<String> = None;
+    let mut mod_hooks: Option<session::mod_hooks::ProfileMods> = None;
+    let mut view_stats: Option<session::mod_hooks::ViewBenchStats> = None;
+    let mut rules = RuleBook::default();
+
+    if let Some(raw_path) = path {
+        let (mod_dir, manifest_path) = if raw_path.is_dir() {
+            (raw_path.to_path_buf(), raw_path.join("mod.toml"))
+        } else {
+            let dir = raw_path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            (dir, raw_path.to_path_buf())
+        };
+        let manifest_text = match fs::read_to_string(&manifest_path) {
+            Ok(text) => text,
+            Err(err) => {
+                return bench_err(&format!("reading {}: {err}", manifest_path.display()));
+            }
+        };
+        let manifest = match ModManifest::from_toml(&manifest_text) {
+            Ok(m) => m,
+            Err(err) => {
+                return bench_err(&format!("parsing {}: {err}", manifest_path.display()));
+            }
+        };
+        if let Err(err) = validate_mod_rules(&mod_dir, &manifest.id, &mut rules) {
+            return bench_err(&format!("loading rules for {}: {err}", manifest.id));
+        }
+
+        if let Some(wasm_section) = &manifest.wasm {
+            let bytes = match record::read_wasm_module(&manifest.id, &mod_dir, wasm_section) {
+                Ok(b) => b,
+                Err(err) => return bench_err(&err),
+            };
+            let digest = *blake3::hash(&bytes).as_bytes();
+            let wasm_mod = session::mod_hooks::WasmMod {
+                id: manifest.id.clone(),
+                load_index: 0,
+                module: mod_dir.join(&wasm_section.module),
+                section: wasm_section.clone(),
+                digest,
+                bytes: bytes.into(),
+            };
+            let solved = vec![record::SolvedMod {
+                manifest: manifest.clone(),
+                root: mod_dir.clone(),
+                profile_index: Some(0),
+            }];
+            let inputs = match session::mod_hooks::resolve_inputs(&solved) {
+                Ok(i) => i,
+                Err(err) => return bench_err(&err),
+            };
+            let components = match session::mod_hooks::resolve_components(&solved) {
+                Ok(c) => c,
+                Err(err) => return bench_err(&err),
+            };
+            let no_rows = |_: &str, _: &str| None;
+            let compiled = match session::mod_hooks::hooks_of_full(
+                &rules,
+                &[wasm_mod],
+                &no_rows,
+                digest,
+                &inputs,
+                &components,
+            ) {
+                Ok(p) => p,
+                Err(err) => return bench_err(&err),
+            };
+            mod_hooks = Some(compiled);
+        }
+
+        if let Some(view_section) = &manifest.view_wasm {
+            let bytes = match record::read_view_wasm_module(&manifest.id, &mod_dir, view_section) {
+                Ok(b) => b,
+                Err(err) => return bench_err(&err),
+            };
+            let frames = (ticks as usize).clamp(30, 240);
+            match session::mod_hooks::bench_view_module(&manifest.id, &bytes, frames) {
+                Ok(stats) => view_stats = Some(stats),
+                Err(err) => return bench_err(&err),
+            }
+        }
+
+        mod_id = Some(manifest.id);
+    }
+
+    let (level, start) = sim::timing::crowd(actors, false, 0);
+    let rules_arc = std::sync::Arc::new(rules);
+    let make_world = || {
+        sim::SimWorld::from_snapshot_with_rules(
+            &start,
+            level.clone(),
+            std::sync::Arc::clone(&rules_arc),
+        )
+        .expect("bench world")
+    };
+    let no_input = |_tick: u64| sim::TickInput::default();
+    let scene = sim::timing::Scene {
+        level: &level,
+        start: &start,
+        world: &make_world,
+        rate: sim::TickRate::default(),
+        input: sim::timing::Input::ByTick(&no_input),
+        ticks,
+        rewind,
+    };
+
+    let baseline_hooks = || sim::hooks::Hooks::default();
+    let modded_hooks = || {
+        mod_hooks
+            .as_ref()
+            .map(sim::hooks::ModHooks::hooks)
+            .unwrap_or_else(sim::hooks::Hooks::default)
+    };
+    let mut cases = vec![sim::timing::Case {
+        name: "baseline",
+        hooks: &baseline_hooks,
+    }];
+    let mod_case_label = mod_id.clone().unwrap_or_else(|| "mod".to_string());
+    if mod_hooks.is_some() {
+        cases.push(sim::timing::Case {
+            name: &mod_case_label,
+            hooks: &modded_hooks,
+        });
+    }
+    let timed = sim::timing::time(&scene, &cases, runs);
+
+    let mut sections = serde_json::Map::new();
+    let sim_cases: Vec<serde_json::Value> = timed
+        .iter()
+        .map(|row| {
+            json!({
+                "name": row.name,
+                "step_median_us": row.step_us,
+                "rewind_median_us": row.rewind_us,
+                "end_hash": format!("{:?}", row.end),
+            })
+        })
+        .collect();
+    sections.insert(
+        "sim".to_string(),
+        json!({
+            "actors": actors,
+            "ticks": ticks,
+            "runs": runs,
+            "rewind_ticks": rewind,
+            "cases": sim_cases,
+        }),
+    );
+    if let Some(vs) = &view_stats {
+        sections.insert(
+            "view".to_string(),
+            json!({
+                "frames": vs.frames,
+                "p50_us": vs.p50_us,
+                "p95_us": vs.p95_us,
+                "avg_fuel": vs.avg_fuel,
+            }),
+        );
+    }
+
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "ok",
+            "mod_id": mod_id,
+            "sections": sections,
+        })
+        .to_string(),
+        OutputFormat::Text => {
+            let mut text = String::new();
+            text.push_str(&sim::timing::header(rewind));
+            text.push_str(&sim::timing::rows(actors as usize, &timed));
+            if let Some(vs) = &view_stats {
+                text.push_str(&format!(
+                    "\nview_wasm ({} frames): p50={:.1} us  p95={:.1} us  avg_fuel={:.0}\n",
+                    vs.frames, vs.p50_us, vs.p95_us, vs.avg_fuel
+                ));
+            }
+            text
+        }
+    };
+    (ExitCode::SUCCESS, out)
+}
+
+/// Fallback when built without the `probes` feature (`sim::timing` is absent).
+#[cfg(not(feature = "probes"))]
+pub fn exec_bench(
+    _path: Option<&Path>,
+    _ticks: u64,
+    _runs: usize,
+    _rewind: u64,
+    _actors: u32,
+    format: OutputFormat,
+) -> (ExitCode, String) {
+    let msg = "kjk mod bench requires a build with the `probes` feature enabled";
+    let out = match format {
+        OutputFormat::Json => json!({
+            "schema_version": 1,
+            "status": "error",
+            "error": msg,
+        })
+        .to_string(),
+        OutputFormat::Text => msg.to_string(),
+    };
+    (ExitCode::from(2), out)
 }
 
 /// Parses `kjk mod ...` CLI arguments (used by `approved_tests` to verify flag aliases).

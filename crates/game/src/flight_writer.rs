@@ -96,7 +96,8 @@ impl Flight {
     /// before the last removed.
     pub(crate) fn start(&mut self, start: &Snapshot, level: &LevelId, script: &ScriptVmState) {
         self.segment += 1;
-        let (writer, bytes) = FlightWriter::new(self.hz, start, level, script, env!("KJK_GIT_SHA"));
+        let (writer, bytes) =
+            FlightWriter::new(self.hz, start, level, script, crate::build_stamp().git_sha);
         self.writer = Some(writer);
         self.send(Message::Segment(
             segment_path(&self.folder, self.segment),

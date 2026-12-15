@@ -10,9 +10,9 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
 ## Hard Rules
 
 1. **Never modify files inside a game's base install folder.** All mods live in isolated directories and are mounted via a `profiles/<name>.toml` file.
-2. **Always target `engine_api = "0.1"` (`tier = 1`)** in `mod.toml`.
+2. **Use `engine_api = "0.1"` (`tier = 1`) for rules/records mods, or `engine_api = "0.4"` for level/lighting mods** (`areas/`, `lighting/`, `bakes/`, `maps/`, `ja/`).
 3. **Never write raw post-mod numeric 2DA row IDs** when referencing modded powers, feats, or appearance rows — use `{ ref_row = "<table>:<label>" }` so post-merge indices resolve automatically.
-4. **Keep `[[records]]` TOML valid:** nested field tables under array entries MUST be named `[records.fields]` (not `[fields]`). Never use invalid syntax like `+add(...)`.
+4. **Keep `[[records]]` TOML valid:** nested field tables under array entries MUST be named `[records.fields]` (not `[fields]`). Never use invalid syntax like `+add(...)`. For `global.jrl`, `Categories` entries are keyed by `Tag` (case-insensitive) and inline quest text is encoded in Windows-1252.
 5. **Scope per-module GFF edits:** use `<game>:mod/<module>/<kind>/<resref>` for module templates (like `g_i_datapad002`), reserving `<game>:override/<kind>/<resref>` for shared override templates.
 6. **Keep `rules/*.toml` at the top level of `rules/`:** subfolders inside `rules/` are ignored at runtime; `records/*.rec.toml` may use subfolders.
 7. **Target KOTOR (`k1` or `tsl`) for records and TSLPatcher:** Jedi Academy (`ja`) supports `rules/*.toml` overlays only (`--template tier1-rules`).
@@ -23,7 +23,7 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
    ```sh
    kjk mod new ./mods/my_mod --template tier1-hybrid --game k1
    ```
-   Choose `tier1-rules` (mechanics/balance only; `k1`, `tsl`, or `ja`), `tier1-records` (2DA/GFF edits only; `k1`/`tsl`), or `tier1-hybrid` (both; `k1`/`tsl`).
+   Choose `tier1-rules` (mechanics/balance only; `k1`, `tsl`, or `ja`), `tier1-records` (2DA/GFF edits only; `k1`/`tsl`), `tier1-hybrid` (both; `k1`/`tsl`), or `studio` (`engine_api = "0.4"` level and lighting files; `k1`/`tsl`).
 
 2. **Author `mod.toml`, `rules/*.toml`, and `records/*.rec.toml`:**
    - Declare hard dependencies in `[requires].mods` / `[order].after` and cycle-safe soft ordering hints in `[order].optional_after`.
@@ -33,7 +33,8 @@ Follow this workflow whenever creating or debugging a Tier-1 `kjk` mod.
      - `{ ref_row = "spells:my_spell" }` for post-merge row references.
      - `{ add = [...], remove = [...] }` for GFF list mutations (not valid on 2DA columns).
      - `{ clear = true }` to blank a 2DA cell (`****`) or remove a GFF field.
-   - Note that `[capabilities]` flags are informational metadata for `kjk mod check` warnings; they do not enable/disable runtime behavior.
+   - Note that `rules`, `records`, `assets`, `powers`, and `styles` under `[capabilities]` are informational metadata for `kjk mod check` warnings, whereas the `engine_api = "0.4"` level capabilities (`areas`, `lighting`, `maps`, `ja_assets`) are enforced by both `kjk mod check` and the game.
+   - Pass `--profile <file>` and `--bake <folder>` as global flags on `kjk` before or after any subcommand. Without Jedi Academy installed, `kjk mod check --strict` skips Jedi Academy asset checks and lists them in `skipped_checks` without failing, while the game refuses to load a profile with `ja_assets` at runtime.
 
 3. **Validate the Mod Offline:**
    ```sh

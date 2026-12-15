@@ -139,6 +139,11 @@ pub struct CharacterView {
     /// The name of the stance set it stands in, or the one it waits for;
     /// none while it stands in no set.
     pub stance: Option<String>,
+    /// The AI style a companion fights in while no player controls it
+    /// (the scripts' `NPC_AISTYLE_*` number, the character page's AI
+    /// Style). None for a player's own character, and for a companion this
+    /// player may not set.
+    pub ai_style: Option<u8>,
     /// Its class (`classes.2da` row) when its template says (a
     /// companion's); the level-up screen's class.
     pub class_row: Option<u8>,
@@ -445,8 +450,9 @@ pub struct WorkbenchView {
 
 /// An item the workbench may make: its table's row, the item, its tab
 /// (the table's `group`: armour, ranged, melee, lightsaber, other), its
-/// price, whether the maker's skill reaches it, the skill and the maker's
-/// total in it ("Repair: 5"), how many the party carries.
+/// price, whether the maker's skill reaches it, the skill with both the
+/// maker's rank and the required rank ("Repair: 5 / 12"), how many the party
+/// carries.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RecipeView {
@@ -556,8 +562,12 @@ pub struct UpgradeItem {
     pub kind: UpgradeKind,
     pub slots: Vec<UpgradeSlot>,
     /// The parts of its description, from which the bench writes it again
-    /// with the visit's changes.
+    /// with the visit's changes. Its requirements are the item's own,
+    /// without those of the upgrades in its slots.
     pub text: ItemText,
+    /// The headings of requirements in the order this game lists them
+    /// (`assets::with_fitted_requirements`).
+    pub headings: Vec<Vec<u8>>,
 }
 
 /// An item's description in parts, as KOTOR 2's upgrade bench writes it
@@ -615,8 +625,18 @@ impl ItemText {
         more: impl Iterator<Item = &'a [u8]>,
         added: &[crate::assets::Edge],
     ) -> Vec<u8> {
-        let mut out: Vec<u8> = self
-            .requirements
+        self.written_under(&self.requirements, fitted, more, added)
+    }
+
+    /// The same, with `requirements` listed in place of its own.
+    pub fn written_under<'a>(
+        &'a self,
+        requirements: &[crate::assets::Requirements],
+        fitted: u32,
+        more: impl Iterator<Item = &'a [u8]>,
+        added: &[crate::assets::Edge],
+    ) -> Vec<u8> {
+        let mut out: Vec<u8> = requirements
             .iter()
             .flat_map(|requirements| requirements.written(fitted))
             .collect();
@@ -681,6 +701,9 @@ pub struct UpgradePart {
     /// threat of the weapon it is fitted to.
     pub edges: Vec<crate::assets::Edge>,
     pub row: Option<u8>,
+    /// What a character needs to use the item it is fitted to, besides the
+    /// item's own requirements (KOTOR 2's upgrade items).
+    pub requirements: Vec<crate::assets::Requirements>,
 }
 
 /// An upgrade the party carries that a slot lists: its object id, how it
@@ -886,6 +909,9 @@ pub struct HudView {
     pub lit: Vec<CodeWords>,
     /// The character is in stealth mode (KOTOR's stealth toggle lit).
     pub stealth: bool,
+    /// Whether the active character can enter stealth mode (carries a stealth
+    /// field generator or Force Camouflage and has Stealth skill ranks).
+    pub can_stealth: bool,
     /// The party is in solo mode (KOTOR's solo toggle lit): the companions
     /// stand where they are.
     pub solo: bool,
@@ -907,6 +933,11 @@ pub struct HudView {
     /// feat attacks: the icon of the feat attack in use (none while it uses
     /// none) and the next-feat key (`screens::hud::FEAT`).
     pub feat: Option<BarSlot>,
+    /// Real carried-item / known-power personal action bar slots (`0..6`) when
+    /// a switchable classic combat mode is active (0: Self Force Powers,
+    /// 1: Medpacs/Repair, 2: Stims, 3: Shields/Antidotes, 4: Grenades/Mines,
+    /// 5: TSL Forms). Empty outside live classic gameplay.
+    pub classic_bar: Vec<BarSlot>,
 }
 
 impl HudView {
@@ -987,11 +1018,25 @@ pub struct TargetView {
     /// Where the target's menu point is on the screen (`TargetPoint`), for
     /// KOTOR 2's target block that floats over it (`screens::hud::floated`).
     pub point: Option<TargetPoint>,
+    /// Where the middle of the target is on the screen and how large it
+    /// looks there (`TargetReticle`), for the reticle drawn round it
+    /// (`screens::hud::interaction_reticle`).
+    pub reticle: Option<TargetReticle>,
+    /// The way from the middle of the screen to the target while it is off
+    /// the screen (`TargetArrow`), for the small arrow near the side of the
+    /// screen that points to it (`screens::hud::offscreen_arrow`). The game
+    /// fills it only while the Reticle Settings page shows the arrow for
+    /// this kind of target.
+    pub arrow: Option<TargetArrow>,
     /// The pad's buttons that move the chosen action back and on, as two
     /// textures (`icons::pad_texture`). The game fills them only while a pad
     /// plays and the target offers more than one action, and the block
     /// draws them beside its slots (`screens::hud::cycle_badges`).
     pub cycle: Option<[String; 2]>,
+    /// True while Classic KOTOR's 3-column hostile-creature combat menu is
+    /// active for this target (so hostile mines/placeables still route clicks
+    /// through `Click::TargetAction` for Disable/Recover/Bash).
+    pub classic_columns: bool,
 }
 
 /// A target's menu point on the screen, as KOTOR 2 finds it: 1.75 metres
@@ -1006,12 +1051,76 @@ pub struct TargetPoint {
     pub behind: bool,
 }
 
+/// The target as the reticle round it sees it on the screen. `at` is the
+/// middle of the target's pick volume, in shares of the window across and
+/// down. `tall` is how high the volume's width looks at that distance, as a
+/// share of the window's height. The game leaves the reticle out while the
+/// middle is behind the camera.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetReticle {
+    pub at: [f32; 2],
+    pub tall: f32,
+    /// How the reticle is drawn. A target that is not hostile always takes
+    /// `ReticleStyle::Vanilla`. A hostile one takes the Reticle option
+    /// "Enemy reticle style" (`draw::ENEMY_RETICLE_STYLE`).
+    pub style: ReticleStyle,
+    /// How far the Dot style's ring has swollen just after the lock went to
+    /// another enemy, from 0 (its usual size) to 1 (`game::lock_on`).
+    pub pulse: f32,
+    /// How far the reticle has faded out, from 0 (drawn in full) to 1 (not
+    /// drawn): an enemy's Vanilla reticle fades in and out as the target
+    /// glow does (`game::target_view::project`).
+    pub faded: f32,
+    /// The reticle is on the enemy locked onto (`game::lock_on`). The Dot
+    /// style is drawn in the interface colour then, and in the HUD's enemy
+    /// red on an enemy looked at without the lock.
+    pub locked: bool,
+    /// The target is not an enemy: its Dot (the non-enemy reticle style
+    /// "Dot") is drawn white.
+    #[serde(default)]
+    pub friendly: bool,
+}
+
+/// How the interaction reticle round a hostile target is drawn
+/// (`screens::hud::interaction_reticle`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReticleStyle {
+    /// The games' own combat reticle: four red arrows pointing in.
+    #[default]
+    Vanilla,
+    /// A thin white glow round the enemy's outline. Its look is merged from
+    /// another branch. Until then it is drawn as `Vanilla`.
+    Glow,
+    /// The crosshair's dot, in its size and colour, on the target's chest,
+    /// with a thin white glow round the dot alone.
+    Dot,
+}
+
+/// The way to a target that is off the screen, as the off-screen arrow
+/// points (`screens::hud::offscreen_arrow`). `toward` is a unit vector on
+/// the screen, x to the right and y down, measured in pixels so that the
+/// window's shape is already allowed for. A target behind the camera points
+/// to the side it is on, not through the middle of the screen.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TargetArrow {
+    pub toward: [f32; 2],
+}
+
 /// One thing that may be done to a target: its icon and its words.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct TargetAction {
     pub icon: String,
     pub label: Vec<u8>,
+    /// True when this target column has multiple cycleable entries (combat
+    /// feats, Force powers, grenades) so `BTN_TARGETUP#`/`BTN_TARGETDOWN#`
+    /// should show in classic combat mode.
+    pub cycle: bool,
+    /// How many of the item the party carries, shown over the icon, as
+    /// KOTOR shows a grenade's stack in a hostile's third column.
+    pub count: Option<u16>,
 }
 
 /// A computer's conversation (its DLG's `ConversationType` 1) as its
@@ -1070,6 +1179,35 @@ pub struct SaveView {
     /// A console command changed the game before this save
     /// (`saves::Meta::cheats`).
     pub cheats: bool,
+    /// The character it is of, as the save screens group the saves
+    /// (`saves::character_key`). None for a save that recorded no
+    /// character: those are grouped together. In play, `here` holds the
+    /// character played.
+    pub character: Option<String>,
+    /// The character's name, shown over the save's picture.
+    pub pc: String,
+    /// The player bookmarked it (`saves::Meta::bookmarked`).
+    pub bookmarked: bool,
+    /// The portraits of the party members when it was saved, the leader's
+    /// first (`saves::Meta::party`). Empty for a save made before saves
+    /// recorded their party.
+    pub party: Vec<String>,
+    /// How long the game had been played when it was saved, in seconds
+    /// (`saves::Meta::played`). None for a save made before saves recorded
+    /// it.
+    pub played: Option<u64>,
+    /// The texture of its screenshot (`assets::SHOT_PREFIX`), taken as it
+    /// was saved. None for an autosave, and for a save made before saves
+    /// kept screenshots: those show their area's loading picture.
+    pub shot: Option<String>,
+    /// The save's raw name from `meta.json` before display prefixes or
+    /// suffixes (such as `"Autosave: "` or `" (damaged)"`). Used when
+    /// renaming so prefixes are not duplicated on reload.
+    #[serde(default)]
+    pub raw_name: Option<String>,
+    /// Whether the save failed integrity verification and cannot be loaded.
+    #[serde(default)]
+    pub damaged: bool,
 }
 
 /// One screen module of the UI catalogue as its list shows it: its status
@@ -1159,8 +1297,10 @@ pub struct LobbyView {
     pub companions: Vec<LobbyCompanionView>,
     /// The three player slots, the host's first.
     pub slots: [Option<LobbySlotView>; 3],
-    /// Where friends join ("192.168.1.20 : 7777"), shown to the host.
+    /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
+    /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.
+    pub join_code: Option<String>,
     /// Steam is running, so Invite Friends is offered.
     pub steam: bool,
 }
@@ -1426,6 +1566,34 @@ pub struct DialogView {
     pub leave: Option<bool>,
     /// The key that leaves, as the row names it.
     pub leave_key: Vec<u8>,
+    /// The speaker's display name (UTF-8), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
+    /// Parsed leading `[Tag]` (e.g. `"Persuade"`, `"Dark Side"`) for each
+    /// reply in `replies`. Empty in older captures (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_tags: Vec<Option<String>>,
+    /// Clean reply body text (stripped of leading `"N. "` and `[Tag]`) for
+    /// each reply in `replies`. Empty in older captures (`serde(default)`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_bodies: Vec<String>,
+}
+
+/// Strips a leading `[Tag]` prefix (such as `[Persuade]`, `[Awareness]`,
+/// `[Dark Side]`, `[Light Side]`, `[Force Persuade]`) from a dialogue reply,
+/// returning `(Some(tag), clean_body)` or `(None, trimmed_input)`.
+pub fn parse_reply_tag(text: &str) -> (Option<String>, String) {
+    let trimmed = text.trim();
+    if let Some(rest) = trimmed.strip_prefix('[')
+        && let Some(end) = rest.find(']')
+    {
+        let tag = rest[..end].trim();
+        if !tag.is_empty() && tag.len() <= 32 {
+            let body = rest[end + 1..].trim_start();
+            return (Some(tag.to_string()), body.to_string());
+        }
+    }
+    (None, trimmed.to_string())
 }
 
 /// The requests to join a guest's conversation (R5) as the host's card
@@ -1451,6 +1619,10 @@ pub struct CallsView {
     /// The line over everything: "Paused by player 2", or the ready check's
     /// prompt; none for neither.
     pub banner: Option<String>,
+    /// Whether the line only says "Paused". This is the line of a break in a
+    /// game with one player. A switchable combat mode that says why the game
+    /// paused shows its own words in its place (`screens::hud::calls_shown`).
+    pub only_paused: bool,
     /// What the in-game menu's break button does.
     pub button: BreakButton,
 }
@@ -1599,6 +1771,88 @@ pub struct AreaHas {
 /// `ViewModel::session_rules` holds it (`SaberRules::name`).
 pub const DUEL_RULES: &str = "advanced";
 
+/// What the Combat Mode options page offers (`screens::combat_options`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CombatOptionsView {
+    /// Jedi Academy's files are not mounted. The Jedi Academy and Advanced
+    /// combat modes are greyed, and the first mod mode is the default.
+    pub ja_missing: bool,
+    /// Real-time combat (`combat-action`) is not compiled into this build, so
+    /// Jedi Academy and Advanced are omitted from the combat mode choices.
+    pub action_combat_missing: bool,
+    /// A non-switchable combat mode is permanently active and no switchable
+    /// mode is available, so the Options page hides the Combat Mode row.
+    pub combat_mode_fixed: bool,
+    /// Each switchable `[sim]` mode of the active profile, in load order.
+    pub modes: Vec<CombatModeView>,
+    /// The `[settings.<key>]` options of each mod that declares any.
+    pub mod_settings: Vec<ModSettingsView>,
+}
+
+impl CombatOptionsView {
+    /// True when there is nothing to show beyond the built-in rows, so
+    /// captures without mods stay as they were.
+    pub fn is_empty(&self) -> bool {
+        *self == CombatOptionsView::default()
+    }
+}
+
+/// One switchable `[sim]` mode.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CombatModeView {
+    pub mod_id: String,
+    /// The mod's `[sim].mode_title`, or its id when it has none.
+    pub title: String,
+}
+
+/// One mod's `[settings.<key>]` options.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModSettingsView {
+    pub mod_id: String,
+    /// The mod's name as the page shows it above its options.
+    pub title: String,
+    pub settings: Vec<ModSettingView>,
+}
+
+/// One `[settings.<key>]` option of a mod.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModSettingView {
+    pub key: String,
+    pub title: String,
+    pub help: String,
+    pub kind: ModSettingKind,
+}
+
+/// The values a mod option takes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ModSettingKind {
+    /// On or off.
+    Bool { default: bool },
+    /// One of a list of values, each with its words.
+    Enum {
+        values: Vec<(String, String)>,
+        default: String,
+    },
+    /// A whole number from `min` to `max` in steps of `step`.
+    Int {
+        min: i64,
+        max: i64,
+        step: i64,
+        default: i64,
+    },
+    /// A decimal number stepped by `step`.
+    Float { default: f32, step: f32 },
+    /// A text value (shown read-only in the options list).
+    Text { default: String },
+}
+
+impl Default for ModSettingKind {
+    fn default() -> Self {
+        ModSettingKind::Bool { default: false }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ViewModel {
@@ -1656,6 +1910,10 @@ pub struct ViewModel {
     /// Shadows at Ultra is offered: the graphics card can trace rays
     /// (`display.shadows`).
     pub ultra_shadows: bool,
+    /// Volumetrics at Ultra is offered: the graphics card can trace rays,
+    /// and the area has a fog grid from its look file, which is the only
+    /// thing Ultra draws differently (`display.volumetrics`).
+    pub ultra_volumetrics: bool,
     /// Lighting at Enhanced Lightmaps is offered: a lighting download is
     /// installed for the game being played (`display.lighting`).
     pub baked_lighting: bool,
@@ -1688,6 +1946,10 @@ pub struct ViewModel {
     pub catalogue: Vec<CatalogueScreen>,
     /// A new game's row: the module it starts in and that area's name.
     pub new_game: SaveView,
+    /// The screenshot taken as the screens opened in play, as a texture
+    /// (`assets::PICTURE_PREFIX`): what a save made now keeps. None while
+    /// no screen is open, or when none was taken.
+    pub shot_now: Option<String>,
     /// The campaigns a new game may begin: the games installed, K1's first
     /// (both: the menu asks which, `screens::campaign`).
     #[serde(with = "games")]
@@ -1717,17 +1979,27 @@ pub struct ViewModel {
     pub camera_feed: bool,
     /// What the player looks at, for the HUD's target block.
     pub target: Option<TargetView>,
+    /// The reticle of the enemy targeted before, fading out where it last
+    /// stood (`TargetReticle::faded`), while the new target's fades in or
+    /// there is no target: an enemy's Vanilla reticle, as the target glow
+    /// fades (`game::target_view::ReticleFade`).
+    pub reticle_fading: Option<TargetReticle>,
     /// The area the door or exit the player faces leads to, as the
     /// game names it (`screens::transition`).
     pub transition: Option<Vec<u8>>,
     /// The crosshair shows (the game in play, its camera behind).
     pub crosshair: bool,
+    /// The crosshair is hidden: the Reticle page's option for what the
+    /// character uses is off (`draw::RETICLES`). A blaster's reticle is
+    /// hidden with it. A landed shot's mark and the targeted blocks' arcs
+    /// show as ever.
+    pub dot_hidden: bool,
     /// With a blaster in hand, the crosshair is its reticle in place of
     /// the dot (`screens::hud::reticle`).
     pub reticle: Option<ReticleView>,
-    /// The player's character has a melee weapon readied: a lightsaber, a
-    /// sword, a stun baton or bare fists. The crosshair's dot is not drawn
-    /// then.
+    /// The player's character has a melee weapon readied (a lightsaber, a
+    /// sword, a stun baton or bare fists) and the Reticle page's "Reticle
+    /// using melee" is off. The crosshair's dot is not drawn then.
     pub melee_out: bool,
     /// The mark a landed own blaster shot flashes about the crosshair, and
     /// how long ago it came (ms; `screens::hud::hitmarker`).
@@ -1786,9 +2058,32 @@ pub struct ViewModel {
     /// (`screens::message::Pages`): a tutorial window's
     /// (`ShowTutorialWindow`), a datapad's words (`DisplayDatapad`).
     pub pages: Vec<Vec<u8>>,
+    /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
+    #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
+    pub bus: crate::bus::UiDataBus,
+    /// The combat modes and mod settings the Combat Mode options page
+    /// offers (`screens::combat_options`).
+    #[serde(default, skip_serializing_if = "CombatOptionsView::is_empty")]
+    pub combat: CombatOptionsView,
     /// The pages are a datapad's words (`DisplayDatapad`): they show in
     /// KOTOR 2's datapad box, not its message box.
     pub pages_datapad: bool,
+    /// Projected 3D world-space markers emitted by `[view_wasm]` mods
+    /// (View ABI v2, projected in `PostUpdate` before `ui_view::Floated`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub world_markers: Vec<WorldMarkerView>,
+}
+
+/// One projected screen-space marker emitted by a `[view_wasm]` mod.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WorldMarkerView {
+    pub id: u32,
+    /// Normalized screen coordinates `[x, y]` in `0..1` (top-left origin).
+    pub screen: [f32; 2],
+    pub color: [f32; 4],
+    pub size_px: f32,
+    /// Visual style (`0` = reticle, `1` = diamond, `2` = corner brackets).
+    pub style: u32,
 }
 
 /// A blaster's crosshair as play shows it: the gun's shape, the spread the

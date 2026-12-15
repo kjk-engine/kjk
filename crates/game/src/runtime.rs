@@ -14,7 +14,7 @@ use bevy::app::ScheduleRunnerPlugin;
 use bevy::log::{BoxedLayer, LogPlugin, tracing_subscriber};
 use bevy::prelude::*;
 use bevy::render::renderer::RenderAdapterInfo;
-use bevy::window::ExitCondition;
+use bevy::window::{ExitCondition, WindowMode};
 use bevy::winit::WinitPlugin;
 use console::{CaptureTarget, Command, ConsolePlugin, DumpFacts, RunFolder};
 use ui::assets::GuiAssets;
@@ -34,7 +34,35 @@ pub struct RunOptions {
     /// to the manifest when the run ends.
     pub games: Box<dyn FnOnce() -> serde_json::Value + Send>,
     pub scene: Scene,
+    /// What a program built on the game adds to its app (the level editor's
+    /// plugins, `crates/level_editor`), after the game's own.
+    pub plugins: Option<AddPlugins>,
+    /// The program decides what a request to close the window does (the
+    /// level editor asks first about changes not saved); without it the
+    /// window closes.
+    pub asks_before_closing: bool,
+    /// The run opens a mixer even when its scene has no thunder to play.
+    /// The level editor plays a level's music, its ambient sound and its
+    /// sound objects through it, for its user to hear them.
+    pub sound: bool,
+    /// The title of a window opened by a tool, such as kjk Studio, which
+    /// sets it from milestone M4 of its port. No command of `kjk` sets it.
+    /// Such a window is never a player's run (`crash::PlayerRun`). It opens
+    /// as a normal window,
+    /// maximized, with a title bar and a close button, whatever display
+    /// mode the game is set to. Without a title the run opens as the game
+    /// does, in the player's display mode.
+    pub tool_window: Option<&'static str>,
+    /// Active `--profile` (path and loaded state) for main-menu and `--load` sessions.
+    pub profile: Option<(PathBuf, std::sync::Arc<crate::profile::LoadedProfile>)>,
+    /// Active `--bake <folder>` override for main-menu and `--load` sessions.
+    pub bake: Option<PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
+
+/// Adds a program's own plugins to the game's app (`RunOptions::plugins`).
+pub type AddPlugins = Box<dyn FnOnce(&mut App) + Send>;
 
 /// What the run shows.
 pub enum Scene {
@@ -148,7 +176,11 @@ pub fn run(options: RunOptions) -> AppExit {
     };
     eprintln!("run folder: {}", folder.display());
     crate::crash::install_hook(folder.clone(), crate::crash::facts());
-    let player = crate::crash::PlayerRun::of(options.headless, &options.script);
+    let player = crate::crash::PlayerRun::of(
+        options.headless,
+        &options.script,
+        options.tool_window.is_some(),
+    );
     let mut backup = None;
     if player.0 {
         crate::crash::mark(&folder, crate::crash::PLAYER);
@@ -160,11 +192,28 @@ pub fn run(options: RunOptions) -> AppExit {
     if let Some(backup) = backup {
         app.insert_resource(backup);
     }
+    let combat_modes = options.combat_modes.clone();
+    // Read before the plugins are added: the rain's material plugins are
+    // added only when the profile has a look file with rain.
+    let rain = crate::atmosphere::rain_materials_wanted(
+        options.profile.as_ref().map(|(_, loaded)| &**loaded),
+        match &options.scene {
+            Scene::Loaded(scene) => Some(&**scene),
+            _ => None,
+        },
+        options.tool_window.is_some(),
+    );
+    app.insert_resource(crate::atmosphere::RainInProfile(rain));
     app.insert_resource(RunFolder(folder.clone()))
+        .insert_resource(crate::session_flow::RunContext {
+            profile: options.profile,
+            bake: options.bake,
+            combat_modes: options.combat_modes,
+        })
         .insert_resource(player)
         .insert_resource(Manifest(serde_json::json!({
             "run": folder.file_name().map(|name| name.to_string_lossy().into_owned()),
-            "git": env!("KJK_GIT_SHA"),
+            "git": crate::build_stamp().git_sha,
             "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
             "headless": options.headless,
             "script": options.script,
@@ -191,8 +240,10 @@ pub fn run(options: RunOptions) -> AppExit {
         }),
         _ => None,
     };
-    // A viewer whose scene has thunder to play hears it.
-    let thunder = matches!(&options.scene, Scene::Loaded(scene)
+    // A viewer whose scene has thunder to play hears it, and so does a run
+    // that asks for sound.
+    let thunder = options.sound
+        || matches!(&options.scene, Scene::Loaded(scene)
         if scene.weather.lightning.as_ref().is_some_and(|lightning| !lightning.thunder.is_empty()));
     let mut launch = None;
     let sim = match options.scene {
@@ -281,11 +332,24 @@ pub fn run(options: RunOptions) -> AppExit {
             },
         ));
     } else {
-        app.add_plugins(base_plugins.set(WindowPlugin {
-            primary_window: Some(Window {
+        let window = match options.tool_window {
+            Some(title) => {
+                let mut window = Window {
+                    title: title.into(),
+                    mode: WindowMode::Windowed,
+                    ..game_window()
+                };
+                window.set_maximized(true);
+                window
+            }
+            None => Window {
                 mode: crate::display::opening_mode(),
                 ..game_window()
-            }),
+            },
+        };
+        app.add_plugins(base_plugins.set(WindowPlugin {
+            primary_window: Some(window),
+            close_when_requested: !options.asks_before_closing,
             ..default()
         }))
         .add_plugins(crate::window_icon::WindowIconPlugin)
@@ -354,7 +418,10 @@ pub fn run(options: RunOptions) -> AppExit {
         app.add_plugins((
             crate::sim_host::SimHostPlugin::dormant(),
             crate::play_view::PlayViewPlugin,
-            crate::combat_fx::CombatFxPlugin,
+            (
+                crate::combat_fx::CombatFxPlugin,
+                crate::ambient_fx::AmbientFxPlugin,
+            ),
             crate::sound::SoundPlugin,
             (
                 crate::blade_fx::BladeFxPlugin,
@@ -375,7 +442,6 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::script_fx::ScriptFxPlugin,
                 crate::blaster_view::BlasterViewPlugin,
                 crate::grenade_view::GrenadeViewPlugin,
-                crate::aim_fx::AimFxPlugin,
                 crate::remote_view::RemoteViewPlugin,
                 // KOTOR's own opening logo movies (`leclogo`, `biologo`,
                 // `legal`) are skipped at startup; `SplashPlugin` plays kjk's
@@ -395,6 +461,21 @@ pub fn run(options: RunOptions) -> AppExit {
         .init_resource::<crate::bolt_hits::BoltHits>();
     }
     if let Some(start) = screens {
+        if !combat_modes.is_empty()
+            && !app
+                .world()
+                .contains_resource::<crate::settings::ActiveModInputs>()
+        {
+            let initial_tsl = app
+                .world()
+                .get_resource::<crate::session_flow::RunContext>()
+                .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
+                .or_else(crate::menu_figure::newest_campaign)
+                == Some(vfs::Game::Kotor2);
+            let mut mod_inputs = session::mod_hooks::ModInputs::default();
+            mod_inputs.merge_combat_modes(&combat_modes, initial_tsl);
+            app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        }
         app.add_plugins((
             crate::settings::SettingsPlugin,
             crate::display::DisplayPlugin,
@@ -404,15 +485,16 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::ui_sounds::UiSoundsPlugin,
             ),
             crate::use_view::UseViewPlugin,
-            crate::target_view::TargetViewPlugin,
+            (
+                crate::target_view::TargetViewPlugin,
+                crate::target_glow::TargetGlowPlugin,
+                crate::stim_fx::StimFxPlugin,
+            ),
             (
                 crate::bark_view::BarkViewPlugin,
                 crate::arena::ArenaPlugin,
                 crate::console_view::ConsoleViewPlugin,
                 crate::floaty_view::FloatyViewPlugin,
-                crate::duel_view::DuelViewPlugin,
-                crate::hitmarker_view::HitmarkerViewPlugin,
-                crate::block_reticle_view::BlockReticlePlugin,
                 crate::message_log::MessageLogPlugin,
             ),
             crate::party_calls::PartyCallsPlugin,
@@ -421,11 +503,6 @@ pub fn run(options: RunOptions) -> AppExit {
                 crate::holster_view::HolsterViewPlugin,
                 crate::weapon_set_view::WeaponSetViewPlugin,
                 crate::form_view::FormViewPlugin,
-                crate::feat_view::FeatViewPlugin,
-                crate::pick_view::PickViewPlugin,
-                crate::bar_view::BarViewPlugin,
-                crate::wheel_view::WheelViewPlugin,
-                crate::bar_setup_view::BarSetupViewPlugin,
             ),
             crate::merchant::MerchantPlugin,
             crate::pazaak_view::PazaakViewPlugin,
@@ -434,9 +511,14 @@ pub fn run(options: RunOptions) -> AppExit {
             crate::script_screens::ScriptScreensPlugin,
             (
                 crate::save_view::SaveViewPlugin,
+                crate::save_shot::SaveShotPlugin,
                 crate::report::ReportPlugin,
                 crate::photo_mode::PhotoModePlugin,
             ),
+        ));
+        app.add_plugins((
+            crate::view_mods::ViewModPlugin,
+            crate::combat_modes::CombatModesPlugin,
         ));
         if black {
             app.insert_resource(ClearColor(Color::BLACK));
@@ -472,6 +554,7 @@ pub fn run(options: RunOptions) -> AppExit {
         crate::launch_times::LaunchTimesPlugin,
         crate::crash::DeviceLostPlugin,
         crate::render_facts::RenderFactsPlugin,
+        crate::perf_server::PerfServerPlugin,
     ))
     .add_systems(
         Startup,
@@ -482,6 +565,9 @@ pub fn run(options: RunOptions) -> AppExit {
         )
             .chain(),
     );
+    if let Some(plugins) = options.plugins {
+        plugins(&mut app);
+    }
     if menu {
         app.add_systems(Startup, crate::crash::notice);
     }
@@ -493,7 +579,9 @@ pub fn run(options: RunOptions) -> AppExit {
     let exit = app.run();
     crate::crash::stop_watchdog();
     crate::crash::mark(&folder, crate::crash::ENDED);
-    if !options.headless && exit.is_success() {
+    // A tool's window opens windowed and never tries the player's display
+    // settings, so it cannot tell whether a display on trial works.
+    if !options.headless && options.tool_window.is_none() && exit.is_success() {
         crate::display::ended_well();
     }
     if let Ok(games) = games.join() {
@@ -582,23 +670,140 @@ fn screen_assets() -> Result<GuiAssets, String> {
 /// The screens moved to `campaign`'s data (`GuiAssets::set_campaign`, on
 /// its shared install): the menu's New Game of it, a session of it. What
 /// character creation chose from is read again; an install that does not
-/// open leaves them as they are.
+/// open leaves them as they are. When no mod profile is active, this keeps
+/// cached textures and fonts through `GuiAssets::set_campaign`.
 pub fn set_campaign(ui: &mut crate::ui_view::Ui, campaign: vfs::Game) {
-    let Some(assets) = ui.assets.as_mut().filter(|assets| assets.game != campaign) else {
+    let Some(assets) = ui.assets.as_mut() else {
         return;
     };
-    let opened = crate::installs::open(&crate::discover(), campaign)
-        .and_then(|install| Ok((install.index.clone(), install.base()?.clone())));
-    match opened {
+    if assets.has_active_profile() {
+        set_campaign_with_profile(ui, campaign, None);
+        return;
+    }
+    if assets.game == campaign {
+        return;
+    }
+    let discovery = crate::discover();
+    match crate::installs::open(&discovery, campaign)
+        .and_then(|install| Ok((install.index.clone(), install.base()?.clone())))
+    {
         Ok((index, base)) => {
             info!(target: "ui", campaign = campaign.key(), "the screens read its data");
             assets.set_campaign(campaign, index, base);
-            ui.stack.palette = ui::paint::Palette::of(campaign);
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
             ui.vm.chargen = None;
             ui.vm.session.campaign = Some(campaign);
+            ui.vm.combat = crate::combat_modes::combat_options_view_with_modes(
+                None,
+                &ui.combat_modes,
+                discovery.get(vfs::Game::JediAcademy).is_none(),
+            );
         }
         Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
     }
+}
+
+/// Like [`set_campaign`], also wiring an active [`crate::profile::LoadedProfile`]
+/// into both the campaign install and KOTOR 2's skin install, and reloading
+/// runtime `UiTokens` and cached layouts even when the campaign game did not
+/// change (Phase 3.2).
+pub fn set_campaign_with_profile(
+    ui: &mut crate::ui_view::Ui,
+    campaign: vfs::Game,
+    profile: Option<&crate::profile::LoadedProfile>,
+) {
+    let Some(assets) = ui.assets.as_mut() else {
+        return;
+    };
+    if profile.is_none() && !assets.has_active_profile() {
+        set_campaign(ui, campaign);
+        return;
+    }
+    let discovery = crate::discover();
+    let matching = profile.filter(|loaded| loaded.profile.game == campaign);
+    let opened = match matching {
+        Some(loaded) => crate::installs::open_with_profile(&discovery, campaign, loaded, None),
+        None => crate::installs::open(&discovery, campaign),
+    }
+    .and_then(|install| {
+        let base = install.base()?.clone();
+        let digest = install.profile_digest();
+        let skin_base = skin_resolver_with_profile(&discovery, profile, &base.overlay_dirs)?;
+        Ok((install.index.clone(), base, skin_base, digest))
+    });
+    match opened {
+        Ok((index, base, skin_base, digest)) => {
+            info!(target: "ui", campaign = campaign.key(), "the screens read its data");
+            assets.set_profile(campaign, index, base, Some(skin_base), digest);
+            for surface in ui::assets::Surface::ALL {
+                let replacers: Vec<String> = profile
+                    .into_iter()
+                    .flat_map(|loaded| loaded.solved_mods.iter())
+                    .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
+                    .map(|m| m.manifest.id.clone())
+                    .collect();
+                assets.set_surface_replacers(surface, &replacers);
+            }
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), campaign);
+            ui.vm.chargen = None;
+            ui.vm.session.campaign = Some(campaign);
+            ui.vm.combat = crate::combat_modes::combat_options_view_with_modes(
+                profile,
+                &ui.combat_modes,
+                discovery.get(vfs::Game::JediAcademy).is_none(),
+            );
+        }
+        Err(why) => warn!(target: "ui", campaign = campaign.key(), %why, "the screens stay"),
+    }
+}
+
+/// Explicit profile reload entry point for the currently active campaign.
+pub fn reload_profile(
+    ui: &mut crate::ui_view::Ui,
+    profile: Option<&crate::profile::LoadedProfile>,
+) {
+    let Some(campaign) = ui.assets.as_ref().map(|a| a.game) else {
+        return;
+    };
+    set_campaign_with_profile(ui, campaign, profile);
+}
+
+/// Opens KOTOR 2's skin resolver with any active profile overlays mounted so
+/// `Source::Skin` layouts and textures resolve mod assets in both K1 and TSL.
+/// In a KOTOR 1 campaign, only the mods' UI files, UI art, and fonts are
+/// layered onto KOTOR 2's base resolver so a K1 mod's `dialog.tlk` or other
+/// non-UI files never replace KOTOR 2 skin data.
+fn skin_resolver_with_profile(
+    discovery: &vfs::Discovery,
+    profile: Option<&crate::profile::LoadedProfile>,
+    campaign_overlays: &[(String, std::sync::Arc<vfs::DirIndex>)],
+) -> Result<vfs::resolver::Resolver, String> {
+    let base = match profile {
+        Some(loaded) if loaded.profile.game == vfs::Game::Kotor2 => {
+            crate::installs::open_with_profile(discovery, vfs::Game::Kotor2, loaded, None)
+                .and_then(|install| install.base().cloned())
+        }
+        Some(loaded) => {
+            let tsl = crate::installs::open(discovery, vfs::Game::Kotor2)?;
+            let tsl_base = tsl.base()?;
+            if !campaign_overlays.is_empty() {
+                Ok(tsl_base.with_ui_overlays(campaign_overlays))
+            } else {
+                let campaign = crate::installs::open_with_profile(
+                    discovery,
+                    loaded.profile.game,
+                    loaded,
+                    None,
+                )?;
+                let campaign_base = campaign.base()?;
+                Ok(tsl_base.with_ui_overlays(&campaign_base.overlay_dirs))
+            }
+        }
+        None => crate::installs::open(discovery, vfs::Game::Kotor2)
+            .and_then(|install| install.base().cloned()),
+    }
+    .map_err(|error| format!("the screens are KOTOR 2's, which is required: {error}"))?;
+    Ok(base)
 }
 
 /// The screens' assets on `campaign`'s shared install (its index, base
@@ -616,9 +821,26 @@ fn campaign_screens(campaign: vfs::Game) -> Result<GuiAssets, String> {
 /// The campaign's screens in KOTOR 2's layouts and art: KOTOR 2 is
 /// required.
 pub fn skinned(assets: GuiAssets, discovery: &vfs::Discovery) -> Result<GuiAssets, String> {
-    let base = crate::installs::open(discovery, vfs::Game::Kotor2)
-        .and_then(|install| install.base().cloned())
-        .map_err(|error| format!("the screens are KOTOR 2's, which is required: {error}"))?;
+    skinned_with_profile(assets, discovery, None)
+}
+
+/// Like [`skinned`], mounting any active profile onto KOTOR 2's skin resolver.
+pub fn skinned_with_profile(
+    mut assets: GuiAssets,
+    discovery: &vfs::Discovery,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<GuiAssets, String> {
+    let overlays = assets.resolver().overlay_dirs.clone();
+    let base = skin_resolver_with_profile(discovery, profile, &overlays)?;
+    for surface in ui::assets::Surface::ALL {
+        let replacers: Vec<String> = profile
+            .into_iter()
+            .flat_map(|loaded| loaded.solved_mods.iter())
+            .filter(|m| m.manifest.replaces.iter().any(|r| r == surface.as_str()))
+            .map(|m| m.manifest.id.clone())
+            .collect();
+        assets.set_surface_replacers(surface, &replacers);
+    }
     Ok(assets.with_skin(vfs::Game::Kotor2, base))
 }
 
@@ -633,8 +855,8 @@ fn back_saves_up() -> Result<(), String> {
         return Ok(());
     };
     let backups = folder.join(saves::safety::BACKUPS);
-    let made =
-        saves::backup_on_new_version(&root, &backups, env!("KJK_VERSION"), env!("KJK_GIT_SHA"))?;
+    let stamp = crate::build_stamp();
+    let made = saves::backup_on_new_version(&root, &backups, stamp.version, stamp.git_sha)?;
     if let Some(made) = made {
         eprintln!("the saves were kept in {}", made.display());
     }
@@ -698,7 +920,7 @@ pub const KEPT_RUNS: usize = 10;
 /// Where every run's folder is made: under the working folder, or in a
 /// player's build the user's own folder's `logs`.
 pub fn runs() -> PathBuf {
-    if cfg!(feature = "probes") {
+    if cfg!(feature = "checks") {
         return artifacts().join("runs");
     }
     crate::settings::folder().map_or_else(|| artifacts().join("runs"), |folder| folder.join("logs"))
@@ -730,7 +952,7 @@ pub fn create_run_folder() -> std::io::Result<PathBuf> {
         std::process::id()
     );
     let runs = runs();
-    if !cfg!(feature = "probes") {
+    if !cfg!(feature = "checks") {
         prune_runs(&runs, KEPT_RUNS - 1);
     }
     let folder = runs.join(name);
@@ -810,7 +1032,7 @@ pub fn write_facts(facts: serde_json::Value) -> Option<std::path::PathBuf> {
 
 /// Writes `facts` to `facts.json` in `folder`, and says where.
 pub fn write_facts_in(folder: &Path, mut facts: serde_json::Value) {
-    facts["git"] = env!("KJK_GIT_SHA").into();
+    facts["git"] = crate::build_stamp().git_sha.into();
     let path = folder.join("facts.json");
     let text = serde_json::to_string_pretty(&facts).expect("json values serialize");
     match std::fs::write(&path, text) {

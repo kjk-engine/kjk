@@ -1,0 +1,16 @@
+# Phase D of the Classic KOTOR combat mode rework: co-op command ownership
+# (`may_command`, `ActionCtx` caller seat/paused bit, single-body `driver_seat`),
+# removal of the ready vote and `game.coop_unpause` in both modes (any seat may
+# resume any pause), snapshot-carried `ModPauseState` and world-conversation
+# counter, per-character Enemy Sighted during private conversations, per-player
+# Classic rounds during co-op Pazaak, seat checks on scripted party selection /
+# shared screens / workbenches, Classic view module kept when client mods are
+# off, and walk/facing goals preserved on leader change.
+sim = "any seat's Resume ends any pause in both modes (ready vote and `Action::Unpause` removed); a mod cannot resume a pause and its pause records the host's seat; `may_command` and single-body `driver_seat` enforce co-op command ownership; `IN_CONVERSATION` uses `Conversation::takes_part` and only world-holding conversations clear Enemy Sighted memory; co-op Pazaak pauses only the characters at a table; scripted party selection, shared screens, and workbenches enforce seat ownership; leader change keeps walk and facing goals"
+
+[formats]
+snapshot = "tail drops the retired co-op unpause rule byte and ready mask, and carries `Snapshot::mod_pause` (`ModPauseState`) and `Snapshot::world_conversations`."
+replay = "retires `Action::Unpause` (tag 83); older replays read and drop tag 83 and its byte, and any seat's `Action::Resume` ends a pause."
+
+[migrations]
+snapshot = "snapshots written since `PHASE5_7A_RUNTIME_COOP_AI` and before `PHASE5_9D_COOP_CLASSIC` read and validate the retired unpause rule byte (0 or 1) and ready mask and drop both; old saves read `mod_pause = None` and `world_conversations = 0`"

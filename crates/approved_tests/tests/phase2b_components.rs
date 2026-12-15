@@ -10,7 +10,7 @@ use sim::hooks::{
     CompRowRef, ComponentDescriptor, ComponentRowMut, ComponentSize, ComponentSync, ComponentTick,
     HookKey, Hooks, ModHooks, MoveActor, MoveMod, SaberMove, StatDelta, read_u32_le, write_u32_le,
 };
-use sim::{Level, Save, SimWorld, Snapshot, StepReason, TickInput, WorldConfig};
+use sim::{Save, SimWorld, Snapshot, StepReason, TickInput, WorldConfig};
 
 fn component_descriptor(
     mod_id: &str,
@@ -53,6 +53,7 @@ impl ModHooks for StaticComponentMods {
 
 #[test]
 fn component_manifest_parsing_and_validation() {
+    approved_tests::init_stage_plugins();
     let ok_toml = r#"
 [mod]
 id = "sith-bleed"
@@ -124,7 +125,8 @@ sync = "authority_only"
 
 #[test]
 fn rewind_replaces_component_tables_without_merging() {
-    let arena = Level::arena();
+    approved_tests::init_stage_plugins();
+    let arena = approved_tests::arena();
     let desc = component_descriptor(
         "sith-bleed",
         "bleed",
@@ -175,7 +177,8 @@ fn rewind_replaces_component_tables_without_merging() {
 
 #[test]
 fn corrupt_component_section_names_mod_component_cell_and_tick() {
-    let ground = sim::determinism::proving_ground();
+    approved_tests::init_stage_plugins();
+    let ground = approved_tests::proving_ground();
     let desc = component_descriptor(
         "sith-bleed",
         "bleed",
@@ -250,9 +253,22 @@ fn corrupt_component_section_names_mod_component_cell_and_tick() {
         "error message should name component: {msg}"
     );
 
-    // Verify verify_sections_blob catches corruption directly too.
+    // Verify verify_parts_components catches split-Parts corruption and
+    // verify_sections_blob catches full-blob corruption directly too.
     assert_eq!(
-        verify_sections_blob(&corrupt_base.mod_components),
+        sim::components::verify_parts_components(
+            &corrupt_base.mod_components,
+            &corrupt_base.entities,
+        ),
+        vec![CorruptSection {
+            mod_id: "sith-bleed".into(),
+            component_id: "bleed".into(),
+        }]
+    );
+    let mut full_blob = sim::components::encode_sections_arc(&base_snap.mod_components).to_vec();
+    *full_blob.last_mut().expect("non-empty full blob") ^= 0x01;
+    assert_eq!(
+        verify_sections_blob(&full_blob),
         vec![CorruptSection {
             mod_id: "sith-bleed".into(),
             component_id: "bleed".into(),
@@ -294,7 +310,8 @@ fn corrupt_component_section_names_mod_component_cell_and_tick() {
 
 #[test]
 fn save_with_missing_or_resized_component_warns_and_continues() {
-    let ground = sim::determinism::proving_ground();
+    approved_tests::init_stage_plugins();
+    let ground = approved_tests::proving_ground();
     let desc = component_descriptor(
         "sith-bleed",
         "bleed",
@@ -329,6 +346,7 @@ fn save_with_missing_or_resized_component_warns_and_continues() {
         stances: Vec::new(),
         power_labels: Vec::new(),
         feat_labels: Vec::new(),
+        mods: Vec::new(),
     };
     let encoded = save.encode();
     let decoded = Save::decode(&encoded).expect("decode save");
@@ -383,7 +401,8 @@ fn save_with_missing_or_resized_component_warns_and_continues() {
 
 #[test]
 fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
-    let arena = Level::arena();
+    approved_tests::init_stage_plugins();
+    let arena = approved_tests::arena();
     let synced_desc = component_descriptor(
         "test-mod",
         "synced",
@@ -455,9 +474,11 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         .set(1, e0, b"host-only-secret".to_vec());
 
     // SaberMove evaluation sees synced (0) and never sees authority_only (1).
+    let unlocks = sim::combat::saber::styles::StyleUnlocks::new();
     let site = sim::hooks::MoveSite {
         hooks: &world.hooks().saber_move,
         styles: &[],
+        unlocks: &unlocks,
         input_ranges: &[],
         components: Some(world.mod_components()),
     };
@@ -519,6 +540,7 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         roster: None,
         mod_components: host_snap.mod_components.clone(),
         authority_components: host_snap.authority_components.clone(),
+        awaited: Vec::new(),
     }]);
     let save = Save {
         hz: sim::TickRate::default().hz(),
@@ -528,6 +550,7 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let host_disk = Save::decode(&save.encode()).expect("decode host save");
     assert_eq!(host_disk.snapshot.authority_components.len(), 1);
@@ -568,7 +591,8 @@ fn authority_only_components_stay_off_wire_and_hidden_from_saber_move() {
 
 #[test]
 fn component_tick_native_parity_and_removal() {
-    let arena = Level::arena();
+    approved_tests::init_stage_plugins();
+    let arena = approved_tests::arena();
     let desc = component_descriptor(
         "bleed-test",
         "bleed",
@@ -667,6 +691,7 @@ fn component_tick_native_parity_and_removal() {
 
 #[test]
 fn component_tick_truncates_fixed_stride_and_preserves_wrong_lengths() {
+    approved_tests::init_stage_plugins();
     let fixed6 = component_descriptor(
         "odd-mod",
         "six",
@@ -716,7 +741,8 @@ fn component_tick_truncates_fixed_stride_and_preserves_wrong_lengths() {
 
 #[test]
 fn advance_only_prunes_despawned_component_rows_and_snapshot_is_readonly() {
-    let arena = Level::arena();
+    approved_tests::init_stage_plugins();
+    let arena = approved_tests::arena();
     let desc = component_descriptor(
         "prune-mod",
         "tag",
@@ -767,7 +793,8 @@ fn advance_only_prunes_despawned_component_rows_and_snapshot_is_readonly() {
 
 #[test]
 fn mod_components_move_with_module_stash_and_return() {
-    let ground = sim::determinism::proving_ground();
+    approved_tests::init_stage_plugins();
+    let ground = approved_tests::proving_ground();
     let desc = component_descriptor(
         "sith-bleed",
         "bleed",
@@ -853,6 +880,7 @@ fn mod_components_move_with_module_stash_and_return() {
 #[cfg(feature = "wasm")]
 #[test]
 fn sith_bleed_component_tick_cost_40_and_160() {
+    approved_tests::init_stage_plugins();
     use std::time::Instant;
     use wasm_host::{Guest, GuestHandle, Host, WasmComponentTick, validate};
 

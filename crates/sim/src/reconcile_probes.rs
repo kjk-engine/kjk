@@ -447,6 +447,7 @@ fn save(level: &Level) -> Result<(Save, Before), String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let numbered = |number: u32| {
         save.snapshot

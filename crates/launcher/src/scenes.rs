@@ -26,6 +26,7 @@ pub fn installer(discovery: &Discovery, game: &str) -> Result<Installer, String>
         .ok_or("use k1 or tsl")?;
     let (anims, _) = crate::stage::anims(discovery);
     Installer::new(discovery, game, Arc::new(anims))
+        .map(|installer| installer.with_combat_modes(crate::builtin_combat_modes()))
 }
 
 /// A world of one seat with `level` installed, the seat arriving at
@@ -68,7 +69,8 @@ pub fn installed_with_profile(
         .ok_or("use k1 or tsl")?;
     let (anims, _) = crate::stage::anims(discovery);
     let installer =
-        Installer::open_with_profile(discovery, game_enum, Arc::new(anims), true, profile)?;
+        Installer::open_with_profile(discovery, game_enum, Arc::new(anims), true, profile)?
+            .with_combat_modes(crate::builtin_combat_modes());
     let prepared = installer.prepare_one(module, arrive)?;
     let level = crate::stage::with_factions(&prepared.plan.level, hostile, allies);
     one_seat(level, arrive)

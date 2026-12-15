@@ -151,6 +151,8 @@ impl<'a> Duel<'a> {
             targeted: false,
             id: sim::SimId(0),
             moves: sim::hooks::MoveSite::none(),
+            motion_out: None,
+            action: Some(&combat_action::motion::ActionMotionDriver),
         };
         motion::move_body(
             &mut self.ps,
@@ -501,7 +503,7 @@ fn holds(style: Style, world: &dyn CollisionWorld, anims: &AnimTable, report: &m
             // and a roll of 1 to the chain over it: 6 at least.
             Style::Fast if right == 0 => !broken,
             Style::Fast => limited.iter().all(|&n| n >= 6),
-            Style::Dual | Style::Staff => !broken,
+            Style::Dual | Style::Staff | Style::Desann | Style::Tavion => !broken,
         };
         report.check(label, pass, seen);
     }
@@ -540,7 +542,7 @@ fn combo(style: Style) -> (Vec<String>, Vec<(Keys, Move)>) {
                 .collect(),
             vec![(attack.with(127, 127), Move::R_TL2BR)],
         ),
-        Style::Dual | Style::Staff => (
+        Style::Dual | Style::Staff | Style::Desann | Style::Tavion => (
             rig_timeline::two_bladed_combo(style as u32).to_vec(),
             vec![
                 (attack.with(127, 127), Move::A_TL2BR),
@@ -585,8 +587,8 @@ fn timing(
         let lerp = info.frame_lerp.abs();
         let rule = match data.hold {
             Hold::Active => info.move_hold_ms(match style {
-                Style::Fast if is_transition(start.torso, 0) => 1.5,
-                Style::Strong if is_transition(start.torso, 2) => 0.75,
+                Style::Fast | Style::Tavion if is_transition(start.torso, style) => 1.5,
+                Style::Strong if is_transition(start.torso, style) => 0.75,
                 _ => 1.0,
             }),
             _ => info.length_ms(),
@@ -640,9 +642,9 @@ fn timing(
     rows
 }
 
-/// Whether `anim` is among the style group `group`'s transitions.
-fn is_transition(anim: Anim, group: u16) -> bool {
-    let first = Anim::BOTH_T1_BR__R.index() + group * 77;
+/// Whether `anim` is among `style`'s transitions.
+fn is_transition(anim: Anim, style: Style) -> bool {
+    let first = (i32::from(Anim::BOTH_T1_BR__R.index()) + style.anim_offset()) as u16;
     (first..first + 42).contains(&anim.index())
 }
 
@@ -1454,7 +1456,7 @@ fn coverage(anims: &AnimTable, report: &mut Report) {
     let missing: Vec<&str> = Anim::ALL
         .iter()
         .filter(|anim| anim.index() >= Anim::BOTH_SABERFAST_STANCE.index())
-        .filter(|anim| !sim::combat::saber::lock::NEVER_PLAYED.contains(anim))
+        .filter(|anim| !combat_action::sabers::lock::NEVER_PLAYED.contains(anim))
         .filter(|anim| anims.get(**anim).frames == 0)
         .map(|anim| anim.name())
         .collect();

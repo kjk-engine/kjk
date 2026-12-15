@@ -19,6 +19,23 @@ pub enum Command {
     /// giving their size (`1280x720`), then each frame's ms since the first:
     /// what a video of them is timed by.
     Film(String, Duration),
+    /// A film on its own clock (`film 80s NAME 30fps`): the game's time
+    /// moves exactly one frame's share of a second for each frame it
+    /// renders, and every frame is recorded, however long each takes to
+    /// draw. Its frames are `frames` in all, `fps` a second, and the film
+    /// clock (`Timeline`) is 0 at its first.
+    FilmFrames {
+        name: String,
+        frames: u32,
+        fps: u32,
+    },
+    /// Moves the camera along a path on the film clock (`path FILE`), or
+    /// lets it go (`path off`).
+    Path(Option<crate::path::CameraPath>),
+    /// Sets how hard it rains on the film clock, going from one intensity to
+    /// another over a time (`rain 0 1 30 8`: from 0 to 1 over 30 s, 8 s in),
+    /// or hands the rain back to the weather (`rain off`).
+    Rain(Option<crate::rain::RainRamp>),
     /// Writes the runtime's state to `<name>.json` in the run folder.
     Dump(String),
     /// Puts the camera at a point (game space, metres) looking along a yaw
@@ -33,6 +50,14 @@ pub enum Command {
     /// module is loading and the scene is up; `wait loading`: one is;
     /// `wait arrived`: the world has reached an `anim` time).
     Until(String),
+    /// Waits until a JSON pointer inside `DumpFacts` satisfies `op value`
+    /// (`await /rtwp/round/in_combat == true 10s`), up to `limit` (default 30 s).
+    Await {
+        pointer: String,
+        op: golden::expect::Op,
+        value: serde_json::Value,
+        limit: Duration,
+    },
     /// Installs a module, arriving at a door or waypoint (or its entry),
     /// and finishes when the world is up in it (`module`), or as soon as
     /// the game takes the request (`travel`: what follows sees the loading
@@ -55,6 +80,10 @@ pub enum Command {
     /// game runs it against the table. The launcher checks it against the
     /// table before the run starts.
     Line(String),
+    /// A level editor command (`edit select TAG`, `edit move X Y Z`, `edit
+    /// save`; `docs/LEVEL-EDIT.md`), handed over at once. Only
+    /// `parse_with_edits` makes it, for a run that reads `EditRequests`.
+    Edit(Vec<String>),
     /// Makes `<name>.mp4` of the screenshots `<name>-0000.png` on, with
     /// the run's sound (`audio.wav`, on the game's clock) from their first
     /// moment, when the run has one. `record` and `clip` end with it.
@@ -102,6 +131,8 @@ const CLIP_USAGE: &str = "clip takes a name, seconds of game time and fps";
 /// captures while the game runs.
 const CLIP_FPS: u32 = 12;
 
+const RAIN_USAGE: &str =
+    "rain takes from, to, seconds and a start in seconds (rain 0 1 30 8), or off";
 const CAMERA_USAGE: &str = "camera takes five or six numbers: x y z yaw pitch [fov]";
 const SIZE_USAGE: &str =
     "size takes a width and a height in pixels, each from 1 to 8192, or 0 0 for a minimized window";
@@ -131,6 +162,24 @@ impl fmt::Display for Command {
             Command::Film(name, duration) => {
                 write!(f, "film {}ms {name}", duration.as_millis())
             }
+            Command::FilmFrames { name, frames, fps } => {
+                write!(f, "film {frames} frames at {fps} fps {name}")
+            }
+            Command::Path(Some(path)) => {
+                write!(
+                    f,
+                    "path of {} keys over {} s",
+                    path.keys().len(),
+                    path.length()
+                )
+            }
+            Command::Path(None) => f.write_str("path off"),
+            Command::Rain(Some(ramp)) => write!(
+                f,
+                "rain {} {} {} {}",
+                ramp.from, ramp.to, ramp.seconds, ramp.start
+            ),
+            Command::Rain(None) => f.write_str("rain off"),
             Command::Dump(name) => write!(f, "dump {name}"),
             Command::Camera(pose) => {
                 write!(
@@ -148,6 +197,17 @@ impl fmt::Display for Command {
             Command::Tick(Some(tick)) => write!(f, "tick {tick}"),
             Command::Tick(None) => f.write_str("tick run"),
             Command::Until(state) => write!(f, "wait {state}"),
+            Command::Await {
+                pointer,
+                op,
+                value,
+                limit,
+            } => write!(
+                f,
+                "await {pointer} {} {value} {}ms",
+                op.symbol(),
+                limit.as_millis()
+            ),
             Command::Module {
                 module,
                 arrival,
@@ -163,6 +223,20 @@ impl fmt::Display for Command {
             Command::Ui(words) => write!(f, "ui {}", words.join(" ")),
             Command::Vfx(words) => write!(f, "vfx {}", words.join(" ")),
             Command::Line(line) => f.write_str(line),
+            Command::Edit(words) => {
+                // A word with a space in it is shown in quotes, as it was
+                // written.
+                let shown: Vec<String> = (words.iter())
+                    .map(|word| {
+                        if word.is_empty() || word.contains(char::is_whitespace) {
+                            format!("\"{word}\"")
+                        } else {
+                            word.clone()
+                        }
+                    })
+                    .collect();
+                write!(f, "edit {}", shown.join(" "))
+            }
             Command::Video(Video {
                 name,
                 frames: Frames::Even { from, fps, count },
@@ -206,16 +280,103 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// A script's commands: its text cut at each `;` and each line's end that
+/// is not inside double quotes, so a conversation's line can hold a `;`.
+///
+/// A quote that is opened and not closed is an error, which names the
+/// command it is in. Without the error the rest of the script became
+/// part of that command, and a `quit` after it never ran. A quoted part
+/// cannot hold a double quote itself.
+fn commands_of(script: &str) -> Result<Vec<&str>, ParseError> {
+    let mut pieces = Vec::new();
+    let (mut start, mut quoted) = (0, false);
+    for (at, c) in script.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            ';' | '\n' if !quoted => {
+                pieces.push(&script[start..at]);
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    let last = script[start..].trim();
+    let mut commands: Vec<&str> = (pieces.into_iter())
+        .map(str::trim)
+        .filter(|piece| !piece.is_empty())
+        .collect();
+    if quoted {
+        return Err(ParseError {
+            index: commands.len() + 1,
+            // The command's first line: the rest of the script is not its
+            // own.
+            text: last.lines().next().unwrap_or(last).to_string(),
+            reason: "a double quote is opened and not closed".to_string(),
+        });
+    }
+    if !last.is_empty() {
+        commands.push(last);
+    }
+    Ok(commands)
+}
+
+/// An `edit` command's words. A part between double quotes is one word,
+/// spaces and all, as the level editor's agent link reads a line
+/// (`level_editor::agent`): `edit conversation NAME replies line 2 "Who
+/// are you?" "Leave me."` gives two replies, not five. `""` is an empty
+/// word.
+fn edit_words(text: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let (mut quoted, mut any) = (false, false);
+    for c in text.chars() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                any = true;
+            }
+            c if c.is_whitespace() && !quoted => {
+                if any {
+                    words.push(std::mem::take(&mut word));
+                    any = false;
+                }
+            }
+            c => {
+                word.push(c);
+                any = true;
+            }
+        }
+    }
+    if any {
+        words.push(word);
+    }
+    words
+}
+
 /// Parses a whole script. Names default to a counter per verb so that two
 /// screenshots in one script never overwrite each other.
+///
+/// An `edit` line is not one of the script's verbs here. It is handed to
+/// the console's table of commands (`Command::Line`), which has no `edit`,
+/// so the launcher's check of the script refuses it. A run of the game has
+/// nothing that reads edit requests, and an `edit` line used to be taken
+/// and then do nothing.
 pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
+    parse_script(script, false)
+}
+
+/// `parse`, for a run that reads the edit requests (`EditRequests`), such
+/// as kjk Studio's from milestone M4 of its port. An `edit` line is then a
+/// level editor command (`Command::Edit`).
+pub fn parse_with_edits(script: &str) -> Result<Vec<Command>, ParseError> {
+    parse_script(script, true)
+}
+
+fn parse_script(script: &str, edits: bool) -> Result<Vec<Command>, ParseError> {
     let mut commands = Vec::new();
     let (mut screenshots, mut dumps, mut films) = (0, 0, 0);
-    let pieces = script
-        .split([';', '\n'])
-        .map(str::trim)
-        .filter(|piece| !piece.is_empty());
-    for (index, text) in pieces.enumerate() {
+    let pieces = commands_of(script)?;
+    for (index, text) in pieces.into_iter().enumerate() {
         let error = |reason: &str| ParseError {
             index: index + 1,
             text: text.to_string(),
@@ -245,6 +406,7 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 return Err(error(&format!("{verb} takes a module and an arrival tag")));
             }
             ("wait", _) => return Err(error("wait takes one argument")),
+            ("await", rest) => parse_await(rest).map_err(|reason| error(&reason))?,
             ("screenshot", []) => {
                 screenshots += 1;
                 Command::Screenshot(format!("screenshot-{screenshots}"))
@@ -256,6 +418,21 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 file_stem(name).ok_or_else(|| error("names use letters, digits, '-' and '_'"))?,
                 of.to_ascii_lowercase(),
             ),
+            ("film", [amount, name, fps]) => {
+                let usage = "a film on its own clock is film DURATION NAME FPSfps, with FPS from 16 to 120, like film 80s pad 30fps";
+                let Some(WaitFor::Time(duration)) = wait_for(amount) else {
+                    return Err(error(usage));
+                };
+                let name = file_stem(name)
+                    .ok_or_else(|| error("names use letters, digits, '-' and '_'"))?;
+                let fps = fps
+                    .strip_suffix("fps")
+                    .and_then(|fps| fps.parse::<u32>().ok())
+                    .filter(|fps| (FILM_FPS_LEAST..=120).contains(fps))
+                    .ok_or_else(|| error(usage))?;
+                let frames = (duration.as_secs_f64() * f64::from(fps)).round().max(1.0) as u32;
+                Command::FilmFrames { name, frames, fps }
+            }
             ("film", [amount, rest @ ..]) if rest.len() <= 1 => {
                 let Some(WaitFor::Time(duration)) = wait_for(amount) else {
                     return Err(error("film takes a duration like 3s, then a name"));
@@ -271,6 +448,31 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 Command::Film(name, duration)
             }
             ("film", _) => return Err(error("film takes a duration like 3s, then a name")),
+            ("path", ["off"]) => Command::Path(None),
+            ("path", [file]) => {
+                let text = std::fs::read_to_string(file)
+                    .map_err(|why| error(&format!("path: {file}: {why}")))?;
+                Command::Path(Some(
+                    crate::path::CameraPath::parse(&text)
+                        .map_err(|why| error(&format!("path: {file}: {why}")))?,
+                ))
+            }
+            ("path", _) => return Err(error("path takes a file of keys, or off")),
+            ("rain", ["off"]) => Command::Rain(None),
+            ("rain", [from, to, seconds, start @ ..]) if start.len() <= 1 => {
+                let number = |word: &str| word.parse::<f32>().ok().filter(|v| v.is_finite());
+                let ramp = (|| {
+                    Some(crate::rain::RainRamp {
+                        from: number(from)?.clamp(0.0, 1.0),
+                        to: number(to)?.clamp(0.0, 1.0),
+                        seconds: number(seconds)?.max(0.0),
+                        start: start.first().map_or(Some(0.0), |start| number(start))?,
+                    })
+                })()
+                .ok_or_else(|| error(RAIN_USAGE))?;
+                Command::Rain(Some(ramp))
+            }
+            ("rain", _) => return Err(error(RAIN_USAGE)),
             ("dump", []) => {
                 dumps += 1;
                 Command::Dump(format!("dump-{dumps}"))
@@ -309,6 +511,12 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                 return Err(error(
                     "vfx takes a row, a tag, then seconds and a beam's source",
                 ));
+            }
+            ("edit", words) if edits && !words.is_empty() => {
+                Command::Edit(edit_words(text["edit".len()..].trim_start()))
+            }
+            ("edit", _) if edits => {
+                return Err(error("edit takes a command, e.g. edit select TAG"));
             }
             ("camera", words) if words.len() == 5 || words.len() == 6 => {
                 let numbers: Vec<f32> = words.iter().filter_map(|word| word.parse().ok()).collect();
@@ -358,7 +566,7 @@ pub fn parse(script: &str) -> Result<Vec<Command>, ParseError> {
                     [fps] => fps
                         .parse()
                         .ok()
-                        .filter(|fps| (1..=120).contains(fps))
+                        .filter(|fps| (FILM_FPS_LEAST..=120).contains(fps))
                         .ok_or_else(|| error("record: fps is 1 to 120"))?,
                     _ => unreachable!("guarded"),
                 };
@@ -448,6 +656,35 @@ fn wait_for(amount: &str) -> Option<WaitFor> {
     (seconds.is_finite() && seconds >= 0.0).then(|| WaitFor::Time(Duration::from_secs_f64(seconds)))
 }
 
+fn parse_await(args: &[&str]) -> Result<Command, String> {
+    if args.len() < 3 {
+        return Err("await takes POINTER OP VALUE [LIMIT]".to_string());
+    }
+    let pointer = args[0];
+    if !pointer.starts_with('/') {
+        return Err("await pointer must start with `/` (RFC 6901 JSON pointer)".to_string());
+    }
+    let op = golden::expect::Op::parse(args[1])
+        .ok_or_else(|| format!("unknown await operator `{}`", args[1]))?;
+    let mut rest = &args[2..];
+    let mut limit = Duration::from_secs(30);
+    if rest.len() >= 2
+        && let Some(WaitFor::Time(dur)) = rest.last().and_then(|last| wait_for(last))
+    {
+        limit = dur;
+        rest = &rest[..rest.len() - 1];
+    }
+    let raw_value = rest.join(" ");
+    let value: serde_json::Value =
+        serde_json::from_str(&raw_value).unwrap_or(serde_json::Value::String(raw_value));
+    Ok(Command::Await {
+        pointer: pointer.to_string(),
+        op,
+        value,
+        limit,
+    })
+}
+
 fn file_stem(name: &str) -> Option<String> {
     let ok = !name.is_empty()
         && name
@@ -455,3 +692,9 @@ fn file_stem(name: &str) -> Option<String> {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
     ok.then(|| name.to_string())
 }
+
+/// The fewest frames a second a film on its own clock may have. The game
+/// catches up at most 8 of its 125 steps a second in one frame, which is
+/// 64 ms. A frame longer than that would leave the game behind the film's
+/// clock, so a frame must be at most 1/16 of a second.
+const FILM_FPS_LEAST: u32 = 16;

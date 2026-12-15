@@ -36,8 +36,11 @@ use crate::ui_view::Ui;
 #[derive(Resource, Default)]
 pub struct Picked(pub Option<u32>);
 
-/// The HUD's solo mode button clicked this frame. It shows only while solo
-/// mode is on, so a click ends solo mode.
+/// The HUD's solo mode button clicked this frame. A click turns solo mode
+/// on or off. Without KOTOR's HUD the button shows only while solo mode is
+/// on, so there a click ends solo mode. While an active mode provides
+/// KOTOR's HUD (`ui.kotor_hud`), the HUD always shows KOTOR's own solo
+/// button (`ui::screens::hud::classic`).
 #[derive(Resource, Default)]
 pub struct SoloAsked(pub bool);
 
@@ -47,20 +50,20 @@ impl Plugin for LeaderViewPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Picked>()
             .init_resource::<SoloAsked>()
-            .add_systems(Update, lead.after(crate::ui_view::Stepped));
+            .add_systems(Update, lead.after(crate::ui_view::HudEventsDispatched));
     }
 }
 
 /// What may take a play key (the leader's, the holster's) from play: a
 /// screen, a conversation, a movie.
-pub(crate) type Busy<'w> = (
+pub type Busy<'w> = (
     Option<Res<'w, Ui>>,
     Option<Res<'w, crate::dialogue_view::ReplyInput>>,
     Option<Res<'w, crate::movie_view::Showing>>,
 );
 
 /// Whether one of `Busy` is up.
-pub(crate) fn busy((ui, replies, showing): Busy) -> bool {
+pub fn busy((ui, replies, showing): Busy) -> bool {
     ui.is_some_and(|ui| ui.stack.is_open())
         || replies.is_some_and(|replies| replies.active)
         || showing.is_some_and(|showing| showing.0)
@@ -100,9 +103,9 @@ fn lead(
                 .is_some_and(|actions| actions.pressed(action))
     };
     let key = pressed(crate::settings::Action::Leader);
-    let ends_solo = solo_clicked && !busy && snapshot.solo;
+    let toggles_solo = solo_clicked && !busy;
     if first
-        && (pressed(crate::settings::Action::Solo) || ends_solo)
+        && (pressed(crate::settings::Action::Solo) || toggles_solo)
         && let Some(outgoing) = outgoing.as_deref_mut()
     {
         info!(target: "party", "solo: {}", !snapshot.solo);

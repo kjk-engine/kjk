@@ -10,7 +10,7 @@ use ui::virtual_screen::WindowSize;
 use asset_odyssey::font::Font;
 use ui::catalogue::Size;
 use ui::draw::{DrawList, Quad, TextureId};
-use ui::paint::{CATALOGUE, opaque};
+use ui::paint::{catalogue, opaque};
 use ui::screens::key_mapping::PAD_RAW;
 
 use super::{Action, KEYS};
@@ -24,11 +24,21 @@ const TEXT_PIXELS: f32 = 34.0;
 const NOTICE_HELD: f32 = 1.8;
 const NOTICE_FADE: f32 = 0.6;
 
-const LABEL: [f32; 4] = opaque(CATALOGUE.label);
-const VALUE: [f32; 4] = opaque(CATALOGUE.value);
-const KEY: [f32; 4] = opaque(CATALOGUE.key);
-const PLATE: [f32; 4] = opaque(CATALOGUE.plate);
-const DIVIDER: [f32; 4] = opaque(CATALOGUE.divider);
+fn label_col() -> [f32; 4] {
+    opaque(catalogue().label)
+}
+fn value_col() -> [f32; 4] {
+    opaque(catalogue().value)
+}
+fn key_col() -> [f32; 4] {
+    opaque(catalogue().key)
+}
+fn plate_col() -> [f32; 4] {
+    opaque(catalogue().plate)
+}
+fn divider_col() -> [f32; 4] {
+    opaque(catalogue().divider)
+}
 
 /// Which keys the bar shows: those of the last device the owner used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -171,9 +181,9 @@ impl Chrome {
             .iter()
             .map(|(action, ..)| Item {
                 head: self.key_of(*action),
-                head_color: KEY,
+                head_color: key_col(),
                 tail: key_label(*action).to_string(),
-                tail_color: LABEL,
+                tail_color: label_col(),
             })
             .collect();
         let mut rows: Vec<Vec<Placed>> = Vec::new();
@@ -225,11 +235,13 @@ impl Chrome {
             size: window,
             ..DrawList::default()
         };
-        out.quads
-            .push(Quad::solid([0.0, top, window.0, layout.height], PLATE));
+        out.quads.push(Quad::solid(
+            [0.0, top, window.0, layout.height],
+            plate_col(),
+        ));
         out.quads.push(Quad::solid(
             [0.0, top, window.0, (1.0 / factor).max(1.0)],
-            DIVIDER,
+            divider_col(),
         ));
         let mut y = top + layout.pad;
         let mut last = layout.groups.first().copied();
@@ -243,7 +255,7 @@ impl Chrome {
                         window.0 - 2.0 * layout.pad,
                         (1.0 / factor).max(1.0),
                     ],
-                    DIVIDER,
+                    divider_col(),
                 ));
                 last = Some(*group);
             }
@@ -285,7 +297,7 @@ impl Chrome {
         };
         out.quads.push(Quad::solid(
             [x, y, w, h],
-            [PLATE[0], PLATE[1], PLATE[2], 0.88 * fade],
+            [plate_col()[0], plate_col()[1], plate_col()[2], 0.88 * fade],
         ));
         let fade_color = |color: [f32; 4]| [color[0], color[1], color[2], color[3] * fade];
         big.put(
@@ -293,7 +305,7 @@ impl Chrome {
             *texture,
             &notice.title,
             [x + (w - big.measure(&notice.title)) / 2.0, y + pad],
-            fade_color(VALUE),
+            fade_color(value_col()),
         );
         if !notice.detail.is_empty() {
             small.put(
@@ -304,7 +316,7 @@ impl Chrome {
                     x + (w - small.measure(&notice.detail)) / 2.0,
                     y + pad + big.height * 1.25,
                 ],
-                fade_color(LABEL),
+                fade_color(label_col()),
             );
         }
         Some(out)
@@ -412,9 +424,9 @@ fn latin1(words: &str) -> Vec<u8> {
 fn item(label: &str, value: String) -> Item {
     Item {
         head: label.to_string(),
-        head_color: LABEL,
+        head_color: label_col(),
         tail: value,
-        tail_color: VALUE,
+        tail_color: value_col(),
     }
 }
 

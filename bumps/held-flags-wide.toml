@@ -1,0 +1,13 @@
+# The sim's hash moves on purpose, for two reasons. A command's held flags
+# take two bytes, because one byte holds the flags in bits 0 to 5 and has no
+# room for the first-person view's three flags as well. With one gun in
+# hand, the off hand's timer now runs down after a raise, so the torso takes
+# the ready stance again instead of staying in the raise animation.
+sim = "A command's held flags take two bytes, and the flags that keep the weapon out, hold it low and aim along the eyes' line stand in bits 8 to 10. With one gun in hand, the off hand's timer runs down after a raise, so the torso takes the ready stance once the raise is over."
+
+[formats]
+snapshot = "a command's held flags take two bytes (`Command::holds`)."
+replay = "a command's held flags take two bytes (`Command::holds`)."
+
+[migrations]
+snapshot = "old saves read one byte, which holds the flags in bits 0 to 5"

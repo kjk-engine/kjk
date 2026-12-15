@@ -37,6 +37,12 @@ pub static SPECS: &[Spec] = &[
         "wait world",
     ),
     verb(
+        "await",
+        &[REST],
+        "Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s).",
+        "await /rtwp/round/in_combat == true 10s",
+    ),
+    verb(
         "screenshot",
         &[NAME],
         "Save the next settled frame as NAME.png in the run folder.",
@@ -44,9 +50,19 @@ pub static SPECS: &[Spec] = &[
     ),
     verb(
         "film",
-        &[Arg::new("TIME", ArgKind::Word), NAME],
-        "Capture every frame for TIME (real time) as raw RGB to NAME.rgb.",
-        "film 8s fight",
+        &[
+            Arg::new("TIME", ArgKind::Word),
+            NAME,
+            Arg::optional("FPS", ArgKind::Word),
+        ],
+        "Capture every frame for TIME (real time) as raw RGB to NAME.rgb. With FPS (like 30fps, from 16 to 120), the game's time moves exactly 1/FPS of a second for each frame, and the film clock starts again at 0.",
+        "film 80s pad 30fps",
+    ),
+    verb(
+        "path",
+        &[Arg::new("FILE", ArgKind::Word)],
+        "Move the camera along the keys of FILE on the film clock, which starts at 0, or let it go with \"path off\".",
+        "path keys.txt",
     ),
     verb(
         "dump",

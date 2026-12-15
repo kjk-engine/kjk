@@ -29,6 +29,7 @@ use vfs::fingerprint::{
 /// are left out. (proposed 2026-12-05, awaiting approval)
 #[test]
 fn init_numbers_read_back() {
+    approved_tests::init_stage_plugins();
     let many: Vec<f64> = (0..MOST_INIT_NUMBERS + 3).map(|n| n as f64 * 0.5).collect();
     let cases: [&[f64]; 4] = [&[], &[10.0, 282.0], &[f64::NAN, -0.0, f64::INFINITY], &many];
     for numbers in cases {
@@ -116,6 +117,7 @@ const WASM_SECTIONS: [(&str, Option<&str>); 15] = [
 /// 2026-12-05, awaiting approval)
 #[test]
 fn wasm_sections_are_read_or_refused() {
+    approved_tests::init_stage_plugins();
     for (body, refusal) in WASM_SECTIONS {
         let read = ModManifest::from_toml(&format!("{HEAD}{body}"));
         match refusal {
@@ -161,7 +163,8 @@ impl ModHooks for Profiled {
 
 /// The arena, built with the profile of digest `digest`, or without one.
 fn arena(digest: Option<u8>) -> Level {
-    Level::arena().with_mods(digest.map(|byte| Arc::new(Profiled([byte; 32])) as Arc<dyn ModHooks>))
+    approved_tests::arena()
+        .with_mods(digest.map(|byte| Arc::new(Profiled([byte; 32])) as Arc<dyn ModHooks>))
 }
 
 /// One player in the arena.
@@ -233,8 +236,8 @@ const REPLAYS: [(Option<u8>, Option<u8>, Option<&str>); 5] = [
 /// changed 2026-12-06, awaiting approval)
 #[test]
 fn recordings_name_their_profile() {
-    let other_data =
-        sim::determinism::proving_ground().with_mods(Some(Arc::new(Profiled([2; 32]))));
+    approved_tests::init_stage_plugins();
+    let other_data = approved_tests::proving_ground().with_mods(Some(Arc::new(Profiled([2; 32]))));
     let made = recorded(Some(1));
     assert!(made.level.check(&other_data).is_err(), "the data differ");
     let why = made.check_level(&other_data);
@@ -243,7 +246,7 @@ fn recordings_name_their_profile() {
             .is_err_and(|why| why.contains("made with the mod profile 0101")),
         "a level of other data and another profile: {why:?}"
     );
-    let ground = sim::determinism::proving_ground();
+    let ground = approved_tests::proving_ground();
     let placed = ground.clone().with_mods(Some(Arc::new(Profiled([1; 32]))));
     let placed_made = recorded_in(
         &placed,
@@ -337,6 +340,7 @@ const REFUSALS: [(&[&str], &str); 3] = [
 /// 2026-12-05, awaiting approval)
 #[test]
 fn refusals_name_the_mods_module() {
+    approved_tests::init_stage_plugins();
     for (groups, sentence) in REFUSALS {
         let refusal = Refusal::GameData {
             game: "tsl".to_string(),
@@ -387,9 +391,10 @@ fn marks(world: &SimWorld) -> Vec<u32> {
 /// hooks a caller set. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn hooks_follow_the_levels_mods() {
+    approved_tests::init_stage_plugins();
     let first: Arc<dyn ModHooks> = Arc::new(Marked(1));
     let second: Arc<dyn ModHooks> = Arc::new(Marked(2));
-    let level = |mods: Option<&Arc<dyn ModHooks>>| Level::arena().with_mods(mods.cloned());
+    let level = |mods: Option<&Arc<dyn ModHooks>>| approved_tests::arena().with_mods(mods.cloned());
     let (bare, modded, again, other) = (
         level(None),
         level(Some(&first)),
@@ -429,6 +434,7 @@ fn hooks_follow_the_levels_mods() {
 /// (proposed 2026-12-06, awaiting approval)
 #[test]
 fn replays_play_by_the_profiles_rules() {
+    approved_tests::init_stage_plugins();
     let mut book = RuleBook::defaults();
     let doubled = format!(
         "[movement.ground]\nbase_speed = {}\n",
@@ -445,7 +451,7 @@ fn replays_play_by_the_profiles_rules() {
             ..Command::default()
         },
     );
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let recording = recorded_in(&level, Arc::clone(&profiled), &input);
     let defaults = Arc::new(RuleBook::defaults());
     let replay = |rules: &Arc<RuleBook>| {
@@ -462,7 +468,7 @@ fn replays_play_by_the_profiles_rules() {
     let mut world = SimWorld::new_with_rules(config(), level.clone(), Arc::clone(&profiled))
         .expect("the arena");
     world
-        .install(sim::determinism::proving_ground(), None)
+        .install(approved_tests::proving_ground(), None)
         .expect("the proving ground");
     assert_eq!(
         world.rules().movement.ground.base_speed,
@@ -477,6 +483,7 @@ fn replays_play_by_the_profiles_rules() {
 /// approval)
 #[test]
 fn save_world_with_rules_applies_the_rule_book() {
+    approved_tests::init_stage_plugins();
     let mut book = RuleBook::defaults();
     let custom = format!(
         "[movement.ground]\nbase_speed = {}\n[party.switch]\nleaves_area_k1 = true\n",
@@ -484,7 +491,7 @@ fn save_world_with_rules_applies_the_rule_book() {
     );
     book.apply_toml(&custom).expect("custom rules");
     let profiled = Arc::new(book);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let rate = TickRate::default();
     let mut input = TickInput::default();
     input.insert(
@@ -515,6 +522,7 @@ fn save_world_with_rules_applies_the_rule_book() {
         stances: unbroken.stance_ids(),
         power_labels: unbroken.power_labels(),
         feat_labels: unbroken.feat_labels(),
+        mods: unbroken.saved_mods(),
     };
     let mut with_rules = save
         .world_with_rules(&level, 1, None, Arc::clone(&profiled))
@@ -602,6 +610,7 @@ fn group_names(world: &WorldData) -> Vec<&str> {
 /// 2026-12-06, awaiting approval)
 #[test]
 fn wasm_mods_take_one_group() {
+    approved_tests::init_stage_plugins();
     let mods = wasm_mods(12);
     let host = full_world(&mods);
     assert_eq!(
@@ -630,6 +639,9 @@ fn wasm_mods_take_one_group() {
     };
     let credentials = |world: &WorldData| Credentials {
         build: "b".repeat(40),
+        rules_edition: 0,
+        combat_modes: Vec::new(),
+        sync_capable: false,
         name: "n".repeat(32),
         reconnect: None,
         games: vec![
@@ -639,6 +651,7 @@ fn wasm_mods_take_one_group() {
                 ..fingerprint(world)
             },
         ],
+        client_mods: net::handshake::ClientModsSummary::default(),
     };
     for peer in &peers {
         let theirs = full_world(peer);
@@ -666,6 +679,7 @@ fn wasm_mods_take_one_group() {
 /// 2026-12-06, awaiting approval)
 #[test]
 fn mod_ids_have_a_length_limit() {
+    approved_tests::init_stage_plugins();
     const {
         assert!("workshop/".len() + MOST_MOD_ID_BYTES <= MAX_REFUSAL_GROUP_TEXT);
         assert!(MAX_REFUSAL_GROUP_TEXT <= MAX_TEXT);
@@ -698,6 +712,8 @@ fn section(module: &str) -> WasmSection {
         hooks: vec![("kjk_on_damage".to_string(), 0)],
         rules: vec!["saber_bonus".to_string()],
         rows: vec![("spells".to_string(), "SITH_BLEED".to_string())],
+        motion_require_feat: None,
+        motion_require_component: None,
     }
 }
 
@@ -728,6 +744,7 @@ const LAYOUTS: [(Layout, Option<&str>); 6] = [
 /// approval)
 #[test]
 fn modules_are_read_inside_the_mod_and_under_the_limit() {
+    approved_tests::init_stage_plugins();
     let root = scratch("layouts");
     for (layout, refusal) in LAYOUTS {
         let folder = root.join(format!("{layout:?}"));
@@ -781,6 +798,7 @@ fn modules_are_read_inside_the_mod_and_under_the_limit() {
 /// served. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn a_module_rebuilt_in_place_changes_the_stamp() {
+    approved_tests::init_stage_plugins();
     let folder = scratch("stamp");
     let module = folder.join("bleed.wasm");
     std::fs::write(folder.join("mod.toml"), HEAD).expect("a manifest");
@@ -820,6 +838,7 @@ const NUMBERS_CHECKED: [(&str, &str, Option<&str>); 4] = [
 /// as NaN. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn unknown_rules_and_rows_fail_the_check() {
+    approved_tests::init_stage_plugins();
     let mut book = RuleBook::defaults();
     book.apply_mod_toml("[mods.sith-bleed]\nsaber_bonus = 10\n", "sith-bleed")
         .expect("the mod's rule file");
@@ -878,6 +897,7 @@ const BUILDS: [(&str, &str, Option<&str>); 2] = [
 #[cfg(feature = "rig")]
 #[test]
 fn mod_build_checks_before_writing() {
+    approved_tests::init_stage_plugins();
     let sample = approved_tests::workspace().join("samples/mods/sith-bleed");
     if let Err(why) = kjk::cli_mod_wasm::target_ready(&sample.join("wasm")) {
         eprintln!("skipped: {why}");
@@ -913,6 +933,7 @@ fn mod_build_checks_before_writing() {
 #[cfg(all(feature = "rig", unix))]
 #[test]
 fn mod_build_rejects_symlink_folder_before_creating_dirs() {
+    approved_tests::init_stage_plugins();
     let root = scratch("build-symlink-folder");
     let mod_dir = root.join("mod");
     let outside = root.join("outside");
@@ -957,6 +978,7 @@ fn mod_build_rejects_symlink_folder_before_creating_dirs() {
 #[cfg(all(feature = "rig", unix))]
 #[test]
 fn mod_build_replaces_symlink_at_module_path() {
+    approved_tests::init_stage_plugins();
     let root = scratch("build-symlink-file");
     let mod_dir = root.join("mod");
     let outside = root.join("outside");
@@ -1034,7 +1056,9 @@ fn stage_external_mod(
         .expect("the sample's manifest")
         .replace("id = \"sith-bleed\"", &format!("id = \"{id}\""))
         .replace("records = true", "records = false")
-        .replace("assets = true", "assets = false");
+        .replace("assets = true", "assets = false")
+        .replace("power = \"SITH_BLEED\"", "power = \"FORCE_POWER_WOUND\"")
+        .replace("spells.SITH_BLEED", "spells.FORCE_POWER_WOUND");
     std::fs::write(dest.join("mod.toml"), manifest).expect("the external mod's manifest");
 
     let rules = std::fs::read_to_string(dest.join("rules/balance.toml"))
@@ -1058,6 +1082,7 @@ fn stage_external_mod(
 #[cfg(feature = "rig")]
 #[test]
 fn mod_build_works_outside_the_repository() {
+    approved_tests::init_stage_plugins();
     let workspace = approved_tests::workspace();
     let sample = workspace.join("samples/mods/sith-bleed");
     if let Err(why) = kjk::cli_mod_wasm::target_ready(&sample.join("wasm")) {
@@ -1134,7 +1159,13 @@ fn mod_build_works_outside_the_repository() {
         .expect("wasm validation passes on the external vendored mod");
     assert_eq!(
         checked,
-        Some((vec!["kjk_on_damage".to_string()], "the module file"))
+        Some((
+            vec![
+                "kjk_on_damage".to_string(),
+                "kjk_component_tick".to_string(),
+            ],
+            "the module file"
+        ))
     );
 
     let abs_mod_abi = workspace

@@ -552,7 +552,9 @@ fn sweep_game(
         .get(game)
         .ok_or(format!("not found (set {})", game.env_var()))?;
     let index = DirIndex::of_install(install).map_err(|error| error.to_string())?;
-    let modules: Vec<String> = Resolver::modules(&index)
+    let modules: Vec<String> = Resolver::base(game, &index, TextureQuality::High)
+        .map_err(|error| error.to_string())?
+        .all_modules()
         .into_iter()
         .filter(|module| {
             options

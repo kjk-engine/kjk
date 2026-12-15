@@ -103,6 +103,31 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   item, Tatooine's star map datapad) is read from that module wherever
   the item is carried, as KOTOR's save keeps the item whole
   (`GuiAssets::item`; issue 165).
+- A list's scroll bar is drawn as KOTOR 2 draws it, in both games, in
+  the skin's colours (`Painter::scrollbar`, `paint::bar_parts`). The bar
+  is drawn four fifths as wide as its place in the layout, about the
+  place's middle. The bar's frame (`BORDER`) stands between an arrow at
+  its top and an arrow at its foot. The thumb stands inside the frame, in
+  from its edges by the frame's dimension, and it is as long as the share
+  of the rows that shows. A list of rows to pick, such as the save list,
+  shows its bar at all times while it has rows, also while every row
+  shows, and the thumb then fills the frame; an empty list has no bar. A
+  menu's list of words to read, such as an item's description, also shows
+  its bar at all times, as KOTOR 2's menus do (`Painter::menu`). A popup's
+  message, and words to read elsewhere, show their bar only while the
+  words do not fit. Both arrows show whenever the bar does, and they pulse
+  at the alpha of KOTOR's pulsing borders (`Stack::pulsing`). Clicking a
+  scroll bar's arrow steps the list one row (or line, for read lists), and
+  holding the button down over the arrow repeats after a short delay. Each
+  arrow takes clicks across the whole width of the bar's place, so the
+  thinner bar is as easy to hit. The conversation's replies, the console's
+  log and the rows of the `scroll` component show their bars only while
+  they do not fit.
+- A list box's frame stops 1 before the place of a scroll bar that stands
+  inside the box at its right or at its left (`Painter::list_frame`). The
+  bar then stands outside the frame, as in KOTOR 2. The frame leaves that
+  room only while the bar shows (`Painter::bar_shows`). A popup's message
+  whose words all fit has no bar, and its frame takes its whole box.
 - KOTOR 2's full screens are opaque 800 × 600 frames, black round them in
   a larger window. The in-game bar shows the party member the pages show:
   portrait, vitality and force, name, and each class it has with its
@@ -127,11 +152,44 @@ and the log says why. KOTOR 2 is read as installed, `override/` included
   `Action::Watch`), where a click on the portrait beside it would
   make it lead; both name the member by its body (`MemberView::id`).
 - The inventory's and the store's filters sort items by kind
-  (`vm::ItemKind`, from the template). An item row shows its icon in a
-  square beside its name, as in KOTOR 2.
+  (`vm::ItemKind`, from the template). An item row shows its icon beside
+  its name in KOTOR 2's own frame (`uibit_eqp_itm1`, the frame its equip
+  screen draws round an item's icon), tinted as the row's border is: lit
+  with the row, warmer under the pointer, red where refused. Where the
+  layout's art lacks that frame, the icon stands in a square drawn as the
+  row's border. A stack stands in the frame KOTOR 2 draws with a dark box
+  at its bottom right for the count (`uibit_eqp_itm2`, and
+  `uibit_eqp_itm3` with a wider box for three digits), its count written
+  in the middle of the box.
+- The rows of the item lists are seven ninths as tall as their layout
+  gives them (`screens::fit_item_rows`). This covers the Equip and
+  Inventory pages, the store, the container, the upgrade screens and the
+  workbench. KOTOR 2 draws its save rows at about five ninths of the
+  height kjk's layout gives them, which made item rows too short, and the
+  full height looked too tall, so the share is halfway between. It has not
+  been measured on an item list. The icon beside each row's words is as
+  tall as its row, so it shrinks with it. A KOTOR 1 item row
+  (`ProtoItem`) keeps its height. The save list's rows keep the height
+  their layout gives them.
 - The main menu shows KOTOR 1's logo (KOTOR 2's own in a KOTOR 2
   campaign). The loading screen is the campaign's own layout, so it shows
   the campaign's own logo.
+- The mouse cursor is KOTOR's own arrow, from the game whose menus show
+  (`game::view_mods::show_cursor`). KOTOR 1's arrow is blue and KOTOR 2's
+  is teal. While the left or the right mouse button is held, the arrow's
+  pressed form shows, whose ring glows. Both games draw these two cursors
+  from their Windows executable, and so does kjk
+  (`fmt_odyssey::exe_cursor`). The arrow is the executable's cursor group
+  1, and the pressed arrow is group 2. An install without an executable,
+  such as a port to macOS or Linux, shows the textures `gui_mp_defaultu`
+  and `gui_mp_defaultd` instead. A view mod that frees the cursor may name
+  another of KOTOR's cursors, a texture. When a cursor is not found, the
+  system's arrow shows.
+- On the main menu, Up and Down go round at the ends of the buttons. Up
+  on Solo moves the focus to Exit, and Down on Exit moves it to Solo
+  (`Screen::focus_wraps`). A screen that goes round so moves the focus
+  round only when nothing takes it that way, by the layout's links or by
+  the controls' places.
 - The main menu is in the game played last (`game::menu_figure`): the
   newer of the newest save (one's own or a copy of a host's) and the note
   every machine keeps beside the saves of the module it last played, how
@@ -530,7 +588,9 @@ greyed. Each button shows its row's `icon` in place of the layout's
 picture, as both games do. A mod's table may name any control of a mod's
 layout as a planet's button, not only those whose tags start with
 `LBL_Planet_`. It opens on the planet the script named (where the party is):
-chosen, its name and description (`planetary.2da`), and its model
+chosen, its name and description (`planetary.2da`: a strref's text, or
+the cell as written where it is no number, which is how a mod names a
+planet of its own, `GuiAssets::cell_text_or_written`), and its model
 turning in the 3D view (`planetary.2da`'s `model`, seen from its
 `camerahook`, lit by its own aurora light). A selectable planet pressed is
 chosen; Accept travels there (`GameAction::Travel` → `Action::Travel`);
@@ -770,12 +830,31 @@ Running and checking:
 - Settings live in the user's config folder (`KJK_SETTINGS` overrides it).
 - The options (`ui::screens::options`, a table per page): gameplay's
   inverted camera and its Camera page (ours, on TSL's unused second
-  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout: distance, height, shoulder and field of
-  view on its sliders, the preset on its Advanced button, and three copies
-  of that button stacked under the sliders, `screens::stack_under`, for the
-  guns' camera (its own page, the same layout, `options_camera_guns`, its
-  preset button moved into the sliders' box),
-  how closely the camera follows and the body's fade; `MOVEMENT.md`), the
+  reverse box, drawn as the Mouse Settings button is; `optsound`'s layout
+  with its sliders hidden and eight copies of its Advanced button in their
+  place, `screens::stack_under` and `screens::raise_to`). The eight buttons
+  open the Default Camera, Melee Camera and Guns Camera pages and the
+  Reticle Settings page (below), set whether the camera glides between
+  the cameras, how closely the camera follows and the body's fade
+  (`MOVEMENT.md`), and turn the Low Health Vignette on or off
+  (`display.low_health_vignette`, on by default). While it is on, no menu,
+  conversation or photo mode is open, and the HUD shows the player alive with
+  health at a quarter of its most or less, a red vignette comes in from the
+  screen's edges over a quarter of a second, starting fast. Once health is
+  above a quarter it fades back out over a second and a half, easing in and
+  out (`display::low_health`). The composite pass draws it into the world
+  under every screen and HUD element (`ui_composite.wgsl`): red at the
+  edges, thinning towards the middle, at most 60% opaque, never more than
+  a quarter of the way in, with a clear oval middle as wide as the
+  screen is, wider on an ultrawide screen. A photo mode shot leaves it
+  out. Each of
+  the three cameras' pages is the same layout again: distance, height,
+  shoulder and field of view on its sliders and the preset on its
+  Advanced button, moved into the sliders' box. The default camera's page
+  has an "Always Face Forward" button above the sliders (`MOVEMENT.md`).
+  The melee and guns' pages have a "Use Default Camera Settings" button above the
+  sliders, which grays the sliders and the preset while it is on
+  (`Role::Unless`). The
   mouse's sensitivity and buttons, key mapping, the
   four volumes (`SOUND.md`), and the graphics (`game::display`):
   brightness (a gamma over the whole frame in `ui_composite`, a half to
@@ -927,6 +1006,68 @@ Running and checking:
 
   The page's Default button puts all seven back to kjk's defaults
   (`settings::page_keys`).
+- The Reticle Settings page (`options_reticle`) is kjk's own. The camera
+  page's Reticle Settings button opens it. It is a list on the Feedback
+  page's layout, with a Default button that puts back its defaults. Its
+  first row turns Interaction Stepping on or off. Six rows of the
+  interaction reticle, its look and the off-screen arrow follow. Each row after
+  them says whether the crosshair shows for what the player's character
+  uses (`play_view::Hands`, `ui::draw::RETICLES`):
+  - Interaction Stepping (`display.interaction_stepping`): it starts on,
+    and an unset setting counts as on (`draw::interaction_stepping`). On,
+    Swap to previous and next interaction and the mouse wheel step past the
+    target's interactions to other objects ("Targeting and use", "The
+    block"). Off, they only move through the target's own interactions
+    and go round again, as on `main`. With no target, they do nothing.
+  - Interaction reticle on non-enemies (`display.interact_reticle`): the
+    reticle round a target that is not hostile ("Targeting and use",
+    "The reticle"). It starts on, and an unset setting counts as on
+    (`draw::interact_reticle`). Off, no door, container, corpse or
+    character the player may talk to has a reticle. Their target block
+    still shows.
+  - Vanilla Reticle Appearance With Non-enemies
+    (`display.vanilla_reticle`): the reticle round a target that is not
+    hostile keeps the games' look. It starts on, and an unset setting
+    counts as on (`draw::vanilla_reticle`). Off, the reticle is replaced
+    by a blue glow round the target's outline ("The target glow"). The
+    row does nothing while the reticle row above is off.
+  - Off-screen interactable arrow indicator on non-enemies
+    (`display.offscreen_arrow`): the small blue arrow that points to a
+    target off the screen that is not hostile ("Targeting and use", "The
+    off-screen arrow"). It starts on, and an unset setting counts as on
+    (`draw::offscreen_arrow`). It shows only while the reticle row is on,
+    with the games' look or the glow.
+  - Reticle on enemies (`display.enemy_reticle`): a hostile
+    target has the reticle too, in red. It starts off.
+  - Enemy reticle style (`display.enemy_reticle_style`): how a hostile
+    target's reticle is drawn (`draw::enemy_reticle_style`). Vanilla, the
+    default, is the games' combat reticle. Glow replaces it with a red glow
+    round the target's outline ("The target glow"). Dot draws the
+    crosshair's dot on the enemy's chest with a thin white ring round it.
+    The style is used whenever an enemy has a reticle: while the row above
+    is on, and always on the enemy locked onto ("Lock-on").
+  - Off-screen interactable arrow indicator on enemies
+    (`display.enemy_offscreen_arrow`): the arrow for a hostile target off
+    the screen, in red. It starts off. It shows only while the enemy
+    reticle row is on.
+  - Reticle when weapons are away (`display.reticle.away`, off). A
+    Force power used with the weapons away follows this row too.
+  - Reticle using melee (`display.reticle.melee`, off): a lightsaber,
+    a sword, a stun baton or the fists readied.
+  - Reticle using blaster hipfire (`display.reticle.blaster`, on): the
+    blaster's own reticle while it is not aimed down its sights. Off,
+    no crosshair shows with a blaster.
+  - Reticle using blaster ADS (`display.reticle.blaster_ads`, on): the
+    blaster's reticle while it is aimed down its sights, from the moment
+    the blaster starts to rise (`Shooting::aim`).
+  - Reticle using Force powers (`display.reticle.force`, off): with a
+    melee weapon or a blaster readied, while a power is under way (a
+    channel, a busy hand, or the second after a power is paid for:
+    `play_view::casting`).
+  - Reticle using grenades (`display.reticle.grenade`, on): a grenade
+    readied, to aim the throw by.
+  A medpac, a stim, an energy shield or Security on a lock keeps the
+  row of what the character held when it was used, as the camera does.
 - The combat page (`options_sabers`, "Combat Options") is kjk's own. KOTOR
   2 has no such page. It was named "Saber Options" until the damage
   multipliers joined it. The gameplay page opens it from the unused reverse
@@ -1011,9 +1152,16 @@ Running and checking:
   (the key in the highlight colour, what it does, its state at the right:
   the foe F3 calls in, god mode bright when on).
 The equip page: a slot chosen lists what the party carries that fits it,
-after "None" and, on a line of its own, what the slot holds marked
-"(Equipped)" (choosing that row changes nothing; the list's rows grow to
-their text, `ListView::fit` with `pick`); Equip wears the chosen one on the member the bar's portraits bring up
+after "None" (with KOTOR's slashed circle, `inone`, as its icon) and, on a
+line of its own, what the slot holds marked "(Equipped)" (choosing that
+row changes nothing; the list's rows grow to their text, `ListView::fit`
+with `pick`). As in KOTOR 2, the slot under the pointer (or the pad's
+cursor) is named in the bar above the list (`LBL_SLOTNAME`), and while no
+slot is chosen the list shows what that slot can equip, never the whole
+inventory; it stays when the pointer leaves the slots, so it can be
+scrolled, and is empty until a slot has been looked at; Escape (a pad's B) with a slot's list open goes back to the slots, as
+the page's Back button does there, and leaves the menu open; on the slots it
+closes the menu, as Close does (`equip_back_key_returns_to_slots`). Equip wears the chosen one on the member the bar's portraits bring up
 (`GameAction::Equip { who, .. }` → `Action::EquipOn`) when the bar marks
 it dressed (`MemberView::dresses`): the seat's own body, and for the host
 the companions nobody plays. A guest's party starts with its body
@@ -1023,7 +1171,9 @@ slots (`BTN_INV_WEAP_R2`, `…L2`; "Config 2" in the layout) list what the
 first set's hands take and wear it in slots 18 and 19, and Switch Weapons
 (`BTN_SWAPWEAPONS`) exchanges the sets of the member shown
 (`GameAction::SwitchWeapons` → `Action::SwitchWeaponsOn`), greyed for one
-this player does not dress. The swap key (B; TSL's own is H, the
+this player does not dress. With a pad, X on the slots presses Switch
+Weapons, and in a slot's list A wears the item the cursor is on, as X
+does (`Page::activates_primary`). The swap key (B; TSL's own is H, the
 holster's here) swap the seat's body's sets (`Action::SwitchWeapons`,
 `game::weapon_set_view`), a second apart at the least as TSL's client
 keeps them. Level Up opens the level-up screen
@@ -1093,7 +1243,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
 
 - the journal page lists the quests, the latest updated first, each by
   name with the text of the entry reached (`global.jrl`, from the level's
-  library); a quest whose entry ends it counts 1;
+  library); a quest whose entry ends it counts 1; the pad's triggers step
+  its sort, by time, by name or by planet, round, as they step the
+  Abilities page's Skills, Powers and Feats;
 - the character page's Stance (ours, a copy of Close beside it, as far as
   the member's view reaches; `pages::Character`). It shows the stance set
   the member stands in, or the one it waits for, read from the snapshot
@@ -1316,7 +1468,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   hold a bar slot's key with `ui key hold slot N`, where N is the slot from
   1 to 10, and let it go with `ui key up slot N`. They hold [Aim] and
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
-  with `ui key up aim` and `ui key up attack`. `ui look 10 -5` turns the
+  with `ui key up aim` and `ui key up attack`. They hold the movement keys
+  with `ui key hold forward`, `backward`, `left` and `right`, and let them
+  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
   player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
   crosshair's line meets the chest of the nearest living creature with that
@@ -1430,6 +1584,124 @@ Saves created after using a cheat command outside test maps display
 KOTOR 2's unused time-played label). Bug reports include `console.txt`
 with the cheats flag and console log.
 
+**Characters, bookmarks, renames and select mode** on the Load Game,
+Save Game, Solo, and Host screens (`ui::screens::save_groups`). The list
+shows the saves of one character at a time, as KOTOR 2's does. Switch
+Characters shows the next character's saves. The characters come in the
+order of their latest saves. A screen opens on the saves of the
+character being played. On the main menu it opens on the character of
+the latest save. Each character made in character creation gets a number
+of its own as its new game starts, and every save of that game records
+it (`CharacterDesc::id`). Two characters with the same name therefore
+keep their saves apart. A character made before kjk gave out these
+numbers is told apart by everything else that was made in character
+creation: the class, the sex, the portrait, the attributes, the skills,
+the name and the feats (`saves::character_key`). Saves that recorded no
+character at all are listed together as "Old Save Game". The character's
+name shows above the save's picture.
+
+kjk adds no buttons to KOTOR 2's layout for these, and the list keeps
+its whole height. With the mouse and the keys, a right click on a save's
+row marks the save as one to keep, and its row then shows a small
+bookmark at its left end. The bookmark is in the interface's colour, as
+KOTOR 2's row arrows are, and in the colour of the row's words while the
+row is lit. The save's name stays centred in the row. A right click on
+that save again takes the bookmark away. A save written over a
+bookmarked save keeps the bookmark. A middle click on a save's row opens
+KOTOR's save name box with the save's name in it, titled Rename, and its
+OK gives the save the name typed. Bookmarking or renaming a save leaves
+the list where it was. A Ctrl+click on a save's row turns on select mode
+and picks that save (`UiInput::ctrl`, `Screen::other_click`). Ctrl+A
+turns on select mode and picks every save in the list that is not
+bookmarked (`Key::SelectAll`). In select mode, clicking a save picks it
+or lets it go, and a picked save's row is red. Delete then asks once,
+and deletes every picked save. In select mode the Back button reads
+Cancel. Cancel and Escape leave select mode, and Back closes the screen
+after that. While hosting, Delete is the seats button, so the Host
+screen has no select mode.
+
+With a pad (`ViewModel::pad_playing`), A loads the save the cursor is
+on, as before. X bookmarks it, or takes its bookmark away, and X never
+loads a save. Y turns on select mode, and in select mode A picks the
+save the cursor is on, Y picks every save that is not bookmarked, and B
+leaves select mode. The View button (Back, Select or Share on some pads,
+the left middle button of a Steam Deck) renames the save. LB shows the
+previous character's saves and RB the next character's, with a click.
+While no pad plays, hints along the screen's foot show what the mouse
+and the keys do, as the pad's hints show its buttons
+(`Screen::mouse_hints`): a right click (Bookmark or Remove Bookmark), a
+middle click (Rename), Ctrl and a left click (Select Saves) and Ctrl and
+A (Select All), each only where it does something. Each input is an icon
+drawn in the pad's buttons' look and at their size (`icons::INPUT_PREFIX`):
+a mouse with the pressed button or its wheel lit, and a key's cap with
+its name, CTRL or A, the two of a pair joined by a plus.
+The hints' words, the pad's and these, are in the colour the screen's
+layout writes its buttons' words in, passing over a button whose words
+are lit in the highlight colour (`screen::hint_tint`). So the journal's
+hints are in the interface's colour, as every other screen's are, and not
+in the pale highlight (yellow in KOTOR 1) its first button is written in.
+The pad's hints name each of these buttons by what it does. Y's hint
+reads Select Saves, and Select All in select mode, so it never reads the
+same as A's Select. The row the cursor is on has the focus's look while
+the list has the focus, and its words pulse, so the focus shows as it
+comes to the list, even with one save.
+
+**The save's details** follow KOTOR 2's save screens
+(`ui::screens::save_groups`). The area's name is split at its first " -
+". The planet stands in the label over the bottom of the save's picture,
+and the area stands under the picture (`save_groups::planet_and_area`).
+Under the area stands the time played, "Time: 1H 43M"
+(`saves::Meta::played`). The game counts it in real seconds while a
+world is played, from a new game's start or on from the time played of
+the save loaded. A save from before saves kept their time played shows
+when it was saved there instead, and so does a save of a game loaded
+from such a save. Each save's row shows when it was saved on a second
+line under its name, "13:41:07 - 20, 08, 2024". That time is local on
+Unix systems, and in UTC with "UTC" after it elsewhere. The inside of a
+row's frame has room for one line only, so the two lines use the row's
+whole height and run over the frame's top and bottom edges, as KOTOR 2
+draws them (`paint::Look::over_frame`). The three boxes
+under the picture show the portraits of the save's party members, the
+leader's in `LBL_PM1` (`saves::Meta::party`). For a new save, the Save
+screen's boxes show the party playing now. A box with no member stays
+empty, with its frame drawn. A new save and an autosave are named after
+the planet alone. The main menu's screen for a game alone is titled
+Single Player.
+
+**A save's screenshot** is taken as KOTOR 2 takes it
+(`game::save_shot`). As a menu opens during play, over the world or
+docked beside it, the window draws the world alone for that frame, with
+no interface over it, and the frame is captured. The world stays drawn
+under a menu that covers it for that frame (`ui_view::rest_scene`), and
+the interface is left out (`photo_mode::bare_shot`). The picture is made
+480 pixels wide and keeps the window's shape. A save made on the save
+screens keeps it, written as `screen.png` in the save's folder, and the
+Save screen's new save shows it (`ViewModel::shot_now`). A quick save
+waits for a picture of its own, taken on the frame after its key, and is
+made without one if none comes within 30 frames. An autosave keeps none.
+A save with no screenshot shows its area's loading picture. The screens
+draw a save's screenshot through the assets, by the name
+`kjkshot/<id>/<saved>` (`SaveView::shot`), and let the screenshots go
+once no save screen is open.
+
+**The pad's keyboard** (`ui::keyboard`) stands under the save rename
+box, the save name box and character creation's name box while a pad
+plays. Its keys are copies of the box's OK button, so they have the
+skin's frames, corners, font and colours, and the stack's sounds. Four
+rows of ten keys hold the digits, the letters and the marks ' , . and -.
+The row under them holds Caps, Space, Delete and Done. Caps makes the
+letters capitals, Delete takes away the last letter, and Done does what
+the box's OK does. The pad's X takes away a letter and its Y types a
+space, wherever the focus is. The rename box starts with its focus on
+the first letter key, and a key typed goes after the save's name.
+The save boxes are popups, so their keys stand under the box's root.
+KOTOR 2's name layout in character creation reaches past the box that
+it draws, so there the keys stand under the box's lowest buttons,
+Cancel and OK, and each key is at most four fifths as tall as OK.
+
+The bumpers switch the menu bar's tabs with the click that a press on a
+tab makes (`screens::tabs::key`).
+
 ## The minimap and the map page
 
 KOTOR's minimap at the HUD's top left (`ui::screens::hud::minimap`,
@@ -1518,7 +1790,8 @@ kjk play --stage tar_m02aa --arrive wp_01_03 --headless --moves '1s; 4s w; 3s' \
   stays held and closes after a rest: wider at once, narrower eased
   (`reticle_view::ease`). A gun holstered or lowered out of a fight
   (`reticle_view::drawn`), a melee weapon, and a disruptor's Sniper
-  Shot while it is steadied show the dot alone. It is drawn over the HUD as kept, in the HUD's frame as anchored,
+  Shot while it is steadied show the dot alone, as the Reticle page
+  says. The page's two blaster rows hide the reticle when off. It is drawn over the HUD as kept, in the HUD's frame as anchored,
   so a changing gap never redraws the HUD.
 - **Hit marks** (`hud::hitmarker`, `game::hitmarker_view`): each blaster
   shot of the player's own that lands flashes four strokes on the
@@ -1570,17 +1843,59 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   may be done to it with KOTOR's icons (`i_opendoor`, `i_openplace`,
   `i_useplace`, `i_dialog`, `isk_security`), the chosen lit and spelt out
   beneath (Open 365, Use 366, Dialog 371, Security 255). The mouse wheel
-  chooses. On a pad, the D-pad's left and right choose, on every
-  object alike (a mine's Disarm and Recover too). While a pad plays and
-  the target offers more than one action, those two buttons are drawn
-  beside the first and the last slot (`hud::cycle_badges`). A locked door or container: Open (its key, else its
+  chooses, and so do the keymapping menu's Swap to previous interaction
+  and Swap to next interaction (by default the comma and the period, and
+  on a pad the D-pad's left and right), on every object alike (a mine's
+  Disarm and Recover too). Past the first or the last interaction, they step on to
+  the next object along (a target with no interactions, such as an enemy,
+  steps straight on), left to right as the view sees them, within
+  reach (10 metres) and in sight, in any direction, a companion beside or
+  behind the player too (`sim::target::stepping`): stepping on lands on its first interaction,
+  stepping back on its last. The object stepped to stays the target until
+  the view picks something else (`Targeted::stepped`). One the camera does not
+  see turns the view onto it, to the middle of the screen, in a time as
+  long as the turn is wide: a quarter of a second for a half turn, an
+  eighth for a quarter turn (`target_view::LookTurn`). The turn speeds up
+  evenly until halfway and slows down evenly after, so it starts and ends
+  at rest and still takes the same time (`target_view::eased`). The view
+  turns only while the player stands still. A step made while a movement
+  key is held or the left stick is pushed does not turn it, even after the
+  player stops. The view never turns onto an enemy, so a fight does not
+  spin the camera. Moving, pushing the right stick, or turning the view
+  with the mouse by more than 3 degrees in all during the turn stops it
+  where it is, and the player has the camera again
+  (`pick_view::TAKES_OVER_DEGREES`). The small movements of a hand resting
+  on the mouse add up to less, so they do not stop it. The turn is aimed from where the
+  camera will stand when it ends (it swings round the character's
+  crosshair), so that one turn lands on the object, with no second turn
+  to correct it. The camera goes straight to where it should be while the
+  view turns and for 300 ms after (`play_view::View::snap_camera`), so it
+  does not ease up or down after it. An object at the screen's edge (past
+  80% of the way out) is turned onto too. With no target, a step takes the
+  object nearest the way the view faces (`sim::target::nearest_step`). While a
+  hostile creature is among the objects in reach, the player is in combat,
+  and only enemies (hostile creatures and traps) can be stepped to
+  (`target_view::steppable`). A hostile trap alone does not count as
+  combat. Looking at an object still targets it in combat, as on `main`.
+  With Interaction Stepping off (the Reticle Settings page), none of this
+  happens: the keys and the wheel go round the target's own interactions
+  only, as on `main`. While a pad plays and the target offers more
+  than one action, those two actions' bound buttons are drawn beside the
+  first and the last slot (`pad::cycle_badges`). A locked door or container: Open (its key, else its
   fail-to-open script and "Locked"), Security, Security with the best
   spike carried (owner, 2026-10-09: Open is the default; Security only
   for a body with ranks in it and not on a lock only its key opens, as
   K1). E on Open where Security is offered (the lock refuses it) moves the
   choice to Security, so the next E picks the lock: the games' lessons ask
   for a click on the Security icon, which play's crosshair has no cursor
-  for (#231); an open door: Use (its `OnClick`), and before it Close (1582, the
+  for (#231). While the classic combat mode is on, a locked door or
+  container that may be bashed also offers Bash (string 368, the
+  `i_attack` icon), last. A door or container may be bashed when it is
+  locked, is not marked `Plot`, and has hit points left. Bash sends
+  `Action::Bash`. The character walks to the lock as for Security, then
+  attacks the lock with the weapon in hand once a round until the lock
+  breaks. The action combat does not offer Bash, because there the player
+  breaks a lock with the attack button; an open door: Use (its `OnClick`), and before it Close (1582, the
   open-door icon) where the player could open it again (not locked, not
   one only scripts open, not broken open, not leading out; nobody in its
   doorway, the host checks; its `OnClosed` runs). KOTOR offers nothing on
@@ -1592,6 +1907,73 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   reach and sends `Action::UseItem` with the foe); a downed party member:
   Revive (`isk_treatinj`, Treat Injury 257). `kjk play --class droid`
   plays the dev soldier as a droid.
+- **The reticle** (`hud::interaction_reticle`, `target_view::reticle_on_screen`):
+  a reticle is drawn round the target while there is one in sight, under
+  the target block. It marks what the player may use or talk to: a door,
+  a container, remains, a creature that is not hostile, or a downed party
+  member, while the Reticle option "Interaction reticle on non-enemies"
+  is on (`display.interact_reticle`, on at first). A hostile target has
+  no reticle (owner, 2026-12-01), unless the Reticle option "Interaction
+  reticle on enemies" is on (`display.enemy_reticle`, off at first). It is the campaign's own
+  texture, in the interface colour. KOTOR 1 draws a ring
+  (`friendlyreticle2`). KOTOR 2 draws four corner pieces that make a
+  square with a gap in each side (`friendlyreticle`). With the option
+  on, a hostile target takes the games' own combat reticle in both: four
+  red arrows on the diagonals, pointing in (`combatreticle`; owner,
+  2026-12-03). The reticle is drawn adding, as
+  the textures' TXI asks. A creature's is centred on its head, as the
+  original games place it: its model's head node as it is posed now
+  (`head_g` on people such as Carth and Calo Nord, `head` on the Hutt, and
+  the middle of the head model hung on the `headhook` of a body such as
+  the Republic soldier's, Trask, the two-headed alien's top head
+  (`headsml_g`, Ja'Gatcha, `target_view::MODEL_HEAD_NODES`), `target_view::HEAD_NODES`,
+  `target_view::body_middle`). A creature whose model has no such node (a
+  droid, a beast), and a door or placeable, is centred on the middle of
+  its drawn model, the box around its meshes as they rest where the model
+  stands (`target_view::object_middle`), so a footlocker's sits low on the
+  box. A target whose
+  model is not drawn, or has no meshes, is centred on the middle of its
+  pick volume, half its height over its feet. The reticle is
+  half as wide as the pick volume looks at that distance on the screen. An open door has no pick
+  volume of its own, so it is measured as 0.8 metres wide, as a creature is
+  (`target_view::RETICLE_LEAST_WIDTH`). Its side is kept between 20 and
+  120 pixels of a 1080-high layout (`hud::INTERACTION_RETICLE`), so a far
+  target's reticle can still be seen and a near one's does not cover the
+  screen. It is placed again with each frame's camera, as the floating
+  block is (`float_layers`), and it shows also while the block stands at
+  the top centre. It is left out while the target's middle is behind the
+  camera. Probes: `kjk gui probes` (`interaction_reticle_centred`,
+  `interaction_reticle_kept`, `interaction_reticle_texture`).
+- **The off-screen arrow** (`ui::screens::hud::offscreen_arrow`): while the
+  target's middle is off the screen, a small chevron (">") near the left or
+  right edge marks it. It shows on the side the target is on, and moves up
+  or down with the way to it. It always points straight out from the
+  exact middle of the screen through itself, toward the edge, as along a
+  line drawn from the middle, so it never points sideways along the edge.
+  It moves up or down at most 50% of the way from the
+  middle to the top or bottom, clear of the minimap and the other HUD
+  pieces in the corners (`hud::OFFSCREEN_ARROW_RISE`). Its tip stays
+  40 pixels of a 1080-high layout in from the edge, so it never touches
+  it. Every piece of the HUD counts as part of the edge as well: the arrow
+  never covers one, and keeps 8 pixels from it, moving in from the side or
+  toward the middle past it, whichever is the shorter move
+  (`hud::arrow_clear_of`). A target behind the camera shows the arrow on
+  the side it is on. One
+  straight behind keeps the side the arrow was on. The arrow appears once
+  the target is 2 degrees past an edge of the screen, and goes away once
+  it is back on the screen (`target_view::ARROW_BUFFER_DEGREES`), so a
+  camera moved back and forth across the edge does not make it flicker.
+  It is kjk's own smooth chevron texture (`ui::icons::chevron_icon`),
+  drawn from a 128-pixel square so that its edges stay clean, in a square
+  36 pixels of a 1080-high layout wide (`hud::OFFSCREEN_ARROW_SIDE`). It is
+  tinted with the interaction reticle's brightest and most opaque colour
+  (`hud::reticle_ink`): blue for a target that is not hostile, and the
+  combat reticle's red for an enemy, adding as the reticle does. It shows only while both the target's reticle row
+  and its arrow row on the Reticle Settings page are on. Probes: `kjk gui
+  probes` (`offscreen_arrow_sides`, `offscreen_arrow_moves`,
+  `offscreen_arrow_drawn`, `offscreen_arrow_ink`) and `kjk sim probes
+  --only "interaction stepping"` (`step_turn_eased`, `step_turn_on_time`,
+  `step_combat_enemies_only`, `step_order_round`).
 - **E** does the chosen: at once within four fifths of its reach (doors
   2 m, Dialog 4 m, else 2.5 m; the host checks the whole reach), else the
   player walks there first. A door with action points (the two use
@@ -1624,6 +2006,38 @@ KOTOR's click on a door, container or creature, made for the JA camera:
   verb }` (wire 16) is checked (a verb the object takes, within reach, in
   sight) and does what the use key does; the games' scripts see their
   usual events (`OnOpen`, `OnUsed`, `ScriptDialogue`, `OnClick`, …).
+
+  The target glow (`target_glow`) takes the reticle's place for a target
+  that is not hostile while the Reticle option "Vanilla Reticle
+  Appearance With Non-enemies" is off, and for a hostile one while "Enemy
+  reticle style" is Glow. It is a thin glow round the outline of the
+  target's drawn model, in the HUD's own colours: the interface colour
+  (`ui::skin::interface_colour`, KOTOR 1's blue and KOTOR 2's green) round
+  a door, container, corpse or character that is not hostile, and the red
+  of a hostile target's name and bar (`ui::screens::hud::HOSTILE`) round a
+  hostile one. It looks like light coming off the target, but it lights
+  nothing. It is strongest at the outline and fades to nothing about 4
+  pixels out at a 1080-high window, and it is never opaque (at most 75%).
+  A new target's glow fades in over a quarter of a second. The glow of the
+  target the player looked at before fades out over a quarter of a second
+  at the same time.
+
+  Each of the target's meshes gets a copy of itself on a layer of its own
+  (`target_glow::MASK_LAYER`), and so does every other solid mesh of the
+  scene, as an occluder. A camera of the glow's own follows the scene's
+  camera and draws those copies into a mask of floats at the window's
+  size, with four samples a pixel: the fading-in target in one channel,
+  the fading-out target in another, the target's distance from the camera
+  in a third, and the nearest occluder's distance in the fourth. The
+  target is hidden wherever an occluder stands in front of it. The pass
+  that puts the screens over the world (`ui_composite.wgsl`) spreads the
+  mask out on three rings round each pixel and shines the glow's colour on
+  the world outside the outline, under the screens, as the low health
+  vignette is drawn. A ring's tap counts only while the surface at the
+  pixel is no nearer than the outline it reads, so the glow never shows in
+  front of a wall or of someone standing before the target, the player's
+  own head included. A mesh that only adds light (a glow, a flame, a
+  blade) is not part of the outline.
 
 Approved tests: `use_actions`, `use_scripts`, `use_walk`; the block's
 checks are in `gui_layouts`.

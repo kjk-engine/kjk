@@ -1,0 +1,9 @@
+# Phases E & F of the Classic KOTOR combat mode rework:
+# - Phase E: unified KotorHudModel, shared mod_abi::kotor_hud payloads, exact
+#   item_id consumption, rtwp_actor schema v2 with v1 load compatibility,
+#   Action::UseItem routed through Classic mode (including during pause),
+#   lay_mine host command, and K1 Classic weapon-set swap refusal.
+# - Phase F: component lifetimes (entity / area / game), combatant paging past
+#   64 (list_active_combatants_from), area-change drops for area-lifetime rows,
+#   and SimWorld::after_save_load module-load reset on save loads only.
+sim = "K1 Classic refuses weapon-set swaps, Action::UseItem routes combat items through Classic mode during pause, lay_mine spawns party mines, area-lifetime mod components drop on area change and save load, and Classic save load clears pause and ModPauseState"

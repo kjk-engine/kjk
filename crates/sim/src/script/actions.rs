@@ -357,12 +357,7 @@ pub fn walks_to_doors(queue: Option<&Vec<Queued>>, include_forced: bool) -> bool
 }
 
 /// Where a moving object's mind should route it this step (units).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Goal {
-    pub point: [f32; 3],
-    pub range: f32,
-    pub run: bool,
-}
+pub use sim_world::ground_nav::Goal;
 
 /// A talent used (`Action::Talent`): a `spells.2da` row or a `feat.2da`
 /// row.

@@ -235,12 +235,14 @@ fn played(
                 animation: first,
                 since: 0,
                 ms: first_ms,
+                origin: Default::default(),
             }
         } else {
             Acting {
                 animation: PAUSE,
                 since: UP_MS,
                 ms: standing_ms,
+                origin: Default::default(),
             }
         };
         let now = now as f64;

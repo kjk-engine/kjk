@@ -1,5 +1,6 @@
 //! Odyssey (KOTOR 1 and TSL) file formats. Pure parsers over `&[u8]`: this
-//! crate opens no files.
+//! crate opens no files, except the reader of the original games' saves
+//! (`save`), which reads a save folder or a `.zip` that contains one.
 
 pub mod bif;
 pub mod bwm;
@@ -7,6 +8,7 @@ pub mod dlg;
 pub mod dxt;
 pub mod erf;
 mod error;
+pub mod exe_cursor;
 pub mod gff;
 pub mod gff_audit;
 mod gff_write;
@@ -20,6 +22,7 @@ pub mod ncs;
 mod reader;
 mod restype;
 pub mod rim;
+pub mod save;
 pub mod ssf;
 pub mod text;
 pub mod texture;
@@ -30,7 +33,7 @@ pub mod vis;
 pub mod wav;
 
 pub use error::FormatError;
-pub use restype::ResType;
+pub use restype::{ResType, is_sim_restype};
 
 /// One resource in an ERF-family or RIM archive.
 #[derive(Debug, Clone)]

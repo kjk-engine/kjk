@@ -29,9 +29,9 @@ use vfs::resolver::Resolver;
 use wgpu::util::DeviceExt as _;
 
 use super::{
-    FAR_LIGHT, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, Point, SHORT, Still, Stored, Texels,
-    WALL_RAYS, bounds, direct, directions, field_of, points, still_placeables, stored_level, texels,
-    write_sets,
+    FAR_LIGHT, FIELD_BYTES, Field, Fitted, GAIN, GAMMA, LIFT, LIGHT_CELL, LightGrid, PLACE_BYTES,
+    Point, SHORT, Still, Stored, Texels, WALL_RAYS, bounds, direct, directions, field_of, points,
+    room_of_name, still_placeables, stored_level, texels, write_sets,
 };
 use crate::light_probes::Level;
 use crate::room_lights::Reader;
@@ -99,6 +99,16 @@ const B_MAP_SHORT: f32 = 0.8;
 /// The least stored level of a texel that counts in a lightmap's share of its
 /// stored light.
 const B_MAP_LIT: f32 = 0.02;
+
+/// A light this near a prop's box (metres) is held by the prop, which then
+/// casts no shadow of it.
+const LIGHT_ON_PROP: f32 = 0.5;
+/// How many groups the props that hold a light are put in, each with its
+/// own bit of the acceleration structure's instance mask, from
+/// `HOLDER_MASK` up. The first two bits are the rooms' blocking triangles
+/// and the lamps' glass (`gpu.wgsl`).
+const HOLDER_GROUPS: usize = 6;
+const HOLDER_MASK: u32 = 4;
 
 const MODE_DIRECT_SOFT: u32 = 1;
 const MODE_BOUNCE_NEW: u32 = 3;
@@ -344,6 +354,15 @@ impl Gpu {
         }
     }
 
+    /// The most bytes this card binds of one storage buffer. A buffer can
+    /// be no larger than `max_buffer_size` either, so the smaller limit
+    /// counts. The limits differ from card to card.
+    fn binding_most(&self) -> usize {
+        let limits = self.device.limits();
+        let most = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        usize::try_from(most).unwrap_or(usize::MAX)
+    }
+
     fn buffer(&self, label: &str, bytes: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
         // A binding may not be empty, so an empty list gets one blank value.
         let blank = [0u8; 16];
@@ -571,7 +590,7 @@ fn flat(field: &Field) -> Vec<[f32; 4]> {
 /// Bakes one area from the fitted lights in `lights` into `folder/a` and
 /// `folder/b` on the graphics card.
 pub(super) fn bake_lights(
-    (reader, resolver, game): (&mut Reader, &Resolver, vfs::Game),
+    (reader, resolver, game, level_data): (&mut Reader, &Resolver, vfs::Game, &kjk_game::level_data::LevelData),
     area: &AreaIr,
     (lights, far): (&[Fitted], &[Fitted]),
     options: &GpuOptions,
@@ -616,6 +635,11 @@ pub(super) fn bake_lights(
         .filter(|(_, own)| own.is_empty())
         .map(|(still, _)| still)
         .collect();
+    // The card is opened before the texels are counted, because how many
+    // fit depends on the most bytes it binds of one buffer.
+    let gpu = Gpu::open()?;
+    lap("opening the graphics card".into(), &mut times);
+    let binding_most = gpu.binding_most();
     let Texels {
         maps,
         surfaces,
@@ -624,12 +648,15 @@ pub(super) fn bake_lights(
         unwalked,
         names,
         grass,
+        props,
     } = texels(
         reader,
         resolver,
+        level_data,
         area,
         options.sun.is_some() || options.every_room || !options.stored_backdrop,
         &occluders,
+        binding_most,
     )?;
     let reach = if options.probe.is_some() {
         bounds(&surfaces)
@@ -656,9 +683,6 @@ pub(super) fn bake_lights(
     lap("where the shadows take the light".into(), &mut times);
     let lamps = lamps(lights, &surfaces, &facts);
     lap("the lamps' glass".into(), &mut times);
-
-    let gpu = Gpu::open()?;
-    lap("opening the graphics card".into(), &mut times);
 
     // The places of the direct pass: the texels, then the triangles' middles.
     let mut places: Vec<Place> = (points.iter())
@@ -776,13 +800,38 @@ pub(super) fn bake_lights(
             ]
         })
         .collect();
-    let light_values: Vec<[f32; 4]> = (lights.iter())
-        .flat_map(|light| {
+    // The props that hold a light: a lamp placed on a heater or in a
+    // brazier. Such a prop casts no shadow of its own light, and the light
+    // lights the floor round it (`LIGHT_ON_PROP`). Each holding prop is in
+    // one of `HOLDER_GROUPS` groups of the acceleration structure, and a
+    // light's shadow rays leave its prop's group out.
+    let holder_of: Vec<Option<usize>> = (lights.iter())
+        .map(|light| {
+            (props.iter()).position(|(_, low, high)| {
+                (light.at - light.at.clamp(*low, *high)).length() <= LIGHT_ON_PROP
+            })
+        })
+        .collect();
+    let mut holders: Vec<usize> = holder_of.iter().flatten().copied().collect();
+    holders.sort_unstable();
+    holders.dedup();
+    let group_of = |prop: usize| holders.iter().position(|&held| held == prop).map(|k| k % HOLDER_GROUPS);
+    if holders.len() > HOLDER_GROUPS {
+        outln!(
+            "  {} props hold a light, more than {HOLDER_GROUPS}: props of one group cast no shadow of each other's lights",
+            holders.len()
+        );
+    }
+    // Store the 8-bit holder mask as an exact integer float (`left_out as f32`)
+    // rather than subnormal bit patterns that flush to zero on GPUs (finding 14).
+    let light_values: Vec<[f32; 4]> = (lights.iter().zip(&holder_of))
+        .flat_map(|(light, holder)| {
+            let left_out = holder.and_then(group_of).map_or(0u32, |group| HOLDER_MASK << group);
             [
                 four(light.at, light.radius),
                 four(light.colour, light.half),
                 four(light.way, light.cone),
-                four(light.aim, 0.0),
+                four(light.aim, left_out as f32),
             ]
         })
         .collect();
@@ -805,6 +854,17 @@ pub(super) fn bake_lights(
         field_size += w * h;
     }
     let wall_dirs: Vec<[f32; 4]> = directions(WALL_RAYS).iter().map(|d| four(*d, 0.0)).collect();
+    // `fit_field` counted the texels and the triangles' middles. The grass's
+    // lightmaps, the probes and the vertices come after it, so the largest
+    // buffers are checked again here. A bake that does not fit ends with
+    // this message, not with an error from wgpu.
+    let largest = (places.len() * PLACE_BYTES).max(field_size * FIELD_BYTES);
+    if largest > binding_most {
+        return Err(format!(
+            "{}: the bake needs a buffer of {largest} bytes, and {} binds at most {binding_most} bytes of one buffer",
+            area.resref, gpu.name
+        ));
+    }
 
     // The acceleration structure: two bottom levels, each in its own
     // instance. The first holds the triangles that cast shadows, the second
@@ -817,17 +877,35 @@ pub(super) fn bake_lights(
             options.skylights.iter().any(|name| node == Some(name.as_str()))
         })
         .collect();
-    let (blocking, glass): (Vec<u32>, Vec<u32>) =
-        (0..surfaces.len() as u32).partition(|&t| !lamps.glass[t as usize]);
+    let (glass, solid): (Vec<u32>, Vec<u32>) =
+        (0..surfaces.len() as u32).partition(|&t| lamps.glass[t as usize]);
+    // The triangles of a prop that holds a light go in its group's instance
+    // (`HOLDER_GROUPS`).
+    let group_of_tri = |t: u32| {
+        facts[t as usize]
+            .prop
+            .and_then(|prop| group_of(prop as usize))
+    };
+    let blocking: Vec<u32> = solid.iter().copied().filter(|&t| group_of_tri(t).is_none()).collect();
+    let held: Vec<Vec<u32>> = (0..HOLDER_GROUPS)
+        .map(|group| solid.iter().copied().filter(|&t| group_of_tri(t) == Some(group)).collect())
+        .collect();
     let mut ids = blocking.clone();
+    let mut starts = vec![(0u32, 1u8)];
+    starts.push((ids.len() as u32, 2u8));
     ids.extend(&glass);
-    let parts: Vec<(&[u32], u32, u8)> = [
-        (&blocking[..], 0, 1u8),
-        (&glass[..], blocking.len() as u32, 2u8),
-    ]
-    .into_iter()
-    .filter(|(part, _, _)| !part.is_empty())
-    .collect();
+    for (group, tris) in held.iter().enumerate() {
+        starts.push((ids.len() as u32, (HOLDER_MASK << group) as u8));
+        ids.extend(tris);
+    }
+    let lists: Vec<&[u32]> = std::iter::once(&blocking[..])
+        .chain(std::iter::once(&glass[..]))
+        .chain(held.iter().map(Vec::as_slice))
+        .collect();
+    let parts: Vec<(&[u32], u32, u8)> = (lists.into_iter().zip(starts))
+        .map(|(part, (start, mask))| (part, start, mask))
+        .filter(|(part, _, _)| !part.is_empty())
+        .collect();
     let built: Vec<(
         wgpu::Buffer,
         wgpu::BlasTriangleGeometrySizeDescriptor,
@@ -902,7 +980,7 @@ pub(super) fn bake_lights(
     let blank_field = vec![[0.0f32; 4]; field_size];
     let results = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("detail_bake_results"),
-        size: (4 * places.len() * 16) as u64,
+        size: (places.len() * PLACE_BYTES) as u64,
         usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
@@ -1172,7 +1250,9 @@ pub(super) fn bake_lights(
             // The share of each room's upward texels that lie under the open
             // sky, and from it how far the room is under a roof.
             let mut floors: HashMap<String, (f32, f32)> = HashMap::new();
-            for i in (0..count).filter(|&i| points[i].inside && counts[i] && points[i].normal.z > 0.5) {
+            for i in (0..count).filter(|&i| {
+                points[i].inside && counts[i] && points[i].normal.z > 0.5 && maps[points[i].map].prop.is_none()
+            }) {
                 let floor = floors.entry(room_name(&maps[points[i].map])).or_default();
                 floor.0 += 1.0;
                 if sky[i].x > OPENING_TO {
@@ -1472,8 +1552,9 @@ pub(super) fn bake_lights(
     let shown_live: Vec<Vec3> = (0..count)
         .map(|i| stored_level(base[i] + unshadowed[i]))
         .collect();
+    // A prop's texels take their room's level and do not count toward it.
     let counted: Vec<usize> = (0..count)
-        .filter(|&i| points[i].inside && counts[i])
+        .filter(|&i| points[i].inside && counts[i] && maps[points[i].map].prop.is_none())
         .collect();
     let mean = |values: &dyn Fn(usize) -> Vec3| {
         counted.iter().map(|&i| luma(values(i))).sum::<f32>() / counted.len().max(1) as f32
@@ -1719,6 +1800,12 @@ pub(super) fn bake_lights(
             .collect();
         let mut fills: std::collections::BTreeMap<String, f32> = Default::default();
         for (map, name) in maps.iter().map(|map| &map.name).enumerate() {
+            // A prop's lightmap gets no stored light when the game loads
+            // it: the game's files hold no lightmap of its name. It has no
+            // line in `fill.txt`.
+            if maps[map].prop.is_some() {
+                continue;
+            }
             if even[map].is_none() && fill_of_map[map] <= 0.0 {
                 continue;
             }
@@ -1917,6 +2004,24 @@ pub(super) fn bake_lights(
         (sunlit.as_deref(), Some((&dir_vecs[..], &dir_strengths[..]))),
         options.stored_backdrop,
     )?;
+    // The props baked, beside both sets' lightmaps, so the game takes a
+    // prop's lightmap only while the prop stands as it was baked
+    // (`project_props::baked_lightmap`).
+    for set in ["a", "b"] {
+        let path = folder.join(set).join(kjk_game::project_props::BAKED_PROPS);
+        let lines: Vec<&str> = (maps.iter())
+            .filter_map(|map| map.prop.as_ref().map(|prop| prop.line.as_str()))
+            .collect();
+        if lines.is_empty() {
+            let _ = std::fs::remove_file(&path);
+            continue;
+        }
+        let text = format!(
+            "# The props this bake lit: each one's lightmap, place, yaw, scale and model.\n{}\n",
+            lines.join("\n")
+        );
+        std::fs::write(&path, text).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
     // A set baked earlier into the same folder may hold a `fill.txt` or a
     // `floor.txt` that this bake does not ask for.
     for name in [
@@ -3148,11 +3253,12 @@ struct RoomLevel {
     scale: f32,
 }
 
-/// The room a lightmap belongs to: its name before `_lm`.
+/// The room a lightmap belongs to: its name before `_lm`. A prop's
+/// lightmap belongs to the room the prop stands in.
 fn room_name(map: &Stored) -> String {
-    match map.name.rfind("_lm") {
-        Some(at) => map.name[..at].to_string(),
-        None => map.name.clone(),
+    match &map.prop {
+        Some(prop) => prop.room.clone(),
+        None => room_of_name(&map.name),
     }
 }
 

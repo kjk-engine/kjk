@@ -193,6 +193,54 @@ fn dragged(moves: &[f32]) -> Vec<(usize, usize)> {
         .collect()
 }
 
+/// The first rows shown, and the row pointed at, as the scrollbar's arrows are
+/// clicked, held, dragged off, released, and reversed (`scroll_layout`: bar at
+/// x = 100..110, top arrow y = 0..10, bottom arrow y = 90..100).
+fn arrow_scrolled() -> (Vec<usize>, usize) {
+    let pointed = Arc::new(AtomicUsize::new(0));
+    let mut stack = Stack::new(no_screens);
+    stack.push(Box::new(Scrolled {
+        pointed: pointed.clone(),
+        fit: false,
+    }));
+    let mut assets = Fake::new();
+    assets.layouts = BTreeMap::from([("scroll", scroll_layout())]);
+    let vm = ViewModel::default();
+    let frame = |y: f32, click: bool, held: bool, dt: f32| UiInput {
+        window: (1280.0, 720.0),
+        pointer: Some([320.0 + 105.0, 120.0 + y]),
+        click,
+        held,
+        dt,
+        ..keys(&[])
+    };
+    let first_of = |stack: &Stack| stack.list_at("LIST").map_or(0, |(first, _)| first);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let mut seen = Vec::new();
+    // Click and hold the bottom arrow: immediate step to 1.
+    stack.step(&mut assets, &vm, &frame(95.0, true, true, 0.016));
+    seen.push(first_of(&stack));
+    // Held 0.20 s (before initial repeat delay): stays at 1.
+    stack.step(&mut assets, &vm, &frame(95.0, false, true, 0.20));
+    seen.push(first_of(&stack));
+    // Held another 0.20 s (past 0.35 s delay): repeats once to 2.
+    stack.step(&mut assets, &vm, &frame(95.0, false, true, 0.20));
+    seen.push(first_of(&stack));
+    // Held 0.24 s (two 0.12 s repeat intervals): repeats twice to 4.
+    stack.step(&mut assets, &vm, &frame(95.0, false, true, 0.24));
+    seen.push(first_of(&stack));
+    // Pointer drifts off the arrow while still held: pauses at 4.
+    stack.step(&mut assets, &vm, &frame(50.0, false, true, 0.30));
+    seen.push(first_of(&stack));
+    // Release, then click and hold the top arrow: steps to 3, then repeats to 2.
+    stack.step(&mut assets, &vm, &frame(50.0, false, false, 0.016));
+    stack.step(&mut assets, &vm, &frame(5.0, true, true, 0.016));
+    seen.push(first_of(&stack));
+    stack.step(&mut assets, &vm, &frame(5.0, false, true, 0.36));
+    seen.push(first_of(&stack));
+    (seen, pointed.load(Ordering::Relaxed))
+}
+
 /// A fitted list whose prototype is 4 pixels tall, so its rows by the
 /// prototype would all fit, wheeled far down under the pointer (which
 /// stays still): the first row shown, the row the screen was last told is
@@ -280,13 +328,14 @@ fn wheeled_description() -> Vec<Option<(f32, f32)>> {
         pointer: Some([320.0 + 50.0, 120.0 + 50.0]),
         ..keys(&[])
     };
-    // The bar's thumb: the quad 2 in from the bar's left (`paint::scrollbar`).
+    // The bar's thumb: the bar is drawn 8 wide in its place 10 wide, and the
+    // thumb stands 2 in from the bar's left, 4 wide (`paint::bar_parts`).
     let thumb = |frame: crate::screen::Frame| {
         frame
             .layers
             .iter()
             .flat_map(|layer| &layer.quads)
-            .find(|quad| quad.rect[0] == 102.0 && quad.rect[2] == 6.0)
+            .find(|quad| (quad.rect[0] - 103.0).abs() < 1e-3 && (quad.rect[2] - 4.0).abs() < 1e-3)
             .map(|quad| (quad.rect[1], quad.rect[1] + quad.rect[3]))
     };
     [0.0, -1.0, -500.0]
@@ -392,6 +441,7 @@ pub(super) fn all() -> Vec<Check> {
     let hover_off = off.hovered().map(str::to_string);
     // Half the track down, all of it, back to the top.
     let rows = dragged(&[28.5, 57.0, 0.0]);
+    let (arrow_rows, arrow_pointed) = arrow_scrolled();
     let (wheeled, wheel_pointed, last) = wheeled_fitted();
     let thumbs = wheeled_description();
 
@@ -515,6 +565,15 @@ pub(super) fn all() -> Vec<Check> {
                 rows == [(8, 0), (15, 0), (0, 0)],
             )
             .map(|()| "the thumb follows the pointer, the selection stays".into())
+        }),
+        check("scrollbar_arrows_scroll", {
+            expect(
+                &format!(
+                    "click 1, wait 1, hold 2..4, off 4, up 3..2; selection still 0: {arrow_rows:?} ({arrow_pointed})"
+                ),
+                arrow_rows == [1, 1, 2, 4, 4, 3, 2] && arrow_pointed == 0,
+            )
+            .map(|()| "clicking and holding scrollbar arrows scrolls, selection stays".into())
         }),
         check("fitted_list_wheels", {
             // KOTOR 2's wheel moves the rows only: the selection stays.

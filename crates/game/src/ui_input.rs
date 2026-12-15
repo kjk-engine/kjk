@@ -17,6 +17,10 @@ use ui::input::{Key, UiInput};
 
 /// A stick past this counts as a press.
 const STICK: f32 = 0.5;
+/// The right stick's sideways push inside this is no push: a stick at rest
+/// seldom sits at its exact middle. The triggers' pull inside it is none
+/// either.
+const TURN_DEAD: f32 = 0.2;
 /// A held direction, on the D-pad or the left stick, repeats after this
 /// long, then this often (seconds).
 const FIRST_REPEAT: f32 = 0.35;
@@ -134,9 +138,14 @@ pub(crate) fn gather(
         keys.is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
     // Alt+Enter is the window's (`display`), not the screens'.
     let alt = keys.is_some_and(|keys| keys.any_pressed([KeyCode::AltLeft, KeyCode::AltRight]));
+    // Ctrl with a click picks a save, and Ctrl+A picks every save
+    // (`ui::screens::save_groups`).
+    let ctrl =
+        keys.is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let mut input = UiInput {
         window: (window_size.x, window_size.y),
         dt,
+        ctrl,
         ..UiInput::default()
     };
     for event in typed.read() {
@@ -153,6 +162,12 @@ pub(crate) fn gather(
             input.raw.push(format!("{:?}", event.key_code));
         }
         if alt && matches!(event.key_code, KeyCode::Enter | KeyCode::NumpadEnter) {
+            continue;
+        }
+        if ctrl && event.key_code == KeyCode::KeyA {
+            if !event.repeat {
+                input.keys.push(Key::SelectAll);
+            }
             continue;
         }
         if let Some(key) = key_of(event.key_code, shift) {
@@ -224,6 +239,8 @@ pub(crate) fn gather(
             (GamepadButton::East, Key::Back),
             (GamepadButton::West, Key::Primary),
             (GamepadButton::North, Key::Second),
+            // View (Back, Select, Share) is a screen's own: a save's rename.
+            (GamepadButton::Select, Key::Third),
             // Menu opens the menu in play, and accepts a screen open.
             (
                 GamepadButton::Start,
@@ -234,11 +251,14 @@ pub(crate) fn gather(
             (GamepadButton::LeftTrigger2, Key::PrevPage),
             (GamepadButton::RightTrigger2, Key::NextPage),
         ] {
-            // In play B crouches. A Start chord (LB+Menu for Quick save, or
-            // LT+Menu with LT as the modifier) never sends Menu, whether or
-            // not a menu is open.
-            let play = !open && button == GamepadButton::East
-                || start_chord && button == GamepadButton::Start;
+            // In play B crouches, and View is play's own. A Start chord
+            // (LB+Menu for Quick save, or LT+Menu with LT as the modifier)
+            // never sends Menu, whether or not a menu is open. LB+View
+            // answers a join request (`pad::SHARED`), so it never sends
+            // View.
+            let play = !open && matches!(button, GamepadButton::East | GamepadButton::Select)
+                || start_chord && button == GamepadButton::Start
+                || button == GamepadButton::Select && gamepad.pressed(GamepadButton::LeftTrigger);
             if gamepad.just_pressed(button) && !play {
                 input.keys.push(key);
             }
@@ -271,6 +291,20 @@ pub(crate) fn gather(
         }
         if scroll.abs() < right.y.abs() {
             scroll = right.y;
+        }
+        if input.turn.abs() < right.x.abs() && right.x.abs() > TURN_DEAD {
+            input.turn = right.x.clamp(-1.0, 1.0);
+        }
+        // The triggers turn as the right stick does, as far as each is
+        // pulled: the right one to the right, the left one to the left.
+        let pulled = |button: GamepadButton| {
+            (gamepad.get(button))
+                .unwrap_or(if gamepad.pressed(button) { 1.0 } else { 0.0 })
+                .clamp(0.0, 1.0)
+        };
+        let triggers = pulled(GamepadButton::RightTrigger2) - pulled(GamepadButton::LeftTrigger2);
+        if input.turn.abs() < triggers.abs() && triggers.abs() > TURN_DEAD {
+            input.turn = triggers;
         }
     }
     let moving = dpad.or_else(|| stick_key(stick));

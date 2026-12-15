@@ -99,6 +99,13 @@ pub(crate) struct HostArgs {
     /// always offers it; scripted hosts only when asked
     #[arg(long)]
     steam: bool,
+    /// Open a short join-code room (`XXX-XXX`) backed by STUN UDP hole-punching
+    /// (no port forwarding). Uses `KJK_RELAY_URL` or `--relay-url`
+    #[arg(long)]
+    relay: bool,
+    /// Override the join-code signaling Worker URL (default: `KJK_RELAY_URL`)
+    #[arg(long)]
+    relay_url: Option<String>,
     /// The saber rules this session plays by, over the setting, as `kjk
     /// play --saber-rules`: `ja` or `advanced`; those who join play by the
     /// host's
@@ -116,9 +123,10 @@ pub(crate) struct HostArgs {
     /// install when `seats > 4`
     #[arg(long)]
     quorum: Option<u8>,
-    /// Virtual mod-staging and runtime rulebook profile (`profiles/<name>.toml`)
-    #[arg(long)]
-    profile: Option<std::path::PathBuf>,
+    /// Allow client-only mods (`true` or `false`). Defaults to `false` on duel
+    /// and other player-against-player stages, and `true` on co-op stages
+    #[arg(long, num_args = 0..=1, default_missing_value = "true")]
+    allow_client_mods: Option<bool>,
 }
 
 pub(crate) fn parse_seats(text: &str) -> Result<u8, String> {
@@ -157,7 +165,12 @@ fn seats_for(guests: sim::Guests) -> u8 {
 }
 
 /// `kjk host`: the stage for `seats` players, listening for them.
-pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
+pub(crate) fn run(
+    args: HostArgs,
+    size: (u32, u32),
+    profile_flag: Option<&std::path::Path>,
+    bake: Option<std::path::PathBuf>,
+) -> ExitCode {
     if let Some(rules) = args.saber_rules {
         kjk_game::settings::hold_saber_rules(rules);
     }
@@ -200,10 +213,14 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         eprintln!("--seats: 1 to {}", sim::MAX_SEATS);
         return ExitCode::from(2);
     }
-    let profile = match crate::cli_profile::load_flag(args.profile.as_deref()) {
+    let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
         Err(code) => return code,
     };
+    let run_profile = profile_flag
+        .zip(profile.as_ref())
+        .map(|(path, loaded)| (path.to_path_buf(), std::sync::Arc::clone(loaded)));
+    let run_bake = bake.clone();
     if args.lobby.is_some() && args.load.is_none() {
         eprintln!("--lobby: the lobby needs the save --load names");
         return ExitCode::from(2);
@@ -227,6 +244,7 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
             aim: args.aim.as_deref(),
             password: args.password.as_deref(),
             profile,
+            allow_client_mods: args.allow_client_mods,
         });
     }
     let spec = HostSpec {
@@ -251,11 +269,16 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         password: args.password.as_deref(),
         made: None,
         steam: args.steam,
+        relay: args.relay,
+        relay_url: args.relay_url.as_deref(),
         // The log has it; stdout says only the end (`hashed … files`).
         status: &|_| {},
         // The command line hosts straight into the game, with no lobby.
         lobby: None,
         profile,
+        bake,
+        combat_modes: crate::builtin_combat_modes(),
+        allow_client_mods: args.allow_client_mods,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
     launch(
@@ -263,11 +286,21 @@ pub(crate) fn run(args: HostArgs, size: (u32, u32)) -> ExitCode {
         args.headless,
         size,
         Some(stage),
+        run_profile,
+        run_bake,
         move || match (lobby, id) {
             (Some(guests), Some(id)) => {
                 let discovery = discover();
-                let started =
-                    kjk_game::lobby_host::headless(&discovery, &id, port, guests, &|_| {})?;
+                let started = kjk_game::lobby_host::headless_with_profile(
+                    &discovery,
+                    &id,
+                    port,
+                    guests,
+                    spec.profile.as_deref(),
+                    &spec.combat_modes,
+                    spec.allow_client_mods.unwrap_or(true),
+                    &|_| {},
+                )?;
                 host_session(
                     &discovery,
                     HostSpec {

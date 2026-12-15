@@ -233,3 +233,29 @@ summary = "A floor whose slope has a cosine of at least {creatures.ground.level_
 source = "ours"
 see = "game::ground_lean::Lean::stand"
 applies = ["kind:creature"]
+
+[injured]
+title = "Injured Characters"
+summary = """
+A character whose hit points have fallen low is injured. An injured
+character stands, walks and runs with KOTOR's injured animations. A
+character in combat keeps its combat-ready stance and only walks and runs
+injured.
+"""
+detail = """
+The injured walk and run take the place of every other walk and run. An
+injured character walks and runs injured while it sneaks, and while it
+holds a sword, a rifle or any other weapon. A creature whose appearance
+turns off the injured animations, such as Darth Malak, never moves injured.
+"""
+applies = ["kind:player", "kind:creature"]
+
+[injured.below]
+name = "Injured Below"
+type = "f32"
+value = 0.2
+range = [0.0, 1.0]
+summary = "A character is injured while their hit points are below {creatures.injured.below:bare} of their maximum hit points."
+source = "KOTOR: CSWSCreature::GetIsInjured"
+see = "session::odyssey_anim::select_base_clip"
+applies = ["kind:player", "kind:creature"]

@@ -87,6 +87,8 @@ pub struct Slot {
     pub playing: Playing,
     pub ready: bool,
     pub delay_ms: u16,
+    /// Client-only mod IDs reported by this player at join (display metadata).
+    pub client_mods: Vec<String>,
 }
 
 /// The whole lobby. `summary` is `None` while the host is choosing a save.
@@ -104,6 +106,9 @@ pub struct Lobby {
     /// Who may use the console's commands that change the game (the
     /// Cheats row, Host only in a new lobby).
     pub cheats: sim::cheats::Rule,
+    /// Whether peers may use different client-only mods (`true` in co-op,
+    /// `false` in PvP duels).
+    pub allow_client_mods: bool,
     pub companions: Vec<Companion>,
     pub with_party: Vec<u8>,
     pub slots: [Option<Slot>; SLOTS],
@@ -118,6 +123,7 @@ impl Lobby {
             collision,
             show_replies: true,
             cheats: sim::cheats::Rule::Host,
+            allow_client_mods: true,
             companions: Vec::new(),
             with_party: Vec::new(),
             slots: [
@@ -126,6 +132,7 @@ impl Lobby {
                     playing: Playing::Hero,
                     ready: true,
                     delay_ms: 0,
+                    client_mods: Vec::new(),
                 }),
                 None,
                 None,
@@ -253,6 +260,16 @@ impl Lobby {
     /// Puts a guest named `name` in guest slot `slot`, which the host's
     /// network gave the connection. Whether the slot was free.
     pub fn join_at(&mut self, slot: usize, name: String) -> bool {
+        self.join_at_with_mods(slot, name, Vec::new())
+    }
+
+    /// Like [`Self::join_at`], recording the guest's client-only mod IDs.
+    pub fn join_at_with_mods(
+        &mut self,
+        slot: usize,
+        name: String,
+        client_mods: Vec<String>,
+    ) -> bool {
         if slot == 0 || self.slots.get(slot).is_none_or(Option::is_some) {
             return false;
         }
@@ -262,8 +279,16 @@ impl Lobby {
             playing,
             ready: false,
             delay_ms: 0,
+            client_mods,
         });
         true
+    }
+
+    /// Updates the client-only mod IDs displayed for `slot`.
+    pub fn set_client_mods(&mut self, slot: usize, client_mods: Vec<String>) {
+        if let Some(Some(place)) = self.slots.get_mut(slot) {
+            place.client_mods = client_mods;
+        }
     }
 
     /// The default companion for a new guest, taken out of the host's

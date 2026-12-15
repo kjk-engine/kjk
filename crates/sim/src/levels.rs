@@ -24,6 +24,8 @@
 
 use std::collections::BTreeMap;
 
+use crate::combat::sheet::SheetSimExt as _;
+
 use crate::combat::Sheet;
 use crate::combat::passive;
 use crate::combat::sheet::{Ability, Feats, Powers};
@@ -85,49 +87,7 @@ pub struct Needs {
     pub abilities: [u8; 6],
 }
 
-/// Why a feat or power may not be picked (`Classes::why_not_feat`,
-/// `why_not_power`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unpickable {
-    /// The class's list does not hold it.
-    NotTheClass,
-    /// It is known already.
-    Known,
-    /// It needs this feat (or power) first.
-    Needs(u16),
-    /// It needs this total level (every class's levels added up).
-    Level(u8),
-    /// It needs this base attack bonus.
-    Bab(u8),
-    /// It needs this ability (`Ability` order) at least this score.
-    Ability(u8, u8),
-}
-
-/// Why a level asked for is not taken (`Classes::taken`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
-    /// The party has too little XP for the level.
-    Experience,
-    /// The character may not take a level in this class (`classes.2da`
-    /// row).
-    Class(u8),
-    /// The level's ability point is left unspent, or spent where the level
-    /// gives none.
-    Ability,
-    /// More feats are picked than the level gives (this many).
-    Feats(u8),
-    /// More powers are picked than the level gives (this many).
-    Powers(u8),
-    /// A skill (`skills.2da` row) is raised past the most ranks it may have
-    /// at the level.
-    Ranks { skill: u8, most: u8 },
-    /// More skill points are spent than the level gives.
-    SkillPoints { spent: u16, had: u16 },
-    /// A feat (`feat.2da` row) the character may not pick, and why.
-    Feat(u16, Unpickable),
-    /// A power (`spells.2da` row) the character may not pick, and why.
-    Power(u16, Unpickable),
-}
+pub use sim_world::notice::{LevelRefusal as Refusal, Unpickable};
 
 /// One companion's column of `feat.2da`: feats granted at a character level
 /// (1 to 254) and feats the companion may never pick (255).
@@ -714,6 +674,7 @@ impl Classes {
             .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
         out.mastery = crate::combat::sheet::mastery::with_classes(out.mastery, to);
+        out.force_levels = Sheet::force_levels_of(to, Some(self));
         out
     }
 
@@ -799,6 +760,7 @@ impl Classes {
             .find(|(class, _)| *class == JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
         out.mastery = crate::combat::sheet::mastery::with_classes(out.mastery, &swapped);
+        out.force_levels = Sheet::force_levels_of(&swapped, Some(self));
         Some((out, swapped))
     }
 
@@ -1185,6 +1147,7 @@ impl Classes {
             grown.weapon_master_level = offer.class_level;
         }
         grown.mastery = crate::combat::sheet::mastery::with_classes(grown.mastery, &career);
+        grown.force_levels = Sheet::force_levels_of(&career, Some(self));
         if self.granted_powers {
             for power in granted_powers(&career) {
                 grown.powers.insert(power);
@@ -1221,15 +1184,23 @@ impl Classes {
     /// Grants companion `npc` any feat from its `feat.2da` column whose
     /// character level is at or below `sheet.level` and that it lacks.
     pub fn catch_up_companion(&self, sheet: &mut Sheet, npc: u8) {
-        let Some(companion) = self.companions.get(&npc) else {
-            return;
-        };
-        for &(at, feat) in &companion.granted {
-            if at <= sheet.level && !sheet.feats.has(feat) {
-                sheet.feats.insert(feat);
-                passive::learn(sheet, feat, sheet.level);
+        let missing = self.companion_missing(npc, sheet.level, |feat| sheet.feats.has(feat));
+        for feat in missing {
+            sheet.feats.insert(feat);
+            passive::learn(sheet, feat, sheet.level);
+        }
+    }
+
+    /// The feats `catch_up_companion` grants companion `npc` at character
+    /// `level`, in its column's order, when `has` says which feats it has.
+    pub fn companion_missing(&self, npc: u8, level: u8, has: impl Fn(u16) -> bool) -> Vec<u16> {
+        let mut missing = Vec::new();
+        for &(at, feat) in self.companion(Some(npc)).map_or(&[][..], |c| &c.granted) {
+            if at <= level && !has(feat) && !missing.contains(&feat) {
+                missing.push(feat);
             }
         }
+        missing
     }
 
     /// Levels of `class` taken one at a time with the game's own picks for

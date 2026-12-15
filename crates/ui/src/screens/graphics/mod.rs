@@ -141,8 +141,10 @@ pub struct Graphics {
     /// The window mode and size chosen but not applied yet. They are kept
     /// by name, since `vm.displays` changes as the window does.
     staged: Option<(String, String)>,
-    /// The card traces rays, so the ray-traced rows show.
-    rays: bool,
+    /// The card traces rays, so the ray-traced rows show, and the area has
+    /// a fog grid, so Volumetrics offers Ultra
+    /// (`ViewModel::ultra_shadows`, `ViewModel::ultra_volumetrics`).
+    rays: (bool, bool),
     /// The datapad may show: the window is wide enough for it
     /// (`DATAPAD_SHAPE`), and no conversation or cutscene holds the screen
     /// with its own camera.
@@ -158,6 +160,9 @@ pub struct Graphics {
     took_click: bool,
     /// The row copy whose slider the pointer drags.
     dragging: Option<usize>,
+    /// The scroll bar held down by the pointer: direction (`-1` up, `1` down),
+    /// seconds until the next repeat, and whether the pointer is still over it.
+    held_bar: Option<(i32, f32, bool)>,
     /// The control the focus goes to when the layout is loaded again.
     refocus: &'static str,
     /// The focus goes back to the row `row` when the layout is loaded again
@@ -204,13 +209,14 @@ impl Graphics {
             first: 0,
             shown: COPIES,
             staged: None,
-            rays: vm.ultra_shadows,
+            rays: (vm.ultra_shadows, vm.ultra_volumetrics),
             docks: true,
             focus: None,
             places: Places::default(),
             widths: BTreeMap::new(),
             took_click: false,
             dragging: None,
+            held_bar: None,
             refocus: "BTN_ROW0",
             refocus_row: false,
             reshape: false,
@@ -239,7 +245,7 @@ impl Graphics {
 
     /// The open tab's rows, without those this card cannot use.
     fn rows(&self) -> Vec<&'static Row> {
-        rows_of(self.tab, self.rays)
+        rows_of(self.tab, self.rays.0)
     }
 
     /// The row a copy shows, and where it is in the tab, if it shows one.
@@ -248,7 +254,7 @@ impl Graphics {
         (copy < self.shown)
             .then(|| {
                 (PAGES[self.tab].iter())
-                    .filter(|row| self.rays || !row.rays)
+                    .filter(|row| self.rays.0 || !row.rays)
                     .nth(at)
                     .map(|row| (at, row))
             })
@@ -260,6 +266,7 @@ impl Graphics {
         self.row = 0;
         self.first = 0;
         self.dragging = None;
+        self.held_bar = None;
     }
 
     /// Scrolls the rows `by` rows down, or up when negative. A slider being
@@ -649,8 +656,8 @@ impl Screen for Graphics {
         if !from_page {
             self.view = view;
         }
-        if self.rays != vm.ultra_shadows {
-            self.rays = vm.ultra_shadows;
+        if self.rays != (vm.ultra_shadows, vm.ultra_volumetrics) {
+            self.rays = (vm.ultra_shadows, vm.ultra_volumetrics);
             self.reshape = true;
             self.open_tab(self.tab);
         }
@@ -884,6 +891,18 @@ impl Screen for Graphics {
     }
 
     fn advance(&mut self, dt: f32, out: &mut Vec<Intent>) {
+        if let Some((by, next, true)) = &mut self.held_bar {
+            let mut steps = 0;
+            *next -= dt;
+            while *next <= 0.0 {
+                steps += 1;
+                *next += crate::screen::ARROW_REPEAT;
+            }
+            if steps > 0 {
+                let by = *by;
+                self.scroll(by * steps);
+            }
+        }
         let Some((kind, t)) = &mut self.moving else {
             return;
         };
@@ -911,8 +930,12 @@ impl Screen for Graphics {
         self.took_click = false;
         if !pointer.held {
             self.dragging = None;
+            self.held_bar = None;
         }
         let Some([x, y]) = pointer.at else {
+            if let Some((_, _, over)) = &mut self.held_bar {
+                *over = false;
+            }
             return;
         };
         let inside = |rect: &Rect| {
@@ -935,11 +958,21 @@ impl Screen for Graphics {
             return;
         }
         if !pointer.press {
+            if let Some((by, _, over)) = &mut self.held_bar {
+                *over = self.places.bar.is_some_and(|bar| {
+                    let half = bar.top as f32 + bar.height as f32 / 2.0;
+                    inside(&bar) && ((y < half) == (*by < 0))
+                });
+            }
             return;
         }
         if let Some(bar) = self.places.bar.filter(|bar| inside(bar)) {
             let half = bar.top as f32 + bar.height as f32 / 2.0;
-            self.scroll(if y < half { -1 } else { 1 });
+            let by = if y < half { -1 } else { 1 };
+            self.scroll(by);
+            self.held_bar = pointer
+                .held
+                .then_some((by, crate::screen::ARROW_FIRST_REPEAT, true));
             self.took_click = true;
             return;
         }
@@ -1057,7 +1090,7 @@ impl Screen for Graphics {
         };
         let pitch = names.line_height().max(values.line_height());
         let every: Vec<&Row> = (0..TABS.len())
-            .flat_map(|tab| rows_of(tab, self.rays))
+            .flat_map(|tab| rows_of(tab, self.rays.0))
             .collect();
         let widest_value = every
             .iter()
@@ -1076,7 +1109,7 @@ impl Screen for Graphics {
         // The rows scroll when the longest tab has more rows than fit at
         // the layout's height, and then leave room for the scroll bar.
         let most = (0..TABS.len())
-            .map(|tab| rows_of(tab, self.rays).len())
+            .map(|tab| rows_of(tab, self.rays.0).len())
             .max()
             .unwrap_or(0);
         let bar_width = gui

@@ -41,6 +41,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Instant;
 
+use combat_action::sabers::sweep::SwingActionExt as _;
 use sim::combat::damage::{self};
 use sim::combat::fighter::{Event, Location, Outcome};
 use sim::combat::saber::{Kit, Move, Style, blades, throw::Flight};
@@ -80,7 +81,7 @@ pub(crate) struct Keys {
     /// The power the power button casts (`Command::force`).
     force: u16,
     /// The duel modes' held keys (`Command::holds`: block, kick).
-    holds: u8,
+    holds: u16,
     /// Aims at the middle of the other's body box instead of its chest
     /// (`mind::chest`). The hit-location rules count a hit at the chest
     /// point's height on the front of the box as an arm hit.
@@ -115,7 +116,7 @@ impl Keys {
         Keys { up, ..self }
     }
 
-    pub(crate) fn holding(self, holds: u8) -> Keys {
+    pub(crate) fn holding(self, holds: u16) -> Keys {
         Keys { holds, ..self }
     }
 
@@ -571,7 +572,7 @@ struct SwingRun {
 /// `keys` held 150 ms by a `style` swordsman (crouched first when
 /// `crouch`) facing `turn` from a dummy `distance` away, over 4 s.
 fn swing_run(level: &Level, style: Style, crouch: bool, keys: Keys, distance: f32, turn: f32) -> SwingRun {
-    let gap = sim::combat::saber::sweep::PASS_GAP_MS;
+    let gap = combat_action::sabers::sweep::PASS_GAP_MS;
     let mut bout = Bout::new(level, [swordsman(style), dummy([None, None])], distance, 1);
     bout.light();
     bout.take_style(0, style);

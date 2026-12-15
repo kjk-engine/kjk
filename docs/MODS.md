@@ -140,6 +140,7 @@ rows = ["spells.SITH_BLEED"]
 
 [wasm.hooks]
 kjk_on_damage = 0
+kjk_component_tick = 0
 ```
 
 `rules` names numbers from the mod's rule files, and `rows` names rows of
@@ -181,12 +182,138 @@ Each key has a player-facing `name`, an optional `default_key` (such as
   action hooks read only their own mod's bits, shifted down to bit 0.
 - `cast`: casts the power whose `spells.2da` label is named by `power`,
   using the same path as an action bar slot.
-- `action`: sends `Action::Mod` with an integer `tag` (and optional
-  `during_pause = true` to pass a tactical break; default `false`). A WASM
-  mod handles it in `kjk_on_action`.
+- `action`: sends `Action::Mod` with an integer `tag`. A WASM mod handles
+  it in `kjk_on_action`.
+
+An `action` key can say what happens when the player presses it while the
+game is paused. A mod with `engine_api = "0.3"` sets `pause_policy` to one
+of three values:
+
+- `"buffer"` is the default. The host keeps the action and runs it when the
+  game resumes.
+- `"run_zero_dt"` runs the action at once, in a step in which no time
+  passes. The game stays paused after that step.
+- `"resume"` ends the pause and runs the action in the next step. Any
+  player can end any pause.
+
+Older mods write `during_pause = true` instead, which means the same as
+`pause_policy = "run_zero_dt"`. A key cannot set both.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
+
+## Replacing combat (`[sim]`)
+
+A mod with `engine_api = "0.3"` can take over parts of the simulation. It
+sets `sim_replace = true` under `[capabilities]` and lists what it replaces
+in a `[sim]` table:
+
+```toml
+[capabilities]
+sim_replace = true
+
+[sim]
+replaces = ["combat.action", "decide.combat_ai"]
+locomotion_mode = "ground_nav"
+switchable = true
+mode_title = "Tactical combat"
+```
+
+- `replaces` lists one or both of two parts of the game.
+  `"combat.action"` turns off the game's own blaster fire, lightsaber
+  swings, strikes, grapples and blaster bolts. `"decide.combat_ai"` stops
+  the game's AI from picking targets and chasing them in combat. The rest
+  of the AI, such as walking and talking, still runs.
+- `locomotion_mode` is `"ja_default"` (the default) or `"ground_nav"`. In
+  `"ground_nav"`, characters cannot jump, and the attack, block, kick, grab
+  and feat buttons do nothing.
+- `switchable` is `false` by default. A switchable mod starts turned off.
+  The first player can turn it on and off during play, also while the game
+  is paused. Turning it on or off keeps every character's health, Force
+  points, items and place. When the mod replaces `"combat.action"`,
+  turning it on or off also removes every blaster bolt in flight and stops
+  every swing, grapple and lightsaber throw. That way the game's combat
+  never finishes an attack that the mod's combat started, and the other
+  way round.
+- `mode_title` is an optional name for the mode.
+
+Two mods cannot replace the same part at once. The game refuses a profile
+in which two mods replace the same part, unless both mods are switchable.
+When both are switchable, turning one on turns the other off. `kjk mod
+check` reports the same conflicts.
+
+Only the host's player can turn a switchable mode on or off. The host's
+player can do it while the game is paused. The switch then happens in a
+step in which no time passes, and the game stays paused.
+
+`docs/WASM.md`, section "Engine API 0.3", describes the hooks such a mod's
+module offers, the commands it may send, and the commands that may run
+while the game is paused.
+
+## Character animation (`[presentation]`)
+
+A mod with `engine_api = "0.3"` can choose how the game animates
+characters:
+
+```toml
+[presentation]
+anim_driver = "odyssey_native"
+```
+
+- `"ja_hybrid"` is the default. The game draws each character on Jedi
+  Academy's skeleton, with KOTOR's walk and run and the scripts'
+  animations on top.
+- `"odyssey_native"` plays KOTOR's own animations on KOTOR's own models,
+  such as `s_male02` and `s_female02`. This driver needs no Jedi Academy
+  files. A profile with such a mod starts without Jedi Academy installed,
+  and the game then uses stand-in lightsaber blades and no Jedi Academy
+  effects.
+
+When the driver changes during play, each character's pose fades from the
+old animation to the new one over 0.15 seconds. Characters that stand
+still fade as well as characters that move.
+
+## Mod settings (`[settings.<key>]`)
+
+A mod can declare settings that the player changes in the game's Options:
+
+```toml
+[settings.bleed_ticks]
+kind = "int"
+default = 3
+label = "Bleed ticks"
+description = "How many times Force Bleed hurts its target."
+sim_relevant = true
+```
+
+- `kind` is `"bool"`, `"int"`, `"float"`, `"string"` or `"choice"`. A
+  `"choice"` setting lists its values in `choices`, at most 64 of them.
+- `default` is the value the setting has until the player changes it. A
+  string default or a choice may be at most 256 bytes long.
+- `label` is the setting's name in Options, and `description` is the help
+  text under it. The older names `type`, `name` and `help` mean the same
+  as `kind`, `label` and `description`.
+- `sim_relevant = true` marks a setting that changes the simulation. Its
+  default is part of the profile's digest, so two co-op players whose
+  copies of the mod have different defaults cannot play together. A
+  setting without it changes only what the player sees.
+
+A mod may declare at most 64 settings. Each mod with settings gets a
+heading and one row per setting on the Combat Mode page of Options. The
+player's choice is stored in the player's settings as
+`modset.<mod id>.<key>`. A sim module reads a setting with the import
+`read_mod_setting` (`docs/WASM.md`).
+
+## Co-op pauses
+
+In a co-op game, any player can pause the game, and any player can resume
+any pause.
+
+While the game is paused, any player can still change equipment, swap
+weapon sets and set a companion's AI style. The host's player can also
+change the party leader, turn solo mode on or off, and turn a switchable
+`[sim]` mode on or off. These changes happen in steps in which no time
+passes.
 
 ## Mod components (`[components.<id>]`)
 
@@ -359,20 +486,144 @@ scripts must appear in `kjkconsole.2da` to be loadable.
 
 ## Playing together
 
-Co-op needs the same mods, installed in the same order, on both
-computers. kjk compares the game data of both computers, and a computer
-with other mods cannot join.
+Co-op compares only simulation-affecting game data, records, scripts, rules,
+mod inputs, components, and `[wasm]` modules between peers. Presentation-only
+assets (such as retextures whose effective additive `.txi` flag matches stock,
+audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
+`[view_wasm]` modules) do not alter the join fingerprint.
 
-A mod with a WebAssembly module must have the same module on both
-computers, byte for byte. A computer with another build of the module
-cannot join. The message says that the WASM code of the profile's mods
-differs. It does not name the mod, so check every mod with a WebAssembly
-module. A replay
-of a recording also needs the profile the recording was made with.
-`kjk sim replay --profile <file>` replays a recording with a profile.
-A replay without that profile, or with another one, stops before the first
-tick. Its message names the two profiles' digests.
+- Stacked module archives (`modules/*.mod` and `modules/*_dlg.erf`) are hashed
+  across every overlay copy in load order, while `.rim` and `_s.rim` archives
+  keep last-wins hashing because the resolver loads one copy. A `lips/*.mod`
+  archive is hashed only when its resource table includes a simulation-affecting
+  resource type.
+- Texture `.txi` and `.tpc` files in `override/` and mod overlays are compared
+  against the open install's stock layers. A recolour that keeps a stock
+  `blending additive` flag stays `client-only`. A `.txi` or `.tpc` that adds or
+  removes `blending additive` relative to stock is `sim-affecting` because
+  room collision skips additive meshes.
+- Mod talk-table lines (`text/*.toml`) are numbered for sim-affecting mods first
+  in `sim_mod_index` order, followed by any text-only mod referenced by a sim
+  mod's records, followed by remaining client-only mods. Adding or reordering a
+  client-only text mod never shifts sim strrefs.
+- Mod `streamwaves/` and `streamvoice/` folders are left out of the join digest,
+  matching the base install and Steam Workshop items. Voice duration differences
+  are caught at area entry by `Mismatch::Voices`.
+- A guest with client-only mods (for example `samples/mods/sith-bleed-hud`,
+  even when ordered before sim mods in the guest's profile) can join a co-op
+  host that does not have those mods installed, as long as both peers agree on
+  every sim-affecting mod in the same order.
+- Duel and other player-against-player stages (`FriendlyFire::Full`) default to
+  `allow_client_mods = false`. Co-op stages (`FriendlyFire::Off` and
+  `FriendlyFire::Area`) default to `allow_client_mods = true`. A host can
+  override the default with `kjk host --allow-client-mods=true` or
+  `--allow-client-mods=false`. When `allow_client_mods` is `false`, the host
+  refuses any guest that has active client-only mods (`Refusal::ClientMods`),
+  the refused guest lists its own client-only mods in the error message, and
+  the host does not mount its own `[view_wasm]` mods.
+- `kjk mod check` prints whether each mod is `sim-affecting` or `client-only`
+  and validates `[view_wasm]` modules (including `[view_wasm].notices`
+  subscriptions), `ui/tokens.json`, and `ui/*.toml`. For TSLPatcher mods that
+  use `namespaces.ini`, it inspects every named option folder and defaults to
+  `sim-affecting` if parsing or walking fails. When no game install is found,
+  `kjk mod check` stays conservative on `.txi` and `.tpc` files and prints a
+  warning.
+- A replay of a recording needs the same sim-affecting profile digest
+  (`PRF2` tag) that the recording was made with. `kjk sim replay --profile <file>`
+  replays a recording with a profile and stops before tick 1 if the sim digest
+  differs.
+- Local disk caches (area collision bakes, templates, and TSLPatcher outputs)
+  remain keyed by the full content digest of every active layer, including
+  `ModFolder`, materialized `TslPatch`, and `override/` layers.
+- Merged `areas/*.toml` collision boxes and solid props and panels (including
+  the collision meshes of solid Jedi Academy props as read from the player's
+  Jedi Academy install) are hashed into the co-op simulation digest
+  (`areas_sim`). Lights, lamps, sun, ambient effects, light kinds and baked
+  lightmaps stay client-only.
+- Merged `maps/*.toml` map recipes (excluding `ja_sky`), every Jedi Academy cut
+  they reference in `ja/cuts/*.toml`, and the installed BLAKE3 digest of each
+  referenced Jedi Academy `.bsp` level are hashed into the co-op simulation
+  digest (`maps_sim`). Changing `ja_sky` leaves the simulation digest unchanged
+  and updates only local caches.
+
+## Level data, lighting and quests (`engine_api = "0.4"`)
+
+A mod with `engine_api = "0.4"` can edit levels, lighting and quests through
+files in its mod folder or packed `.kjkmod` archive:
+
+- **`areas/<module>.toml`** (requires `capabilities.areas = true`): adds
+  collision boxes, props, panels, ambient effects, lights, lamps and a sun to
+  `<module>`, keyed by module name. Solid props, panels and boxes join the
+  area's collision and navigation. Entries merge in load order by kind and
+  name; `remove = ["<kind>:<name>"]` removes an earlier mod's entry.
+- **`maps/<module>.toml`** (requires `capabilities.maps = true`, plus
+  `ja_assets` when using Jedi Academy rooms or `ja_sky`): defines a new map as
+  a recipe of stock KOTOR rooms and Jedi Academy cut rooms instead of copying
+  game files into `modules/*.mod`. Source KOTOR rooms are read from the stock
+  install alone, rooms build lazily on first access and are cached in kjk's
+  store, and a later mod's map file replaces an earlier mod's whole map.
+- **`ja/cuts/<level>.toml`** (requires `capabilities.ja_assets = true`):
+  defines rooms cut from a Jedi Academy `.bsp` level and records that level's
+  BLAKE3 digest. If the player's installed `.bsp` has a different digest, the
+  game and `kjk mod check` refuse it with a message that names the level.
+- **`lighting/kinds.toml`** (requires `capabilities.lighting = true`):
+  overrides how glowing textures on rooms and placeables emit light, merged by
+  texture and fixture.
+- **`bakes/<module>/`** (requires `capabilities.lighting = true`): ships baked
+  lightmaps (`.klm`, `.dir.png`, `fill.txt`, `floor.txt`, `unlit.txt`,
+  `props.txt`, `probes-hybrid.bin`). Packed bakes are read directly from
+  `.kjkmod` archives without unpacking to disk.
+- **Co-op lobby sync and copied-room checks:** A packed Studio `.kjkmod`
+  archive that changes the simulation and sets `redistributable = true` can be
+  sent to joining players in the co-op lobby up to the 64 MiB per-archive sync
+  limit. `kjk mod pack` warns when such an archive exceeds 64 MiB and suggests
+  moving `bakes/` into a separate client-only mod so co-op players can sync the
+  main mod. Both `kjk mod pack` and the co-op host's sync catalog compare
+  candidate room models, walkmeshes, and textures (inside `modules/*.mod` or as
+  loose room files) against the stock game install and refuse any copied stock
+  game file so commercial room files are never packed as redistributable or
+  sent over the network. Without an install of the mod's game, `kjk mod pack`
+  refuses `redistributable = true` for a mod that contains `modules/*.mod`, and
+  a co-op host refuses any archive containing room-file candidates that cannot
+  be verified.
+- **Lighting rules:** A mod's `[[light]]` and `[[lamp]]` entries add to the
+  level's built-in lights from `data/lights/fittings.toml`. Setting
+  `own_lights = true` turns off the built-in lights for that level first. Under
+  Enhanced lighting, a level renders live when no mod ships a bake for it and a
+  mod adds lights or lamps or sets `own_lights = true`. Under Classic lighting,
+  mod lights and lamps stay off. A level chooses its bake in this order:
+  `--bake <folder>`, then the latest mod in load order that has
+  `bakes/<module>/`, then the official lighting download.
+- **Jedi Academy assets:** Any mod that declares `capabilities.ja_assets = true`
+  requires Jedi Academy in every walking mode. The game refuses to open a
+  profile with such a mod when Jedi Academy is not installed, naming the mod.
+  `kjk mod check --strict` skips Jedi Academy asset checks without failing when
+  Jedi Academy is absent, and lists the skipped check in its summary.
+- **Quests (`global.jrl`):** kjk keys the `Categories` list of `global.jrl` by
+  `Tag` without case. A later mod adding a quest with the same tag replaces the
+  earlier quest in place and records a conflict when it replaces another mod's
+  quest. Inline quest text is encoded in Windows-1252.
+- **Global flags and tools:** `--profile <file>` and `--bake <folder>` are
+  global flags on `kjk` and reach the main menu, `--load`, `play`, `host`,
+  `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
+  `try-conversation`, `sim replay` and `sim view`. Use
+  `kjk mod new <dir> --template studio --game <k1|tsl>` to scaffold a Studio
+  mod, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
+  work into `data/lights/`.
+
+## Client-only UI and view mods
+
+A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
+(`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and
+`mod:<mod_id>:<key>`), trigger declared sim mod action inputs (`on_press`), replace
+the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`), and run a
+client-side presentation WASM module (`capabilities.view_wasm = true`,
+`[view_wasm]`). View mods subscribe to discrete sim notices by listing sim mod
+IDs in `[view_wasm].notices` and receive them numbered from 0 in that list's
+order. `samples/mods/sith-bleed-hud` shows a complete client-only companion mod
+that paginates `sith-bleed:bleed` timestamps and updates a crimson HUD timer
+bar, light pulse, directional particle burst, and spatial audio cue.
 
 ## Saves
 
-A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers.
+A kjk save records the campaign's power and feat table labels alongside each character's known powers, feats, active Force form, action bar slots, item-use picks, worn gear bonuses, companions, and carried items. When you add, reorder, or remove a mod that changes powers or feats and load an earlier save, kjk matches each saved power and feat back to its new row by table label instead of letting your character's powers shift. Any power or feat whose mod was removed is cleared cleanly and logged in `kjk.log`. Saves written before this update have no label table attached and continue to load using their saved row numbers. When a save's level cannot be found on load, kjk names the missing mod from the save's mod list.

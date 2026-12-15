@@ -260,12 +260,7 @@ fn entry(assets: &mut GuiAssets, table: &str, row: usize, columns: [&str; 3]) ->
 /// Row `row`'s description in column `column` of `table`, followed by the
 /// rulebook's lines for it (`rulebook_text`). The character pages and the
 /// action bar setup both show this text.
-pub(crate) fn described_row(
-    assets: &mut GuiAssets,
-    table: &str,
-    row: usize,
-    column: &str,
-) -> Vec<u8> {
+pub fn described_row(assets: &mut GuiAssets, table: &str, row: usize, column: &str) -> Vec<u8> {
     let mut told = assets.cell_text(table, row, column).unwrap_or(Vec::new());
     let tags = rulebook_text::row_tags(assets, table, row);
     told.extend(rulebook_text::told(&tags));
@@ -356,13 +351,8 @@ pub(crate) fn described(
     item: Option<&Item>,
     bao_dur_met: bool,
 ) -> Vec<u8> {
-    let parts = item_text(assets, look, item, bao_dur_met);
-    let fitted: Vec<ItemLook> = item
-        .into_iter()
-        .flat_map(|item| &item.fitted)
-        .filter(|template| !template.is_empty())
-        .filter_map(|template| assets.item(template))
-        .collect();
+    let fitted = fitted_looks(assets, item);
+    let parts = item_text(assets, look, item, &fitted, bao_dur_met);
     let edges: Vec<ui::assets::Edge> = fitted
         .iter()
         .flat_map(|upgrade| upgrade.edges.iter().cloned())
@@ -377,18 +367,37 @@ pub(crate) fn described(
     text
 }
 
-/// What an item `look` says of itself, in parts (`ItemText`): its
-/// requirements, TSL's "Cannot Equip: Bao-Dur" lines once he has been met, its stats with
-/// `item`'s upgrade bits, and its own text.
+/// The looks of the upgrade items fitted to `item` (TSL's `Item::fitted`).
+fn fitted_looks(assets: &mut GuiAssets, item: Option<&Item>) -> Vec<ItemLook> {
+    item.into_iter()
+        .flat_map(|item| &item.fitted)
+        .filter(|template| !template.is_empty())
+        .filter_map(|template| assets.item(template))
+        .collect()
+}
+
+/// What an item `look` says of itself, in parts (`ItemText`). It gives its
+/// requirements, with those of the upgrade items `fitted` to `item` added.
+/// Then come TSL's "Cannot Equip: Bao-Dur" lines once he has been met, its
+/// stats with `item`'s upgrade bits, and its own text.
 fn item_text(
     assets: &mut GuiAssets,
     look: &ItemLook,
     item: Option<&Item>,
+    fitted: &[ItemLook],
     bao_dur_met: bool,
 ) -> ItemText {
+    let added = || fitted.iter().flat_map(ItemLook::requirements_when_fitted);
+    let requirements = if added().next().is_none() {
+        look.requirements.clone()
+    } else {
+        let added = added();
+        let order = assets.requirement_headings();
+        ui::assets::with_fitted_requirements(&look.requirements, added, &order)
+    };
     let line = |strref| assets.text(Source::Campaign, strref).unwrap_or(Vec::new());
     ItemText {
-        requirements: look.requirements.clone(),
+        requirements,
         head: sim::cannot_equip::lines(look.base_item, bao_dur_met, line),
         stats: look.stats.clone(),
         fitted: look.upgrades | item.map_or(0, |item| item.upgrades),
@@ -406,14 +415,16 @@ const NO_DESCRIPTION: u32 = 32172;
 
 /// `item_text` as the upgrade bench tells it (KOTOR 2's item property
 /// description): KOTOR's "No Description Set" for an item with no text,
-/// and none of the rulebook's lines.
+/// and none of the rulebook's lines. Its requirements are the item's own.
+/// The bench adds those of the upgrades in its slots (`UpgradePart`), as
+/// the player fits and takes them out.
 fn bench_text(
     assets: &mut GuiAssets,
     look: &ItemLook,
     item: Option<&Item>,
     bao_dur_met: bool,
 ) -> ItemText {
-    let mut parts = item_text(assets, look, item, bao_dur_met);
+    let mut parts = item_text(assets, look, item, &[], bao_dur_met);
     if parts.text.is_empty() {
         parts.text = assets
             .text(Source::Campaign, NO_DESCRIPTION)
@@ -453,18 +464,26 @@ pub(crate) fn owned(assets: &mut GuiAssets, id: u32, item: &Item, bao_dur_met: b
 /// Both games' "Feat Required".
 const FEAT_REQUIRED: u32 = 1055;
 
-/// Why `wearer` may not wear `facts` (`State::equip_refusal`), as a line:
-/// "Feat Required: " and the feats it lacks, by name, when those are why;
-/// else the line the refusal shows (an alignment, class or race limit).
+/// Why `wearer` may not wear `facts` (`State::equip_refusal`), as a line.
+/// When missing feats are why, the line is "Feat Required: " and the
+/// names of the feats the wearer lacks. Those are the base item's feats
+/// and the feats of the item's feat limitations (`feat_limits_unmet`).
+/// Otherwise it is the line the refusal shows, such as an alignment, class
+/// or race limit's.
 fn refusal(assets: &mut GuiAssets, facts: &ItemFacts, wearer: &Wearer) -> Option<Vec<u8>> {
     let notice = sim::script::State::equip_refusal(facts, wearer)?;
     let line = |strref| assets.text(Source::Campaign, strref).unwrap_or(Vec::new());
-    let lacking: Vec<u16> = facts
+    let mut lacking: Vec<u16> = facts
         .needs
         .iter()
         .copied()
         .filter(|need| !sim::combat::passive::may_equip(&wearer.feats, &[*need]))
         .collect();
+    for feat in feat_limits_unmet(facts, wearer, &notice) {
+        if !lacking.contains(&feat) {
+            lacking.push(feat);
+        }
+    }
     if lacking.is_empty() {
         return Some(match notice {
             sim::notice::Notice::Line(strref) => line(strref),
@@ -479,6 +498,143 @@ fn refusal(assets: &mut GuiAssets, facts: &ItemFacts, wearer: &Wearer) -> Option
         .collect();
     words.extend(names.join(&b", "[..]));
     Some(words)
+}
+
+/// The feats of the feat limitations of `facts` (`Limit::Feat`), such as a
+/// fitted upgrade's "Use Limitation: Feat", when they are why the equip is
+/// refused (`notice`). They are why when the wearer has none of those
+/// feats and does not have Proficiency All.
+fn feat_limits_unmet(facts: &ItemFacts, wearer: &Wearer, notice: &sim::notice::Notice) -> Vec<u16> {
+    use sim::inventory::Limit;
+    use sim::inventory::properties::{may_wear, refusals};
+    if *notice != sim::notice::Notice::Line(refusals::FEAT) {
+        return Vec::new();
+    }
+    let limits: Vec<Limit> = (facts.limits.iter())
+        .filter(|limit| matches!(limit, Limit::Feat(_)))
+        .cloned()
+        .collect();
+    match may_wear(&limits, wearer) {
+        Ok(()) => Vec::new(),
+        Err(_) => (limits.iter())
+            .filter_map(|limit| match limit {
+                Limit::Feat(feat) => Some(*feat),
+                _ => None,
+            })
+            .collect(),
+    }
+}
+
+/// The probes of an upgrade's requirements (`kjk sim probes`, group
+/// "upgrade requirements"): the item text adds them, and the refusal line
+/// names a feat limitation's feat.
+#[cfg(feature = "probes")]
+pub fn upgrade_requirement_probes() -> sim::probe::Checks {
+    use sim::inventory::Limit;
+    use sim::inventory::properties::{Wearer, refusals};
+    use sim::notice::Notice;
+    use ui::assets::{Requirements, Stat, with_fitted_requirements};
+    let line = |upgrade, text: &str| Stat {
+        upgrade,
+        line: text.as_bytes().to_vec(),
+    };
+    let section = |heading: &str, lines: Vec<Stat>| Requirements {
+        heading: heading.as_bytes().to_vec(),
+        lines,
+    };
+    let order: Vec<Vec<u8>> = ["Attributes Required", "Feats Required", "Gender Required"]
+        .map(|heading| heading.as_bytes().to_vec())
+        .to_vec();
+    let blade = [section(
+        "Feats Required",
+        vec![line(None, "Weapon Proficiency - Melee Weapons")],
+    )];
+    let cell = [
+        section("Gender Required", vec![line(None, "Female")]),
+        section(
+            "Feats Required",
+            vec![
+                line(None, "Weapon Focus - Melee Weapons"),
+                line(None, "Weapon Proficiency - Melee Weapons"),
+                line(Some(3), "Keyed to its own upgrade"),
+            ],
+        ),
+        section("Attributes Required", Vec::new()),
+    ];
+    let merged = with_fitted_requirements(&blade, &cell, &order);
+    let written: Vec<(String, Vec<String>)> = merged
+        .iter()
+        .map(|section| {
+            let lines = section.lines.iter();
+            (
+                String::from_utf8_lossy(&section.heading).into_owned(),
+                lines
+                    .map(|line| String::from_utf8_lossy(&line.line).into_owned())
+                    .collect(),
+            )
+        })
+        .collect();
+    let wanted = vec![
+        (
+            "Feats Required".to_string(),
+            vec![
+                "Weapon Proficiency - Melee Weapons".to_string(),
+                "Weapon Focus - Melee Weapons".to_string(),
+            ],
+        ),
+        ("Gender Required".to_string(), vec!["Female".to_string()]),
+    ];
+    let wearer = |feats: &[u16]| Wearer {
+        good_evil: sim::combat::sheet::NEUTRAL,
+        classes: [0, u8::MAX],
+        race: sim::combat::sheet::races::HUMAN,
+        subrace: 0,
+        feats: feats.iter().fold(
+            Default::default(),
+            |held: sim::combat::sheet::Feats, feat| held.with(*feat),
+        ),
+        gender: 0,
+        abilities: [10; 6],
+        is_pc: true,
+        tag: String::new(),
+        tsl: true,
+        locked: 0,
+    };
+    const FOCUS: u16 = 37;
+    const OTHER: u16 = 38;
+    let mut facts = ItemFacts::plain("w_melee_05");
+    facts.limits = vec![Limit::Feat(FOCUS), Limit::Feat(OTHER), Limit::Side(1)];
+    let feat_line = Notice::Line(refusals::FEAT);
+    let unmet = |feats: &[u16], notice: &Notice| feat_limits_unmet(&facts, &wearer(feats), notice);
+    let all = sim::combat::sheet::feats::PROFICIENCY_ALL;
+    let cases = [
+        ("none held", unmet(&[], &feat_line), vec![FOCUS, OTHER]),
+        ("one held", unmet(&[FOCUS], &feat_line), Vec::new()),
+        ("proficiency all", unmet(&[all], &feat_line), Vec::new()),
+        (
+            "another refusal",
+            unmet(&[], &Notice::Line(refusals::SIDE)),
+            Vec::new(),
+        ),
+    ];
+    let check = |name: &'static str, ok: bool, seen: String| (name, sim::probe::check(ok, seen));
+    let mut checks = vec![check(
+        "an upgrade's requirements join the item's under the same headings",
+        written == wanted,
+        format!("{written:?}"),
+    )];
+    checks.push(check(
+        "the refusal names a feat limitation's feats only when they are why",
+        cases.iter().all(|(_, seen, wanted)| seen == wanted),
+        format!(
+            "{:?}",
+            cases
+                .iter()
+                .map(|(name, seen, _)| (*name, seen.clone()))
+                .collect::<Vec<_>>()
+        ),
+    ));
+    checks
 }
 
 /// Base item `row` as a weapon the hands pair (`sim::inventory::pairs`):
@@ -605,7 +761,13 @@ fn view(
     (hp, fp): (i32, i32),
     rules: sim::combat::saber::SaberRules,
     goods: &Goods,
-    (me, bao_dur_met, library, wearer): (u32, bool, Option<&Library>, Option<&Wearer>),
+    (me, bao_dur_met, library, wearer, book): (
+        u32,
+        bool,
+        Option<&Library>,
+        Option<&Wearer>,
+        &rules::RuleBook,
+    ),
 ) -> CharacterView {
     let catalog = library.map(|library| library.items());
     let saves = [0, 1, 2].map(|index| sheet.save(index));
@@ -680,9 +842,9 @@ fn view(
                     previews(sheet, goods, me, item, catalog, game)
                 }),
                 unpaired: mains.map(|main| {
-                    !main
-                        .zip(off)
-                        .is_some_and(|(main, off)| sim::inventory::pairs(&main, &off))
+                    !main.zip(off).is_some_and(|(main, off)| {
+                        sim::inventory::pairs_with_rules(&main, &off, book)
+                    })
                 }),
                 ..owned(assets, id, item, bao_dur_met)
             }
@@ -699,6 +861,7 @@ fn view(
         headgear_setting: None,
         stance_setting: None,
         stance: None,
+        ai_style: None,
         class_row: None,
         name: Vec::new(),
         classes: Vec::new(),
@@ -837,6 +1000,9 @@ struct Member {
     stance_setting: Option<String>,
     /// The title of the stance set it stands in or waits for.
     stance: Option<String>,
+    /// The AI style a companion fights in (`Snapshot::ai_styles`), when
+    /// this seat may set it (`ai_style_of`).
+    ai_style: Option<u8>,
     sheet: Sheet,
     fighter: sim::combat::Fighter,
     class_row: Option<u8>,
@@ -972,6 +1138,7 @@ fn members(
                 level.and_then(|level| level.anims().stances()),
                 &fighter,
             ),
+            ai_style: ai_style_of(snapshot, own, entity.id, &fighter),
             sheet,
             fighter,
             class_row,
@@ -996,6 +1163,25 @@ fn members(
         });
     }
     party
+}
+
+/// The AI style of companion `id` that seat `own` may set, as the host's
+/// sim allows it (`Action::AiStyle`). The snapshot lists a style for each
+/// companion the party can call on, and for no player's own character. The
+/// seat that drives the companion sets it. The first seat sets the style of
+/// a companion that no seat drives.
+fn ai_style_of(
+    snapshot: &sim::Snapshot,
+    own: sim::Seat,
+    id: sim::SimId,
+    fighter: &sim::combat::Fighter,
+) -> Option<u8> {
+    let sets = fighter
+        .mind
+        .driver
+        .map_or(own == sim::Seat(0), |seat| seat == own);
+    let (_, style) = snapshot.ai_styles.iter().find(|(of, _)| *of == id)?;
+    sets.then_some(*style)
 }
 
 /// The Force bar of a character's screens: its points and its most, as the
@@ -1046,6 +1232,7 @@ fn upgrades(
         .into_iter()
         .chain(party.iter().map(|member| member.id))
         .collect();
+    let headings = assets.requirement_headings();
     goods
         .items
         .iter()
@@ -1061,6 +1248,7 @@ fn upgrades(
                 kind,
                 slots,
                 text: bench_text(assets, &look, Some(item), bao_dur_met),
+                headings: headings.clone(),
             })
         })
         .collect()
@@ -1104,6 +1292,7 @@ fn part(assets: &mut GuiAssets, template: &str, row: Option<u8>) -> UpgradePart 
             .collect(),
         edges: look.edges.clone(),
         row,
+        requirements: look.requirements_when_fitted().to_vec(),
     }
 }
 
@@ -1173,21 +1362,13 @@ fn upgrade_slots(
         .filter_map(|(id, held)| Some((id, goods.facts(catalog, &held.template)?)))
         .collect();
     let mut slots = Vec::new();
-    let recolours =
-        |crystal: &sim::inventory::ItemFacts| catalog.recolour(crystal, facts.base_item).is_some();
     if !facts.slot_kinds.is_empty() {
         // TSL's: each slot of its kind, by its index (the colour crystal's
         // as K1's), the upgrades of its kind and of no higher level the
         // party carries.
         for (at, kind) in facts.slot_kinds.iter().enumerate() {
             if *kind == sim::inventory::COLOUR_SLOT {
-                slots.push(colour_slot(
-                    assets,
-                    catalog,
-                    &carried,
-                    item,
-                    (true, recolours),
-                ));
+                slots.push(colour_slot(assets, catalog, &carried, (item, facts), true));
                 continue;
             }
             let fitted = item
@@ -1214,14 +1395,11 @@ fn upgrade_slots(
         }
         return (!slots.is_empty()).then_some(slots);
     }
-    if catalog.iter().any(recolours) {
-        slots.push(colour_slot(
-            assets,
-            catalog,
-            &carried,
-            item,
-            (false, recolours),
-        ));
+    if catalog
+        .iter()
+        .any(|crystal| catalog.recolour(crystal, facts).is_some())
+    {
+        slots.push(colour_slot(assets, catalog, &carried, (item, facts), false));
     }
     let mut kinds: Vec<u8> = facts.upgrades.iter().map(|upgrade| upgrade.kind).collect();
     kinds.sort();
@@ -1292,19 +1470,24 @@ fn fitting(
 }
 
 /// A lightsaber's colour crystal slot (TSL's when `tsl`): its own crystal,
-/// which stays; the colour crystals the party carries that make a saber of
-/// its hilt.
+/// which stays; the colour crystals in the party's inventory that make another
+/// lightsaber of its hilt (`Catalog::recolour`). The new lightsaber may be
+/// of another kind, as with Edge of Darkness's DupliSaber hilts.
 fn colour_slot(
     assets: &mut GuiAssets,
     catalog: &Catalog,
     carried: &[(u32, &sim::inventory::ItemFacts)],
-    item: &Item,
-    (tsl, recolours): (bool, impl Fn(&sim::inventory::ItemFacts) -> bool),
+    (item, facts): (&Item, &sim::inventory::ItemFacts),
+    tsl: bool,
 ) -> UpgradeSlot {
     let own = catalog.crystal_of(&item.template);
     let choices = carried
         .iter()
-        .filter(|(_, crystal)| recolours(crystal) && !crystal.recolours.contains(&item.template))
+        .filter(|(_, crystal)| {
+            catalog
+                .recolour(crystal, facts)
+                .is_some_and(|made| made != item.template)
+        })
         .map(|(id, crystal)| fitting(assets, *id, crystal, false))
         .collect();
     UpgradeSlot {
@@ -1324,7 +1507,10 @@ fn show(
         Res<crate::script_screens::Shown>,
         Res<crate::workbench_view::OpenBench>,
     ),
-    scene: Option<Res<crate::scene::SceneContent>>,
+    (scene, active_rules): (
+        Option<Res<crate::scene::SceneContent>>,
+        Option<Res<crate::profile::ActiveRules>>,
+    ),
     mut ui: ResMut<Ui>,
 ) {
     let ui = &mut *ui;
@@ -1359,6 +1545,9 @@ fn show(
     ui.vm.workbench = bench.0.as_ref().map(|(bench, shop)| {
         crate::workbench_view::view(assets, (bench, shop), snapshot, library_now)
     });
+    let rulebook: &rules::RuleBook = active_rules
+        .as_deref()
+        .map_or(&rules::DEFAULTS, |rules| &rules.0);
     let viewed = ui.vm.viewed;
     ui.vm.character = party.get(viewed).map(|member| CharacterView {
         name: member.view.name.clone(),
@@ -1375,6 +1564,7 @@ fn show(
         headgear_setting: member.headgear_setting.clone(),
         stance_setting: member.stance_setting.clone(),
         stance: member.stance.clone(),
+        ai_style: member.ai_style,
         // Its own sheet, the one the host levels from, and the sheet as
         // effects and worn items leave it (KOTOR's screen shows a belt's
         // strength in the score).
@@ -1387,7 +1577,13 @@ fn show(
             (member.fighter.hp, member.fighter.fp),
             snapshot.saber_rules,
             &snapshot.goods,
-            (member.id, bao_dur_met, library_now, Some(&member.wearer)),
+            (
+                member.id,
+                bao_dur_met,
+                library_now,
+                Some(&member.wearer),
+                rulebook,
+            ),
         )
     });
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
@@ -1445,17 +1641,14 @@ fn show(
         });
         me.next_level = next.map(|(class, picks, _)| (class, picks));
     }
-    // The level the member shown may take next, from its ranks now (a level
-    // taken, or another member shown, moves it on).
-    if let Some(me) = ui.vm.character.as_ref().filter(|me| me.may_level)
-        && ui
-            .vm
-            .levelup
-            .as_ref()
-            .map(|up| (up.who, up.level, up.unspent))
-            != Some((me.id, me.level.saturating_add(1), me.unspent))
-    {
-        ui.vm.levelup = Some(crate::script_screens::level_up(me, &made));
+    // The level the member shown may take next, from its class, scores and
+    // ranks now. A level taken, another member shown, a class a script adds
+    // or a save loaded during play each move it on.
+    if let Some(me) = ui.vm.character.as_ref().filter(|me| me.may_level) {
+        let up = crate::script_screens::level_up(me, &made);
+        if ui.vm.levelup.as_ref() != Some(&up) {
+            ui.vm.levelup = Some(up);
+        }
     }
     ui.vm.journal = library.map_or(Vec::new(), |library| {
         journal(

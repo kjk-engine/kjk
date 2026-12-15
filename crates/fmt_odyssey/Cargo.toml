@@ -6,5 +6,14 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+# The vanilla save reader (`save`). The Nintendo Switch versions compress
+# each file of a save with zlib.
+miniz_oxide.workspace = true
+# The vanilla save reader (`save`) also reads a save folder kept in a `.zip`.
+# The features are the same as `game` and `launcher` ask for, so the
+# workspace builds the crate once.
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
 [lints]
 workspace = true

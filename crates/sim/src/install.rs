@@ -37,6 +37,7 @@ use std::sync::Arc;
 
 use collision::{CollisionWorld, Contents, Extents, Shape, UNIT};
 
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::{Fighter, Sheet};
 use crate::input::Seat;
 use crate::instance::Instances;
@@ -205,6 +206,23 @@ impl SimWorld {
         let members = members(&party);
         let lent = crate::world::lent(&party);
         let items = &self.script_state().items;
+        let lifetimes: std::collections::BTreeMap<
+            (String, String),
+            sim_core::hooks::ComponentLifetime,
+        > = {
+            let tables = self.mod_components();
+            tables
+                .descriptors()
+                .iter()
+                .enumerate()
+                .map(|(idx, d)| {
+                    (
+                        (d.mod_id.clone(), d.component_id.clone()),
+                        tables.lifetime(idx),
+                    )
+                })
+                .collect()
+        };
         let (mut after, reconciled, fallback) = assemble(
             &before,
             &level,
@@ -213,6 +231,7 @@ impl SimWorld {
             &members,
             items,
             lent,
+            &lifetimes,
         )?;
         // Under MDA the fighters placed take the stance sets the level's
         // table gives them. Under JA's rules this leaves them alone.
@@ -220,8 +239,24 @@ impl SimWorld {
         let empty = crate::inventory::Catalog::new([]);
         let catalog = |level: &Level| level.scripts().map(|library| library.items().clone());
         let (last, next_catalog) = (catalog(self.level()), catalog(&level));
-        // The world in the next module plays by the same rule book.
-        let next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
+        // The world in the next module plays by the same rule book, built-in
+        // combat modes, and mod settings.
+        let level = if !level.combat_modes().has_builtin_modes()
+            && self.level().combat_modes().has_builtin_modes()
+        {
+            level.with_combat_modes(self.level().combat_modes().builtin_only())
+        } else {
+            level
+        };
+        let level = match (
+            level.explicit_stage_plugins(),
+            self.level().explicit_stage_plugins(),
+        ) {
+            (None, Some(plugins)) => level.with_stage_plugins(Arc::clone(plugins)),
+            _ => level,
+        };
+        let mut next = SimWorld::from_snapshot_with_rules(&after, level, self.rule_book())?;
+        *next.mod_settings_mut() = self.mod_settings().clone();
         // Every companion standing in the module left is kept by the party
         // table as it stands (TSL's executable does so at a module change).
         let objects = crate::Instances::in_snapshot(self.level(), &before);
@@ -386,6 +421,9 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
             fighter.rise(crate::falls::RISE_HP, 0);
         }
         fighter.hidden = false;
+        // Leaving an area ends any in-progress fight and drops targets left behind.
+        fighter.combat_until = 0;
+        fighter.target = None;
         fighter
     })
 }
@@ -402,6 +440,7 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
 /// where the party stood instead when its arrival is over no floor.
 /// `lent` is the companion leading the party, if one does
 /// (`crate::world::lent`).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn assemble(
     before: &Snapshot,
     level: &Level,
@@ -410,14 +449,38 @@ pub(crate) fn assemble(
     members: &[(u32, String)],
     items: &crate::inventory::Items,
     lent: Option<SimId>,
+    lifetimes: &std::collections::BTreeMap<(String, String), sim_core::hooks::ComponentLifetime>,
 ) -> Result<(Snapshot, Option<Report>, Option<String>), InstallError> {
+    use sim_core::hooks::ComponentLifetime;
+    let lifetime_of = |sec: &crate::components::ComponentSection| -> ComponentLifetime {
+        lifetimes
+            .get(&(sec.mod_id.clone(), sec.component_id.clone()))
+            .copied()
+            .unwrap_or(ComponentLifetime::Entity)
+    };
     let module = level.module().cloned().ok_or(InstallError::NoModule)?;
     let mut place = level.place().ok_or(InstallError::NoModule)?;
     let mut stash = before.stash.to_vec();
     let mut next_id = before.next_id;
     let mut next_cell = before.next_cell;
-    let mut active_all = before.mod_components.clone();
-    let mut active_auth = before.authority_components.clone();
+    let mut active_all = Vec::new();
+    let mut game_all = Vec::new();
+    for sec in &before.mod_components {
+        match lifetime_of(sec) {
+            ComponentLifetime::Area => {}
+            ComponentLifetime::Game => game_all.push(sec.clone()),
+            ComponentLifetime::Entity => active_all.push(sec.clone()),
+        }
+    }
+    let mut active_auth = Vec::new();
+    let mut game_auth = Vec::new();
+    for sec in &before.authority_components {
+        match lifetime_of(sec) {
+            ComponentLifetime::Area => {}
+            ComponentLifetime::Game => game_auth.push(sec.clone()),
+            ComponentLifetime::Entity => active_auth.push(sec.clone()),
+        }
+    }
     let mut pulled_all = Vec::new();
     let mut pulled_auth = Vec::new();
     // A minigame's area takes no companions: they wait in the module left
@@ -499,6 +562,8 @@ pub(crate) fn assemble(
             roster: before.roster.as_deref().cloned(),
             mod_components: stashed_all,
             authority_components: stashed_auth,
+            // The arrival made the ones its stash entry had (`reconcile`).
+            awaited: Vec::new(),
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -535,6 +600,7 @@ pub(crate) fn assemble(
                 entities: &mut stashed.entities,
                 spawned: &mut stashed.spawned,
                 roster: &mut stashed.roster,
+                awaited: &mut stashed.awaited,
                 next_id: &mut next_id,
                 snap: Restamp::of(&stashed.place, &place).is_some(),
             };
@@ -821,16 +887,22 @@ pub(crate) fn assemble(
         }
     }
     entities.sort_by_key(|entity| entity.id);
+    pulled_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
+    returned_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
     crate::components::merge_sections(&mut active_all, pulled_all);
     crate::components::merge_sections(&mut active_all, returned_all);
     crate::components::retain_section_entities(&mut active_all, |eid| {
         entities.binary_search_by_key(&eid, |e| e.id).is_ok()
     });
+    crate::components::merge_sections(&mut active_all, game_all);
+    pulled_auth.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
+    returned_auth.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
     crate::components::merge_sections(&mut active_auth, pulled_auth);
     crate::components::merge_sections(&mut active_auth, returned_auth);
     crate::components::retain_section_entities(&mut active_auth, |eid| {
         entities.binary_search_by_key(&eid, |e| e.id).is_ok()
     });
+    crate::components::merge_sections(&mut active_auth, game_auth);
     let after = Snapshot {
         tick: before.tick,
         time_ms: before.time_ms,
@@ -888,6 +960,18 @@ pub(crate) fn assemble(
         targeted_blocks: before.targeted_blocks,
         damage_taken: before.damage_taken,
         cheats: before.cheats,
+        combat_exchanges: Vec::new(),
+        force_leaps: Vec::new(),
+        // A new area starts unpaused with no stored mod pause reason.
+        mod_pause: None,
+        world_conversations: before.world_conversations,
+        // The next step lists them again from the scripts' party table.
+        ai_styles: before.ai_styles.clone(),
+        // Active mod nav, facing goals, and off-mesh link crossings belong to
+        // the previous area's walkmesh.
+        mod_nav_goals: Vec::new(),
+        mod_facing_goals: Vec::new(),
+        link_crossings: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).
@@ -907,8 +991,17 @@ pub(crate) fn assemble(
         authority: before.authority,
         next_id,
         next_cell,
+        // A switchable `[sim]` mode, its counter, and any pending switch stay
+        // across area installation so a switch requested during an area change
+        // runs on the first step of the new area.
+        active_sim_modes: before.active_sim_modes.clone(),
+        mode_epoch: before.mode_epoch,
+        pending_mode_switch: before.pending_mode_switch,
         mod_components: active_all,
         authority_components: active_auth,
+        mod_kv: before.mod_kv.clone(),
+        authority_kv: before.authority_kv.clone(),
+        deferred_mod_events: before.deferred_mod_events.clone(),
         seats_held: before.seats_held,
     };
     Ok((after, reconciled, fallback))
@@ -1044,7 +1137,7 @@ pub(crate) fn anew(
     next_id: &mut u32,
     others: &[EntityState],
 ) -> Vec<EntityState> {
-    let mut entities: Vec<EntityState> = numbers
+    let entities: Vec<EntityState> = numbers
         .iter()
         .filter_map(|&index| {
             let object = instances.get(index)?;
@@ -1053,6 +1146,17 @@ pub(crate) fn anew(
             Some(placed(id, index, object))
         })
         .collect();
+    settled(level, instances, entities, others)
+}
+
+/// `entities`, new in the module, with their creatures settled one after
+/// another (`settle`), with the doors as they and `others` leave them.
+pub(crate) fn settled(
+    level: &Level,
+    instances: &Instances,
+    mut entities: Vec<EntityState>,
+    others: &[EntityState],
+) -> Vec<EntityState> {
     let states = level.states(objects(others).chain(objects(&entities)));
     level.with(states.as_deref(), |world| {
         settle(level, world, instances, &mut entities)
@@ -1065,7 +1169,7 @@ pub(crate) fn anew(
 /// as its template has it (`Fighter::hurt_as`). A creature that starts
 /// alive stands. A creature that starts dead lies dead there, with no fall
 /// played.
-fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
+pub(crate) fn placed(id: SimId, index: u32, object: &ObjectData) -> EntityState {
     let (player, fighter) = if object.kind == ObjectKind::Creature {
         let sheet = object.sheet.unwrap_or_else(Sheet::commoner);
         let mut origin = math::scale(object.position, 1.0 / UNIT);
@@ -1761,7 +1865,12 @@ impl fmt::Display for Mismatch {
             Mismatch::Module { host, here } => write!(f, "module: host {host}, here {here}"),
             Mismatch::ModuleData => f.write_str("the module's data differs"),
             Mismatch::Collision { host, here } => {
-                write!(f, "collision: host {}, here {}", short(host), short(here))
+                write!(
+                    f,
+                    "collision: host {}, here {} (a model mod, area mod, or texture mod whose .txi/.tpc changes `blending additive` can alter level collision)",
+                    short(host),
+                    short(here)
+                )
             }
             Mismatch::Animations => f.write_str("the animation lengths differ"),
             Mismatch::Nav => f.write_str("the navigation meshes differ"),
@@ -1769,9 +1878,9 @@ impl fmt::Display for Mismatch {
                 f,
                 "the voice files of {module}'s conversations are not the same here as on the \
                  host. The game keeps them in its streamwaves folder (streamvoice in KOTOR \
-                 2). Both players need the same voice files. A mod that adds or replaces \
-                 voice files must be installed on both machines or on neither, and \
-                 uninstalling the game can leave a mod's files in that folder"
+                 2). Both players need the same voice files for conversation timing. A voice \
+                 or audio mod that replaces spoken lines must be installed on both machines \
+                 or on neither, and uninstalling the game can leave a mod's files in that folder"
             ),
             Mismatch::Text { module } => write!(
                 f,

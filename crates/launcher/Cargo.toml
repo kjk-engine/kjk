@@ -18,6 +18,8 @@ path = "src/kjk.rs"
 
 [dependencies]
 game.workspace = true
+game_action_hud = { workspace = true, optional = true }
+game_rtwp_hud = { workspace = true, optional = true }
 loose_wear.workspace = true
 bevy.workspace = true
 clap.workspace = true
@@ -26,6 +28,8 @@ fmt_odyssey.workspace = true
 script_ncs.workspace = true
 patcher.workspace = true
 record.workspace = true
+level_data.workspace = true
+map_build.workspace = true
 store.workspace = true
 reflink-copy.workspace = true
 # What `kjk original` needs to start a game with its library in it, without
@@ -36,9 +40,14 @@ fmt_ja.workspace = true
 asset_odyssey.workspace = true
 asset_ja.workspace = true
 blake3.workspace = true
+combat_action = { workspace = true, optional = true }
+combat_builtin.workspace = true
+combat_rtwp_types = { workspace = true, optional = true }
 lz4_flex.workspace = true
 commands.workspace = true
 console.workspace = true
+golden.workspace = true
+mod_abi.workspace = true
 movie.workspace = true
 sim.workspace = true
 collision.workspace = true
@@ -70,14 +79,41 @@ sha2 = { version = "0.10", optional = true }
 embed-resource = "3.0.12"
 
 [features]
-default = ["probes", "steam", "wasm-mods"]
+default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
+# Headless playthrough and campaign chain verification (`kjk chain`,
+# `kjk playthrough`) without compiling the layers' probe code.
+checks = ["game/checks"]
+# Built-in real-time action combat (`combat_action`, `combat_builtin`, and `game_action_hud`).
+combat-action = ["dep:combat_action", "combat_builtin/combat-action", "dep:game_action_hud"]
+# Built-in Classic KOTOR combat mode (`combat_rtwp` and `game_rtwp_hud`).
+combat-rtwp = ["combat_builtin/combat-rtwp", "dep:combat_rtwp_types", "dep:game_rtwp_hud"]
 # The verbs that check and measure rather than play (`kjk sim`, `kjk
 # collision`, `kjk combat`, ...; `src/verbs.rs`) and the probes they run,
 # the game's and the layers' (`game/probes`). `--no-default-features`
 # builds the game alone.
-probes = ["game/probes", "commands/probes", "dep:original_hook", "dep:sha2"]
+probes = [
+    "checks",
+    "combat-action",
+    "editor_tools",
+    "combat_builtin/probes",
+    "game/probes",
+    "game_action_hud?/probes",
+    "game_rtwp_hud?/probes",
+    "commands/probes",
+    "dep:original_hook",
+    "dep:sha2",
+]
+# The four verbs the level editor runs: `detail-bake` (its Bake buttons),
+# `collision audit` (its Audit button), and `try-script` and
+# `try-conversation` (its Try buttons). The kjk in a release's SDK
+# package is built with it, `wasm-mods` and `fsr`, so that editor bakes,
+# audits and tries (`src/editor_tools.rs`). The player's kjk is built
+# without it.
+editor_tools = ["collision/audit"]
 # Hosting and joining through Steam (`game/steam`); off, by address only.
 steam = ["game/steam"]
+# Hosting and joining by short room code (`game/relay`: STUN UDP hole-punching).
+relay = ["game/relay"]
 # DLSS as an anti-aliasing choice (`game/dlss`); needs NVIDIA's SDK to build.
 dlss = ["game/dlss"]
 # WASM mods (`game/wasm-mods`, docs/WASM.md). The players' build has it

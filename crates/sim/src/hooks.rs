@@ -20,6 +20,11 @@
 //! else, so a world with no hooks steps exactly as it did before hooks
 //! existed.
 
+pub use combat_api::{
+    BUILTIN_INDEX_BASE, BUILTIN_INDEX_MAX, CombatModeRegistry, CombatModeRegistryBuilder,
+    ComponentRow, ModeAnimDriver, ModeCaps, ModeComponentSpec, ModeDescription, ModeHudSlot,
+    ModeSettingKind, ModeSettingSpec, RegisteredMode, is_builtin_index,
+};
 pub use sim_core::hooks::*;
 
 use std::cmp::Reverse;
@@ -37,6 +42,9 @@ use crate::script::Cast;
 use crate::script::effects::{Applied, Effect};
 use crate::snapshot::SimId;
 
+pub use sim_world::modes::SimModeSpec;
+pub use sim_world::notice::ModNoticeSink;
+
 /// The hooks of a world, one ordered list for each kind.
 ///
 /// A world built in a level that has a profile's mods (`Level::with_mods`)
@@ -50,19 +58,76 @@ pub struct Hooks {
     pub status: HookList<dyn StatusEffect>,
     pub power: HookList<dyn PowerEffect>,
     pub tactic: HookList<dyn AiTactic>,
-    pub saber_move: HookList<dyn SaberMove>,
+    pub saber_move: sim_world::SharedSaberMoves,
     pub action: HookList<dyn ModAction>,
     pub component_tick: HookList<dyn ComponentTick>,
+    pub motion: HookList<dyn MotionHook>,
+    pub combat_tick: HookList<dyn CombatTickHook>,
+    pub mode_change: HookList<dyn ModeChangeHook>,
+    /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
+    /// namespaces and runtime setting lookups (PR 5.2).
+    pub mod_ids: std::collections::BTreeMap<u32, String>,
+    /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
+    pub mod_settings: Vec<ModSettingDefault>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
     pub components: Vec<ComponentDescriptor>,
+    /// Lifetime (`entity` / `area` / `game`) of registered mod components keyed by
+    /// `(mod_index, local_index)` (Phase F). Absent entries default to `Entity`.
+    pub component_lifetimes: std::collections::BTreeMap<(u32, u16), ComponentLifetime>,
+    /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
+    pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
     pub input_ranges: Vec<ModInputRange>,
-    /// `(mod_index, tag)` pairs for mod actions that declared
-    /// `during_pause = true` in `mod.toml`.
+    /// `(mod_index, tag)` pairs for mod actions that run while the party
+    /// is paused, in a step in which no time passes
+    /// (`pause_policy = "run_zero_dt"` or `during_pause = true`).
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// The `[sim]` sections of the profile's mods, in `mod_index` order
+    /// (PR 5.1).
+    pub sim_modes: Vec<SimModeSpec>,
+    /// Resolved `feat.2da` row indices for each mod's `[wasm].rows` entries
+    /// (table == `"feat"`), keyed by `mod_index`, preserving positional bit
+    /// slots (`None` when a feat label was unresolved) for `MotionCtx::feat_mask`.
+    pub mod_feat_rows: std::collections::BTreeMap<u32, Vec<Option<u16>>>,
+    /// Optional host-side feat gate for `kjk_move_tick` (`[wasm].motion_require_feat`).
+    /// When present for `mod_index`, actors lacking that feat row skip WASM entirely.
+    pub motion_require_feat: std::collections::BTreeMap<u32, Option<u16>>,
+    /// Optional host-side `AllPeers` component gate for `kjk_move_tick`
+    /// (`[wasm].motion_require_component`), storing the component's `local_index`.
+    pub motion_require_component: std::collections::BTreeMap<u32, u16>,
+    /// World-scoped KV namespace quotas and exported prefixes declared by mounted mods (PR 4.3).
+    pub kv_specs: Vec<sim_core::cold_cx::KvNamespaceSpec>,
+    /// Sim-affecting mod manifest records embedded into saves (PR 4.3).
+    pub mod_records: Vec<sim_core::cold_cx::SavedModRecord>,
+    /// Authority-only save-upgrade hooks keyed by `sim_mod_index` (PR 4.3).
+    pub save_upgrades:
+        std::collections::BTreeMap<u32, (String, Box<dyn sim_core::cold_cx::SaveUpgradeHook>)>,
+    /// Authority-only `ModEventBus` subscribers dispatched in `Stage::ModEvents` (PR 4.5).
+    pub event_hooks: Vec<sim_core::events::EventSubscription>,
 }
 
 impl Hooks {
+    /// Sorted, deduplicated mod IDs that both register a `kjk_move_tick`
+    /// motion hook and declare at least one `AllPeers` component. Prediction
+    /// rollback hashing tracks only these tables so authority-only damage/buff
+    /// components never trigger false rollbacks.
+    pub fn predicted_motion_mod_ids(&self) -> Vec<String> {
+        if self.motion.is_empty() || self.components.is_empty() {
+            return Vec::new();
+        }
+        let motion_mods: std::collections::BTreeSet<u32> =
+            self.motion.keys().map(|k| k.mod_index).collect();
+        let mut ids: Vec<String> = self
+            .components
+            .iter()
+            .filter(|d| d.sync == ComponentSync::AllPeers && motion_mods.contains(&d.mod_index))
+            .map(|d| d.mod_id.clone())
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
     /// Whether no list has a hook.
     pub fn is_empty(&self) -> bool {
         self.damage.is_empty()
@@ -72,6 +137,7 @@ impl Hooks {
             && self.saber_move.is_empty()
             && self.action.is_empty()
             && self.component_tick.is_empty()
+            && self.motion.is_empty()
     }
 
     /// The `held` input bits from `extra` belonging to `mod_index`, shifted
@@ -86,20 +152,117 @@ impl Hooks {
     pub fn action_passes_break(&self, mod_index: u16, tag: u16) -> bool {
         self.pause_actions.contains(&(mod_index, tag))
     }
+
+    /// Replaces the built-in combat mode metadata (mode specs, component
+    /// tables, pause-safe action tags, and settings defaults) in `self` with
+    /// the entries of `registry`. Profile mod entries remain unchanged.
+    pub fn merge_combat_modes(&mut self, registry: &CombatModeRegistry) {
+        let is_builtin_u32 = |idx: u32| u16::try_from(idx).is_ok_and(combat_api::is_builtin_index);
+        self.mod_ids.retain(|&idx, _| !is_builtin_u32(idx));
+        self.sim_modes
+            .retain(|spec| !combat_api::is_builtin_index(spec.mod_index));
+        self.components.retain(|c| !is_builtin_u32(c.mod_index));
+        self.component_lifetimes
+            .retain(|&(idx, _), _| !is_builtin_u32(idx));
+        self.pause_actions
+            .retain(|&(idx, _)| !combat_api::is_builtin_index(idx));
+        self.mod_settings.retain(|s| !is_builtin_u32(s.mod_index));
+        if registry.is_empty() {
+            return;
+        }
+        let mut modes_changed = false;
+        for entry in registry.entries() {
+            let mod_index_u32 = entry.mod_index();
+            let Some(mod_index_u16) = entry.mod_index_u16() else {
+                continue;
+            };
+            let desc = entry.description();
+            // If a legacy manifest-only profile stub with the same mode id
+            // exists at a different index without its own hooks, supersede it
+            // so the built-in native mode owns that id cleanly.
+            let stale_indices: Vec<u32> = self
+                .mod_ids
+                .iter()
+                .filter(|(idx, id)| {
+                    let idx = **idx;
+                    idx != mod_index_u32
+                        && id.eq_ignore_ascii_case(&desc.id)
+                        && registry.by_mod_index(idx).is_none()
+                        && !self.action.keys().any(|k| k.mod_index == idx)
+                })
+                .map(|(&idx, _)| idx)
+                .collect();
+            for stale in stale_indices {
+                self.mod_ids.remove(&stale);
+                self.sim_modes
+                    .retain(|spec| u32::from(spec.mod_index) != stale);
+                self.components.retain(|c| c.mod_index != stale);
+                self.component_lifetimes.retain(|&(idx, _), _| idx != stale);
+                self.pause_actions
+                    .retain(|&(idx, _)| u32::from(idx) != stale);
+                self.mod_settings.retain(|s| s.mod_index != stale);
+                modes_changed = true;
+            }
+            self.mod_ids
+                .entry(mod_index_u32)
+                .or_insert_with(|| desc.id.clone());
+            if !self
+                .sim_modes
+                .iter()
+                .any(|spec| spec.mod_index == mod_index_u16)
+            {
+                self.sim_modes.push(SimModeSpec {
+                    mod_index: mod_index_u16,
+                    caps: desc.caps,
+                    ground_nav: desc.ground_nav,
+                    switchable: desc.switchable,
+                });
+                modes_changed = true;
+            }
+            for comp in &desc.components {
+                if !self.components.iter().any(|existing| {
+                    existing.mod_index == mod_index_u32 && existing.local_index == comp.local_index
+                }) {
+                    self.components.push(ComponentDescriptor {
+                        mod_id: desc.id.clone(),
+                        component_id: comp.component_id.clone(),
+                        size: comp.size,
+                        sync: comp.sync,
+                        mod_index: mod_index_u32,
+                        local_index: comp.local_index,
+                    });
+                }
+                if comp.lifetime != ComponentLifetime::Entity {
+                    self.component_lifetimes
+                        .entry((mod_index_u32, comp.local_index))
+                        .or_insert(comp.lifetime);
+                }
+            }
+            for &tag in &desc.pause_action_tags {
+                self.pause_actions.insert((mod_index_u16, tag));
+            }
+            for setting in &desc.settings {
+                if !self.mod_settings.iter().any(|existing| {
+                    existing.mod_index == mod_index_u32 && existing.key == setting.key
+                }) {
+                    self.mod_settings.push(ModSettingDefault {
+                        mod_index: mod_index_u32,
+                        mod_id: desc.id.clone(),
+                        key: setting.key.clone(),
+                        default: setting.default.clone(),
+                        choices: setting.choices().to_vec(),
+                        sim_relevant: setting.sim_relevant,
+                    });
+                }
+            }
+        }
+        if modes_changed {
+            self.sim_modes.sort_by_key(|spec| spec.mod_index);
+        }
+    }
 }
 
-/// Extracts the `held` input bits for `mod_index` from `extra`, shifted down
-/// to bit 0 so a mod never sees another mod's inputs.
-#[inline]
-pub fn mod_inputs_for(ranges: &[ModInputRange], mod_index: u32, extra: u64) -> u64 {
-    if extra == 0 || ranges.is_empty() {
-        return 0;
-    }
-    ranges
-        .iter()
-        .find(|range| range.mod_index == mod_index)
-        .map_or(0, |range| range.extract(extra))
-}
+pub use sim_world::hooks::{ComponentRowReader, MoveSite, mod_inputs_for};
 
 /// The mods of a profile, as a level carries them (`Level::with_mods`). The
 /// game makes one when it opens an install with a mod profile
@@ -118,9 +281,14 @@ pub trait ModHooks: Send + Sync {
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
 
-    /// `(mod_index, tag)` pairs of mod actions declared with
-    /// `during_pause = true` that pass a tactical break.
+    /// `(mod_index, tag)` pairs of mod actions that run while the party is
+    /// paused, in a step in which no time passes.
     fn pause_actions(&self) -> &[(u16, u16)] {
+        &[]
+    }
+
+    /// The `[sim]` sections of the profile's mods (PR 5.1).
+    fn sim_modes(&self) -> &[SimModeSpec] {
         &[]
     }
 
@@ -128,91 +296,30 @@ pub trait ModHooks: Send + Sync {
     fn components(&self) -> &[ComponentDescriptor] {
         &[]
     }
-}
 
-/// The empty lightsaber move list, for a site that runs no hooks.
-static NO_MOVE_HOOKS: HookList<dyn SaberMove> = HookList::new();
-
-/// What scales a character's lightsaber moves: the code hooks `hooks` and
-/// the level's mod styles `styles` (`Level::styles`). Both run as entries of
-/// one list, in the order of their keys.
-#[derive(Clone, Copy)]
-pub struct MoveSite<'a> {
-    pub hooks: &'a HookList<dyn SaberMove>,
-    pub styles: &'a [crate::combat::saber::styles::Bound],
-    pub input_ranges: &'a [ModInputRange],
-    pub components: Option<&'a crate::components::ModComponentTables>,
-}
-
-impl MoveSite<'static> {
-    /// A site that runs no hooks.
-    pub fn none() -> MoveSite<'static> {
-        MoveSite {
-            hooks: &NO_MOVE_HOOKS,
-            styles: &[],
-            input_ranges: &[],
-            components: None,
-        }
-    }
-}
-
-impl MoveSite<'_> {
-    /// Whether nothing would scale a move. A site asks this first and does
-    /// nothing else when it is true.
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.hooks.is_empty() && self.styles.is_empty()
+    /// Component mirror rules declared by the profile's mods (PR 4.2).
+    fn mirrors(&self) -> &[ComponentMirrorRule] {
+        &[]
     }
 
-    /// What the hooks and the styles make of the move `saber_move` of the
-    /// character `id`, who fights in `style` and stands in stance set
-    /// `stance_set`. `extra` is the character's `Command::extra` bits; each
-    /// hook receives only its own mod's bits shifted down to bit 0.
-    pub fn eval(
-        &self,
-        id: crate::snapshot::SimId,
-        style: Option<crate::combat::saber::Style>,
-        stance_set: u8,
-        saber_move: crate::combat::saber::Move,
-        extra: u64,
-    ) -> Option<MoveMod> {
-        if self.is_empty() {
-            return None;
-        }
-        let base_actor = MoveActor {
-            id: id.0,
-            saber_move: saber_move.index(),
-            stance_set,
-            style: style.map_or(0, |style| style as u8),
-            inputs: 0,
-        };
-        let mut out = MoveMod::default();
-        let mut styles = self.styles.iter().peekable();
-        let mut comp_rows = Vec::new();
-        for (key, hook) in self.hooks.keyed() {
-            while let Some(style) = styles.next_if(|style| style.key < key) {
-                style.eval(&base_actor, &mut out);
-                out = out.bounded();
-            }
-            let actor = MoveActor {
-                inputs: mod_inputs_for(self.input_ranges, key.mod_index, extra),
-                ..base_actor
-            };
-            if let Some(tables) = self.components {
-                // SaberMove also runs in client prediction, so it sees only
-                // `all_peers` rows of its own mod.
-                tables.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
-            } else {
-                comp_rows.clear();
-            }
-            hook.eval_move_with_components(&actor, &comp_rows, &mut out);
-            out = out.bounded();
-        }
-        for style in styles {
-            style.eval(&base_actor, &mut out);
-            out = out.bounded();
-        }
-        (!out.is_plain()).then_some(out)
+    /// World-scoped KV namespace specs declared by the profile's mods (PR 4.3).
+    fn kv_specs(&self) -> &[sim_core::cold_cx::KvNamespaceSpec] {
+        &[]
+    }
+
+    /// Sim-affecting mod manifest records embedded in saves (PR 4.3).
+    fn mod_records(&self) -> &[sim_core::cold_cx::SavedModRecord] {
+        &[]
+    }
+
+    /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
+    fn mod_settings(&self) -> &[ModSettingDefault] {
+        &[]
+    }
+
+    /// Combat modes provided by this profile.
+    fn combat_modes(&self) -> CombatModeRegistry {
+        CombatModeRegistry::new()
     }
 }
 
@@ -583,6 +690,8 @@ pub fn run_component_ticks(
 ) -> Vec<(SimId, StatDelta)> {
     let mut totals: std::collections::BTreeMap<SimId, StatDelta> =
         std::collections::BTreeMap::new();
+    let mut rows_scratch: Vec<ComponentRowMut> = Vec::new();
+    let mut deltas_scratch: Vec<StatDelta> = Vec::new();
     for (key, hook) in hooks.keyed() {
         let count = tables.descriptors().len();
         for table_idx in 0..count {
@@ -593,17 +702,25 @@ pub fn run_component_ticks(
             if mod_index != key.mod_index || tables.table_len(table_idx) == 0 {
                 continue;
             }
-            let mut rows = tables.copy_rows_for_tick(table_idx);
-            let mut deltas = vec![StatDelta::default(); rows.len()];
-            hook.tick_component(now, dt_ms, local_index, stride, &mut rows, &mut deltas);
-            for (row, delta) in rows.iter().zip(&deltas) {
+            tables.copy_rows_for_tick_into(table_idx, &mut rows_scratch);
+            deltas_scratch.clear();
+            deltas_scratch.resize(rows_scratch.len(), StatDelta::default());
+            hook.tick_component(
+                now,
+                dt_ms,
+                local_index,
+                stride,
+                &mut rows_scratch,
+                &mut deltas_scratch,
+            );
+            for (row, delta) in rows_scratch.iter().zip(&deltas_scratch) {
                 let bounded = delta.bounded();
                 if bounded.vitality != 0 || bounded.force_points != 0 {
                     let entry = totals.entry(SimId(row.entity)).or_default();
                     *entry = entry.plus(bounded);
                 }
             }
-            tables.commit_tick_rows(table_idx, rows);
+            tables.commit_tick_rows_slice(table_idx, &mut rows_scratch);
         }
     }
     totals
@@ -713,10 +830,185 @@ pub fn run_power(
     }
 }
 
+/// Runs predicted per-tick `MotionHook`s for one actor just before
+/// `motion::move_body_with_rules` (`world::movement`). Skips each hook on the
+/// host when its declared `motion_require_feat` or `motion_require_component`
+/// gate is not satisfied, or when the actor is neither player-controlled
+/// (`is_seat`) nor present in that mod's `all_peers` component tables.
+///
+/// Each hook executes in isolation starting from `MotionOut::default()`, and
+/// the host deterministically aggregates all hook outputs (summing accelerations
+/// and impulses, multiplying permille factors, ORing non-animation flags, and
+/// arbitrating animation overrides by `(claim_priority, HookKey)`), clamping
+/// once at the end.
+#[allow(clippy::too_many_arguments)]
+pub fn run_motion_hooks(
+    hooks: &Hooks,
+    id: crate::snapshot::SimId,
+    is_seat: bool,
+    is_predict: bool,
+    now_ms: u64,
+    dt_ms: u32,
+    ps: &crate::motion::MotionState,
+    cmd: &crate::input::Command,
+    feats: &crate::combat::sheet::Rows<8>,
+    fp: i32,
+    max_fp: i32,
+    cc_flags: u16,
+    mut ground_normal: impl FnMut() -> [f32; 3],
+    components: &mut crate::components::ModComponentTables,
+) -> Option<MotionOut> {
+    if hooks.motion.is_empty() {
+        return None;
+    }
+    let mut ran = false;
+    let mut accel_sum = [0.0f32; 3];
+    let mut impulse_sum = [0.0f32; 3];
+    let mut grav_prod: i64 = 1000;
+    let mut air_prod: u64 = 1000;
+    let mut speed_prod: u64 = 1000;
+    let mut flags_or: u32 = 0;
+    let mut best_legs: Option<(u8, HookKey, u16)> = None;
+    let mut best_torso: Option<(u8, HookKey, u16)> = None;
+    let mut cached_normal: Option<[f32; 3]> = None;
+    let mut comp_writes = Vec::new();
+    let mut pending_writes: Vec<(u32, Vec<CompWrite>)> = Vec::new();
+    {
+        let mut comp_rows = Vec::new();
+        for (key, hook) in hooks.motion.keyed() {
+            if let Some(req_feat) = hooks.motion_require_feat.get(&key.mod_index)
+                && !req_feat.is_some_and(|row| feats.has(row))
+            {
+                continue;
+            }
+            components.collect_rows_for_mod(key.mod_index, &[id], true, &mut comp_rows);
+            if let Some(&req_comp) = hooks.motion_require_component.get(&key.mod_index)
+                && !comp_rows.iter().any(|row| row.comp_index == req_comp)
+            {
+                continue;
+            }
+            if !is_seat && comp_rows.is_empty() {
+                continue;
+            }
+            let mut feat_mask = 0u64;
+            if let Some(rows) = hooks.mod_feat_rows.get(&key.mod_index) {
+                for (bit, &row) in rows.iter().take(64).enumerate() {
+                    if let Some(row) = row
+                        && feats.has(row)
+                    {
+                        feat_mask |= 1u64 << bit;
+                    }
+                }
+            }
+            let normal = *cached_normal.get_or_insert_with(&mut ground_normal);
+            let ctx = MotionCtx {
+                struct_size: size_of::<MotionCtx>() as u16,
+                comp_offset: size_of::<MotionCtx>() as u16,
+                cc_flags,
+                motion_flags: ps.flags,
+                now_ms,
+                mod_inputs: hooks.mod_inputs(key.mod_index, cmd.extra),
+                feat_mask,
+                origin: ps.origin,
+                velocity: ps.velocity,
+                view: ps.view,
+                ground_normal: normal,
+                takeoff_z: ps.takeoff_z,
+                gravity: ps.gravity,
+                run_speed: ps.run_speed,
+                dt_ms,
+                entity: id.0,
+                fp,
+                max_fp,
+                buttons: cmd.buttons,
+                // A mod sees the official held flags, which fill the low
+                // byte (`MotionCtx::holds`). The first-person view's own
+                // flags stand above it and are not part of the mods' ABI.
+                holds: (cmd.holds & 0xff) as u8,
+                grounded: u8::from(ps.ground.is_some()),
+                forward: cmd.forward,
+                right: cmd.right,
+                up: cmd.up,
+                comp_count: 0,
+                pad: 0,
+            };
+            let mut single = MotionOut::default();
+            comp_writes.clear();
+            hook.on_motion(&ctx, is_predict, &comp_rows, &mut single, &mut comp_writes);
+            single = single.bounded();
+            for axis in 0..3 {
+                accel_sum[axis] += single.accel[axis];
+                impulse_sum[axis] += single.impulse[axis];
+            }
+            grav_prod = (grav_prod.saturating_mul(i64::from(single.gravity_permille)) / 1000)
+                .clamp(-1_000_000, 1_000_000);
+            air_prod = (air_prod.saturating_mul(u64::from(single.air_accel_permille)) / 1000)
+                .min(1_000_000);
+            speed_prod = (speed_prod.saturating_mul(u64::from(single.max_speed_permille)) / 1000)
+                .min(1_000_000);
+            flags_or |= single.flags
+                & !(motion_out_flags::SET_LEGS_ANIM | motion_out_flags::SET_TORSO_ANIM);
+            if single.flags & motion_out_flags::SET_LEGS_ANIM != 0 {
+                let candidate = (single.claim_priority, key, single.legs_anim);
+                if best_legs.is_none_or(|cur| (candidate.0, candidate.1) >= (cur.0, cur.1)) {
+                    best_legs = Some(candidate);
+                }
+            }
+            if single.flags & motion_out_flags::SET_TORSO_ANIM != 0 {
+                let candidate = (single.claim_priority, key, single.torso_anim);
+                if best_torso.is_none_or(|cur| (candidate.0, candidate.1) >= (cur.0, cur.1)) {
+                    best_torso = Some(candidate);
+                }
+            }
+            if !comp_writes.is_empty() {
+                pending_writes.push((key.mod_index, std::mem::take(&mut comp_writes)));
+            }
+            ran = true;
+        }
+    }
+    for (mod_index, writes) in pending_writes {
+        components.apply_all_peers_writes(mod_index, id, &writes);
+    }
+    if !ran {
+        return None;
+    }
+    let mut acc = MotionOut {
+        accel: accel_sum,
+        impulse: impulse_sum,
+        gravity_permille: grav_prod.clamp(
+            i64::from(MIN_GRAVITY_PERMILLE),
+            i64::from(MAX_GRAVITY_PERMILLE),
+        ) as i32,
+        air_accel_permille: air_prod.clamp(
+            u64::from(MIN_AIR_ACCEL_PERMILLE),
+            u64::from(MAX_AIR_ACCEL_PERMILLE),
+        ) as u32,
+        max_speed_permille: speed_prod.clamp(
+            u64::from(MIN_MAX_SPEED_PERMILLE),
+            u64::from(MAX_MAX_SPEED_PERMILLE),
+        ) as u32,
+        flags: flags_or,
+        legs_anim: 0,
+        torso_anim: 0,
+        ..MotionOut::default()
+    };
+    if let Some((_, _, anim)) = best_legs {
+        acc.flags |= motion_out_flags::SET_LEGS_ANIM;
+        acc.legs_anim = anim;
+    }
+    if let Some((_, _, anim)) = best_torso {
+        acc.flags |= motion_out_flags::SET_TORSO_ANIM;
+        acc.torso_anim = anim;
+    }
+    acc = acc.bounded();
+    (!acc.is_plain()).then_some(acc)
+}
+
 /// Runs the `ModAction` hooks belonging to `mod_index` for an `Action::Mod`
 /// sent by a seat (`seats.rs`, Phase 2B.2). Returned `EffectCmd`s may target
 /// only `actor` or `target`, and are applied through the same `State::applied`
-/// / `State::removed` pipeline as `run_power`.
+/// / `State::removed` pipeline as `run_power`. Optional actor component writes
+/// (`ABI_VERSION >= 5`) are applied to `components`.
 #[allow(clippy::too_many_arguments)]
 pub fn run_mod_action(
     hooks: &Hooks,
@@ -727,6 +1019,7 @@ pub fn run_mod_action(
     target: Option<ObjectId>,
     extra: u64,
     state: &mut crate::script::State,
+    components: &mut crate::components::ModComponentTables,
     now: u64,
 ) {
     if hooks.action.is_empty() {
@@ -743,13 +1036,30 @@ pub fn run_mod_action(
         payload_len: slice.len() as u16,
         reserved: 0,
     };
+    let actor_sim = crate::snapshot::SimId(actor.0);
+    let mut entities = Vec::with_capacity(2);
+    entities.push(actor_sim);
+    if let Some(tid) = target {
+        let tsim = crate::snapshot::SimId(tid.0);
+        if tsim != actor_sim {
+            entities.push(tsim);
+        }
+    }
+    let mut comp_writes = Vec::new();
     let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
     for (key, hook) in hooks.action.keyed() {
         if key.mod_index != u32::from(mod_index) {
             continue;
         }
         let mut out = EffectCmds::default();
-        hook.on_action(&ctx, slice, &mut out);
+        comp_writes.clear();
+        let mut comp_rows = Vec::new();
+        components.collect_rows_for_mod(key.mod_index, &entities, false, &mut comp_rows);
+        hook.on_action_with_components(&ctx, slice, &comp_rows, &mut out, &mut comp_writes);
+        drop(comp_rows);
+        if !comp_writes.is_empty() {
+            components.apply_writes(key.mod_index, actor_sim, &comp_writes);
+        }
         for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
             if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
                 if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
@@ -776,6 +1086,143 @@ pub fn run_mod_action(
                 laid: false,
             });
         }
+    }
+}
+
+/// Runs one `ModAction` hook at `key` with a live ABI v7 [`SimV7Host`]
+/// attached, applying component writes and collecting effect commands.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_one_mod_action_v7(
+    hooks: &Hooks,
+    key: HookKey,
+    hook: &dyn ModAction,
+    ctx: &ActionCtx,
+    slice: &[u8],
+    actor: ObjectId,
+    target_id: u32,
+    next_effect: &mut u32,
+    applied_out: &mut Vec<Applied>,
+    removed_out: &mut Vec<(u32, Option<u32>, u32)>,
+    host: &mut dyn SimV7Host,
+    now: u64,
+) {
+    let target_allowed = |who: u32| who == actor.0 || (target_id != NO_ID && who == target_id);
+    let mut out = EffectCmds::default();
+    let mut comp_writes = Vec::new();
+    // Gather own-mod component rows for actor & target via `host.read_component`.
+    let mut owned_rows: Vec<(u32, u16, Vec<u8>)> = Vec::new();
+    for desc in hooks
+        .components
+        .iter()
+        .filter(|d| d.mod_index == key.mod_index)
+    {
+        for &eid in &[actor.0, target_id] {
+            if eid == NO_ID || (eid == target_id && target_id == actor.0) {
+                continue;
+            }
+            if let Ok(Some(bytes)) = host.read_component(key.mod_index, eid, desc.local_index) {
+                owned_rows.push((eid, desc.local_index, bytes));
+            }
+        }
+    }
+    let comp_rows: Vec<CompRowRef<'_>> = owned_rows
+        .iter()
+        .map(|(entity, comp_index, bytes)| CompRowRef {
+            entity: *entity,
+            comp_index: *comp_index,
+            bytes: bytes.as_slice(),
+        })
+        .collect();
+    hook.on_action_v7(ctx, slice, &comp_rows, &mut out, &mut comp_writes, host);
+    for write in &comp_writes {
+        match write {
+            CompWrite::Set { comp_index, bytes } => {
+                let _ = host.write_component(key.mod_index, actor.0, *comp_index, Some(bytes));
+            }
+            CompWrite::Remove { comp_index } => {
+                let _ = host.write_component(key.mod_index, actor.0, *comp_index, None);
+            }
+        }
+    }
+    for cmd in out.given().iter().filter(|cmd| target_allowed(cmd.who)) {
+        if CmdKind::of(cmd.kind) == Some(CmdKind::RemoveLasting) {
+            if matches!(cmd.id, effects::POISON_ID | items::NO_EFFECT) {
+                continue;
+            }
+            let after = applied_out.len() as u32;
+            removed_out.push((cmd.who, Some(cmd.id), after));
+            continue;
+        }
+        let Some((effect, until)) = cmd_effect(cmd, now) else {
+            continue;
+        };
+        let id = *next_effect;
+        *next_effect = next_effect.wrapping_add(1);
+        applied_out.push(Applied {
+            target: ObjectId(cmd.who),
+            by: actor,
+            effect,
+            until,
+            spell: u16::MAX,
+            id,
+            at: None,
+            save: None,
+            laid: false,
+        });
+    }
+}
+
+/// Runs `ModAction` hooks belonging to `mod_index` with a live ABI v7
+/// [`SimV7Host`] attached (PR 5.2), used by both live `Stage::ModCombat` and
+/// zero-dt `Stage::ModPausedActions`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_mod_action_v7(
+    hooks: &Hooks,
+    mod_index: u16,
+    tag: u16,
+    payload: &[u8],
+    caller_seat: crate::input::Seat,
+    actor: ObjectId,
+    target: Option<ObjectId>,
+    extra: u64,
+    next_effect: &mut u32,
+    applied_out: &mut Vec<Applied>,
+    removed_out: &mut Vec<(u32, Option<u32>, u32)>,
+    host: &mut dyn SimV7Host,
+    now: u64,
+) {
+    if hooks.action.is_empty() {
+        return;
+    }
+    let slice = &payload[..payload.len().min(MAX_MOD_ACTION_PAYLOAD)];
+    let target_id = target.map_or(NO_ID, |id| id.0);
+    let ctx = ActionCtx {
+        now_ms: now,
+        inputs: hooks.mod_inputs(u32::from(mod_index), extra),
+        actor: actor.0,
+        target: target_id,
+        tag,
+        payload_len: slice.len() as u16,
+        reserved: ActionCtx::encode_caller(caller_seat.0, host.is_paused()),
+    };
+    for (key, hook) in hooks.action.keyed() {
+        if key.mod_index != u32::from(mod_index) {
+            continue;
+        }
+        run_one_mod_action_v7(
+            hooks,
+            key,
+            hook,
+            &ctx,
+            slice,
+            actor,
+            target_id,
+            next_effect,
+            applied_out,
+            removed_out,
+            host,
+            now,
+        );
     }
 }
 

@@ -100,6 +100,15 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
      `shader module` around each shader module's compilation. A trace
      (`KJK_PERF=1`) then shows which pipelines a frame compiled and how long
      each took. On macOS a pipeline is compiled whole inside its span.
+   - Adds `PipelineCache::set_render_pipeline_hook`. The function it sets
+     sees every render pipeline's descriptor as that cache's
+     `queue_render_pipeline` queues it, and may change it. The hook belongs
+     to one cache, so another app in the same process is not affected. While a view has the normal prepass, kjk's main opaque pass
+     has a second colour target for the shading normals
+     (`crates/game/src/detail_normals.rs`). wgpu draws a pipeline only in a
+     pass with the same colour targets, so the hook gives that target to
+     every pipeline of the pass, Bevy's `StandardMaterial` ones included,
+     whose `specialize` kjk cannot change.
 3. `bevy_render/src/view/window/frame_gen.rs` (plus call-site hooks in
    `view/window/mod.rs` and `renderer/mod.rs`):
    - Adds the `WindowPresenter` trait and `PrimaryWindowPresenter` resource so
@@ -111,11 +120,23 @@ The copies are `bevy_render` 0.20.1 and `bevy_shader` 0.20.1 from crates.io
    - Keeps Wayland's `needs_initial_present` commit and `Screenshot` captures
      working, and leaves Bevy's normal direct swapchain path untouched when no
      presenter is active.
+4. `bevy_render/src/settings.rs`: keeps wgpu's `VALIDATION_INDIRECT_CALL`
+   flag only on Windows. Bevy keeps the flag whenever the backends include
+   DX12, and `Backends::all()` names DX12 on every system. So the flag stayed
+   on for Metal and for Vulkan on Linux, where it adds a pre-pass to every
+   render pass. On Metal that pre-pass also gives each render pass a Metal
+   command buffer of its own (see the wgpu-core entry below).
 
-The `pipeline_cache` and `shader_cache` patches can be removed once upstream
-Bevy supports persistent `wgpu::PipelineCache` and parallel `ShaderCache`
-compilation; the `view/window/frame_gen.rs` seam is maintained as a small
-isolated submodule across Bevy upgrades.
+The `shader_cache` patch and the `pipeline_cache` patch's
+`set_wgpu_pipeline_cache` can be removed once upstream Bevy supports
+persistent `wgpu::PipelineCache` and parallel `ShaderCache` compilation.
+Upstream Bevy has nothing like `set_render_pipeline_hook` or the trace
+spans, so those two parts of the `pipeline_cache` patch must be carried to
+every Bevy upgrade for as long as `detail_normals` and the traces use them.
+The `view/window/frame_gen.rs` seam is maintained as a small isolated
+submodule across Bevy upgrades.
+The `settings.rs` patch can be removed once upstream Bevy keeps the flag
+only where DX12 can run.
 
 ## wgpu-core 30.0.1
 
@@ -130,9 +151,71 @@ The copy is `wgpu-core` 30.0.1 from crates.io (`MIT OR Apache-2.0`, with
    queue submission re-locks and walks every BLAS dependency for each duplicate
    entry, adding several milliseconds of CPU time to `graph_ms` in scenes with
    many TLAS instances.
+2. `src/command/render.rs`, `src/command/compute.rs`,
+   `src/command/memory_init.rs` and `src/device/queue.rs`: on Metal, passes
+   share one Metal command buffer. wgpu closes the open command buffer before
+   every render or compute pass and opens a new one, so that it can put a
+   pre-pass buffer in front of the pass for barriers, query resets and
+   clears. On Metal, barriers and query resets record nothing, so these
+   buffers are mostly empty. Each Metal command buffer still takes one of a
+   small number of slots, and Metal blocks the CPU while every slot waits on
+   the GPU. With the change, a pass goes into the command buffer that is
+   already open, unless a surface that was discarded earlier in the same
+   command buffer needs a clear, or indirect draw validation is on. A pass
+   that has no pre-pass work after all records its barriers and returns
+   without opening a pre-pass buffer. At submit, the "Transit" buffer is
+   opened only when memory initialisation records a clear. Other backends
+   are unchanged.
+3. `src/auto_times.rs` (new), `src/lib.rs`, `src/device/resource.rs`, and the
+   start of `begin_render_pass` in `src/command/render.rs` and of
+   `begin_compute_pass` in `src/command/compute.rs`: timestamps for every
+   pass, for kjk's perf server (`crates/game/src/perf_server.rs`). A query
+   set made under the label `kjk_auto_pass_times` is registered. While kjk
+   holds a frame's range of that set open, every render or compute pass that
+   asks for no timestamps of its own is given a pair from it, one at the
+   pass's start and one at its end, and is listed with its label. So the
+   server times every pass with no timing code in the passes. While no range
+   is open, a pass is left as it is, at the cost of one atomic load. The
+   registered set is held weakly, so it does not keep its device alive, and
+   a pass on another device than the set's is given no pair.
+4. `src/track/mod.rs`, `src/track/metadata.rs`, `src/track/buffer.rs` and
+   `src/track/texture.rs`: command buffers reuse their resource trackers.
+   A command buffer's tracker holds one entry for every buffer and every
+   texture of the device, not only for those it uses. Upstream, each new
+   command buffer allocates and fills these tables, and dropping it walks
+   every entry. The usage scope of each pass is cleared and filled again in
+   the same way. With the thousands of resources of an area and about 30
+   command buffers a frame, this was a large part of the render thread's
+   fixed cost on Vulkan. Now a dropped `Tracker` empties only the entries of
+   the resources it used and goes back to a pool of up to 96, and
+   `Tracker::new` takes one from that pool. The tracker is emptied before
+   the pool is locked, because emptying it can drop the last reference to a
+   buffer, a texture or a device. A usage scope's `clear` also resets only
+   its members, and a compute pass that removes a resource from its usage
+   scope resets that resource's entry. `ResourceMetadata` drops only its
+   members. The entries of resources that are not members keep the value
+   that `set_size` gives new entries, as before, so trackers behave as new
+   ones.
 
-The copy can be removed once upstream `wgpu-core` deduplicates repeated
-`AsAction::UseTlas` tracking within a command encoder.
+The first change can be removed once upstream `wgpu-core` deduplicates
+repeated `AsAction::UseTlas` tracking within a command encoder. The second
+can be removed once upstream `wgpu-core` stops opening empty pre-pass and
+transit command buffers on Metal. The third has no upstream equivalent. It
+must be carried again with every wgpu upgrade for as long as kjk keeps its
+perf server.
+The fourth can be removed once upstream `wgpu-core` stops allocating and
+walking a full tracker for every command buffer.
+
+kjk also works around a fault of `wgpu-hal` 30, which is not vendored.
+Its Metal backend hands a merged acceleration structure's transform buffer
+to Metal as it is. Metal reads four columns of three numbers, while wgpu
+writes three rows of four. So `matrix_bytes` in
+`crates/game/src/ray_structures.rs` writes the matrices as columns under
+Metal. This covers every merged structure: the rooms and the chunks of
+settled placeables and doors. When wgpu is upgraded, check whether
+`wgpu-hal` now reorders the buffer itself. If it does, `matrix_bytes` must
+stop doing it, or every room, settled placeable and door stands at a
+scrambled place for Metal's rays again.
 
 ## gilrs 0.11.2 & gilrs-core 0.6.8
 
@@ -159,7 +242,12 @@ The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
    - Honours `SDL_GAMECONTROLLER_IGNORE_DEVICES` and
      `SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT` (matching SDL's precedence rules)
      so Steam Input's hidden raw physical controller does not stay open
-     alongside `Steam Virtual Gamepad`.
+     alongside `Steam Virtual Gamepad`. As in SDL, the lists compare VID/PID
+     pairs exactly, and they never hide Steam Virtual Gamepad (`28de:11ff`, or
+     `045e:028e` with version 0 on macOS) when Steam sets
+     `SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD`. Without that exception,
+     a Steam Deck in Game Mode has no controller at all. The three variables
+     are logged at `info` level when any of them is set.
    - Overrides the Windows WGI (`feature = "wgi"`) mapping for Google Stadia
      Controller (`18d1:9400`) to use its HID-ordered axes and buttons (matching
      Linux/macOS/Chromium HID descriptors) instead of the DirectInput-ordered
@@ -192,3 +280,29 @@ The copies are `gilrs` 0.11.2 and `gilrs-core` 0.6.8 from crates.io
 
 The copies can be removed once upstream `gilrs` and `gilrs-core` release these
 fixes on crates.io.
+
+## transform-gizmo 0.11.0 and transform-gizmo-egui 0.11.0
+
+The copies are transform-gizmo 0.11.0 and transform-gizmo-egui 0.11.0 from
+crates.io (https://github.com/urholaukkarinen/transform-gizmo, by Urho
+Laukkarinen), under MIT OR Apache-2.0. They draw kjk Studio's move, rotate and
+scale handles. The licence files in each folder are the project's own, from its
+repository. The crates.io packages leave them out.
+
+Two changes are carried in these copies:
+
+1. Their `epaint` and `egui` dependencies take no default features. The
+   default features pull egui's own fonts into the program, under OFL-1.1
+   and the Ubuntu font licence, which kjk's licence list (`about.toml`) does
+   not take. kjk Studio draws with the system's fonts instead.
+2. `transform-gizmo-egui`'s example dependency (`eframe`) is gone.
+
+The copies are for egui 0.36 alone. From egui 0.37 on, egui and epaint ship
+their fonts only to a program that asks for them, so the crates.io packages
+need no change. `bevy_egui` and `transform-gizmo` have no release for egui
+0.37 yet. When both have one, kjk Studio moves to egui 0.37, and these two
+folders and their `[patch.crates-io]` entries are removed. kjk Studio and the
+save editor are then built on one egui.
+
+To move one of them to a newer version, copy the new package from cargo's
+registry over its folder and make the same changes again.

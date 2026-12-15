@@ -31,7 +31,7 @@ use crate::probe::{Checks, check};
 use crate::script::Ended;
 use crate::script::actions::{Action as ScriptAction, Queued, Target};
 use crate::snapshot::{SimId, Snapshot};
-use crate::walk::Walker;
+use crate::walk::{Walker, WalkerExt as _};
 use crate::{Level, SimWorld, StepReason, WorldConfig};
 
 /// 20 Hz step (50 ms), matching `TickRate::default()`.

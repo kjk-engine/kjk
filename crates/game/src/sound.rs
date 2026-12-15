@@ -209,6 +209,12 @@ pub fn kotor_music_file(resolver: &Resolver, resref: &str) -> Option<Vec<u8>> {
 }
 
 impl Bank {
+    /// Merges another loaded sound bank into this one.
+    pub fn extend(&mut self, other: Bank) {
+        self.clips.extend(other.clips);
+        self.not_read.extend(other.not_read);
+    }
+
     /// KOTOR 1's sounds by resref (WAVs), named `k1/<resref>`.
     pub fn load_kotor(
         &mut self,
@@ -353,11 +359,41 @@ pub struct Added(pub Vec<(String, Clip)>);
 #[derive(Resource, Default)]
 pub struct Forget(pub Vec<String>);
 
-/// Interface sounds (by bank name) to start now, heard alike everywhere,
+/// One immediate interface or 2D sound request (`Now`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NowSound {
+    pub name: String,
+    pub gain: f32,
+    pub rate: f64,
+}
+
+impl NowSound {
+    pub fn with_gain_rate(name: String, gain: f32, rate: f64) -> Self {
+        Self { name, gain, rate }
+    }
+}
+
+impl From<String> for NowSound {
+    fn from(name: String) -> Self {
+        Self {
+            name,
+            gain: 1.0,
+            rate: 1.0,
+        }
+    }
+}
+
+impl From<&str> for NowSound {
+    fn from(name: &str) -> Self {
+        Self::from(name.to_string())
+    }
+}
+
+/// Interface and 2D sounds (by bank name) to start now, heard alike everywhere,
 /// whatever waits (`Mixer::play_now`); clips not yet in the bank come in
 /// `Added`.
 #[derive(Resource, Default)]
-pub struct Now(pub Vec<String>);
+pub struct Now(pub Vec<NowSound>);
 
 /// The beds playing after the last mix (not those played to their end).
 #[derive(Resource, Default)]
@@ -367,6 +403,11 @@ pub struct Sounding(pub BTreeSet<String>);
 /// line cut short).
 #[derive(Resource, Default)]
 pub struct Hush(pub Vec<(SimId, Channel)>);
+
+/// Slots to silence now for everyone, before this frame's cues: the barks'
+/// voices when a conversation's line begins (`Channel::Bark`).
+#[derive(Resource, Default)]
+pub struct HushAll(pub Vec<Channel>);
 
 /// Each part of the mix's volume (0 silent, 1 as mixed), as the options
 /// set them (`settings`); all 1 where there are no options.
@@ -488,6 +529,11 @@ pub fn install(app: &mut World, bank: Bank) {
             },
             |w: &mut World| {
                 if let Some(mut r) = w.get_resource_mut::<Hush>() {
+                    r.0.clear();
+                }
+            },
+            |w: &mut World| {
+                if let Some(mut r) = w.get_resource_mut::<HushAll>() {
                     r.0.clear();
                 }
             },
@@ -659,6 +705,7 @@ impl Plugin for SoundPlugin {
             .init_resource::<Sounding>()
             .init_resource::<Added>()
             .init_resource::<Hush>()
+            .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
             // After the views have asked, in `PostUpdate`.
@@ -685,7 +732,12 @@ fn mix(
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
-    (mut cues, mut loops, mut beds): (ResMut<Cues>, ResMut<Loops>, ResMut<Beds>),
+    (mut cues, mut loops, mut beds, mut hush_all): (
+        ResMut<Cues>,
+        ResMut<Loops>,
+        ResMut<Beds>,
+        ResMut<HushAll>,
+    ),
     (mut added, mut hush, mut forget, mut sounding): (
         ResMut<Added>,
         ResMut<Hush>,
@@ -730,6 +782,7 @@ fn mix(
         loops.0.clear();
         beds.0.clear();
         hush.0.clear();
+        hush_all.0.clear();
         heard_now.0.clear();
         return;
     };
@@ -740,6 +793,9 @@ fn mix(
     }
     for (who, channel) in hush.0.drain(..) {
         mixer.stop(who.0, channel);
+    }
+    for channel in hush_all.0.drain(..) {
+        mixer.stop_channel(channel);
     }
     // The game's time and what the world waited for movies and breaks; a
     // viewer's, its scene's; the menu's, real time. A movie up, or a break,
@@ -850,27 +906,30 @@ fn mix(
         }
         mixing.cued.push_back((cue.ms, cue.name));
     }
-    for name in heard_now.0.drain(..) {
-        let Some(clip) = mixing.bank.clips.get(&name) else {
-            mixing.unknown.insert(name);
+    for entry in heard_now.0.drain(..) {
+        let Some(clip) = mixing.bank.clips.get(&entry.name) else {
+            mixing.unknown.insert(entry.name);
             continue;
         };
+        // Alike in both ears: heard everywhere from the world's origin,
+        // an interface sound came from wherever that origin lay from the
+        // camera, often in one ear alone.
         mixer.play_now(Sound {
             clip: clip.clone(),
             emitter: Emitter {
                 at: Vec3::ZERO,
                 entity: None,
-                falloff: Falloff::Everywhere,
+                falloff: Falloff::Unplaced,
             },
             channel: Channel::Auto,
             follows: false,
-            gain: 1.0,
-            rate: 1.0,
+            gain: entry.gain,
+            rate: entry.rate,
         });
         if mixing.cued.len() == CUED_KEPT {
             mixing.cued.pop_front();
         }
-        mixing.cued.push_back((now as f32, name));
+        mixing.cued.push_back((now as f32, entry.name));
     }
     let mut active_holds = BTreeSet::new();
     mixing

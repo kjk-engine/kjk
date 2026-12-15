@@ -21,27 +21,51 @@ macro_rules! outln {
 
 pub(crate) use sim::pending;
 
+/// The build's release tag and git commit, supplied once at startup by the
+/// binary (`launcher`) so `game`'s build script does not watch git state or
+/// sibling crates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BuildStamp {
+    pub version: &'static str,
+    pub git_sha: &'static str,
+}
+
+static BUILD_STAMP: std::sync::OnceLock<BuildStamp> = std::sync::OnceLock::new();
+
+/// Sets the process's build stamp. Called once at startup by the launcher.
+pub fn set_build_stamp(stamp: BuildStamp) {
+    let _ = BUILD_STAMP.set(stamp);
+}
+
+/// The process's build stamp, or a placeholder (`dev` / `unknown`) when a
+/// test or tool runs `kjk_game` without the launcher.
+pub fn build_stamp() -> BuildStamp {
+    BUILD_STAMP.get().copied().unwrap_or(BuildStamp {
+        version: "dev",
+        git_sha: "unknown",
+    })
+}
+
 pub mod acting;
-mod aim_fx;
+mod aim_assist_tune;
 mod aim_pose;
 #[cfg(feature = "probes")]
 pub mod aim_pose_probes;
+pub mod air_light;
 pub mod alignment_look;
 pub mod ambience;
+pub mod ambient_fx;
 pub mod ambient_occlusion;
 pub mod anim_audit_log;
 pub mod arena;
 mod armory;
+pub mod atmosphere;
 pub mod bake_fingerprint;
-mod bar_setup_view;
-pub mod bar_view;
 pub mod bark_view;
 pub mod battle_music;
 pub mod blade_fx;
 mod blaster_view;
 mod blasts;
-pub mod block_reticle_view;
-pub mod block_verdict;
 pub mod body_marks;
 pub mod bolt_hits;
 pub mod by_hand;
@@ -50,11 +74,16 @@ pub mod cast;
 pub mod character;
 pub mod clip_events;
 mod combat_fx;
+/// The Classic mode's blaster exchange probes (`PARITY-FIXES.md`, R20).
+#[cfg(feature = "probes")]
+pub use combat_fx::exchange_shot_probes;
+pub mod combat_modes;
 pub mod console_view;
 pub mod course;
 pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;
+mod detail_normals;
 pub mod dialogue_view;
 pub mod display;
 #[cfg(dlss)]
@@ -62,15 +91,14 @@ mod dlss_pass;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
-pub mod duel_view;
 pub mod effects_quality;
 mod emitter_view;
+mod entity_cull;
 mod executors;
 pub mod exposure;
 mod extract_gates;
 mod face;
 mod fade_view;
-mod feat_view;
 pub mod fight_rooms;
 mod first_person;
 pub mod fitted_lights;
@@ -78,16 +106,25 @@ mod fixed_bounds;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
+pub mod fog_beams;
+pub mod fog_grid;
 pub mod foot_plant;
 #[cfg(feature = "probes")]
 pub mod foot_plant_probes;
 mod force_fx;
 mod force_view;
 mod form_view;
+mod fp_block;
+pub mod fp_hands;
+#[cfg(feature = "probes")]
+pub mod fp_pose_probes;
+pub mod fp_tune;
 pub mod frame_gen;
 mod fsr_pass;
 mod fx_model;
 mod gait;
+#[cfg(feature = "probes")]
+pub mod gait_probes;
 pub mod glow_shell;
 pub mod going_view;
 mod gpu_load;
@@ -104,22 +141,26 @@ pub mod head_look_probes;
 pub mod headgear;
 mod heat_haze;
 pub mod hilt_stow;
-pub mod hitmarker_view;
 pub mod holdings;
 pub mod holo_view;
-mod holster_view;
+pub mod holster_view;
 mod hud;
+pub mod hud_api;
 pub mod import_verbs;
 pub mod installs;
 mod ja_footsteps;
+pub mod lamps;
 mod landing_fx;
 pub mod launch_times;
 pub mod leader_view;
+pub mod level_data;
 pub mod lifecycle;
 mod lifecycle_view;
 #[cfg(feature = "probes")]
 pub use lifecycle_view::scene_hold_probes;
 mod legacy_blend;
+#[cfg(feature = "probes")]
+pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
 pub use legacy_blend::probes as legacy_blend_probes;
 pub mod light_probes;
@@ -127,22 +168,27 @@ pub mod lighting_bakes;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
+pub mod look_file;
 mod loose_parts;
 mod loose_sim;
 pub mod loose_view;
 mod loot;
+#[cfg(feature = "probes")]
+pub use loot::pointer_probes as loot_pointer_probes;
 mod made;
 mod map_view;
 pub mod material;
+pub mod material_maps;
 mod menu_figure;
 #[cfg(feature = "probes")]
 pub use menu_figure::probes as menu_figure_probes;
 mod merchant;
 mod message_log;
-#[cfg(feature = "probes")]
+#[cfg(feature = "checks")]
 pub mod minigame_bot;
 mod minigame_view;
 pub mod mod_hooks;
+pub mod mod_sync;
 pub mod model_fx;
 pub mod modules;
 mod motion_proxy;
@@ -152,6 +198,7 @@ pub mod net_feel;
 mod net_graph;
 pub mod net_join;
 mod net_thread;
+pub mod odyssey_anim;
 pub mod own_fx;
 pub mod pad;
 mod party_calls;
@@ -159,7 +206,6 @@ pub mod pazaak_view;
 mod perf;
 pub mod persona;
 pub mod photo_mode;
-pub mod pick_view;
 mod pipeline_disk_cache;
 pub mod placeable_light;
 pub mod play;
@@ -170,24 +216,39 @@ mod prepasses;
 mod probe_kit;
 pub mod profile;
 pub mod progress;
+pub mod project_props;
 mod quad_list;
 mod ragdolls;
+pub mod rain;
+pub mod rain_fall;
+pub mod rain_runoff;
+pub mod rain_splashes;
 pub mod recoil;
 pub mod report;
 pub mod report_perf;
-pub mod reticle_view;
+mod room_flat_light;
 pub mod rt_direct;
 pub mod rt_gi;
 mod rulebook_text;
+pub mod scripted_input;
+pub mod sky_haze;
 pub mod splash;
 pub mod ssr;
+pub mod sun;
+pub mod surroundings;
+pub mod view_mods;
 pub mod volumetrics;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
 #[cfg(feature = "probes")]
 pub use prepasses::load_check_probes;
-pub use ragdolls::doll_fits;
+pub use ragdolls::{
+    Doll, SwingPass, blade_hit_part, blade_joint_clears, blade_part_frame, blade_primary_part,
+    blade_severable_parts, build_blade_slice_plane, doll_fits, part_subtree_mask,
+    resolve_blade_local_plane,
+};
+pub use severing::{bevy_mesh_odyssey, classify_bevy_mesh_side, classify_scoped_nodes};
 #[cfg(feature = "probes")]
 pub use ui_view::{hide_probes, world_rest_probes};
 pub mod catalogue_view;
@@ -197,9 +258,11 @@ pub mod story_watch;
 pub mod held_probes;
 #[cfg(feature = "probes")]
 pub use loose_parts::probes as loose_turn_probes;
+pub mod live_env;
 pub mod particle_light;
 mod particle_surfaces;
 mod pass_times;
+mod perf_server;
 pub mod ray_structures;
 mod remote_view;
 pub mod render_facts;
@@ -216,6 +279,7 @@ pub mod runtime;
 pub mod saber_capsule;
 mod saber_flight;
 mod saber_marks;
+pub mod save_shot;
 pub mod save_view;
 pub mod scene;
 mod scene_fx;
@@ -227,6 +291,7 @@ pub mod settings;
 pub mod setup;
 pub use settings::{key_bindings, key_rows};
 pub use warmup::LATE_PIPELINE;
+mod sever_fx;
 mod severing;
 pub mod shader_checks;
 pub(crate) mod shader_data;
@@ -242,7 +307,9 @@ mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
 mod skin_once;
+mod sky_box;
 pub mod solo;
+pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
 pub mod sound;
@@ -257,6 +324,7 @@ pub mod store_verbs;
 pub mod stored_fill;
 pub mod story_stage;
 mod swallow;
+pub mod target_glow;
 pub mod target_view;
 pub mod temporal;
 pub mod terminal;
@@ -267,7 +335,7 @@ pub mod transition_probes;
 mod ui_composite;
 mod ui_input;
 pub mod ui_material;
-mod ui_sounds;
+pub mod ui_sounds;
 mod ui_view;
 pub mod upscale;
 mod use_view;
@@ -285,7 +353,7 @@ mod weapon_set_view;
 mod weapon_sounds;
 pub mod weapons;
 pub mod weather;
-pub mod wheel_view;
+pub mod weather_air;
 mod wind;
 mod window_icon;
 pub mod workbench_view;
@@ -353,6 +421,8 @@ fn net_play_options<'a>(
         seat: 0,
         made: None,
         profile: None,
+        bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
     }
 }
 
@@ -394,6 +464,10 @@ pub struct HostSpec<'a> {
     /// Steam friends join too (through Steam's relays, no port opened),
     /// where Steam is running.
     pub steam: bool,
+    /// Open a join-code room (STUN UDP hole-punching, no port forwarding).
+    pub relay: bool,
+    /// Optional signaling Worker URL override (otherwise `KJK_RELAY_URL` / default).
+    pub relay_url: Option<&'a str>,
     /// Where what takes a while is told (the loading screen's line).
     pub status: &'a (dyn Fn(String) + Sync),
     /// The co-op lobby already listening, whose players are kept: no port
@@ -402,15 +476,32 @@ pub struct HostSpec<'a> {
     pub lobby: Option<solo::OpenNet>,
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
+    /// Overrides whether the host allows client-only mods (`None` defaults to
+    /// `false` on duel and other player-against-player stages and `true` in
+    /// co-op).
+    pub allow_client_mods: Option<bool>,
+}
+
+/// Default client-only mod policy for `level`: `false` on duel and other
+/// player-against-player stages (`FriendlyFire::Full`), and `true` on co-op
+/// stages (`FriendlyFire::Off` and `FriendlyFire::Area`).
+pub fn default_allow_client_mods(level: &sim::Level) -> bool {
+    level.friendly_fire() != sim::combat::FriendlyFire::Full
 }
 
 /// A socket bound to `address` that IPv4 players can reach too, with Steam
-/// beside it when `steam` asks and Steam is running.
+/// beside it when `steam` asks and Steam is running, and a join-code relay
+/// beside it when configured (menu hosting).
 pub fn listen_socket(
     address: std::net::SocketAddr,
     steam: bool,
 ) -> Result<net::io::Socket, String> {
-    listen_socket_for(address, steam, 3)
+    let socket = listen_socket_for(address, steam, 3)?;
+    beside_relay(socket, false, None, 3)
 }
 
 /// Like `listen_socket`, sizing socket buffers for `seats`.
@@ -444,10 +535,13 @@ pub fn host_session(
     }
     let socket = match spec.lobby {
         Some(open) => solo::Listening::Lobby(Box::new(open)),
-        None => solo::Listening::Socket(Box::new(net::netem::Netem::new(
-            listen_socket_for(spec.address, spec.steam, spec.seats)?,
-            spec.conditions,
-        ))),
+        None => {
+            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
+            if spec.relay {
+                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
+            }
+            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
+        }
     };
     let ByHandParty {
         followers,
@@ -473,6 +567,8 @@ pub fn host_session(
         globals,
         made: spec.made.map(persona::Made::Desc),
         profile: spec.profile.clone(),
+        bake: spec.bake.clone(),
+        combat_modes: spec.combat_modes.clone(),
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
     };
     let mut loaded = play::load(discovery, &play_options)?;
@@ -487,11 +583,23 @@ pub fn host_session(
     let games: Vec<Game> = std::iter::once(Game::JediAcademy)
         .chain(module_game)
         .collect();
-    let credentials = solo::credentials_with_rules(
+    let allow_client_mods = spec
+        .allow_client_mods
+        .unwrap_or_else(|| default_allow_client_mods(&loaded.sim.level));
+    let (data, client_only_mods) =
+        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
+    let advertised_client_mods = if allow_client_mods {
+        client_only_mods.as_slice()
+    } else {
+        &[]
+    };
+    let credentials = solo::credentials_with_rules_and_client_mods(
         "host",
-        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?,
+        data,
         &active_rules,
-    );
+        advertised_client_mods,
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     if solo::dirty() {
         outln!(
             "a dirty build ({}): only the same dirty build can join",
@@ -535,6 +643,7 @@ pub fn host_session(
         socket,
         credentials,
         join_key: spec.password.map(net::handshake::JoinKey::new),
+        allow_client_mods,
     }));
     Ok(loaded)
 }
@@ -559,6 +668,50 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
     socket
 }
 
+/// `socket` with a STUN join-code room beside it (`io::Relay`). When `required`
+/// is false (menu lobby), `KJK_RELAY=0` or signaling errors are logged without
+/// blocking local hosting.
+fn beside_relay(
+    socket: net::io::Socket,
+    required: bool,
+    url_override: Option<&str>,
+    seats: u8,
+) -> Result<net::io::Socket, String> {
+    #[cfg(feature = "relay")]
+    {
+        if !required && net::io::RelayConfig::disabled_by_env() {
+            return Ok(socket);
+        }
+        let config = match net::io::RelayConfig::resolve(url_override) {
+            Ok(cfg) => cfg,
+            Err(why) if required => return Err(why),
+            Err(_) => return Ok(socket),
+        };
+        let waker = socket.waker();
+        match net::io::Relay::host(config, seats, solo::clock(), waker) {
+            Ok(relay) => {
+                let code = relay.code().to_string();
+                outln!("join code: {code} (kjk join {code})");
+                Ok(socket.with_relay(relay))
+            }
+            Err(why) if required => Err(why),
+            Err(why) => {
+                outln!("join-code signaling unavailable ({why}): players join by address");
+                Ok(socket)
+            }
+        }
+    }
+    #[cfg(not(feature = "relay"))]
+    {
+        let _ = (url_override, seats);
+        if required {
+            Err("this build does not include join-code support (feature `relay`)".into())
+        } else {
+            Ok(socket)
+        }
+    }
+}
+
 /// The world data (`Fingerprint::world`) of each of `games` this machine
 /// has, for a session's credentials: its world groups' files alone
 /// (`world_fingerprint`). The fingerprint cache is used: the first time
@@ -580,7 +733,20 @@ pub fn world_data_with_profile(
     profile: Option<&profile::LoadedProfile>,
     status: &dyn Fn(String),
 ) -> Result<Vec<net::handshake::GameFingerprint>, String> {
-    games
+    world_data_and_client_mods(discovery, games, profile, status).map(|(data, _)| data)
+}
+
+/// Like [`world_data_with_profile`], also returning the active client-only mod
+/// IDs from [`installs::Install::client_only_mods`] (or from `profile` directly
+/// when the profile's game is not among `games`, such as on a duel stage).
+pub fn world_data_and_client_mods(
+    discovery: &vfs::Discovery,
+    games: &[Game],
+    profile: Option<&profile::LoadedProfile>,
+    status: &dyn Fn(String),
+) -> Result<(Vec<net::handshake::GameFingerprint>, Vec<String>), String> {
+    let mut client_only_mods: Option<Vec<String>> = None;
+    let fingerprints = games
         .iter()
         .filter_map(|&game| discovery.get(game))
         .map(|install| {
@@ -592,6 +758,9 @@ pub fn world_data_with_profile(
                 None => installs::open(discovery, game),
             }
             .map_err(|error| format!("{}: {error}", install.data_root.display()))?;
+            if matching_profile.is_some() {
+                client_only_mods = Some(opened.client_only_mods().to_vec());
+            }
             // Told in tenths, so the loading screen shows it moving.
             let mut told = None;
             let mut progress = |done: u64, total: u64| {
@@ -632,14 +801,18 @@ pub fn world_data_with_profile(
                     started.elapsed().as_secs_f64()
                 );
             }
-            let world = opened.world(&print);
+            let world = opened.sim_world(&print);
             Ok(net::handshake::GameFingerprint {
                 game: game.key().to_string(),
                 digest: world.digest,
                 groups: world.groups,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    let client_only_mods = client_only_mods
+        .or_else(|| profile.map(profile::LoadedProfile::client_only_mods))
+        .unwrap_or_else(Vec::new);
+    Ok((fingerprints, client_only_mods))
 }
 
 /// Who joins whom, and how.
@@ -660,6 +833,10 @@ pub struct JoinSpec<'a> {
     pub status: &'a (dyn Fn(String) + Sync),
     /// Optional validated mod staging profile and runtime rulebook overlay.
     pub profile: Option<std::sync::Arc<profile::LoadedProfile>>,
+    /// Optional `--bake <folder>` override for baked lightmaps.
+    pub bake: Option<std::path::PathBuf>,
+    /// Built-in native combat modes compiled into this build.
+    pub combat_modes: sim::CombatModeRegistry,
 }
 
 /// A joined session ready to run: the host answered, its stage loaded
@@ -680,8 +857,8 @@ pub fn join_session(
         .iter()
         .map(|install| install.game)
         .collect();
-    let mut data =
-        world_data_with_profile(discovery, &games, spec.profile.as_deref(), spec.status)?;
+    let (mut data, client_only_mods) =
+        world_data_and_client_mods(discovery, &games, spec.profile.as_deref(), spec.status)?;
     // A guest with stance sets names them, for a host under MDA that plays
     // stance sets to compare with its own.
     if stance_sets::wanted() {
@@ -695,7 +872,13 @@ pub fn join_session(
             });
         }
     }
-    let credentials = solo::credentials_with_rules(spec.name, data, &active_rules);
+    let credentials = solo::credentials_with_rules_and_client_mods(
+        spec.name,
+        data,
+        &active_rules,
+        &client_only_mods,
+    )
+    .with_combat_modes(spec.combat_modes.mode_versions());
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
         outln!(
@@ -706,13 +889,14 @@ pub fn join_session(
     let mut joining = net_join::peer(spec.host)
         .and_then(|address| {
             let key = spec.password.map(net::handshake::JoinKey::new);
-            net_join::connect_with_rules(
+            net_join::connect_with_rules_and_client_mods(
                 address,
                 credentials,
                 key,
                 spec.conditions,
                 spec.remember,
                 active_rules,
+                client_only_mods,
             )
         })
         .map_err(|error| format!("join: {error}"))?;
@@ -734,6 +918,8 @@ pub fn join_session(
         trace: spec.trace,
         sim_blades: spec.sim_blades,
         profile: spec.profile,
+        bake: spec.bake,
+        combat_modes: spec.combat_modes,
         ..net_play_options(
             &stage,
             arrive.as_deref(),
@@ -842,10 +1028,10 @@ fn discover_with(default: impl Fn(&str) -> Option<String>) -> vfs::Discovery {
 }
 
 /// What a variable nothing sets is. The Steam Workshop items are the
-/// player's build's (`cargo xtask dist`, without `probes`): a build with the
-/// verbs that check plays the game folders alone, as the approved tests do,
-/// so a chain's or sweep's answer does not depend on what a machine is
-/// subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
+/// player's build's (`cargo xtask dist`, without `checks` or `probes`): a
+/// build with the verbs that check plays the game folders alone, as the
+/// approved tests do, so a chain's or sweep's answer does not depend on what
+/// a machine is subscribed to. `KJK_WORKSHOP=on` gives such a build the items.
 fn default_var(name: &str) -> Option<String> {
-    (cfg!(feature = "probes") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
+    (cfg!(feature = "checks") && name == vfs::WORKSHOP_VAR).then(|| "off".to_string())
 }

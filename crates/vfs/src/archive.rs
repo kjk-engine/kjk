@@ -42,12 +42,53 @@ impl Archive {
         })
     }
 
+    /// The archive held in `bytes`, named `path`, such as a module read out
+    /// of a packed mod. It is refused when its tables or any of its entries
+    /// run past the end of `bytes`.
+    pub fn from_bytes(path: &Path, bytes: &[u8]) -> Result<Archive, String> {
+        let entries = if bytes.starts_with(b"RIM ") {
+            Rim::table_end(bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|end| tables(bytes, end))
+                .and_then(|tables| Rim::parse(tables).map_err(|error| error.to_string()))
+                .map(|rim| rim.entries)?
+        } else {
+            Erf::table_end(bytes)
+                .map_err(|error| error.to_string())
+                .and_then(|end| tables(bytes, end))
+                .and_then(|tables| Erf::parse(tables).map_err(|error| error.to_string()))
+                .map(|erf| erf.entries)?
+        };
+        let archive = Archive {
+            path: path.to_path_buf(),
+            len: bytes.len() as u64,
+            signature: String::from_utf8_lossy(bytes.get(..4).unwrap_or(bytes)).into_owned(),
+            entries,
+        };
+        if let Some(entry) = archive.out_of_bounds().next() {
+            return Err(format!(
+                "{}.{} runs past the archive's {} bytes",
+                entry.resref,
+                entry.restype.extension().unwrap_or("?"),
+                archive.len
+            ));
+        }
+        Ok(archive)
+    }
+
     /// Entries whose data does not fit inside the file.
     pub fn out_of_bounds(&self) -> impl Iterator<Item = &ArchiveEntry> {
         self.entries
             .iter()
             .filter(|entry| u64::from(entry.offset) + u64::from(entry.size) > self.len)
     }
+}
+
+/// The first `end` bytes of `bytes`, which hold an archive's tables.
+fn tables(bytes: &[u8], end: usize) -> Result<&[u8], String> {
+    bytes
+        .get(..end)
+        .ok_or_else(|| format!("tables end at {end}, archive is {} bytes", bytes.len()))
 }
 
 /// The file's first `table_end(header)` bytes, where `header` is its first

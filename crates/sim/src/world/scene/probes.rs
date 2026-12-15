@@ -14,6 +14,7 @@ use crate::probe::check;
 use crate::script::actions::Target;
 use crate::script::dialogue::{Line, Pick, REPLY_ANGLE, answer};
 use crate::snapshot::{SimId, Snapshot};
+use crate::walk::WalkerExt as _;
 use crate::world::{StepReason, WorldConfig};
 use collision::UNIT;
 use fmt_odyssey::dlg::{Dlg, Link, Node};
@@ -86,8 +87,10 @@ const PROBES: &[Probe] = &[
     ("party_sheathes_in_talk", party_sheathes_in_talk),
     ("equipped_in_talk_stays_out", equipped_in_talk_stays_out),
     ("drawn_put_away_in_talk", drawn_put_away_in_talk),
+    ("fought_put_away_in_talk", fought_put_away_in_talk),
     ("conversed_owns", conversed_owns),
     ("script_talk_starts_in_place", script_talk_starts_in_place),
+    ("tsl_converse_clears_caller", tsl_converse_clears_caller),
     ("talk_end_clears_video", talk_end_clears_video),
     ("load_clears_video", load_clears_video),
     ("load_plays_music_as_placed", load_plays_music_as_placed),
@@ -222,6 +225,7 @@ const PROBES: &[Probe] = &[
     ),
     ("goes_round_a_body", goes_round_a_body),
     ("rounds_a_touched_body", rounds_a_touched_body),
+    ("sidestep_ends_at_the_corner", sidestep_ends_at_the_corner),
     (
         "side_fits_over_a_rising_corner",
         side_fits_over_a_rising_corner,
@@ -332,7 +336,11 @@ const KILLING_DAMAGE: i32 = 999;
 const SHOT_ROW: u16 = 239;
 
 /// The probes' routines, numbered as `nwscript.nss` would not: only the
-/// ones the scripts call.
+/// ones the scripts call. Routine 17 is K1's `ActionStartConversation`,
+/// with eleven parameters. Routine 45 is TSL's, with fifteen, under the
+/// same name. Both run the same routine (`Bound::named`). Only
+/// `probe_wait_converse` and `probe_wait_converse_kept` call 45, so every
+/// other script asks as K1's do.
 const CATALOG: &str = r#"
 int ATTACK_RESULT_HIT_SUCCESSFUL = 1;
 int OBJECT_TYPE_CREATURE = 1;
@@ -426,7 +434,21 @@ void SetGlobalFadeOut(float fWait=0.0, float fLength=0.0, float fR=0.0, float fG
 void SetLightsaberPowered(object oCreature, int nPowered, int nDraw=FALSE, int nFlash=TRUE);
 // 44
 void SetFakeCombatState(object oCreature, int bActive);
+// 45
+void ActionStartConversation(object oObjectToConverse, string sDialogResRef="", int bPrivateConversation=FALSE, int nConversationType=0, int bIgnoreStartRange=FALSE, string sNameObjectToIgnore1="", string sNameObjectToIgnore2="", string sNameObjectToIgnore3="", string sNameObjectToIgnore4="", string sNameObjectToIgnore5="", string sNameObjectToIgnore6="", int bUseLeader=FALSE, int nBarkX=-1, int nBarkY=-1, int bDontClearAllActions=0);
+// 46
+talent TalentFeat(int nFeat);
+// 47
+void ActionUseTalentOnObject(talent tChosenTalent, object oTarget);
 "#;
+
+/// K1's `feat.2da` row of Flurry, a feat line the engine's chooser picks
+/// (`combat::bar::FeatLine`).
+const FLURRY: u16 = 11;
+
+/// One of the games' generic combat scripts (`data/ai_generic_scripts.txt`).
+/// In the probes it uses Flurry on the companion.
+const GENERIC_AI: &str = "k_def_combend01";
 
 /// K1's `visualeffects.2da` row of `VFX_DUR_HOLD`, the stasis field's look
 /// and hum, which `probe_hold_push_dummy` links to its push.
@@ -466,6 +488,10 @@ const LIE_ROW: u16 = 1;
 const LIE_SCRIPTED: u16 = 10_000 + LIE_ROW;
 const LIE: u16 = crate::combat::idle::LOOPED_ROWS + LIE_ROW;
 const LIE_MS: u32 = 1000;
+
+/// How long `probe_wait_converse` and `probe_wait_converse_kept` make their
+/// caller wait before they ask for the conversation (ms).
+const CALLER_WAIT_MS: u64 = 10_000;
 
 /// `ops` and a return, as a program.
 fn program(ops: &[Op]) -> Ncs {
@@ -533,6 +559,11 @@ fn tagged(tag: &str) -> [Op; 3] {
 ///   `probe_converse_here` a cinematic one where it stands (its start range
 ///   ignored), `probe_converse_walker` and `probe_converse_talker` the same
 ///   with the walker and the talker;
+/// - `probe_wait_converse` waits `CALLER_WAIT_MS` (`ActionWait`), then starts
+///   a cinematic conversation with the first PC where it stands through
+///   TSL's fifteen-argument `ActionStartConversation`, its
+///   `bDontClearAllActions` FALSE. `probe_wait_converse_kept` does the
+///   same with `bDontClearAllActions` TRUE;
 /// - `probe_video` enables the video effect `VIDEO_ROW`, and
 ///   `probe_death_dummy` kills the dummy (`EffectDeath`, applied at once).
 fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::script::Library {
@@ -623,18 +654,33 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
         ]
     };
     let sleep = play(SLEEP, 1.0, 40.0);
-    // `ActionStartConversation(target, dialog, FALSE, kind, ignore_range)`.
-    let converse_to = |target: &[Op], kind: i32, ignore_range: i32| {
+    // The eleven arguments of K1's `ActionStartConversation(target, dialog,
+    // FALSE, kind, ignore_range)`.
+    let converse_args = |target: &[Op], kind: i32, ignore_range: i32| {
         let mut ops: Vec<Op> = (0..6)
             .map(|_| Op::Const(Const::String(Vec::new())))
             .collect();
         ops.extend([ignore_range, kind, 0].map(|value| Op::Const(Const::Int(value))));
         ops.push(Op::Const(Const::String(dialog.as_bytes().to_vec())));
         ops.extend_from_slice(target);
+        ops
+    };
+    let converse_to = |target: &[Op], kind: i32, ignore_range: i32| {
+        let mut ops = converse_args(target, kind, ignore_range);
         ops.push(call(17, 11));
         ops
     };
     let first_main_character = [call(3, 0)];
+    // `ActionWait` for `CALLER_WAIT_MS`, then TSL's
+    // `ActionStartConversation(GetFirstPC(), dialog, FALSE, 0, TRUE, "", "",
+    // "", "", "", "", FALSE, -1, -1, dont_clear)`.
+    let wait_then_converse = |dont_clear: i32| {
+        let mut ops = wait(CALLER_WAIT_MS as f32 / 1000.0).to_vec();
+        ops.extend([dont_clear, -1, -1, 0].map(|value| Op::Const(Const::Int(value))));
+        ops.extend(converse_args(&first_main_character, 0, 1));
+        ops.push(call(45, 15));
+        program(&ops)
+    };
     // `ActionStartConversation(GetFirstPC(), dialog)`, a door's locked line.
     let converse = converse_to(&first_main_character, 0, 0);
     let mut death = vec![Op::Const(Const::Float(0.0))];
@@ -775,6 +821,8 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
             ("probe_module_leave", program(&[])),
             ("probe_leave", leave),
             ("probe_converse", converse),
+            ("probe_wait_converse", wait_then_converse(0)),
+            ("probe_wait_converse_kept", wait_then_converse(1)),
             (
                 "probe_computer",
                 program(&converse_to(&first_main_character, 1, 0)),
@@ -911,6 +959,17 @@ fn library(dialog: &str, talk: Dlg, voices: BTreeMap<String, u32>) -> crate::scr
                 ),
             ),
             ("probe_clear", program(&[call(21, 0)])),
+            (
+                GENERIC_AI,
+                program(
+                    &[
+                        &tagged("buddy")[..],
+                        &[Op::Const(Const::Int(i32::from(FLURRY))), call(46, 1)],
+                        &[call(47, 2)],
+                    ]
+                    .concat(),
+                ),
+            ),
             (
                 "probe_cancel",
                 program(&[Op::Const(Const::Object(0)), call(28, 1)]),
@@ -1076,6 +1135,10 @@ struct Stage {
     /// The animation each `animations.2da` row plays as
     /// (`Library::with_animation_rows`).
     rows: Vec<u16>,
+    /// A `[sim]` mod that moves characters on the ground only (the Classic
+    /// mode's `locomotion_mode = "ground_nav"`) is active, and replaces the
+    /// game's combat actions and combat AI.
+    ground_nav: bool,
 }
 
 impl Default for Stage {
@@ -1113,6 +1176,7 @@ impl Default for Stage {
             k1: false,
             tsl: false,
             rows: Vec::new(),
+            ground_nav: false,
         }
     }
 }
@@ -1327,6 +1391,17 @@ impl Ground {
         };
         let mut world = SimWorld::new(config, level).map_err(|error| error.to_string())?;
         world.set_saber_rules(stage.rules);
+        if stage.ground_nav {
+            world.set_hooks(crate::hooks::Hooks {
+                sim_modes: vec![crate::hooks::SimModeSpec {
+                    mod_index: 0,
+                    caps: crate::hooks::ModeCaps::COMBAT_ACTION | crate::hooks::ModeCaps::COMBAT_AI,
+                    ground_nav: true,
+                    switchable: false,
+                }],
+                ..crate::hooks::Hooks::default()
+            });
+        }
         let last = world.snapshot();
         let mut ground = Ground {
             world,
@@ -2999,6 +3074,97 @@ fn scene_shots_follow_clip() -> Found {
     )
 }
 
+/// The Classic mode's ground movement keeps a scene's shots (the Endar
+/// Spire's first and second scripted fights). While a conversation holds the
+/// world, a gunner that no seat plays still fires each bolt of its `b7a1`
+/// clip, and the last bolt still strikes the target once.
+fn scene_shots_under_ground_nav() -> Found {
+    use crate::script::effects::Discharge;
+    let seen = volley_on(
+        "probe_cutscene_shot",
+        Stage {
+            discharges: [(
+                (crate::script::ANY_BODY, SHOT_ROW),
+                Discharge::new(&B7A1_SHOTS),
+            )]
+            .into(),
+            ground_nav: true,
+            ..Stage::default()
+        },
+    )?;
+    check(
+        follows(&seen, &B7A1_SHOTS) && seen.lost == SCENE_DAMAGE,
+        shown(&seen),
+    )
+}
+
+/// What the foe's generic combat script (`GENERIC_AI`) does when it runs as
+/// the foe's AI event, with a conversation holding the world or not. The
+/// first value is the combat feat that the foe's attack began with
+/// (`script::last::COMBAT_FEAT`, none for a plain attack). The second value
+/// is the action left at the front of the foe's queue.
+fn generic_ai_run(
+    held: bool,
+) -> Result<(Option<u32>, Option<crate::script::actions::Action>), String> {
+    let mut ground = Ground::new(1)?;
+    let foe = ground.object(FOE)?;
+    if held {
+        ground.cutscene()?;
+    }
+    let mut state = ground.world.script_state().clone();
+    state.actions.remove(&foe.0);
+    state
+        .last
+        .remove(&(foe.0, crate::script::last::COMBAT_FEAT));
+    let mut pending = crate::script::Pending::new(GENERIC_AI, ObjectId(foe.0));
+    pending.ai = true;
+    state.pending.push(pending);
+    ground.world.set_script_state(state);
+    ground.step();
+    let state = ground.world.script_state();
+    let feat = (state.last)
+        .get(&(foe.0, crate::script::last::COMBAT_FEAT))
+        .copied();
+    let front = (state.actions.get(&foe.0))
+        .and_then(|queue| queue.first())
+        .map(|queued| queued.action.clone());
+    Ok((feat, front))
+}
+
+/// A cutscene's fighter uses the talent its own AI script picks (the
+/// Endar Spire's duel of the Jedi and the Sith Apprentice). K1 runs a
+/// creature's AI script in a scene as it does anywhere else, and the
+/// engine's chooser chooses nothing while a conversation holds the world.
+/// So in a scene, the foe's attack begins with the Flurry that a generic
+/// combat script picks. Out of a scene, the engine's chooser picks the feat
+/// line, and the script's Flurry becomes a plain attack.
+fn scene_ai_keeps_its_talent() -> Found {
+    use crate::script::actions::Action as Queued;
+    let (scene_feat, _) = generic_ai_run(true)?;
+    let (outside_feat, outside) = generic_ai_run(false)?;
+    check(
+        scene_feat == Some(u32::from(FLURRY))
+            && outside_feat.is_none()
+            && matches!(outside, Some(Queued::Attack { .. })),
+        format!(
+            "in a scene the attack's feat is {scene_feat:?}; outside it is {outside_feat:?}, \
+             queued {outside:?}"
+        ),
+    )
+}
+
+/// The scene probes of the combat parity fixes (`PARITY-FIXES.md`, R8, R12
+/// and R19), which the approved test `phase5_8_parity_combat` runs.
+pub fn parity_combat() -> Vec<Case> {
+    vec![
+        (
+            "scene_shots_under_ground_nav",
+            scene_shots_under_ground_nav(),
+        ),
+        ("scene_ai_keeps_its_talent", scene_ai_keeps_its_talent()),
+    ]
+}
+
 /// A gunner's assured attack (Taris's duel: Gerlon's `b5a1`, a pistol's
 /// first shot clip) fires its clip's two bolts at 467 and 967 ms in, the
 /// second landing the blow.
@@ -3401,6 +3567,48 @@ fn drawn_put_away_in_talk() -> Found {
     )
 }
 
+/// The player's blaster is out because it fought a moment ago (the game's
+/// rule, `Sheath::Fight`, within `COMBAT_MS` of its last blow), and a party
+/// conversation begins: the weapon is put away for the conversation
+/// (`Sheath::Holstering`), so the player stands in the conversation's pose
+/// rather than holding the blaster ready. Looked at 0.5 s before the
+/// conversation and 1 s into it.
+fn fought_put_away_in_talk() -> Found {
+    let (mut ground, _) = jedi_companion()?;
+    let host = ground.body(0)?;
+    let now = ground.last.time_ms;
+    ground.fighter(host, |fighter| {
+        fighter.sheath = crate::combat::Sheath::Fight;
+        fighter.combat_until = now + COMBAT_HELD_MS;
+    });
+    let away = |ground: &mut Ground| {
+        let at = ground.last.time_ms;
+        ground.fighter(host, |fighter| fighter.weapon_away(at))
+    };
+    ground.idle(500);
+    let fighting = away(&mut ground);
+    ground.cutscene()?;
+    ground.idle(1000);
+    let talking = away(&mut ground);
+    // The conversation over, the weapon is under the game's rule again, not
+    // held in its holster: a fight that starts draws it.
+    ground.goodbye()?;
+    let sheath = ground.fighter(host, |fighter| fighter.sheath);
+    let resumed = ground.last.time_ms + COMBAT_HELD_MS;
+    ground.fighter(host, |fighter| fighter.combat_until = resumed);
+    ground.idle(500);
+    let fought_again = away(&mut ground);
+    check(
+        fighting == Some(false)
+            && talking == Some(true)
+            && sheath == Some(crate::combat::Sheath::Fight)
+            && fought_again == Some(false),
+        format!(
+            "away while it fought {fighting:?}, away in the conversation {talking:?}, \n             sheath after it {sheath:?}, away when a fight starts again {fought_again:?}"
+        ),
+    )
+}
+
 /// Who owns the conversation `ActionStartConversation` begins: the one
 /// conversed with when neither is a player nor a companion (the exe's
 /// dialog event to it: a scene's `a_start_miraend` runs for Visquis naming
@@ -3512,6 +3720,49 @@ fn script_talk_starts_in_place() -> Found {
         .iter()
         .all(|(_, (before, at))| (before - at).abs() < 0.1);
     check(far_enough && right, seen.join("; "))
+}
+
+/// TSL's `ActionStartConversation` clears its caller's actions when a
+/// script calls it, unless its fifteenth argument, `bDontClearAllActions`,
+/// is TRUE (TSL's executable). In a TSL module the talker queues a wait of
+/// `CALLER_WAIT_MS`, then asks the host through the routine. With the
+/// argument FALSE, the clear drops the wait and the conversation begins at
+/// once. With the argument TRUE, the wait stays and the conversation begins
+/// only after it, as the 3 s wait does in Nar Shaddaa's `k_twinsun_death`.
+/// How long after the script ran each conversation began.
+fn tsl_converse_clears_caller() -> Found {
+    let began = |script: &str| -> Result<u64, String> {
+        let stage = Stage {
+            tsl: true,
+            ..Stage::default()
+        };
+        let mut ground = Ground::staged(1, stage)?;
+        let host = ground.body(0)?;
+        ground.put(host, [-6.0, -3.0]);
+        ground.place(TALKER, [-7.0, -3.0])?;
+        for foe in [FOE, DUMMY] {
+            ground.befriend(foe)?;
+        }
+        ground.run_script(script, TALKER)?;
+        for step in 0..steps(CALLER_WAIT_MS + 2000) {
+            if !ground.last.talk.conversations.is_empty() {
+                return Ok(step as u64 * STEP_MS);
+            }
+            ground.step();
+        }
+        Err(format!("{script} began no conversation"))
+    };
+    let cleared = began("probe_wait_converse")?;
+    let kept = began("probe_wait_converse_kept")?;
+    // Within a second of the call, and no sooner than a second before the
+    // wait ends.
+    check(
+        cleared < 1000 && kept + 1000 > CALLER_WAIT_MS,
+        format!(
+            "began {cleared} ms after the call with bDontClearAllActions FALSE, \
+             {kept} ms after it with TRUE"
+        ),
+    )
 }
 
 /// A conversation ending turns the video effect off, whoever enabled it
@@ -5906,6 +6157,7 @@ impl Ground {
             stances: self.world.stance_ids(),
             power_labels: self.world.power_labels(),
             feat_labels: self.world.feat_labels(),
+            mods: self.world.saved_mods(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         let world = save.world(level, self.seats, None)?;
@@ -8403,12 +8655,8 @@ fn jump_fails(held: bool) -> Found {
 fn alternating_walk_stalls() -> Found {
     let ground = Ground::new(1)?;
     let level = ground.world.level();
-    let stand = |at: [f32; 2]| {
-        let [x, y, z] = floor_at(at).map(|v| v / UNIT);
-        crate::motion::MotionState::standing([x, y, z + 0.125 - crate::motion::SOLE_Z], 0.0)
-    };
-    let (back, on) = (stand([-4.0, -3.0]), stand([-4.0, -2.99]));
-    let mut walker = crate::walk::Walker::new(stand([-4.0, 3.0]).origin);
+    let (back, on) = (stand_at([-4.0, -3.0]), stand_at([-4.0, -2.99]));
+    let mut walker = crate::walk::Walker::new(stand_at([-4.0, 3.0]).origin);
     let doors = |_| crate::snapshot::ObjectState::default();
     let mut stalls = 0;
     for step in 0..steps(2000) {
@@ -8422,6 +8670,43 @@ fn alternating_walk_stalls() -> Found {
         stalls = stalls.max(walker.stalls);
     }
     check(stalls > 0, format!("stalls in 2 s: {stalls}"))
+}
+
+/// A body standing on the proving ground's floor at `at` (metres).
+fn stand_at(at: [f32; 2]) -> crate::motion::MotionState {
+    let [x, y, z] = floor_at(at).map(|v| v / UNIT);
+    crate::motion::MotionState::standing([x, y, z + 0.125 - crate::motion::SOLE_Z], 0.0)
+}
+
+/// A walk that stalls steps to the right for half a second
+/// (`rules::walking::route::SIDESTEP_MS`). When the walk reaches its corner
+/// during that sidestep, it walks straight on and the sidestep ends. Before,
+/// the walk counted its stalls afresh at the corner, and the rest of the
+/// sidestep turned to the left. A walk in the Sith base on Taris
+/// (`tar_m09aa`) swung so between a wall and its corner for good.
+fn sidestep_ends_at_the_corner() -> Found {
+    let ground = Ground::new(1)?;
+    let level = ground.world.level();
+    let (start, corner) = (stand_at([-4.0, -3.0]), stand_at([-4.0, 0.0]));
+    let mut walker = crate::walk::Walker::new(stand_at([-4.0, 3.0]).origin);
+    let doors = |_| crate::snapshot::ObjectState::default();
+    // The body stands still at the start until the walk stalls.
+    let (mut now, mut aside) = (0, 0);
+    for step in 0..steps(2000) {
+        now = step as u64 * STEP_MS;
+        aside = walker.command(level, &start, now, &doors).right;
+        if walker.stalls > 0 {
+            break;
+        }
+    }
+    // The next step finds the body on a corner of the walk.
+    let stalled = walker.stalls;
+    walker.waypoint = Some(corner.origin);
+    let on = walker.command(level, &corner, now + STEP_MS, &doors).right;
+    check(
+        stalled == 1 && aside == 127 && on == 0,
+        format!("stalls {stalled}, stepped aside {aside}, then at the corner {on}"),
+    )
 }
 
 /// The ground staged with the mesh through the gate's doorway (`Stage::

@@ -27,6 +27,7 @@ use crate::instance::Instances;
 use crate::math::{self, Vec3};
 use crate::module::ObjectKind;
 use crate::snapshot::{EntityState, SimId};
+use crate::walk::WalkerExt as _;
 use crate::world::Level;
 use crate::{Kind, Snapshot};
 
@@ -184,7 +185,7 @@ impl Drawn {
 impl Candidate {
     /// How far across the floor (metres) it stands from `feet`: from its
     /// nearest drawn mesh where it has them, else from its own feet.
-    fn flat_distance(&self, feet: Vec3) -> f32 {
+    pub fn flat_distance(&self, feet: Vec3) -> f32 {
         let own = math::flat_distance(self.feet, feet);
         self.drawn
             .as_ref()
@@ -626,6 +627,71 @@ pub fn pick(
         .map(|(_, index)| index)
 }
 
+/// The objects that Swap to previous and next interaction step through once
+/// the target's own interactions run out: every object within `pick`'s
+/// range of the player and in sight of its eyes, in any direction (a
+/// companion beside or behind the player too), left to right round the
+/// player as the view faces, from straight behind on the left to straight
+/// behind on the right. Each comes with its bearing from the way the view
+/// faces (degrees across the floor, to the right above 0). The game may
+/// leave some out (only enemies while one is in reach) before it steps
+/// (`step_order`, `nearest_step`).
+pub fn stepping(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Vec<(f32, u32)> {
+    stepping_placed(level, states, look, looker, candidates)
+}
+
+/// The objects of `stepping`'s list, by their numbers, in its order.
+pub fn step_order(placed: &[(f32, u32)]) -> Vec<u32> {
+    placed.iter().map(|(_, index)| *index).collect()
+}
+
+/// The object of `stepping`'s list nearest the way the view faces (the
+/// least turn across the floor): the one Swap to previous or next
+/// interaction picks while there is no target.
+pub fn nearest_step(placed: &[(f32, u32)]) -> Option<u32> {
+    placed
+        .iter()
+        .min_by(|a, b| a.0.abs().total_cmp(&b.0.abs()).then(a.1.cmp(&b.1)))
+        .map(|(_, index)| *index)
+}
+
+/// `stepping`'s objects in its order, each with its bearing from the way
+/// the view faces (degrees across the floor, to the right above 0).
+fn stepping_placed(
+    level: &Level,
+    states: Option<&[u8]>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Vec<(f32, u32)> {
+    let flat = [look.forward[0], look.forward[1]];
+    let norm = (flat[0] * flat[0] + flat[1] * flat[1]).sqrt().max(1e-6);
+    let (ahead, right) = (
+        [flat[0] / norm, flat[1] / norm],
+        [flat[1] / norm, -flat[0] / norm],
+    );
+    let eyes = [looker.feet[0], looker.feet[1], looker.feet[2] + EYES];
+    let mut placed: Vec<(f32, u32)> = candidates
+        .iter()
+        .filter(|candidate| candidate.flat_distance(looker.feet) <= RANGE)
+        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .map(|candidate| {
+            let to = math::sub(candidate.middle(), looker.feet);
+            let along = to[0] * ahead[0] + to[1] * ahead[1];
+            let across = to[0] * right[0] + to[1] * right[1];
+            (math::atan2_deg(across, along), candidate.index)
+        })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    placed
+}
+
 /// Those of `candidates` that `pick` may choose for `looker`: within its
 /// range, or within reach in front (its last resort). It traces a line of
 /// sight to each it weighs, and the rest could never be chosen.
@@ -675,6 +741,38 @@ pub enum Choice {
     Mine {
         kit: Option<u32>,
     },
+    /// A locked door or placeable that may be bashed, attacked with what
+    /// the character has in hand until it breaks (`Action::Bash`). KOTOR's
+    /// menu offers it as "Bash" (string 368) beside Open and Security.
+    /// Only the classic mode offers it (`bash`): in the action combat the
+    /// player breaks a lock with the attack button.
+    Bash,
+}
+
+/// Whether Bash may be picked on `facts` as `state` has it. The object is a
+/// door or placeable that may be bashed (`ObjectState::bashable`: locked,
+/// not `Plot`, with hit points left). A door that stands open is not
+/// offered, because KOTOR lets no one target an open door.
+pub fn bashable(facts: &crate::module::ObjectData, state: &crate::snapshot::ObjectState) -> bool {
+    let object = matches!(facts.kind, ObjectKind::Door | ObjectKind::Placeable);
+    let open_door = facts.kind == ObjectKind::Door && state.state != 0;
+    object && !open_door && state.bashable(facts)
+}
+
+/// `choices` with Bash added last where it may be picked (`bashable`),
+/// when `offered`. The caller offers it while a mod replaces the game's
+/// combat actions (the classic mode), because the attack button does not
+/// swing then.
+pub fn bash(
+    mut choices: Vec<Choice>,
+    facts: &crate::module::ObjectData,
+    state: &crate::snapshot::ObjectState,
+    offered: bool,
+) -> Vec<Choice> {
+    if offered && bashable(facts, state) {
+        choices.push(Choice::Bash);
+    }
+    choices
 }
 
 /// What the character choosing brings to a lock: offered Security only
@@ -718,9 +816,11 @@ pub fn hostile_placeable(
 /// (`uses::closable`), and used; a useable placeable used; a creature not
 /// hostile and not stunned that speaks (a conversation or a dialogue hook)
 /// talked to; by a character with `demolitions`, a disarmable trap the party
-/// detected disarmed, or recovered where its row has a kit, and in TSL a mine
-/// set on a locked door or placeable a mine may blast (`traps::blastable`)
-/// where the party carries one. Nothing else.
+/// sees recovered where its row has a kit, and in TSL a mine set on a
+/// locked door or placeable a mine may blast (`traps::blastable`) where the
+/// party carries one. Nothing else. Such a trap is also disarmed when it is
+/// hostile to the party (`trap::HOSTILE`). Recovering asks nothing of the
+/// trap's faction.
 pub fn choices(
     kind: ObjectKind,
     facts: &crate::module::ObjectData,
@@ -769,7 +869,10 @@ pub fn choices(
                 && state.trap & crate::snapshot::trap::PARTY_SEES != 0
                 && facts.trap.as_ref().is_some_and(|trap| trap.disarmable) =>
         {
-            let mut all = vec![Choice::Disarm];
+            let mut all = Vec::new();
+            if state.trap & crate::snapshot::trap::HOSTILE != 0 {
+                all.push(Choice::Disarm);
+            }
             if recover {
                 all.push(Choice::Recover);
             }
@@ -814,6 +917,7 @@ pub fn ask(choice: Choice, object: u32, kind: ObjectKind) -> Option<crate::actio
         (Choice::Disarm, _) => return Some(Action::Disarm(object)),
         (Choice::Recover, _) => return Some(Action::Recover(object)),
         (Choice::Mine { kit }, _) => return Some(Action::Mine { object, kit }),
+        (Choice::Bash, _) => return Some(Action::Bash(object)),
         (Choice::Open, _) | (Choice::Use, ObjectKind::Door) => Verb::Open,
         (Choice::Close, _) => Verb::Close,
         (Choice::Use, _) => Verb::Use,
@@ -964,8 +1068,10 @@ impl Spot {
                 reach: door_point_reach(),
             };
         }
-        if matches!(choice, Choice::Use | Choice::Open | Choice::Unlock { .. })
-            && let Some(at) = placeable_point(level, facts, feet, from)
+        if matches!(
+            choice,
+            Choice::Use | Choice::Open | Choice::Unlock { .. } | Choice::Bash
+        ) && let Some(at) = placeable_point(level, facts, feet, from)
         {
             return Spot::plain(at, choice, facts.kind);
         }
@@ -1074,6 +1180,16 @@ pub struct Walk {
     /// floor), and since when.
     nearest: f32,
     nearest_ms: u64,
+    /// Link crossing `(link_index, reverse)` already requested via
+    /// `Action::CrossLink` in `GroundNav` mode.
+    cross_sent: Option<(u32, bool)>,
+    /// Whether the authority snapshot has already reflected the active
+    /// `GroundNav` crossing for `cross_sent`, so a mid-arc server abort is
+    /// recognized immediately without waiting for timeout.
+    cross_observed: bool,
+    /// Number of times authority aborted a `GroundNav` link crossing for this
+    /// walk, preventing infinite retries on a permanently blocked arc.
+    cross_aborts: u8,
 }
 
 /// What a walk does this step.
@@ -1116,6 +1232,53 @@ impl Walk {
         math::flat_distance(feet_of(player), spot.at) <= spot.within
     }
 
+    /// [`Self::near`] with height-aware multi-storey checking whenever `level`
+    /// carries navigation links (Finding 22).
+    pub fn near_on_level(
+        level: &Level,
+        player: &crate::motion::MotionState,
+        spot: Spot,
+        book: &rules::RuleBook,
+    ) -> bool {
+        if !Self::near(player, spot) {
+            return false;
+        }
+        if level.nav().is_some_and(|nav| !nav.links.is_empty()) {
+            let spot_origin = crate::walk::floor_to_origin(spot.at);
+            crate::walk::on_floor_of(player.origin, spot_origin, book)
+        } else {
+            true
+        }
+    }
+
+    /// Whether the walk fell back to a direct straight-line approach rather
+    /// than a planned navigation mesh route.
+    pub fn direct(&self) -> bool {
+        self.direct
+    }
+
+    /// The underlying path walker.
+    pub fn walker(&self) -> &crate::walk::Walker {
+        &self.walker
+    }
+
+    /// Returns `Some((link_index, reverse))` once when the walk's walker enters
+    /// `LinkPhase::InTransit` in `GroundNav` mode so the client can emit
+    /// [`crate::action::Action::CrossLink`].
+    pub fn take_pending_link_cross(&mut self) -> Option<(u32, bool)> {
+        let crossing = self
+            .walker
+            .link
+            .filter(|c| c.phase == crate::walk::LinkPhase::InTransit)?;
+        let key = (crossing.link_index, crossing.reverse);
+        if self.cross_sent == Some(key) {
+            return None;
+        }
+        self.cross_sent = Some(key);
+        self.cross_observed = false;
+        Some(key)
+    }
+
     /// A walk from `player` to object `object` to do `choice` at `spot`,
     /// from `now_ms`.
     pub fn new(
@@ -1136,6 +1299,9 @@ impl Walk {
             started_ms: now_ms,
             nearest: f32::MAX,
             nearest_ms: now_ms,
+            cross_sent: None,
+            cross_observed: false,
+            cross_aborts: 0,
         };
         walk.plan(level, ways, player, spot);
         walk
@@ -1172,6 +1338,9 @@ impl Walk {
         self.direct = goal.is_none();
         self.walker = crate::walk::Walker::new(goal.unwrap_or(line));
         self.toward = to;
+        self.cross_sent = None;
+        self.cross_observed = false;
+        self.cross_aborts = 0;
     }
 
     /// Where a walk heads when no way leads to the stand before its target
@@ -1230,7 +1399,7 @@ impl Walk {
     }
 
     /// This step of the walk for `player`, its target's `spot` now, at
-    /// `now_ms`.
+    /// `now_ms`, using the default rule book.
     pub fn stride(
         &mut self,
         level: &Level,
@@ -1239,20 +1408,81 @@ impl Walk {
         spot: Spot,
         now_ms: u64,
     ) -> Stride {
+        self.stride_with_rules(level, ways, player, spot, now_ms, &rules::DEFAULTS, false)
+    }
+
+    /// Like [`Self::stride`], using the active session's `book` and
+    /// observing whether authority currently holds an `InTransit` crossing
+    /// for this body (`server_crossing`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn stride_with_rules(
+        &mut self,
+        level: &Level,
+        ways: &dyn crate::walk::Ways,
+        player: &crate::motion::MotionState,
+        spot: Spot,
+        now_ms: u64,
+        book: &rules::RuleBook,
+        server_crossing: bool,
+    ) -> Stride {
         let late = now_ms >= self.started_ms + WALK_MS;
-        if Walk::near(player, spot) || self.no_nearer(player, spot, now_ms) {
+        if ways.ground_nav()
+            && let Some(crossing) = self
+                .walker
+                .link
+                .filter(|c| c.phase == crate::walk::LinkPhase::InTransit)
+        {
+            if server_crossing {
+                self.cross_observed = true;
+            } else if self.cross_observed
+                && player.ground.is_some()
+                && !crate::walk::link_landed(level, player, &crossing, book)
+            {
+                // Authority aborted the GroundNav arc mid-flight (e.g. wall or
+                // NPC hit) and dropped the actor grounded: abort and replan
+                // immediately instead of stalling until timeout.
+                self.walker.abort_link_crossing(now_ms);
+                self.cross_sent = None;
+                self.cross_observed = false;
+                self.cross_aborts = self.cross_aborts.saturating_add(1);
+                if self.cross_aborts >= STALLS {
+                    return Stride::Unreachable;
+                }
+            }
+        }
+        let in_ground_nav_crossing = ways.ground_nav() && self.walker.in_link_transit();
+        if Walk::near_on_level(level, player, spot, book)
+            || (!in_ground_nav_crossing && self.no_nearer(player, spot, now_ms))
+        {
             return self.arrived(player, late);
         }
-        if late || self.walker.stalls >= STALLS {
+        if !in_ground_nav_crossing
+            && (late || self.walker.stalls >= STALLS || self.cross_aborts >= STALLS)
+        {
             return Stride::Unreachable;
         }
-        if math::flat_distance(spot.at, self.toward) > MOVED {
+        if !self.walker.is_crossing_link() && math::flat_distance(spot.at, self.toward) > MOVED {
             self.plan(level, ways, player, spot);
         }
         let command = if self.direct {
             crate::walk::toward(player, self.walker.goal)
         } else {
-            self.walker.command(level, player, now_ms, ways)
+            let cmd = self
+                .walker
+                .command_with_rules(level, player, now_ms, ways, book);
+            if !self.walker.in_link_transit() {
+                self.cross_sent = None;
+                self.cross_observed = false;
+            }
+            if ways.ground_nav() && self.walker.in_link_transit() {
+                // In GroundNav mode, the authority executes the ballistic arc
+                // once `Action::CrossLink` arrives; pause stall tracking and
+                // keep the character steady while the arc runs.
+                self.walker.pause_stall(now_ms);
+                self.nearest_ms = now_ms;
+                return Stride::Steer(still(player));
+            }
+            cmd
         };
         // KOTOR's walk to a clicked target never leaves the area (only a
         // click on the transition does): before a way out it stops, and,
@@ -1401,6 +1631,94 @@ impl crate::walk::Ways for KeptIn<'_> {
                 .iter()
                 .any(|&index| self.level.at_door(index, body))
     }
+
+    fn link_caps(&self) -> collision::nav::LinkCaps {
+        self.ways.link_caps()
+    }
+
+    fn link_ok(&self, land_m: Vec3) -> bool {
+        self.ways.link_ok(land_m)
+    }
+
+    fn ground_nav(&self) -> bool {
+        self.ways.ground_nav()
+    }
+
+    fn effective_run_mps(&self) -> f32 {
+        self.ways.effective_run_mps()
+    }
+}
+
+/// Computes the controlled body's navigation link capabilities and effective
+/// running speed (m/s) from a presented snapshot for client-side target walks
+/// (`target_view`, Finding 19, D3, D27).
+pub fn body_link_caps(
+    level: &Level,
+    snapshot: &Snapshot,
+    me: &EntityState,
+    ground_nav: bool,
+    book: &rules::RuleBook,
+) -> (collision::nav::LinkCaps, f32) {
+    let Some(ps) = me.player.as_ref() else {
+        return (collision::nav::LinkCaps::NONE, 0.0);
+    };
+    let Some(fighter) = me.fighter.as_ref() else {
+        return (collision::nav::LinkCaps::NONE, 0.0);
+    };
+    let instances = Instances::in_snapshot(level, snapshot);
+    let (own_body, facts_sheet, is_avatar) = match me.kind {
+        Kind::Avatar(seat) => (None, None, Some(seat)),
+        Kind::Object(_, index) => {
+            let facts = instances.facts(index);
+            (
+                facts.and_then(|f| f.body.as_ref()),
+                facts.and_then(|f| f.sheet.as_ref()),
+                None,
+            )
+        }
+        _ => (None, None, None),
+    };
+    let appearance = own_body.map(|body| body.appearance).or_else(|| {
+        is_avatar
+            .and_then(|seat| crate::persona::of(&snapshot.personas, seat))
+            .map(|persona| persona.appearance)
+    });
+    let sheet = me.sheet.as_ref().or(facts_sheet);
+    let table = crate::world::move_rates(level);
+    let disguise = fighter
+        .effects
+        .disguise(snapshot.time_ms)
+        .or_else(|| sheet.and_then(|s| s.gear.disguise))
+        .and_then(|app| crate::world::disguise_rates(level, app, fighter.covert.stealth));
+    let rates = if disguise.is_some() {
+        disguise
+    } else {
+        let drive_walk = appearance
+            .filter(|_| fighter.covert.stealth)
+            .and_then(|app| crate::world::drive_walk(level, app));
+        crate::walk::rates(
+            own_body,
+            is_avatar.is_some() || snapshot.leading == Some(me.id),
+            drive_walk,
+            table,
+        )
+    };
+    let is_legless = appearance.is_some_and(|app| crate::world::legless(level, app, book));
+    let walk_only = fighter.effects.worn_traits & crate::combat::gear::traits::WALK_ONLY != 0;
+    let stealth_walk = fighter.covert.stealth
+        && !sheet.is_some_and(|s| s.feats.has(crate::combat::sheet::feats::STEALTH_RUN));
+    crate::world::ground_nav::actor_link_caps(
+        rates,
+        fighter,
+        ps,
+        is_legless,
+        walk_only,
+        stealth_walk,
+        false,
+        ground_nav,
+        snapshot.time_ms,
+        book,
+    )
 }
 
 /// What of the player's own cancels a walk besides moving and jumping: an

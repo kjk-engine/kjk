@@ -118,7 +118,7 @@ impl Move<'_, '_> {
         let mut landing_hold = velocity;
         let ground_plane = self.walking_plane();
         if gravity {
-            pair.kept[2] = velocity[2] - self.ps.gravity * self.seconds;
+            pair.kept[2] = velocity[2] - self.effective_gravity() * self.seconds;
             pair.motion[2] = (velocity[2] + pair.kept[2]) * 0.5;
             landing_hold[2] = pair.kept[2];
             if let Some(plane) = ground_plane {

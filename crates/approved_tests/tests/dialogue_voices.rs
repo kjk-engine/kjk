@@ -9,6 +9,7 @@ use vfs::{DirIndex, Game};
 
 #[test]
 fn voice_resolution_without_precomputed_table() {
+    approved_tests::init_stage_plugins();
     let probes = session::voice_resolution_probes();
     let failed: Vec<_> = probes
         .into_iter()
@@ -22,6 +23,7 @@ fn voice_resolution_without_precomputed_table() {
 
 #[test]
 fn imported_none_voices_matches_live_endar_spire() {
+    approved_tests::init_stage_plugins();
     let discovery = discovery();
     let Some(install) = discovery.get(Game::Kotor1) else {
         println!("skipped: no KOTOR install (set KJK_KOTOR1 in .env)");
@@ -84,6 +86,7 @@ fn imported_none_voices_matches_live_endar_spire() {
 #[cfg(feature = "rig")]
 #[test]
 fn game_dialogue_voice_probes() {
+    approved_tests::init_stage_plugins();
     let failed: Vec<_> = kjk_game::import_verbs::voices_key_probes()
         .into_iter()
         .chain(kjk_game::dialogue_view::stop_line_probes())

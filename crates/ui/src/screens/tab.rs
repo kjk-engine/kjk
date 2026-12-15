@@ -18,6 +18,9 @@ pub trait Page: Send + Sync {
     /// Its screen's name (as the bar's tabs name it).
     const NAME: &'static str;
     const LAYOUT: &'static str;
+    /// Its lists of items, whose rows are drawn as short as KOTOR 2's
+    /// (`screens::fit_item_rows`).
+    const ITEM_LISTS: &'static [&'static str] = &[];
     fn state(&self, control: &Control, vm: &ViewModel) -> ControlState;
     fn list_mode(&self, _list: &str) -> ListMode {
         ListMode::Select
@@ -40,13 +43,39 @@ pub trait Page: Send + Sync {
     fn first_focus(&self) -> Option<&str> {
         None
     }
+    /// The controls to focus when the page opens over `vm`, best first
+    /// (`Screen::first_focuses`). By default `first_focus` alone.
+    fn first_focuses(&self, _vm: &ViewModel) -> Vec<String> {
+        self.first_focus().map(str::to_string).into_iter().collect()
+    }
     /// The button a controller's X presses on the page (`Screen::pad_x`).
     fn pad_x(&self) -> Option<&str> {
         None
     }
+    /// Whether A on a row of `list` does its primary, as X does
+    /// (`Screen::activates_primary`).
+    fn activates_primary(&self, _list: &str) -> bool {
+        false
+    }
     /// Its lists show other rows than when last asked (`Screen::lists_anew`).
     fn lists_anew(&mut self) -> bool {
         false
+    }
+    /// Where the pad or the keys go into a list from `from` by `key`
+    /// (`Screen::list_entry`).
+    fn list_entry(&self, _from: &str, _key: Key) -> Option<(&'static str, bool)> {
+        None
+    }
+    /// Each frame before the stack loads its layout (`Screen::window`).
+    fn ahead(&mut self, _vm: &ViewModel) {}
+    /// Its focus stays where it was when its layout is shaped again
+    /// (`Screen::reshape_keeps_focus`).
+    fn reshape_keeps_focus(&self) -> bool {
+        false
+    }
+    /// Whether a control may take the focus (`Screen::takes_focus`).
+    fn takes_focus(&self, _tag: &str, _vm: &ViewModel) -> bool {
+        true
     }
     /// A list's cursor put on a row of its own (`Screen::cursor_to`).
     fn cursor_to(&mut self, _vm: &ViewModel) -> Option<(&'static str, usize)> {
@@ -62,6 +91,10 @@ pub trait Page: Send + Sync {
     fn click(&mut self, _gui: &Gui, _at: [f32; 2], _textures: &mut dyn Textures, _vm: &ViewModel) {}
     /// Its layout changed once loaded (`Screen::shape`).
     fn shape(&self, _gui: &mut Gui) {}
+    /// Like [`Self::shape`], with access to the active runtime UI tokens.
+    fn shape_with_tokens(&self, gui: &mut Gui, _tokens: &crate::tokens::UiTokens) {
+        self.shape(gui);
+    }
     /// Its layout at the size it is drawn (`Screen::fit_drawn`).
     fn fit_drawn(&mut self, _gui: &mut Gui) {}
     /// Its layout must be shaped again (`Screen::reshapes`).
@@ -70,6 +103,8 @@ pub trait Page: Send + Sync {
     }
     /// The pointer this frame (`Screen::pointer`).
     fn pointer(&mut self, _pointer: Pointer<'_>, _vm: &ViewModel, _out: &mut Vec<Intent>) {}
+    /// The right stick's sideways push for `dt` seconds (`Screen::stick`).
+    fn stick(&mut self, _turn: f32, _dt: f32, _vm: &ViewModel) {}
     /// Its layout once shaped, in KOTOR 2's 800 × 600 frame before the
     /// stack stretches it to the window (`Screen::fit_read`).
     fn fit_read(&mut self, _gui: &Gui) {}
@@ -168,6 +203,10 @@ impl<P: Page> Screen for Tab<P> {
         self.page.pad_x()
     }
 
+    fn activates_primary(&self, list: &str) -> bool {
+        self.page.activates_primary(list)
+    }
+
     fn back(&mut self, out: &mut Vec<Intent>) {
         out.push(Intent::CloseAll);
     }
@@ -176,12 +215,32 @@ impl<P: Page> Screen for Tab<P> {
         self.page.first_focus()
     }
 
+    fn first_focuses(&self, vm: &ViewModel) -> Vec<String> {
+        self.page.first_focuses(vm)
+    }
+
     fn lists_anew(&mut self) -> bool {
         self.page.lists_anew()
     }
 
     fn cursor_to(&mut self, vm: &ViewModel) -> Option<(&'static str, usize)> {
         self.page.cursor_to(vm)
+    }
+
+    fn list_entry(&self, from: &str, key: Key) -> Option<(&'static str, bool)> {
+        self.page.list_entry(from, key)
+    }
+
+    fn takes_focus(&self, tag: &str, vm: &ViewModel) -> bool {
+        self.page.takes_focus(tag, vm)
+    }
+
+    fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
+        self.page.ahead(vm);
+    }
+
+    fn reshape_keeps_focus(&self) -> bool {
+        self.page.reshape_keeps_focus()
     }
 
     fn focus_to(&mut self, vm: &ViewModel) -> Option<String> {
@@ -200,6 +259,10 @@ impl<P: Page> Screen for Tab<P> {
         self.page.shape(gui);
     }
 
+    fn shape_with_tokens(&self, gui: &mut Gui, tokens: &crate::tokens::UiTokens) {
+        self.page.shape_with_tokens(gui, tokens);
+    }
+
     fn reshapes(&mut self) -> bool {
         self.page.reshapes()
     }
@@ -212,7 +275,12 @@ impl<P: Page> Screen for Tab<P> {
         self.page.pointer(pointer, vm, out);
     }
 
+    fn stick(&mut self, turn: f32, dt: f32, vm: &ViewModel) {
+        self.page.stick(turn, dt, vm);
+    }
+
     fn fit_read(&mut self, gui: &mut Gui, _: &mut dyn Textures, _: Source) {
+        crate::screens::fit_item_rows(gui, P::ITEM_LISTS);
         self.page.fit_read(gui);
     }
 

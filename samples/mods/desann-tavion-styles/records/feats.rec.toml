@@ -1,0 +1,101 @@
+# Desann (purple) three-tier melee feat line.
+[[records]]
+record = "tsl:2da/feat/FEAT_DESANN_STYLE_1"
+
+[records.fields]
+name = "@desann-tavion-styles.desann_1_name"
+description = "@desann-tavion-styles.desann_1_desc"
+icon = "ifeat_poweratk1"
+mincharlevel = "1"
+pips = "1"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"
+
+[[records]]
+record = "tsl:2da/feat/FEAT_DESANN_STYLE_2"
+
+[records.fields]
+name = "@desann-tavion-styles.desann_2_name"
+description = "@desann-tavion-styles.desann_2_desc"
+icon = "ifeat_poweratk2"
+mincharlevel = "4"
+prereqfeat1 = { ref_row = "feat:FEAT_DESANN_STYLE_1" }
+pips = "2"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"
+
+[[records]]
+record = "tsl:2da/feat/FEAT_DESANN_STYLE_3"
+
+[records.fields]
+name = "@desann-tavion-styles.desann_3_name"
+description = "@desann-tavion-styles.desann_3_desc"
+icon = "ifeat_poweratk3"
+mincharlevel = "8"
+prereqfeat1 = { ref_row = "feat:FEAT_DESANN_STYLE_2" }
+pips = "3"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"
+
+# Tavion (cyan) three-tier melee feat line.
+[[records]]
+record = "tsl:2da/feat/FEAT_TAVION_STYLE_1"
+
+[records.fields]
+name = "@desann-tavion-styles.tavion_1_name"
+description = "@desann-tavion-styles.tavion_1_desc"
+icon = "ifeat_flurry1"
+mincharlevel = "1"
+pips = "1"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"
+
+[[records]]
+record = "tsl:2da/feat/FEAT_TAVION_STYLE_2"
+
+[records.fields]
+name = "@desann-tavion-styles.tavion_2_name"
+description = "@desann-tavion-styles.tavion_2_desc"
+icon = "ifeat_flurry2"
+mincharlevel = "4"
+prereqfeat1 = { ref_row = "feat:FEAT_TAVION_STYLE_1" }
+pips = "2"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"
+
+[[records]]
+record = "tsl:2da/feat/FEAT_TAVION_STYLE_3"
+
+[records.fields]
+name = "@desann-tavion-styles.tavion_3_name"
+description = "@desann-tavion-styles.tavion_3_desc"
+icon = "ifeat_flurry3"
+mincharlevel = "8"
+prereqfeat1 = { ref_row = "feat:FEAT_TAVION_STYLE_2" }
+pips = "3"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"

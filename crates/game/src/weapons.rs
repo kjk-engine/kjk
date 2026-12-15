@@ -299,13 +299,42 @@ pub struct GunShape {
     /// The point of the gun placed in the shoulder when it is raised
     /// (`asset_ja::rig::Aim::butt`, `seat`).
     pub seat: Vec3,
+    /// How high the gun's highest point stands along `up` from its origin
+    /// (metres). This is the top of its sights, its scope or its body. A
+    /// player who aims the gun in first person looks along it just over
+    /// this height (`cast::gun_aim`).
+    pub top: f32,
+    /// How far to the gun's right (`barrel` crossed with `up`) the middle
+    /// of its barrel's tip stands from `muzzle` (metres, under 0 to its
+    /// left). The tip is every corner within `TIP_DEPTH` of the gun's
+    /// foremost point along the barrel and within `TIP_HEIGHT` of the
+    /// muzzle's height. A player who aims the gun in first person has the
+    /// tip in the middle of the view, under the sight (`cast::gun_aim`).
+    /// K1's blaster rifle (`w_blstrrfl_001`) has its `bullethook` 2 mm to
+    /// the right of its barrel's middle.
+    pub tip_across: f32,
     profile: Vec<(f32, f32)>,
 }
+
+/// How far back (metres) from a gun's foremost point its barrel's tip
+/// reaches (`GunShape::tip_across`).
+const TIP_DEPTH: f32 = 0.03;
+/// How far above or below the muzzle (metres) a corner of the gun's front
+/// end may stand to count as its barrel's tip (`GunShape::tip_across`).
+const TIP_HEIGHT: f32 = 0.03;
+/// The furthest (metres) the middle of a barrel's tip is taken to stand
+/// across from the muzzle (`GunShape::tip_across`).
+const TIP_ACROSS_MOST: f32 = 0.02;
 
 /// How far (metres) below the top of a gun's rear end its seat in the
 /// shoulder stands (`seat`). On the blaster rifle (`w_blstrrfl_001`) the
 /// top of the stock stands 3.64 cm above the middle of its rear end.
 const COMB_DROP: f32 = 0.0364;
+/// The furthest (metres) a gun's seat may stand under the line of its
+/// barrel through the muzzle (`seat`). A gun with no stock is then seated
+/// at its receiver rather than at the bottom of its grip, so it is held as
+/// high as a rifle.
+const SEAT_UNDER_BARREL_MOST: f32 = 0.03;
 /// How far (metres) along the barrel from its rearmost point a gun's rear
 /// end is taken to reach, for its top and its side toward the face
 /// (`seat`). The blaster carbine's scope starts 3 to 5 cm ahead of its
@@ -363,7 +392,10 @@ const CHEEK_SIDE: f32 = 0.022;
 ///   high beside the cheek as the blaster rifle's stock. The middle of a
 ///   gun's rear end is no good for this, since not every gun has a stock.
 ///   The blaster carbine's rear end is the back of its grip, and its middle
-///   stands 19 cm lower than the top of the gun there.
+///   stands 19 cm lower than the top of the gun there. The seat is never
+///   more than `SEAT_UNDER_BARREL_MOST` under the line of the barrel, which
+///   stands `barrel_high` above the grip. Without that limit, the blaster carbine's seat stood 19 cm
+///   under its barrel, and the carbine was held above the head.
 /// - Across, the middle of its rear end, or further out from the face on a
 ///   gun wider than the blaster rifle, so that the side of its rear end
 ///   toward the face stands where the blaster rifle's does. The heavy
@@ -372,6 +404,7 @@ fn seat(
     triangles: &[[Vec3; 3]],
     (barrel, up): (Vec3, Vec3),
     (rearmost, butt): (f32, Vec3),
+    barrel_high: f32,
 ) -> Vec3 {
     let rear: Vec<Vec3> = (triangles.iter().flatten())
         .filter(|p| (rearmost..rearmost + REAR_END).contains(&p.dot(barrel)))
@@ -387,7 +420,7 @@ fn seat(
         .reduce(f32::min);
     let [ahead, ..] = asset_ja::rig::POCKET;
     // How far under the seat the grip (the gun's origin) stands.
-    let high = top - COMB_DROP;
+    let high = (top - COMB_DROP).max(barrel_high - SEAT_UNDER_BARREL_MOST);
     let low_grip = ((high - LOW_GRIP_FROM).max(0.0) * LOW_GRIP_OUT).min(LOW_GRIP_OUT_MOST);
     let along = butt
         .dot(barrel)
@@ -484,13 +517,35 @@ impl GunShape {
             .copied()
             .collect();
         let butt = rear.iter().sum::<Vec3>() / rear.len().max(1) as f32;
-        let seat = seat(&triangles, (barrel, up), (rearmost, butt));
+        let seat = seat(&triangles, (barrel, up), (rearmost, butt), muzzle.dot(up));
+        let top = (triangles.iter().flatten())
+            .map(|p| p.dot(up))
+            .fold(muzzle.dot(up), f32::max);
+        // The middle of the barrel's tip, across. A gun with no hook has
+        // its muzzle read from its shape, so it has none to compare.
+        let foremost = (triangles.iter().flatten())
+            .map(|p| p.dot(barrel))
+            .fold(f32::NEG_INFINITY, f32::max);
+        let (left, right) = (triangles.iter().flatten())
+            .filter(|p| p.dot(barrel) >= foremost - TIP_DEPTH)
+            .filter(|p| (p.dot(up) - muzzle.dot(up)).abs() <= TIP_HEIGHT)
+            .map(|p| p.dot(side))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), across| {
+                (lo.min(across), hi.max(across))
+            });
+        let tip_across = if hooked.is_some() && left.is_finite() {
+            ((left + right) / 2.0 - muzzle.dot(side)).clamp(-TIP_ACROSS_MOST, TIP_ACROSS_MOST)
+        } else {
+            0.0
+        };
         Some(GunShape {
             muzzle,
             barrel,
             up,
             butt,
             seat,
+            top,
+            tip_across,
             profile,
         })
     }
@@ -504,6 +559,140 @@ impl GunShape {
         let (under, across) = self.profile[step];
         self.barrel * at + self.up * under + self.barrel.cross(self.up) * across
     }
+
+    /// A pistol for the probes: `reach` metres from its grip to its muzzle
+    /// along its barrel (+Y), its rear end 0.1 m behind the grip, its top
+    /// 0.05 m up (+Z), and no profile.
+    #[cfg(feature = "probes")]
+    pub(crate) fn probe_pistol(reach: f32) -> GunShape {
+        GunShape {
+            muzzle: Vec3::new(0.0, reach, 0.04),
+            barrel: Vec3::Y,
+            up: Vec3::Z,
+            butt: Vec3::new(0.0, -0.1, 0.0),
+            seat: Vec3::new(0.0, -0.1, 0.0),
+            top: 0.05,
+            tip_across: 0.0,
+            profile: vec![(0.0, 0.0)],
+        }
+    }
+
+    /// How long the gun is (metres): from its muzzle to the middle of its
+    /// rear end, along its barrel.
+    pub fn length(&self) -> f32 {
+        (self.muzzle - self.butt).dot(self.barrel)
+    }
+
+    /// This shape for its model drawn `scale` times as large about its
+    /// origin, the grip (`eye_scale`). Its profile is read again every
+    /// `PROFILE_STEP` along the larger or smaller gun.
+    pub fn scaled(&self, scale: f32) -> GunShape {
+        let scale = scale.max(1e-3);
+        let reach = (self.muzzle.dot(self.barrel) * scale).min(FOREGRIP);
+        let steps = (reach / PROFILE_STEP).ceil().max(0.0) as usize;
+        let last = self.profile.len().saturating_sub(1);
+        let profile = (0..=steps)
+            .map(|step| {
+                let unscaled = step as f32 * PROFILE_STEP / scale;
+                let read = ((unscaled / PROFILE_STEP).round() as usize).min(last);
+                self.profile.get(read).map_or(
+                    (self.muzzle.dot(self.up) * scale, 0.0),
+                    |&(under, across)| (under * scale, across * scale),
+                )
+            })
+            .collect();
+        GunShape {
+            muzzle: self.muzzle * scale,
+            barrel: self.barrel,
+            up: self.up,
+            butt: self.butt * scale,
+            seat: self.seat * scale,
+            top: self.top * scale,
+            tip_across: self.tip_across * scale,
+            profile,
+        }
+    }
+
+    /// Where the left hand's palm lies on a pistol held in both hands: on
+    /// the left side of its grip, over the fingers of the right hand that
+    /// grips it (`BESIDE_GRIP`, `asset_ja::rig::SupportWay::Beside`).
+    pub fn beside_grip(&self) -> Vec3 {
+        let [ahead, down, left] = BESIDE_GRIP;
+        self.barrel * ahead - self.up * down - self.barrel.cross(self.up) * left
+    }
+}
+
+/// Where the left hand's palm lies on a pistol held in both hands
+/// (`GunShape::beside_grip`): metres ahead of the grip along the barrel,
+/// down from it, and to its left. The right hand grips the pistol at the
+/// model's origin. Its fingers close round the front of the grip and end on
+/// the grip's left side, so the left palm presses against them there. The
+/// left fingers then wrap the front of the right ones.
+///
+/// The palm lies 2.5 cm behind the grip's origin, 0.5 cm over it and
+/// 3.3 cm to its left. Drawn from KOTOR's own models, the base of the left
+/// thumb then stands under the right thumb, 1 cm left of its middle joint,
+/// and the back of the left thumb presses against the right hand, as in
+/// Ready or Not's grip of a pistol in both hands. The left hand touches the
+/// right hand all along its side.
+///
+/// Drawn the same way, the right hand round the blaster pistol
+/// (`w_blstrpstl_001`, in KOTOR's pistol stance `g5r1`) reaches from 3.5 cm
+/// under the grip's origin to 7 cm over it. Its fingertips end 2 to 3.4 cm
+/// left of the grip's middle.
+const BESIDE_GRIP: [f32; 3] = [-0.025, -0.005, 0.033];
+
+/// How long KOTOR's blaster pistol is (metres): from its muzzle to the
+/// middle of its rear end, along its barrel, as `GunShape::length` measures
+/// it. K1's and TSL's blaster pistols (`w_blstrpstl_001`) are both this
+/// long.
+pub const KOTOR_PISTOL_LENGTH: f32 = 0.35;
+
+/// How long a single pistol may be drawn before its holder's own eyes, as
+/// a share of KOTOR's blaster pistol's length (`eye_scale`). A pistol of a
+/// pair may be as long as the blaster pistol.
+///
+/// A pair's pistols are held nearer the eye, at the sides of the view, so a
+/// single pistol of the same length would show far smaller. On the screen
+/// it would cover 41% of the area that one gun of a pair covers. At 1.2 times
+/// the length it covers as much as one gun of a pair, and its rear end
+/// stands 0.16 m ahead of the eye, as a pair's do.
+pub const SINGLE_PISTOL_CAP: f32 = 1.2;
+
+/// How long a single pistol may be drawn when it is raised all the way to
+/// the eye, as a share of KOTOR's blaster pistol's length (`eye_scale`).
+///
+/// At the sights the pistol is placed by its sights, so a longer pistol
+/// reaches further out from the eye and never back into it. A pistol 0.6 m
+/// long is drawn at 0.93 of its size at the sights. The cap at the hip
+/// (`SINGLE_PISTOL_CAP`) would draw it at 0.7.
+pub const SIGHTS_PISTOL_CAP: f32 = 1.6;
+
+/// How large a pistol is drawn before the eyes of the body that holds it
+/// (0 to 1, a share of its model's size).
+///
+/// - A single pistol at the hip longer than 1.2 times KOTOR's blaster
+///   pistol (`SINGLE_PISTOL_CAP`, `KOTOR_PISTOL_LENGTH`) is shrunk to that
+///   length.
+/// - As it is raised to the eye (`sighted`, 0 to 1), the length it may keep
+///   grows to 1.6 times the blaster pistol's (`SIGHTS_PISTOL_CAP`).
+/// - A pistol of a pair (`pair`) longer than the blaster pistol is shrunk
+///   to the blaster pistol's length.
+///
+/// A large pistol from a mod so does not fill the screen like a rifle. Seen
+/// from outside, every pistol keeps its size. A pistol is held by its muzzle
+/// at the hip and at the low ready (`fp_hands::GunPose`), so a shrunk
+/// pistol's rear end stands no nearer the eye than a pistol of that
+/// length's.
+pub fn eye_scale(shape: &GunShape, pair: bool, sighted: f32) -> f32 {
+    let most = if pair {
+        KOTOR_PISTOL_LENGTH
+    } else {
+        let share = sighted.clamp(0.0, 1.0);
+        KOTOR_PISTOL_LENGTH * (SINGLE_PISTOL_CAP + (SIGHTS_PISTOL_CAP - SINGLE_PISTOL_CAP) * share)
+    };
+    let length = shape.length();
+    if length > most { most / length } else { 1.0 }
 }
 
 /// How a gun is held up and kicks (`asset_ja::rig::Aim`, `cast`): where the
@@ -578,6 +767,25 @@ impl Handling {
 
 /// The share of a shot's kick below which it is gone (`Handling::kick`).
 const KICK_CUT: f32 = 0.01;
+
+/// How far (metres) below a gun's underside the other hand's palm is held
+/// (`GunShape::foregrip`, `cast::gun_aim`). The palm lies against the
+/// underside of every gun but a repeating blaster. A repeating blaster is
+/// much wider than a rifle where the other hand holds it. The fingers of a
+/// hand against its underside would close round its far side and reach up
+/// into its body. So the palm is held 3.5 cm lower under every repeating
+/// blaster (`REPEATER_PALM_DROP`), and the fingers then end at its
+/// underside.
+pub fn support_drop(blaster: Option<Blaster>) -> f32 {
+    match blaster {
+        Some(Blaster::Repeater) => REPEATER_PALM_DROP,
+        _ => 0.0,
+    }
+}
+
+/// How far (metres) below a repeating blaster's underside the other hand's
+/// palm is held (`support_drop`).
+const REPEATER_PALM_DROP: f32 = 0.035;
 
 /// How long a muzzle flash stands at its brightest before the eyes (ms): two
 /// frames at 60 frames a second.
@@ -776,6 +984,28 @@ impl Sabers {
     /// and their textures; a hilt that does not load is said in `notes`
     /// and left KOTOR's. `[base, all]`: a hilt JA has is read from JA's
     /// own files, any other from a mod folder's too (Movie Duels').
+    /// The sabers of a session without Jedi Academy
+    /// (`session::odyssey_anim::JaAssets::StandIn`), as a `.sab` file that
+    /// leaves everything unsaid reads: the single saber has one blade, the
+    /// staff two, each 32 units long with a radius of 3, along the hilt's
+    /// axis. No JA hilt replaces a KOTOR hilt.
+    pub fn stand_in() -> Sabers {
+        let blade = |up: f32| ([0.0; 3], [0.0, 0.0, up]);
+        Sabers {
+            single: JaSaber {
+                lengths: vec![32.0],
+                radius: 3.0,
+                ends: vec![blade(1.0)],
+            },
+            staff: JaSaber {
+                lengths: vec![32.0, 32.0],
+                radius: 3.0,
+                ends: vec![blade(1.0), blade(-1.0)],
+            },
+            hilts: BTreeMap::new(),
+        }
+    }
+
     pub fn with_hilts(
         mut self,
         [base, all]: [&Files; 2],
@@ -912,6 +1142,111 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
 /// meshes. It is lit with the main blade on its side of the grip. The main
 /// blades come first. `None` for a model without blades (anything but a
 /// lightsaber).
+/// How far past a main blade's raw `origin` (along `dir`, up to `limit`
+/// metres) the hilt's own metal geometry forms a closed 360-degree sleeve
+/// around the blade axis. Measuring perimeter triangle-edge coverage across
+/// 24 angular sectors advances the blade flush to cylindrical or polygonal
+/// emitters on standard, short, and double-bladed hilts while stopping at the
+/// true emitter mouth inside one-sided shrouds and two-sided U-cutout shrouds
+/// (such as KOTOR's short and double-bladed sabers).
+fn emitter_mouth(
+    ir: &ModelIr,
+    skip: impl Fn(&MeshIr) -> bool,
+    origin: Vec3,
+    dir: Vec3,
+    limit: f32,
+) -> f32 {
+    const HILT_MAX_RADIUS: f32 = 0.05;
+    const EMITTER_INSET: f32 = 0.003;
+    const BINS: usize = 24;
+    const BIN_WIDTH: f32 = std::f32::consts::TAU / BINS as f32;
+    // Edges spanning more than ~149 degrees cut across the bore rather than
+    // following the emitter perimeter.
+    const MAX_EDGE_ARC: f32 = 2.6;
+    if limit <= 0.0 {
+        return 0.0;
+    }
+    let ref_axis = if dir.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let axis_u = dir.cross(ref_axis).normalize();
+    let axis_v = dir.cross(axis_u);
+    let mut bin_max = [0.0f32; BINS];
+    for mesh in &ir.meshes {
+        if skip(mesh) {
+            continue;
+        }
+        let Some(node) = ir.nodes.get(mesh.node) else {
+            continue;
+        };
+        let w = &node.world;
+        let project = |index: u32| -> Option<(f32, f32)> {
+            let p = *mesh.positions.get(index as usize)?;
+            let world = Vec3::new(
+                w[0][0] * p[0] + w[0][1] * p[1] + w[0][2] * p[2] + w[0][3],
+                w[1][0] * p[0] + w[1][1] * p[1] + w[1][2] * p[2] + w[1][3],
+                w[2][0] * p[0] + w[2][1] * p[1] + w[2][2] * p[2] + w[2][3],
+            );
+            let rel = world - origin;
+            let along = rel.dot(dir);
+            let radial = rel - dir * along;
+            let r2 = radial.length_squared();
+            if r2 <= 1e-8 || r2 > HILT_MAX_RADIUS * HILT_MAX_RADIUS {
+                return None;
+            }
+            let angle = radial
+                .dot(axis_v)
+                .atan2(radial.dot(axis_u))
+                .rem_euclid(std::f32::consts::TAU);
+            Some((along, angle))
+        };
+        for tri in mesh.indices.as_chunks::<3>().0 {
+            let verts = [project(tri[0]), project(tri[1]), project(tri[2])];
+            for e in 0..3 {
+                let (Some((along0, a0)), Some((along1, a1))) = (verts[e], verts[(e + 1) % 3])
+                else {
+                    continue;
+                };
+                if along0.max(along1) <= 0.0 || along0.min(along1) >= limit {
+                    continue;
+                }
+                let mut delta = a1 - a0;
+                if delta > std::f32::consts::PI {
+                    delta -= std::f32::consts::TAU;
+                } else if delta < -std::f32::consts::PI {
+                    delta += std::f32::consts::TAU;
+                }
+                if delta.abs() <= 1e-5 || delta.abs() > MAX_EDGE_ARC {
+                    continue;
+                }
+                let (lo, hi) = if delta >= 0.0 {
+                    (a0, a0 + delta)
+                } else {
+                    (a0 + delta, a0)
+                };
+                let first = (lo / BIN_WIDTH).floor() as isize;
+                let last = (hi / BIN_WIDTH).floor() as isize;
+                for b in first..=last {
+                    let bin_lo = b as f32 * BIN_WIDTH;
+                    let bin_hi = bin_lo + BIN_WIDTH;
+                    let ov_lo = lo.max(bin_lo);
+                    let ov_hi = hi.min(bin_hi);
+                    if ov_hi <= ov_lo + 1e-6 {
+                        continue;
+                    }
+                    let mid = 0.5 * (ov_lo + ov_hi);
+                    let t = ((mid - a0) / delta).clamp(0.0, 1.0);
+                    let along = along0 + (along1 - along0) * t;
+                    if along > 0.0 && along < limit {
+                        let idx = b.rem_euclid(BINS as isize) as usize;
+                        bin_max[idx] = bin_max[idx].max(along);
+                    }
+                }
+            }
+        }
+    }
+    let enclosed = bin_max.into_iter().fold(f32::INFINITY, f32::min);
+    (enclosed - EMITTER_INSET).max(0.0)
+}
+
 pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
     let textures: Vec<String> = ir.saber_textures().map(str::to_string).collect();
     let is_blade = |mesh: &MeshIr| {
@@ -1072,24 +1407,31 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         } else {
             (high.z, Vec3::NEG_Z)
         };
-        let origin = Vec3::new(centre.x, centre.y, start);
+        let raw_origin = Vec3::new(centre.x, centre.y, start);
         let meshes: Vec<MeshIr> = (parts.iter())
             .filter(|mesh| !across(mesh.node) && group_of(&points(mesh)) == below)
             .cloned()
             .collect();
         let main = |node: usize, points: &[Vec3]| !across(node) && group_of(points) == below;
-        let size = size_of(&main, origin, dir);
+        let size = size_of(&main, raw_origin, dir);
         mains.push((below, size));
         // A hilt resting with its planes shrunk to nothing is as long as
         // its grown planes.
-        let length = Some(high.z - low.z).filter(|&length| length > 0.0);
-        blades.push(spec(
-            origin,
-            dir,
-            length.unwrap_or(size.1),
-            meshes,
-            light(below),
-        ));
+        let raw_length = Some(high.z - low.z)
+            .filter(|&length| length > 0.0)
+            .unwrap_or(size.1);
+        // KOTOR's saber blade planes (especially short and double-bladed hilts)
+        // often start several centimetres inside the metal emitter sleeve.
+        // Advance the blade origin to the closed emitter mouth so the 3D
+        // capsule does not outline the narrower hilt cylinder, while keeping
+        // `raw_length` for short-saber detection.
+        let advance = if meshes.is_empty() {
+            emitter_mouth(&ir, is_blade, raw_origin, dir, raw_length * 0.5)
+        } else {
+            0.0
+        };
+        let origin = raw_origin + dir * advance;
+        blades.push(spec(origin, dir, raw_length, meshes, light(below)));
     }
     if blades.is_empty() {
         return None;
@@ -1731,10 +2073,17 @@ fn hide(commands: &mut Commands, model: Entity) {
     );
 }
 
+/// KOTOR's Heavy Repeating Blaster (its `baseitems.2da` row in KOTOR and
+/// KOTOR 2). In first person it is never raised to the eye, unlike the
+/// other repeating blasters (`Wielded::heavy_repeater`).
+pub const HEAVY_REPEATER: u16 = 24;
+
 /// A character's weapons as drawn (see the module documentation).
 pub struct Wielded {
     kit: Kit,
     hold: Hold,
+    /// Each slot's weapon's `baseitems.2da` row, as its sheet has it.
+    bases: [Option<u16>; 2],
     /// Its weapons out of a fight are carried (`Hands::carries`), else in
     /// hand.
     carries: bool,
@@ -1743,6 +2092,7 @@ pub struct Wielded {
     /// no weapon nodes), kept hidden for the next body the character is
     /// drawn in (`into_arms`).
     unhung: [Option<Armed>; 2],
+
     /// The slot of the hand out, as last drawn.
     out: usize,
     /// What the last frame drew, for dumps.
@@ -1832,6 +2182,13 @@ pub struct Moment<'a> {
     /// Its holstered guns in hand or not, as a draw has them
     /// (`draw_anim`); none: as `in_hand` says.
     pub guns_in_hand: Option<bool>,
+    /// The camera looks through its own eyes. A large pistol in its hand is
+    /// then drawn shrunk (`eye_scale`).
+    pub eye: bool,
+    /// How far its gun is raised to the eye (0 to 1, `fp_hands::Carry::
+    /// sighted`). A large pistol is shrunk less the further it is raised
+    /// (`eye_scale`).
+    pub sighted: f32,
 }
 
 /// Which of a character's weapon models a conversation hides (S8): its
@@ -1874,6 +2231,8 @@ pub struct Hold {
     pub dual: bool,
     /// A pistol in each hand, both out (`sim::combat::pair`).
     pub pair: bool,
+    /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
+    pub hybrid: bool,
     /// A weapon in the left hand and none in the right: held in the left
     /// hand whatever the right does, as reone hangs the left slot's model
     /// on `lhand` whatever it wields (the wield is the right hand's: fists).
@@ -1886,6 +2245,7 @@ impl Hold {
         Hold {
             dual: kit.blade(0).is_some() && kit.blade(1).is_some(),
             pair: sheet.pistol_pair(),
+            hybrid: sheet.hybrid_offhand_blaster().is_some(),
             left_only: sheet.weapons[0].is_none() && sheet.weapons[1].is_some(),
         }
     }
@@ -1903,7 +2263,7 @@ impl Hold {
         hidden: Hide,
     ) -> (Place, bool) {
         let resting = held && !lowering && out == 0 && rest && (self.left_only || !armed);
-        let in_hand = self.dual || self.pair || slot == out || resting;
+        let in_hand = self.dual || self.pair || self.hybrid || slot == out || resting;
         (place(hidden, in_hand, held), resting)
     }
 }
@@ -1962,6 +2322,71 @@ pub struct Props<'a, 'w, 's, 'v, 'pw, 'ps, 'cw, 'cs> {
 }
 
 impl Wielded {
+    /// Returns the root entities of all currently equipped weapon models on this
+    /// character so planar dismemberment skips slicing weapon subtrees.
+    pub fn weapon_roots(&self) -> impl Iterator<Item = Entity> + '_ {
+        self.slots.iter().flatten().map(|w| w.root)
+    }
+
+    /// Returns `(hand_node, [end_a, end_b], radius)` in the hand node's local
+    /// space for each weapon currently held in hand (not stowed on belt or thrown),
+    /// so dismembered ragdolls can add zero-mass floor colliders that keep guns
+    /// and blades from clipping underground.
+    pub fn held_weapon_capsules(&self) -> Vec<(Entity, [Vec3; 2], f32)> {
+        let mut out = Vec::new();
+        for wield in self.slots.iter().flatten() {
+            if wield.away || wield.hung == Hung::Belt {
+                continue;
+            }
+            let (hand, local) = match wield.hung {
+                Hung::Rest => wield.rest.unwrap_or((wield.hand, wield.local)),
+                _ => (wield.hand, wield.local),
+            };
+            let (a, b, radius) = if let Some(gun) = &wield.gun {
+                (gun.butt, gun.muzzle, 0.048)
+            } else if !wield.blades.is_empty() {
+                // Dead lightsabers extinguish their blades, leaving only the hilt.
+                (Vec3::new(0.0, 0.0, -0.14), Vec3::new(0.0, 0.0, 0.16), 0.038)
+            } else {
+                // Vibroblades, swords, batons: grip + lower/mid blade so it rests on
+                // the floor without propping the corpse awkwardly upright.
+                (Vec3::new(0.0, 0.0, -0.14), Vec3::new(0.0, 0.0, 0.52), 0.042)
+            };
+            out.push((
+                hand,
+                [local.transform_point(a), local.transform_point(b)],
+                radius,
+            ));
+        }
+        out
+    }
+
+    /// Rebinds any held/stowed weapon anchor referencing `old` onto `new`
+    /// (e.g. a severed `+`-side hand sibling entity), returning `true` if any
+    /// slot was updated.
+    pub fn rebind_node(&mut self, old: Entity, new: Entity) -> bool {
+        let mut changed = false;
+        for wield in self.slots.iter_mut().flatten() {
+            if wield.hand == old {
+                wield.hand = new;
+                changed = true;
+            }
+            if let Some((e, _)) = &mut wield.belt
+                && *e == old
+            {
+                *e = new;
+                changed = true;
+            }
+            if let Some((e, _)) = &mut wield.rest
+                && *e == old
+            {
+                *e = new;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// `sheet`'s weapons in `arms`, each hung from the hand it is held in
     /// (`hands`).
     pub fn new(
@@ -1972,12 +2397,14 @@ impl Wielded {
     ) -> Wielded {
         let kit = Kit::of(sheet);
         let hold = Hold::of(sheet);
-        let Hold { dual, pair, .. } = hold;
+        let Hold {
+            dual, pair, hybrid, ..
+        } = hold;
         let mut arms = arms.map(Some);
         let mut unhung = [None, None];
         let slots = std::array::from_fn(|slot| {
             let armed = arms[slot].take().flatten()?;
-            let side = usize::from((dual || pair) && slot == 1);
+            let side = usize::from((dual || pair || hybrid) && slot == 1);
             let Some((hand, local)) = hands.held[side] else {
                 hide(commands, armed.root);
                 unhung[slot] = Some(armed);
@@ -2014,7 +2441,7 @@ impl Wielded {
             let holster =
                 hands.holsters[usize::from(slot == 1)].filter(|_| stow == Some(Stow::Thigh));
             let rest = hands.held[1]
-                .filter(|_| !dual && !pair && slot == 1)
+                .filter(|_| !dual && !pair && !hybrid && slot == 1)
                 .map(|(node, place)| (node, place * Transform::from_translation(-middle)));
             Some(Wield {
                 root: armed.root,
@@ -2044,12 +2471,21 @@ impl Wielded {
         Wielded {
             kit,
             hold,
+            bases: sheet
+                .weapons
+                .map(|weapon| weapon.map(|weapon| weapon.base_item)),
             carries: hands.carries,
             slots,
             unhung,
             out: 0,
             drawn: Drawn::default(),
         }
+    }
+
+    /// Whether the gun out is KOTOR's Heavy Repeating Blaster
+    /// (`HEAVY_REPEATER`).
+    pub fn heavy_repeater(&self) -> bool {
+        !self.hold.pair && self.bases[self.out] == Some(HEAVY_REPEATER)
     }
 
     /// The blade weapon out in `hand`, if one is: held with a grip.
@@ -2064,6 +2500,11 @@ impl Wielded {
     /// A pistol in each hand, both held up (`sim::combat::pair`).
     pub fn pair(&self) -> bool {
         self.hold.pair
+    }
+
+    /// Hybrid stance: single lightsaber in right hand, blaster pistol in left.
+    pub fn hybrid(&self) -> bool {
+        self.hold.hybrid
     }
 
     /// Puts the weapons away for good: their models despawned; their
@@ -2121,16 +2562,22 @@ impl Wielded {
     }
 
     /// The guns its shots leave, by the hand a shot names
-    /// (`Shooting::hands`): a pair's right and left; else the gun in the
-    /// hand out first.
+    /// (`Shooting::hands`): a pair's right and left; hybrid's left-hand
+    /// blaster; else the gun in the hand out first.
     pub fn guns(&self) -> [Option<(Entity, Vec3)>; 2] {
-        if !self.hold.pair {
-            return [self.gun(), None];
+        if self.hold.pair {
+            return std::array::from_fn(|slot| {
+                let wield = self.slots[slot].as_ref()?;
+                Some((wield.root, wield.gun.as_ref()?.muzzle))
+            });
         }
-        std::array::from_fn(|slot| {
-            let wield = self.slots[slot].as_ref()?;
-            Some((wield.root, wield.gun.as_ref()?.muzzle))
-        })
+        if self.hold.hybrid {
+            let left = self.slots[1]
+                .as_ref()
+                .and_then(|wield| Some((wield.root, wield.gun.as_ref()?.muzzle)));
+            return [None, left];
+        }
+        [self.gun(), None]
     }
 
     /// The gun in the hand out as last drawn, if it is one with a muzzle:
@@ -2159,24 +2606,36 @@ impl Wielded {
         let slot = |slot: usize| self.slots[slot].as_ref().and_then(|wield| wield.holster);
         if self.hold.pair {
             [slot(0), slot(1)]
+        } else if self.hold.hybrid {
+            [None, slot(1)]
         } else {
             [slot(self.out), None]
         }
     }
 
-    /// What each hand holds up (right, left): a pair's two guns, else the
-    /// hand out's (`held_up`) first.
+    /// What each hand holds up (right, left): a pair's two guns, a hybrid's
+    /// left-hand pistol, else the hand out's (`held_up`) first.
     pub fn held_ups(&self) -> [Option<(Option<Gun>, &GunShape)>; 2] {
-        if !self.hold.pair {
-            return [self.held_up(), None];
+        if self.hold.pair {
+            return std::array::from_fn(|slot| {
+                let gun = match self.kit.hands[slot] {
+                    sim::combat::saber::Held::Blaster(gun) => gun,
+                    _ => return None,
+                };
+                Some((Some(gun), self.slots[slot].as_ref()?.gun.as_ref()?))
+            });
         }
-        std::array::from_fn(|slot| {
-            let gun = match self.kit.hands[slot] {
-                sim::combat::saber::Held::Blaster(gun) => gun,
-                _ => return None,
+        if self.hold.hybrid {
+            let left = match self.kit.hands[1] {
+                sim::combat::saber::Held::Blaster(gun) => self.slots[1]
+                    .as_ref()
+                    .and_then(|w| w.gun.as_ref())
+                    .map(|shape| (Some(gun), shape)),
+                _ => None,
             };
-            Some((Some(gun), self.slots[slot].as_ref()?.gun.as_ref()?))
-        })
+            return [None, left];
+        }
+        [self.held_up(), None]
     }
 
     pub fn drawn(&self) -> &Drawn {
@@ -2270,6 +2729,18 @@ impl Wielded {
             } else {
                 Hand::Left
             };
+            // A large pistol in hand before its holder's own eyes is drawn
+            // shrunk (`eye_scale`). Anything else keeps its model's size.
+            let pistol = matches!(
+                self.kit.hands[slot],
+                sim::combat::saber::Held::Blaster(gun) if gun.one_handed
+            );
+            let scale = match &wield.gun {
+                Some(shape) if at.eye && pistol && hung == Hung::Hand => {
+                    eye_scale(shape, self.hold.pair, at.sighted)
+                }
+                _ => 1.0,
+            };
             let thrown = saber.thrown.filter(|_| slot == right);
             let flying = thrown.is_some_and(|thrown| thrown.flight.flies());
             let place = thrown.zip(at.thrown_at);
@@ -2304,7 +2775,21 @@ impl Wielded {
                         Hung::Hand => None,
                     }
                     .unwrap_or((wield.hand, wield.local));
+                    let local = Transform {
+                        scale: local.scale * scale,
+                        ..local
+                    };
                     let drifted = parent != Some(to);
+                    // A gun in hand takes the size it is drawn at now
+                    // (`eye_scale`) where it hangs.
+                    if hung == Hung::Hand
+                        && wield.gun.is_some()
+                        && !(changed || returned || drifted)
+                        && let Ok(mut transform) = transforms.get_mut(wield.root)
+                        && transform.scale != local.scale
+                    {
+                        transform.scale = local.scale;
+                    }
                     if changed || returned || drifted {
                         // A hilt hung from its belt loop is placed each frame
                         // (`hang_hilts`).
@@ -2533,6 +3018,7 @@ pub fn view_probes() -> sim::probe::Checks {
         let hold = Hold {
             dual: false,
             pair: false,
+            hybrid: false,
             left_only,
         };
         hold.place((1, 0), (true, true, false, true), Hide::None)
@@ -2565,6 +3051,7 @@ pub fn view_probes() -> sim::probe::Checks {
 #[cfg(feature = "probes")]
 pub fn blade_probes() -> sim::probe::Checks {
     vec![
+        ("blade starts at emitter mouth", emitter_mouth_probe()),
         ("double blades sharing a name", made_double_blades()),
         ("vanilla double blades renamed", renamed_double_blades()),
         ("a shipped blade's decal core glows", shipped_decal_core()),
@@ -2578,6 +3065,78 @@ pub fn blade_probes() -> sim::probe::Checks {
             shipped_blade_unlit_unshadowed(),
         ),
     ]
+}
+
+/// A cylindrical hilt sleeve extending past a saber blade's raw start
+/// advances the blade origin to the emitter mouth (inset slightly), while
+/// one-sided or two-sided U-cutout shroud prongs sticking out further do not
+/// detach the blade from the emitter mouth.
+#[cfg(feature = "probes")]
+fn emitter_mouth_probe() -> Result<String, String> {
+    // Closed 4-sided sleeve around the axis at z = 0.08 (vertices 0..4),
+    // plus two wide opposing 110-degree U-shroud walls (vertices 4..10)
+    // extending to z = 0.14 while leaving 70-degree open U-slots on +Y and -Y.
+    let positions = vec![
+        [0.018, 0.0, 0.08],
+        [0.0, 0.018, 0.08],
+        [-0.018, 0.0, 0.08],
+        [0.0, -0.018, 0.08],
+        // +X shroud wall spanning -55 deg to +55 deg at z = 0.14
+        [0.010, -0.015, 0.14],
+        [0.018, 0.0, 0.14],
+        [0.010, 0.015, 0.14],
+        // -X shroud wall spanning 125 deg to 235 deg at z = 0.14
+        [-0.010, 0.015, 0.14],
+        [-0.018, 0.0, 0.14],
+        [-0.010, -0.015, 0.14],
+    ];
+    let tris: &[[u16; 3]] = &[
+        // Closed perimeter sleeve at z = 0.08 (edges 0-1, 1-2, 2-3, 3-0)
+        [0, 1, 2],
+        [2, 3, 0],
+        // Two wide U-shroud walls rising to z = 0.14 (open across +Y and -Y)
+        [4, 5, 6],
+        [7, 8, 9],
+    ];
+    let faces = tris
+        .iter()
+        .map(|&vertices| fmt_odyssey::mdl::Face {
+            normal: [0.0, 0.0, 1.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices,
+        })
+        .collect();
+    let indices = tris.iter().flatten().copied().collect();
+    let hilt = fmt_odyssey::mdl::Mesh {
+        normals: vec![[0.0, 0.0, 1.0]; positions.len()],
+        uv1: vec![[0.0; 2]; positions.len()],
+        faces,
+        indices,
+        positions,
+        ..probe_mesh("w_hilt", false)
+    };
+    let mut blade = probe_mesh("w_lsabrebld01", true);
+    blade.bounds = [-0.01, -0.01, 0.0, 0.01, 0.01, 0.8];
+    let mut root = probe_node("w_shortsbr_test", [0.0; 3], None);
+    root.children.push(probe_node("hilt", [0.0; 3], Some(hilt)));
+    root.children
+        .push(probe_node("blade", [0.0; 3], Some(blade)));
+    let ir = ModelIr::from_model(&probe_model(root));
+    let (_, blades) = kotor_blades(ir).ok_or("no blades")?;
+    let origin_z = blades.first().map(|b| b.origin[2]).unwrap_or(0.0);
+    let len = blades.first().map(|b| b.length).unwrap_or(0.0);
+    let ok = blades.len() == 1
+        && (origin_z - 0.077).abs() < 0.002
+        && (len - 0.8 / asset_ja::UNIT).abs() < 0.01;
+    sim::probe::check(
+        ok,
+        format!(
+            "blades {}, origin_z {origin_z:.4} (want ~0.077), length {len:.2}",
+            blades.len()
+        ),
+    )
 }
 
 /// A made-up node of a probe's model, without children.
@@ -2994,6 +3553,8 @@ fn back_lays() -> Result<String, String> {
         up: Vec3::Z,
         butt: Vec3::ZERO,
         seat: Vec3::ZERO,
+        top: 0.05,
+        tip_across: 0.0,
         profile: Vec::new(),
     };
     let rifle = back_lay(&boxed([-0.02, -0.12, -0.1], [0.02, 0.6, 0.05]), Some(&gun));
@@ -3544,6 +4105,8 @@ fn thrown_saber_returning_to_belt_stays_on_pelvis() -> Result<String, String> {
             armed,
             hidden: Hide::None,
             guns_in_hand: None,
+            eye: false,
+            sighted: 0.0,
         };
         let (mut transforms, mut visibility, parents, mut commands) =
             state.get_mut(world).map_err(|e| format!("state: {e}"))?;

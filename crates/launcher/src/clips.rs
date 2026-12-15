@@ -20,7 +20,7 @@ use asset_odyssey::module::{Kind, ModuleIr};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
-use crate::modules::{ResolverSource, module_names};
+use crate::modules::ResolverSource;
 use crate::viewer;
 
 #[derive(Default)]
@@ -154,7 +154,7 @@ pub fn run(discovery: &Discovery, game: &str) -> ExitCode {
     };
     let mut tally = Tally::default();
     let mut combat = Combat::default();
-    let names = module_names(&index);
+    let names = base.all_modules();
     // Every model a room, placeable or creature draws, once.
     let mut fountains_seen = BTreeSet::new();
     let routines = match crate::script_verbs::catalog(&base) {

@@ -86,21 +86,30 @@ pub(super) fn all() -> Vec<Check> {
     let mut path = Vec::new();
     let mut labels = Vec::new();
     stack.step(&mut assets, &vm, &keys(&[]));
-    for _ in 0..5 {
+    for step in 0..5 {
         let tag = stack.focused().unwrap_or("none").to_string();
         labels.push(
             String::from_utf8_lossy(&stack.text_of(&tag, &vm).unwrap_or(Vec::new())).into_owned(),
         );
         path.push(tag);
-        stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        if step < 4 {
+            stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
     }
     let hidden = ["BTN_WARP", "LB_MODULES", "BTN_EXIT"]
         .iter()
         .all(|tag| stack.hidden(tag, &vm));
-    // Down from the last shown button (Exit) goes nowhere shown.
     let quit = stack
         .step(&mut assets, &vm, &keys(&[Key::Activate]))
         .intents;
+    // Down from the last shown button (Exit) goes round to Solo, and Up
+    // from Solo goes round to Exit. Exit's own link down names KOTOR 2's
+    // exit, which is hidden.
+    let mut wraps = Vec::new();
+    for key in [Key::Down, Key::Up] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        wraps.push(stack.focused().unwrap_or("none").to_string());
+    }
     let backdrop = stack
         .state_of("LBL_3DVIEW", &vm)
         .and_then(|state| state.scene);
@@ -164,6 +173,12 @@ pub(super) fn all() -> Vec<Check> {
                 .and_then(|()| expect(&format!("Exit quits: {quit:?}"), quit == vec![Intent::Quit]))
                 .and_then(|()| {
                     expect(
+                        &format!("Down on Exit and Up on Solo go round: {wraps:?}"),
+                        wraps == ["BTN_NEWGAME", "BTN_OPTIONS"],
+                    )
+                })
+                .and_then(|()| {
+                    expect(
                         &format!("Solo opens its new-or-load step: {solo:?}"),
                         solo == Some("solo"),
                     )
@@ -175,7 +190,7 @@ pub(super) fn all() -> Vec<Check> {
                         backdrop == Some(crate::vm::SceneView::MainMenu),
                     )
                 })
-                .map(|()| "five buttons, ours, the model behind".into())
+                .map(|()| "five buttons, ours, going round at the ends, the model behind".into())
         }),
         check("main_menu_campaign_switch", {
             expect(
@@ -378,15 +393,33 @@ fn saveload() -> Gui {
             },
             Control {
                 kind: Kind::Label,
+                ..button("LBL_PM2", [318, 320, 82, 82], b"")
+            },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_PM3", [502, 320, 82, 82], b"")
+            },
+            Control {
+                kind: Kind::Label,
                 ..button("LBL_SCREENSHOT", [317, 90, 272, 200], b"")
             },
             Control {
                 kind: Kind::Label,
                 ..button("LBL_TIMEPLAYED", [317, 296, 272, 20], b"")
             },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_AREANAME", [317, 274, 272, 20], b"")
+            },
+            Control {
+                kind: Kind::Label,
+                ..button("LBL_PCNAME", [317, 322, 88, 20], b"")
+            },
             linked("BTN_DELETE", 10, 410, -1, -1),
             linked("BTN_SAVELOAD", 11, 410, -1, -1),
             linked("BTN_BACK", 12, 410, -1, -1),
+            // KOTOR 2's Switch Characters.
+            linked("BTN_FILTER", 13, 410, -1, -1),
         ],
     )
 }
@@ -602,6 +635,870 @@ fn named(stack: &mut Stack) -> (&'static str, String) {
     )
 }
 
+/// Saves of two characters with the same name and of a save that recorded
+/// no character, the latest first. The first character's middle save is
+/// bookmarked.
+fn grouped_vm() -> ViewModel {
+    let save = |id: &str, name: &str, character: Option<&str>| crate::vm::SaveView {
+        id: id.into(),
+        name: name.into(),
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        character: character.map(String::from),
+        pc: if character.is_some() {
+            "Revan".into()
+        } else {
+            String::new()
+        },
+        ..crate::vm::SaveView::default()
+    };
+    ViewModel {
+        saves: vec![
+            save("a2", "Upper City", Some("id-a")),
+            save("b1", "Endar Spire", Some("id-b")),
+            crate::vm::SaveView {
+                bookmarked: true,
+                ..save("a1", "Lower City", Some("id-a"))
+            },
+            save("old", "Old one", None),
+            save("a0", "Hideout", Some("id-a")),
+        ],
+        ..ViewModel::default()
+    }
+}
+
+/// The words the top screen's `tag` shows.
+fn words(stack: &Stack, vm: &ViewModel, tag: &str) -> String {
+    stack
+        .state_of(tag, vm)
+        .and_then(|state| state.text)
+        .map_or_else(String::new, |text| {
+            String::from_utf8_lossy(&text).into_owned()
+        })
+}
+
+/// Whether the top screen hides `tag`.
+fn hidden_on(stack: &Stack, vm: &ViewModel, tag: &str) -> bool {
+    stack.state_of(tag, vm).is_some_and(|state| state.hidden)
+}
+
+/// The rows `LB_GAMES` shows, each with whether it shows a bookmark.
+fn marked_games(stack: &Stack, vm: &ViewModel) -> Vec<(String, bool)> {
+    stack
+        .state_of("LB_GAMES", vm)
+        .and_then(|state| state.list)
+        .map_or(Vec::new(), |list| {
+            list.rows
+                .iter()
+                .map(|row| {
+                    let words = String::from_utf8_lossy(&row.text).into_owned();
+                    (words, row.mark.is_some())
+                })
+                .collect()
+        })
+}
+
+/// A right click at layout point `at` (the 640 × 480 layouts here are
+/// centred in the 800 × 600 window).
+fn right_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        pointer: Some([at[0] + 80.0, at[1] + 60.0]),
+        moved: true,
+        raw: vec!["MouseRight".into()],
+        ..keys(&[])
+    }
+}
+
+/// A middle click, the mouse wheel pressed, at layout point `at`.
+fn middle_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        raw: vec!["MouseMiddle".into()],
+        ..right_click(at)
+    }
+}
+
+/// A left click with Ctrl held at layout point `at`.
+fn ctrl_click(at: [f32; 2]) -> UiInput {
+    UiInput {
+        click: true,
+        held: true,
+        ctrl: true,
+        raw: Vec::new(),
+        ..right_click(at)
+    }
+}
+
+/// The save screens' characters, bookmarks, renames and select mode with
+/// the mouse and the keys (`screens::save_groups`):
+/// - on the main menu the list shows the saves of the latest save's
+///   character, and in play the saves of the character played, also when it
+///   has none yet;
+/// - Switch Characters goes through the characters in the order of their
+///   latest saves, two characters with the same name apart, and the saves
+///   that recorded no character are "Old Save Game";
+/// - a bookmarked save's row shows a bookmark, and a right click on a row
+///   marks the save, or takes its bookmark away;
+/// - a middle click on a row opens the save name box with the save's name,
+///   and its OK gives the save the name typed;
+/// - a Ctrl+click on a row turns select mode on and picks the save, a click
+///   then picks another, Back reads Cancel and leaves select mode;
+/// - Ctrl+A turns select mode on and picks the saves that are not
+///   bookmarked, a click picks a bookmarked one by hand or lets a save go,
+///   and Delete asks once before it deletes every save picked;
+/// - Escape leaves select mode before it closes the screen;
+/// - the Host screen has no select mode, because its Delete is the seats;
+/// - kjk adds no buttons, and the list keeps its whole height.
+pub(super) fn save_groups() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    assets.layouts.insert("confirm", confirm_box());
+    assets.layouts.insert("savename", savename());
+    let vm = grouped_vm();
+    let shown = |stack: &Stack, vm: &ViewModel| (games(stack, vm), words(stack, vm, "LBL_PCNAME"));
+    let mut load = opened("load", &mut assets, &vm);
+    let marks = marked_games(&load, &vm);
+    let mut characters = vec![shown(&load, &vm)];
+    for _ in 0..3 {
+        press(&mut load, &mut assets, &vm, "BTN_FILTER");
+        characters.push(shown(&load, &vm));
+    }
+    let top = load.extent_of("LB_GAMES").map_or(0, |list| list.top) as f32;
+    // The middle of the list's nth row, 30 pixels a row.
+    let at = |row: f32| [100.0, top + 15.0 + 30.0 * row];
+    let bookmarks = |intents: Vec<Intent>| -> Vec<Intent> {
+        intents
+            .into_iter()
+            .filter(|intent| matches!(intent, Intent::BookmarkSave(..)))
+            .collect()
+    };
+    // Bookmarks: the first row bookmarked, the bookmarked second row's
+    // bookmark taken away, both by a right click.
+    let marked = bookmarks(load.step(&mut assets, &vm, &right_click(at(0.0))).intents);
+    let unmarked = bookmarks(load.step(&mut assets, &vm, &right_click(at(1.0))).intents);
+    // Rename: a middle click opens the box with the save's name, and OK
+    // renames it.
+    load.step(&mut assets, &vm, &middle_click(at(1.0)));
+    let renaming = named(&mut load);
+    load.step(&mut assets, &vm, &keys(&[Key::Backspace; 40]));
+    load.step(&mut assets, &vm, &typed("Swoop race"));
+    let renamed: Vec<Intent> = press(&mut load, &mut assets, &vm, "BTN_OK")
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::RenameSave(..)))
+        .collect();
+    let after_rename = load.top().map(|screen| screen.0);
+    // Select mode by a Ctrl+click, another save picked by a click, and
+    // left by Cancel.
+    load.step(&mut assets, &vm, &ctrl_click(at(0.0)));
+    let by_ctrl = (
+        words(&load, &vm, "BTN_DELETE"),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    load.click_row("LB_GAMES", 2);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let by_click = words(&load, &vm, "BTN_DELETE");
+    press(&mut load, &mut assets, &vm, "BTN_BACK");
+    let cancelled = (
+        load.top().map(|screen| screen.0),
+        words(&load, &vm, "BTN_DELETE"),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    // Select mode by Ctrl+A: the saves that are not bookmarked picked, a
+    // bookmarked save picked by hand and let go, Delete asked, OK.
+    load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let red = |stack: &Stack| {
+        stack
+            .state_of("LB_GAMES", &vm)
+            .and_then(|state| state.list)
+            .map_or(Vec::new(), |list| {
+                list.rows.iter().map(|row| row.look.refused).collect()
+            })
+    };
+    let all = (words(&load, &vm, "BTN_DELETE"), red(&load));
+    load.click_row("LB_GAMES", 1);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let by_hand = words(&load, &vm, "BTN_DELETE");
+    load.click_row("LB_GAMES", 1);
+    load.step(&mut assets, &vm, &keys(&[]));
+    let let_go = words(&load, &vm, "BTN_DELETE");
+    press(&mut load, &mut assets, &vm, "BTN_DELETE");
+    let asked = load.top().map(|screen| screen.0);
+    let deleted: Vec<Intent> = press(&mut load, &mut assets, &vm, "BTN_OK")
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::DeleteSave(_)))
+        .collect();
+    let back_on = load.top().map(|screen| screen.0);
+    load.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let first_back = (
+        load.top().map(|screen| screen.0),
+        words(&load, &vm, "BTN_BACK"),
+    );
+    load.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let second_back = load.top().map(|screen| screen.0);
+    // In play: the character played, with saves, then without.
+    let playing = |character: &str, pc: &str| ViewModel {
+        here: Some(crate::vm::SaveView {
+            name: "Upper City".into(),
+            area: "Taris".into(),
+            module: "tar_m02ab".into(),
+            character: Some(character.into()),
+            pc: pc.into(),
+            ..crate::vm::SaveView::default()
+        }),
+        load_in_play: true,
+        ..grouped_vm()
+    };
+    let played = playing("id-b", "Revan");
+    let save = opened("save", &mut assets, &played);
+    let in_play = shown(&save, &played);
+    let fresh = playing("id-c", "Bastila");
+    let save = opened("save", &mut assets, &fresh);
+    let none_yet = (
+        shown(&save, &fresh),
+        save.state_of("BTN_FILTER", &fresh)
+            .is_some_and(|state| !state.disabled),
+    );
+    // Hosting: neither a Ctrl+click nor Ctrl+A turns select mode on.
+    let mut host = opened("host", &mut assets, &vm);
+    host.step(&mut assets, &vm, &ctrl_click(at(1.0)));
+    host.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let hosting = words(&host, &vm, "BTN_BACK");
+    // No buttons added, and the list keeps its whole height.
+    let solo = opened("solo", &mut assets, &vm);
+    let added = ["BTN_BOOKMARK", "BTN_SELECT", "BTN_RENAME", "BTN_SELECTALL"]
+        .map(|tag| solo.extent_of(tag).is_some());
+    let list = solo.extent_of("LB_GAMES");
+    let rows = |rows: &[&str]| rows.iter().map(|row| row.to_string()).collect::<Vec<_>>();
+    let revan = |saves: &[&str]| (rows(saves), "Revan".to_string());
+    vec![check("save_groups", {
+        expect(
+            &format!("one character at a time, switched round: {characters:?}"),
+            characters
+                == vec![
+                    revan(&["Upper City", "Lower City", "Hideout"]),
+                    revan(&["Endar Spire"]),
+                    (rows(&["Old one"]), "Old Save Game".to_string()),
+                    revan(&["Upper City", "Lower City", "Hideout"]),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the bookmarked save's row alone shows a bookmark: {marks:?}"),
+                marks.iter().map(|(_, mark)| *mark).collect::<Vec<_>>() == [false, true, false],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a right click bookmarks, and takes a bookmark away: {marked:?} {unmarked:?}"
+                ),
+                marked == vec![Intent::BookmarkSave("a2".into(), true)]
+                    && unmarked == vec![Intent::BookmarkSave("a1".into(), false)],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a middle click renames in the save name box: {renaming:?} {renamed:?} \
+                     {after_rename:?}"
+                ),
+                renaming == ("save_rename", "Lower City".to_string())
+                    && renamed == vec![Intent::RenameSave("a1".into(), "Swoop race".into())]
+                    && after_rename == Some("load"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a Ctrl+click picks a save in select mode, a click another, and Cancel \
+                     leaves it: {by_ctrl:?} {by_click:?} {cancelled:?}"
+                ),
+                by_ctrl == ("Delete (1)".into(), "Cancel".into())
+                    && by_click == "Delete (2)"
+                    && cancelled == (Some("load"), "Delete".into(), "Back".into()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Ctrl+A passes the bookmarked save by: {all:?}"),
+                all == ("Delete (2)".into(), vec![true, false, true]),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "a click picks the bookmarked save, a second lets it go: {by_hand:?} {let_go:?}"
+                ),
+                by_hand == "Delete (3)" && let_go == "Delete (2)",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Delete asks, then deletes the saves picked: {asked:?} {deleted:?} {back_on:?}"
+                ),
+                asked == Some("save_delete")
+                    && deleted
+                        == vec![
+                            Intent::DeleteSave("a2".into()),
+                            Intent::DeleteSave("a0".into()),
+                        ]
+                    && back_on == Some("load"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Escape leaves select mode, then closes: {first_back:?} {second_back:?}"),
+                first_back == (Some("load"), "Back".into()) && second_back.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("in play, the character played: {in_play:?} {none_yet:?}"),
+                in_play == (rows(&["New save", "Endar Spire"]), "Revan".into())
+                    && none_yet == ((rows(&["New save"]), "Bastila".into()), true),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("hosting, no select mode: {hosting:?}"),
+                hosting == "Back",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("no buttons added, the list at its own place: {added:?} {list:?}"),
+                added == [false; 4] && list.is_some_and(|list| list.top == 83),
+            )
+        })
+        .map(|()| "characters, bookmarks, rename, select mode, delete".into())
+    })]
+}
+
+/// The picture a box of the top screen shows (`tab::image`), if it shows
+/// one: "" for an empty box.
+fn picture(stack: &Stack, vm: &ViewModel, tag: &str) -> Option<String> {
+    stack.state_of(tag, vm).and_then(|state| state.fill)
+}
+
+/// The save screens' hints for the mouse and the keys: while no pad plays,
+/// the Load screen's foot shows what a right click, a middle click, a
+/// Ctrl+click and Ctrl+A do, each only where it does something, each input
+/// as its icon (`icons::RIGHT_CLICK`), which the hint bar draws as it draws
+/// the pad's buttons; while a pad plays, the pad's hints stand there
+/// instead.
+pub(super) fn save_mouse_hints() -> Vec<Check> {
+    use crate::draw::TextureId;
+    use crate::icons::{CTRL_A, CTRL_CLICK, MIDDLE_CLICK, RIGHT_CLICK};
+    use crate::skin::Source;
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let vm = grouped_vm();
+    let named = |stack: &Stack, assets: &mut Fake, vm: &ViewModel| -> Vec<(String, String)> {
+        (stack.foot_hints(assets, vm).into_iter())
+            .map(|hint| {
+                let inputs = hint.inputs.join(" ");
+                let words = String::from_utf8_lossy(&hint.words).into_owned();
+                (inputs, words)
+            })
+            .collect()
+    };
+    let mut load = opened("load", &mut assets, &vm);
+    let first = named(&load, &mut assets, &vm);
+    // The bookmarked save under it.
+    load.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let marked = named(&load, &mut assets, &vm);
+    load.step(&mut assets, &vm, &keys(&[Key::SelectAll]));
+    let selecting = named(&load, &mut assets, &vm);
+    let mut damaged_vm = grouped_vm();
+    damaged_vm.saves[0].damaged = true;
+    let damaged_load = opened("load", &mut assets, &damaged_vm);
+    let damaged = named(&damaged_load, &mut assets, &damaged_vm);
+    let mut host = opened("host", &mut assets, &vm);
+    // Past the "New game" row onto the first save.
+    host.click_row("LB_GAMES", 1);
+    host.step(&mut assets, &vm, &keys(&[]));
+    let hosted = named(&host, &mut assets, &vm);
+    let pad = ViewModel {
+        pad_playing: true,
+        ..grouped_vm()
+    };
+    let padded = opened("load", &mut assets, &pad);
+    let pad_keys = (padded.foot_hints(&mut assets, &pad).into_iter())
+        .all(|hint| hint.inputs.is_empty() && !hint.buttons.is_empty());
+    // The bar draws each input's icon, as it draws a pad's button.
+    let mut fake = Fake::new();
+    let mut painter = crate::paint::Painter::new(&mut fake, crate::paint::Palette::k1());
+    let mut out = crate::draw::DrawList::default();
+    let icons = [RIGHT_CLICK, MIDDLE_CLICK, CTRL_CLICK, CTRL_A];
+    let bar: Vec<crate::paint::Hint> = (icons.iter())
+        .map(|input| crate::paint::Hint {
+            buttons: Vec::new(),
+            inputs: vec![input],
+            words: b"Words".to_vec(),
+        })
+        .collect();
+    painter.hint_bar(("xbox", None), &bar, (800.0, 600.0), 0.0, &mut out);
+    let drawn: Vec<&str> = (icons.iter().copied())
+        .filter(|icon| {
+            (fake.asked.iter()).any(|(source, name)| *source == Source::Campaign && name == icon)
+        })
+        .collect();
+    let images = out
+        .quads
+        .iter()
+        .filter(|quad| quad.texture != TextureId::WHITE)
+        .count();
+    let pair = |keys: &str, words: &str| (keys.to_string(), words.to_string());
+    vec![check(
+        "save_mouse_hints",
+        expect(
+            &format!("a save chosen, all four: {first:?}"),
+            first
+                == [
+                    pair(RIGHT_CLICK, "Bookmark"),
+                    pair(MIDDLE_CLICK, "Rename"),
+                    pair(CTRL_CLICK, "Select Saves"),
+                    pair(CTRL_A, "Select All"),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a bookmarked save: {marked:?}"),
+                marked.first() == Some(&pair(RIGHT_CLICK, "Remove Bookmark")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("in select mode, no rename or Ctrl+click: {selecting:?}"),
+                selecting
+                    == [
+                        pair(RIGHT_CLICK, "Remove Bookmark"),
+                        pair(CTRL_A, "Select All"),
+                    ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a damaged save drops Rename: {damaged:?}"),
+                damaged
+                    == [
+                        pair(RIGHT_CLICK, "Bookmark"),
+                        pair(CTRL_CLICK, "Select Saves"),
+                        pair(CTRL_A, "Select All"),
+                    ],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the host screen drops both Ctrl hints: {hosted:?}"),
+                hosted == [pair(RIGHT_CLICK, "Bookmark"), pair(MIDDLE_CLICK, "Rename")],
+            )
+        })
+        .and_then(|()| expect("while a pad plays, the pad's hints", pad_keys))
+        .and_then(|()| {
+            expect(
+                &format!("the bar draws each input's icon: {drawn:?}, {images} pictures"),
+                drawn == icons && images == icons.len(),
+            )
+        })
+        .map(|()| {
+            "the save screens show icons for what the mouse and the keys do while no pad plays"
+                .into()
+        }),
+    )]
+}
+
+/// The hint bar's words take the colour a layout writes its buttons' words
+/// in (`screen::hint_tint`), passing over a button lit in the highlight
+/// colour, so the journal's hints are in the interface's own colour, as
+/// every other screen's are, and not in the pale highlight (yellow in
+/// KOTOR 1) its first button is written in.
+pub(super) fn hint_colour() -> Vec<Check> {
+    let stock = crate::tokens::UiTokens::embedded();
+    let coloured = |tag: &str, color: [f32; 3]| {
+        let mut control = button(tag, [20, 20, 100, 20], b"Words");
+        if let Some(text) = control.text.as_mut() {
+            text.color = Some(color);
+        }
+        control
+    };
+    let tint = |controls: Vec<Control>| crate::screen::hint_tint(&root(800, 600, controls));
+    let (base, hilight) = (stock.tsl_layout.base, stock.tsl_layout.hilight);
+    let lit_first = tint(vec![
+        coloured("BTN_LIT", hilight),
+        coloured("BTN_EXIT", base),
+    ]);
+    let engine_lit = tint(vec![
+        coloured("BTN_LIT", stock.tsl_engine.hilight),
+        coloured("BTN_EXIT", base),
+    ]);
+    let k1_lit = tint(vec![
+        coloured("BTN_LIT", stock.k1.hilight),
+        coloured("BTN_EXIT", stock.k1.base),
+    ]);
+    let all_lit = tint(vec![coloured("BTN_LIT", hilight)]);
+    let plain = tint(vec![
+        coloured("BTN_EXIT", base),
+        coloured("BTN_LIT", hilight),
+    ]);
+    vec![check(
+        "hint_colour",
+        expect(
+            &format!("a lit button first, the next one's colour: {lit_first:?}"),
+            lit_first == Some(base) && engine_lit == Some(base),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("KOTOR 1's yellow passed over too: {k1_lit:?}"),
+                k1_lit == Some(stock.k1.base),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("only lit buttons, the palette's base: {all_lit:?}"),
+                all_lit.is_none(),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the first button's colour as before: {plain:?}"),
+                plain == Some(base),
+            )
+        })
+        .map(|()| "hints in the interface's colour, never the highlight".into()),
+    )]
+}
+
+/// The save screens' party boxes and bumpers (`screens::save_groups`):
+/// - the three boxes under the save's picture show the portraits of the
+///   save's party, the leader's in `LBL_PM1`, and a box with no member
+///   stays empty and is not hidden;
+/// - for a new save, the Save screen's boxes show the party playing now;
+/// - the pad's bumpers show the next and the previous character's saves,
+///   with a click, and the pad's hints name them;
+/// - the main menu's screen for a game alone is titled Single Player.
+pub(super) fn save_party() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    let mut vm = grouped_vm();
+    vm.saves[0].party = vec!["po_pmhc01".into(), "po_pcarth".into()];
+    vm.saves[0].played = Some(6180);
+    vm.saves[0].when = "13:41:07 - 20, 08, 2024".into();
+    vm.saves[0].area = "Peragus - Administration Level".into();
+    vm.saves[2].when = "21:46:51 - 05, 10, 2024".into();
+    vm.pad_playing = true;
+    let mut load = opened("load", &mut assets, &vm);
+    let boxes = ["LBL_PM1", "LBL_PM2", "LBL_PM3"].map(|tag| picture(&load, &vm, tag));
+    let rows = games(&load, &vm);
+    let panel =
+        ["LBL_PLANETNAME", "LBL_AREANAME", "LBL_TIMEPLAYED"].map(|tag| words(&load, &vm, tag));
+    // The save under it, made before saves kept their time played.
+    load.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let old_time = words(&load, &vm, "LBL_TIMEPLAYED");
+    let shown = !["LBL_PM1", "LBL_PM2", "LBL_PM3"]
+        .iter()
+        .any(|tag| hidden_on(&load, &vm, tag));
+    let hints: Vec<(String, String)> = load
+        .hints(&mut assets, &vm)
+        .into_iter()
+        .map(|hint| {
+            (
+                hint.buttons.join("+"),
+                String::from_utf8_lossy(&hint.words).into_owned(),
+            )
+        })
+        .collect();
+    let first = games(&load, &vm);
+    let clicked = load
+        .step(&mut assets, &vm, &keys(&[Key::NextTab]))
+        .sounds
+        .contains(&crate::intent::GuiSound::Clicked);
+    let next = games(&load, &vm);
+    let switched_cursor = load.cursor_shown("LB_GAMES");
+    load.step(&mut assets, &vm, &keys(&[Key::PrevTab]));
+    let back = games(&load, &vm);
+    // A new save: the party playing now.
+    let mut playing = grouped_vm();
+    playing.here = Some(crate::vm::SaveView {
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        ..crate::vm::SaveView::default()
+    });
+    playing.party = vec![crate::vm::MemberView {
+        portrait: Some("po_pmhc01".into()),
+        ..crate::vm::MemberView::default()
+    }];
+    let save = opened("save", &mut assets, &playing);
+    let now = picture(&save, &playing, "LBL_PM1");
+    let solo = opened("solo", &mut assets, &ViewModel::default());
+    let title = words(&solo, &ViewModel::default(), "LBL_PANELNAME");
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    vec![check(
+        "save_party",
+        expect(
+            &format!("the save's party in the boxes, the third empty: {boxes:?}, shown {shown}"),
+            boxes
+                == [
+                    Some("po_pmhc01".to_string()),
+                    Some("po_pcarth".to_string()),
+                    Some(String::new()),
+                ]
+                && shown,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a new save shows the party now: {now:?}"),
+                now.as_deref() == Some("po_pmhc01"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the time and day under each save's name: {rows:?}"),
+                rows.first().map(String::as_str) == Some("Upper City\n13:41:07 - 20, 08, 2024")
+                    && rows.get(1).map(String::as_str)
+                        == Some("Lower City\n21:46:51 - 05, 10, 2024"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the planet, the area and the time played, or an old save's day: \
+                     {panel:?} {old_time:?}"
+                ),
+                panel == ["Peragus", "Administration Level", "Time: 1H 43M"]
+                    && old_time == "21:46:51 - 05, 10, 2024",
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "RB shows the next character, LB the one before, and resets list cursor: \
+                     {first:?} {next:?} {back:?}, clicked {clicked}, cursor {switched_cursor:?}"
+                ),
+                first != next
+                    && !next.is_empty()
+                    && back == first
+                    && clicked
+                    && switched_cursor == Some(0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the bumpers' hint: {hints:?}"),
+                hints.contains(&pair("LeftTrigger+RightTrigger", "Switch Characters")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the solo screen's title: {title:?}"),
+                title == "Single Player",
+            )
+        })
+        .map(|()| "the party's portraits, the bumpers and the title".into()),
+    )]
+}
+
+/// The save screens with a pad (`screens::save_groups`):
+/// - the row of buttons is left out, and the list keeps its whole height;
+/// - the row the pad's cursor is on shows as focused while the list has
+///   the focus;
+/// - X bookmarks the save pointed at and never loads it;
+/// - Y turns select mode on, A then picks the save the cursor is on, the
+///   next Y picks every save that is not bookmarked, and B leaves select
+///   mode without closing the screen;
+/// - the pad's hints name X, Y and the View button by what they do, and
+///   with the focus on a button under the list no two hints say the same;
+/// - the View button opens the rename box with the pad's keyboard under
+///   it: A types the focused key, X takes away a letter, Y types a space,
+///   and Menu renames the save;
+/// - the list stays as it is when the mouse takes over from the pad.
+pub(super) fn save_groups_pad() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    assets.layouts.insert("confirm", confirm_box());
+    assets.layouts.insert("savename", savename());
+    let pad = ViewModel {
+        pad_playing: true,
+        ..grouped_vm()
+    };
+    let mut load = opened("load", &mut assets, &pad);
+    let no_row = load.extent_of("BTN_BOOKMARK").is_none()
+        && load
+            .extent_of("LB_GAMES")
+            .is_some_and(|list| list.top == 83);
+    // The list has the focus as the screen opens: the pad moves its cursor
+    // down a row and back.
+    load.step(&mut assets, &pad, &keys(&[Key::Down]));
+    load.step(&mut assets, &pad, &keys(&[Key::Up]));
+    let cursor = load.cursor_shown("LB_GAMES");
+    let only = |intents: Vec<Intent>| -> Vec<Intent> {
+        intents
+            .into_iter()
+            .filter(|intent| !matches!(intent, Intent::Sound(_)))
+            .collect()
+    };
+    let x = only(load.step(&mut assets, &pad, &keys(&[Key::Primary])).intents);
+    let hint_words = |stack: &Stack, assets: &mut Fake| {
+        stack
+            .hints(assets, &pad)
+            .into_iter()
+            .map(|hint| {
+                (
+                    hint.buttons.join("+"),
+                    String::from_utf8_lossy(&hint.words).into_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let hints = hint_words(&load, &mut assets);
+    // The focus moved down to a button under the list: no two hints say
+    // the same, so A's Select and Y's Select Saves stand apart.
+    let mut below = opened("load", &mut assets, &pad);
+    for _ in 0..6 {
+        if below.focused().is_some_and(|tag| tag.starts_with("BTN_")) {
+            break;
+        }
+        below.step(&mut assets, &pad, &keys(&[Key::Down]));
+    }
+    let on_button = below.focused().map(str::to_string);
+    let button_hints = hint_words(&below, &mut assets);
+    let distinct = {
+        let mut said: Vec<&str> = button_hints
+            .iter()
+            .map(|(_, words)| words.as_str())
+            .collect();
+        let all = said.len();
+        said.sort_unstable();
+        said.dedup();
+        said.len() == all
+    };
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    load.step(&mut assets, &pad, &keys(&[Key::Activate]));
+    let picked_one = words(&load, &pad, "BTN_DELETE");
+    let select_hints = hint_words(&load, &mut assets);
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    let picked_all = words(&load, &pad, "BTN_DELETE");
+    load.step(&mut assets, &pad, &keys(&[Key::Back]));
+    let left = (
+        load.top().map(|screen| screen.0),
+        words(&load, &pad, "BTN_DELETE"),
+    );
+    // Rewinding the screen (for example after bulk delete) leaves select mode.
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    load.rewind("load");
+    let rewound_delete = words(&load, &pad, "BTN_DELETE");
+    // The View button: the rename box with the keyboard; Done disables when empty.
+    load.step(&mut assets, &pad, &keys(&[Key::Third]));
+    let opened_keys = (
+        load.top().map(|screen| screen.0),
+        load.extent_of("BTN_KEY10").is_some(),
+    );
+    let done_enabled = load
+        .state_of(crate::keyboard::DONE, &pad)
+        .is_some_and(|state| !state.disabled);
+    load.step(&mut assets, &pad, &keys(&[Key::Activate]));
+    let keyboard = (opened_keys, load.focused().map(str::to_string));
+    let typed_q = named(&mut load).1;
+    load.step(&mut assets, &pad, &keys(&[Key::Primary]));
+    load.step(&mut assets, &pad, &keys(&[Key::Second]));
+    let spaced = named(&mut load).1;
+    // Empty the box to check Done disables, then restore the name and accept.
+    load.step(&mut assets, &pad, &keys(&[Key::Backspace; 40]));
+    let done_disabled_empty = load
+        .state_of(crate::keyboard::DONE, &pad)
+        .is_some_and(|state| state.disabled);
+    load.step(&mut assets, &pad, &typed("Upper City "));
+    let renamed: Vec<Intent> = load
+        .step(&mut assets, &pad, &keys(&[Key::Accept]))
+        .intents
+        .into_iter()
+        .filter(|intent| matches!(intent, Intent::RenameSave(..)))
+        .collect();
+    // The mouse takes over: the list stays as it is, with no buttons added.
+    let mouse = grouped_vm();
+    let mut back = opened("load", &mut assets, &pad);
+    back.step(&mut assets, &mouse, &keys(&[]));
+    back.step(&mut assets, &mouse, &keys(&[]));
+    let same = back.extent_of("BTN_BOOKMARK").is_none()
+        && back
+            .extent_of("LB_GAMES")
+            .is_some_and(|list| list.top == 83);
+    let pair = |buttons: &str, words: &str| (buttons.to_string(), words.to_string());
+    vec![check("save_groups_pad", {
+        expect(
+            &format!("no row of buttons, the list whole: {no_row}"),
+            no_row,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the cursor's row shown: {cursor:?}"),
+                cursor == Some(0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("X bookmarks, and loads nothing: {x:?}"),
+                x == vec![Intent::BookmarkSave("a2".into(), true)],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the hints: {hints:?}"),
+                [
+                    pair("West", "Bookmark"),
+                    pair("North", "Select Saves"),
+                    pair("Select", "Rename"),
+                ]
+                .iter()
+                .all(|hint| hints.contains(hint)),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "on a button ({on_button:?}), no two hints say the same: {button_hints:?}"
+                ),
+                on_button
+                    .as_deref()
+                    .is_some_and(|tag| tag.starts_with("BTN_"))
+                    && distinct
+                    && button_hints.contains(&pair("North", "Select Saves")),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "Y, then A picks, Y picks the rest, B leaves: {picked_one:?} \
+                     {select_hints:?} {picked_all:?} {left:?}"
+                ),
+                picked_one == "Delete (1)"
+                    && select_hints.contains(&pair("North", "Select All"))
+                    && select_hints.contains(&pair("East", "Cancel"))
+                    && picked_all == "Delete (2)"
+                    && left == (Some("load"), "Delete".into()),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the View button opens the keyboard, which types: {keyboard:?} \
+                     {typed_q:?} {spaced:?} {renamed:?}, done {done_enabled}/{done_disabled_empty}, \
+                     rewound {rewound_delete:?}"
+                ),
+                keyboard == ((Some("save_rename"), true), Some("BTN_KEY10".into()))
+                    && typed_q == "Upper Cityq"
+                    && spaced == "Upper City "
+                    && renamed == vec![Intent::RenameSave("a2".into(), "Upper City".into())]
+                    && done_enabled
+                    && done_disabled_empty
+                    && rewound_delete == "Delete",
+            )
+        })
+        .and_then(|()| expect(&format!("the mouse leaves the list as it is: {same}"), same))
+        .map(|()| "no row, X, Y, A, B, View, the keyboard".into())
+    })]
+}
+
 /// A save made after a console command changed the game says "Cheats used"
 /// on the Load Game, Save Game and Solo screens, and no other save does.
 pub(super) fn save_cheats() -> Vec<Check> {
@@ -622,7 +1519,15 @@ pub(super) fn save_cheats() -> Vec<Check> {
         stack.step(&mut assets, &vm, &keys(moves));
         [first, shown(&stack)]
     };
-    let used = Some(Some(crate::strings::bytes(crate::strings::CHEATS_USED)));
+    // A save from before saves kept their time played shows when it was
+    // saved, and "Cheats used" after it when cheats were used. A new save
+    // and a new game show nothing there.
+    let when = "2026-10-02 18:25 UTC";
+    let used = Some(Some(crate::strings::bytes(&format!(
+        "{when}, {}",
+        crate::strings::CHEATS_USED
+    ))));
+    let plain = Some(Some(crate::strings::bytes(when)));
     // Saving and on the Solo screen, the list's first row is a new save or
     // a new game.
     let down = [Key::Down];
@@ -632,7 +1537,7 @@ pub(super) fn save_cheats() -> Vec<Check> {
         told("solo", &[Key::Up, Key::Down]),
     ];
     let want = [
-        [used.clone(), Some(None)],
+        [used.clone(), plain],
         [Some(None), used.clone()],
         [Some(None), used],
     ];
@@ -646,8 +1551,26 @@ pub(super) fn save_cheats() -> Vec<Check> {
     )]
 }
 
-/// A save is chosen as the cursor comes to it, so a pad's A on it loads,
-/// as X (a double click) does.
+/// The bumpers switch the menu bar's tabs with the click that a press on
+/// the bar's tab makes (`screens::tabs::key`).
+pub(super) fn bar_bumper_click() -> Vec<Check> {
+    let mut out = Vec::new();
+    let taken = crate::screens::tabs::key(Key::NextTab, "inventory", &mut out);
+    vec![check(
+        "bar_bumper_click",
+        expect(
+            &format!("a click, then the next tab: {out:?}"),
+            taken
+                && out.first() == Some(&Intent::Sound(crate::intent::GuiSound::Clicked))
+                && matches!(out.get(1), Some(Intent::Swap(_))),
+        )
+        .map(|()| format!("{out:?}")),
+    )]
+}
+
+/// A save is chosen as the cursor comes to it, so a pad's A on it loads.
+/// The pad's X bookmarks the save, and never loads it
+/// (`screens::save_groups`).
 pub(super) fn pad_saves() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());
@@ -659,12 +1582,20 @@ pub(super) fn pad_saves() -> Vec<Check> {
     let mut by_x = opened("load", &mut assets, &vm);
     by_x.press("LB_GAMES");
     by_x.step(&mut assets, &vm, &keys(&[]));
-    let x = by_x.step(&mut assets, &vm, &keys(&[Key::Primary])).intents;
+    let x: Vec<Intent> = (by_x.step(&mut assets, &vm, &keys(&[Key::Primary])).intents)
+        .into_iter()
+        .filter(|intent| !matches!(intent, Intent::Sound(_)))
+        .collect();
+    let loaded = vec![Intent::Session(SessionIntent::Solo {
+        save: Some("quick".into()),
+        character: None,
+        campaign: None,
+    })];
     vec![check(
         "pad_saves",
         expect(
-            &format!("A loads as X does: {a:?} / {x:?}"),
-            !a.is_empty() && a == x,
+            &format!("A loads, X bookmarks: {a:?} / {x:?}"),
+            a == loaded && x == vec![Intent::BookmarkSave("quick".into(), true)],
         )
         .map(|()| format!("{a:?}")),
     )]
@@ -738,7 +1669,11 @@ pub(super) fn saves() -> Vec<Check> {
     vec![check("save_load", {
         expect(
             &format!("a new save, then the saves, a copy marked: {rows:?}"),
-            rows == ["New save", "Quick save", "First steps (from Ana)"],
+            rows == [
+                "New save",
+                "Quick save\n2026-10-02 18:25 UTC",
+                "First steps (from Ana)\n2026-10-02 18:25 UTC",
+            ],
         )
         .and_then(|()| {
             let name = |name: &str| ("save_name", name.to_string());
@@ -786,7 +1721,12 @@ pub(super) fn saves() -> Vec<Check> {
         .and_then(|()| {
             expect(
                 &format!("loading lists the saves and loads one: {load_rows:?} {loaded:?}"),
-                load_rows == ["Quick save", "First steps (from Ana)"] && loaded == load("quick"),
+                load_rows
+                    == [
+                        "Quick save\n2026-10-02 18:25 UTC",
+                        "First steps (from Ana)\n2026-10-02 18:25 UTC",
+                    ]
+                    && loaded == load("quick"),
             )
         })
         .and_then(|()| expect("with no saves, nothing to load", nothing))
@@ -1025,7 +1965,8 @@ pub(super) fn pad_on_pages() -> Vec<Check> {
     };
     let mut menu = opened("options_in_game", &mut assets, &party);
     let mut walked = Vec::new();
-    for key in [Key::Up, Key::Down, Key::Down] {
+    // From Save Game, where the page opens.
+    for key in [Key::Down, Key::Down, Key::Up] {
         menu.step(&mut assets, &party, &keys(&[key]));
         walked.push(menu.focused().map(str::to_string));
     }
@@ -1037,12 +1978,21 @@ pub(super) fn pad_on_pages() -> Vec<Check> {
     let none = lone
         .step(&mut assets, &alone, &keys(&[Key::Second]))
         .intents;
+    // Where the game may not be saved (nowhere to save from), the page
+    // opens on the next of its first choices: Gameplay.
+    let lone_focus = lone.focused().map(str::to_string);
     let tags = |tags: [&str; 3]| tags.map(|tag| Some(tag.to_string())).to_vec();
     vec![check("pad_on_pages", {
         expect(
-            &format!("Up and Down follow the page's own links: {walked:?}"),
-            walked == tags(["BTN_SAVEGAME", "BTN_GAMEPLAY", "BTN_AUTOPAUSE"]),
+            &format!("opens on Save Game, else Gameplay: {lone_focus:?}"),
+            lone_focus.as_deref() == Some("BTN_GAMEPLAY"),
         )
+        .and_then(|()| {
+            expect(
+                &format!("Up and Down follow the page's own links: {walked:?}"),
+                walked == tags(["BTN_GAMEPLAY", "BTN_AUTOPAUSE", "BTN_GAMEPLAY"]),
+            )
+        })
         .and_then(|()| {
             expect(
                 &format!("Y shows the next member, round to the first: {next:?}"),
@@ -1573,6 +2523,68 @@ pub(super) fn key_rebinding() -> Vec<Check> {
     })]
 }
 
+/// Backspace or Delete on an action's entry takes its binding away: Lock-On
+/// is left with no key, so it is never pressed, and the page shows it
+/// unbound.
+pub(super) fn key_unbind() -> Vec<Check> {
+    use crate::vm::KeyRow;
+    let mut assets = Fake::new();
+    keymap_layouts(&mut assets);
+    let vm = ViewModel {
+        keys: vec![KeyRow {
+            action: "lock_on".into(),
+            label: "Lock-On".into(),
+            key: "MouseMiddle".into(),
+            movement: false,
+            shares: Vec::new(),
+        }],
+        ..ViewModel::default()
+    };
+    let raw = |names: &[&str]| UiInput {
+        raw: names.iter().map(|name| name.to_string()).collect(),
+        ..keys(&[])
+    };
+    let mut page = opened("options_keymap", &mut assets, &vm);
+    press(&mut page, &mut assets, &vm, "BTN_Filter_Game");
+    press(&mut page, &mut assets, &vm, "LST_EventList");
+    let open = page.top().map(|id| id.0) == Some("key_entry");
+    let backspace = page.step(&mut assets, &vm, &raw(&["Backspace"])).intents;
+    let closed = page.top().map(|id| id.0) == Some("options_keymap");
+    page.step(&mut assets, &vm, &keys(&[Key::Activate]));
+    let delete = page.step(&mut assets, &vm, &raw(&["Delete"])).intents;
+    let unbound = ViewModel {
+        keys: vec![KeyRow {
+            key: String::new(),
+            ..vm.keys[0].clone()
+        }],
+        ..ViewModel::default()
+    };
+    let shown = page
+        .state_of("LST_EventList", &unbound)
+        .and_then(|state| state.list?.rows.pop()?.value)
+        .map(|value| String::from_utf8_lossy(&value).into_owned());
+    let wanted = vec![Intent::Setting("key.lock_on".into(), "none".into())];
+    vec![check("key_unbind", {
+        expect(
+            &format!("Backspace on the entry: open {open}, {backspace:?}, closed {closed}"),
+            open && backspace == wanted && closed,
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Delete on the entry: {delete:?}"),
+                delete == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("an unbound action shows as such: {shown:?}"),
+                shown.as_deref() == Some(crate::strings::UNBOUND),
+            )
+        })
+        .map(|()| "Backspace or Delete leaves Lock-On with no key".into())
+    })]
+}
+
 /// Chords on the keyboard's entry. Shift held while Right mouse is pressed
 /// binds Shift + Right mouse, whether the two come in one frame or two.
 /// Left Ctrl pressed and let go alone binds Left Ctrl. The page names a
@@ -1985,14 +2997,17 @@ pub(super) fn options() -> Vec<Check> {
                 .iter()
                 .any(|quad| quad.texture != crate::draw::TextureId::WHITE)
         });
-    let mut gameplay = opened("options_gameplay", &mut assets, &vm);
-    let greyed = gameplay
+    let gameplay = opened("options_gameplay", &mut assets, &vm);
+    let combat_enabled = gameplay
         .state_of("CB_LEVELUP", &vm)
-        .is_some_and(|state| state.disabled);
-    let inverted = press(&mut gameplay, &mut assets, &vm, "CB_INVERTCAM");
+        .is_some_and(|state| !state.disabled);
+    // The mouse's Invert look is on the Mouse Settings page.
+    let mut mouse_page = opened("options_mouse", &mut assets, &vm);
+    let inverted = press(&mut mouse_page, &mut assets, &vm, "CB_REVBUTTONS");
     // The gameplay page opens the controller's page from its difficulty
-    // button and the sabers' from its reverse box.
-    let opens = ["BTN_DIFFICULTY", "CB_REVERSE"].map(|tag| {
+    // button, the sabers' from its reverse box, and the combat mode page
+    // from its level-up box.
+    let opens = ["BTN_DIFFICULTY", "CB_REVERSE", "CB_LEVELUP"].map(|tag| {
         let mut page = opened("options_gameplay", &mut assets, &vm);
         press(&mut page, &mut assets, &vm, tag);
         page.top().map(|screen| screen.0)
@@ -2023,7 +3038,7 @@ pub(super) fn options() -> Vec<Check> {
             slid == vec![Intent::Setting("mouse.sensitivity".into(), "0.55".into())],
         )
         .and_then(|()| expect("the slider's thumb drawn", thumb_drawn))
-        .and_then(|()| expect("the level-up box stays greyed", greyed))
+        .and_then(|()| expect("the combat mode box is enabled", combat_enabled))
         .and_then(|()| {
             expect(
                 &format!("the camera inverted: {inverted:?}"),
@@ -2032,8 +3047,8 @@ pub(super) fn options() -> Vec<Check> {
         })
         .and_then(|()| {
             expect(
-                &format!("the controller's and sabers' pages open: {opens:?}"),
-                opens == [Some("options_controller"), Some("options_sabers")],
+                &format!("the controller's, sabers' and combat mode pages open: {opens:?}"),
+                opens == [Some("options_controller"), Some("options_sabers"), Some("options_combat")],
             )
         })
         .and_then(|()| expect("a row opens the key entry", entry_open))
@@ -3942,6 +4957,187 @@ pub(super) fn graphics_words_shown() -> Vec<Check> {
     )]
 }
 
+/// The rows of an item list made seven ninths as tall as the layout gives
+/// them (`screens::fit_item_rows`). The
+/// list may stand inside another control. A KOTOR 1 item row (`ProtoItem`)
+/// keeps its height, and so does a list that is not named.
+pub(super) fn item_rows_shorter() -> Vec<Check> {
+    let row = |kind: Kind| {
+        Box::new(Control {
+            kind,
+            ..button("PROTOITEM", [0, 0, 200, 64], b"")
+        })
+    };
+    let list = |tag: &str, kind: Kind| Control {
+        kind: Kind::ListBox,
+        proto: Some(row(kind)),
+        ..button(tag, [0, 0, 200, 300], b"")
+    };
+    let mut panel = button("PANEL", [0, 0, 640, 480], b"");
+    panel.children.push(list("LB_ITEMS", Kind::Button));
+    let mut layout = root(
+        640,
+        480,
+        vec![
+            panel,
+            list("LB_INVITEMS", Kind::ProtoItem),
+            list("LB_OTHER", Kind::Button),
+        ],
+    );
+    crate::screens::fit_item_rows(&mut layout, &["LB_ITEMS", "LB_INVITEMS"]);
+    let height = |tag: &str| {
+        layout
+            .find(tag)
+            .and_then(|list| list.proto.as_deref())
+            .map(|proto| proto.extent.height)
+    };
+    let heights = (
+        height("LB_ITEMS"),
+        height("LB_INVITEMS"),
+        height("LB_OTHER"),
+    );
+    vec![check("item_rows_shorter", {
+        expect(
+            &format!("rows of the item list, a KOTOR 1 item list and another list: {heights:?}"),
+            heights == (Some(50), Some(64), Some(64)),
+        )
+        .map(|()| "item rows 64 tall made 50 tall, seven ninths".into())
+    })]
+}
+
+/// The saves' screenshots (`assets::SHOT_PREFIX`):
+/// - a save's screenshot is read from `screen.png` in its folder, and a
+///   name that reaches out of the saves' folder reads nothing;
+/// - a picture the game gives is drawn as it is, and a new one lets go of
+///   the one before;
+/// - the save screens' screenshots are let go once none is open, and the
+///   picture the game gave stays;
+/// - the save screens show a save's screenshot, else its area's loading
+///   picture, and the Save screen's new save shows the picture taken as the
+///   screens opened.
+pub(super) fn save_shots() -> Vec<Check> {
+    use crate::assets::{GuiAssets, PICTURE_PREFIX, SHOT_FILE, SHOT_PREFIX};
+    use crate::draw::Textures;
+    use crate::skin::Source;
+    let root = std::env::temp_dir().join(format!("kjk-save-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let read = (|| -> Result<String, String> {
+        std::fs::create_dir_all(root.join("override")).map_err(|e| e.to_string())?;
+        let mut key = vec![0u8; 64];
+        key[..8].copy_from_slice(b"KEY V1  ");
+        key[16..20].copy_from_slice(&64u32.to_le_bytes());
+        key[20..24].copy_from_slice(&64u32.to_le_bytes());
+        std::fs::write(root.join("chitin.key"), &key).map_err(|e| e.to_string())?;
+        let saves = root.join("saves");
+        std::fs::create_dir_all(saves.join("0001")).map_err(|e| e.to_string())?;
+        let png = image::RgbaImage::from_pixel(4, 2, image::Rgba([200, 100, 50, 255]));
+        png.save_with_format(saves.join("0001").join(SHOT_FILE), image::ImageFormat::Png)
+            .map_err(|e| e.to_string())?;
+        let install = vfs::Install {
+            game: vfs::Game::Kotor2,
+            root: root.clone(),
+            data_root: root.clone(),
+            source: vfs::Source::GogDefault,
+            store: vfs::Store::Unknown,
+            markers: Vec::new(),
+            workshop: false,
+            ja_mod: None,
+        };
+        let index =
+            std::sync::Arc::new(vfs::DirIndex::of_install(&install).map_err(|e| e.to_string())?);
+        let base = vfs::resolver::Resolver::base(
+            vfs::Game::Kotor2,
+            &index,
+            vfs::resolver::TextureQuality::High,
+        )
+        .map_err(|e| e.to_string())?;
+        let mut assets = GuiAssets::with(vfs::Game::Kotor2, index, base);
+        assets.set_shots_folder(Some(saves.clone()));
+        let shot = assets
+            .texture(Source::Campaign, &format!("{SHOT_PREFIX}0001/77"))
+            .ok_or("no screenshot for save 0001")?;
+        let size = assets
+            .pixels(shot)
+            .map(|pixels| (pixels.width, pixels.height));
+        let outside = assets
+            .texture(Source::Campaign, &format!("{SHOT_PREFIX}../0001/77"))
+            .is_some()
+            || assets
+                .texture(Source::Campaign, &format!("{SHOT_PREFIX}C:0001/77"))
+                .is_some();
+        assets.put_picture(format!("{PICTURE_PREFIX}1"), 2, 1, vec![9; 8]);
+        let first = assets
+            .texture(Source::Campaign, &format!("{PICTURE_PREFIX}1"))
+            .ok_or("no picture 1")?;
+        assets.put_picture(format!("{PICTURE_PREFIX}2"), 2, 1, vec![7; 8]);
+        let second = assets
+            .texture(Source::Campaign, &format!("{PICTURE_PREFIX}2"))
+            .ok_or("no picture 2")?;
+        let replaced = (
+            assets.pixels(first).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        assets.release_shots();
+        let released = (
+            assets.pixels(shot).is_some(),
+            assets.pixels(second).is_some(),
+        );
+        expect(
+            &format!("the save's screenshot read from its folder: {size:?}"),
+            size == Some((4, 2)),
+        )?;
+        expect(
+            &format!("a name out of the saves' folder reads nothing: {outside}"),
+            !outside,
+        )?;
+        expect(
+            &format!("a new picture lets go of the one before: {replaced:?}"),
+            replaced == (false, true),
+        )?;
+        expect(
+            &format!("the saves' screenshots let go, the picture kept: {released:?}"),
+            released == (false, true),
+        )?;
+        Ok("read, given, let go".into())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    // The screens' pictures.
+    let mut fake = Fake::new();
+    fake.layouts.insert("saveload", saveload());
+    let mut vm = grouped_vm();
+    vm.saves[0].shot = Some(format!("{SHOT_PREFIX}a2/77"));
+    let mut load = opened("load", &mut fake, &vm);
+    let shot = picture(&load, &vm, "LBL_SCREENSHOT");
+    load.step(&mut fake, &vm, &keys(&[Key::Down]));
+    let older = picture(&load, &vm, "LBL_SCREENSHOT");
+    let mut playing = grouped_vm();
+    playing.here = Some(crate::vm::SaveView {
+        area: "Taris".into(),
+        module: "tar_m02aa".into(),
+        ..crate::vm::SaveView::default()
+    });
+    playing.shot_now = Some(format!("{PICTURE_PREFIX}3"));
+    let save = opened("save", &mut fake, &playing);
+    let now = picture(&save, &playing, "LBL_SCREENSHOT");
+    playing.shot_now = None;
+    let save = opened("save", &mut fake, &playing);
+    let none_yet = picture(&save, &playing, "LBL_SCREENSHOT");
+    let shown = expect(
+        &format!(
+            "a save's screenshot, an older save's loading picture, the picture now, \
+             or the loading picture: {shot:?} {older:?} {now:?} {none_yet:?}"
+        ),
+        shot.as_deref() == Some("kjkshot/a2/77")
+            && older.as_deref() == Some("load_tar_m02aa")
+            && now.as_deref() == Some("kjkshot/now/3")
+            && none_yet.as_deref() == Some("load_tar_m02aa"),
+    );
+    vec![check(
+        "save_shots",
+        read.and_then(|read| shown.map(|()| format!("{read}, and shown"))),
+    )]
+}
+
 /// The datapad keeps one body, made for the window's height. A body for
 /// another height lets go of the one before, and the options pages closing
 /// let go of the last.
@@ -4242,6 +5438,256 @@ pub(super) fn interface_options() -> Vec<Check> {
     })]
 }
 
+/// kjk's Reticle Settings page: the camera page's Reticle Settings button
+/// opens it. It is a list on the Feedback page's layout under its own title.
+/// Its twelve rows are Interaction Stepping, the interaction reticle and its
+/// style on non-enemies, the reticle, its style and the lock-on style on
+/// enemies, then whether the
+/// crosshair shows with the weapons away, a melee weapon, a
+/// blaster, a blaster aimed down its sights, a Force power and a grenade, and
+/// whether first person shows the crosshair whatever is in hand.
+/// With nothing set, Interaction Stepping, the non-enemies reticle, both rows of the games' look, the two blaster rows and the grenade's are ticked and the others not (`draw::RETICLES`), and the
+/// game reads them so (`draw::reticle_on`). Activating each row turns its
+/// setting the other way, and Default puts the page back.
+pub(super) fn reticle_options() -> Vec<Check> {
+    use crate::draw::{
+        ENEMY_RETICLE, ENEMY_RETICLE_STYLE, INTERACT_RETICLE, INTERACT_RETICLE_STYLE,
+        INTERACTION_STEPPING, LOCK_RETICLE_STYLE, RETICLE_AWAY, RETICLE_BLASTER,
+        RETICLE_BLASTER_ADS, RETICLE_FIRST_PERSON, RETICLE_FORCE, RETICLE_GRENADE, RETICLE_MELEE,
+        RETICLES, interact_reticle, interaction_stepping, kjk_option, reticle_on, vanilla_reticle,
+    };
+    let mut assets = Fake::new();
+    assets.layouts.insert("optfeedback", option_list_layout());
+    let vm = settings_vm(&[]);
+    let mut page = opened("options_reticle", &mut assets, &vm);
+    let title = page
+        .text_of("LBL_TITLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    let shown: Vec<_> = option_rows(&page, &vm)
+        .iter()
+        .map(|row| (String::from_utf8_lossy(&row.text).into_owned(), row.checked))
+        .collect();
+    let rows = [
+        (crate::strings::INTERACTION_STEPPING, true),
+        (crate::strings::INTERACT_RETICLE, true),
+        (crate::strings::INTERACT_RETICLE_STYLE, false),
+        (crate::strings::ENEMY_RETICLE, false),
+        (crate::strings::ENEMY_RETICLE_STYLE, false),
+        (crate::strings::LOCK_RETICLE_STYLE, false),
+        (crate::strings::RETICLE_AWAY, false),
+        (crate::strings::RETICLE_MELEE, false),
+        (crate::strings::RETICLE_BLASTER, true),
+        (crate::strings::RETICLE_BLASTER_ADS, true),
+        (crate::strings::RETICLE_FORCE, false),
+        (crate::strings::RETICLE_GRENADE, true),
+        (crate::strings::RETICLE_FIRST_PERSON, true),
+    ]
+    .map(|(words, checked)| (words.to_string(), checked));
+    // The two style rows show their value after their name, Vanilla while
+    // unset.
+    let mut rows = rows;
+    rows[2].0 = format!(
+        "{}: {}",
+        crate::strings::INTERACT_RETICLE_STYLE,
+        crate::strings::INTERACT_RETICLE_VANILLA
+    );
+    rows[4].0 = format!(
+        "{}: {}",
+        crate::strings::ENEMY_RETICLE_STYLE,
+        crate::strings::ENEMY_RETICLE_VANILLA
+    );
+    rows[5].0 = format!(
+        "{}: {}",
+        crate::strings::LOCK_RETICLE_STYLE,
+        crate::strings::ENEMY_RETICLE_DOT
+    );
+    let unset = std::collections::BTreeMap::new();
+    let read: Vec<bool> = RETICLES
+        .iter()
+        .map(|(key, _)| reticle_on(&unset, key))
+        .collect();
+    let interaction = (
+        interaction_stepping(&unset),
+        interact_reticle(&unset),
+        kjk_option(&unset, ENEMY_RETICLE),
+    );
+    let vanilla = vanilla_reticle(&unset);
+    let mut activated = Vec::new();
+    for row in 0..rows.len() {
+        if row > 0 {
+            page.step(&mut assets, &vm, &keys(&[Key::Down]));
+        }
+        let raised = page.step(&mut assets, &vm, &keys(&[Key::Activate])).intents;
+        activated.extend(settings_of(&raised));
+    }
+    let wanted = [
+        (INTERACTION_STEPPING, "false"),
+        (INTERACT_RETICLE, "false"),
+        (INTERACT_RETICLE_STYLE, "glow"),
+        (ENEMY_RETICLE, "true"),
+        (ENEMY_RETICLE_STYLE, "glow"),
+        (LOCK_RETICLE_STYLE, "vanilla"),
+        (RETICLE_AWAY, "true"),
+        (RETICLE_MELEE, "true"),
+        (RETICLE_BLASTER, "false"),
+        (RETICLE_BLASTER_ADS, "false"),
+        (RETICLE_FORCE, "true"),
+        (RETICLE_GRENADE, "false"),
+        (RETICLE_FIRST_PERSON, "false"),
+    ]
+    .map(|(key, value)| (key.to_string(), value.to_string()));
+    let reset = press(&mut page, &mut assets, &vm, "BTN_DEFAULT");
+    // The camera page's Reticle Settings button, made under its preset
+    // button as its other buttons are, opens the page.
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                slider("SLI_MOVIE", 1, 140),
+                linked("BTN_ADVANCED", 2, 200, -1, -1),
+                linked("BTN_BACK", 3, 400, -1, -1),
+            ],
+        ),
+    );
+    let mut camera = opened("options_camera", &mut assets, &vm);
+    let button_label = camera
+        .text_of("BTN_RETICLE", &vm)
+        .map(|text| String::from_utf8_lossy(&text).into_owned());
+    press(&mut camera, &mut assets, &vm, "BTN_RETICLE");
+    let reached = camera.top().map(|screen| screen.0);
+    vec![check("reticle_options", {
+        expect(
+            &format!("the camera page's {button_label:?} button opens the page: {reached:?}"),
+            button_label.as_deref() == Some(crate::strings::RETICLE)
+                && reached == Some("options_reticle"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("the page's title is its own: {title:?}"),
+                title.as_deref() == Some(crate::strings::RETICLE),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the twelve rows, ticked as their defaults: {shown:?}"),
+                shown == rows,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the game reads the defaults while unset: {read:?}"),
+                read == [false, false, true, true, false, true],
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("stepping and the reticle on non-enemies are on and the one on enemies off while unset: {interaction:?}"),
+                interaction == (true, true, false),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the non-enemy reticle keeps the games' look while unset: {vanilla:?}"),
+                vanilla,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("each row activated turns its setting the other way: {activated:?}"),
+                activated == wanted,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Default puts the page back: {reset:?}"),
+                reset == [Intent::Setting("reset".into(), "options_reticle".into())],
+            )
+        })
+        .map(|()| "the camera page opens it, title, twelve rows ticked as their defaults, activate, default".into())
+    })]
+}
+
+/// The camera page and its three camera subpages: Default Camera, Melee
+/// Camera, and Guns Camera. With nothing set, the melee camera uses the
+/// default camera's settings (its sliders and preset grayed), and the
+/// guns camera uses its own settings (its sliders and preset enabled).
+pub(super) fn camera_options() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert(
+        "optsound",
+        root(
+            640,
+            480,
+            vec![
+                button("LBL_MUSIC", [300, 60, 200, 20], b"?"),
+                slider("SLI_MUSIC", 0, 100),
+                button("LBL_VO", [300, 110, 200, 20], b"?"),
+                slider("SLI_VO", 1, 140),
+                button("LBL_FX", [300, 150, 200, 20], b"?"),
+                slider("SLI_FX", 2, 180),
+                button("LBL_MOVIE", [300, 190, 200, 20], b"?"),
+                slider("SLI_MOVIE", 3, 220),
+                linked("BTN_ADVANCED", 4, 260, -1, -1),
+                linked("BTN_DEFAULT", 5, 340, -1, -1),
+                linked("BTN_BACK", 6, 400, -1, -1),
+            ],
+        ),
+    );
+    let vm = settings_vm(&[]);
+    let mut opened_pages = Vec::new();
+    for button_tag in ["BTN_DEFAULTCAM", "BTN_MELEE", "BTN_GUN"] {
+        let mut camera = opened("options_camera", &mut assets, &vm);
+        press(&mut camera, &mut assets, &vm, button_tag);
+        opened_pages.push(camera.top().map(|screen| screen.0.to_string()));
+    }
+    let text = |page: &Stack, tag: &str| {
+        page.text_of(tag, &vm)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+    };
+    let disabled =
+        |page: &Stack, tag: &str| page.state_of(tag, &vm).is_some_and(|state| state.disabled);
+    let melee = opened("options_camera_melee", &mut assets, &vm);
+    let melee_same = text(&melee, "BTN_SAME");
+    let melee_gated = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| disabled(&melee, tag));
+    let guns = opened("options_camera_guns", &mut assets, &vm);
+    let guns_same = text(&guns, "BTN_SAME");
+    let guns_enabled = ["SLI_MUSIC", "SLI_VO", "SLI_FX", "SLI_MOVIE", "BTN_ADVANCED"]
+        .into_iter()
+        .all(|tag| !disabled(&guns, tag));
+    vec![check("camera_options", {
+        expect(
+            &format!("the camera page opens all three subpages: {opened_pages:?}"),
+            opened_pages
+                == [
+                    Some("options_camera_default".into()),
+                    Some("options_camera_melee".into()),
+                    Some("options_camera_guns".into()),
+                ],
+        )
+        .and_then(|()| {
+            expect(
+                &format!("melee defaults to Use Default Camera Settings On ({melee_same:?}) with sliders and preset grayed ({melee_gated})"),
+                melee_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_ON)
+                    && melee_gated,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("guns defaults to Use Default Camera Settings Off ({guns_same:?}) with sliders and preset enabled ({guns_enabled})"),
+                guns_same.as_deref() == Some(crate::strings::USE_DEFAULT_CAMERA_OFF)
+                    && guns_enabled,
+            )
+        })
+        .map(|()| "camera subpages open, melee gated on unset default, guns enabled on unset default".into())
+    })]
+}
+
 /// kjk's sabers' page: the gameplay page opens it from its button in the
 /// unused reverse box's place (`options`). It is a list on the Feedback
 /// page's layout under its own title. Its seven rows are the saber rules,
@@ -4284,7 +5730,7 @@ pub(super) fn saber_options() -> Vec<Check> {
             })
             .collect()
     };
-    let rows = |rows: [(&str, bool, bool, bool); 10]| {
+    let rows = |rows: [(&str, bool, bool, bool); 15]| {
         rows.map(|(words, checked, unmarked, greyed)| {
             (words.to_string(), checked, unmarked, greyed)
         })
@@ -4338,13 +5784,18 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
         ("Join nearby conversations", true, false, false),
+        ("Lightsaber dismemberment: Full", false, true, false),
+        ("Dismemberment hit-stop", true, false, false),
+        ("Combat camera shake", true, false, false),
+        ("Aim down the sights", true, false, false),
+        ("Automatic low ready: 4 seconds", false, true, false),
     ]);
     // Only the damage rows have minus and plus arrows.
     let arrows: Vec<bool> = option_rows(&page, &with)
         .iter()
         .map(|row| row.arrows)
         .collect();
-    let activated: Vec<_> = (0..10)
+    let activated: Vec<_> = (0..15)
         .flat_map(|row| on_row(&with, row, Key::Activate))
         .collect();
     let wanted = set(&[
@@ -4358,6 +5809,11 @@ pub(super) fn saber_options() -> Vec<Check> {
         (DAMAGE_PARTY, "150"),
         (DAMAGE_ENEMIES, "150"),
         (JOIN_TALKS, "false"),
+        ("game.dismemberment", "classic"),
+        ("game.dismember_hitstop", "false"),
+        ("game.camera_shake", "false"),
+        ("game.aim_sights", "false"),
+        ("game.low_ready_after", "6"),
     ]);
     let back = [
         on_row(&with, 0, Key::Left),
@@ -4381,6 +5837,11 @@ pub(super) fn saber_options() -> Vec<Check> {
         ("Damage taken by party: 100%", false, true, false),
         ("Damage taken by enemies: 100%", false, true, false),
         ("Join nearby conversations", true, false, false),
+        ("Lightsaber dismemberment: Full", false, true, false),
+        ("Dismemberment hit-stop", true, false, false),
+        ("Combat camera shake", true, false, false),
+        ("Aim down the sights", true, false, false),
+        ("Automatic low ready: 4 seconds", false, true, false),
     ]);
     let both_offered = [on_row(&bare, 0, Key::Activate), on_row(&bare, 0, Key::Left)].concat();
     let still = on_row(&bare, 6, Key::Activate);
@@ -4454,14 +5915,14 @@ pub(super) fn saber_options() -> Vec<Check> {
         )
         .and_then(|()| {
             expect(
-                &format!("the nine rows with Movie Duels: {shown_with:?}"),
+                &format!("the fifteen rows with Movie Duels: {shown_with:?}"),
                 shown_with == rows_with,
             )
         })
         .and_then(|()| {
             expect(
                 &format!("only the two damage rows have arrows: {arrows:?}"),
-                arrows == [[false; 7].as_slice(), &[true; 2], &[false]].concat(),
+                arrows == [[false; 7].as_slice(), &[true; 2], &[false; 6]].concat(),
             )
         })
         .and_then(|()| {
@@ -5286,8 +6747,9 @@ pub(super) fn equip_headgear_eye() -> Vec<Check> {
     })]
 }
 
-/// The character page's Stance: kjk's own button beside Close, as wide as
-/// the member's view reaches. It shows the set the member stands in or
+/// The character page's Stance: kjk's own button beside Close. It shares
+/// the row to the member's view's right edge with AI Style
+/// (`character_ai_style`). It shows the set the member stands in or
 /// waits for, and "Default" while it stands in none. Under MDA in a level
 /// with stance sets, a press steps the member's saved pick on (its row's,
 /// then each skeleton, back to its row's). Under JA's rules, or under MDA
@@ -5402,10 +6864,238 @@ pub(super) fn character_stance() -> Vec<Check> {
     vec![check("character_stance", {
         expect(&format!("shown and stepped {wrong:?}"), wrong.is_empty())
             .and_then(|()| expect("hidden for a member not kept", unkept))
-            .and_then(|()| expect("beside Close, to the member's view's edge", beside))
+            .and_then(|()| {
+                expect(
+                    "beside Close, to the member's view's edge (no AI Style beside it)",
+                    beside,
+                )
+            })
             .map(|()| {
                 "the set a member stands in shown, its pick stepped under MDA with sets, greyed otherwise".into()
             })
+    })]
+}
+
+/// The character page turns its member's figure:
+/// - It starts facing the camera.
+/// - The right stick pushed right for a quarter second turns it an eighth
+///   of a turn (half a turn a second), and pushed left turns it back.
+/// - A press on the figure's view, then the pointer moved 60 pixels right
+///   with the button held, turns it by 60 times `DRAG_TURN`, a whole turn
+///   to 480 pixels. Let go, the pointer moving turns it no more.
+/// - Only a move over the view turns it: dragged out over the stats it
+///   stops, and brought back in, still held, it goes on with no jump.
+/// - A press off the view (on the stats) and a drag turn nothing.
+/// - Another member shown starts facing the camera, and so does the first
+///   shown again, though only the other was shown and not turned.
+pub(super) fn character_turn() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    use std::f32::consts::TAU;
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm = ViewModel {
+        character: Some(CharacterView::default()),
+        ..ViewModel::default()
+    };
+    let window = (800.0, 600.0);
+    let quiet = UiInput {
+        window,
+        dt: 0.016,
+        ..UiInput::default()
+    };
+    let mut stack = opened("character", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &quiet);
+    let turned = |stack: &Stack, vm: &ViewModel| {
+        stack
+            .state_of("LBL_3DCHAR", vm)
+            .and_then(|state| state.scene_turn)
+    };
+    let near = |found: Option<f32>, wanted: f32| {
+        found.is_some_and(|found| {
+            let off = (found - wanted.rem_euclid(TAU)).rem_euclid(TAU);
+            off.min(TAU - off) < 0.001
+        })
+    };
+    let start = turned(&stack, &vm);
+    let stick = |turn: f32| UiInput {
+        turn,
+        dt: 0.25,
+        ..quiet.clone()
+    };
+    stack.step(&mut assets, &vm, &stick(1.0));
+    let right = turned(&stack, &vm);
+    stack.step(&mut assets, &vm, &stick(-1.0));
+    let back = turned(&stack, &vm);
+    // The pointer: in the view's middle, then 60 pixels to its right.
+    let point = |at: [f32; 2], click: bool, held: bool| UiInput {
+        pointer: Some(at),
+        moved: true,
+        click,
+        held,
+        ..quiet.clone()
+    };
+    let middle = [84.0 + 155.0, 134.0 + 180.0];
+    stack.step(&mut assets, &vm, &point(middle, true, true));
+    stack.step(
+        &mut assets,
+        &vm,
+        &point([middle[0] + 60.0, middle[1]], false, true),
+    );
+    let dragged = turned(&stack, &vm);
+    stack.step(
+        &mut assets,
+        &vm,
+        &point([middle[0] + 60.0, middle[1]], false, false),
+    );
+    stack.step(
+        &mut assets,
+        &vm,
+        &point([middle[0] + 200.0, middle[1]], false, false),
+    );
+    let let_go = turned(&stack, &vm);
+    // A press on the stats, right of the view, then a drag.
+    stack.step(&mut assets, &vm, &point([600.0, 300.0], true, true));
+    stack.step(&mut assets, &vm, &point([700.0, 300.0], false, true));
+    stack.step(&mut assets, &vm, &point([700.0, 300.0], false, false));
+    let off_view = turned(&stack, &vm);
+    // A press on the view, dragged out over the stats: no turn. Brought
+    // back in, still held, at 30 pixels right of the middle: no jump. Then
+    // 20 pixels more on the view: 20 pixels' turn.
+    let at = |dx: f32| [middle[0] + dx, middle[1]];
+    stack.step(&mut assets, &vm, &point(middle, true, true));
+    stack.step(&mut assets, &vm, &point([600.0, middle[1]], false, true));
+    stack.step(&mut assets, &vm, &point([700.0, middle[1]], false, true));
+    let dragged_out = turned(&stack, &vm);
+    stack.step(&mut assets, &vm, &point(at(30.0), false, true));
+    let back_in = turned(&stack, &vm);
+    stack.step(&mut assets, &vm, &point(at(50.0), false, true));
+    stack.step(&mut assets, &vm, &point(at(50.0), false, false));
+    let after_back_in = turned(&stack, &vm);
+    let other = ViewModel {
+        viewed: 1,
+        ..vm.clone()
+    };
+    let other_start = turned(&stack, &other);
+    // The first member, still turned, shown again after the other was
+    // shown for a frame and not turned: it faces the camera.
+    stack.step(&mut assets, &other, &quiet);
+    stack.step(&mut assets, &vm, &quiet);
+    let first_again = turned(&stack, &vm);
+    stack.step(&mut assets, &other, &stick(1.0));
+    let other_right = turned(&stack, &other);
+    let drag = 60.0 * TAU / 480.0;
+    vec![check("character_turn", {
+        expect(
+            &format!("start {start:?}, stick right {right:?}, left {back:?}"),
+            near(start, 0.0) && near(right, TAU / 8.0) && near(back, 0.0),
+        )
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "dragged {dragged:?}, after letting go {let_go:?}, off the view {off_view:?}"
+                ),
+                near(dragged, drag) && near(let_go, drag) && near(off_view, drag),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "dragged out over the stats {dragged_out:?}, back in {back_in:?}, then 20 pixels {after_back_in:?}"
+                ),
+                near(dragged_out, drag)
+                    && near(back_in, drag)
+                    && near(after_back_in, drag + 20.0 * TAU / 480.0),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "another member {other_start:?}, the first again {first_again:?}, the other turned {other_right:?}"
+                ),
+                near(other_start, 0.0) && near(first_again, 0.0) && near(other_right, TAU / 8.0),
+            )
+        })
+        .map(|()| "the right stick and a drag on the figure turn it; nothing else does".into())
+    })]
+}
+
+/// The character page's AI Style: kjk's own button beside Stance, reaching
+/// to the member's view's right edge. It shows the style a companion fights
+/// in. A press sends the next of the five styles offered to the host, and a
+/// style a script set that the list does not offer counts as the first. It
+/// is hidden for a player's own character, and a press on it sends nothing.
+pub(super) fn character_ai_style() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    const AI_STYLE: &str = "BTN_AISTYLE";
+    const WHO: u32 = 7;
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm_of = |style: Option<u8>| ViewModel {
+        character: Some(CharacterView {
+            id: WHO,
+            ai_style: style,
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("character", &mut assets, &vm_of(Some(0)));
+    // The style the companion fights in, the words shown, and the style a
+    // press sends.
+    let table = [
+        (0, "Default Attack", 4),
+        (4, "Grenadier", 5),
+        (5, "Jedi Support", 1),
+        (1, "Ranged", 12),
+        (12, "Stationary", 0),
+        (2, "2", 4),
+    ];
+    let mut wrong = Vec::new();
+    for (style, words, next) in table {
+        let vm = vm_of(Some(style));
+        let shown = (stack.state_of(AI_STYLE, &vm)).map(|state| {
+            String::from_utf8_lossy(state.text.as_deref().unwrap_or(&[])).into_owned()
+        });
+        let found = (shown, press(&mut stack, &mut assets, &vm, AI_STYLE));
+        let wanted = (
+            Some(format!("AI: {words}")),
+            vec![Intent::Game(GameAction::AiStyle {
+                who: WHO,
+                style: next,
+            })],
+        );
+        if found != wanted {
+            wrong.push(format!("style {style}: {found:?}"));
+        }
+    }
+    // The row as the companion's page has it: Stance and AI Style halves.
+    let row = (stack.extent_of("BTN_STANCE"))
+        .zip(stack.extent_of(AI_STYLE))
+        .is_some_and(|(stance, style)| {
+            style.top == stance.top
+                && style.left > stance.left + stance.width
+                && style.left + style.width == 84 + 310
+        });
+    let own = vm_of(None);
+    let hidden = stack
+        .state_of(AI_STYLE, &own)
+        .is_some_and(|state| state.hidden);
+    let silent = press(&mut stack, &mut assets, &own, AI_STYLE).is_empty();
+    vec![check("character_ai_style", {
+        expect(&format!("shown and stepped {wrong:?}"), wrong.is_empty())
+            .and_then(|()| expect("hidden for a player's own character", hidden))
+            .and_then(|()| expect("a hidden button sends nothing", silent))
+            .and_then(|()| expect("beside Stance, to the member's view's edge", row))
+            .map(|()| "a companion's AI style shown and stepped through the five styles".into())
     })]
 }
 
@@ -5507,8 +7197,8 @@ pub(super) fn equip_droid_slots() -> Vec<Check> {
 /// Each slot's list opens with its cursor at the top, though the slots
 /// share one list (#269, #270): a pad scrolled far down the right hand's
 /// list of every gun and sword, then in the shorter left hand's list, chose
-/// nothing with A and crashed the game with Up. Here the left hand's list
-/// takes its first row with A, Up stays in it, and Equip wears that row.
+/// nothing with A and crashed the game with Up. Here A on the left hand's
+/// list wears its first row, as X and Equip do.
 pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     use crate::intent::GameAction;
     let (right, both) = (1 << 4, 1 << 4 | 1 << 5);
@@ -5532,8 +7222,10 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     press(&mut stack, &mut assets, &vm, "BTN_BACK");
     press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_L");
     press(&mut stack, &mut assets, &vm, "LB_ITEMS");
-    stack.step(&mut assets, &vm, &keys(&[Key::Up, Key::Activate]));
-    let raised = press(&mut stack, &mut assets, &vm, "BTN_EQUIP");
+    // The cursor on the list's top row: Activate wears the first item.
+    let raised = stack
+        .step(&mut assets, &vm, &keys(&[Key::Activate]))
+        .intents;
     let wanted = Intent::Game(GameAction::Equip {
         who: 7,
         item: 50,
@@ -5542,6 +7234,50 @@ pub(super) fn equip_lists_open_at_top() -> Vec<Check> {
     vec![check("equip_lists_open_at_top", {
         expect(&format!("raised {raised:?}"), raised.contains(&wanted))
             .map(|()| "the left hand's list opens at its top after the right's end".into())
+    })]
+}
+
+/// Escape (a pad's B) with a slot's list open on the equip page goes back
+/// to the slots, as the page's Back button does there, and leaves the menu
+/// open. Pressed again on the slots, it closes the menu, as Close does.
+pub(super) fn equip_back_key_returns_to_slots() -> Vec<Check> {
+    let owned = vec![trask_owns(40, b"Rifle", 1 << 4, false)];
+    let (mut assets, vm) = trask_page(
+        "equip",
+        &["BTN_INV_WEAP_R", "BTN_BACK", "BTN_EQUIP"],
+        owned,
+        true,
+    );
+    let mut stack = opened("equip", &mut assets, &vm);
+    press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_R");
+    let listing = stack.top().map(|screen| screen.0);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let after_one = stack.top().map(|screen| screen.0);
+    // Back on the slots: a second slot opens as the first did, so the page
+    // is on its slots again.
+    press(&mut stack, &mut assets, &vm, "BTN_INV_WEAP_R");
+    let reopened = stack.top().map(|screen| screen.0);
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    stack.step(&mut assets, &vm, &keys(&[Key::Back]));
+    let after_two = stack.top().map(|screen| screen.0);
+    vec![check("equip_back_key_returns_to_slots", {
+        expect(
+            &format!("the slot's list is open on the page: {listing:?}"),
+            listing == Some("equip"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Back with the list open keeps the page: {after_one:?}"),
+                after_one == Some("equip") && reopened == Some("equip"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Back on the slots closes the menu: {after_two:?}"),
+                after_two.is_none(),
+            )
+        })
+        .map(|()| "Back goes from a slot's list to the slots, then closes the menu".into())
     })]
 }
 
@@ -6747,4 +8483,433 @@ pub(super) fn graphics_staged_display() -> Vec<Check> {
         )
         .map(|()| "1920x1080 chosen, 1600x900 put first, Apply sends 1920x1080".into()),
     )]
+}
+
+/// The character page opens on Close, and Stance's and AI Style's tips
+/// show wherever the player steers the focus to them:
+/// - Opened before the member's sheet has come, it rests on Close, and
+///   stays there as the sheet comes. No tip shows.
+/// - Right to Stance shows its tip, and Right to AI Style shows AI Style's.
+/// - The player's own character shown (the pad's X), AI Style is hidden and
+///   the focus goes to Close, where no tip shows.
+/// - The mouse moved onto Stance shows its tip too.
+pub(super) fn character_stance_tip() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    let mut assets = Fake::new();
+    // The tips' font, so that a tip is drawn.
+    assets.fonts.insert("dialogfont16x16");
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm_of = |style: Option<u8>| ViewModel {
+        character: Some(CharacterView {
+            id: 7,
+            ai_style: style,
+            stance_setting: Some("saber.stance.seat0".into()),
+            ..CharacterView::default()
+        }),
+        stances: vec![("_humanoid_kotor".to_string(), "KOTOR Jedi".to_string())],
+        session_rules: Some(crate::vm::DUEL_RULES.to_string()),
+        ..ViewModel::default()
+    };
+    let (early, companion, own) = (ViewModel::default(), vm_of(Some(0)), vm_of(None));
+    // The focus after a frame of `input`, and the quads drawn.
+    let seen = |stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, input: &UiInput| {
+        let frame = stack.step(assets, vm, input);
+        let count: usize = frame.layers.iter().map(|layer| layer.quads.len()).sum();
+        (stack.focused().map(str::to_string), count)
+    };
+    let mut stack = opened("character", &mut assets, &early);
+    let before = stack.focused().map(str::to_string);
+    seen(&mut stack, &mut assets, &companion, &keys(&[]));
+    let opened_on = seen(&mut stack, &mut assets, &companion, &keys(&[]));
+    let stance = seen(&mut stack, &mut assets, &companion, &keys(&[Key::Right]));
+    let style = seen(&mut stack, &mut assets, &companion, &keys(&[Key::Right]));
+    seen(&mut stack, &mut assets, &own, &keys(&[]));
+    let switched = seen(&mut stack, &mut assets, &own, &keys(&[]));
+    // The mouse moved onto Stance's middle (the layout fills the window).
+    let hovered = stack.extent_of("BTN_STANCE").map(|at| {
+        let input = UiInput {
+            pointer: Some([
+                (at.left + at.width / 2) as f32,
+                (at.top + at.height / 2) as f32,
+            ]),
+            moved: true,
+            ..keys(&[])
+        };
+        seen(&mut stack, &mut assets, &own, &input)
+    });
+    let at = |tag: &str| Some(tag.to_string());
+    vec![check("character_stance_tip", {
+        expect(
+            &format!("rests on Close before and after the sheet: {before:?} {opened_on:?}"),
+            before == at("BTN_EXIT") && opened_on.0 == at("BTN_EXIT"),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Right to Stance, then AI Style, each with its tip: {stance:?} {style:?}, Close {opened_on:?}"),
+                stance.0 == at("BTN_STANCE")
+                    && style.0 == at("BTN_AISTYLE")
+                    && stance.1 > opened_on.1
+                    && style.1 > opened_on.1,
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("AI Style hidden, to Close: {switched:?}"),
+                switched.0 == at("BTN_EXIT"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("the mouse onto Stance shows its tip: {hovered:?}"),
+                hovered.is_some_and(|(focus, count)| focus == at("BTN_STANCE") && count > switched.1),
+            )
+        })
+        .map(|()| "opens on Close, the tips shown where the player steers".into())
+    })]
+}
+
+/// The abilities page opens on Action bar, its list's chosen row drawn
+/// unlit and its right side (the chosen row's name) empty. From Action bar,
+/// Up goes to the list's last row and Down round to its first, whichever
+/// row was last chosen; the row lights and its name shows. With the focus
+/// back on Action bar, the name stays. For a member with no skills, Up and
+/// Down leave the focus on Action bar.
+pub(super) fn abilities_bar_top() -> Vec<Check> {
+    use crate::vm::{CharacterView, Entry};
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let mut list = button("LB_ABILITY", [20, 20, 200, 240], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(button("PROTOITEM", [0, 0, 200, 40], b"")));
+    let name = Control {
+        kind: Kind::Label,
+        ..button("LBL_NAME", [300, 20, 200, 30], b"")
+    };
+    let controls = vec![list, button("BTN_EXIT", [20, 400, 100, 28], b"Close"), name];
+    assets.layouts.insert("abilities", root(640, 480, controls));
+    let named = |name: &str| Entry {
+        name: name.as_bytes().to_vec(),
+        ..Entry::default()
+    };
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            skills: ["Computer Use", "Demolitions", "Stealth"]
+                .map(named)
+                .to_vec(),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let lit = |stack: &Stack| {
+        let list = stack
+            .state_of("LB_ABILITY", &vm)
+            .and_then(|state| state.list);
+        let name = (stack.state_of("LBL_NAME", &vm))
+            .and_then(|state| state.text)
+            .map_or_else(String::new, |text| {
+                String::from_utf8_lossy(&text).into_owned()
+            });
+        (
+            stack.focused().map(str::to_string),
+            list.and_then(|list| list.selected),
+            name,
+        )
+    };
+    let mut stack = opened("abilities", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let opening = lit(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::Up]));
+    let up = lit(&stack);
+    // Up a row to Demolitions, then down past Stealth out of the list, and
+    // across to Action bar if that came to Close.
+    for key in [Key::Up, Key::Down, Key::Down] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+    }
+    if stack.focused() == Some("BTN_EXIT") {
+        stack.step(&mut assets, &vm, &keys(&[Key::Right]));
+    }
+    let bar = lit(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::Down]));
+    let down = lit(&stack);
+    // A member with nine skills, six rows shown: Up from Action bar comes
+    // to the ninth, scrolled into view.
+    let nine = ViewModel {
+        character: Some(CharacterView {
+            skills: (1..=9).map(|n| named(&format!("Skill {n}"))).collect(),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let mut long = opened("abilities", &mut assets, &nine);
+    long.step(&mut assets, &nine, &keys(&[]));
+    long.step(&mut assets, &nine, &keys(&[Key::Up]));
+    // The first row shown and the cursor's row, as the stack keeps them.
+    let scrolled = long.list_at("LB_ABILITY");
+    // A member with no skills: an empty list.
+    let none = ViewModel {
+        character: Some(CharacterView::default()),
+        ..ViewModel::default()
+    };
+    let mut bare = opened("abilities", &mut assets, &none);
+    bare.step(&mut assets, &none, &keys(&[]));
+    let mut empty = Vec::new();
+    for key in [Key::Up, Key::Down] {
+        empty.push(bare.focused().map(str::to_string));
+        bare.step(&mut assets, &none, &keys(&[key]));
+    }
+    empty.push(bare.focused().map(str::to_string));
+    let at =
+        |tag: &str, row: Option<usize>, name: &str| (Some(tag.to_string()), row, name.to_string());
+    vec![check("abilities_bar_top", {
+        expect(
+            &format!("opens on Action bar, no row lit, nothing on the right: {opening:?}"),
+            opening == at("BTN_ACTIONBAR", None, ""),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("Up from Action bar comes to the last row: {up:?}"),
+                up == at("LB_ABILITY", Some(2), "Stealth"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("back on Action bar, no row lit, its name kept: {bar:?}"),
+                bar == at("BTN_ACTIONBAR", None, "Stealth"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("Down from Action bar comes round to the first row: {down:?}"),
+                down == at("LB_ABILITY", Some(0), "Computer Use"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("nine rows, six shown: the ninth chosen and in view: {scrolled:?}"),
+                scrolled.is_some_and(|(first, row)| row == 8 && first > 0 && first <= 8),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("with no skills, Up and Down stay on Action bar: {empty:?}"),
+                empty == vec![Some("BTN_ACTIONBAR".to_string()); 3],
+            )
+        })
+        .map(|()| {
+            "empty on the right until the list is reached; Up to its last row, Down to its first"
+                .into()
+        })
+    })]
+}
+
+/// The triggers turn the abilities page's filter (Skills, Powers, Feats)
+/// and leave the highlight where it was:
+/// - On Action bar, it stays there.
+/// - On a skill's row, it stays on the list, at the first power.
+/// - Turned to Feats, which the member has none of, it goes to Action bar.
+pub(super) fn abilities_filter_keeps_focus() -> Vec<Check> {
+    use crate::vm::{CharacterView, Entry};
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let mut list = button("LB_ABILITY", [20, 60, 200, 200], b"");
+    list.kind = Kind::ListBox;
+    list.proto = Some(Box::new(button("PROTOITEM", [0, 0, 200, 40], b"")));
+    let name = Control {
+        kind: Kind::Label,
+        ..button("LBL_NAME", [300, 60, 200, 30], b"")
+    };
+    let controls = vec![
+        button("BTN_SKILLS", [20, 20, 60, 20], b"Skills"),
+        button("BTN_POWERS", [90, 20, 60, 20], b"Powers"),
+        button("BTN_FEATS", [160, 20, 60, 20], b"Feats"),
+        list,
+        button("BTN_EXIT", [20, 400, 100, 28], b"Close"),
+        name,
+    ];
+    assets.layouts.insert("abilities", root(640, 480, controls));
+    let named = |name: &str| Entry {
+        name: name.as_bytes().to_vec(),
+        ..Entry::default()
+    };
+    let vm = ViewModel {
+        character: Some(CharacterView {
+            skills: ["Computer Use", "Demolitions", "Stealth"]
+                .map(named)
+                .to_vec(),
+            powers: ["Force Push", "Heal"].map(named).to_vec(),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let seen = |stack: &Stack| {
+        let filter = ["BTN_SKILLS", "BTN_POWERS", "BTN_FEATS"]
+            .into_iter()
+            .find(|tag| stack.state_of(tag, &vm).is_some_and(|state| state.selected));
+        let row = (stack.state_of("LB_ABILITY", &vm))
+            .and_then(|state| state.list)
+            .and_then(|list| list.selected);
+        let name = (stack.state_of("LBL_NAME", &vm))
+            .and_then(|state| state.text)
+            .map_or_else(String::new, |text| {
+                String::from_utf8_lossy(&text).into_owned()
+            });
+        (filter, stack.focused().map(str::to_string), row, name)
+    };
+    let mut stack = opened("abilities", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    stack.step(&mut assets, &vm, &keys(&[Key::NextPage]));
+    let on_bar = seen(&stack);
+    // Back to Skills, Up to its last row, then on to Powers.
+    for key in [Key::PrevPage, Key::Up, Key::NextPage] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+    }
+    let on_row = seen(&stack);
+    stack.step(&mut assets, &vm, &keys(&[Key::NextPage]));
+    let on_empty = seen(&stack);
+    let at = |filter: &'static str, focus: &str, row: Option<usize>, name: &str| {
+        (Some(filter), Some(focus.to_string()), row, name.to_string())
+    };
+    vec![check("abilities_filter_keeps_focus", {
+        expect(
+            &format!("on Action bar, Powers shown and the highlight kept: {on_bar:?}"),
+            on_bar == at("BTN_POWERS", "BTN_ACTIONBAR", None, ""),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("on a skill, Powers shown from its first row: {on_row:?}"),
+                on_row == at("BTN_POWERS", "LB_ABILITY", Some(0), "Force Push"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("on to Feats, none, the highlight to Action bar: {on_empty:?}"),
+                on_empty == at("BTN_FEATS", "BTN_ACTIONBAR", None, ""),
+            )
+        })
+        .map(|()| "the triggers turn the filter and keep the highlight off the filter".into())
+    })]
+}
+
+/// On an in-game page, the pad never steps to the menu bar's tabs (the
+/// bumpers turn the pages) nor to the character page's alignment bar,
+/// which only shows the alignment: Up, Left and Right from Close leave the
+/// focus on Close. The mouse still clicks a tab, which turns to its page.
+pub(super) fn pad_skips_tab_bar() -> Vec<Check> {
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let alignment = Control {
+        kind: Kind::Slider,
+        ..button("SLD_ALIGN", [100, 150, 40, 200], b"")
+    };
+    let controls = vec![button("BTN_EXIT", [75, 420, 120, 28], b"Close"), alignment];
+    assets.layouts.insert("character", root(640, 480, controls));
+    assets.layouts.insert("equip", root(640, 480, Vec::new()));
+    let vm = ViewModel {
+        character: Some(crate::vm::CharacterView::default()),
+        ..ViewModel::default()
+    };
+    let mut stack = opened("character", &mut assets, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let mut seen = vec![stack.focused().map(str::to_string)];
+    for key in [Key::Up, Key::Left, Key::Right, Key::Up] {
+        stack.step(&mut assets, &vm, &keys(&[key]));
+        seen.push(stack.focused().map(str::to_string));
+    }
+    // A click on the Equip tab (the 640 × 480 layout centred in the
+    // 800 × 600 window).
+    let click = UiInput {
+        pointer: Some([77.0 + 26.0 + 80.0, 43.0 + 20.0 + 60.0]),
+        moved: true,
+        click: true,
+        ..keys(&[])
+    };
+    stack.step(&mut assets, &vm, &click);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let page = stack.top().map(|screen| screen.0.to_string());
+    vec![check("pad_skips_tab_bar", {
+        expect(
+            &format!("the focus stays on Close: {seen:?}"),
+            seen.iter().all(|tag| tag.as_deref() == Some("BTN_EXIT")),
+        )
+        .and_then(|()| {
+            expect(
+                &format!("a click on the Equip tab turns to it: {page:?}"),
+                page.as_deref() == Some("equip"),
+            )
+        })
+        .map(|()| "the pad keeps off the tabs and the alignment bar; the mouse clicks a tab".into())
+    })]
+}
+
+/// Another member shown on the character page (the pad's X) reshapes the
+/// row in the same frame: Stance has the whole row for the player's own
+/// character, which has no AI Style, and half of it beside a companion's
+/// AI Style. The focus stays where it was, on Close here.
+pub(super) fn character_member_switch() -> Vec<Check> {
+    use crate::vm::CharacterView;
+    let mut assets = Fake::new();
+    assets.layouts.insert("top", bar());
+    let controls = vec![
+        button("BTN_EXIT", [75, 516, 120, 28], b"Close"),
+        button("LBL_3DCHAR", [84, 134, 310, 360], b""),
+    ];
+    assets.layouts.insert("character", root(800, 600, controls));
+    let vm_of = |style: Option<u8>| ViewModel {
+        character: Some(CharacterView {
+            id: 7,
+            ai_style: style,
+            stance_setting: Some("stance".into()),
+            ..CharacterView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let (own, companion) = (vm_of(None), vm_of(Some(0)));
+    let mut stack = opened("character", &mut assets, &own);
+    // The pointer moved off the page: the player has touched the menu, so
+    // the focus is the player's.
+    let moved = UiInput {
+        moved: true,
+        ..keys(&[])
+    };
+    stack.step(&mut assets, &own, &moved);
+    let rest = stack.focused().map(str::to_string);
+    let right = |stack: &Stack| {
+        stack
+            .extent_of("BTN_STANCE")
+            .map(|stance| stance.left + stance.width)
+    };
+    let whole = right(&stack);
+    stack.step(&mut assets, &companion, &keys(&[]));
+    let (half, on_companion) = (right(&stack), stack.focused().map(str::to_string));
+    stack.step(&mut assets, &own, &keys(&[]));
+    let (back, on_own) = (right(&stack), stack.focused().map(str::to_string));
+    let edge = Some(84 + 310);
+    vec![check("character_member_switch", {
+        expect(
+            &format!("rests on Close: {rest:?}"),
+            rest.as_deref() == Some("BTN_EXIT"),
+        )
+        .and_then(|()| expect(&format!("the whole row alone: {whole:?}"), whole == edge))
+        .and_then(|()| {
+            expect(
+                &format!("half the row beside AI Style: {half:?}"),
+                half.is_some_and(|right| right < 84 + 310),
+            )
+        })
+        .and_then(|()| expect(&format!("the whole row again: {back:?}"), back == edge))
+        .and_then(|()| {
+            expect(
+                &format!("the focus stays on Close: {on_companion:?}, {on_own:?}"),
+                [&on_companion, &on_own]
+                    .iter()
+                    .all(|tag| tag.as_deref() == Some("BTN_EXIT")),
+            )
+        })
+        .map(|()| "the row reshaped for each member, the focus kept".into())
+    })]
 }

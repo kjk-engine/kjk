@@ -374,6 +374,13 @@ pub struct State {
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
     pub(crate) seed_seen_datapads: bool,
+    /// Whether the world is a story restore of a module the party was
+    /// already in (`saves::Story::restore`) whose first step has not run
+    /// yet. `GetLoadFromSaveGame` returns 1 while it is set, as both games
+    /// return on a load. The first step clears it once its scripts have
+    /// run. A save keeps it, because a restored world can be saved before
+    /// its first step.
+    pub load_from_save: bool,
 }
 
 /// Where the loading screen's hints stand, as the games save them. Each
@@ -1202,6 +1209,7 @@ impl State {
         }
         out.u8(self.galaxy.current.unwrap_or(u8::MAX));
         out.u8(u8::from(self.seed_seen_datapads));
+        out.u8(u8::from(self.load_from_save));
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1568,6 +1576,9 @@ impl State {
         } else {
             state.seed_seen_datapads = true;
         }
+        if input.since(crate::since::save::VANILLA_IMPORT_PHASE_2A_STORY) {
+            state.load_from_save = input.u8()? != 0;
+        }
         Ok(state)
     }
 }
@@ -1704,6 +1715,17 @@ fn encode_cast(out: &mut Writer, cast: Option<&Cast>) {
     for id in &cast.caught {
         out.u32(id.0);
     }
+    out.u8(u8::from(cast.from_item));
+    match cast.area_effect {
+        Some(aoe) => {
+            out.u8(1);
+            out.u32(aoe.creator.0);
+            out.u32(aoe.stored_dc as u32);
+            out.u16(aoe.last_power.unwrap_or(u16::MAX));
+            out.u8(aoe.level);
+        }
+        None => out.u8(0),
+    }
 }
 
 fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
@@ -1717,6 +1739,26 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
     let caught = (0..input.u32()?)
         .map(|_| input.u32().map(ObjectId))
         .collect::<Result<_, _>>()?;
+    let (from_item, area_effect) = if input.since(crate::since::save::PHASE5_9G_FORCE_RULES) {
+        let from_item = input.u8()? != 0;
+        let area_effect = if input.u8()? != 0 {
+            let creator = ObjectId(input.u32()?);
+            let stored_dc = input.u32()? as i32;
+            let last_power = Some(input.u16()?).filter(|&r| r != u16::MAX);
+            let level = input.u8()?;
+            Some(super::AreaEffectCast {
+                creator,
+                stored_dc,
+                last_power,
+                level,
+            })
+        } else {
+            None
+        };
+        (from_item, area_effect)
+    } else {
+        (false, None)
+    };
     Ok(Some(Cast {
         caster,
         row,
@@ -1724,6 +1766,8 @@ fn decode_cast(input: &mut Reader) -> Result<Option<Cast>, DecodeError> {
         at,
         caught,
         rolled: Vec::new(),
+        from_item,
+        area_effect,
     }))
 }
 

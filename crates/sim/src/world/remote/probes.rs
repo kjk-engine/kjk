@@ -3,6 +3,7 @@
 use super::super::SimWorld;
 use super::super::drivers::probes::{party_world, poke, run, scripts_of};
 use crate::combat::Fighter;
+use crate::combat::fighter::FighterSimExt as _;
 use crate::input::Seat;
 use crate::motion::MotionState;
 use crate::probe::{Checks, check};
@@ -173,6 +174,7 @@ fn not_saved() -> Result<String, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let decoded = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
     let mut loaded = save.world(&level, 2, None)?;
@@ -233,6 +235,7 @@ fn seeded(seeds: &[(u8, u8)], party: &[u8]) -> Result<Seeded, String> {
         stances: alone.stance_ids(),
         power_labels: alone.power_labels(),
         feat_labels: alone.feat_labels(),
+        mods: alone.saved_mods(),
     };
     save.script.party.members.retain(|npc| party.contains(npc));
     let seats: Vec<(Seat, u8)> = seeds.iter().map(|&(seat, npc)| (Seat(seat), npc)).collect();
@@ -262,6 +265,7 @@ fn queued(start: &[u8], wanted: &[u8]) -> Result<(crate::SimWorld, Vec<u8>, [Sim
         stances: alone.stance_ids(),
         power_labels: alone.power_labels(),
         feat_labels: alone.feat_labels(),
+        mods: alone.saved_mods(),
     };
     for npc in 0..2u8 {
         if !start.contains(&npc) {
@@ -334,6 +338,7 @@ fn lobby_no_duplicate() -> Result<String, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     save.queue_party(&[0, 1])?;
     let mut reloaded = save.world(&level, 3, None)?;

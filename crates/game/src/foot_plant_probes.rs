@@ -964,6 +964,9 @@ fn reach_and_aim() -> Result<String, String> {
         turn: 1.0,
         free: 0.0,
         carries: false,
+        eye: false,
+        both: false,
+        gait: None,
     };
     let reached = |lowered: f32| {
         let posed = gripped.retargeter.pose(
@@ -988,15 +991,22 @@ fn reach_and_aim() -> Result<String, String> {
         muzzle: shape.muzzle,
         barrel: shape.barrel,
         up: shape.up,
+        upright: Vec3::Z,
         support: None,
+        support_way: asset_ja::rig::SupportWay::Under,
+        support_free: 0.0,
         butt: None,
+        elbow: None,
+        view: None,
         forward: 0.0,
         kick: (0.0, 0.0),
+        kick_pivot: 0.0,
         shoulder: 0.0,
         chest: 0.0,
         weight: 1.0,
         hold: None,
         stow: None,
+        ease: None,
     };
     let unarmed = rig;
     let aimed = |lowered: f32| -> f32 {

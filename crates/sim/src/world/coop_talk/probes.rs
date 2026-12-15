@@ -3,7 +3,7 @@
 use super::super::{Clock, Fighting, Id, Player};
 use super::*;
 use crate::action::Action;
-use crate::combat::fighter::Fighter;
+use crate::combat::fighter::{Fighter, FighterSimExt as _};
 use crate::combat::mind;
 use crate::combat::sheet::skills;
 use crate::input::{Command, Seat, TickInput, buttons};
@@ -932,6 +932,7 @@ impl Run {
             stances: self.world.stance_ids(),
             power_labels: self.world.power_labels(),
             feat_labels: self.world.feat_labels(),
+            mods: self.world.saved_mods(),
         };
         let save = crate::Save::decode(&save.encode()).map_err(|why| why.to_string())?;
         Ok(Run {

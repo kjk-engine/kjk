@@ -118,6 +118,7 @@ pub fn kitchen_sink() -> (Level, Save) {
         stances: run.world.stance_ids(),
         power_labels: run.world.power_labels(),
         feat_labels: run.world.feat_labels(),
+        mods: run.world.saved_mods(),
     };
     fill(&mut save, &ground);
     (ground, save)
@@ -184,9 +185,91 @@ fn fill(save: &mut Save, ground: &Level) {
         .expect("the kitchen sink has a fighter");
     fighter.stance_set = 1;
     fighter.stance_queued = Some(2);
+    fighter.finisher = Some(crate::SimId(99));
     // The proving ground has no stance sets. A made-up one gives a later
     // build a save that names a set to read.
     save.stances.push(("fixture_set".into(), [7; 32]));
+    // Two switchable `[sim]` mods turned on, at load indices 0 and 2.
+    snapshot.active_sim_modes = vec![0, 2];
+    snapshot.mode_epoch = 3;
+    snapshot.pending_mode_switch = Some(crate::PendingModeSwitch {
+        mod_index: 0,
+        active: false,
+    });
+    if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
+        snapshot.combat_exchanges.push(crate::CombatExchange {
+            exchange_id: 1,
+            kind: crate::CombatExchangeKind::SaberClash,
+            attacker: first_id,
+            defender: snapshot.entities.get(1).map(|e| e.id),
+            swing_row: 120,
+            answer_row: 121,
+            attacker_grip: crate::WeaponGripStyle::SingleSaber,
+            defender_grip: crate::WeaponGripStyle::SingleSaber,
+            start_tick: snapshot.tick,
+            start_ms: snapshot.time_ms,
+            hit_ms: 450,
+            duration_ms: 1500,
+            flags: 2,
+            bolt_style: 0,
+            bolt_color: 0,
+        });
+        // A `ForceLeap` in the air, started by the mod at load index 2.
+        snapshot.force_leaps.push(crate::ground_nav::ForceLeapArc {
+            actor: first_id,
+            target: snapshot.entities.get(1).map_or(first_id, |e| e.id),
+            start_origin: [1.0, 2.0, 3.0],
+            land_origin: [40.0, 2.0, 3.0],
+            start_ms: snapshot.time_ms,
+            duration_ms: 400,
+            apex_units: 60.0,
+            yaw_deg: 90.0,
+            defender_grip: crate::WeaponGripStyle::Rifle,
+            mod_index: 2,
+        });
+        // An active mod pause reason and world-holding conversation count, and
+        // a companion set to throw grenades (`NPC_AISTYLE_GRENADE_THROWER`).
+        snapshot.mod_pause = Some(crate::snapshot::ModPause {
+            owner_mod: 2,
+            reason_tag: 1,
+        });
+        snapshot.world_conversations = 3;
+        snapshot.ai_styles = vec![(first_id, 4)];
+        snapshot.mod_nav_goals = vec![(
+            first_id,
+            crate::ground_nav::NavGoalEntry {
+                goal: crate::script::actions::Goal {
+                    point: [128.0, -64.0, 0.0],
+                    range: 32.0,
+                    run: true,
+                },
+                target: snapshot.entities.get(1).map(|e| e.id),
+                face_target: true,
+                owner_mod: 2,
+            },
+        )];
+        snapshot.mod_facing_goals = vec![(
+            first_id,
+            crate::ground_nav::FacingGoalEntry {
+                yaw_deg: 45.0,
+                owner_mod: 2,
+            },
+        )];
+        snapshot.link_crossings = vec![(
+            first_id,
+            crate::walk::LinkCrossing::in_transit_arc(
+                0,
+                false,
+                collision::nav::LinkKind::Jump,
+                [16.0, 0.0, 0.0],
+                [96.0, 0.0, 12.0],
+                [16.0, 0.0, 0.0],
+                snapshot.time_ms,
+                4.0,
+                &rules::DEFAULTS,
+            ),
+        )];
+    }
     if let Some(first_id) = snapshot.entities.first().map(|e| e.id) {
         snapshot
             .mod_components
@@ -205,6 +288,29 @@ fn fill(save: &mut Save, ground: &Level) {
                 rows: vec![(first_id, vec![5, 6])],
             });
     }
+    snapshot.mod_kv.push(crate::kv::KvSection {
+        mod_id: "fixture-mod".into(),
+        rng_counter: 0,
+        entries: vec![("hud".into(), crate::KvValue::Int(7))],
+    });
+    snapshot.authority_kv.push(crate::kv::KvSection {
+        mod_id: "fixture-mod".into(),
+        rng_counter: 3,
+        entries: vec![("secret".into(), crate::KvValue::Str("kept".into()))],
+    });
+    snapshot.deferred_mod_events.push(crate::DeferredModEvent {
+        emitter_mod_index: 0,
+        emitter_priority: 0,
+        sequence: 1,
+        topic: "fixture.ping".into(),
+        payload: vec![1, 2],
+    });
+    save.mods.push(crate::SavedModRecord {
+        id: "fixture-mod".into(),
+        version: "1.0.0".into(),
+        schema_version: 1,
+        digest: [0x42; 32],
+    });
 
     let script = &mut save.script;
     script.numbers.insert("K_FIXTURE_NUMBER".into(), 7);
@@ -240,6 +346,7 @@ fn fill(save: &mut Save, ground: &Level) {
     script.always_update.insert(2);
     script.pazaak_won = true;
     script.credits_started = true;
+    script.load_from_save = true;
     script.seen_templates.insert("g_i_datapad001".into());
     script.last_detect_ms = 2_000;
     script.next = 9;
@@ -452,20 +559,34 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         waiting: _,
         damage_taken: _,
         cheats: _,
+        combat_exchanges: _,
+        force_leaps: _,
+        mod_pause: _,
+        world_conversations: _,
+        ai_styles: _,
+        mod_nav_goals: _,
+        mod_facing_goals: _,
+        link_crossings: _,
         shared: _,
         authority: _,
         next_id: _,
         next_cell: _,
+        active_sim_modes: _,
+        mode_epoch: _,
+        pending_mode_switch: _,
         mod_components: _,
         authority_components: _,
+        mod_kv: _,
+        authority_kv: _,
+        deferred_mod_events: _,
     } = &save.snapshot;
     check!("snapshot", save.snapshot, start;
         tick, time_ms, place, entities, transition, stash, area_sound, fade,
         world_fade_in, video_effect, talk, goods, spawned, roster, progress, personas,
         seats_held, lost, in_combat, paused_by, ready, kept, leading, solo, minigame,
         pazaak, explored, visuals, departing, screens, remotes, standing, puppets, saber_rules,
-        targeted_blocks, waiting, damage_taken, cheats, shared, authority, next_id, next_cell,
-        mod_components, authority_components,
+        targeted_blocks, waiting, damage_taken, cheats, combat_exchanges, force_leaps, mod_pause, world_conversations, ai_styles, mod_nav_goals, mod_facing_goals, link_crossings, shared, authority, next_id, next_cell,
+        active_sim_modes, mode_epoch, pending_mode_switch, mod_components, authority_components, mod_kv, authority_kv, deferred_mod_events,
     );
     let State {
         numbers: _,
@@ -553,6 +674,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         credits_started: _,
         seen_templates: _,
         seed_seen_datapads: _,
+        load_from_save: _,
     } = &save.script;
     check!("script", save.script, blank;
         numbers, booleans, strings, places, unescapable, left, locals, pending,
@@ -568,6 +690,7 @@ pub fn left_at_start(save: &Save) -> Vec<&'static str> {
         chemicals, hoards, beats, transit, movies, movie_runs, no_clicks_until,
         keep_stealth, summary_owed, return_button, encounters, encounter_creatures, floor,
         cost_multipliers, button_mash, subscreen, hints, credits_started, seen_templates,
+        load_from_save,
     );
     out
 }

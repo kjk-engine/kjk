@@ -186,6 +186,8 @@ fn gather_volumetric_lights(
     fitted: Res<FittedVolumeLights>,
     scene_lights: Option<Res<SceneLights>>,
     blades: Option<Res<BladeLights>>,
+    fog_grid: Option<Res<crate::fog_grid::FogGridArea>>,
+    air: Option<Res<crate::weather_air::AirNow>>,
     cameras: Query<(&GlobalTransform, Has<VolumetricsEnabled>), SceneCamera>,
     mut candidates: Local<Vec<(f32, VolLight)>>,
     mut state: ResMut<VolumetricState>,
@@ -206,6 +208,12 @@ fn gather_volumetric_lights(
         (xf.translation(), xf.forward().as_vec3())
     });
 
+    // The area's air (`weather_air.rs`) gives the sun's shafts its colour.
+    // An area without a look file has no air, and keeps white.
+    let air_colour = air
+        .as_ref()
+        .and_then(|air| air.air.as_ref())
+        .map_or(Vec3::ONE, |air| air.colour);
     let (sun_dir, sun_color, sun2_dir, sun2_color) = if let Some(loaded) = scene.as_ref() {
         let has_both = loaded.0.probes.sun.is_some() && loaded.0.probes.sun2.is_some();
         let sun_scale = if has_both { 0.62 } else { 1.0 };
@@ -214,7 +222,7 @@ fn gather_volumetric_lights(
             if luma <= 1e-4 {
                 Vec4::ZERO
             } else {
-                (rgb * (sun_scale / (1.0 + luma * 0.85))).extend(0.0)
+                (rgb * (sun_scale / (1.0 + luma * 0.85)) * air_colour).extend(0.0)
             }
         };
         let s1 = loaded.0.probes.sun.map_or((Vec4::ZERO, Vec4::ZERO), |sun| {
@@ -236,6 +244,26 @@ fn gather_volumetric_lights(
     };
 
     candidates.clear();
+    // The fog grid lights the air from the lamps, so this pass keeps only
+    // the sun's shafts.
+    if fog_grid.is_some_and(|grid| grid.tuning().is_some()) {
+        if state.light_count != 0
+            || state.sun_dir != sun_dir
+            || state.sun_color != sun_color
+            || state.sun2_dir != sun2_dir
+            || state.sun2_color != sun2_color
+        {
+            *state = VolumetricState {
+                sun_dir,
+                sun_color,
+                sun2_dir,
+                sun2_color,
+                light_count: 0,
+                lights: [VolLight::default(); MAX_LIGHTS],
+            };
+        }
+        return;
+    }
     let max_dist_sq = (MAX_DIST + 8.0) * (MAX_DIST + 8.0);
     let push_candidate =
         |list: &mut Vec<(f32, VolLight)>, pos: Vec3, radius: f32, rgb: Vec3, aim: Vec4| {
@@ -793,6 +821,7 @@ fn pass(
     cache: Res<PipelineCache>,
     device: Res<RenderDevice>,
     queue: Res<RenderQueue>,
+    pass_times: Option<Res<crate::pass_times::PassTimes>>,
     mut view_cache: Local<HashMap<RetainedViewEntity, ViewVolumetricsCache>>,
     mut ctx: RenderContext,
 ) {
@@ -1046,6 +1075,12 @@ fn pass(
     let diagnostics = ctx.diagnostic_recorder();
     let diagnostics = diagnostics.as_deref();
     let time_span = diagnostics.time_span(ctx.command_encoder(), "volumetrics");
+    let pairs = pass_times
+        .as_deref()
+        .and_then(|times| times.pairs("volumetrics", 2));
+    if let (Some(times), Some(pairs)) = (&pass_times, &pairs) {
+        times.tie(ctx.command_encoder(), target.main_texture_view(), pairs);
+    }
     {
         let mut march_pass = ctx
             .command_encoder()
@@ -1061,7 +1096,7 @@ fn pass(
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(0)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -1087,7 +1122,7 @@ fn pass(
                     },
                 })],
                 depth_stencil_attachment: None,
-                timestamp_writes: None,
+                timestamp_writes: pairs.as_ref().map(|pairs| pairs.render(1)),
                 occlusion_query_set: None,
                 multiview_mask: None,
             });

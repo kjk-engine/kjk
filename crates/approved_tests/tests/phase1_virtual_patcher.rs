@@ -121,6 +121,7 @@ fn make_base_utc(tag: &str, name: &str, comment: &str) -> Gff {
 
 #[test]
 fn ini_grammar_bom_crlf_comments_and_single_pass_tokens() {
+    approved_tests::init_stage_plugins();
     let mut raw = vec![0xEF, 0xBB, 0xBF];
     raw.extend_from_slice(
         b"; leading comment\r\n\
@@ -176,6 +177,7 @@ fn ini_grammar_bom_crlf_comments_and_single_pass_tokens() {
 
 #[test]
 fn namespaces_multi_option_selection_and_path_safety() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("namespaces");
     let mod_dir = root.join("multi_mod");
     let install_dir = root.join("install");
@@ -293,6 +295,7 @@ fn namespaces_multi_option_selection_and_path_safety() {
 
 #[test]
 fn end_to_end_real_tslpatcher_syntax_and_read_only_install() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("e2e");
     let install_dir = root.join("install");
     let mod_a_dir = root.join("mod_a");
@@ -899,6 +902,7 @@ name=StrRef0
 
 #[test]
 fn hack_list_rejects_out_of_bounds_and_allows_overlap() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("hack_safety");
     let install_dir = root.join("install");
     write_fixture_files(
@@ -953,6 +957,7 @@ fn hack_list_rejects_out_of_bounds_and_allows_overlap() {
 
 #[test]
 fn store_cache_manifest_collision_extra_files_and_invalidation() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("cache");
     let install_dir = root.join("install");
     let mod_dir = root.join("mod");
@@ -1107,6 +1112,7 @@ fn store_cache_manifest_collision_extra_files_and_invalidation() {
 
 #[test]
 fn parity_compare_overlays_and_damaged_archive_bounds() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("parity");
     let dir_a = root.join("overlay_a");
     let dir_b = root.join("overlay_b");
@@ -1261,6 +1267,7 @@ fn parity_compare_overlays_and_damaged_archive_bounds() {
 
 #[test]
 fn negative_and_utf8_safety_regressions() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("regressions");
     let install_dir = root.join("install");
     let base_spells = make_two_da(&["label", "desc"], &[("0", &["ROW_ZERO", "orig"])]);
@@ -1380,6 +1387,7 @@ fn negative_and_utf8_safety_regressions() {
 
 #[test]
 fn gff_add_field_path_and_empty_resref() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("gff_path_empty_resref");
     let install_dir = root.join("install");
     write_fixture_files(&install_dir, &[("chitin.key", &empty_chitin_key())]);

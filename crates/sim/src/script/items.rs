@@ -17,7 +17,7 @@ use crate::combat::passive;
 use crate::combat::sheet::{Sheet, Weapon};
 use crate::inventory::properties::Wearer;
 use crate::inventory::{
-    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade, pairs,
+    CREDITS, CRYSTAL, Catalog, Cost, FIRST_ITEM, Held, Item, ItemFacts, PARTY, has_upgrade,
     properties, rewear, slots, upgrade_bit,
 };
 use crate::notice::Notice;
@@ -478,7 +478,7 @@ impl State {
     /// entry's flags: one joining a stack listed before keeps that stack's,
     /// as the engines add a loaded item to an inventory. A creature's
     /// components and chemicals are its own counts (`pool_carried`).
-    pub(crate) fn stock(&mut self, library: &Library, object: u32, held: &[Held], creature: bool) {
+    pub fn stock(&mut self, library: &Library, object: u32, held: &[Held], creature: bool) {
         let catalog = library.items();
         for held in held {
             let first_new = FIRST_ITEM + self.next_item;
@@ -524,7 +524,7 @@ impl State {
     }
 
     /// What `who` wears: (slot, template, upgrades fitted), by slot.
-    fn worn(&self, who: u32) -> Vec<Worn> {
+    pub(crate) fn worn(&self, who: u32) -> Vec<Worn> {
         let mut worn: Vec<Worn> = self
             .items
             .held_by(who)
@@ -606,6 +606,26 @@ impl State {
         }
         drop(left);
         self.items.remove(&item);
+    }
+
+    /// Uses up one mine kit for a mine laid, as `use_one` does, and tells
+    /// the module with its "item lost" event. The original sends that event
+    /// for every mine laid, even when kits are left in the stack. TSL's
+    /// Khoonda needs it, because its script `a_check_mine` counts the
+    /// minefields on that event. When the last kit is used up, the item
+    /// leaves the party, and the scripts' step raises the event itself
+    /// (`world::scripts`). So this queues it only while kits are left.
+    pub(crate) fn use_kit_telling_module(&mut self, module: &crate::module::ModuleData, kit: u32) {
+        self.use_one(kit);
+        if self.items.get(&kit).is_none() {
+            return;
+        }
+        let hook = super::Hook::UnacquireItem;
+        if let Some(script) = hook.in_scripts(super::Holder::Module, &module.module_scripts) {
+            let mut pending = super::Pending::new(script, super::MODULE);
+            pending.entering = Some(ObjectId(kit));
+            self.pending.push(pending);
+        }
     }
 
     /// The first item casting `spells.2da` row `row` with a use left, in id
@@ -762,13 +782,17 @@ impl State {
             at,
             caught: Vec::new(),
             rolled: Vec::new(),
+            from_item: true,
+            area_effect: None,
         }))
     }
 
     /// What fitting `upgrade` (one the party carries) into `item` comes to
     /// (`Action::Fit`; whose it may be is `may_upgrade`'s): a colour crystal
-    /// makes a lightsaber its colour's of its hilt (`ItemFacts::recolours`),
-    /// the crystal it had back to the party, what is fitted kept; else an
+    /// makes a lightsaber its colour's of its hilt (`Catalog::recolour`),
+    /// the crystal it had back to the party, what is fitted kept, and the
+    /// new lightsaber off its wearer if it may not be held there
+    /// (`rehold`); else an
     /// upgrade goes into it (one of the party's): TSL's into a slot of its
     /// kind (`ItemFacts::slot_kinds`), the one `replace` names or the first
     /// empty, and not of an upgrade level above the item's (a crystal of
@@ -783,6 +807,7 @@ impl State {
         item: u32,
         upgrade: u32,
         replace: Option<u8>,
+        book: &rules::RuleBook,
     ) -> Result<(), Notice> {
         let refused = Notice::CannotUpgrade;
         let target = self.items.get(&item).ok_or(refused.clone())?;
@@ -800,9 +825,12 @@ impl State {
             .ok_or(refused.clone())?
             .clone();
         if let Some(colour) = catalog
-            .recolour(&part, facts.base_item)
+            .recolour(&part, &facts)
             .filter(|template| *template != facts.template)
         {
+            let other_kind = catalog
+                .get(colour)
+                .is_some_and(|saber| saber.base_item != facts.base_item);
             let colour = colour.to_string();
             let had = catalog
                 .crystal_of(&facts.template)
@@ -810,6 +838,9 @@ impl State {
             self.refit(out, item, |held| held.template = colour);
             if let Some(had) = had {
                 self.make_item(catalog, &had, PARTY, 1, None);
+            }
+            if other_kind {
+                self.rehold(catalog, out, item, book);
             }
         } else if !facts.slot_kinds.is_empty() {
             let (_, kind) = part.upgrade.ok_or(refused.clone())?;
@@ -909,28 +940,32 @@ impl State {
     /// 2's bench puts every edited item back with a merge. TSL's item (one
     /// with slots) is off its wearer while on TSL's bench: back on after
     /// only if `wearer`, who wore it, may wear it as it now is (its feats,
-    /// its limits), else it goes back to the party with a merge too.
+    /// its limits), else it goes back to the party with a merge too. A
+    /// lightsaber a colour crystal took off its wearer (`rehold`) is added
+    /// back to the party in the same way.
     pub(crate) fn assemble(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,
         (item, changes): (u32, &[Fitting]),
-        wearer: Option<&Wearer>,
+        (wearer, book): (Option<&Wearer>, &rules::RuleBook),
     ) -> Result<(), Notice> {
         let before = (self.items.clone(), self.next_item);
-        let worn = self
-            .items
-            .get(&item)
-            .is_some_and(|held| held.slot.is_some());
         let item = self.one_of(ObjectId(item)).0;
         let made = changes.iter().try_for_each(|change| match *change {
-            Fitting::In { upgrade, replace } => self.fit(catalog, out, item, upgrade, replace),
+            Fitting::In { upgrade, replace } => {
+                self.fit(catalog, out, item, upgrade, replace, book)
+            }
             Fitting::Out(row) => self.unfit(catalog, out, item, row),
         });
         if let Err(refused) = made {
             (self.items, self.next_item) = before;
             return Err(refused);
         }
+        let worn = self
+            .items
+            .get(&item)
+            .is_some_and(|held| held.slot.is_some());
         if !worn {
             let holder = self.items.get(&item).map_or(PARTY, |held| held.holder);
             self.add_to(catalog, item, holder);
@@ -950,6 +985,52 @@ impl State {
             }
         }
         Ok(())
+    }
+
+    /// Worn `item` to the party if its wearer may no longer hold it where
+    /// it is, after a colour crystal made it a lightsaber of another base
+    /// item (`fit`, `Catalog::recolour`).
+    /// KOTOR 2's bench checks that the wearer may still equip the item it
+    /// made, and puts the item with the party's otherwise. The checks are
+    /// an equip's (`wear_with_rules`): the hand's slot must take the new
+    /// lightsaber, and in the off hand it must go with the main hand's
+    /// weapon. A new main hand lightsaber sends an off hand weapon that no
+    /// longer goes with it to the party.
+    fn rehold(&mut self, catalog: &Catalog, out: &mut Out, item: u32, book: &rules::RuleBook) {
+        let Some((holder, slot, template)) = self
+            .items
+            .get(&item)
+            .and_then(|held| Some((held.holder, held.slot?, held.template.clone())))
+        else {
+            return;
+        };
+        let taken = self
+            .item_facts(catalog, &template)
+            .filter(|facts| facts.slots & 1 << slots::rules(slot) != 0)
+            .map(|facts| facts.weapon);
+        let Some(weapon) = taken else {
+            self.carry(out, ObjectId(item), PARTY);
+            return;
+        };
+        let Some(&[right, left]) = slots::SETS.iter().find(|set| set.contains(&slot)) else {
+            return;
+        };
+        let pairs =
+            |right: &Weapon, left: &Weapon| crate::inventory::pairs_with_rules(right, left, book);
+        if slot == left {
+            let paired = self
+                .held_weapon(catalog, holder, right)
+                .zip(weapon)
+                .is_some_and(|(right, left)| pairs(&right, &left));
+            if !paired {
+                self.carry(out, ObjectId(item), PARTY);
+            }
+        } else if let Some(off) = self.held_weapon(catalog, holder, left)
+            && !weapon.is_some_and(|right| pairs(&right, &off))
+            && let Some(off) = self.in_slot(holder, left)
+        {
+            self.carry(out, off, PARTY);
+        }
     }
 
     /// `change` made to `item`, what its wearer wore noted first.
@@ -1053,6 +1134,7 @@ impl State {
     /// `slots::rules`) and whose feats `who` has worn there, what was there back
     /// with the party; or the item in `slot` back with the party. A refusal
     /// is for its player.
+    #[allow(dead_code)]
     pub(crate) fn wear(
         &mut self,
         catalog: &Catalog,
@@ -1060,7 +1142,70 @@ impl State {
         (who, wearer): (u32, &Wearer),
         action: Action,
     ) -> Result<(), Notice> {
-        self.wear_with(catalog, out, (who, wearer), action, Limits::Kept)
+        self.wear_with_limits(
+            catalog,
+            out,
+            (who, wearer),
+            action,
+            Limits::Kept,
+            &rules::DEFAULTS,
+        )
+    }
+
+    /// Like [`State::wear`], reading equipment pairing rules from `book`.
+    pub fn wear_with_rules(
+        &mut self,
+        catalog: &Catalog,
+        out: &mut Out,
+        (who, wearer): (u32, &Wearer),
+        action: Action,
+        book: &rules::RuleBook,
+    ) -> Result<(), Notice> {
+        self.wear_with_limits(catalog, out, (who, wearer), action, Limits::Kept, book)
+    }
+
+    /// Moves any off-hand weapon that violates `inventory::pairs_with_rules`
+    /// under `book` back into its holder's pack (or `PARTY` for `party_holders`),
+    /// returning the affected holder object IDs. Called on save/snapshot load
+    /// when a mod such as `saber-blaster-stance` has been disabled.
+    pub fn sanitize_weapon_pairs(
+        &mut self,
+        catalog: &Catalog,
+        book: &rules::RuleBook,
+        party_holders: &[u32],
+    ) -> Vec<u32> {
+        let mut holders: Vec<u32> = self
+            .items
+            .values()
+            .filter_map(|item| item.slot.is_some().then_some(item.holder))
+            .collect();
+        holders.sort_unstable();
+        holders.dedup();
+        let mut touched = Vec::new();
+        let mut out = Out::default();
+        for holder in holders {
+            let mut changed = false;
+            for &[right_slot, left_slot] in &slots::SETS {
+                if let (Some(right), Some(left)) = (
+                    self.held_weapon(catalog, holder, right_slot),
+                    self.held_weapon(catalog, holder, left_slot),
+                ) && !crate::inventory::pairs_with_rules(&right, &left, book)
+                    && let Some(off_id) = self.in_slot(holder, left_slot)
+                {
+                    let dest = if holder == PARTY || party_holders.contains(&holder) {
+                        PARTY
+                    } else {
+                        holder
+                    };
+                    self.carry(&mut out, off_id, dest);
+                    changed = true;
+                }
+            }
+            if changed {
+                touched.push(holder);
+            }
+        }
+        touched
     }
 
     /// The items `holder` carries slotted as the party table keeps them
@@ -1097,15 +1242,14 @@ impl State {
             .map(Notice::Line)
     }
 
-    /// `wear`, the proficiencies and use limits held to (`Limits::Kept`)
-    /// or not.
-    fn wear_with(
+    fn wear_with_limits(
         &mut self,
         catalog: &Catalog,
         out: &mut Out,
         (who, wearer): (u32, &Wearer),
         action: Action,
         limits: Limits,
+        book: &rules::RuleBook,
     ) -> Result<(), Notice> {
         // A slot its body has locked is neither filled nor emptied by its
         // player (TSL's equip screen; what the hands' pairing moves on its
@@ -1159,12 +1303,16 @@ impl State {
                         let paired = self
                             .held_weapon(catalog, who, right)
                             .zip(facts.weapon)
-                            .is_some_and(|(right, left)| pairs(&right, &left));
+                            .is_some_and(|(right, left)| {
+                                crate::inventory::pairs_with_rules(&right, &left, book)
+                            });
                         if !paired {
                             return Err(Notice::CannotEquip);
                         }
                     } else if let Some(off) = self.held_weapon(catalog, who, left)
-                        && !facts.weapon.is_some_and(|right| pairs(&right, &off))
+                        && !facts.weapon.is_some_and(|right| {
+                            crate::inventory::pairs_with_rules(&right, &off, book)
+                        })
                         && let Some(off) = self.in_slot(who, left)
                     {
                         self.carry(out, off, PARTY);
@@ -1289,7 +1437,13 @@ impl State {
     }
 
     /// `sheet` dressed anew for what was worn `before` now being `after`.
-    fn redress(&self, catalog: &Catalog, sheet: Sheet, before: &[Worn], after: &[Worn]) -> Sheet {
+    pub(crate) fn redress(
+        &self,
+        catalog: &Catalog,
+        sheet: Sheet,
+        before: &[Worn],
+        after: &[Worn],
+    ) -> Sheet {
         let facts = |worn: &[Worn]| -> Vec<(u8, ItemFacts)> {
             worn.iter()
                 .filter_map(|(slot, template, upgrades, fitted)| {
@@ -1338,9 +1492,27 @@ impl State {
         sheet: Sheet,
         (action, limits): (Action, Limits),
     ) -> Result<Sheet, Notice> {
+        self.wear_outside_with_rules(
+            catalog,
+            (who, wearer),
+            sheet,
+            (action, limits),
+            &rules::DEFAULTS,
+        )
+    }
+
+    /// Like [`State::wear_outside`], reading equipment pairing rules from `book`.
+    pub fn wear_outside_with_rules(
+        &mut self,
+        catalog: &Catalog,
+        (who, wearer): (u32, &Wearer),
+        sheet: Sheet,
+        (action, limits): (Action, Limits),
+        book: &rules::RuleBook,
+    ) -> Result<Sheet, Notice> {
         let mut out = Out::default();
         let before = self.worn(who);
-        self.wear_with(catalog, &mut out, (who, wearer), action, limits)?;
+        self.wear_with_limits(catalog, &mut out, (who, wearer), action, limits, book)?;
         Ok(self.redress(catalog, sheet, &before, &self.worn(who)))
     }
 }

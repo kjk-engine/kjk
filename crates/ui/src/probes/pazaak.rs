@@ -275,7 +275,7 @@ pub(super) fn all() -> Vec<Check> {
         let vm = seen(PazaakStage::Game, Some(watch(name, PazaakStage::Game)));
         let state = Game::default().state(&control, &vm);
         let mut fake = Fake::new();
-        let words = Painter::new(&mut fake, Palette::K1).shown_words(&control, &state);
+        let words = Painter::new(&mut fake, Palette::k1()).shown_words(&control, &state);
         String::from_utf8_lossy(&words).into_owned()
     };
     let titles = ["Carth", "Taris Citizen", "Canderous Ordo the Mandalorian"].map(title);

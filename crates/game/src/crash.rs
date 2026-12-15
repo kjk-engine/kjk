@@ -31,16 +31,20 @@ const CRASHES_KEPT: usize = 10;
 
 /// Whether the run is a player's: a window and no script (`kjk`, `kjk
 /// play`, `host`, `join`). Only those back saves up, autosave and tell of
-/// a crash; the panic hook and the breadcrumbs are every run's.
+/// a crash; the panic hook and the breadcrumbs are every run's. A window
+/// opened by a tool, such as kjk Studio, is never a player's run, even
+/// though it has a window and no script. Such a tool sets
+/// `RunOptions::tool_window`. kjk Studio starts to set it in milestone M4
+/// of its port, and no command of `kjk` sets it.
 #[derive(Resource, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlayerRun(pub bool);
 
 impl PlayerRun {
     /// A probe's run plays a player's with `KJK_PLAYER_RUN=1`.
-    pub fn of(headless: bool, script: &str) -> Self {
-        let forced = cfg!(feature = "probes")
+    pub fn of(headless: bool, script: &str, tool_window: bool) -> Self {
+        let forced = cfg!(feature = "checks")
             && std::env::var("KJK_PLAYER_RUN").is_ok_and(|value| value == "1");
-        Self(forced || !headless && script.trim().is_empty())
+        Self(forced || !headless && !tool_window && script.trim().is_empty())
     }
 }
 
@@ -57,6 +61,8 @@ pub struct Breadcrumbs {
     /// What the player aims at (`aimed`), kept while a screen is up.
     pub target: Option<String>,
     pub screen: Option<String>,
+    /// Multi-line Classic KOTOR RTwP diagnostic summary when `rtwp debug` is on.
+    pub rtwp: Option<String>,
 }
 
 /// A target as the breadcrumbs keep it: its name as the HUD shows it
@@ -76,7 +82,13 @@ impl std::fmt::Display for Breadcrumbs {
         writeln!(out, "script {}", self.script.as_deref().unwrap_or("none"))?;
         writeln!(out, "party {}", self.party.join(", "))?;
         writeln!(out, "target {}", self.target.as_deref().unwrap_or("none"))?;
-        writeln!(out, "screen {}", self.screen.as_deref().unwrap_or("none"))
+        writeln!(out, "screen {}", self.screen.as_deref().unwrap_or("none"))?;
+        if let Some(rtwp) = &self.rtwp {
+            for line in rtwp.lines() {
+                writeln!(out, "rtwp {line}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -89,6 +101,7 @@ static CRUMBS: Mutex<Breadcrumbs> = Mutex::new(Breadcrumbs {
     party: Vec::new(),
     target: None,
     screen: None,
+    rtwp: None,
 });
 
 /// The run's folder and the machine's facts, for the hook.
@@ -140,10 +153,11 @@ pub fn facts() -> String {
     let learned = LEARNED
         .lock()
         .map_or_else(|_| String::new(), |learned| learned.clone());
+    let stamp = crate::build_stamp();
     format!(
         "kjk {} ({})\nos {} {}\n{learned}",
-        env!("KJK_VERSION"),
-        env!("KJK_GIT_SHA"),
+        stamp.version,
+        stamp.git_sha,
         std::env::consts::OS,
         std::env::consts::ARCH,
     )

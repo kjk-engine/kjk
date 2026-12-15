@@ -9,6 +9,10 @@
 //! order of their `HookKey`: the priority first, lowest first, then the
 //! mod's load index, then the entry ID.
 
+pub use crate::sim_v7::{
+    CombatTickHook, ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry,
+    ModSettingDefault, ModeChangeHook, SimSettingValue, SimV7Host, ValidatedSimCmd,
+};
 pub use mod_abi::*;
 
 /// Where a hook stands in its list. Lists run their hooks in the order of
@@ -153,12 +157,59 @@ pub struct ComponentDescriptor {
     pub local_index: u16,
 }
 
+/// How long a mod component's rows live across area changes and save loads
+/// (`[components.<id>].lifetime`, Phase F).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ComponentLifetime {
+    /// Lives with its entity; party rows move with the party into a new area.
+    #[default]
+    Entity,
+    /// Dropped for every entity at every area change and every save load.
+    Area,
+    /// Kept for the whole game across area changes and save loads.
+    Game,
+}
+
+/// Deterministic authority-to-`all_peers` component mirror rule run in
+/// `Stage::ModMirror` (PR 4.2). Kept outside [`ComponentDescriptor`] identity
+/// so adding or tuning mirror cadence never invalidates saved component schemas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComponentMirrorRule {
+    /// Owning mod's `sim_mod_index`.
+    pub mod_index: u32,
+    /// Source `AuthorityOnly` component `local_index` within `mod_index`.
+    pub from_local: u16,
+    /// Target `AllPeers` component `local_index` within `mod_index`.
+    pub to_local: u16,
+    /// Minimum period in milliseconds between per-entity staggered copies.
+    pub every_ms: u32,
+}
+
 /// Read-only view of one component row owned by a hook's mod.
 #[derive(Debug, Clone, Copy)]
 pub struct CompRowRef<'a> {
     pub entity: u32,
     pub comp_index: u16,
     pub bytes: &'a [u8],
+}
+
+/// A discrete mod-emitted notice routed from authority hooks to client views
+/// over the reliable stream (Phase 3.1a).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModNotice {
+    pub mod_index: u16,
+    pub tag: u16,
+    pub payload: Vec<u8>,
+}
+
+/// A raw notice emitted by a hook before `ModNoticeSink` stamps `mod_index`
+/// and applies per-mod / per-seat caps. `seat: None` means broadcast to all
+/// active seats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingModNotice {
+    pub seat: Option<u8>,
+    pub tag: u16,
+    pub payload: Vec<u8>,
 }
 
 /// A target component row write emitted by a damage hook.
@@ -232,6 +283,9 @@ pub trait DamageHook: Send + Sync {
         let _ = (comp_rows, writes);
         self.on_damage(ev, target_effects, acc);
     }
+
+    /// Drains any discrete mod notices emitted during recent damage hook calls.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
 
 /// Host-only per-step hook over a mod's own component rows (Phase 2B.3).
@@ -247,6 +301,9 @@ pub trait ComponentTick: Send + Sync {
         rows: &mut [ComponentRowMut],
         deltas: &mut [StatDelta],
     );
+
+    /// Drains any discrete mod notices emitted during recent component tick calls.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
 
 impl<F: Fn(&DamageCtx, &[LastingView], &mut DamageMod) + Send + Sync> DamageHook for F {
@@ -328,11 +385,76 @@ impl ModInputRange {
 /// (`seats.rs`, Phase 2B.2). Its commands are applied like a power hook's.
 pub trait ModAction: Send + Sync {
     fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds);
+
+    /// Extended variant passing the mod's own read-only component rows and
+    /// collecting optional actor component writes (`ABI_VERSION >= 5`).
+    fn on_action_with_components(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        _comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        _comp_writes: &mut Vec<CompWrite>,
+    ) {
+        self.on_action(ctx, payload, out);
+    }
+
+    /// Extended ABI v7 variant also exposing deterministic `"kjk_sim"` queries
+    /// and validated `SimCmd` emission (including pause-safe `RunZeroDt` calls).
+    fn on_action_v7(
+        &self,
+        ctx: &ActionCtx,
+        payload: &[u8],
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut EffectCmds,
+        comp_writes: &mut Vec<CompWrite>,
+        _host: &mut dyn SimV7Host,
+    ) {
+        self.on_action_with_components(ctx, payload, comp_rows, out, comp_writes);
+    }
+
+    /// Drains any discrete mod notices emitted during recent action hook calls.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
 }
 
 impl<F: Fn(&ActionCtx, &[u8], &mut EffectCmds) + Send + Sync> ModAction for F {
     fn on_action(&self, ctx: &ActionCtx, payload: &[u8], out: &mut EffectCmds) {
         self(ctx, payload, out)
+    }
+}
+
+/// A predicted per-tick motion hook (`kjk_move_tick`, ABI v5) running in
+/// `Stage::MoveActors` on both authority and client prediction for eligible
+/// actors (seats or entities carrying a row in this mod's `all_peers` tables).
+/// `predict` is a host-side flag used solely to drop discrete notices on
+/// prediction ticks; guests never observe it.
+pub trait MotionHook: Send + Sync {
+    fn on_motion(
+        &self,
+        ctx: &MotionCtx,
+        predict: bool,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MotionOut,
+        comp_writes: &mut Vec<CompWrite>,
+    );
+
+    /// Drains any discrete mod notices emitted during authority motion calls.
+    /// Prediction calls must never enqueue notices.
+    fn drain_notices(&self, _out: &mut Vec<PendingModNotice>) {}
+}
+
+impl<F: Fn(&MotionCtx, &[CompRowRef<'_>], &mut MotionOut, &mut Vec<CompWrite>) + Send + Sync>
+    MotionHook for F
+{
+    fn on_motion(
+        &self,
+        ctx: &MotionCtx,
+        _predict: bool,
+        comp_rows: &[CompRowRef<'_>],
+        out: &mut MotionOut,
+        comp_writes: &mut Vec<CompWrite>,
+    ) {
+        self(ctx, comp_rows, out, comp_writes)
     }
 }
 

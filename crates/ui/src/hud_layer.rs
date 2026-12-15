@@ -47,6 +47,8 @@ pub struct Hud {
     layout: Option<Option<(Gui, Source, bool)>>,
     /// Whether kjk's overrides of the layouts were on when it was read.
     overrides: bool,
+    /// Asset layout generation when the HUD layout was read (`GuiAssets::layout_generation`).
+    layout_generation: u64,
     /// The layout as last placed, with what it was placed from (`Hud::gui`).
     placed: Option<(Placed, PlacedHud)>,
     /// The HUD as last drawn, and its banner, with what they were drawn
@@ -54,6 +56,12 @@ pub struct Hud {
     drawn: [Option<(Drawn, Kept)>; 2],
     /// What the floating target block keeps from frame to frame.
     pub float: hud::FloatHold,
+    /// How tall the floating block's name bar was last drawn, in layout
+    /// pixels, when K1's rule sizes it to the name (`hud::fit_name`).
+    name_height: Option<i32>,
+    /// Tag of the HUD control currently hovered by the free pointer, for
+    /// KOTOR's authentic button highlight effect.
+    hovered: Option<String>,
 }
 
 /// The HUD's layer of one frame, and where the floating target block's
@@ -99,6 +107,27 @@ pub enum Click {
     Map,
     /// The solo mode button (`hud::solo_at`): the end of solo mode.
     Solo,
+    /// A mod button with `on_press = "<sim_mod_id>:<input_id>"` on the HUD.
+    ModInput { mod_id: String, input_id: String },
+    /// A control with a `view:<input_id>:<arg>` event, for the view mods.
+    View { input_id: String, arg: i32 },
+    /// A control with a built-in `@hud:*` action.
+    Hud(crate::bus::HudAction),
+    /// A click on a non-hostile target's action button (`BTN_TARGET0..2`:
+    /// Open, Use, Security, Talk, Disarm, Recover, Revive).
+    TargetAction(usize),
+}
+
+impl Click {
+    fn from_action(action: crate::bus::UiAction) -> Option<Click> {
+        use crate::bus::UiAction;
+        match action {
+            UiAction::ModInput { mod_id, input_id } => Some(Click::ModInput { mod_id, input_id }),
+            UiAction::View { input_id, arg } => Some(Click::View { input_id, arg }),
+            UiAction::Hud(action) => Some(Click::Hud(action)),
+            UiAction::Dialog(_) => None,
+        }
+    }
 }
 
 /// What KOTOR's HUD layout is placed from (`Hud::gui`), besides the layout
@@ -119,6 +148,9 @@ struct Placed {
     /// Which of the Form slot and the feat slot the HUD shows, inside the
     /// frame after the slots (`hud::EXTRA`).
     extras: [bool; 2],
+    /// A switchable combat mode is active, so the HUD shows KOTOR's own
+    /// solo button where the layout puts it (`hud::classic`).
+    classic: bool,
 }
 
 /// KOTOR's HUD as kept between frames (`Hud::kept`): all of it but what
@@ -173,6 +205,14 @@ struct Drawn {
     brush: crate::paint::Brush,
     game: vfs::Game,
     released: u32,
+    layout_generation: u64,
+    /// `Some(vm.bus.revision())` when the HUD layout has at least one `bind_*`
+    /// control; `None` for vanilla/unbound HUDs so unrelated bus updates never
+    /// invalidate the HUD cache.
+    bus_revision: Option<u64>,
+    /// Currently hovered interactive HUD control tag (excluding floated target
+    /// block controls, which `target_block` highlights each frame).
+    hovered: Option<String>,
 }
 
 /// `draw` with KOTOR 2's sizes of text and borders, in the display's
@@ -199,26 +239,224 @@ pub fn sized<T>(
 
 /// `point` (window pixels) in the pixels of `gui`'s frame, fitted to a
 /// window of `window` pixels as `hud::place` fits the HUD.
-fn in_frame(gui: &Gui, window: (f32, f32), point: [f32; 2]) -> [f32; 2] {
+pub(crate) fn in_frame(gui: &Gui, window: (f32, f32), point: [f32; 2]) -> [f32; 2] {
     let (width, height) = gui.frame();
     let (scale, [left, top]) = fit(window, (width as f32, height as f32));
     [(point[0] - left) / scale, (point[1] - top) / scale]
 }
 
+/// Unified reverse-draw-order hit-test over `gui` (children over parents, later
+/// siblings over earlier). Skips hidden controls (including their descendants),
+/// disabled controls, and points outside the root frame or any clipping
+/// ancestor, and evaluates both [`crate::components::hit_test`] and declarative
+/// `on_press` actions into a typed [`crate::bus::UiAction`].
+pub(crate) fn hit_test_gui(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    point: [f32; 2],
+) -> Option<crate::bus::UiAction> {
+    hit_test_event(gui, bus, point, crate::bus::UiEventKind::Click)
+}
+
+/// [`hit_test_gui`] for the pointer event `kind`: a click reads `on_press`,
+/// a right click `on_right_click`, and the wheel `on_wheel_up` or
+/// `on_wheel_down`. Components answer clicks only.
+pub(crate) fn hit_test_event(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+) -> Option<crate::bus::UiAction> {
+    hit_test_event_with_state(gui, bus, None, point, kind)
+}
+
+fn hit_test_event_with_state(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    vm: Option<&ViewModel>,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+) -> Option<crate::bus::UiAction> {
+    hit_test_event_filtered(gui, bus, vm, point, kind, None)
+}
+
+fn hit_test_event_filtered(
+    gui: &Gui,
+    bus: &crate::bus::UiDataBus,
+    vm: Option<&ViewModel>,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+    target_block_only: Option<bool>,
+) -> Option<crate::bus::UiAction> {
+    let local = [
+        point[0] - gui.extent.left as f32,
+        point[1] - gui.extent.top as f32,
+    ];
+    let (frame_w, frame_h) = gui.frame();
+    if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
+        return None;
+    }
+    hit_test_controls(&gui.controls, bus, vm, local, kind, target_block_only)
+}
+
+fn hit_test_controls(
+    controls: &[fmt_odyssey::gui::Control],
+    bus: &crate::bus::UiDataBus,
+    vm: Option<&ViewModel>,
+    local: [f32; 2],
+    kind: crate::bus::UiEventKind,
+    target_block_only: Option<bool>,
+) -> Option<crate::bus::UiAction> {
+    for control in controls.iter().rev() {
+        let mut st = vm.map_or_else(crate::paint::ControlState::default, |vm| {
+            hud::state(control, vm)
+        });
+        bus.apply_bindings(control, &mut st);
+        if st.hidden {
+            continue;
+        }
+        if let Some(hit) =
+            hit_test_controls(&control.children, bus, vm, local, kind, target_block_only)
+        {
+            return Some(hit);
+        }
+        if let Some(want_block) = target_block_only
+            && hud::in_block(&control.tag) != want_block
+        {
+            continue;
+        }
+        if st.disabled {
+            continue;
+        }
+        if kind == crate::bus::UiEventKind::Click
+            && bus.mode_condition(control)
+            && let Some(action) = crate::components::hit_test(control, bus, local)
+            && let Some(parsed) = crate::bus::parse_ui_action(&action)
+        {
+            return Some(parsed);
+        }
+        let [left, top, width, height] = crate::paint::rect_of(control);
+        let inside = width > 0.0
+            && height > 0.0
+            && (left..=left + width).contains(&local[0])
+            && (top..=top + height).contains(&local[1]);
+        if inside
+            && bus.mode_condition(control)
+            && let Some(spec) = kind.spec(&control.own)
+            && let Some(parsed) = crate::bus::parse_ui_action(spec)
+        {
+            return Some(parsed);
+        }
+    }
+    None
+}
+
+/// What the pointer event `kind` at `point` (in `gui`'s frame pixels)
+/// reaches on a HUD layout: a mod input, a view mod event or a built-in HUD
+/// action.
+pub(crate) fn event_at(
+    gui: &Gui,
+    vm: &ViewModel,
+    point: [f32; 2],
+    kind: crate::bus::UiEventKind,
+) -> Option<Click> {
+    hit_test_event(gui, &vm.bus, point, kind).and_then(Click::from_action)
+}
+
+/// Inputs for drawing combat markers into a HUD draw list.
+pub(crate) struct CombatMarkers<'a> {
+    pub frame_at: (i32, i32),
+    pub vm: &'a ViewModel,
+    pub assets: &'a GuiAssets,
+    pub source: Source,
+    pub window: (f32, f32),
+    pub scale_factor: f32,
+    pub marked: bool,
+    pub include_dot: bool,
+    pub banner: bool,
+}
+
+/// Draws the combat markers (optional crosshair dot, blaster reticle, hit
+/// marker, block arcs, and perfect-block ring) into `out` in `frame_at`'s
+/// layout coordinates. Shared by both the stock HUD and replacement mod HUDs.
+pub(crate) fn append_combat_markers(markers: &CombatMarkers<'_>, out: &mut DrawList) {
+    let CombatMarkers {
+        frame_at,
+        vm,
+        assets,
+        source,
+        window,
+        scale_factor,
+        marked,
+        include_dot,
+        banner,
+    } = *markers;
+    let recoloured = crate::draw::Textures::recoloured(assets, source);
+    let tint = crate::skin::interface_colour_with(assets.tokens(), recoloured);
+    let scale = fit(window, (frame_at.0 as f32, frame_at.1 as f32)).0;
+    let pixel = 1.0 / (scale * scale_factor).max(f32::EPSILON);
+
+    let drawn = |tag: &str, quads: Vec<Quad>, out: &mut DrawList| {
+        if marked {
+            out.marks.extend(Mark::drawn(tag, Kind::Label, &quads));
+        }
+        out.quads.extend(quads);
+    };
+
+    if include_dot && !banner && dot_shown(vm) {
+        out.quads
+            .extend(hud::dot(frame_at, hud::DOT_RADIUS, pixel, tint));
+    }
+
+    let crosshair = vm.crosshair && !banner;
+    if crosshair {
+        use hud::{MIN_GAP, block_arcs, gap_px, hitmarker, reticle};
+        let height = frame_at.1 as f32;
+        let gap = vm.reticle.map_or(MIN_GAP * height / 1080.0, |shown| {
+            gap_px(shown.cone, shown.fov, height)
+        });
+        // While the main character blocks with targeted blocks on, the arcs of
+        // targeted blocks take the crosshair's place.
+        if let (Some(shown), None) = (vm.reticle, vm.block_reticle) {
+            let quads = reticle(frame_at, shown.family, gap, pixel, tint);
+            drawn("RETICLE", quads, out);
+        }
+        // A landed shot's mark about it.
+        if let Some((mark, age_ms)) = vm.hitmark {
+            drawn("HIT_MARKER", hitmarker(frame_at, mark, gap, age_ms), out);
+        }
+        if let Some(view) = vm.block_reticle {
+            drawn("BLOCK_ARCS", block_arcs(frame_at, view), out);
+        }
+    }
+    // The perfect block mark, as a ring wherever no arcs show it: also
+    // while the crosshair is down, as it is under a side camera.
+    let arcs = crosshair && vm.block_reticle.is_some();
+    if vm.perfect_mark && !arcs && !banner {
+        drawn("PERFECT_BLOCK", hud::perfect_ring(frame_at), out);
+    }
+}
+
 /// Whether the Interface option "Target block at the top centre" is on. Off,
 /// the block floats over the target as KOTOR 2's does (`Hud::target_block`).
+/// In Classic KOTOR combat mode (`hud::classic`), the 3-column target menu
+/// always floats directly over the selected target, matching original KOTOR.
 pub fn target_top(vm: &ViewModel) -> bool {
-    crate::draw::kjk_option(&vm.settings, crate::draw::TARGET_TOP)
+    !hud::classic(vm) && crate::draw::kjk_option(&vm.settings, crate::draw::TARGET_TOP)
 }
 
 /// Whether the HUD draws its crosshair dot (`hud::crosshair`). A blaster
-/// draws its own crosshair instead. A character with a melee weapon readied
-/// has no crosshair. While the main character blocks with targeted blocks on, the
-/// arcs of targeted blocks take the dot's place. The HUD's redraw key
-/// (`Drawn::crosshair`) holds this value, so the HUD is drawn again when it
-/// changes.
+/// draws its own crosshair instead. The Reticle page hides it for what the
+/// character uses (`ViewModel::dot_hidden`, `ViewModel::melee_out`). While
+/// the main character blocks with targeted blocks on, the arcs of targeted
+/// blocks take the dot's place. The HUD's redraw key (`Drawn::crosshair`)
+/// holds this value, so the HUD is drawn again when it changes.
 pub fn dot_shown(vm: &ViewModel) -> bool {
-    vm.crosshair && vm.reticle.is_none() && vm.block_reticle.is_none() && !vm.melee_out
+    vm.crosshair
+        && !vm.dot_hidden
+        && vm.reticle.is_none()
+        && vm.block_reticle.is_none()
+        && !vm.melee_out
 }
 
 impl Hud {
@@ -248,11 +486,14 @@ impl Hud {
         window: (f32, f32),
     ) -> Option<PlacedHud> {
         use hud::{LAYOUT, backed, known, place};
-        if self.overrides != assets.overrides() {
+        if self.overrides != assets.overrides()
+            || self.layout_generation != assets.layout_generation()
+        {
             self.layout = None;
         }
         if self.layout.is_none() {
             self.overrides = assets.overrides();
+            self.layout_generation = assets.layout_generation();
             let read = assets.screen_layout(LAYOUT).ok().map(|(mut gui, source)| {
                 let own = !crate::assets::Assets::layout_is_mod(assets, LAYOUT, source);
                 if !own && let Ok(stock) = assets.stock_screen_layout(LAYOUT) {
@@ -275,6 +516,7 @@ impl Hud {
             slots: vm.hud.as_ref().map_or(0, |hud| hud.bar.len()),
             extras: (vm.hud.as_ref())
                 .map_or([false; 2], |hud| hud.extra().map(|slot| slot.is_some())),
+            classic: hud::classic(vm),
         };
         let (layout, source, _) = self.layout()?;
         if let Some((last, placed)) = &self.placed
@@ -287,8 +529,10 @@ impl Hud {
         if from.target_top {
             hud::to_top(&mut gui);
         }
-        hud::bar_extra(&mut gui, from.slots, from.extras);
-        hud::solo_beside_portrait(&mut gui);
+        if !from.classic {
+            hud::bar_extra(&mut gui, from.slots, from.extras);
+            hud::solo_beside_portrait(&mut gui);
+        }
         if from.cross {
             hud::bar_cross(&mut gui);
         }
@@ -303,6 +547,43 @@ impl Hud {
         Some(placed)
     }
 
+    /// Tag of the HUD control currently hovered by the free pointer, if any.
+    pub fn hovered(&self) -> Option<&str> {
+        self.hovered.as_deref()
+    }
+
+    /// Window-pixel centre of the visible HUD control `tag`, for scripted
+    /// cursor placement (`ui cursor hud TAG`).
+    pub fn control_centre(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+        tag: &str,
+    ) -> Option<[f32; 2]> {
+        let gui = self.hit_gui(assets, vm, window)?;
+        let at = hud::control_centre(&gui, vm, tag)?;
+        let (width, height) = gui.frame();
+        let (scale, [left, top]) = fit(window, (width as f32, height as f32));
+        Some([left + at[0] * scale, top + at[1] * scale])
+    }
+
+    /// Updates which interactive HUD control the free pointer is hovering over
+    /// (for KOTOR's authentic hover highlight). Passing `None` clears hover.
+    pub fn set_hover(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+        pointer: Option<[f32; 2]>,
+    ) {
+        self.hovered = pointer.and_then(|point| {
+            let gui = self.hit_gui(assets, vm, window)?;
+            let at = in_frame(&gui, window, point);
+            hud::hover_tag_at(&gui, vm, at)
+        });
+    }
+
     /// What the click at `point` (window pixels) on the HUD is on, if
     /// anything.
     pub fn click(
@@ -312,13 +593,116 @@ impl Hud {
         window: (f32, f32),
         point: [f32; 2],
     ) -> Option<Click> {
-        let gui = self.gui(assets, vm, window)?.gui;
+        let gui = self.hit_gui(assets, vm, window)?;
         let at = in_frame(&gui, window, point);
-        hud::watch_at(&gui, vm, at)
-            .map(Click::Watch)
+        // The floating target block renders visually on top of corner HUD
+        // widgets (minimap, portraits, quick menu), so its clicks must win
+        // whenever they overlap.
+        hud::target_action_at(&gui, vm, at)
+            .map(Click::TargetAction)
+            .or_else(|| {
+                hit_test_event_filtered(
+                    &gui,
+                    &vm.bus,
+                    Some(vm),
+                    at,
+                    crate::bus::UiEventKind::Click,
+                    Some(true),
+                )
+                .and_then(Click::from_action)
+            })
+            .or_else(|| hud::watch_at(&gui, vm, at).map(Click::Watch))
             .or_else(|| hud::portrait_at(&gui, vm, at).map(Click::Portrait))
+            .or_else(|| {
+                hud::leader_portrait_at(&gui, vm, at)
+                    .then(|| Click::Hud(crate::bus::HudAction::Open("character".to_string())))
+            })
             .or_else(|| hud::minimap_at(&gui, vm, at).then_some(Click::Map))
+            .or_else(|| {
+                hud::menu_button_at(&gui, vm, at)
+                    .map(|screen| Click::Hud(crate::bus::HudAction::Open(screen.to_string())))
+            })
             .or_else(|| hud::solo_at(&gui, vm, at).then_some(Click::Solo))
+            .or_else(|| {
+                hit_test_event_filtered(
+                    &gui,
+                    &vm.bus,
+                    Some(vm),
+                    at,
+                    crate::bus::UiEventKind::Click,
+                    Some(false),
+                )
+                .and_then(Click::from_action)
+            })
+            .or_else(|| hud::classic_button_at(&gui, vm, at).map(Click::Hud))
+    }
+
+    /// What a right click or a wheel turn (`kind`) at `point` (window pixels)
+    /// on the HUD is on, if anything (UI Data Bus v2). A plain click goes
+    /// through [`Hud::click`].
+    pub fn event(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+        point: [f32; 2],
+        kind: crate::bus::UiEventKind,
+    ) -> Option<Click> {
+        if kind == crate::bus::UiEventKind::Click {
+            return self.click(assets, vm, window, point);
+        }
+        let gui = self.hit_gui(assets, vm, window)?;
+        let at = in_frame(&gui, window, point);
+        hit_test_event_filtered(&gui, &vm.bus, Some(vm), at, kind, Some(true))
+            .or_else(|| hit_test_event_filtered(&gui, &vm.bus, Some(vm), at, kind, Some(false)))
+            .and_then(Click::from_action)
+    }
+
+    /// Whether `point` (window pixels) lies over any visible, non-pass-through
+    /// HUD control (including non-interactive panels and labels like `LBL_NAME`
+    /// or `PB_HEALTH`), blocking clicks from falling through to the 3D world.
+    pub fn blocks_pointer(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+        point: [f32; 2],
+    ) -> bool {
+        let Some(gui) = self.hit_gui(assets, vm, window) else {
+            return false;
+        };
+        let at = in_frame(&gui, window, point);
+        hud::any_blocking_at(&gui, vm, at)
+    }
+
+    /// The HUD's layout as the player sees it, with each `bind_pos` control
+    /// at its bus position and the floating target block at its last floated
+    /// position, for hit tests.
+    fn hit_gui(
+        &mut self,
+        assets: &mut GuiAssets,
+        vm: &ViewModel,
+        window: (f32, f32),
+    ) -> Option<Arc<Gui>> {
+        let gui = self.gui(assets, vm, window)?.gui;
+        let moved = vm
+            .bus
+            .positioned(&gui, |point| in_frame(&gui, window, point));
+        let float_pos = (!target_top(vm) && vm.target.is_some())
+            .then_some(self.float.placed)
+            .flatten();
+        match (moved, float_pos) {
+            (moved, Some((left, top, _))) => {
+                let mut g = moved.unwrap_or_else(|| Gui::clone(&gui));
+                if let Some(height) = self.name_height {
+                    hud::fit_name(&mut g, height);
+                }
+                hud::shift_block(&mut g, (left, top));
+                Some(Arc::new(g))
+            }
+            (Some(g), None) => Some(Arc::new(g)),
+            (None, None) => Some(gui),
+        }
     }
 
     /// The floating target block for a window of `window` pixels, drawn
@@ -345,17 +729,191 @@ impl Hud {
         let mut gui = Gui::clone(&placed.gui);
         let (vm, brush, source) = (frame.vm, frame.brush, placed.source);
         let float = &mut self.float;
+        let fitted = &mut self.name_height;
         placed.sized(frame, window, |assets, sizing| {
+            // K1 sizes the name bar to the name every frame. kjk does this in
+            // K1 only, because KOTOR 2's executable was not checked.
+            *fitted = (assets.game == vfs::Game::Kotor1)
+                .then(|| hud::name_height(assets, source, &gui, &target.name))
+                .flatten();
+            if let Some(height) = *fitted {
+                hud::fit_name(&mut gui, height);
+            }
             hud::floated(&mut gui, &target, sizing.pixel, float);
             let pointer = pointer.map(|point| in_frame(&gui, window, point));
             float.point(Some((&gui, &target)), pointer);
             gui.controls.retain(|control| hud::in_block(&control.tag));
+            let hovered_tag = pointer.and_then(|at| hud::hover_tag_at(&gui, vm, at));
+            let hovered_col = hovered_tag
+                .as_deref()
+                .and_then(|t| t.strip_prefix("BTN_TARGET"))
+                .and_then(|n| n.parse::<usize>().ok());
             let mut out = DrawList::default();
             let mut painter = brush.painter(assets, source);
-            painter.layout(&gui, &|control| hud::state(control, vm), &mut out);
+            painter.bus = Some(&vm.bus);
+            let use_target_bus = target.hostile && target.actions.is_empty();
+            painter.layout(
+                &gui,
+                &|control| {
+                    let mut state = hud::state(control, vm);
+                    if use_target_bus {
+                        vm.bus.apply_bindings(control, &mut state);
+                    }
+                    if hovered_tag.as_deref() == Some(control.tag.as_str()) {
+                        state.hovered = true;
+                        state.focused = true;
+                    }
+                    if control.tag == "LBL_ACTIONDESC"
+                        && let Some(col) = hovered_col
+                        && let Some(action) = target.actions.get(col)
+                        && !target.busy
+                        && target.progress.is_none()
+                    {
+                        state.text = Some(action.label.clone());
+                        state.hidden = false;
+                    }
+                    state
+                },
+                &mut out,
+            );
             hud::target_cycle(&gui, vm, &mut painter, &mut out);
             Some(out)
         })
+    }
+
+    /// The reticle round the target for a window of `window` pixels, in the
+    /// HUD's frame as placed for the window (`hud::interaction_reticle`), while
+    /// there is a target in sight that is not hostile, or a hostile one while
+    /// the Reticle option "Reticle on enemies" is on or the player
+    /// is locked on to it. It is the campaign's own reticle texture: a ring in
+    /// KOTOR 1, a square with a gap in each side in KOTOR 2, red on a foe. A
+    /// foe's is drawn in the style of the Reticle option "Enemy reticle style"
+    /// (`hud::styled_reticle`). It shows whether the target block floats or
+    /// stands at the top centre.
+    pub fn target_reticle(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Vec<Quad> {
+        use crate::draw::Textures;
+        // The target's reticle, and the one of the enemy before fading out
+        // where it last stood (`ViewModel::reticle_fading`), with or without
+        // a target now.
+        let drawn: Vec<(crate::vm::TargetReticle, bool)> = (frame.vm.target.as_ref())
+            .and_then(|target| Some((target.reticle?, target.hostile)))
+            .into_iter()
+            .chain(frame.vm.reticle_fading.map(|reticle| (reticle, true)))
+            .collect();
+        if drawn.is_empty() {
+            return Vec::new();
+        }
+        let Some(placed) = self.gui(frame.assets, frame.vm, window) else {
+            return Vec::new();
+        };
+        let (brush, source) = (frame.brush, placed.source);
+        let game = frame.assets.game;
+        let textures: Vec<_> = drawn
+            .iter()
+            .filter_map(|(reticle, hostile)| {
+                let name = hud::interaction_reticle_texture(game, *hostile);
+                let texture = frame.assets.texture(Source::Campaign, name)?;
+                Some((*reticle, texture, frame.assets.additive(texture)))
+            })
+            .collect();
+        // The Dot style's smooth disc and ring.
+        let smooth = frame
+            .assets
+            .texture(Source::Campaign, crate::icons::DISC)
+            .zip(frame.assets.texture(Source::Campaign, crate::icons::RING));
+        let gui_frame = placed.gui.frame();
+        placed
+            .sized(frame, window, |assets, sizing| {
+                let tint = brush.painter(assets, source).interface_colour();
+                Some(
+                    textures
+                        .iter()
+                        .flat_map(|&(reticle, texture, additive)| {
+                            hud::styled_reticle(
+                                gui_frame,
+                                reticle,
+                                (texture, additive),
+                                smooth,
+                                sizing.pixel,
+                                tint,
+                            )
+                        })
+                        .collect(),
+                )
+            })
+            .unwrap_or_else(Vec::new)
+    }
+
+    /// The small arrow near the side of the screen that points to the target
+    /// while it is off the screen (`hud::offscreen_arrow`), for a window of
+    /// `window` pixels, in the HUD's frame as placed for the window. The game
+    /// fills `TargetView::arrow` only while the Reticle Settings page shows
+    /// the arrow for this kind of target. The arrow is drawn in the UI's own
+    /// colours, at the interaction reticle's opacity (`hud::reticle_ink`):
+    /// the interface colour (`skin::interface_colour`) for a target that is
+    /// not hostile, and the red of a hostile target's name and bar
+    /// (`hud::HOSTILE`) for an enemy, as the target glow has them. The chevron
+    /// is kjk's own smooth texture (`icons::chevron_icon`).
+    /// The arrow never covers a piece of the HUD: each counts as part of
+    /// the screen's edge (`hud::arrow_clear_of`), as the HUD was last drawn.
+    pub fn target_arrow(&mut self, frame: &mut Frame<'_>, window: (f32, f32)) -> Option<Quad> {
+        use crate::draw::Textures;
+        let target = frame.vm.target.as_ref()?;
+        let (arrow, hostile) = (target.arrow?, target.hostile);
+        let placed = self.gui(frame.assets, frame.vm, window)?;
+        let name = hud::interaction_reticle_texture(frame.assets.game, hostile);
+        let reticle = frame.assets.texture(Source::Campaign, name)?;
+        // The UI's own colours, as the target glow has them: the interface
+        // colour on a target that is not hostile, the red of a hostile
+        // target's name and bar on an enemy, at the reticle's opacity. Drawn
+        // as the HUD is, not added, so it keeps that colour over any ground.
+        let opacity = frame.assets.pixels(reticle).and_then(hud::reticle_ink)?[3];
+        let [red, green, blue] = if hostile {
+            hud::HOSTILE
+        } else {
+            crate::skin::interface_colour(frame.assets.game != vfs::Game::Kotor2)
+        };
+        let ink = [red, green, blue, opacity];
+        let additive = false;
+        let chevron = frame
+            .assets
+            .texture(Source::Campaign, crate::icons::CHEVRON)?;
+        let frame_size = placed.gui.frame();
+        let quad = hud::offscreen_arrow(frame_size, arrow, chevron, ink, additive);
+        // The HUD as last drawn: its pieces count as the screen's edge.
+        let edges = self.drawn[0].as_ref().map_or_else(Vec::new, |(_, kept)| {
+            hud::hud_edges(&kept.out.quads, frame_size)
+        });
+        Some(hud::arrow_clear_of(quad, &edges, frame_size))
+    }
+
+    /// The interaction reticle, the off-screen arrow and the floating target
+    /// block for a window of `window` pixels, drawn afresh each frame
+    /// (`Hud::target_reticle`, `Hud::target_arrow` and `Hud::target_block`),
+    /// plus whether the target block itself floated.
+    pub fn target_overlay(
+        &mut self,
+        frame: &mut Frame<'_>,
+        window: (f32, f32),
+        pointer: Option<[f32; 2]>,
+    ) -> (Option<DrawList>, bool) {
+        let mut under: Vec<Quad> = self.target_reticle(frame, window).into_iter().collect();
+        under.extend(self.target_arrow(frame, window));
+        let floats = self.target_block(frame, window, pointer);
+        let floating = floats.is_some();
+        // The reticle round the target and the arrow lie under the block.
+        let combined = match (under.is_empty(), floats) {
+            (false, Some(mut block)) => {
+                block.quads.splice(0..0, under);
+                Some(block)
+            }
+            (false, None) => Some(DrawList {
+                quads: under,
+                ..DrawList::default()
+            }),
+            (true, block) => block,
+        };
+        (combined, floating)
     }
 
     /// The power wheel for a window of `window` pixels, in the frame of the
@@ -394,6 +952,9 @@ impl Hud {
             frame.vm.hud.as_ref()?;
         }
         let vm = frame.vm;
+        let has_bindings = self
+            .gui(frame.assets, vm, window)
+            .is_some_and(|placed| crate::bus::gui_has_bindings(&placed.gui));
         let from = Drawn {
             window,
             scale_factor: frame.scale_factor,
@@ -410,6 +971,8 @@ impl Hud {
             party: vm.party.clone(),
             target: vm.target.clone().map(|target| crate::vm::TargetView {
                 point: None,
+                reticle: None,
+                arrow: None,
                 ..target
             }),
             target_top: target_top(vm),
@@ -420,6 +983,9 @@ impl Hud {
             brush: frame.brush.steady(),
             game: frame.assets.game,
             released: frame.assets.released(),
+            layout_generation: frame.assets.layout_generation(),
+            bus_revision: has_bindings.then(|| vm.bus.revision()),
+            hovered: (!banner).then(|| self.hovered.clone()).flatten(),
         };
         let at = usize::from(banner);
         if !matches!(&self.drawn[at], Some((last, _)) if *last == from) {
@@ -465,6 +1031,7 @@ impl Hud {
             quads,
             wide: kept.out.wide.clone(),
             sized: kept.out.sized.clone(),
+            turns: kept.out.turns.clone(),
             marks: kept.out.marks.clone(),
             glass: None,
         };
@@ -481,57 +1048,22 @@ impl Hud {
         // A blaster's reticle over the HUD as kept: its gap changes as it
         // fires, the HUD under it seldom. Placed in the HUD's frame as placed
         // (`hud::place` fits it to the window).
-        let placed = self.layout();
-        let frame_at = placed.map(|(gui, ..)| hud::fitted(gui, window));
-        // The interface colour of the HUD's layout: KOTOR 1's blue or KOTOR 2's
-        // green.
-        let recoloured = placed.is_some_and(|(_, source, _)| {
-            crate::draw::Textures::recoloured(&*frame.assets, *source)
-        });
-        let tint = crate::skin::interface_colour(recoloured);
-        // One of the display's physical pixels in the frame's pixels.
-        let pixel = placed.map_or(1.0, |(gui, ..)| {
-            let (width, height) = gui.frame();
-            let scale = fit(window, (width as f32, height as f32)).0;
-            1.0 / (scale * frame.scale_factor).max(f32::EPSILON)
-        });
-        let crosshair = vm.crosshair && !banner;
-        let marked = frame.brush.marks();
-        let drawn = |tag: &str, quads: Vec<Quad>, out: &mut DrawList| {
-            if marked {
-                out.marks.extend(Mark::drawn(tag, Kind::Label, &quads));
-            }
-            out.quads.extend(quads);
-        };
-        if let (Some(frame_at), true) = (frame_at, crosshair) {
-            use hud::{MIN_GAP, block_arcs, gap_px, hitmarker, reticle};
-            let height = frame_at.1 as f32;
-            let gap = vm.reticle.map_or(MIN_GAP * height / 1080.0, |shown| {
-                gap_px(shown.cone, shown.fov, height)
-            });
-            // While the main character blocks with targeted blocks on, the arcs of
-            // targeted blocks take the crosshair's place.
-            if let (Some(shown), None) = (vm.reticle, vm.block_reticle) {
-                let quads = reticle(frame_at, shown.family, gap, pixel, tint);
-                drawn("RETICLE", quads, &mut out);
-            }
-            // A landed shot's mark about it.
-            if let Some((mark, age_ms)) = vm.hitmark {
-                drawn(
-                    "HIT_MARKER",
-                    hitmarker(frame_at, mark, gap, age_ms),
-                    &mut out,
-                );
-            }
-            if let Some(view) = vm.block_reticle {
-                drawn("BLOCK_ARCS", block_arcs(frame_at, view), &mut out);
-            }
-        }
-        // The perfect block mark, as a ring wherever no arcs show it: also
-        // while the crosshair is down, as it is under a side camera.
-        let arcs = crosshair && vm.block_reticle.is_some();
-        if let (Some(frame_at), true, false, false) = (frame_at, vm.perfect_mark, arcs, banner) {
-            drawn("PERFECT_BLOCK", hud::perfect_ring(frame_at), &mut out);
+        if let Some((gui, source, _)) = self.layout() {
+            let frame_at = hud::fitted(gui, window);
+            append_combat_markers(
+                &CombatMarkers {
+                    frame_at,
+                    vm,
+                    assets: frame.assets,
+                    source: *source,
+                    window,
+                    scale_factor: frame.scale_factor,
+                    marked: frame.brush.marks(),
+                    include_dot: false,
+                    banner,
+                },
+                &mut out,
+            );
         }
         Some(Layer {
             list: out,
@@ -581,13 +1113,22 @@ impl Hud {
     /// Interface option "Target block at the top centre" on (`hud::to_top`).
     fn kept(&mut self, frame: &mut Frame<'_>, window: (f32, f32), banner: bool) -> Option<Kept> {
         let placed = self.gui(frame.assets, frame.vm, window)?;
-        let (gui, source) = (&placed.gui, placed.source);
+        // The controls a view mod placed with `bind_pos` stand where it said.
+        let moved =
+            (frame.vm.bus).positioned(&placed.gui, |point| in_frame(&placed.gui, window, point));
+        let (gui, source) = (moved.as_ref().unwrap_or(&placed.gui), placed.source);
         let (vm, brush) = (frame.vm, frame.brush.steady());
+        let hovered_tag = (!banner).then(|| self.hovered.clone()).flatten();
+        let hovered_target_col = hovered_tag
+            .as_deref()
+            .and_then(|t| t.strip_prefix("BTN_TARGET"))
+            .and_then(|n| n.parse::<usize>().ok());
         // The floating target block is drawn on its own (`Hud::target_block`).
         let floating = !target_top(vm);
         placed.sized(frame, window, |assets, sizing| {
             let mut out = DrawList::default();
             let mut painter = brush.painter(assets, source);
+            painter.bus = Some(&vm.bus);
             painter.layout(
                 gui,
                 &|control| {
@@ -599,7 +1140,35 @@ impl Hud {
                             ..crate::paint::ControlState::default()
                         }
                     } else {
-                        hud::state(control, vm)
+                        let mut state = hud::state(control, vm);
+                        let live_classic_action = hud::classic(vm)
+                            && vm.hud.as_ref().is_some_and(|h| !h.classic_bar.is_empty())
+                            && control.tag.starts_with("LBL_ACTION")
+                            && !control.tag.starts_with("LBL_ACTIONDESC");
+                        let live_target_action = control.tag.starts_with("LBL_TARGET")
+                            && vm.target.as_ref().is_some_and(|t| !t.actions.is_empty());
+                        let saved_fill = (live_classic_action || live_target_action)
+                            .then(|| (state.fill.clone(), state.hidden));
+                        vm.bus.apply_bindings(control, &mut state);
+                        if let Some((fill, was_hidden)) = saved_fill {
+                            state.fill = fill;
+                            state.hidden = was_hidden;
+                        }
+                        if hovered_tag.as_deref() == Some(control.tag.as_str()) {
+                            state.hovered = true;
+                            state.focused = true;
+                        }
+                        if control.tag == "LBL_ACTIONDESC"
+                            && let Some(col) = hovered_target_col
+                            && let Some(target) = vm.target.as_ref()
+                            && !target.busy
+                            && target.progress.is_none()
+                            && let Some(action) = target.actions.get(col)
+                        {
+                            state.text = Some(action.label.clone());
+                            state.hidden = false;
+                        }
+                        state
                     }
                 },
                 &mut out,

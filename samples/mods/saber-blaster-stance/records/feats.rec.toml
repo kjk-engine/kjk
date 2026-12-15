@@ -1,0 +1,15 @@
+[[records]]
+record = "tsl:2da/feat/FEAT_SABER_BLASTER_WEAVE"
+
+[records.fields]
+name = "@saber-blaster-stance.feat_weave_name"
+description = "@saber-blaster-stance.feat_weave_desc"
+icon = "ifeat_weapfinl"
+mincharlevel = "1"
+pips = "1"
+jcn_list = "1"
+jgd_list = "1"
+jsn_list = "1"
+sol_list = "1"
+sct_list = "1"
+scd_list = "1"

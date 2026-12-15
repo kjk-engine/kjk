@@ -1,0 +1,17 @@
+# Phase G of the Classic KOTOR combat mode rework: K1 and TSL Force rules
+# (F1 K1 & TSL Force point regeneration under `rules.kotor`; F3 TSL Force Focus
+# +2/+3/+4, TSL Force Scream base DC 10, no-caster DC 14, area effect DC;
+# F4 K1 Force cost without Charisma ease or min-1 floor; F5 player character
+# Force-die per-level max FP and Dark Side Consular mastery counted once;
+# F6 Force resistance non-stacking cap 128, hostile-only check, and item/AoE
+# caster level; F7 Classic mod TSL form cleanup & engine DC; F8 split Classic
+# cast spending FP at the cast point and dropping on death or mode switch).
+sim = "K1 and TSL Force rules (F1, F3-F8): TSL Force Focus +2/+3/+4 and Force Scream base DC 10, no-caster DC 14, K1 Force cost without Charisma discount or min-1 floor, player-character Force-die max FP and single Dark Consular +50, non-stacking Force resistance capped at 128 with hostile/item/AoE rules, Classic K1/TSL Force regeneration under rules.kotor, and split Classic cast spending FP at the cast point"
+
+[formats]
+snapshot = "each sheet carries its Force-die level counts (`Sheet::force_levels`) and its `PLAYER_CHARACTER` flag bit; `ForceState` carries a Classic power cast waiting for its cast point (`ForceState::pending_cast`)."
+save = "kept party sheets carry `Sheet::force_levels` and `PLAYER_CHARACTER`; deferred casts carry `Cast::from_item` and `Cast::area_effect`."
+
+[migrations]
+snapshot = "old saves read `force_levels = [0; 4]`, `PLAYER_CHARACTER` cleared (populated on load for player avatars from their careers), and `pending_cast = None`"
+save = "old saves read `force_levels = [0; 4]`, `PLAYER_CHARACTER` cleared, `from_item = false`, and `area_effect = None`"

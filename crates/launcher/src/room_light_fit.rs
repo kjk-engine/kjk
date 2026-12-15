@@ -49,7 +49,7 @@ use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
 use crate::light_probes::{Level, Surface};
-use crate::modules::{ResolverSource, module_names};
+use crate::modules::ResolverSource;
 use crate::room_lights::{self, Owner, Placement, Reader};
 
 /// How far a lamp's light is followed (metres). The sun's has no end.
@@ -146,7 +146,7 @@ pub fn run(
                 return ExitCode::FAILURE;
             }
         };
-        if !module_names(&index).contains(&module) {
+        if !Resolver::modules_of_install(&index).contains(&module) {
             continue;
         }
         return match fit_module(game, &index, &module, every_glow, out, free) {

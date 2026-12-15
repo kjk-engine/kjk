@@ -1,2 +1,4 @@
 [alias]
 xtask = "run -q -p xtask --"
+probes = "run --release -p launcher --features probes --"
+kjk-probes = "build --release -p launcher --features probes"

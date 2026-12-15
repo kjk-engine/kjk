@@ -4,10 +4,27 @@
 //! any case, as `Textures::texture` lowercases it) is the chord's buttons
 //! side by side in that kind's look: Xbox's coloured A B X Y, PlayStation's
 //! shapes, Nintendo's and the Steam Deck's lettered greys, each one's
-//! names for the shoulders, sticks and middle buttons.
+//! names for the shoulders, sticks and middle buttons. The mouse's and the
+//! keyboard's inputs are drawn in the same look (`INPUT_PREFIX`).
 
 /// The prefix of the textures made here.
 pub const PREFIX: &str = "kjkpad_";
+
+/// The mouse's and the keyboard's inputs drawn as the pad's buttons are, in
+/// their look (dark tiles with a light rim and light marks): a mouse with
+/// the button pressed lit, a key's cap with its name on it. A texture named
+/// `kjkinput_<parts>` (`kjkinput_ctrl+mouseleft`) is the parts side by side
+/// with a `+` between them, as a pad's chord is (`input_icon`).
+pub const INPUT_PREFIX: &str = "kjkinput_";
+/// A right click: the mouse with its right button lit.
+pub const RIGHT_CLICK: &str = "kjkinput_mouseright";
+/// A middle click: the mouse with its wheel lit.
+pub const MIDDLE_CLICK: &str = "kjkinput_mousemiddle";
+/// A Ctrl+click: the Ctrl key's cap, then the mouse with its left button
+/// lit.
+pub const CTRL_CLICK: &str = "kjkinput_ctrl+mouseleft";
+/// Ctrl+A: the Ctrl key's cap, then the A key's.
+pub const CTRL_A: &str = "kjkinput_ctrl+a";
 
 /// A family of textures that kjk draws itself in place of reading them,
 /// such as a pad's buttons. The assets look a name up here before they
@@ -44,6 +61,31 @@ pub const MADE: &[Made] = &[
         prefix: KEY_PREFIX,
         make: |name, _| key_icon(name),
         probe: None,
+    },
+    Made {
+        prefix: CHEVRON,
+        make: |name, _| chevron_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: DISC,
+        make: |name, _| disc_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: RING,
+        make: |name, _| ring_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: BOOKMARK,
+        make: |name, _| bookmark_icon(name),
+        probe: None,
+    },
+    Made {
+        prefix: INPUT_PREFIX,
+        make: |name, _| input_icon(name),
+        probe: Some(("input_icons", input_probe)),
     },
     Made {
         prefix: crate::components::datapad::PREFIX,
@@ -164,6 +206,126 @@ pub fn eye_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
         canvas.line(a, b, 3.0, INK);
     }
     Some((EYE_SIDE, EYE_SIDE, canvas.bytes()))
+}
+
+/// The off-screen arrow's chevron (">", `screens::hud::offscreen_arrow`):
+/// white on a clear square, pointing right, with smooth edges. The HUD
+/// tints it with the interaction reticle's own colour. It is drawn large
+/// (`CHEVRON_SIDE`) so that it stays smooth at any size the HUD draws it.
+pub const CHEVRON: &str = "kjkchevron";
+/// The chevron texture's side (pixels).
+pub const CHEVRON_SIDE: u32 = 128;
+/// Where the chevron's tip is across its texture, as a share of the side
+/// from the left edge, with the round end of its stroke. The HUD puts this
+/// point where the arrow's tip belongs.
+pub const CHEVRON_TIP: f32 = 0.72;
+
+/// The chevron's texture (`CHEVRON`), if `name` names it: its width, height
+/// and RGBA bytes. Its two arms meet at a right angle, and both are one
+/// stroke with round ends, so the joint has no seam.
+pub fn chevron_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == CHEVRON).then_some(())?;
+    let side = CHEVRON_SIDE as f32;
+    let stroke = side * 0.13;
+    let tip = [side * CHEVRON_TIP - stroke / 2.0, side / 2.0];
+    let reach = side * 0.3;
+    let (upper, lower) = (
+        [tip[0] - reach, tip[1] - reach],
+        [tip[0] - reach, tip[1] + reach],
+    );
+    let mut canvas = Canvas::new(CHEVRON_SIDE, CHEVRON_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        to_segment(p, upper, tip).min(to_segment(p, lower, tip)) - stroke / 2.0
+    });
+    Some((CHEVRON_SIDE, CHEVRON_SIDE, canvas.bytes()))
+}
+
+/// A smooth white disc filling its square (`DISC_SIDE` pixels): the enemy
+/// reticle's Dot style is drawn from it, tinted, at any size
+/// (`screens::hud::styled_reticle`), with no stepped edge.
+pub const DISC: &str = "kjkdisc";
+
+/// A smooth white ring filling its square (`DISC_SIDE` pixels), its hole
+/// `RING_INNER` of its width: the thin glow round the Dot style's dot.
+pub const RING: &str = "kjkring";
+
+/// The side of the disc's and the ring's textures (pixels), far larger
+/// than either is drawn, so they stay smooth.
+pub const DISC_SIDE: u32 = 128;
+
+/// The ring's hole as a share of the ring's width: the dot's dark edge
+/// (`DOT_RADIUS` and one pixel) over the ring's reach past it
+/// (`RETICLE_GLOW_REACH`), at a 1080-high layout.
+pub const RING_INNER: f32 = (crate::screens::hud::DOT_RADIUS + 1.0)
+    / (crate::screens::hud::DOT_RADIUS + 1.0 + crate::screens::hud::RETICLE_GLOW_REACH);
+
+/// The disc's texture (`DISC`), if `name` names it.
+pub fn disc_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == DISC).then_some(())?;
+    let half = DISC_SIDE as f32 / 2.0;
+    let mut canvas = Canvas::new(DISC_SIDE, DISC_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        length(p[0] - half, p[1] - half) - (half - 1.0)
+    });
+    Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
+}
+
+/// The ring's texture (`RING`), if `name` names it.
+pub fn ring_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == RING).then_some(())?;
+    let half = DISC_SIDE as f32 / 2.0;
+    let outer = half - 1.0;
+    let inner = half * RING_INNER;
+    let (middle, width) = ((outer + inner) / 2.0, (outer - inner) / 2.0);
+    let mut canvas = Canvas::new(DISC_SIDE, DISC_SIDE);
+    canvas.fill([1.0; 4], move |p| {
+        (length(p[0] - half, p[1] - half) - middle).abs() - width
+    });
+    Some((DISC_SIDE, DISC_SIDE, canvas.bytes()))
+}
+
+/// A bookmark: a white ribbon with a notch cut in its foot, on a clear
+/// square (`BOOKMARK_SIDE` pixels), drawn large so that it stays smooth. A
+/// save list draws it in the colour of its row's words (`paint::Row::mark`).
+pub const BOOKMARK: &str = "kjkbookmark";
+const BOOKMARK_SIDE: u32 = 128;
+
+/// The bookmark's texture (`BOOKMARK`), if `name` names it.
+pub fn bookmark_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    (name == BOOKMARK).then_some(())?;
+    let corners = [
+        [34.0, 10.0],
+        [94.0, 10.0],
+        [94.0, 118.0],
+        [64.0, 90.0],
+        [34.0, 118.0],
+    ];
+    let mut canvas = Canvas::new(BOOKMARK_SIDE, BOOKMARK_SIDE);
+    canvas.fill([1.0; 4], move |p| polygon(&corners, p));
+    Some((BOOKMARK_SIDE, BOOKMARK_SIDE, canvas.bytes()))
+}
+
+/// How far `p` is from the edge of the polygon `corners`: less than 0
+/// inside it, more than 0 outside.
+fn polygon(corners: &[[f32; 2]], p: [f32; 2]) -> f32 {
+    let mut nearest = f32::MAX;
+    let mut inside = false;
+    for (at, a) in corners.iter().enumerate() {
+        let b = corners[(at + corners.len() - 1) % corners.len()];
+        let edge = [b[0] - a[0], b[1] - a[1]];
+        let from = [p[0] - a[0], p[1] - a[1]];
+        let along = ((from[0] * edge[0] + from[1] * edge[1])
+            / (edge[0] * edge[0] + edge[1] * edge[1]))
+            .clamp(0.0, 1.0);
+        nearest = nearest.min(length(from[0] - edge[0] * along, from[1] - edge[1] * along));
+        // A ray to the right of `p` crosses the edge.
+        if (a[1] > p[1]) != (b[1] > p[1])
+            && p[0] < a[0] + (p[1] - a[1]) * (b[0] - a[0]) / (b[1] - a[1])
+        {
+            inside = !inside;
+        }
+    }
+    if inside { -nearest } else { nearest }
 }
 
 /// A keyboard key's empty cap, its key's name written over it by the
@@ -421,6 +583,138 @@ impl Kind {
     }
 }
 
+/// One part of an input's icon (`input_icon`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Input {
+    /// The mouse, the button pressed lit.
+    Mouse(MouseButton),
+    /// A key's cap with its name (`Ctrl`, `A`).
+    Key(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MouseButton {
+    Left,
+    Right,
+    Middle,
+}
+
+/// The keys an input's icon may show, by the name a texture gives each.
+const INPUT_KEYS: &[(&str, &str)] = &[("ctrl", "CTRL"), ("a", "A")];
+
+impl Input {
+    fn named(name: &str) -> Option<Input> {
+        Some(match name {
+            "mouseleft" => Input::Mouse(MouseButton::Left),
+            "mouseright" => Input::Mouse(MouseButton::Right),
+            "mousemiddle" => Input::Mouse(MouseButton::Middle),
+            key => Input::Key(INPUT_KEYS.iter().find(|(name, _)| *name == key)?.1),
+        })
+    }
+
+    /// A mouse is as wide as a pad's face button; a key's cap as wide as
+    /// its name needs, at least as wide as it is tall.
+    fn width(self) -> u32 {
+        match self {
+            Input::Mouse(_) => SIDE,
+            Input::Key(name) => {
+                let letters = name.chars().count() as f32;
+                let words = KEY_TEXT * (0.72 * (letters - 1.0) + 0.64);
+                SIDE.max((words + 22.0).ceil() as u32)
+            }
+        }
+    }
+
+    fn draw(self, canvas: &mut Canvas, left: f32) {
+        let width = self.width() as f32;
+        let middle = [left + width / 2.0, SIDE as f32 / 2.0];
+        match self {
+            Input::Mouse(button) => canvas.mouse(button, middle),
+            Input::Key(name) => {
+                let half = [width / 2.0 - 3.0, SIDE as f32 * 0.42];
+                canvas.round_rect(middle, half, 8.0, DARK, EDGE);
+                canvas.text(name, middle, KEY_TEXT, INK);
+            }
+        }
+    }
+}
+
+/// The height of the name on a key's cap (pixels).
+const KEY_TEXT: f32 = SIDE as f32 * 0.34;
+
+/// The input texture `name` names (`INPUT_PREFIX`), if it is one: its
+/// width, height and RGBA bytes.
+pub fn input_icon(name: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let names = name.strip_prefix(INPUT_PREFIX)?;
+    let inputs: Vec<Input> = names.split('+').map(Input::named).collect::<Option<_>>()?;
+    let width =
+        inputs.iter().map(|input| input.width()).sum::<u32>() + PLUS * (inputs.len() as u32 - 1);
+    let mut canvas = Canvas::new(width, SIDE);
+    let mut left = 0.0;
+    for (at, input) in inputs.iter().enumerate() {
+        if at > 0 {
+            canvas.text(
+                "+",
+                [left + PLUS as f32 / 2.0, SIDE as f32 / 2.0],
+                14.0,
+                INK,
+            );
+            left += PLUS as f32;
+        }
+        input.draw(&mut canvas, left);
+        left += input.width() as f32;
+    }
+    Some((width, SIDE, canvas.bytes()))
+}
+
+/// Every input texture the screens name, each made and drawn; other
+/// names refused.
+pub(crate) fn input_probe() -> Result<String, String> {
+    let names = [
+        RIGHT_CLICK,
+        MIDDLE_CLICK,
+        CTRL_CLICK,
+        CTRL_A,
+        "kjkinput_mouseleft",
+    ];
+    for name in names {
+        let (width, height, rgba) = input_icon(name).ok_or_else(|| format!("{name}: not made"))?;
+        let drawn = rgba.chunks(4).filter(|pixel| pixel[3] > 0).count();
+        if rgba.len() != (width * height * 4) as usize || height != SIDE || drawn < 400 {
+            return Err(format!("{name}: {width}x{height}, {drawn} pixels drawn"));
+        }
+    }
+    // The pressed button is lit: the mice differ where their buttons are.
+    let lit = |name: &str, at: [u32; 2]| {
+        input_icon(name).is_some_and(|(width, _, rgba)| {
+            let pixel = &rgba[((at[1] * width + at[0]) * 4) as usize..][..4];
+            pixel[0] > 200 && pixel[3] > 200
+        })
+    };
+    let (left, right, wheel) = ([17, 12], [31, 12], [24, 11]);
+    let buttons = [
+        ("kjkinput_mouseleft", [true, false, false]),
+        (RIGHT_CLICK, [false, true, false]),
+        (MIDDLE_CLICK, [false, false, true]),
+    ];
+    for (name, wanted) in buttons {
+        let seen = [left, right, wheel].map(|at| lit(name, at));
+        if seen != wanted {
+            return Err(format!("{name}: lit {seen:?} at left, right, wheel"));
+        }
+    }
+    let refused = input_icon("kjkinput_mousefourth").is_none()
+        && input_icon("kjkinput_").is_none()
+        && input_icon("kjkpad_xbox_south").is_none();
+    if !refused {
+        return Err("a name not made here made one".into());
+    }
+    Ok(format!(
+        "{} mouse and key icons made in the pad's look, the pressed button lit",
+        names.len()
+    ))
+}
+
 /// Pixels being drawn, each a colour with its coverage, shapes laid over
 /// one another with anti-aliased edges (a shape's coverage from its signed
 /// distance).
@@ -582,6 +876,63 @@ impl Canvas {
         self.fill(INK, |p| to_round_rect(p, lit, half, 2.0));
     }
 
+    /// A mouse seen from above, centred on `middle`: a dark body with a
+    /// light rim, its two buttons split by a line, and the wheel between
+    /// them; the button `pressed` filled light, as the D-pad's pressed arm
+    /// is.
+    fn mouse(&mut self, pressed: MouseButton, middle: [f32; 2]) {
+        let s = SIDE as f32;
+        let half = [s * 0.33, s * 0.46];
+        let round = half[0];
+        let body = move |p: [f32; 2]| to_round_rect(p, middle, half, round);
+        self.fill(EDGE, body);
+        self.fill(DARK, move |p| body(p) + 2.2);
+        let [x, y] = middle;
+        // Where the buttons end, a little above the middle.
+        let split = y - s * 0.04;
+        let gap = 1.8;
+        let inside = move |p: [f32; 2]| body(p) + 3.4;
+        // The wheel, between the buttons.
+        let wheel = [x, y - s * 0.22];
+        let (wheel_half, wheel_round) = ([s * 0.05, s * 0.095], s * 0.05);
+        let wheel_gap = move |p: [f32; 2]| {
+            to_round_rect(
+                p,
+                wheel,
+                [wheel_half[0] + gap, wheel_half[1] + gap],
+                wheel_round + gap,
+            )
+        };
+        match pressed {
+            MouseButton::Left => self.fill(INK, move |p| {
+                (inside(p).max(p[1] - split + gap).max(p[0] - x + gap)).max(-wheel_gap(p))
+            }),
+            MouseButton::Right => self.fill(INK, move |p| {
+                (inside(p).max(p[1] - split + gap).max(x - p[0] + gap)).max(-wheel_gap(p))
+            }),
+            MouseButton::Middle => {}
+        }
+        // The line under the buttons and the one between them.
+        self.fill(EDGE, move |p| {
+            (body(p) + 1.0).max((p[1] - split).abs() - 1.0)
+        });
+        self.fill(EDGE, move |p| {
+            (body(p) + 1.0)
+                .max((p[0] - x).abs() - 1.0)
+                .max(p[1] - split)
+                .max(-wheel_gap(p))
+        });
+        // The wheel itself: lit when it is the button pressed.
+        let color = if pressed == MouseButton::Middle {
+            INK
+        } else {
+            EDGE
+        };
+        self.fill(color, move |p| {
+            to_round_rect(p, wheel, wheel_half, wheel_round)
+        });
+    }
+
     /// `words` in strokes (`STROKES`), `height` tall, centred on `middle`.
     fn text(&mut self, words: &str, middle: [f32; 2], height: f32, color: Rgba) {
         let advance = height * 0.72;
@@ -651,6 +1002,19 @@ const STROKES: &[(char, &[&[[f32; 2]]])] = &[
             &[[0.12, 0.0], [0.5, 0.5], [0.88, 0.0]],
             &[[0.5, 0.5], [0.5, 1.0]],
         ],
+    ),
+    (
+        'C',
+        &[&[
+            [0.86, 0.14],
+            [0.68, 0.0],
+            [0.34, 0.0],
+            [0.14, 0.18],
+            [0.14, 0.82],
+            [0.34, 1.0],
+            [0.68, 1.0],
+            [0.86, 0.86],
+        ]],
     ),
     ('L', &[&[[0.22, 0.0], [0.22, 1.0], [0.82, 1.0]]]),
     (

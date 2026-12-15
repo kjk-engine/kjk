@@ -61,6 +61,11 @@ pub fn stored_names(folder: &std::path::Path) -> std::collections::BTreeSet<Stri
     let Ok(text) = std::fs::read_to_string(folder.join(STORED_FILE)) else {
         return std::collections::BTreeSet::new();
     };
+    stored_names_from_text(&text)
+}
+
+/// The lightmaps that `STORED_FILE` text names, in lower case.
+pub fn stored_names_from_text(text: &str) -> std::collections::BTreeSet<String> {
     (text.lines())
         .map(str::trim)
         .filter(|line| !line.is_empty() && !line.starts_with('#'))

@@ -22,6 +22,7 @@ use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
 use sim::module::{ObjectKind, Side};
+use sim::walk::WalkerExt as _;
 use sim::{Kind, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 use vfs::{DirIndex, Discovery, Game};
 
@@ -91,7 +92,13 @@ pub fn brawls(discovery: &Discovery, game: &str, only: &[String], seconds: u64) 
         }
     };
     let modules: Vec<String> = match only {
-        [] => crate::modules::module_names(&index),
+        [] => match installer.base_resolver() {
+            Ok(base) => base.all_modules(),
+            Err(error) => {
+                eprintln!("{error}");
+                return ExitCode::FAILURE;
+            }
+        },
         only => only.to_vec(),
     };
     let mut outcomes = Vec::new();

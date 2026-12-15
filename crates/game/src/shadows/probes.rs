@@ -433,15 +433,24 @@ fn sealed_room_caster_culled() -> Result<String, String> {
 /// and leave.
 fn sticky_slot_stability() -> Result<String, String> {
     let mut sticky = StickyTileSlots::default();
+    let e_idle = Entity::from_bits(42);
+    let e_other = Entity::from_bits(7);
+    let e_new = Entity::from_bits(99);
+    let e_limb = Entity::from_bits(1042);
     sticky.begin_frame();
-    let s_idle = sticky.take(42, 100);
-    let s_other = sticky.take(7, 100);
+    let s_idle = sticky.take(e_idle, 100);
+    let s_other = sticky.take(e_other, 100);
+    let s_limb = sticky.take(e_limb, 100);
     sticky.begin_frame();
-    let s_new = sticky.take(99, 100);
-    let s_idle_after = sticky.take(42, 100);
+    let s_new = sticky.take(e_new, 100);
+    let s_idle_after = sticky.take(e_idle, 100);
     check(
-        s_idle.is_some() && s_idle == s_idle_after && s_other != s_idle && s_new != s_idle,
-        format!("idle={s_idle:?}, idle_after={s_idle_after:?}, new={s_new:?}"),
+        s_idle.is_some()
+            && s_idle == s_idle_after
+            && s_other != s_idle
+            && s_limb != s_idle
+            && s_new != s_idle,
+        format!("idle={s_idle:?}, idle_after={s_idle_after:?}, limb={s_limb:?}, new={s_new:?}"),
     )
 }
 

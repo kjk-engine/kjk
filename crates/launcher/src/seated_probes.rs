@@ -281,8 +281,8 @@ fn census(game: &str, modules: Option<Vec<String>>) -> Result<String, String> {
     let modules = match modules {
         Some(modules) => modules,
         None => {
-            let (_, index, _) = crate::script_verbs::open(&discovery, game)?;
-            vfs::resolver::Resolver::modules(&index)
+            let (_, _, base) = crate::script_verbs::open(&discovery, game)?;
+            base.all_modules()
         }
     };
     let (mut total, mut placed, mut first, mut last, mut party, mut lifted) = (0, 0, 0, 0, 0, 0);

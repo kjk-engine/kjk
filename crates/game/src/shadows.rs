@@ -33,7 +33,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
-use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT};
+use crate::material::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_SOURCE_ROOM_ANIMATED};
 
 /// The shadows' list, which every Odyssey material reads.
 pub const AREA_SHADOWS: Handle<ShaderBuffer> = uuid_handle!("3c8f1d27-94b6-4e0a-b5d3-6a2e7f90c41b");
@@ -778,32 +778,23 @@ fn tiles_wanted() -> (bool, bool) {
 /// the light kinds' trial instead: the rooms keep half of their baked
 /// light, so a light added by `KJK_FOUND_LIGHTS` shows how it shines. `8`
 /// is the fitted lights' trial with a bake of their light in the rooms'
-/// lightmaps (`fitted_lights::baked_area`). `None` when neither variable is
-/// set: the area being drawn decides (`fitted_lights::trial_of_area`), 8
-/// for an area under the bake of Enhanced Lightmaps and 0 for any other.
+/// lightmaps (`fitted_lights::baked_area`). `None` when the variable is not
+/// set: the fitted lights' mode and the area being drawn decide
+/// (`fitted_lights::trial_of_area`).
 struct ShadowDebug(Option<u32>);
 
 impl Default for ShadowDebug {
     fn default() -> ShadowDebug {
-        if std::env::var_os("KJK_SHADOW_DEBUG").is_none()
-            && crate::fitted_lights::trial_of_area(false).is_some()
-        {
-            return ShadowDebug(None);
-        }
-        ShadowDebug(Some(match std::env::var("KJK_SHADOW_DEBUG").as_deref() {
-            Ok("2") => 2,
-            Ok("3") => 3,
-            Ok("4") => 4,
-            Ok("5") => 5,
-            Ok("6") => 6,
-            Ok("7") => 7,
-            Ok(_) => 1,
-            // The fitted lights' trial keeps half of the baked light too:
-            // the fittings' own lights make up the rest.
-            // `KJK_FITTED_LIGHTS=baked` is the same trial with the rooms'
-            // light baked (`fitted_lights::trial_of_variable`).
-            Err(_) => crate::fitted_lights::trial_of_variable(),
-        }))
+        ShadowDebug(match std::env::var("KJK_SHADOW_DEBUG").as_deref() {
+            Ok("2") => Some(2),
+            Ok("3") => Some(3),
+            Ok("4") => Some(4),
+            Ok("5") => Some(5),
+            Ok("6") => Some(6),
+            Ok("7") => Some(7),
+            Ok(_) => Some(1),
+            Err(_) => None,
+        })
     }
 }
 
@@ -878,8 +869,8 @@ impl PlaceablePoseEpoch {
 /// idle characters keep identical atlas coordinates even as neighbors churn.
 pub(crate) struct StickyTileSlots {
     frame: u64,
-    assigned: HashMap<(usize, u64), (usize, u64)>,
-    owner: [Option<(usize, u64)>; TILES],
+    assigned: HashMap<(Entity, u64), (usize, u64)>,
+    owner: [Option<(Entity, u64)>; TILES],
 }
 
 impl Default for StickyTileSlots {
@@ -903,8 +894,8 @@ impl StickyTileSlots {
         self.frame = self.frame.wrapping_add(1);
     }
 
-    pub(crate) fn take(&mut self, model: usize, light_key: u64) -> Option<usize> {
-        let key = (model, light_key);
+    pub(crate) fn take(&mut self, caster: Entity, light_key: u64) -> Option<usize> {
+        let key = (caster, light_key);
         if let Some(&(slot, _)) = self.assigned.get(&key) {
             self.assigned.insert(key, (slot, self.frame));
             return Some(slot);
@@ -1663,7 +1654,12 @@ fn kept_lights(
     let mut lamps: Vec<(f32, usize)> = all
         .iter()
         .enumerate()
-        .filter(|(_, light)| light.kind.x == 0 && light.kind.z != LIGHT_COMBAT && !is_sun(light))
+        .filter(|(_, light)| {
+            light.kind.x == 0
+                && light.kind.z != LIGHT_COMBAT
+                && light.kind.w != LIGHT_SOURCE_ROOM_ANIMATED
+                && !is_sun(light)
+        })
         .filter_map(|(index, light)| {
             let at = light.position_radius.truncate();
             let reach = light.position_radius.w;
@@ -1759,9 +1755,17 @@ fn upload(
     let mut frustum_culled_boxes = 0usize;
     let lights = &area.0.lights[..(area.0.count as usize).min(area.0.lights.len())];
     let mut list = Box::new(ShadowList {
+        // Without `KJK_SHADOW_DEBUG`, the fitted lights' trial keeps half of
+        // the baked light, and the fittings' own lights make up the rest.
+        // `baked` is the same trial with the rooms' light baked, and `lamps`
+        // keeps none of it (`fitted_lights::trial_of_area`).
         debug: debug.0.unwrap_or_else(|| {
-            let baked = scene.as_ref().is_some_and(|scene| scene.0.baked);
-            crate::fitted_lights::trial_of_area(baked).unwrap_or(0)
+            scene
+                .as_ref()
+                .map_or(crate::fitted_lights::Mode::Off, |scene| {
+                    scene.0.lighting_mode
+                })
+                .trial()
         }),
         low: u32::from(settings.low()),
         rays: u32::from(settings == ShadowSettings::Ultra),
@@ -1943,7 +1947,7 @@ fn upload(
                     break;
                 }
                 let light_key = sticky_light_key(&lights[index], index);
-                let atlas_slot = sticky.take(caster.model, light_key).unwrap_or(slot);
+                let atlas_slot = sticky.take(caster.root, light_key).unwrap_or(slot);
                 let rect = crate::shadow_tiles::slot_rect_for(atlas_slot, *atlas_cfg);
                 list.tiles[slot] = gpu_tile_for(
                     view_proj,
@@ -2004,7 +2008,9 @@ fn upload(
             }
             placed += count;
             list.count += 1;
-            slots.0.push(caster.model);
+            if !slots.0.contains(&caster.model) {
+                slots.0.push(caster.model);
+            }
         }
     }
     if ultra {
@@ -2029,7 +2035,9 @@ fn upload(
             }
             ultra_placed += count;
             list.count += 1;
-            slots.0.push(caster.model);
+            if !slots.0.contains(&caster.model) {
+                slots.0.push(caster.model);
+            }
         }
     }
     // The boxes nearest the camera, each with the lights that cast its

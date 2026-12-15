@@ -58,6 +58,7 @@ use script_ncs::vm::ObjectId;
 
 use super::{Fighting, Id, SimWorld};
 use crate::combat::effects::{self, Lasting, Modifies};
+use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::sheet::feats::POWER_ATTACK;
 use crate::combat::sheet::{Rows, factions};
 use crate::combat::spells::{
@@ -685,8 +686,10 @@ fn run(case: &Case) -> Result<Ran, String> {
 
 /// When the first companion's script uses its medpac on the commit before
 /// the companions chose their own powers and grenades (sim ms). The script's
-/// talent is carried out as before, so the time must not move.
-const BASE_MEDPAC_AT: u64 = 1650;
+/// talent is carried out as before, so the time must not move; the medpac
+/// leaves the goods as its use lands, as the injector reaches the thigh
+/// (`items::impact_ms`), no longer at the use's end (1650).
+const BASE_MEDPAC_AT: u64 = 800;
 
 /// What every case starts from. One companion with no powers faces one
 /// enemy. The party has no goods, and everyone is at full health. The

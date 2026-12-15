@@ -16,9 +16,25 @@
 //! with or without it) and staged beside kjk: `kjk Save Editor.app` on
 //! macOS, with its own `THIRD-PARTY-LICENSES-save-editor.html`.
 //!
-//! Everything goes to `target/packages/`. `--skip-build` packs the
-//! programs the last run built; `--pgo <profile>` builds kjk with a profile
-//! `cargo xtask pgo` made (docs/RELEASE.md, "A profile-guided build").
+//! Everything goes to `target/packages/` (or `--out <dir>`). `--skip-build`
+//! packs the programs the last run built; `--pgo <profile>` builds kjk with a
+//! profile `cargo xtask pgo` made (docs/RELEASE.md, "A profile-guided build").
+//!
+//! `--studio` packs kjk Studio instead, in a package of its own
+//! (`kjk-studio-<os>-<arch>-<version>`), so the player's package stays the
+//! same with or without it. It holds kjk Studio (`kjk-studio`, `crates/studio`,
+//! `docs/modding-sdk/studio/GUIDE.md`), a sibling `kjk` for Studio to start,
+//! the light rule data (`data/lights`), the Modding SDK documents
+//! (`docs/modding-sdk/`), the AI agent instruction files (`docs/skills/` and
+//! `skills/`), a README, and the licence notices (including the MIT copyright
+//! and permission notice for the embedded `line-md` marker icons from
+//! `crates/studio/icons/LICENSE.md`). That `kjk` is built as the player's is,
+//! with the four verbs Studio runs added (`editor_tools`: `detail-bake`,
+//! `collision audit`, `try-script` and `try-conversation`), so a release's
+//! Studio plays, bakes, audits and tries as a build from source does. Both
+//! programs are built sequentially in `target/studio`, because both link Bevy
+//! and two concurrent fat-LTO links exceed a CI runner's memory. `--studio`
+//! takes neither `--dlss` nor `--pgo`.
 //!
 //! `--dlss` (Windows and Linux) builds kjk with the `dlss` feature against
 //! NVIDIA's SDK in `DLSS_SDK` (docs/BUILD.md) and stages beside it what
@@ -89,10 +105,173 @@ itself. Every change is listed and can be undone, the save is checked
 before it is written, and the save as it was is kept beside it
 (<id>.backup-<time>). On the Steam Deck it runs in Desktop Mode.
 
+Importing a save of the original games
+--------------------------------------
+The save editor can turn a save of the original KOTOR or KOTOR 2 into a
+kjk save, so you can go on from where you are. It only reads your
+original save and never changes it.
+
+1. Open the save editor and press \"Import a KOTOR save…\". The button
+   is at the top of the list of kjk saves, beside \"Choose folder…\".
+2. A window opens. On its left it lists the saves of KOTOR and KOTOR 2
+   that the editor found on this computer, newest first. Each row shows
+   the save's picture, its name, the game, the area and the time played.
+   If your save is not in the list, press \"Choose folder…\" or
+   \"Choose .zip…\" above the list. Then pick the save's own
+   folder, such as \"000002 - Game1\", a folder that contains saves, or
+   a .zip file that contains a save.
+3. Pick a save and press Check. The editor reads the whole save and shows
+   a report in four groups. \"Brought over as it was\" lists what comes
+   over unchanged. \"Brought over with a difference\" lists what comes
+   over changed, and how. \"Not brought over\" lists what is lost. \"Mods\"
+   compares the mods of the game that made the save with the mods of
+   kjk's install. A line that starts with \"!\" is a warning. Check
+   changes nothing. \"Copy the report\" copies the report's text.
+4. Press Import. The editor builds the new save and checks it before it
+   writes anything. The new save has the original save's name with
+   \"(from KOTOR)\" or \"(from KOTOR 2)\" after it. The editor writes it
+   into kjk's saves folder and opens it. You can load it in kjk like any
+   other save.
+
+The import brings over these things:
+  - your character and your companions, with their classes, levels, XP,
+    skills, feats, Force powers, equipment, looks and portraits
+  - the party, your credits and your items
+  - the journal, and the story's progress, which the game keeps in its
+    global variables
+  - the explored part of each area's map
+  - each area your party has visited as you left it: opened doors,
+    defeated enemies, emptied containers, the stock of each store and
+    the objects that the game's scripts made
+  - your party's place in the area it is in
+
+These things do not come over:
+  - scripted events that were waiting to happen. A timed event, such as
+    a wave of reinforcements, may not happen. Save in a quiet place
+    before you import to avoid this.
+  - Force powers, stims and other effects that were still running
+  - items that lay on the floor
+  - the pazaak side deck, the swoop race records, the message log, the
+    conversation log, and the game's date and time
+  - wounds and new places of creatures in the areas your party has left.
+    Those creatures are back at their places with full health when your
+    party returns.
+
+A few things come over with a difference. In kjk every companion has the
+same XP as your character, while in the original game a companion has
+less. A save made in combat brings the enemies back to their places, on
+full alert.
+
+Mods. kjk's install can have mods too, from the game's folder or from the
+Steam Workshop. The report compares the mods of the game that made your
+save with the mods of kjk's install.
+  - When the game that made your save had a mod that kjk's install does
+    not have, the import goes ahead. The report names the mod and lists
+    what is left out. To keep everything, install the mod into the game
+    folder kjk uses, or subscribe to it on the Steam Workshop, then import
+    the save again.
+  - When your party stands in an area that only a mod adds, the import is
+    refused. M4-78 from the M4-78 Enhancement Project is one such area.
+    Install the mod for kjk, then import the save again.
+  - A KOTOR 2 save from a game without mods can be imported into kjk with
+    The Sith Lords Restored Content Mod (TSLRCM), but the report warns you
+    first. TSLRCM's own readme says that saves made without it do not
+    work with it. What TSLRCM adds or changes before your save's point in
+    the story will not happen.
+
+When a check fails, nothing is written. Copy the report and post it in
+the bug reports on kjk's Discord, so kjk can learn to import that save.
+
+The import also runs from the command line, without a window:
+  kjk-save-editor --import \"<save folder or .zip>\" [--saves <folder>] [--check] [--report <file>]
+  --saves <folder>   writes the new save into this kjk saves folder
+                     instead of kjk's own
+  --check            builds and checks the new save, prints the report,
+                     and writes nothing
+  --report <file>    also writes the report into this file
+The exit code is 0 when the import succeeded, 1 when it was refused or a
+check failed, and 2 when the command line is wrong. On macOS the program
+is kjk Save Editor.app/Contents/MacOS/kjk-save-editor.
+
 Movies need ffmpeg on the PATH; without it they are skipped.
 
 Co-op: friends join by the host's address, as on a LAN; over the internet
 the host forwards UDP port 29170.
+";
+
+/// What the kjk Studio package says first (`--studio`).
+const STUDIO_README: &str = "\
+kjk Studio
+==========
+
+kjk Studio is the visual editor of the kjk Modding SDK. You use it to
+change areas in Star Wars: Knights of the Old Republic or Knights of the
+Old Republic II, assemble new maps from KOTOR and Jedi Academy rooms,
+place props, collision boxes, lights, and lamps, and write, compile, and
+test scripts, conversations, and quests.
+
+kjk Studio reads your own copies of the games, just as kjk does. It
+never changes your game folders, and no game data comes with this
+package.
+
+What this package holds
+-----------------------
+This package is separate from the player release of kjk. Unpack it into
+a folder of its own, separate from your main kjk player folder, and keep
+all of its files together:
+  - kjk-studio (kjk Studio.app on macOS): the visual editor.
+  - kjk (kjk.app on macOS): a copy of the game that Studio starts for
+    test play, lightmap bakes, collision audits, and script or
+    conversation trials. This copy includes four commands that are not
+    in the player package: detail-bake, collision audit, try-script,
+    and try-conversation.
+  - data/lights/: the built-in light rules used by Studio and bakes.
+  - docs/modding-sdk/: the Modding SDK guides and specifications. Start
+    with docs/modding-sdk/README.md and docs/modding-sdk/studio/GUIDE.md.
+  - skills/ and docs/skills/: instruction files for AI agents that build
+    mods or drive kjk Studio.
+
+Starting
+--------
+Windows:  run kjk-studio.exe.
+Linux:    run ./kjk-studio.
+macOS:    the apps are not signed by a known developer, so macOS refuses
+          them the first time. Open each app once, choose Done, then in
+          System Settings → Privacy & Security choose Open Anyway. Or
+          run this once in Terminal from the folder they are in:
+              xattr -dr com.apple.quarantine \"kjk Studio.app\" kjk.app
+
+Starting kjk-studio without arguments opens the project and level picker.
+Studio finds your games and uses the same settings as kjk.
+
+Mod folders and export
+----------------------
+Every kjk Studio project is a standard kjk mod folder with a mod.toml
+manifest (engine_api = \"0.4\"). You can keep a project in any folder you
+choose. By default, new projects are created in:
+  Windows  %APPDATA%\\kjk\\studio\\projects\\<mod-id>
+  macOS    ~/Library/Application Support/kjk/studio/projects/<mod-id>
+  Linux    ~/.config/kjk/studio/projects/<mod-id>
+
+Editor-only settings stay in .kjk-studio/ inside the mod folder, and
+computer-specific files (test-play saves, temporary profiles, key
+bindings, and recovery copies) stay under kjk's studio folder. When you
+are ready to share a mod, use Studio's Export action or run
+`kjk mod pack` to build a .kjkmod archive.
+
+kjk Studio exports kjk mods (.kjkmod archives) only. It does not export
+mods for the original Star Wars: Knights of the Old Republic or Knights
+of the Old Republic II games.
+
+Importing projects from kjk-editor 0.20.x
+-----------------------------------------
+kjk no longer loads loose kjk-* files from a game's override/ folder or
+old kjk-editor 0.20.x projects. To convert an old project from kjk's
+projects folder or an old override/kjk-* export into a kjk mod folder,
+click Import old project in the project picker or run:
+    kjk-studio import <folder>
+See docs/modding-sdk/studio/IMPORT.md for details and the importer's
+removal schedule.
 ";
 
 /// The readme's last word: whose names and code the package holds.
@@ -102,6 +281,17 @@ their respective owners; kjk is not affiliated with or endorsed by
 them. kjk is MIT licensed (LICENSE); NOTICE credits the projects read
 as references, and THIRD-PARTY-LICENSES.html lists the libraries it is
 built from (THIRD-PARTY-LICENSES-save-editor.html the save editor's).
+";
+
+/// `LEGAL_README` in the kjk Studio package.
+const LEGAL_README_STUDIO: &str = "
+Star Wars, Knights of the Old Republic and Jedi Academy are trademarks of
+their respective owners; kjk is not affiliated with or endorsed by
+them. kjk and kjk Studio are MIT licensed (LICENSE.txt). NOTICE.txt
+credits the reference projects and includes the MIT licence notice for
+the embedded line-md marker icons. THIRD-PARTY-LICENSES.html lists the
+libraries kjk is built from, and THIRD-PARTY-LICENSES-studio.html lists
+kjk Studio's.
 ";
 
 /// `LEGAL_README` in a package with NVIDIA's files, which LICENSE does not
@@ -134,12 +324,15 @@ the code in it. NVIDIA, RTX and DLSS are trademarks of NVIDIA Corporation.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut skip_build = false;
     let mut dlss = false;
+    let mut studio = false;
     let mut profile: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--skip-build" => skip_build = true,
             "--dlss" => dlss = true,
+            "--studio" => studio = true,
             "--pgo" => {
                 let path = args
                     .next()
@@ -150,25 +343,57 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 }
                 profile = Some(path);
             }
+            "--out" => {
+                let path = args.next().ok_or("dist: --out takes an output directory")?;
+                let path = std::path::absolute(path).map_err(|error| format!("dist: {error}"))?;
+                out_dir = Some(path);
+            }
             other => {
                 return Err(format!(
-                    "dist: unknown option {other} (--skip-build, --dlss, --pgo <profile>)"
+                    "dist: unknown option {other} (--skip-build, --dlss, --pgo <profile>, --studio, --out <dir>)"
                 ));
             }
         }
     }
+    if studio && (dlss || profile.is_some()) {
+        return Err(
+            "dist: --studio takes neither --dlss nor --pgo: the kjk in kjk Studio's package is built without them"
+                .to_string(),
+        );
+    }
     // The SDK's folder, checked before a build that would need it.
     let dlss_sdk = dlss.then(Dlss::from_env).transpose()?;
-    // Every package has FSR (the `fsr` feature), which needs no SDK.
-    let kjk_features: &[&str] = if dlss {
-        &["--no-default-features", "--features", "wasm-mods,dlss,fsr"]
+    // Every package has FSR (the `fsr` feature), which needs no SDK, and
+    // join-code STUN hole-punching (`relay`).
+    let kjk_features: &[&str] = if studio {
+        &[
+            "--no-default-features",
+            "--features",
+            "wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay",
+        ]
+    } else if dlss {
+        &[
+            "--no-default-features",
+            "--features",
+            "wasm-mods,combat-action,combat-rtwp,dlss,fsr,relay",
+        ]
     } else {
-        &["--no-default-features", "--features", "wasm-mods,fsr"]
+        &[
+            "--no-default-features",
+            "--features",
+            "wasm-mods,combat-action,combat-rtwp,fsr,relay",
+        ]
     };
-    // Each program and the features it is built (and its licences read) with.
-    let programs = [(KJK, kjk_features), (EDITOR, &[])];
+    // Each program of the package and the features it is built (and its
+    // licences read) with: kjk and the save editor in the player's package,
+    // kjk Studio and its kjk in the Studio package.
+    let programs: [(Program, &[&str]); 2] = if studio {
+        [(STUDIO, &[]), (KJK, kjk_features)]
+    } else {
+        [(KJK, kjk_features), (EDITOR, &[])]
+    };
     let root = repo_root();
-    let packages = target_dir(&root).join("packages");
+    let packages = out_dir.unwrap_or_else(|| target_dir(&root).join("packages"));
     create(&packages)?;
     // The licence pages are written while the programs build: `cargo about`
     // reads the crates' manifests and needs no build.
@@ -180,11 +405,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if !skip_build {
         let base_flags = existing_rustflags();
         let remaps = remaps(&root);
-        // One cargo run each in the shared target folder: the editor's crates
-        // and features never touch kjk's build. Built sequentially so kjk's
-        // fat LTO gets all of the machine's RAM (critical on 7 GB macOS CI
-        // runners) instead of fighting a concurrent editor LTO, and without a
-        // duplicate `target/editor` folder bloating the CI cache.
+        // One cargo run each: the editor's crates and features never touch
+        // kjk's build. They are built one after the other, so fat LTO gets
+        // all of the machine's RAM (critical on 7 GB macOS CI runners)
+        // instead of fighting a concurrent link. The player's package builds
+        // in the shared target folder; the Studio package builds in
+        // `target/studio`, where both programs share their compiled crates.
         for (program, features) in programs {
             // kjk laid out by where a profile says its time goes (`cargo
             // xtask pgo`); a function changed since the profile was made is
@@ -199,6 +425,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 .current_dir(&root)
                 .env("CARGO_ENCODED_RUSTFLAGS", flags.join("\u{1f}"))
                 .args(["build", "--profile", program.profile, "-p", program.package])
+                .arg("--target-dir")
+                .arg(build_dir(&root, studio))
                 .args(features)
                 .status()
                 .map_err(|error| format!("cargo build: {error}"))?;
@@ -208,14 +436,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     let built = |program: &Program| {
-        let built = target_dir(&root).join(program.profile).join(program.file());
+        let built = build_dir(&root, studio)
+            .join(program.profile)
+            .join(program.file());
         if built.is_file() {
             Ok(built)
         } else {
             Err(format!("dist: {} is not built", built.display()))
         }
     };
-    let builds = [built(&KJK)?, built(&EDITOR)?];
+    let builds = [built(&programs[0].0)?, built(&programs[1].0)?];
 
     let version = version()?;
     let os = match std::env::consts::OS {
@@ -223,14 +453,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "windows" => "windows",
         _ => "linux",
     };
-    let name = format!("kjk-{version}-{os}-{}", std::env::consts::ARCH);
+    let name = package_name(studio, &version, os, std::env::consts::ARCH);
     let stage = packages.join(&name);
     if stage.exists() {
         std::fs::remove_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
     }
     std::fs::create_dir_all(&stage).map_err(|error| format!("{}: {error}", stage.display()))?;
 
-    for (program, built) in [KJK, EDITOR].iter().zip(&builds) {
+    for ((program, _), built) in programs.iter().zip(&builds) {
         if os == "macos" {
             let app = stage.join(program.app).join("Contents");
             let binaries = app.join("MacOS");
@@ -243,16 +473,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             copy(built, &stage.join(program.file()))?;
         }
     }
-    let readme = match &dlss_sdk {
-        Some(sdk) => {
-            sdk.stage(&stage)?;
-            format!("{PLAYERS_README}{LEGAL_README_DLSS}{DLSS_README}")
-        }
-        None => format!("{PLAYERS_README}{LEGAL_README}"),
-    };
-    write(&stage.join("README.txt"), &readme)?;
-    copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
-    copy(&root.join("NOTICE"), &stage.join("NOTICE.txt"))?;
+    if studio {
+        stage_studio_extras(&root, &stage)?;
+    } else {
+        let readme = match &dlss_sdk {
+            Some(sdk) => {
+                sdk.stage(&stage)?;
+                format!("{PLAYERS_README}{LEGAL_README_DLSS}{DLSS_README}")
+            }
+            None => format!("{PLAYERS_README}{LEGAL_README}"),
+        };
+        write(&stage.join("README.txt"), &readme)?;
+        copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
+        copy(&root.join("NOTICE"), &stage.join("NOTICE.txt"))?;
+    }
     for ((program, _), (mut writing, page)) in programs.into_iter().zip(licences) {
         let status = writing
             .wait()
@@ -374,10 +608,110 @@ const EDITOR: Program = Program {
     category: "public.app-category.utilities",
 };
 
+const STUDIO: Program = Program {
+    binary: "kjk-studio",
+    profile: "dist",
+    package: "studio",
+    manifest: "crates/studio/Cargo.toml",
+    licences: "THIRD-PARTY-LICENSES-studio.html",
+    app: "kjk Studio.app",
+    name: "kjk Studio",
+    id: "io.github.kjk.studio",
+    category: "public.app-category.developer-tools",
+};
+
+/// The light rule data staged beside kjk Studio (`light_data`).
+const LIGHT_DATA: &str = "data/lights";
+/// The Modding SDK documents staged inside the kjk Studio package.
+const SDK_DOCS: &str = "docs/modding-sdk";
+/// The tier skill documents staged inside the kjk Studio package.
+const DOCS_SKILLS: &str = "docs/skills";
+/// The AI agent instruction files staged inside the kjk Studio package.
+const AGENT_SKILLS: &str = "skills";
+/// Licence file for the `line-md` marker icons embedded in `kjk-studio`.
+const STUDIO_ICON_LICENSE: &str = "crates/studio/icons/LICENSE.md";
+
+/// Returns the archive stem for either the player package or the Studio package.
+///
+/// The Studio package places the version last (`kjk-studio-<os>-<arch>-<version>`),
+/// so launchers up to 0.6.0 (which look for names ending in `-<os>-<arch>`) do
+/// not mistake it for the player build, and Nexus uploads (which only select
+/// `kjk-v*`) skip it.
+pub fn package_name(studio: bool, version: &str, os: &str, arch: &str) -> String {
+    if studio {
+        format!("kjk-studio-{os}-{arch}-{version}")
+    } else {
+        format!("kjk-{version}-{os}-{arch}")
+    }
+}
+
+/// Returns the complete README text shipped in a kjk Studio package.
+pub fn studio_readme() -> String {
+    format!("{STUDIO_README}{LEGAL_README_STUDIO}")
+}
+
+/// Builds `NOTICE.txt` for a kjk Studio package by combining the repository's
+/// `NOTICE` with the verbatim MIT copyright and permission notice for the
+/// embedded `line-md` marker icons from `crates/studio/icons/LICENSE.md`.
+pub fn studio_notice(root: &Path) -> Result<String, String> {
+    let notice_path = root.join("NOTICE");
+    let mut notice = std::fs::read_to_string(&notice_path)
+        .map_err(|error| format!("{}: {error}", notice_path.display()))?;
+    let icon_license_path = root.join(STUDIO_ICON_LICENSE);
+    let icon_license = std::fs::read_to_string(&icon_license_path)
+        .map_err(|error| format!("{}: {error}", icon_license_path.display()))?
+        .replace("\r\n", "\n");
+    let mit_block = icon_license
+        .split_once("\n---\n")
+        .map(|(_, rest)| rest.trim())
+        .filter(|text| {
+            text.contains("Vjacheslav Trushkin")
+                && text.contains("Permission is hereby granted, free of charge")
+        })
+        .ok_or_else(|| {
+            format!(
+                "dist: {} does not contain the expected line-md MIT permission notice",
+                icon_license_path.display()
+            )
+        })?;
+    if !(notice.contains("Vjacheslav Trushkin")
+        && notice.contains("Permission is hereby granted, free of charge"))
+    {
+        if !notice.ends_with('\n') {
+            notice.push('\n');
+        }
+        notice.push_str(
+            "\nkjk Studio icons\n\
+             ----------------\n\
+             The marker icons embedded in kjk-studio (crates/studio/icons) are from\n\
+             line-md by Vjacheslav Trushkin (https://github.com/cyberalien/line-md),\n\
+             under the MIT License (except flame.svg, which was drawn for kjk under\n\
+             kjk's MIT License).\n\n",
+        );
+        notice.push_str(mit_block);
+        notice.push('\n');
+    }
+    Ok(notice)
+}
+
+/// Stages all non-binary contents of the kjk Studio package into `stage`:
+/// `data/lights`, `docs/modding-sdk`, `docs/skills`, `skills`, `README.txt`,
+/// `LICENSE.txt`, and `NOTICE.txt` (including the `line-md` MIT notice).
+pub fn stage_studio_extras(root: &Path, stage: &Path) -> Result<(), String> {
+    copy_folder(&root.join(LIGHT_DATA), &stage.join(LIGHT_DATA))?;
+    copy_folder(&root.join(SDK_DOCS), &stage.join(SDK_DOCS))?;
+    copy_folder(&root.join(DOCS_SKILLS), &stage.join(DOCS_SKILLS))?;
+    copy_folder(&root.join(AGENT_SKILLS), &stage.join(AGENT_SKILLS))?;
+    write(&stage.join("README.txt"), &studio_readme())?;
+    copy(&root.join("LICENSE"), &stage.join("LICENSE.txt"))?;
+    write(&stage.join("NOTICE.txt"), &studio_notice(root)?)?;
+    Ok(())
+}
+
 /// The sources' paths the program carries (in its panics) name no machine:
 /// the home folder (cargo's registry, the toolchain) as `~`, the checkout as
 /// `.`; the later, longer prefix wins where both fit.
-pub(crate) fn remaps(root: &Path) -> Vec<String> {
+pub fn remaps(root: &Path) -> Vec<String> {
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
     home.map(PathBuf::from)
         .into_iter()
@@ -520,8 +854,22 @@ fn existing_rustflags() -> Vec<String> {
     Vec::new()
 }
 
-pub(crate) fn target_dir(root: &Path) -> PathBuf {
+pub fn target_dir(root: &Path) -> PathBuf {
     std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+}
+
+/// Where cargo builds a package's programs: the player's package in the
+/// target folder, and the Studio package (`studio`) in `target/studio` inside
+/// it. Studio's `kjk` enables `editor_tools`, so keeping it in its own target
+/// folder avoids rebuilding the player's `kjk` when both packages are built
+/// locally.
+fn build_dir(root: &Path, studio: bool) -> PathBuf {
+    let target = target_dir(root);
+    if studio {
+        target.join("studio")
+    } else {
+        target
+    }
 }
 
 /// The version: the last release tag (`v…`) and the commits since (`git
@@ -648,6 +996,36 @@ fn create(dir: &Path) -> Result<(), String> {
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn copy_folder(from: &Path, to: &Path) -> Result<(), String> {
+    create(to)?;
+    let entries =
+        std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{}: {error}", from.display()))?;
+        let name = entry.file_name();
+        if name == ".DS_Store" {
+            continue;
+        }
+        let kind = entry
+            .file_type()
+            .map_err(|error| format!("{}: {error}", entry.path().display()))?;
+        if kind.is_symlink() {
+            return Err(format!(
+                "dist: refusing to package symbolic link {}",
+                entry.path().display()
+            ));
+        }
+        let path = entry.path();
+        let target = to.join(name);
+        if kind.is_dir() {
+            copy_folder(&path, &target)?;
+        } else {
+            copy(&path, &target)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy(from: &Path, to: &Path) -> Result<(), String> {

@@ -171,6 +171,18 @@ source = "ours (issue 481), measured with `kjk combat duel --only feat_worth`"
 see = "sim::combat::saber::Kit::whole_ms"
 applies = ["feat:POWER_ATTACK", "feat:IMPROVED_POWER_ATTACK", "feat:MASTER_POWER_ATTACK"]
 
+[styles.strong_damage]
+name = "Strong Style Damage"
+type = "u16"
+value = 1200
+unit = "‰"
+range = [1000, 2000]
+summary = "An attack in the strong style deals {saber_moves.styles.strong_damage:pct} of the normal damage for its attack time. A critical hit multiplies this damage like any other damage."
+detail = "This applies under both Jedi Academy's rules and the Advanced rules. It raises the reward of landing a slow, committed strong style swing."
+source = "the owner's combat overhaul (2026-12): strong style damage buff"
+see = "sim::combat::saber::Kit::paced"
+applies = ["feat:POWER_ATTACK", "feat:IMPROVED_POWER_ATTACK", "feat:MASTER_POWER_ATTACK"]
+
 [styles.second_attack]
 name = "Second Blade Attack"
 type = "u16"

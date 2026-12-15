@@ -30,7 +30,7 @@ use script_ncs::probes::Asm;
 use script_ncs::vm::ObjectId;
 
 use super::{Fighting, Id, SimWorld};
-use crate::combat::force::{ForceState, HoldKind, HoldSave, ja};
+use crate::combat::force::{ForceState, ForceStateWire as _, HoldKind, HoldSave, ja};
 use crate::combat::sheet::factions;
 use crate::combat::{Fighter, Sheet};
 use crate::input::{Command, Seat, TickInput};

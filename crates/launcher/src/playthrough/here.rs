@@ -29,6 +29,9 @@ pub(super) struct Here<'a> {
     /// round where a way round them leads. Empty when none stands.
     pub(super) made: Arc<[bool]>,
     pub(super) routes: RefCell<BTreeMap<RouteKey, Way>>,
+    /// How the player's body moves this step. The walks the harness steers
+    /// plan for it (`step`).
+    pub(super) moving: sim::LocomotionMode,
 }
 
 /// What shuts in where the player can get to (`sim::walk::frontier`): each
@@ -58,7 +61,13 @@ impl<'a> Here<'a> {
             creatures: OnceCell::new(),
             made: Arc::new([]),
             routes: RefCell::default(),
+            moving: sim::LocomotionMode::default(),
         }
+    }
+
+    /// This step's reading, with the player's body moving as `moving` says.
+    pub(super) fn moving(self, moving: sim::LocomotionMode) -> Self {
+        Here { moving, ..self }
     }
 
     /// This step's reading, planning round the faces `walled` names.
@@ -256,16 +265,49 @@ impl<'a> Here<'a> {
     /// the floor walled where it wedged went back to the same wedge for good
     /// (the Unknown World's Elders' compound, a gap narrower than a body
     /// between a bench and a wall).
+    ///
+    /// The walk plans for the way the player's body moves now (`moving`).
+    /// In the Classic mode it plans on KOTOR's walkmesh with a body's size,
+    /// as that mode's own click to move does
+    /// (`sim::LocomotionMode::walk_profile`).
     pub(super) fn step(&self, walker: &mut Walker, player: &sim::motion::MotionState, now: u64) -> Command {
         let round = self.goes_round(player.origin, walker.goal);
-        walker.command_round(
+        walker.command_round_profile(
             self.level,
             player,
             now,
             &|index| self.to_try(index),
             &|face| round && self.walls(face),
             (false, false),
+            self.moving.walk_profile(),
         )
+    }
+
+    /// The bodies that a Classic walk of the player `me` may run into
+    /// (`sim::walk::Walker::meet_in_way`). These are all the living
+    /// characters other than the player, companions among them, with the
+    /// player's relation to each (`world`). Each has the personal space of
+    /// its appearance (`sim::personal_space_of`).
+    pub(super) fn met_bodies(&self, world: &sim::SimWorld, me: sim::SimId) -> Vec<sim::walk::Met> {
+        self.snapshot
+            .entities
+            .iter()
+            .filter(|e| e.id != me)
+            .filter_map(|e| {
+                let fighter = e.fighter.filter(|f| f.alive())?;
+                let at = e.player?;
+                let walks = fighter.mind.walker.is_some_and(|w| !w.stuck());
+                Some(sim::walk::Met {
+                    who: e.id,
+                    at: at.origin,
+                    space: sim::personal_space_of(self.facts_of(e).as_deref()),
+                    push: None,
+                    walks,
+                    hostile: world.relation(e.id, me) == Some(sim::combat::Relation::Hostile),
+                    still: fighter.mind.walker.is_none() && at.velocity == [0.0; 3],
+                })
+            })
+            .collect()
     }
 
     /// `way`'s corners.
@@ -275,8 +317,31 @@ impl<'a> Here<'a> {
 
     /// Whether the walk from `from` to `to` goes round the triggers that
     /// turned the player back (a way round them leads there).
+    ///
+    /// The way round is looked for as the walk plans now (`moving`). In the
+    /// Classic mode the walk plans on the walkmesh, which keeps a body's
+    /// size off the walls and finds fewer ways through narrow gaps than the
+    /// action mode's planning. A way round that only the action mode's
+    /// planning found walled the Classic walk in. The walk then had no
+    /// corner to make for, and the player stood still. This happened in the
+    /// Telos military base (`telos_base_shuttle`) on the way to the hangar
+    /// terminal.
     pub(super) fn goes_round(&self, from: [f32; 3], to: [f32; 3]) -> bool {
-        self.way(from, to, true).1
+        match self.moving.walk_profile() {
+            collision::nav::NavProfile::JaBox => self.way(from, to, true).1,
+            profile => {
+                (!self.walled.is_empty() || !self.made.is_empty())
+                    && sim::walk::route_round_profile(
+                        self.level,
+                        from,
+                        to,
+                        &|index| self.to_try(index),
+                        &|face| self.walls(face),
+                        profile,
+                    )
+                    .is_some()
+            }
+        }
     }
 
     /// Whether a way leads from `from` to `to`, through the doors a walk

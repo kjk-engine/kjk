@@ -1,7 +1,7 @@
 //! The verbs that check and measure rather than play (`kjk sim`,
 //! `kjk collision`, `kjk combat`, `kjk script`, ...): the `probes`
-//! feature, on by default. A build without it (`--no-default-features`)
-//! is the game alone.
+//! feature, off by default (`cargo kjk-probes` builds it). The default
+//! build has the `checks` verbs only (`kjk chain`, `kjk playthrough`).
 
 use std::process::ExitCode;
 
@@ -9,6 +9,7 @@ use clap::Subcommand;
 use vfs::Game;
 
 use crate::*;
+use crate::editor_tools::{CollisionModule, doors_of};
 
 #[derive(Subcommand)]
 pub(crate) enum Verb {
@@ -125,107 +126,7 @@ pub(crate) enum Verb {
     /// for each lightmap into two sets: a, the live look with shadows and
     /// bounced light, and b, the lamps alone, which the lighting download
     /// ships. The game shows b with KJK_FITTED_LIGHTS=baked
-    DetailBake {
-        /// The module, for example tar_m03ae
-        module: String,
-        /// k1 or tsl; both are searched when left out
-        #[arg(long)]
-        game: Option<String>,
-        /// The fitted lights to bake from: a file the game writes when
-        /// KJK_FITTED_DUMP names it. Every bake needs it
-        #[arg(long, required_unless_present_any = ["fingerprint", "stamp"])]
-        lights: Option<std::path::PathBuf>,
-        /// The bake always runs on the graphics card. The flag is still
-        /// taken, so older command lines keep working
-        #[arg(long)]
-        gpu: bool,
-        /// Print what the texels near a place see of each
-        /// light: "x y z radius" in metres
-        #[arg(long)]
-        probe: Option<String>,
-        /// The levels the lamps-alone set b aims at: a file
-        /// with one line for each room, its name and its mean stored level
-        #[arg(long)]
-        levels: Option<std::path::PathBuf>,
-        /// The area's sun and sky for set b, nine numbers:
-        /// the way to the sun "x y z", the stored level a surface facing
-        /// the sun shows of it "r g b", and the same under the whole sky.
-        /// Six more numbers give a second sun: its way and its colour.
-        /// One last number is half the suns' width in radians, for sharp
-        /// shadows
-        #[arg(long, allow_hyphen_values = true)]
-        sun: Option<String>,
-        /// Print the ways to the sun that fit the stored
-        /// lightmaps best
-        #[arg(long)]
-        sun_fit: bool,
-        /// A room's level is its level where the game lights
-        /// it today: each texel counts by its stored level
-        #[arg(long)]
-        weigh: bool,
-        /// No room takes the even light: a room its lamps and
-        /// the sun cannot bring to its level stays darker
-        #[arg(long)]
-        no_even: bool,
-        /// A room its lamps cannot bring to its level takes its
-        /// own stored light for the rest, and not an even light
-        #[arg(long)]
-        fill_stored: bool,
-        /// Each texel of the lamps' set shows at least this
-        /// share of its stored linear light in the game (`floor.txt`)
-        #[arg(long)]
-        floor: Option<f32>,
-        /// Every room with a lightmapped mesh is baked, not
-        /// only the rooms with a walkable face, as under a sun
-        #[arg(long)]
-        every_room: bool,
-        /// A room with no walkable face shows its stored light in
-        /// the lamps' set, and not twice it
-        #[arg(long)]
-        stored_backdrop: bool,
-        /// The least a room's lamps are scaled by (0.5 when
-        /// left out)
-        #[arg(long)]
-        least: Option<f32>,
-        /// The most a room's lamps are scaled by (6 when left
-        /// out)
-        #[arg(long)]
-        most: Option<f32>,
-        /// With --sun, the meshes that send the sun's and the sky's light
-        /// down into their room, by their node's name, with spaces between
-        #[arg(long)]
-        skylights: Option<String>,
-        /// The placeables block the rays where they rest, so they
-        /// cast their shadows into the lightmaps. Skinned and dangling meshes
-        /// do not
-        #[arg(long)]
-        placeables: bool,
-        /// Each vertex of a placeable's mesh that is not skinned
-        /// and does not dangle is lit as a texel is, into placeables.txt of
-        /// the lamps' set. It implies --placeables
-        #[arg(long)]
-        placeable_light: bool,
-        /// Minimum linear radiance floor in deep crevices for set `b` `.klm`
-        /// lightmaps (0.0 leaves areas dark where 3-bounce GI reaches zero)
-        #[arg(long, default_value_t = 0.0)]
-        ambient_floor: f32,
-        /// Bake nothing. Print the fingerprint of each of the module's
-        /// areas in the game files as they are now: the format, and the
-        /// digests of the rooms and of the placeables. The game compares it
-        /// with fingerprint.txt in a bake's folder
-        #[arg(long)]
-        fingerprint: bool,
-        /// Bake nothing. Write fingerprint.txt into this folder of
-        /// lightmaps baked earlier, from the game files as they are now.
-        /// This is right only when the game files are still the ones the
-        /// bake was made from. Over other files the game would then show a
-        /// bake that does not fit them
-        #[arg(long)]
-        stamp: Option<std::path::PathBuf>,
-        /// The folder the files are written to
-        #[arg(long, default_value_os_t = detail_bake::default_out())]
-        out: std::path::PathBuf,
-    },
+    DetailBake(crate::editor_tools::DetailBakeArgs),
     /// KOTOR's screens without a window: the UI's probes, one layout
     /// drawn to a PNG, a sweep of every layout, a contact sheet.
     Gui {
@@ -267,161 +168,6 @@ pub(crate) enum Verb {
     Net {
         #[command(subcommand)]
         verb: NetVerb,
-    },
-    /// A module played headless goal by goal: walking to what a goal
-    /// names, using it, answering, fighting, on into the next module; a
-    /// goal not met in time is a blocker (`playthrough.rs`)
-    Playthrough {
-        /// k1 or tsl
-        game: String,
-        module: String,
-        /// The goals, `;` or new lines between them, or a file of them
-        route: String,
-        /// Arrive at this door or waypoint (by tag)
-        #[arg(long)]
-        arrive: Option<String>,
-        /// The player's sheet, as `kjk play --class`
-        #[arg(long, default_value = "soldier")]
-        class: String,
-        /// A script global set before the first step, NAME=NUMBER;
-        /// repeatable
-        #[arg(long = "global", value_parser = by_hand::parse_global)]
-        globals: Vec<(String, i32)>,
-        /// A script of the first module run for the player at the end of
-        /// the first step, as `kjk play --run`; repeatable
-        #[arg(long = "run")]
-        scripts: Vec<String>,
-        /// The first module's creatures with this tag in the party, as
-        /// `kjk play --follow`; repeatable
-        #[arg(long = "follow")]
-        followers: Vec<String>,
-        /// How long each goal may take (seconds of play)
-        #[arg(long, default_value_t = 90)]
-        goal_seconds: u64,
-        /// The player never drops below 1 HP (the sheet's immortal flag): a
-        /// walk that tests what the scripts do, not the fights' balance
-        #[arg(long)]
-        god: bool,
-        /// The player's blows count ten times over, in KOTOR 2 each with the
-        /// greatest chance to hit: a playtest's fights end quickly (a test
-        /// aid, as `--god`)
-        #[arg(long)]
-        mighty: bool,
-        /// The player's blows count once, though the checkpoint was made
-        /// with `--mighty`: a run that measures the fights (`facts.json`'s
-        /// `fights`, each beside KOTOR's forecast for it)
-        #[arg(long, conflicts_with = "mighty")]
-        fair: bool,
-        /// From a checkpoint: the player's character made again by
-        /// `--build`'s creation, wearing the build's `wear` items for its
-        /// level, and its levels taken again by the build's plan before
-        /// the first goal (the balance bench's reference character; the
-        /// story's state is the checkpoint's)
-        #[arg(long, requires = "build")]
-        remake: bool,
-        /// Starts from a checkpoint made with other level data than this
-        /// build's (a dev aid while the chain is remade: the checkpoint's
-        /// module takes this build's data, the other modules it left are
-        /// met anew; not the run the chain would have made)
-        #[arg(long)]
-        stale: bool,
-        /// Every conversation line heard out (by default the player clicks
-        /// past each, as a player skips dialogue)
-        #[arg(long)]
-        listen: bool,
-        /// This conversation's lines heard out, the others clicked past
-        /// (a route's own bot presses on through a long `--listen`);
-        /// repeatable
-        #[arg(long = "listen-to")]
-        listen_to: Vec<String>,
-        /// The player's rank in a skill, NAME=RANK, as `kjk play --skill`;
-        /// repeatable
-        #[arg(long = "skill", value_parser = by_hand::parse_skill)]
-        skills: Vec<(usize, u8)>,
-        #[command(flatten)]
-        blocks: Blocks,
-        /// The folder the route's `save` goals write their checkpoints to
-        /// (default kjk-artifacts/checkpoints/GAME)
-        #[arg(long)]
-        save_to: Option<std::path::PathBuf>,
-        /// `chaos`: two phantom guests fly remote droids at random, every
-        /// button of their kit pressed; the story kept as a plain run's
-        #[arg(long, value_parser = ["chaos"])]
-        droids: Option<String>,
-        /// A build file (`playthrough::build`): the character a new game
-        /// makes through character creation, and the plan its level-ups
-        /// follow
-        #[arg(long)]
-        build: Option<std::path::PathBuf>,
-        /// Play the route in a 2-seat co-op session over simulated network
-        /// conditions (`playthrough::coop`), Seat 0 and Seat 1 taking turns
-        #[arg(long, conflicts_with = "droids")]
-        coop: bool,
-        /// Network conditions between host and guest under `--coop`
-        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
-        coop_netem: String,
-    },
-    /// A game's routes (`data/routes/<game>/`) played through as the chain
-    /// they make, each from the checkpoint its header names, the branches
-    /// beside the main way (`chain.rs`); logs, checkpoints and facts.json in
-    /// one run folder, the checkpoints of each route met kept for the next
-    /// run, an identical route's rerun taken from the cache
-    Chain {
-        /// k1 or tsl
-        game: String,
-        /// Routes by file name, each with every route after it; none, all
-        routes: Vec<String>,
-        /// The routes named (none: all) each alone, from the checkpoint kept
-        /// for it (the last met run of the route before it saved it), all at
-        /// once as the jobs allow; `--quick` with none named: every route
-        /// so, a signal in minutes (the serial chain stays the merge gate)
-        #[arg(long, visible_alias = "quick")]
-        alone: bool,
-        /// Playthroughs at once (default: half the cores)
-        #[arg(long)]
-        jobs: Option<usize>,
-        #[command(flatten)]
-        blocks: Blocks,
-        /// How long each goal may take (default: the playthrough's)
-        #[arg(long)]
-        goal_seconds: Option<u64>,
-        /// Every route with `--mighty`, beside its header's flags
-        #[arg(long)]
-        mighty: bool,
-        /// Every route with this skill rank, NAME=RANK, as `playthrough
-        /// --skill`; repeatable
-        #[arg(long = "skill")]
-        skills: Vec<String>,
-        /// Without the game's chain flags (`data/routes/GAME/chain.flags`,
-        /// k1's `--mighty --skill security=2`): each route with its
-        /// header's flags and those given here only
-        #[arg(long)]
-        bare: bool,
-        /// Every route played, none taken from the cache of identical runs
-        /// (same binary, game data, start checkpoint, route and flags)
-        #[arg(long)]
-        no_cache: bool,
-        /// Each route's command and whether the cache has its outcome;
-        /// nothing played
-        #[arg(long)]
-        dry_run: bool,
-        /// The checkpoints `data/routes/GAME/saves.list` names written as
-        /// saves (k1-01, k1-02, ...) from a worktree too; the main checkout
-        /// always writes them
-        #[arg(long)]
-        saves: bool,
-        /// `chaos`: every route alone, from the plain chain's checkpoint,
-        /// with two chaos droids; its story changes at every module left,
-        /// against the last plain chain's, listed for review
-        #[arg(long, value_parser = ["chaos"])]
-        droids: Option<String>,
-        /// Play every route in a 2-seat co-op session (`--coop-netem`),
-        /// keeping checkpoints under `kjk-artifacts/checkpoints/<game>-coop/`
-        #[arg(long, conflicts_with = "droids")]
-        coop: bool,
-        /// Network conditions between host and guest under `--coop`
-        #[arg(long, default_value = crate::playthrough::coop::DEFAULT_NETEM)]
-        coop_netem: String,
     },
     /// Conversations: a module's DLGs, and conversations run headless
     Dialogue {
@@ -572,29 +318,11 @@ pub(crate) enum Verb {
     },
 }
 
-/// Where a run stops: at its first blocked goal, by default (each goal
-/// after it would spend `--goal-seconds`, and in a chain no route starts
-/// after it), or not.
-#[derive(clap::Args)]
-pub(crate) struct Blocks {
-    /// Play on past a blocked goal: every goal after it tried, and in a
-    /// chain every route whose checkpoint was saved (by default a run stops
-    /// at its first block)
-    #[arg(long, overrides_with = "fail_fast")]
-    keep_going: bool,
-    /// The default (kept so older command lines run); undoes an earlier
-    /// `--keep-going`
-    #[arg(long, hide = true, overrides_with = "keep_going")]
-    fail_fast: bool,
-}
-
-impl Blocks {
-    pub(crate) fn fail_fast(&self) -> bool {
-        self.fail_fast || !self.keep_going
-    }
-}
-
-pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
+pub(crate) fn run(
+    verb: Verb,
+    size: Option<(u32, u32)>,
+    profile_flag: Option<&std::path::Path>,
+) -> ExitCode {
     match verb {
         Verb::Trace {
             pkg,
@@ -640,98 +368,12 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 (free, free_keep, free_dark)
             },
         ),
-        Verb::DetailBake {
-            module,
-            game,
-            lights,
-            gpu: _,
-            probe,
-            levels,
-            sun,
-            sun_fit,
-            weigh,
-            no_even,
-            fill_stored,
-            floor,
-            every_room,
-            stored_backdrop,
-            least,
-            most,
-            skylights,
-            placeables,
-            placeable_light,
-            ambient_floor,
-            fingerprint,
-            stamp,
-            out,
-        } => {
-            if fingerprint || stamp.is_some() {
-                return detail_bake::fingerprint(&discover(), &module, game.as_deref(), stamp.as_deref());
-            }
-            let probe = match probe.as_deref().map(|text| {
-                text.split_whitespace()
-                    .map(str::parse::<f32>)
-                    .collect::<Result<Vec<f32>, _>>()
-            }) {
-                None => None,
-                Some(Ok(v)) if v.len() == 4 => {
-                    Some((bevy::math::Vec3::new(v[0], v[1], v[2]), v[3]))
-                }
-                Some(_) => {
-                    eprintln!("--probe: give x y z radius");
-                    return ExitCode::from(2);
-                }
+        Verb::DetailBake(args) => {
+            let profile = match crate::cli_profile::load_flag(profile_flag) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
             };
-            let sun = match sun.as_deref().map(|text| {
-                text.split_whitespace()
-                    .map(str::parse::<f32>)
-                    .collect::<Result<Vec<f32>, _>>()
-            }) {
-                None => None,
-                Some(Ok(v)) if matches!(v.len(), 9 | 10 | 15 | 16) => {
-                    let three = |at: usize| bevy::math::Vec3::new(v[at], v[at + 1], v[at + 2]);
-                    // A last number on its own is half the suns' width.
-                    let width = (v.len() % 3 == 1).then(|| v[v.len() - 1]);
-                    let v = &v[..v.len() - usize::from(width.is_some())];
-                    Some(detail_bake::Sun {
-                        toward: three(0).normalize_or_zero(),
-                        colour: three(3),
-                        sky: three(6),
-                        second: (v.len() == 15).then(|| (three(9).normalize_or_zero(), three(12))),
-                        width,
-                    })
-                }
-                Some(_) => {
-                    eprintln!("--sun: give nine numbers, the way to the sun, its colour and the sky's, six more for a second sun, and one last for half the suns' width");
-                    return ExitCode::from(2);
-                }
-            };
-            let Some(lights) = lights else {
-                eprintln!("detail-bake: give the fitted lights with --lights");
-                return ExitCode::from(2);
-            };
-            let options = detail_bake::GpuOptions {
-                probe,
-                levels,
-                sun,
-                sun_fit,
-                weigh,
-                no_even,
-                fill_stored,
-                floor,
-                every_room,
-                stored_backdrop,
-                least,
-                most,
-                skylights: (skylights.iter())
-                    .flat_map(|names| names.split_whitespace())
-                    .map(str::to_string)
-                    .collect(),
-                placeables: placeables || placeable_light,
-                placeable_light,
-                ambient_floor,
-            };
-            detail_bake::run(&discover(), &module, game.as_deref(), &lights, &options, &out)
+            crate::editor_tools::detail_bake(args, profile.as_deref())
         }
         Verb::Clips { game } => clips::run(&discover(), &game),
         Verb::Sweep {
@@ -863,141 +505,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 watch,
             ),
         },
-        Verb::Sim { verb } => sim(verb, size.unwrap_or(scene::HEADLESS_SIZE)),
-        Verb::Playthrough {
-            game,
-            module,
-            route,
-            arrive,
-            class,
-            globals,
-            scripts,
-            followers,
-            goal_seconds,
-            god,
-            mighty,
-            fair,
-            remake,
-            stale,
-            listen,
-            listen_to,
-            skills,
-            blocks,
-            save_to,
-            droids,
-            build,
-            coop,
-            coop_netem,
-        } => {
-            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
-                eprintln!("--coop-netem: {error}");
-                return ExitCode::from(2);
-            }
-            let build = match build.as_deref().map(std::fs::read_to_string).transpose() {
-                Ok(build) => build,
-                Err(error) => {
-                    eprintln!("--build: {error}");
-                    return ExitCode::from(2);
-                }
-            };
-            // A file of goals, or the goals themselves.
-            let path = std::path::Path::new(&route);
-            let route = match std::fs::read_to_string(path) {
-                Ok(text) => text,
-                Err(error) if route.contains('/') || route.ends_with(".txt") => {
-                    eprintln!("{route}: {error}");
-                    return ExitCode::from(2);
-                }
-                Err(_) => route,
-            };
-            let god = if god {
-                sim::combat::sheet::flags::IMMORTAL
-            } else {
-                0
-            } | if mighty {
-                sim::combat::sheet::flags::MIGHTY
-            } else {
-                0
-            };
-            match player_sheet(&class).map(|sheet| sim::combat::Sheet {
-                flags: sheet.flags | god,
-                ..by_hand::with_skills(sheet, &skills)
-            }) {
-                Ok(sheet) => playthrough::run(
-                    &discover(),
-                    &playthrough::Options {
-                        game,
-                        module,
-                        arrive,
-                        route,
-                        sheet,
-                        globals,
-                        scripts,
-                        followers,
-                        goal_seconds,
-                        fair,
-                        remake,
-                        stale,
-                        listen,
-                        listen_to,
-                        fail_fast: blocks.fail_fast(),
-                        save_to,
-                        droids: droids.is_some(),
-                        build,
-                        coop,
-                        coop_netem,
-                    },
-                ),
-                Err(error) => {
-                    eprintln!("{error}");
-                    ExitCode::from(2)
-                }
-            }
-        }
-        Verb::Chain {
-            game,
-            routes,
-            alone,
-            jobs,
-            blocks,
-            goal_seconds,
-            mighty,
-            skills,
-            bare,
-            no_cache,
-            dry_run,
-            saves,
-            droids,
-            coop,
-            coop_netem,
-        } => {
-            if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
-                eprintln!("--coop-netem: {error}");
-                return ExitCode::from(2);
-            }
-            chain::run(
-                &discover(),
-                &chain::Options {
-                    game,
-                    routes,
-                    alone,
-                    jobs: jobs.unwrap_or_else(|| {
-                        std::thread::available_parallelism().map_or(2, |cores| cores.get() / 2)
-                    }),
-                    fail_fast: blocks.fail_fast(),
-                    goal_seconds,
-                    mighty,
-                    skills,
-                    bare,
-                    cache: !no_cache,
-                    dry_run,
-                    saves,
-                    droids: droids.is_some(),
-                    coop,
-                    coop_netem,
-                },
-            )
-        }
+        Verb::Sim { verb } => sim(verb, size.unwrap_or(scene::HEADLESS_SIZE), profile_flag),
         Verb::Dialogue { verb } => match verb {
             DialogueVerb::Show {
                 game,
@@ -1039,6 +547,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                         made,
                         party,
                         read_ms: 0,
+                        added: None,
                         placed_party: Vec::new(),
                     },
                 )
@@ -1129,6 +638,21 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 script_verbs::check(&discover(), &game, unbound)
             }
             ScriptVerb::Probes => script_verbs::probes(),
+            ScriptVerb::Compile { game, script } => {
+                script_verbs::compile(&discover(), &game, script.as_deref())
+            }
+            ScriptVerb::Decompile {
+                game,
+                script,
+                module,
+                out,
+            } => decompile_verbs::decompile(
+                &discover(),
+                &game,
+                script.as_deref(),
+                module.as_deref(),
+                out.as_deref(),
+            ),
             ScriptVerb::Effects { game, module } => {
                 effects_verbs::effects(&discover(), &game, &module)
             }
@@ -1224,7 +748,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
             } => {
                 let discovery = discover();
                 let (table, note) = stage::anims(&discovery);
-                match stage::Stage::named(
+                match stage::Stage::named_with_profile_and_modes(
                     &discovery,
                     &stage,
                     arrive.as_deref(),
@@ -1232,6 +756,9 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                     false,
                     1,
                     1,
+                    None,
+                    None,
+                    &builtin_combat_modes(),
                 ) {
                     Ok(stage) => move_verbs::run(&stage, &note, &moves),
                     Err(error) => {
@@ -1249,7 +776,7 @@ pub(crate) fn run(verb: Verb, size: Option<(u32, u32)>) -> ExitCode {
                 follow,
             } => pace_verbs::pace(&discover(), &game, seconds, only.as_deref(), &follow),
         },
-        Verb::Collision { verb } => collision(verb),
+        Verb::Collision { verb } => collision(verb, profile_flag),
         Verb::Combat { verb } => match verb {
             CombatVerb::Roster { game, module } => {
                 combat_verbs::roster(&discover(), &game, &module)
@@ -1590,38 +1117,18 @@ impl SimWorldArgs {
     }
 }
 
-/// Which module a collision verb builds, and its clip brushes.
-#[derive(clap::Args, Clone)]
-pub(crate) struct CollisionModule {
-    /// k1 or tsl
-    game: String,
-    /// Module, e.g. end_m01aa (its entry area is built); for `build`,
-    /// `all` builds every module
-    module: String,
-    /// Clip brushes from this file instead of the built-in one
-    #[arg(long)]
-    clip: Option<std::path::PathBuf>,
-    /// No clip brushes at all
-    #[arg(long, conflicts_with = "clip")]
-    no_clip: bool,
-}
-
-impl CollisionModule {
-    fn clip(&self) -> collision_verbs::ClipChoice<'_> {
-        match (&self.clip, self.no_clip) {
-            (_, true) => collision_verbs::ClipChoice::None,
-            (Some(path), _) => collision_verbs::ClipChoice::File(path),
-            (None, false) => collision_verbs::ClipChoice::BuiltIn,
-        }
-    }
-}
-
 #[derive(Subcommand)]
 pub(crate) enum CollisionVerb {
     /// Build the level and report what went into it.
     Build {
         #[command(flatten)]
         module: CollisionModule,
+    },
+    /// A Jedi Academy level's collision and floor, tested against the
+    /// level's own start points and waypoints.
+    Ja {
+        /// A level, e.g. t1_sour or mp/ffa3, or `all` for every level
+        level: String,
     },
     /// Walk routes of the navigation mesh for real: a player steered
     /// by `sim::walk` through move_body, from a drawn face to another
@@ -1636,6 +1143,13 @@ pub(crate) enum CollisionVerb {
         /// The draw's seed
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// One walk from here (the feet, metres: X,Y,Z) in place of drawn
+        /// ones
+        #[arg(long, value_delimiter = ',', allow_hyphen_values = true, requires = "to")]
+        from: Option<Vec<f32>>,
+        /// Where that walk goes (the feet, metres: X,Y,Z)
+        #[arg(long, value_delimiter = ',', allow_hyphen_values = true, requires = "from")]
+        to: Option<Vec<f32>>,
     },
     /// The navigation mesh: bake it from the walkable faces, route
     /// between drawn points of its largest island and check every route.
@@ -1651,27 +1165,7 @@ pub(crate) enum CollisionVerb {
     },
     /// The containment audit: where a player gets off the walkmesh by
     /// walking and by each jump level; writes facts.json and audit.png.
-    Audit {
-        #[command(flatten)]
-        module: CollisionModule,
-        /// Grid cell, metres
-        #[arg(long, default_value_t = 0.5)]
-        cell: f32,
-        /// Which doors are open: `openable` (not static, not a module
-        /// transition), `closed` or `all`
-        #[arg(long, default_value = "openable")]
-        doors: String,
-        /// Regions to print
-        #[arg(long, default_value_t = 40)]
-        show: usize,
-        /// Also draw zoom.png around x,y,radius (metres)
-        #[arg(long, value_parser = parse_zoom)]
-        zoom: Option<[f32; 3]>,
-        /// Where the flood starts: `starts` (the module's entry and
-        /// waypoints) or `walkmesh` (every in-bounds spot: stricter)
-        #[arg(long, default_value = "starts")]
-        seeds: String,
-    },
+    Audit(crate::editor_tools::AuditArgs),
     /// One trace through the module's collision.
     Trace {
         #[command(flatten)]
@@ -1712,15 +1206,6 @@ pub(crate) enum CollisionVerb {
         #[arg(long, conflicts_with = "clip")]
         no_clip: bool,
     },
-}
-
-fn doors_of(text: &str) -> Option<collision_verbs::Doors> {
-    Some(match text {
-        "openable" => collision_verbs::Doors::Openable,
-        "closed" => collision_verbs::Doors::Closed,
-        "all" => collision_verbs::Doors::All,
-        _ => return None,
-    })
 }
 
 #[derive(Subcommand)]
@@ -2194,6 +1679,30 @@ pub(crate) enum ScriptVerb {
         #[arg(long)]
         module: Option<String>,
     },
+    /// Compile every script source of an install that has a body with
+    /// kjk's compiler and compare it with the compiled script the install
+    /// ships; with a script named, show where the two part
+    Compile {
+        /// k1 or tsl
+        game: String,
+        /// One script's resref, e.g. k_con_atdant
+        script: Option<String>,
+    },
+    /// Read a compiled script back into source, proven by compiling it
+    /// again to the same bytes; with no script named, every compiled
+    /// script of the install and each module is read back and counted
+    Decompile {
+        /// k1 or tsl
+        game: String,
+        /// One script's resref, e.g. k_ai_master
+        script: Option<String>,
+        /// Also load this module's archives, e.g. end_m01aa
+        #[arg(long)]
+        module: Option<String>,
+        /// Write the source to `<OUT>/<script>.nss` instead of printing it
+        #[arg(long)]
+        out: Option<std::path::PathBuf>,
+    },
     /// Decode every compiled script of an install, write each back, and
     /// check every routine call against the game's nwscript.nss
     Check {
@@ -2505,11 +2014,6 @@ pub(crate) enum SimVerb {
     /// Play a recording back and check it reaches the hashes it recorded.
     Replay {
         file: std::path::PathBuf,
-        /// The mod profile (`profiles/<name>.toml`) the recording was made
-        /// with. A recording made with a profile replays only with a profile
-        /// of the same digest.
-        #[arg(long)]
-        profile: Option<std::path::PathBuf>,
         /// Write the snapshot's bytes at every checkpoint, after every module
         /// install, and at the end into this folder, for the converted replay
         /// corpus check (`docs/EQUIVALENCE.md`).
@@ -2599,11 +2103,6 @@ pub(crate) enum SimVerb {
         /// Play this recording instead of live input
         #[arg(long)]
         replay: Option<std::path::PathBuf>,
-        /// The mod profile (`profiles/<name>.toml`) the recording or session
-        /// uses. A recording made with a profile replays only with a profile
-        /// of the same digest.
-        #[arg(long)]
-        profile: Option<std::path::PathBuf>,
         #[command(flatten)]
         world: SimWorldArgs,
         /// Commands to run, e.g. 'wait 5s; dump; screenshot; quit'
@@ -2614,17 +2113,64 @@ pub(crate) enum SimVerb {
     },
 }
 
-fn collision(verb: CollisionVerb) -> ExitCode {
+/// The one walk that `kjk collision walk --from X,Y,Z --to X,Y,Z` asks
+/// for, or `None` when it names no points and drawn walks are wanted.
+fn walk_points(
+    from: Option<Vec<f32>>,
+    to: Option<Vec<f32>>,
+) -> Result<Option<crate::WalkPoints>, String> {
+    let point = |values: &[f32]| <[f32; 3]>::try_from(values).ok();
+    match from.zip(to) {
+        Some((from, to)) => point(&from)
+            .zip(point(&to))
+            .map(Some)
+            .ok_or("--from and --to each take three numbers: X,Y,Z".to_string()),
+        None => Ok(None),
+    }
+}
+
+/// What a parsed command line of the verbs asks for, as `asked` gives it.
+pub(crate) fn verb_asked(verb: Verb) -> Result<crate::Asked, String> {
+    Ok(match verb {
+        Verb::Script {
+            verb: ScriptVerb::Compile {
+                script: Some(script),
+                ..
+            },
+        } => crate::Asked::Source(crate::script_verbs::source_name(&script)),
+        Verb::Script {
+            verb: ScriptVerb::Decompile {
+                script: Some(script),
+                ..
+            },
+        } => crate::Asked::Compiled(crate::decompile_verbs::script_name(&script)),
+        Verb::Collision {
+            verb: CollisionVerb::Walk { from, to, .. },
+        } => crate::Asked::Walk(walk_points(from, to)?),
+        _ => crate::Asked::Other,
+    })
+}
+
+fn collision(verb: CollisionVerb, profile_flag: Option<&std::path::Path>) -> ExitCode {
     match verb {
         CollisionVerb::Build { module } => {
             collision_verbs::build(&discover(), &module.game, &module.module, module.clip())
         }
+        CollisionVerb::Ja { level } => collision_ja::run(&discover(), &level),
         CollisionVerb::Walk {
             game,
             module,
             routes,
             seed,
-        } => nav_verbs::walk(&discover(), &game, &module, routes, seed),
+            from,
+            to,
+        } => match walk_points(from, to) {
+            Ok(pair) => nav_verbs::walk(&discover(), &game, &module, (routes, seed), pair),
+            Err(why) => {
+                eprintln!("{why}");
+                ExitCode::FAILURE
+            }
+        },
         CollisionVerb::Nav {
             module,
             routes,
@@ -2637,39 +2183,12 @@ fn collision(verb: CollisionVerb) -> ExitCode {
             routes,
             seed,
         ),
-        CollisionVerb::Audit {
-            module,
-            cell,
-            doors,
-            show,
-            zoom,
-            seeds,
-        } => {
-            let from_walkmesh = match seeds.as_str() {
-                "starts" => false,
-                "walkmesh" => true,
-                other => {
-                    eprintln!("--seeds {other}: use starts or walkmesh");
-                    return ExitCode::from(2);
-                }
+        CollisionVerb::Audit(args) => {
+            let profile = match crate::cli_profile::load_flag(profile_flag) {
+                Ok(loaded) => loaded,
+                Err(code) => return code,
             };
-            let Some(doors) = doors_of(&doors) else {
-                eprintln!("--doors {doors}: use openable, closed or all");
-                return ExitCode::from(2);
-            };
-            collision_audit::run(
-                &discover(),
-                &module.game,
-                &module.module,
-                module.clip(),
-                &collision_audit::Options {
-                    cell,
-                    doors,
-                    show,
-                    zoom,
-                    from_walkmesh,
-                },
-            )
+            crate::editor_tools::audit(args, profile.as_deref())
         }
         CollisionVerb::Trace {
             module,
@@ -2723,7 +2242,7 @@ fn collision(verb: CollisionVerb) -> ExitCode {
     }
 }
 
-fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
+fn sim(verb: SimVerb, size: (u32, u32), profile_flag: Option<&std::path::Path>) -> ExitCode {
     match verb {
         SimVerb::Determinism {
             ticks,
@@ -2733,11 +2252,10 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
         SimVerb::Record { file, ticks, world } => sim_verbs::record(&world.setup(), ticks, &file),
         SimVerb::Replay {
             file,
-            profile,
             keep_checkpoints,
             keep_every,
             converted,
-        } => match crate::cli_profile::load_flag(profile.as_deref()) {
+        } => match crate::cli_profile::load_flag(profile_flag) {
             Ok(profile) => sim_verbs::replay(
                 &discover(),
                 &file,
@@ -2806,12 +2324,11 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
         SimVerb::Skeleton { saber, step } => skeleton_probe::skeleton(&discover(), &saber, step),
         SimVerb::View {
             replay,
-            profile,
             world,
             cmds,
             headless,
         } => {
-            let profile = match crate::cli_profile::load_flag(profile.as_deref()) {
+            let profile = match crate::cli_profile::load_flag(profile_flag) {
                 Ok(profile) => profile,
                 Err(code) => return code,
             };
@@ -2863,6 +2380,7 @@ fn sim(verb: SimVerb, size: (u32, u32)) -> ExitCode {
                     step_policy: sim_host::StepPolicy::from_env(),
                     rules,
                     mod_inputs: session::mod_hooks::ModInputs::default(),
+                    view_profile: None,
                 })),
             )
         }
@@ -2898,20 +2416,6 @@ fn parse_point(text: &str) -> Result<[f32; 3], String> {
     }
 }
 
-fn parse_zoom(text: &str) -> Result<[f32; 3], String> {
-    let numbers: Vec<f32> = text
-        .split(',')
-        .map(|part| {
-            part.trim()
-                .parse::<f32>()
-                .map_err(|_| format!("{part}: a number"))
-        })
-        .collect::<Result<_, _>>()?;
-    match numbers.as_slice() {
-        &[x, y, r] if r > 0.0 => Ok([x, y, r]),
-        _ => Err("use x,y,radius in metres".into()),
-    }
-}
 
 fn parse_hz(text: &str) -> Result<u32, String> {
     text.parse::<u32>()

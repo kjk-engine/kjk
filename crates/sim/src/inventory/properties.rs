@@ -387,6 +387,7 @@ pub fn make(base: Option<Weapon>, properties: &[Property]) -> Made {
                 .crit_threat
                 .max(1)
                 .saturating_mul(rules::items::properties::KEEN);
+            weapon.traits |= weapon_traits::KEEN;
         }
         let mut own_rolls = std::mem::take(&mut damage[usize::from(own_row)]).into_iter();
         let own = own_rolls.next().unwrap_or(Roll::NONE);

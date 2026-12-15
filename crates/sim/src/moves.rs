@@ -65,7 +65,7 @@ struct Segment {
     /// The answer byte held (`script::dialogue::answer`).
     reply: u8,
     /// The buttons held beyond JA's (`Command::holds`).
-    holds: u8,
+    holds: u16,
     /// View at the start (pitch, yaw) and turned by the end.
     start: [f32; 2],
     turn: f32,
@@ -144,7 +144,7 @@ impl Script {
             let ms = duration(words.next().unwrap_or(""))?;
             let (mut forward, mut right, mut up) = (0i8, 0i8, 0i8);
             let (mut walk, mut held, mut force, mut turn) = (false, 0u16, 0u16, 0.0);
-            let mut holds = 0u8;
+            let mut holds = 0u16;
             while let Some(word) = words.next() {
                 match word {
                     "w" => forward = 127,

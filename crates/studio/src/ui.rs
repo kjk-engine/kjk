@@ -1,0 +1,1502 @@
+//! The editor's window, laid out as a scene editor's: a toolbar along the
+//! top, the outliner on the left, the selection's details on the right, the
+//! asset picker along the bottom, and the area's view in the middle with
+//! labels and a gizmo. Everything here turns clicks, drags and keys into
+//! the editor's edits and `edit` commands (`state`).
+
+use std::collections::BTreeMap;
+
+use bevy::input::keyboard::KeyCode;
+use bevy::prelude::*;
+use bevy_egui::{
+    EguiContexts, EguiGlobalSettings, EguiPlugin, EguiPrimaryContextPass, PrimaryEguiContext, egui,
+};
+use console::{CameraPose, CameraRequest, ConsoleQueue};
+use studio_core::{BoxRole, Kind, Target};
+use transform_gizmo_egui::{EnumSet, Gizmo, GizmoMode};
+
+use kjk_game::scene::{FlyCamera, FlyControls, game_to_bevy};
+
+use crate::state::{self, EditorState, STEP_M, TURN_DEG};
+use crate::thumbs::{AssetKind, Thumbnails};
+
+/// How many labels the view shows at once: those of the nearest objects.
+pub(crate) const LABELS: usize = 24;
+/// The asset picker's tiles: the thumbnail's side, in points.
+pub(crate) const TILE: f32 = 96.0;
+/// How long a frame may spend drawing thumbnails, milliseconds.
+pub(crate) const THUMBNAIL_BUDGET_MS: f64 = 12.0;
+
+/// The tool the gizmo shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+    Move,
+    Rotate,
+    Scale,
+    /// Two clicks in the view measure between the places clicked.
+    Measure,
+}
+
+/// The asset picker's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Lights,
+    Lamps,
+    Effects,
+    Rooms,
+    Placeables,
+    Creatures,
+    Doors,
+    Props,
+    KotorProps,
+    Shapes,
+    Waypoints,
+    Triggers,
+    Sounds,
+    Stores,
+    Encounters,
+}
+
+/// Boxes ready to place: a name, a size in metres and a role.
+pub(crate) const SHAPES: [(&str, [f32; 3], BoxRole); 7] = [
+    ("Ledge", [2.0, 1.0, 0.3], BoxRole::Solid),
+    ("Platform", [4.0, 4.0, 0.3], BoxRole::Walkable),
+    ("Wall", [3.0, 0.2, 3.0], BoxRole::Solid),
+    ("Pillar", [1.0, 1.0, 3.0], BoxRole::Solid),
+    ("Step", [1.0, 1.0, 0.5], BoxRole::Walkable),
+    ("Nav blocker", [2.0, 2.0, 2.0], BoxRole::Block),
+    ("Nav floor", [2.0, 2.0, 0.1], BoxRole::Floor),
+];
+
+/// The Lights tab's ready lights: a shape (`state::light_shape`) and its
+/// name.
+pub(crate) const LIGHT_SHAPES: [(&str, &str); 4] = [
+    ("point", "Point light"),
+    ("spot", "Spotlight"),
+    ("panel", "Area panel"),
+    ("strip", "Strip light (2 m)"),
+];
+
+/// A role's name in the panel.
+pub(crate) fn role_label(role: BoxRole) -> &'static str {
+    match role {
+        BoxRole::Solid => "Solid",
+        BoxRole::Walkable => "Walkable",
+        BoxRole::Block => "Nav blocker",
+        BoxRole::Floor => "Nav floor",
+    }
+}
+
+/// What the picker hands over: an asset by kind and name, or a shape.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Asset {
+    Template(AssetKind, String),
+    Shape(usize),
+    /// A panel, which takes the texture of the surface it is placed on
+    /// (`state::match_surface`).
+    Panel,
+    /// An object with no model of its own: a waypoint, a trigger, a sound
+    /// or a store, by its template.
+    Object(Kind, String),
+    /// A light placed by hand of a ready shape (`state::light_shape`).
+    Light(&'static str),
+    /// A Jedi Academy ambient effect, by its file's path.
+    Effect(String),
+}
+
+/// The outliner's rows of the area's objects: each kind with the place and
+/// the text of each of its objects the search keeps.
+pub(crate) type ObjectRows = std::sync::Arc<Vec<(Kind, Vec<(usize, String)>)>>;
+
+/// The asset picker's items: each asset with the name its tile shows.
+pub(crate) type AssetItems = std::sync::Arc<Vec<(Asset, String)>>;
+
+/// Cached sorted 3D viewport labels keyed on `(changes, selected, hidden, quantized eye)`.
+pub(crate) type LabelsCacheKey = (u64, Option<Target>, Vec<studio_core::Kind>, [i32; 3]);
+pub(crate) type LabelsCache = (LabelsCacheKey, Vec<(String, Vec3, bool)>);
+
+/// The window's own state, apart from the project's.
+#[derive(Resource)]
+pub struct UiState {
+    pub tool: Tool,
+    /// The File menu's and the prompt's state (`file`).
+    pub(crate) file: crate::file::FileState,
+    pub(crate) snapping: bool,
+    pub(crate) snap_distance: f32,
+    /// The places the measuring tool was clicked on: one, or the two it
+    /// measures between.
+    pub(crate) measure: Vec<[f32; 3]>,
+    pub(crate) snap_angle: f32,
+    pub(crate) outliner_search: String,
+    /// The outliner's rows of the area's objects, kind by kind, as they
+    /// were made for a count of the editor's changes and a search. They
+    /// are made again only when one of the two changes.
+    pub(crate) outliner_rows: Option<(u64, String, ObjectRows)>,
+    /// The asset picker's items as they were made for a tab, a search and
+    /// a count of the lamps found.
+    pub(crate) asset_items: Option<((Tab, String, usize), AssetItems)>,
+    pub(crate) tab: Tab,
+    pub(crate) asset_search: String,
+    /// Whether the asset picker also lists the templates only the game's
+    /// other levels have (`elsewhere`).
+    pub(crate) assets_elsewhere: bool,
+    /// The asset picked in the picker: what a double-click or Enter places.
+    pub(crate) picked: Option<Asset>,
+    pub(crate) gizmo: Gizmo,
+    /// The modes the gizmo was made for.
+    pub(crate) gizmo_modes: Option<EnumSet<GizmoMode>>,
+    /// A drag (of the gizmo or of a number) is going on: its edits join the
+    /// first one's undo step.
+    pub(crate) dragging: bool,
+    pub(crate) thumbnails: Thumbnails,
+    pub(crate) textures: BTreeMap<(AssetKind, String), egui::TextureHandle>,
+    pub(crate) store: Option<store::Store>,
+    /// The view's part of the window, in points.
+    pub(crate) viewport: egui::Rect,
+    /// The markers' icons, made the first time the view is shown.
+    pub(crate) icons: Option<crate::markers::Icons>,
+    pub(crate) fonts_set: bool,
+    /// The behaviour section's text fields: each event's script, and the
+    /// item to add, as typed, for the selection they were typed for.
+    pub(crate) typed: BTreeMap<String, String>,
+    pub(crate) typed_for: Option<Target>,
+    /// The editor's count of changes when the fields were filled.
+    pub(crate) typed_at: u64,
+    /// The script the viewer shows, its tab, and the scripts read so far.
+    pub(crate) viewing: Option<String>,
+    pub(crate) view_tab: ViewTab,
+    /// The name typed for a new script in the Scripts menu.
+    pub(crate) new_script: String,
+    /// The module whose doors and triggers Ways in lists, and the door or
+    /// waypoint of this level they are led to.
+    pub(crate) way_in_module: Option<String>,
+    pub(crate) way_in_arrival: String,
+    /// The area's and the module's script fields as typed, by label.
+    pub(crate) area_typed: BTreeMap<String, String>,
+    /// The event whose logic blocks are shown, for the selection.
+    pub(crate) blocks_event: Option<(Target, String)>,
+    /// The conversation window: the conversation open, its node selected
+    /// with the link that led to it, the field being typed in, the name
+    /// typed for a new one, and the tag and picks of a try.
+    pub(crate) dialog_open: Option<String>,
+    /// The conversation open as it was read (`studio_core::dialog::read`),
+    /// for a count of the editor's changes and its name.
+    pub(crate) dialog_read: Option<(u64, String, std::sync::Arc<fmt_odyssey::dlg::Dlg>)>,
+    pub(crate) dialog_selected: Option<(
+        studio_core::dialog::Side,
+        usize,
+        Option<studio_core::dialog::LinkAt>,
+    )>,
+    pub(crate) dialog_typing: Option<(String, u64)>,
+    pub(crate) new_dialog: String,
+    pub(crate) dialog_try: (String, String),
+    /// What each condition script checks (`condition_checks`), read once.
+    pub(crate) talk_checks: BTreeMap<String, String>,
+    /// The rows of each 2DA a picker lists (`table_rows`), read once.
+    pub(crate) table_rows: BTreeMap<String, std::sync::Arc<Vec<(u16, String)>>>,
+    /// What each row picker's filter holds, by the picker's name.
+    pub(crate) row_filters: BTreeMap<String, String>,
+    /// Whether the window of the project's items and quests is open.
+    pub(crate) adventure_open: bool,
+    /// What adds each quest entry, as that window shows it under the entry.
+    pub(crate) quest_adders: crate::quest_links::Kept,
+    /// What the fields of that window hold while they are typed in, by
+    /// each field's name.
+    pub(crate) texts: BTreeMap<String, String>,
+    /// The texts of several lines those fields took in this frame, set
+    /// after the panels are laid out (`state::take_typed`).
+    pub(crate) typed_texts: Vec<(state::TypedText, String)>,
+    /// The property being chosen for each item of that window: its kind,
+    /// its subtype, its value and its parameter.
+    pub(crate) new_property: BTreeMap<String, (Option<u16>, u16, u16, u16)>,
+    /// A number being dragged, by its field's name, with its value so far:
+    /// it is made one change when the drag ends.
+    pub(crate) number_drag: Option<(Option<Target>, String, f64)>,
+    /// The encounter whose spawn points are placed by clicks on the floor.
+    pub(crate) spawning: Option<Target>,
+    /// Where a drag that selects everything in its box began.
+    pub(crate) boxing: Option<egui::Pos2>,
+    /// A link between floors being placed: its kind, and where it leaves
+    /// once the first click has set it.
+    pub(crate) placing_link: Option<(studio_core::LinkKind, Option<[f32; 3]>)>,
+    /// The agent link while it is on (`agent`), and a copy of the
+    /// selection asked for.
+    pub(crate) link: Option<crate::agent::Link>,
+    /// Whether the in-process project picker overlay is open (`file::Leave::Picker`).
+    pub(crate) show_picker_overlay: bool,
+    /// Inline error shown in the project picker overlay when an invalid folder is chosen.
+    pub(crate) picker_overlay_error: Option<String>,
+    /// Recent projects loaded once when `picker_overlay` opens (finding 60).
+    pub(crate) picker_overlay_recents: Option<Vec<crate::picker::Found>>,
+    /// Cached project validation problems keyed by `state.editor.changes()` (finding 60).
+    pub(crate) problems_cache: Option<(u64, Vec<studio_core::Problem>)>,
+    /// Cached sorted 3D viewport labels keyed by `(changes, selected, hidden, quantized eye)` (finding 60).
+    pub(crate) labels_cache: Option<LabelsCache>,
+    /// Active Studio workspace tab (`Scene`, `Scripts`, or `Agent`).
+    pub(crate) workspace: crate::workspace::WorkspaceId,
+    /// Whether the collapsible Problems drawer is open.
+    pub(crate) show_problems: bool,
+    /// True only while a right-click fly-look drag began inside the 3D viewport
+    /// and not over any egui panel (finding 52).
+    pub(crate) looking_in_view: bool,
+    /// `script_round` at which `talk_checks` was populated (finding 55).
+    pub(crate) talk_checks_round: u32,
+    /// Deferred outliner click `(target, add, frame)` applied after details
+    /// finishes so focused inspector fields commit on `lost_focus()` (finding 54).
+    pub(crate) pending_select: Option<(Target, bool, bool)>,
+    pub(crate) copy_asked: bool,
+    /// The breakpoints by script, as line numbers, and the stop of the
+    /// last debugged run shown.
+    pub(crate) breakpoints: BTreeMap<String, std::collections::BTreeSet<u32>>,
+    pub(crate) debug_at: usize,
+    /// An outline being drawn by clicks on the floor: the trigger or
+    /// encounter, and the points so far.
+    pub(crate) drawing: Option<(Target, Vec<[f32; 3]>)>,
+    /// Whether this frame began in one of the view's modes that end with
+    /// Enter or Escape: an outline drawn (`drawing`), spawn points placed
+    /// (`spawning`) or a link placed (`placing_link`). The two keys are
+    /// the mode's then, and not the shortcuts' (`shortcuts`).
+    pub(crate) in_mode: bool,
+    /// The point of the selected outline being dragged.
+    pub(crate) dragging_point: Option<usize>,
+    /// The viewer is in a window of its own, not under the details.
+    pub(crate) viewer_window: bool,
+    pub(crate) read_scripts: BTreeMap<String, crate::script_view::ScriptView>,
+    /// The editor's `script_round` the scripts above were read at.
+    pub(crate) read_round: u32,
+    /// The Keys window (`keys`).
+    pub(crate) keys_window: crate::keys::Window,
+    /// The conversation window's line text takes the keys on the next
+    /// frame: a line was just added, to be written.
+    pub(crate) dialog_focus: bool,
+    /// A free move of the move tool's gizmo: how far the selection is from
+    /// the camera, as a share of how far it was when the drag began. The
+    /// mouse wheel changes it.
+    pub(crate) free_move: Option<f64>,
+}
+
+impl UiState {
+    /// Whether the agent link is on.
+    pub(crate) fn link_on(&self) -> bool {
+        self.link.is_some()
+    }
+}
+
+/// The script viewer's tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ViewTab {
+    Source,
+    Summary,
+    Listing,
+    /// What the last try of the script said (`script try`).
+    Try,
+    /// The last debugged run of the script, stop by stop (`script debug`).
+    Debug,
+}
+
+impl Default for UiState {
+    fn default() -> UiState {
+        UiState {
+            tool: Tool::Move,
+            file: crate::file::FileState::default(),
+            snapping: false,
+            snap_distance: STEP_M,
+            measure: Vec::new(),
+            snap_angle: TURN_DEG,
+            outliner_search: String::new(),
+            outliner_rows: None,
+            asset_items: None,
+            tab: Tab::Placeables,
+            asset_search: String::new(),
+            assets_elsewhere: false,
+            picked: None,
+            gizmo: Gizmo::default(),
+            gizmo_modes: None,
+            dragging: false,
+            thumbnails: Thumbnails::default(),
+            textures: BTreeMap::new(),
+            store: store::Store::open(),
+            viewport: egui::Rect::NOTHING,
+            icons: None,
+            fonts_set: false,
+            typed: BTreeMap::new(),
+            typed_for: None,
+            typed_at: 0,
+            viewing: None,
+            view_tab: ViewTab::Source,
+            new_script: String::new(),
+            way_in_module: None,
+            way_in_arrival: String::new(),
+            area_typed: BTreeMap::new(),
+            blocks_event: None,
+            dialog_open: None,
+            dialog_read: None,
+            dialog_selected: None,
+            dialog_typing: None,
+            new_dialog: String::new(),
+            dialog_try: (String::new(), String::new()),
+            talk_checks: BTreeMap::new(),
+            table_rows: BTreeMap::new(),
+            row_filters: BTreeMap::new(),
+            adventure_open: false,
+            quest_adders: crate::quest_links::Kept::default(),
+            texts: BTreeMap::new(),
+            typed_texts: Vec::new(),
+            new_property: BTreeMap::new(),
+            number_drag: None,
+            spawning: None,
+            placing_link: None,
+            boxing: None,
+            link: std::env::var(crate::agent::VAR)
+                // `1` turns it on. Any other name turns it on with a
+                // folder of that name (`agent::Link::folder`).
+                .is_ok_and(|on| !on.is_empty() && on != "0")
+                .then(|| crate::agent::Link::open(false))
+                .and_then(Result::ok),
+            show_picker_overlay: false,
+            picker_overlay_error: None,
+            picker_overlay_recents: None,
+            problems_cache: None,
+            labels_cache: None,
+            workspace: crate::workspace::WorkspaceId::Scene,
+            show_problems: false,
+            looking_in_view: false,
+            talk_checks_round: 0,
+            pending_select: None,
+            copy_asked: false,
+            breakpoints: BTreeMap::new(),
+            debug_at: 0,
+            drawing: None,
+            in_mode: false,
+            dragging_point: None,
+            viewer_window: false,
+            read_scripts: BTreeMap::new(),
+            read_round: 0,
+            keys_window: crate::keys::Window::default(),
+            dialog_focus: false,
+            free_move: None,
+        }
+    }
+}
+
+/// Registers all editor systems gated on [`EditorState`] being present.
+/// Called by both [`install`] and [`crate::picker::install`] so opening a
+/// project from the picker switches into the editor in-process.
+pub(crate) fn register_systems(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        state::redraw.run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        Update,
+        (
+            state::commands_from_console.after(ConsoleQueue),
+            pick_pending,
+            match_pending,
+            state::follow,
+            crate::listen::hold,
+            crate::assets::make_thumbnails,
+            state::publish,
+            take_shot,
+        )
+            .chain()
+            .run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        EguiPrimaryContextPass,
+        panels.run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        Update,
+        crate::file::close_requests.run_if(resource_exists::<EditorState>),
+    )
+    .add_systems(
+        Last,
+        crate::file::leave.run_if(resource_exists::<EditorState>),
+    );
+}
+
+/// Returns `true` when `pos` lies inside the 3D `viewport` and is not covered
+/// by any non-background egui layer (windows, popups, menus, or modals).
+///
+/// Under `egui 0.36.2` and `bevy_egui 0.43`, `Context::is_pointer_over_egui()`
+/// counts the full-screen background `root` UI unless `Context::run_ui` was
+/// called, so we inspect `layer_id_at` directly instead.
+pub(crate) fn pointer_over_3d_viewport(
+    ctx: &egui::Context,
+    viewport: egui::Rect,
+    pos: Option<egui::Pos2>,
+) -> bool {
+    let Some(pos) = pos else {
+        return false;
+    };
+    viewport.contains(pos)
+        && ctx
+            .layer_id_at(pos)
+            .is_none_or(|layer| layer.order == egui::Order::Background)
+}
+
+/// Adds the editor to the game's app: its state, egui, and the systems.
+pub fn install(app: &mut App, state: EditorState, headless: bool) {
+    app.insert_resource(state)
+        .insert_resource(crate::file::Headless(headless))
+        // Enhanced lighting: the scene's camera is HDR, whose texture egui
+        // draws on (`attach_egui`).
+        .insert_resource(kjk_game::rolloff::LightingMode::Enhanced)
+        .insert_resource(FlyControls {
+            keys_need_look: true,
+            paused: false,
+            keys: None,
+        })
+        .insert_resource(EguiGlobalSettings {
+            auto_create_primary_context: false,
+            ..default()
+        })
+        .add_plugins(EguiPlugin::default())
+        .init_resource::<UiState>()
+        .add_systems(Startup, egui_writes_gamma)
+        .add_systems(Update, attach_egui);
+    register_systems(app);
+}
+
+/// egui draws on the scene's camera. The scene's cameras keep stored,
+/// gamma-encoded values (`kjk_game::scene`, `encoded_view`): under Classic
+/// lighting in an `Rgba8Unorm` texture, which egui's pipeline does not
+/// take, and under Enhanced lighting (which the editor uses, `install`) in
+/// an HDR `Rgba16Float` one, which it does. A camera of egui's own over the
+/// scene kept the strokes of earlier frames on its texture.
+pub(crate) fn attach_egui(
+    mut commands: Commands,
+    cameras: Query<(Entity, Has<PrimaryEguiContext>), With<FlyCamera>>,
+) {
+    for (camera, attached) in &cameras {
+        if !attached {
+            commands.entity(camera).insert(PrimaryEguiContext);
+        }
+    }
+}
+
+/// egui's shader as it writes onto the scene's texture: its colour as
+/// stored, gamma-encoded, as every camera on the world's target writes
+/// (`kjk_game::scene`, `encoded_view`). bevy_egui's own shader turns the
+/// colour to linear light last, for a texture that keeps linear values,
+/// which left the panels too dark.
+/// Pure helper patching bevy_egui's WESL fragment shader so panels write
+/// gamma-encoded colours matching kjk's scene render target (finding 85).
+pub(crate) fn patch_egui_gamma_shader(source: &str) -> Option<String> {
+    const LINEAR: &str = "return vec4<f32>(linear_from_gamma_rgb(color_gamma.rgb), color_gamma.a);";
+    if !source.contains(LINEAR) {
+        return None;
+    }
+    Some(source.replace(LINEAR, "return color_gamma;"))
+}
+
+pub(crate) fn egui_writes_gamma(mut shaders: ResMut<Assets<bevy::shader::Shader>>) {
+    let Some(mut shader) = shaders.get_mut(&bevy_egui::render::EGUI_SHADER_HANDLE) else {
+        error!(target: "studio", "egui shader not loaded; panel colours may look too dark");
+        return;
+    };
+    let bevy::shader::Source::Wesl(source) = &shader.source else {
+        error!(target: "studio", "egui shader is not WESL; gamma patch did not apply");
+        return;
+    };
+    let Some(patched) = patch_egui_gamma_shader(source) else {
+        error!(
+            target: "studio",
+            "bevy_egui shader changed upstream; gamma patch did not match"
+        );
+        return;
+    };
+    let path = shader.path.clone();
+    *shader = bevy::shader::Shader::from_wesl(patched, path);
+}
+
+/// How many frames the panels stay out after a picture of the view alone
+/// is taken (`take_shot`).
+pub(crate) const BARE_AFTER: u8 = 2;
+
+/// The picture of the window the agent link asked for (`shot`), written to
+/// its file as a PNG once the next frame is drawn. A run without a window
+/// has none to picture.
+fn take_shot(
+    mut commands: Commands,
+    mut state: ResMut<EditorState>,
+    headless: Res<crate::file::Headless>,
+) {
+    // A picture of the view alone: the panels are left out for a few
+    // frames (`panels`), the picture is taken in the middle of them, and
+    // they come back once it is taken. The frame the picture is asked in
+    // is the one drawn next, so the panels stay out past it.
+    if let Some((path, frames)) = state.pending_bare.take() {
+        if headless.0 {
+            state.pending_shot = Some(path);
+        } else {
+            if frames == BARE_AFTER {
+                commands
+                    .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+                    .observe(bevy::render::view::screenshot::save_to_disk(path.clone()));
+            }
+            if frames > 0 {
+                state.pending_bare = Some((path, frames - 1));
+            }
+            return;
+        }
+    }
+    let Some(path) = state.pending_shot.take() else {
+        return;
+    };
+    if headless.0 {
+        state.say("shot: this run has no window to picture (--cmds has screenshot)");
+        return;
+    }
+    commands
+        .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+        .observe(bevy::render::view::screenshot::save_to_disk(path));
+}
+
+/// A panel matched to the level's surface nearest to it
+/// (`state::match_surface`): a new one placed from the picker, or the one
+/// `edit panel match` named. The drawn scene has the rooms' surfaces.
+fn match_pending(
+    mut state: ResMut<EditorState>,
+    scene: Option<Res<kjk_game::scene::SceneContent>>,
+) {
+    let Some(scene) = scene else { return };
+    if state.pending_match.is_none() {
+        return;
+    }
+    let state = &mut *state;
+    let Some(wanted) = state.pending_match.take() else {
+        return;
+    };
+    if let Err(why) = state::match_surface(state, &scene.0, wanted) {
+        state.say(why);
+    }
+}
+
+/// A click `edit pick` asked for, or the view's, at a point of the window.
+fn pick_pending(
+    mut state: ResMut<EditorState>,
+    scene: Option<Res<kjk_game::scene::SceneContent>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) {
+    let Some(scene) = scene else { return };
+    let state = &mut *state;
+    let Some(point) = state.pending_pick.take() else {
+        return;
+    };
+    // A marker under the point is picked first, as the view shows it.
+    if let Some((camera, eye)) = cameras.iter().next() {
+        let shown = crate::markers::layout(state, camera, eye);
+        if let Some(target) = crate::markers::under(&shown, egui::pos2(point.x, point.y)) {
+            state.editor.select(Some(target), state.pending_pick_adds);
+            let label = target_label(state, target);
+            state.say(format!("Selected {label}."));
+            return;
+        }
+    }
+    match state::ray_at(&cameras, point) {
+        Some(ray) => {
+            let floor = state::ground(state, ray);
+            let picked = state::pick(state, &scene.0, ray, floor);
+            state.editor.select(picked, state.pending_pick_adds);
+            match state.editor.selected {
+                Some(target) => {
+                    let label = target_label(state, target);
+                    state.say(format!("Selected {label}."));
+                }
+                None => state.say("Nothing under cursor."),
+            }
+        }
+        None => state.say("Viewport camera is not ready."),
+    }
+}
+
+/// Human-readable label for a selected target (finding 78: never print raw Debug).
+pub(crate) fn target_label(state: &EditorState, target: Target) -> String {
+    match target {
+        Target::Object(kind, index) => match state.editor.entry(kind, index) {
+            Some(entry) => {
+                let tag = state.tag_of(&entry);
+                if tag.is_empty() {
+                    format!("{} #{index}", state::kind_name(kind))
+                } else {
+                    format!("{} \"{tag}\"", state::kind_name(kind))
+                }
+            }
+            None => format!("{} #{index}", state::kind_name(kind)),
+        },
+        Target::Prop(at) => state
+            .editor
+            .project
+            .area_file
+            .props
+            .get(at)
+            .map_or_else(|| format!("prop #{at}"), |p| format!("prop \"{}\"", p.name)),
+        Target::Panel(at) => state.editor.project.area_file.panels.get(at).map_or_else(
+            || format!("panel #{at}"),
+            |p| format!("panel \"{}\"", p.name),
+        ),
+        Target::Box(at) => state
+            .editor
+            .project
+            .area_file
+            .boxes
+            .get(at)
+            .map_or_else(|| format!("box #{at}"), |b| format!("box \"{}\"", b.name)),
+        Target::Room(at) => format!("room #{at}"),
+        Target::Entry => "level entry point".to_string(),
+        Target::Light(at) => format!("light #{at}"),
+        Target::Fitted(at) => format!("fitted light #{at}"),
+        Target::Lamp(at) => format!("lamp #{at}"),
+        Target::Effect(at) => format!("effect #{at}"),
+        Target::Sun => "area sun".to_string(),
+    }
+}
+
+pub(crate) fn kind_label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Creature => "Creatures",
+        Kind::Door => "Doors",
+        Kind::Placeable => "Placeables",
+        Kind::Trigger => "Triggers",
+        Kind::Waypoint => "Waypoints",
+        Kind::Sound => "Sounds",
+        Kind::Encounter => "Encounters",
+        Kind::Store => "Stores",
+    }
+}
+
+/// A camera pose that looks at `point` from a few metres away, from where
+/// the camera is now.
+pub(crate) fn framing(point: Vec3, eye: Vec3) -> CameraPose {
+    let away = (eye - point).normalize_or(Vec3::new(-1.0, 0.0, 0.5).normalize());
+    let distance = 4.0;
+    let position = point + away * distance;
+    let look = (point - position).normalize();
+    CameraPose {
+        position: position.to_array(),
+        yaw: look.y.atan2(look.x).to_degrees(),
+        // Rounding can leave the unit vector's Z a hair past 1, straight
+        // above or below the point, where `asin` gives no number.
+        pitch: look.z.clamp(-1.0, 1.0).asin().to_degrees(),
+        fov: None,
+    }
+}
+
+/// `edit ui ...`: the window's own state set by words, from `--cmds` and
+/// the agent link. Words that are none of the window's, or that do not
+/// read, are refused with the reason.
+pub(crate) fn ui_command(
+    state: &mut EditorState,
+    ui: &mut UiState,
+    words: &[&str],
+) -> Result<(), String> {
+    match words {
+        ["tool", "select"] => ui.tool = Tool::Select,
+        ["tool", "move"] => ui.tool = Tool::Move,
+        ["tool", "rotate"] => ui.tool = Tool::Rotate,
+        ["tool", "scale"] => ui.tool = Tool::Scale,
+        ["tool", "measure"] => {
+            ui.tool = Tool::Measure;
+            ui.measure.clear();
+        }
+        ["tab", "rooms"] => ui.tab = Tab::Rooms,
+        ["tab", "placeables"] => ui.tab = Tab::Placeables,
+        ["tab", "creatures"] => ui.tab = Tab::Creatures,
+        ["tab", "doors"] => ui.tab = Tab::Doors,
+        ["tab", "props"] => ui.tab = Tab::Props,
+        ["tab", "kotor-props"] => ui.tab = Tab::KotorProps,
+        ["tab", "shapes"] => ui.tab = Tab::Shapes,
+        ["tab", "waypoints"] => ui.tab = Tab::Waypoints,
+        ["tab", "triggers"] => ui.tab = Tab::Triggers,
+        ["tab", "sounds"] => ui.tab = Tab::Sounds,
+        ["tab", "stores"] => ui.tab = Tab::Stores,
+        ["tab", "encounters"] => ui.tab = Tab::Encounters,
+        ["tab", "lights"] => ui.tab = Tab::Lights,
+        ["tab", "lamps"] => ui.tab = Tab::Lamps,
+        ["tab", "effects"] => ui.tab = Tab::Effects,
+        ["levels", on @ ("on" | "off")] => state.show_levels = *on == "on",
+        ["search", rest @ ..] => ui.asset_search = rest.join(" "),
+        ["elsewhere", on @ ("on" | "off")] => ui.assets_elsewhere = *on == "on",
+        ["find", rest @ ..] => ui.outliner_search = rest.join(" "),
+        ["snap", on @ ("on" | "off")] => ui.snapping = *on == "on",
+        ["blocks", event] => {
+            ui.blocks_event = state
+                .editor
+                .selected
+                .map(|target| (target, event.to_string()));
+        }
+        ["blocks"] => ui.blocks_event = None,
+        ["keys"] => ui.keys_window.open = true,
+        ["keys", "off"] => ui.keys_window.open = false,
+        ["adventure"] => ui.adventure_open = true,
+        ["adventure", "off"] => ui.adventure_open = false,
+        ["conversation"] => ui.dialog_open = None,
+        ["conversation", name] => {
+            ui.dialog_open = Some(name.to_ascii_lowercase());
+            ui.dialog_selected = None;
+        }
+        ["conversation", "select", side, n] => {
+            let side = if *side == "reply" {
+                studio_core::dialog::Side::Reply
+            } else {
+                studio_core::dialog::Side::Entry
+            };
+            let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a line's number"))?;
+            ui.dialog_selected = Some((side, n, None));
+        }
+        ["link", "off"] => ui.link = None,
+        ["link", "on"] => {
+            let link = crate::agent::Link::open(false)
+                .map_err(|why| format!("the agent link did not open: {why}"))?;
+            ui.link = Some(link);
+        }
+        ["debug", n] => {
+            let n = (n.parse::<usize>()).map_err(|_| format!("{n}: a stop's number"))?;
+            ui.debug_at = n.saturating_sub(1);
+        }
+        ["break", script, line] => {
+            let line = (line.parse::<u32>()).map_err(|_| format!("{line}: a line's number"))?;
+            let marks = ui
+                .breakpoints
+                .entry(script.to_ascii_lowercase())
+                .or_default();
+            if !marks.remove(&line) {
+                marks.insert(line);
+            }
+        }
+        ["way_in", module] => ui.way_in_module = Some(module.to_ascii_lowercase()),
+        ["way_in", module, arrival] => {
+            ui.way_in_module = Some(module.to_ascii_lowercase());
+            ui.way_in_arrival = arrival.to_string();
+        }
+        ["workspace", ws] => {
+            ui.workspace = match *ws {
+                "scene" => crate::workspace::WorkspaceId::Scene,
+                "scripts" => crate::workspace::WorkspaceId::Scripts,
+                "agent" => crate::workspace::WorkspaceId::Agent,
+                _ => return Err("workspace takes scene, scripts or agent".into()),
+            };
+        }
+        ["problems", on @ ("on" | "off")] => ui.show_problems = *on == "on",
+        ["view"] => ui.viewing = None,
+        ["view", script] => {
+            let script = script.to_ascii_lowercase();
+            if let Some(problem) = studio_core::checks::script_problem(&script) {
+                return Err(problem);
+            }
+            ui.viewing = Some(script);
+        }
+        ["view", "window", on @ ("on" | "off")] => ui.viewer_window = *on == "on",
+        ["view", "tab", tab] => {
+            ui.view_tab = match *tab {
+                "summary" => ViewTab::Summary,
+                "listing" => ViewTab::Listing,
+                "try" => ViewTab::Try,
+                "debug" => ViewTab::Debug,
+                _ => ViewTab::Source,
+            }
+        }
+        words => {
+            return crate::file::command(state, &mut ui.file, words).unwrap_or_else(|| {
+                Err(format!(
+                    "edit ui {}: takes tool, tab, search, elsewhere, find, snap, levels, view, way_in, blocks, adventure, conversation, keys, debug, break, link, file, quit or confirm",
+                    words.join(" ")
+                ))
+            });
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn panels(
+    mut contexts: EguiContexts,
+    mut state: ResMut<EditorState>,
+    mut ui_state: ResMut<UiState>,
+    mut controls: ResMut<FlyControls>,
+    mut camera_request: ResMut<CameraRequest>,
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    buttons: Option<Res<ButtonInput<MouseButton>>>,
+    cameras: Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) {
+    let Ok(ctx) = contexts.ctx_mut() else { return };
+    let ctx = ctx.clone();
+    let state = &mut *state;
+    let ui = &mut *ui_state;
+    if !ui.fonts_set {
+        ui.fonts_set = true;
+        crate::theme::apply(&ctx);
+        match ::fonts::system() {
+            Ok(fonts) => use_fonts(&ctx, fonts),
+            Err(why) => state.say(format!("the panels' text has no font: {why}")),
+        }
+    }
+    for words in std::mem::take(&mut state.pending_ui) {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        if let Err(why) = ui_command(state, ui, &words) {
+            state.say(why);
+        }
+    }
+    let pointer_now = ctx.pointer_hover_pos();
+    let over_view_now = pointer_over_3d_viewport(&ctx, ui.viewport, pointer_now);
+    let right_down = buttons
+        .as_ref()
+        .is_some_and(|buttons| buttons.pressed(MouseButton::Right));
+    let right_just_pressed = buttons
+        .as_ref()
+        .is_some_and(|buttons| buttons.just_pressed(MouseButton::Right));
+    let active_ws = crate::workspace::active(ui.workspace);
+    // Only enter fly-look when right-click starts inside the 3D viewport and
+    // not over a floating egui layer; keep it active until released.
+    if right_just_pressed && active_ws.uses_viewport() && over_view_now {
+        ui.looking_in_view = true;
+    } else if !right_down || !active_ws.uses_viewport() {
+        ui.looking_in_view = false;
+    }
+    let looking = ui.looking_in_view;
+    // A picture of the view alone is being taken: no panel is drawn over
+    // it for these frames.
+    if state.pending_bare.is_some() {
+        ctx.request_repaint();
+        return;
+    }
+
+    let mut root = egui::Ui::new(
+        ctx.clone(),
+        "editor".into(),
+        egui::UiBuilder::new()
+            .layer_id(egui::LayerId::background())
+            .max_rect(ctx.viewport_rect()),
+    );
+    let taken = |ui: &UiState| {
+        ui.keys_window.catching()
+            || ui.file.asking.is_some()
+            || ui.file.new_map.is_some()
+            || ui.show_picker_overlay
+    };
+    let elsewhere = taken(ui);
+    ui.in_mode = ui.drawing.is_some() || ui.spawning.is_some() || ui.placing_link.is_some();
+    toolbar(&mut root, state, ui);
+    crate::workspace::problems_panel(&mut root, state, ui);
+    crate::workspace::active(ui.workspace).show(
+        &mut root,
+        &ctx,
+        state,
+        ui,
+        &cameras,
+        &mut camera_request,
+        looking,
+    );
+    crate::workspace::picker_overlay(&ctx, state, ui);
+    crate::file::dialogs(&ctx, state, &mut ui.file);
+    recovery_window(&ctx, state);
+    crate::keys::window(&ctx, state, &mut ui.keys_window, keys.as_deref());
+    let elsewhere = elsewhere || taken(ui);
+    // The keys file, changed by hand, is read again. The camera flies by
+    // its keys.
+    let mut heard = Vec::new();
+    state.keys.follow_file(&mut |said| heard.push(said));
+    for said in heard {
+        state.say(said);
+    }
+    let fly = crate::keys::fly_keys(&state.keys.map);
+    if controls.keys.as_ref() != Some(&fly) {
+        controls.keys = Some(fly);
+    }
+    // The texts the fields took come first: a field left by a click on a
+    // button has its text set before the button's command runs.
+    state::take_typed(state, std::mem::take(&mut ui.typed_texts));
+    // The buttons' commands, run as their keys run them, in the order
+    // the panels asked for them.
+    for command in std::mem::take(&mut state.pending_commands) {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        state::run(state, &words, &cameras);
+    }
+    // Objects copied go to the window's clipboard; a copy pasted there
+    // (Ctrl+V, with no field being typed in) is pasted where the view looks.
+    if let Some(text) = state.copied.take() {
+        ctx.copy_text(text);
+    }
+    if !elsewhere && !ctx.egui_wants_keyboard_input() {
+        let pasted = ctx.input(|input| {
+            input.events.iter().find_map(|event| match event {
+                egui::Event::Paste(text) if text.starts_with(studio_core::clip::HEAD) => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+        });
+        if let Some(text) = pasted
+            && let Err(why) = state::paste(state, &text, &cameras)
+        {
+            state.say(why);
+        }
+    }
+    // The selection copied as text for an agent, and the agent link's turn.
+    if std::mem::take(&mut ui.copy_asked) {
+        ctx.copy_text(crate::agent::selection_text(state, &cameras));
+        state.say(match state.editor.selected {
+            Some(_) => "Copied selection context to clipboard.",
+            None => "Copied level and camera context to clipboard.",
+        });
+    }
+    // The link is taken out for its turn, so a `ui` command it runs has
+    // the window's state. It is not put back once such a command turned it
+    // off.
+    if let Some(mut link) = ui.link.take() {
+        link.tick(state, ui, &cameras, &mut camera_request);
+        if !link.off {
+            ui.link = Some(link);
+        }
+    }
+
+    // The keys, when no text field has them and the camera is not flying.
+    let typing = ctx.egui_wants_keyboard_input();
+    // Finding 52: only allow FlyControls while right-click fly-look began inside
+    // the 3D viewport (never over panels) and no dialog/text field owns input.
+    controls.paused = typing
+        || elsewhere
+        || !crate::workspace::active(ui.workspace).uses_viewport()
+        || !ui.looking_in_view;
+    if let Some(keys) = keys
+        && !typing
+        && !looking
+        && !elsewhere
+    {
+        shortcuts(state, ui, &ctx, &keys, &mut camera_request, &cameras);
+    }
+}
+
+/// The system's fonts for the panels: egui's own are not shipped.
+pub(crate) fn use_fonts(ctx: &egui::Context, fonts: ::fonts::Fonts) {
+    let mut definitions = egui::FontDefinitions::empty();
+    for (name, font) in [("system", fonts.text), ("system mono", fonts.mono)] {
+        definitions.font_data.insert(
+            name.to_string(),
+            std::sync::Arc::new(egui::FontData::from_owned(font.bytes)),
+        );
+    }
+    definitions
+        .families
+        .insert(egui::FontFamily::Proportional, vec!["system".into()]);
+    definitions.families.insert(
+        egui::FontFamily::Monospace,
+        vec!["system mono".into(), "system".into()],
+    );
+    ctx.set_fonts(definitions);
+}
+
+pub(crate) fn shortcuts(
+    state: &mut EditorState,
+    ui: &mut UiState,
+    ctx: &egui::Context,
+    keys: &ButtonInput<KeyCode>,
+    camera_request: &mut CameraRequest,
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) {
+    use crate::keys::{Action, Place};
+    // The keys file says which keys do what (`keys`).
+    for action in state.keys.map.pressed(Place::View, ctx, keys) {
+        let command: &[&str] = match action {
+            Action::SelectTool => {
+                ui.tool = Tool::Select;
+                &[]
+            }
+            Action::MoveTool => {
+                ui.tool = Tool::Move;
+                &[]
+            }
+            Action::RotateTool => {
+                ui.tool = Tool::Rotate;
+                &[]
+            }
+            Action::ScaleTool => {
+                ui.tool = Tool::Scale;
+                &[]
+            }
+            Action::Frame => {
+                frame_selection(state, camera_request, cameras);
+                &[]
+            }
+            Action::Delete => &["delete"],
+            Action::Duplicate => &["duplicate"],
+            Action::DropToFloor => &["drop"],
+            Action::SelectAll => {
+                select_everything(state);
+                &[]
+            }
+            // Escape and Enter end a mode of the view (`UiState::in_mode`)
+            // and do nothing else in that frame. They ran here too: Escape
+            // also took the selection away, and Enter at the end of an
+            // outline also placed the asset picked in the picker.
+            Action::SelectNone => {
+                if !ui.in_mode {
+                    state.editor.select(None, false);
+                }
+                &[]
+            }
+            Action::Undo => &["undo"],
+            Action::Redo => &["redo"],
+            Action::Save => &["save"],
+            Action::Copy => &["copy"],
+            Action::CopyForAgent => {
+                ui.copy_asked = true;
+                &[]
+            }
+            Action::PlacePicked => {
+                if !ui.in_mode
+                    && let Some(asset) = ui.picked.clone()
+                {
+                    let at = state::place_point(state, cameras);
+                    crate::assets::place(state, &asset, at, ui.snapping);
+                }
+                &[]
+            }
+            Action::ShowCollision => {
+                state.show_collision = !state.show_collision;
+                &[]
+            }
+            Action::ShowNav => {
+                state.show_nav = !state.show_nav;
+                &[]
+            }
+            Action::ShowLights => {
+                state.show_lights = !state.show_lights;
+                &[]
+            }
+            Action::Play => &["play"],
+            Action::PlayHere => &["play", "here"],
+            Action::Walk => &["walk"],
+            Action::Audit => &["audit"],
+            // The fly keys work while the right mouse button is held, and
+            // the conversation's keys in its window.
+            Action::FlyForward
+            | Action::FlyBack
+            | Action::FlyLeft
+            | Action::FlyRight
+            | Action::FlyDown
+            | Action::FlyUp
+            | Action::FlyFaster
+            | Action::TalkNext
+            | Action::TalkBeside => &[],
+        };
+        if !command.is_empty() {
+            state::run(state, command, cameras);
+        }
+    }
+}
+
+/// Selects every object, prop, collision box and lamp of the level, and
+/// every room of a new map.
+pub(crate) fn select_everything(state: &mut EditorState) {
+    let mut all: Vec<Target> = (state.editor.entries().iter())
+        .map(|entry| Target::Object(entry.kind, entry.index))
+        .collect();
+    let area = &state.editor.project.area_file;
+    all.extend((0..area.props.len()).map(Target::Prop));
+    all.extend((0..area.panels.len()).map(Target::Panel));
+    all.extend((0..area.boxes.len()).map(Target::Box));
+    all.extend((0..area.lamps.len()).map(Target::Lamp));
+    all.extend((0..area.effects.len()).map(Target::Effect));
+    let rooms = (state.editor.project.map.as_ref()).map_or(0, |map| map.rooms.len());
+    all.extend((0..rooms).map(Target::Room));
+    state.say(format!("{} selected", all.len()));
+    state.editor.select_all(all);
+}
+
+pub(crate) fn frame_selection(
+    state: &EditorState,
+    camera_request: &mut CameraRequest,
+    cameras: &Query<(&Camera, &GlobalTransform), With<FlyCamera>>,
+) {
+    let Some(target) = state.editor.selected else {
+        return;
+    };
+    let Some((position, _)) = state.editor.placement(target) else {
+        return;
+    };
+    let Some((_, eye)) = cameras.iter().next() else {
+        return;
+    };
+    let eye = game_to_bevy().inverse() * eye.translation();
+    camera_request.0 = Some(framing(Vec3::from_array(position) + Vec3::Z, eye));
+}
+
+pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    // The menu bar: the menus, then the project's name and the Agent link
+    // box on the right.
+    egui::Panel::top("menus")
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::BACKGROUND)
+                .inner_margin(egui::Margin::symmetric(8, 4)),
+        )
+        .show(root, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                crate::file::menu(ui, state, ui_state);
+                edit_menu(ui, state, ui_state);
+                view_menu(ui, state, ui_state);
+                crate::lighting::lighting_menu(ui, state);
+                markers_menu(ui, state);
+                crate::scripts_ws::scripts_menu(ui, state, ui_state);
+                crate::conversations::conversations_menu(ui, state, ui_state);
+                ui.separator();
+                crate::workspace::switcher_bar(ui, state, ui_state);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    crate::agent_ws::agent_link_box(ui, state, ui_state);
+                    ui.separator();
+                    let project = &state.editor.project;
+                    // Everything that is not saved (`EditorState::unsaved`):
+                    // the level's edits, a script changed in the viewer, and
+                    // lighting rules a save could not write.
+                    if state.unsaved() {
+                        ui.label(egui::RichText::new("Unsaved").color(crate::theme::WARN));
+                    }
+                    ui.label(
+                        egui::RichText::new(format!("{} {}", project.game, project.module))
+                            .color(crate::theme::TEXT_DIM),
+                    );
+                    ui.label(egui::RichText::new(&project.name).strong());
+                });
+            });
+        });
+    // The tool row: the tools and snapping on the left, then Undo and Redo,
+    // and Save, Audit, the play lighting, Play here and Play on the right.
+    egui::Panel::top("toolbar")
+        .frame(
+            egui::Frame::new()
+                .fill(crate::theme::PANEL)
+                .inner_margin(egui::Margin::symmetric(8, 6)),
+        )
+        .show(root, |ui| {
+            ui.horizontal(|ui| {
+                use crate::keys::Action;
+                for (tool, label, action) in [
+                    (Tool::Select, "Select", Action::SelectTool),
+                    (Tool::Move, "Move", Action::MoveTool),
+                    (Tool::Rotate, "Rotate", Action::RotateTool),
+                    (Tool::Scale, "Scale", Action::ScaleTool),
+                ] {
+                    let key = state.keys.map.say(action);
+                    let tip = if key.is_empty() {
+                        label.to_string()
+                    } else {
+                        format!("{label} ({key})")
+                    };
+                    ui.selectable_value(&mut ui_state.tool, tool, label)
+                        .on_hover_text(tip);
+                }
+                if ui
+                    .selectable_value(&mut ui_state.tool, Tool::Measure, "Measure")
+                    .on_hover_text(
+                        "Click two points to measure distance. Click a third time to reset.",
+                    )
+                    .clicked()
+                {
+                    ui_state.measure.clear();
+                }
+                ui.separator();
+                ui.checkbox(&mut ui_state.snapping, "Snap");
+                ui.add_enabled(
+                    ui_state.snapping,
+                    egui::DragValue::new(&mut ui_state.snap_distance)
+                        .range(0.01..=10.0)
+                        .speed(0.01)
+                        .suffix(" m"),
+                );
+                ui.add_enabled(
+                    ui_state.snapping,
+                    egui::DragValue::new(&mut ui_state.snap_angle)
+                        .range(1.0..=90.0)
+                        .speed(0.5)
+                        .suffix("°"),
+                );
+                ui.separator();
+                let undo_key = state.keys.map.say(Action::Undo);
+                let redo_key = state.keys.map.say(Action::Redo);
+                if ui
+                    .add_enabled(state.editor.undo_depth() > 0, egui::Button::new("Undo"))
+                    .on_hover_text(if undo_key.is_empty() {
+                        "Undo".to_string()
+                    } else {
+                        undo_key
+                    })
+                    .clicked()
+                    && let Err(why) = state::undo(state)
+                {
+                    state.say(why);
+                }
+                if ui
+                    .add_enabled(state.editor.redo_depth() > 0, egui::Button::new("Redo"))
+                    .on_hover_text(if redo_key.is_empty() {
+                        "Redo".to_string()
+                    } else {
+                        redo_key
+                    })
+                    .clicked()
+                    && let Err(why) = state::redo(state)
+                {
+                    state.say(why);
+                }
+                if let Some(job) = &state.bake_job {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Baking {} ({} s): {}",
+                            job.label,
+                            job.started.elapsed().as_secs(),
+                            job.status
+                        ))
+                        .color(crate::theme::TEXT_DIM),
+                    );
+                }
+                if let Some((started, _)) = &state.audit_job {
+                    ui.separator();
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "Auditing ({} s)",
+                            started.elapsed().as_secs()
+                        ))
+                        .color(crate::theme::TEXT_DIM),
+                    );
+                }
+                let fmt_tip = |text: &str, action: Action| {
+                    let key = state.keys.map.say(action);
+                    if key.is_empty() {
+                        text.to_string()
+                    } else {
+                        format!("{text} ({key})")
+                    }
+                };
+                let play_tip = fmt_tip("Save and play the project in kjk", Action::Play);
+                let play_here_tip = fmt_tip(
+                    "Save and play from the floor point under camera center",
+                    Action::PlayHere,
+                );
+                let audit_tip = fmt_tip(
+                    "Save and run containment audit to find collision leaks",
+                    Action::Audit,
+                );
+                let save_key = state.keys.map.say(Action::Save);
+                let save_tip = if save_key.is_empty() {
+                    "Save project".to_string()
+                } else {
+                    save_key
+                };
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(crate::theme::primary_button("Play"))
+                        .on_hover_text(&play_tip)
+                        .clicked()
+                    {
+                        state.pending_commands.push("play".to_string());
+                    }
+                    if ui
+                        .button("Play here")
+                        .on_hover_text(&play_here_tip)
+                        .clicked()
+                    {
+                        state.pending_commands.push("play here".to_string());
+                    }
+                    crate::lighting::play_lighting_menu(ui, state);
+                    ui.separator();
+                    if ui
+                        .add_enabled(state.setup.tools, egui::Button::new("Audit"))
+                        .on_hover_text(&audit_tip)
+                        .on_disabled_hover_text(crate::state::NO_TOOLS)
+                        .clicked()
+                    {
+                        state.pending_commands.push("audit".to_string());
+                    }
+                    if ui.button("Save").on_hover_text(&save_tip).clicked() {
+                        state.pending_commands.push("save".to_string());
+                    }
+                });
+            });
+        });
+}
+
+/// The Edit menu: Undo, Redo and Copy context.
+pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    use crate::keys::Action;
+    ui.menu_button("Edit", |ui| {
+        if ui
+            .add_enabled(
+                state.editor.undo_depth() > 0,
+                egui::Button::new("Undo").shortcut_text(state.keys.map.say(Action::Undo)),
+            )
+            .clicked()
+        {
+            if let Err(why) = state::undo(state) {
+                state.say(why);
+            }
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                state.editor.redo_depth() > 0,
+                egui::Button::new("Redo").shortcut_text(state.keys.map.say(Action::Redo)),
+            )
+            .clicked()
+        {
+            if let Err(why) = state::redo(state) {
+                state.say(why);
+            }
+            ui.close();
+        }
+        ui.separator();
+        if ui
+            .add(
+                egui::Button::new("Copy context")
+                    .shortcut_text(state.keys.map.say(Action::CopyForAgent)),
+            )
+            .on_hover_text(
+                "Copy selected object (or level) and camera state as text for an AI agent.",
+            )
+            .clicked()
+        {
+            ui_state.copy_asked = true;
+            ui.close();
+        }
+    });
+}
+
+/// The View menu: the collision and navmesh overlays, and the Items and
+/// quests window.
+pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
+    ui.menu_button("View", |ui| {
+        ui.checkbox(&mut state.show_collision, "Collision (F2)")
+            .on_hover_text(
+                "Toggle collision overlay: green = walkable, orange = solid, blue = edge walls.",
+            );
+        ui.checkbox(&mut state.show_nav, "Nav (F3)").on_hover_text(
+            "Toggle navmesh overlay: colors = islands, red = blocked, purple = \
+             doors/placeables.",
+        );
+        ui.separator();
+        ui.checkbox(&mut ui_state.adventure_open, "Items & quests")
+            .on_hover_text("Create and edit custom items and quests for this project.");
+    });
+}
+
+pub(crate) fn messages(ui: &mut egui::Ui, state: &EditorState) {
+    if state.show_nav
+        && let Some(nav) = &state.nav_facts
+    {
+        ui.separator();
+        ui.label(egui::RichText::new("Navigation").strong());
+        ui.label(format!(
+            "{} faces in {} islands, {} portals.",
+            nav.faces, nav.islands, nav.portals
+        ));
+        if nav.entry_off {
+            ui.label("Entry point is not on the navmesh.");
+        }
+        ui.label(if nav.apart == 0 {
+            format!("All faces reachable from {}.", nav.from)
+        } else {
+            format!("{} faces unreachable on foot from {}.", nav.apart, nav.from)
+        });
+        if nav.by_links > 0 {
+            ui.label(format!(
+                "{} of those reachable via nav links.",
+                nav.by_links
+            ));
+        }
+    }
+    ui.separator();
+    ui.label(egui::RichText::new("Messages").strong());
+    for message in state.messages.iter().rev().take(6) {
+        ui.label(egui::RichText::new(message).small());
+    }
+    let reaches: Vec<&String> = state
+        .audit
+        .iter()
+        .filter(|line| {
+            let line = line.trim_start();
+            ["walk ", "jump ", "force ", "leaks"]
+                .iter()
+                .any(|word| line.starts_with(word))
+        })
+        .collect();
+    if !reaches.is_empty() {
+        ui.label(egui::RichText::new("Containment audit").strong());
+        for line in reaches {
+            ui.label(egui::RichText::new(line.trim()).small().monospace());
+        }
+    }
+}
+
+/// The toolbar's Lighting menu: how the view lights the rooms, which bake
+/// the Baked view shows, whether the lights are drawn, and walk mode.
+/// The Markers menu: which kinds of object show their markers and labels
+/// over the view. A hidden kind still shows what is selected of it.
+pub(crate) fn markers_menu(ui: &mut egui::Ui, state: &mut EditorState) {
+    let label = if state.hidden.is_empty() {
+        "Markers".to_string()
+    } else {
+        format!("Markers ({} hidden)", state.hidden.len())
+    };
+    ui.menu_button(label, |ui| {
+        ui.label(egui::RichText::new("Toggle viewport icons and labels:").small());
+        for kind in Kind::ALL {
+            let mut shown = !state.hidden.contains(&kind);
+            if ui.checkbox(&mut shown, kind_label(kind)).changed() {
+                state.hidden.retain(|hidden| *hidden != kind);
+                if !shown {
+                    state.hidden.push(kind);
+                }
+            }
+        }
+        ui.separator();
+        if ui.button("Show all").clicked() {
+            state.hidden.clear();
+        }
+        if ui.button("Hide all").clicked() {
+            state.hidden = Kind::ALL.to_vec();
+        }
+    });
+}
+
+/// The window that offers the work an editor that did not close left
+/// (`recover`): to take it, or to discard it.
+pub(crate) fn recovery_window(ctx: &egui::Context, state: &mut EditorState) {
+    let Some(folder) = state.recovery.clone() else {
+        return;
+    };
+    let mut command = None;
+    egui::Window::new("Recover unsaved changes")
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, [0.0, 48.0])
+        .show(ctx, |ui| {
+            ui.label(format!(
+                "Project \"{}\" closed unexpectedly. An autosave recovery copy was found ({}).",
+                state.editor.project.name,
+                state.recovery_said(&folder)
+            ));
+            ui.label(
+                egui::RichText::new(
+                    "Recover loads it as a single undoable step. Your saved project is untouched \
+                     until you save.",
+                )
+                .small(),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Recover").clicked() {
+                    command = Some("recover");
+                }
+                if ui.button("Discard").clicked() {
+                    command = Some("recover discard");
+                }
+            });
+        });
+    if let Some(command) = command {
+        state.pending_commands.push(command.to_string());
+    }
+}

@@ -262,17 +262,15 @@ pub(super) fn fitted(
         .min_by_key(|(id, item)| (item.holder != me.0, **id))
         .map(|(id, item)| {
             // K1's colour crystal makes the saber its colour's: fitted once
-            // the saber is of the template the crystal makes of its hilt.
+            // the saber is one of the templates the crystal makes. The saber
+            // may have changed kind (`Catalog::recolour`), so any of the
+            // crystal's templates counts.
             let catalog = world.level().scripts().map(|library| library.items());
             let recoloured = catalog.is_some_and(|catalog| {
-                let state = world.script_state();
-                let (Some(crystal), Some(saber)) = (
-                    state.item_facts(catalog, upgrade),
-                    state.item_facts(catalog, &item.template),
-                ) else {
-                    return false;
-                };
-                catalog.recolour(crystal, saber.base_item) == Some(item.template.as_str())
+                world
+                    .script_state()
+                    .item_facts(catalog, upgrade)
+                    .is_some_and(|crystal| crystal.recolours.contains(&item.template))
             });
             let fitted = recoloured || item.fitted.iter().any(|part| sim::inventory::names(part, upgrade));
             (*id, fitted)

@@ -3066,7 +3066,9 @@ fn parent(
     let started = std::time::Instant::now();
     let modules = if modules.is_empty() {
         let anims = Arc::new(sim::motion::AnimTable::stand_in());
-        Installer::new(discovery, game, anims)?.modules()
+        Installer::new(discovery, game, anims)?
+            .base_resolver()?
+            .all_modules()
     } else {
         modules.to_vec()
     };

@@ -392,6 +392,7 @@ pub fn traps(discovery: &Discovery, game: &str, module: &str) -> ExitCode {
             stances: probe.world.stance_ids(),
             power_labels: probe.world.power_labels(),
             feat_labels: probe.world.feat_labels(),
+            mods: probe.world.saved_mods(),
         };
         let loaded = sim::Save::decode(&save.encode()).map_err(|e| e.to_string())?;
         let kept = loaded.snapshot == snapshot && armed(&loaded.snapshot, laid.0);
@@ -482,13 +483,12 @@ fn trap_rows(resolver: &vfs::resolver::Resolver) -> Result<Vec<sim::traps::TrapR
 fn census_rows(discovery: &Discovery, game: &str) -> Result<Vec<Census>, String> {
     use fmt_odyssey::ResType;
     use fmt_odyssey::gff::Gff;
-    use vfs::resolver::Resolver;
     let (_, index, base) = open(discovery, game)?;
     let rows = trap_rows(&base)?;
     let shared: std::collections::BTreeSet<String> =
         base.layers.iter().map(|layer| layer.name.clone()).collect();
     let mut found = Vec::new();
-    for module in Resolver::modules(&index) {
+    for module in base.all_modules() {
         let Ok(resolver) = base.with_module(&index, &module) else {
             continue;
         };

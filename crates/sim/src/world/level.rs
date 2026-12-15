@@ -40,10 +40,20 @@ pub struct Level {
     /// The mod styles of its scripts' library, each bound to the number of
     /// its own stance set (`ModStyles::bind`). Empty without mod styles.
     pub(super) styles: Arc<[crate::combat::saber::styles::Bound]>,
+    /// Feat-gated style unlocks resolved from `ModStyles` (works with or
+    /// without Movie Duels stance sets, built identically on host and client).
+    pub(super) style_unlocks: Arc<crate::combat::saber::styles::StyleUnlocks>,
     /// The mods of the profile the level was built with (`with_mods`). Not
     /// in its digest: a recording or a save compares the profile's digest
     /// on its own (`Recording::profile`).
     pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
+    /// Built-in and profile combat modes available to worlds built in this level
+    /// (`with_combat_modes`).
+    pub(super) combat_modes: combat_api::CombatModeRegistry,
+    /// Explicit stage plugins for worlds built in this level
+    /// (`with_stage_plugins`). When `None`, the world uses the process default
+    /// set by `set_default_stage_plugins`.
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
     pub(super) digests: Arc<OnceLock<Digests>>,
 }
 
@@ -163,20 +173,149 @@ impl Level {
             arena: None,
             companions: Arc::default(),
             styles: Arc::new([]),
+            style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
+            combat_modes: combat_api::CombatModeRegistry::new(),
+            stage_plugins: None,
             digests: Arc::new(OnceLock::new()),
         }
     }
 
     /// This level with the mods of the profile it was built with. Every
-    /// world built in it starts with the hooks `mods` makes.
+    /// world built in it starts with the hooks `mods` makes and any combat
+    /// modes the profile provides.
     pub fn with_mods(self, mods: Option<Arc<dyn crate::hooks::ModHooks>>) -> Level {
-        Level { mods, ..self }
+        let base_modes = match &self.mods {
+            Some(old) => self.combat_modes.without_entries_from(&old.combat_modes()),
+            None => self.combat_modes,
+        };
+        let combat_modes = match &mods {
+            Some(next) => base_modes.merged_with(&next.combat_modes()),
+            None => base_modes,
+        };
+        Level {
+            mods,
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// This level with the combat modes in `combat_modes` plus any WASM combat
+    /// modes from `self.mods`.
+    pub fn with_combat_modes(self, combat_modes: combat_api::CombatModeRegistry) -> Level {
+        let combat_modes = match &self.mods {
+            Some(mods) => combat_modes.merged_with(&mods.combat_modes()),
+            None => combat_modes,
+        };
+        Level {
+            combat_modes,
+            ..self
+        }
+    }
+
+    /// Built-in and profile combat modes available to worlds built in this level.
+    pub fn combat_modes(&self) -> &combat_api::CombatModeRegistry {
+        &self.combat_modes
+    }
+
+    /// Attaches explicit stage plugins to this level, overriding the process
+    /// default plugins. Passing an empty slice disables all stage plugins.
+    pub fn with_stage_plugins(
+        self,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    ) -> Level {
+        Level {
+            stage_plugins: Some(stage_plugins.into()),
+            ..self
+        }
+    }
+
+    /// Explicit stage plugins attached to this level, if any.
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+        self.stage_plugins.as_ref()
+    }
+
+    /// Effective stage plugins for worlds built in this level: the explicit
+    /// list when set, otherwise the process default plugins.
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+        match &self.stage_plugins {
+            Some(plugins) => Arc::clone(plugins),
+            None => default_stage_plugins(),
+        }
+    }
+
+    /// Whether this level and `other` have the same combat mode list.
+    pub fn same_combat_modes(&self, other: &Level) -> bool {
+        self.combat_modes.same_as(&other.combat_modes)
+    }
+
+    /// Whether this level and `other` run the same stage plugins, in the same
+    /// order, and so build the same tick schedule.
+    pub fn same_stage_plugins(&self, other: &Level) -> bool {
+        let (ours, theirs) = (self.stage_plugins(), other.stage_plugins());
+        ours.len() == theirs.len()
+            && ours
+                .iter()
+                .zip(theirs.iter())
+                .all(|(a, b)| a.name() == b.name())
     }
 
     /// The mods of the profile the level was built with (`with_mods`).
     pub fn mods(&self) -> Option<&Arc<dyn crate::hooks::ModHooks>> {
         self.mods.as_ref()
+    }
+
+    /// Returns every `[sim]` mode specification on this level from both profile
+    /// mods and built-in combat modes in ascending `mod_index` order.
+    #[inline]
+    pub fn sim_mode_specs(&self) -> Vec<crate::hooks::SimModeSpec> {
+        let mut specs = self
+            .mods
+            .as_ref()
+            .map_or_else(Vec::new, |mods| mods.sim_modes().to_vec());
+        let mut added = false;
+        for entry in self.combat_modes.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            if specs.iter().any(|existing| existing.mod_index == mod_index) {
+                continue;
+            }
+            let desc = entry.description();
+            specs.push(crate::hooks::SimModeSpec {
+                mod_index,
+                caps: desc.caps,
+                ground_nav: desc.ground_nav,
+                switchable: desc.switchable,
+            });
+            added = true;
+        }
+        if added {
+            specs.sort_by_key(|spec| spec.mod_index);
+        }
+        specs
+    }
+
+    /// Returns every `(mod_index, tag)` action pair allowed to pass a tactical
+    /// break from both profile mods and built-in combat modes.
+    #[inline]
+    pub fn pause_actions(&self) -> Vec<(u16, u16)> {
+        let mut actions = self
+            .mods
+            .as_ref()
+            .map_or_else(Vec::new, |mods| mods.pause_actions().to_vec());
+        for entry in self.combat_modes.entries() {
+            let Some(mod_index) = entry.mod_index_u16() else {
+                continue;
+            };
+            for &tag in &entry.description().pause_action_tags {
+                let pair = (mod_index, tag);
+                if !actions.contains(&pair) {
+                    actions.push(pair);
+                }
+            }
+        }
+        actions
     }
 
     /// Whether this level and `other` were built with the same mods: both
@@ -260,14 +399,22 @@ impl Level {
     /// styles twice is the same as a level given them once. The level's digest covers
     /// the styles only through its script library (`Library::with_styles`).
     pub fn with_styles(self, styles: &crate::combat::saber::styles::ModStyles) -> Level {
-        let Some(sets) = self.anims.stances().filter(|_| !styles.is_empty()) else {
+        if styles.is_empty() {
             return self;
+        }
+        let style_unlocks = Arc::new(styles.unlocks());
+        let Some(sets) = self.anims.stances() else {
+            return Level {
+                style_unlocks,
+                ..self
+            };
         };
         let (sets, bound) = styles.bind(sets);
         let anims = (*self.anims).clone().with_stances(Arc::new(sets));
         Level {
             anims: Arc::new(anims),
             styles: bound.into(),
+            style_unlocks,
             ..self
         }
     }
@@ -275,6 +422,11 @@ impl Level {
     /// The mod styles bound to their stance sets (`with_scripts`).
     pub fn styles(&self) -> &[crate::combat::saber::styles::Bound] {
         &self.styles
+    }
+
+    /// Feat-gated mod style unlocks active in this level.
+    pub fn style_unlocks(&self) -> &crate::combat::saber::styles::StyleUnlocks {
+        &self.style_unlocks
     }
 
     /// This level with `globals` declared in its module's catalogue
@@ -934,6 +1086,20 @@ impl Level {
         to: math::Vec3,
     ) -> collision::Trace {
         self.with(states, |world| {
+            world.trace(from, to, &Extents::POINT, Contents::SOLID)
+        })
+    }
+
+    /// Unremembered line trace from `from` to `to` (metres) for view-side
+    /// callers (`has_los`, camera traces) so interpolated view queries never
+    /// contend on or evict the sim worker's memoized collision cache.
+    pub fn line_unremembered(
+        &self,
+        states: Option<&[u8]>,
+        from: math::Vec3,
+        to: math::Vec3,
+    ) -> collision::Trace {
+        self.with_unremembered(states, |world| {
             world.trace(from, to, &Extents::POINT, Contents::SOLID)
         })
     }

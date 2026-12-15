@@ -18,7 +18,9 @@
 //! each frame (`floated`), and the chosen action is spelt out where KOTOR
 //! 2's layout puts its action words. With kjk's Interface option "Target
 //! block at the top centre", the block stands at the top centre instead,
-//! its action spelt out beneath it (`to_top`, `docs/UI.md`). There is also
+//! its action spelt out beneath it (`to_top`, `docs/UI.md`). A reticle is
+//! drawn round the target, centred on it: KOTOR 1's ring or KOTOR 2's
+//! square with a gap in each side (`interaction_reticle`). There is also
 //! a crosshair dot at the middle in play; a downed party member's block
 //! offers Revive, and while one is revived (I30 P11) its bar is how far
 //! along, "Reviving" beneath (the downed player's own block too, its
@@ -65,8 +67,8 @@ use crate::screen::{is_picture, stretched};
 use crate::screens::tab::hidden;
 use crate::skin::Source;
 use crate::vm::{
-    Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, Swing,
-    TargetView, ViewModel,
+    Bar, BarSlot, BlockReticleView, Busy, HudView, KeyLabel, MemberView, MinimapView, ReticleStyle,
+    Swing, TargetArrow, TargetReticle, TargetView, ViewModel,
 };
 // The side of an enemy that a swing comes from or that the crosshair is on.
 use crate::vm::Side as EnemySide;
@@ -88,6 +90,73 @@ const HIDDEN: [&str; 12] = [
     "BTN_ACTIONUP",
     "BTN_ACTIONDOWN",
 ];
+
+/// The tags the HUD shows again, by prefix, while a switchable combat mode
+/// is active (`classic`). These are KOTOR's combat message and queue, its
+/// action queue arrows, its pause, stealth and solo buttons, and KOTOR 2's
+/// weapon swap button. Outside such a mode the HUD hides them as it always
+/// has (`HIDDEN`). Portrait buff/debuff anchors (`LBL_CMBTEFCTRED`,
+/// `LBL_CMBTEFCTINC`) stay hidden layout anchors because `effects` draws them
+/// only when an active effect exists.
+const CLASSIC_SHOWN: [&str; 15] = [
+    "LBL_CMBTMSGBG",
+    "LBL_CMBTMODEMSG",
+    "LBL_CMBTMSG",
+    "LBL_COMBATBG",
+    "LBL_QUEUE",
+    "BTN_CLEARALL",
+    "BTN_CLEARONE",
+    "BTN_ACTIONUP",
+    "BTN_ACTIONDOWN",
+    "BTN_PAUSE",
+    "LBL_PAUSED",
+    "TB_PAUSE",
+    "TB_STEALTH",
+    "TB_SOLO",
+    SWAP,
+];
+
+/// KOTOR's bottom-center combat action queue controls. Shown in a switchable
+/// combat mode only while in combat or when at least one action is queued
+/// (`ShowActionQueue` semantics).
+const CLASSIC_COMBAT_QUEUE: [&str; 4] =
+    ["LBL_COMBATBG", "LBL_QUEUE", "BTN_CLEARALL", "BTN_CLEARONE"];
+
+/// Whether KOTOR's bottom-center combat action queue should be visible while
+/// a mode provides KOTOR's HUD. The HUD provider says so with its own
+/// `in_combat` key (`crate::bus::MODE_IN_COMBAT_KEY`). Until it sets that
+/// key, the queue shows while the party is in combat (`core.combat`).
+pub fn classic_combat_shown(vm: &ViewModel) -> bool {
+    (vm.bus.get(crate::bus::MODE_IN_COMBAT_KEY))
+        .or_else(|| vm.bus.get("core.combat"))
+        .is_some_and(crate::bus::BusValue::as_bool)
+}
+
+/// The combat message and its backing. In a switchable combat mode they show
+/// while the game is paused, as KOTOR's pause banner does, or whenever a mod
+/// binds them.
+const CLASSIC_BANNER: [&str; 4] = [
+    "LBL_CMBTMSGBG",
+    "LBL_CMBTMODEMSG",
+    "LBL_CMBTMSG",
+    "LBL_PAUSED",
+];
+
+/// Whether an active mode provides KOTOR's HUD, such as a mod's Classic
+/// KOTOR mode (`crate::bus::MODE_KOTOR_HUD_KEY`). The HUD then shows KOTOR's
+/// own combat controls (`CLASSIC_SHOWN`), and the solo button stays where
+/// the layout puts it.
+pub fn classic(vm: &ViewModel) -> bool {
+    (vm.bus.get(crate::bus::MODE_KOTOR_HUD_KEY)).is_some_and(crate::bus::BusValue::as_bool)
+}
+
+/// Whether the HUD shows `control` although `HIDDEN` names it: the layout
+/// says `unhide = true`, or a switchable combat mode is active and the tag
+/// is one of `CLASSIC_SHOWN`.
+fn unhidden(control: &Control, classic: bool) -> bool {
+    control.own.unhide
+        || classic && (CLASSIC_SHOWN.iter()).any(|prefix| control.tag.starts_with(prefix))
+}
 
 /// The eight menu buttons in the top right corner and their backing, which
 /// KOTOR 2's feedback option "Hide Quick Menu Buttons" hides.
@@ -119,7 +188,7 @@ const FLOAT_GAP: f32 = 32.0;
 const FLOAT_AREA: [&str; 3] = ["LBL_ARROW_MARGIN", "LBL_MENUBG", "TB_PAUSE"];
 
 /// A foe's name, its backing and its vitality bar (KOTOR's red).
-const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
+pub const HOSTILE: [f32; 3] = [0.86, 0.16, 0.12];
 
 /// A portrait's vitality bar as both games' executables colour it, over
 /// the layout's red: their own red, green while a poison runs.
@@ -484,6 +553,51 @@ fn float_area(gui: &Gui) -> Rect {
     }
 }
 
+/// How tall the name `name` stands in `gui`'s name bar (`LBL_NAME`), in
+/// layout pixels. The name is wrapped to the bar's width in the bar's font,
+/// as it is drawn, and each line is one line of that font tall. `None`
+/// without the bar or its font.
+pub fn name_height(
+    textures: &mut dyn Textures,
+    source: Source,
+    gui: &Gui,
+    name: &[u8],
+) -> Option<i32> {
+    let control = gui.find("LBL_NAME")?;
+    let words = control.text.as_ref()?;
+    let size = control.own.text_size.unwrap_or(1.0);
+    let (_, font) = crate::paint::font_at(textures, source, &words.font, size)?;
+    let lines = crate::paint::wrap(&font, name, control.extent.width as f32).len();
+    Some((lines as f32 * font.line_height()).ceil() as i32)
+}
+
+/// `gui`'s target block with its name bar `height` layout pixels tall, as
+/// K1 sizes the bar to its name every frame. The name (`LBL_NAME`) keeps its
+/// top and gets the new height, and its backing (`LBL_NAMEBG`) takes the
+/// name's place and size. The vitality bar, its backing and the three
+/// action columns move up or down with the name's bottom. Each of them
+/// keeps the gap under the name that the layout has, which K1 also reads
+/// from its layout.
+pub fn fit_name(gui: &mut Gui, height: i32) {
+    let Some(mut name) = gui.find("LBL_NAME").map(|control| control.extent) else {
+        return;
+    };
+    let moved = height - name.height;
+    name.height = height;
+    let below = |tag: &str| {
+        ["LBL_HEALTHBG", "PB_HEALTH", "BTN_TARGET", "LBL_TARGET"]
+            .iter()
+            .any(|prefix| tag.starts_with(prefix))
+    };
+    for control in &mut gui.controls {
+        if control.tag == "LBL_NAME" || control.tag == "LBL_NAMEBG" {
+            control.extent = name;
+        } else if below(&control.tag) {
+            control.extent.top += moved;
+        }
+    }
+}
+
 /// The block's height as KOTOR 2 takes it: down to the bottom of the first
 /// action's button while the target offers actions, else down to the bottom
 /// of the vitality bar.
@@ -574,6 +688,154 @@ pub fn float_at(
     (left, top)
 }
 
+/// How far inside the HUD's arrow area (`LBL_ARROW_MARGIN`) KOTOR 1 keeps a
+/// reticle, in layout pixels. A target reticle whose point is closer than
+/// this to a side of the area becomes an arrow at that side. The hover
+/// brackets hide there instead.
+pub const ARROW_MARGIN: i32 = 32;
+/// The width and height of KOTOR 1's target arrow, in layout pixels.
+pub const ARROW_SIZE: i32 = 32;
+
+/// The side of the arrow area that an arrow stands at, which is also the
+/// way it points.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl Edge {
+    /// How far the arrow is turned, in radians clockwise. The arrow's
+    /// texture points left, so an arrow at the left side is not turned.
+    pub fn spin(self) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        match self {
+            Edge::Left => 0.0,
+            Edge::Right => PI,
+            Edge::Top => FRAC_PI_2,
+            Edge::Bottom => -FRAC_PI_2,
+        }
+    }
+}
+
+/// What KOTOR 1 draws for a reticle point (`indicator`). Each place is the
+/// top left corner, in frame pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Indicator {
+    /// The reticle itself, centred on its point.
+    Reticle { left: i32, top: i32 },
+    /// The arrow, `ARROW_SIZE` wide and tall, at the side `to` of the area.
+    Arrow { left: i32, top: i32, to: Edge },
+}
+
+/// What KOTOR 1 draws for a reticle `size` pixels wide whose point is at
+/// `point` (frame pixels), inside the arrow area `area`, in a frame `frame`
+/// big. `behind` says that the point is the mirror image of a point behind
+/// the camera, as a projection of such a point comes out.
+///
+/// In this description the inner area is the arrow area less
+/// `ARROW_MARGIN` pixels on each side. The right and bottom sides of the
+/// inner area are also where the arrow's top left stands at those sides.
+///
+/// A point in front of the camera and inside the inner area gets the
+/// reticle, centred on the point. A point left of the inner area gets an
+/// arrow at the area's left side, and a point right of it an arrow at the
+/// inner area's right side. Such an arrow stands at the area's top when the
+/// point is above the inner area, and at the inner area's bottom when the
+/// point is below it. Otherwise the arrow is centred on the point's height.
+/// A point above or below the inner area, but not left or right of it,
+/// gets an arrow at the area's top or the inner area's bottom, centred
+/// across on the point.
+///
+/// A point behind the camera always gets an arrow at a side. The arrow
+/// stands at the right side when the point is in the frame's left half, and
+/// at the left side otherwise. A point above the inner area puts it at the
+/// inner area's bottom, and a point below the inner area puts it at the
+/// area's top. Between them, a point in the frame's lower half centres the
+/// arrow on the point's height. A point in the frame's upper half puts the
+/// arrow as far over the frame's bottom as the point stands under the
+/// frame's top.
+pub fn indicator(
+    point: [f32; 2],
+    behind: bool,
+    area: Rect,
+    frame: (i32, i32),
+    size: i32,
+) -> Indicator {
+    let [x, y] = point;
+    let half_arrow = (ARROW_SIZE / 2) as f32;
+    let (left_side, top_side) = (area.left, area.top);
+    let right_side = area.left + area.width - ARROW_MARGIN;
+    let bottom_side = area.top + area.height - ARROW_MARGIN;
+    let above = y < (top_side + ARROW_MARGIN) as f32;
+    let below = y > bottom_side as f32;
+    let at_side = |left: i32, to: Edge| {
+        let top = if above {
+            top_side
+        } else if below {
+            bottom_side
+        } else {
+            (y - half_arrow) as i32
+        };
+        Indicator::Arrow { left, top, to }
+    };
+    if behind {
+        let (left, to) = if x < (frame.0 / 2) as f32 {
+            (right_side, Edge::Right)
+        } else {
+            (left_side, Edge::Left)
+        };
+        let top = if above {
+            bottom_side
+        } else if below {
+            top_side
+        } else if y < (frame.1 / 2) as f32 {
+            frame.1 - (y + half_arrow) as i32
+        } else {
+            (y - half_arrow) as i32
+        };
+        return Indicator::Arrow { left, top, to };
+    }
+    if x < (left_side + ARROW_MARGIN) as f32 {
+        at_side(left_side, Edge::Left)
+    } else if x > right_side as f32 {
+        at_side(right_side, Edge::Right)
+    } else if above || below {
+        Indicator::Arrow {
+            left: (x - half_arrow) as i32,
+            top: if above { top_side } else { bottom_side },
+            to: if above { Edge::Top } else { Edge::Bottom },
+        }
+    } else {
+        let half = (size / 2) as f32;
+        Indicator::Reticle {
+            left: (x - half) as i32,
+            top: (y - half) as i32,
+        }
+    }
+}
+
+/// The HUD's arrow area (`LBL_ARROW_MARGIN`) in `gui`, in frame pixels.
+/// Without one, the whole frame.
+pub fn arrow_area(gui: &Gui) -> Rect {
+    let (width, height) = gui.frame();
+    gui.find(FLOAT_AREA[0]).map_or(
+        Rect {
+            left: 0,
+            top: 0,
+            width,
+            height,
+        },
+        |margin| Rect {
+            left: margin.extent.left + gui.extent.left,
+            top: margin.extent.top + gui.extent.top,
+            ..margin.extent
+        },
+    )
+}
+
 /// How long KOTOR 2's floating block keeps its place after the pointer
 /// leaves it (seconds).
 pub const FLOAT_LINGER: f32 = 0.5;
@@ -628,10 +890,10 @@ fn over_block(gui: &Gui, target: &TargetView, point: [f32; 2]) -> bool {
     let shows = |tag: &str| match tag {
         "LBL_NAME" => true,
         "PB_HEALTH" => target.progress.is_some() || target.hp.is_some(),
-        _ => tag
-            .strip_prefix("BTN_TARGET")
-            .and_then(|n| n.parse::<usize>().ok())
-            .is_some_and(|n| acting && n < target.actions.len()),
+        _ => ["BTN_TARGET", "BTN_TARGETUP", "BTN_TARGETDOWN"]
+            .iter()
+            .find_map(|prefix| tag.strip_prefix(prefix)?.parse::<usize>().ok())
+            .is_some_and(|n| acting && (n < target.actions.len() || target.hostile && n < 3)),
     };
     gui.controls
         .iter()
@@ -660,6 +922,12 @@ pub fn floated(gui: &mut Gui, target: &TargetView, pixel: f32, hold: &mut FloatH
         (None, None) => (area.left, area.top),
     };
     hold.placed = Some((left, top, size.1));
+    shift_block(gui, (left, top));
+}
+
+/// Shifts every control in the target block (`in_block`) by `(left, top)` in
+/// frame pixels so hit-testing matches where [`floated`] placed the block.
+pub fn shift_block(gui: &mut Gui, (left, top): (i32, i32)) {
     for control in &mut gui.controls {
         if in_block(&control.tag) {
             shift_all(control, (left, top));
@@ -717,6 +985,426 @@ const RETICLE_DOT_RADIUS: f32 = 1.0;
 /// pixels (`draw::Sizing::pixel`).
 pub fn crosshair(gui: &Gui, pixel: f32, tint: [f32; 3]) -> Vec<Quad> {
     dot(gui.frame(), DOT_RADIUS, pixel, tint)
+}
+
+/// The smallest and the largest side of the interaction reticle, in pixels
+/// at a 1080-high layout, so at any resolution the same share of the
+/// screen's height. A target far away keeps a reticle large enough to
+/// see, and one close by does not cover the screen.
+pub const INTERACTION_RETICLE: (f32, f32) = (20.0, 120.0);
+
+/// The interaction reticle's side as a share of the target's width as it
+/// looks on the screen.
+pub const INTERACTION_RETICLE_SHARE: f32 = 0.5;
+
+/// The texture of the reticle drawn round the target in `game`, from the
+/// campaign's own interface textures. Both games name the same four. The
+/// ones ending in 2 are a whole ring, which KOTOR 1 draws round a target.
+/// The others are four corner pieces that make a square with a gap in each
+/// side, which KOTOR 2 draws. Any target but a hostile one takes the one in
+/// the interface colour. A hostile target has a reticle only while the
+/// Reticle option "Reticle on enemies" is on
+/// (`draw::ENEMY_RETICLE`), and takes the games' own combat reticle in both:
+/// four red arrows on the diagonals, pointing in (`combatreticle`; owner,
+/// 2026-12-03).
+pub fn interaction_reticle_texture(game: vfs::Game, hostile: bool) -> &'static str {
+    match (game, hostile) {
+        (vfs::Game::Kotor1, false) => "friendlyreticle2",
+        (_, true) => "combatreticle",
+        (_, false) => "friendlyreticle",
+    }
+}
+
+/// The reticle round the target in a layout `frame` (width, height) big:
+/// `texture` as a square centred on the target's middle (`reticle.at`).
+/// Its side is half the target's width as it looks on the screen
+/// (`reticle.tall`, `INTERACTION_RETICLE_SHARE`), kept between the two
+/// sides of `INTERACTION_RETICLE`. Both are shares of the layout's height,
+/// so the reticle looks the same size at 720p, 4K or an ultrawide screen.
+/// It is drawn adding when the texture's TXI asks for it (`additive`), as
+/// the games' reticles do.
+pub fn interaction_reticle(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    texture: TextureId,
+    additive: bool,
+) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let scale = height / 1080.0;
+    let (least, most) = INTERACTION_RETICLE;
+    let side =
+        (INTERACTION_RETICLE_SHARE * reticle.tall * height).clamp(least * scale, most * scale);
+    let [x, y] = [reticle.at[0] * width, reticle.at[1] * height];
+    Quad {
+        additive,
+        ..Quad::image(
+            [x - side / 2.0, y - side / 2.0, side, side],
+            texture,
+            [1.0; 4],
+        )
+    }
+}
+
+/// The side of the square the off-screen arrow's chevron texture is drawn
+/// in, in pixels at a 1080-high layout (`offscreen_arrow`). The chevron
+/// itself fills about three quarters of its height
+/// (`icons::chevron_icon`).
+pub const OFFSCREEN_ARROW_SIDE: f32 = 36.0;
+
+/// How far the off-screen arrow's tip stays in from the left or right edge
+/// of the screen, in pixels at a 1080-high layout. The arrow never touches
+/// the edge.
+pub const OFFSCREEN_ARROW_MARGIN: f32 = 40.0;
+
+/// How far up or down from the middle of the screen the off-screen arrow
+/// may move, as a share of half the layout's height. A target far above or
+/// below the view keeps the arrow at this height, pointing toward it. At
+/// half the way, the arrow stays clear of the HUD in the corners: the
+/// minimap, the menu buttons, the action bar and the portraits.
+pub const OFFSCREEN_ARROW_RISE: f32 = 0.5;
+
+/// The colour the interaction reticle is drawn with most strongly: its
+/// brightest and most opaque texel in `pixels`, from 0 to 1. The off-screen
+/// arrow is tinted with it, so it has the reticle's own colour and opacity
+/// (`offscreen_arrow`).
+pub fn reticle_ink(pixels: &crate::raster::Pixels) -> Option<[f32; 4]> {
+    let (_, p) = pixels
+        .rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .enumerate()
+        .map(|(at, p)| {
+            let bright = u32::from(p[0].max(p[1]).max(p[2]));
+            ((bright * u32::from(p[3]), std::cmp::Reverse(at)), p)
+        })
+        .filter(|((strength, _), _)| *strength > 0)
+        .max_by_key(|(key, _)| *key)?;
+    Some(p.map(|c| f32::from(c) / 255.0))
+}
+
+/// The off-screen arrow in a layout `frame` (width, height) big: the
+/// chevron texture (">", `icons::chevron_icon`) near the left or right edge
+/// of the screen, on the side the target is on. It always points straight
+/// out from the middle of the screen through itself, toward the edge, as
+/// along a line from the middle. Where it stands on the edge follows the
+/// way to the target (`arrow.toward`): it moves up or down with it, never
+/// further than `OFFSCREEN_ARROW_RISE` from the middle, and its tip stays
+/// `OFFSCREEN_ARROW_MARGIN` in from the edge. It is tinted with the
+/// interaction reticle's colour (`ink`, from `reticle_ink`) and adds when
+/// the reticle does. So the arrow has the reticle's blue on a target that
+/// is not hostile, and the combat reticle's red on an enemy. The chevron is
+/// drawn smooth, from a texture far larger than it shows.
+pub fn offscreen_arrow(
+    frame: (i32, i32),
+    arrow: TargetArrow,
+    texture: TextureId,
+    ink: [f32; 4],
+    additive: bool,
+) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let scale = height / 1080.0;
+    let [mut x, mut y] = arrow.toward;
+    let length = (x * x + y * y).sqrt();
+    if length < 1e-6 {
+        (x, y) = (1.0, 0.0);
+    } else {
+        (x, y) = (x / length, y / length);
+    }
+    let side = if x < 0.0 { -1.0 } else { 1.0 };
+    let reach = width / 2.0 - OFFSCREEN_ARROW_MARGIN * scale;
+    let rise = OFFSCREEN_ARROW_RISE * height / 2.0;
+    let up = if x.abs() > 1e-6 {
+        (y / x.abs() * reach).clamp(-rise, rise)
+    } else {
+        rise * y.signum()
+    };
+    let tip = [width / 2.0 + side * reach, height / 2.0 + up];
+    // The arrow points straight out from the middle of the screen through
+    // its tip, toward the edge, as along a line drawn from the middle. The
+    // way to the target only chooses where on the edge it stands.
+    let (out_x, out_y) = (tip[0] - width / 2.0, tip[1] - height / 2.0);
+    let out = (out_x * out_x + out_y * out_y).sqrt().max(1e-6);
+    let (x, y) = (out_x / out, out_y / out);
+    let angle = y.atan2(x);
+    let square = OFFSCREEN_ARROW_SIDE * scale;
+    // The square's middle lies behind the tip, the way the arrow points.
+    let behind = (crate::icons::CHEVRON_TIP - 0.5) * square;
+    let middle = [tip[0] - behind * x, tip[1] - behind * y];
+    Quad {
+        additive,
+        spin: angle,
+        ..Quad::image(
+            [
+                middle[0] - square / 2.0,
+                middle[1] - square / 2.0,
+                square,
+                square,
+            ],
+            texture,
+            ink,
+        )
+    }
+}
+
+/// How far the off-screen arrow keeps from a piece of the HUD, in pixels at
+/// a 1080-high layout (`arrow_clear_of`).
+pub const OFFSCREEN_ARROW_GAP: f32 = 8.0;
+
+/// The places on the screen that the HUD's `quads` cover, which the
+/// off-screen arrow treats as part of the screen's edge
+/// (`arrow_clear_of`): the box round each quad that shows (one turned is
+/// boxed with its corners turned too), cut to its clip. Quads that cover
+/// half the layout's width or height or more, such as a tint over the whole
+/// screen, are left out, since they are not pieces of the HUD's edge.
+pub fn hud_edges(quads: &[Quad], frame: (i32, i32)) -> Vec<[f32; 4]> {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    quads
+        .iter()
+        .filter(|quad| quad.color[3] > 0.02 && quad.rect[2] > 0.0 && quad.rect[3] > 0.0)
+        .filter_map(|quad| {
+            let [left, top, w, h] = quad.rect;
+            let [mut left, mut top, mut right, mut bottom] = if quad.spin == 0.0 {
+                [left, top, left + w, top + h]
+            } else {
+                let middle = [left + w / 2.0, top + h / 2.0];
+                let half = (w * w + h * h).sqrt() / 2.0;
+                [
+                    middle[0] - half,
+                    middle[1] - half,
+                    middle[0] + half,
+                    middle[1] + half,
+                ]
+            };
+            if let Some([cx, cy, cw, ch]) = quad.clip {
+                left = left.max(cx);
+                top = top.max(cy);
+                right = right.min(cx + cw);
+                bottom = bottom.min(cy + ch);
+            }
+            let (w, h) = (right - left, bottom - top);
+            (w > 0.0 && h > 0.0 && w < width / 2.0 && h < height / 2.0).then_some([left, top, w, h])
+        })
+        .collect()
+}
+
+/// The off-screen arrow `arrow` (`offscreen_arrow`) moved off the HUD's
+/// pieces (`edges`, from `hud_edges`), in a layout `frame` big. A piece of
+/// the HUD counts as part of the screen's edge. The arrow keeps
+/// `OFFSCREEN_ARROW_GAP` from it, the way the arrow keeps its margin from
+/// the screen's own edge. Where its square would touch a piece, the arrow
+/// moves in from the side past the piece, or toward the middle of the
+/// screen past it, whichever is the shorter move, and again for any piece
+/// it then touches. It then points straight out from the middle of the
+/// screen from where it stands.
+pub fn arrow_clear_of(arrow: Quad, edges: &[[f32; 4]], frame: (i32, i32)) -> Quad {
+    let (width, height) = (frame.0 as f32, frame.1 as f32);
+    let gap = OFFSCREEN_ARROW_GAP * height / 1080.0;
+    let [mut left, mut top, side, _] = arrow.rect;
+    let right_side = left + side / 2.0 > width / 2.0;
+    for _ in 0..16 {
+        let touched = edges.iter().copied().find(|&[x, y, w, h]| {
+            left < x + w + gap && left + side > x - gap && top < y + h + gap && top + side > y - gap
+        });
+        let Some([x, y, w, h]) = touched else {
+            break;
+        };
+        // In from the side, past the piece.
+        let across = if right_side {
+            x - gap - side - left
+        } else {
+            x + w + gap - left
+        };
+        // Toward the middle, past the piece.
+        let upper = top + side / 2.0 < height / 2.0;
+        let down = if upper {
+            y + h + gap - top
+        } else {
+            y - gap - side - top
+        };
+        if across.abs() <= down.abs() {
+            left += across;
+        } else {
+            top += down;
+        }
+    }
+    // Where it stands now, it points straight out from the middle of the
+    // screen again, as `offscreen_arrow` turns it.
+    let (out_x, out_y) = (
+        left + side / 2.0 - width / 2.0,
+        top + side / 2.0 - height / 2.0,
+    );
+    Quad {
+        rect: [left, top, side, side],
+        spin: out_y.atan2(out_x),
+        ..arrow
+    }
+}
+
+/// How far out the thin white glow of the enemy reticle's Dot style
+/// reaches past the dot, in pixels at a 1080-high layout
+/// (`styled_reticle`).
+pub const RETICLE_GLOW_REACH: f32 = 2.0;
+
+/// The colour of that glow: white, mostly see-through.
+const RETICLE_GLOW: [f32; 4] = [1.0, 1.0, 1.0, 0.45];
+
+/// How much wider the Dot style's ring grows at the height of its pulse,
+/// as a share of the dot's edge (`TargetReticle::pulse`): its hole then lies
+/// well clear of the dot, a ripple going out.
+pub const PULSE_SWELL: f32 = 1.2;
+
+/// How much of its opacity the ring loses at the height of its pulse.
+const PULSE_FADE: f32 = 0.35;
+
+/// The reticle round a hostile target in the style `reticle.style` asks for
+/// (`vm::ReticleStyle`), in a layout `frame` (width, height) big. `pixel` is
+/// one of the display's physical pixels in layout pixels, and `tint` the
+/// interface colour.
+///
+/// - Vanilla is the games' combat reticle alone (`interaction_reticle`).
+/// - Glow has no reticle: the game paints a red glow round the enemy's
+///   outline in its place (`game::target_glow`) and gives no reticle.
+///   One given anyway is drawn as Vanilla.
+/// - Dot, from `smooth` (the disc and ring textures, `icons::DISC` and
+///   `icons::RING`), is a smooth dot of `DOT_RADIUS` in the interface colour
+///   with a dark edge and a thin white ring round it. Without them it falls
+///   back to the crosshair's stepped one:
+/// - Dot is the crosshair's dot (`dot_at`: `DOT_RADIUS`, the interface
+///   colour, its dark edge) centred on `reticle.at`, which the game puts on
+///   the target's chest. A thin white ring `RETICLE_GLOW_REACH` wide lies
+///   round the dot's dark edge. Nothing is drawn round the enemy itself.
+pub fn styled_reticle(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    (texture, additive): (TextureId, bool),
+    smooth: Option<(TextureId, TextureId)>,
+    pixel: f32,
+    tint: [f32; 3],
+) -> Vec<Quad> {
+    // The Dot on a target that is not an enemy is white; on an enemy looked
+    // at without the lock it is in the HUD's enemy red, as the target glow
+    // is; the lock's keeps the interface colour.
+    let tint = if reticle.style != ReticleStyle::Dot || reticle.locked {
+        tint
+    } else if reticle.friendly {
+        [1.0; 3]
+    } else {
+        HOSTILE
+    };
+    let shown = 1.0 - reticle.faded.clamp(0.0, 1.0);
+    let mut quads = styled_quads(frame, reticle, (texture, additive), smooth, pixel, tint);
+    // Faded in or out (`TargetReticle::faded`): its opacity, and the light
+    // it adds for an added texture.
+    if shown < 1.0 {
+        for quad in &mut quads {
+            quad.color[3] *= shown;
+            if quad.additive {
+                for channel in &mut quad.color[..3] {
+                    *channel *= shown;
+                }
+            }
+        }
+    }
+    quads
+}
+
+/// The quads of `styled_reticle`, drawn in full.
+fn styled_quads(
+    frame: (i32, i32),
+    reticle: TargetReticle,
+    (texture, additive): (TextureId, bool),
+    smooth: Option<(TextureId, TextureId)>,
+    pixel: f32,
+    tint: [f32; 3],
+) -> Vec<Quad> {
+    let height = frame.1 as f32;
+    let scale = height / 1080.0;
+    match reticle.style {
+        // The game draws the Glow style as a glow round the enemy instead
+        // (`game::target_glow`), so this only meets it by mistake.
+        ReticleStyle::Vanilla | ReticleStyle::Glow => {
+            vec![interaction_reticle(frame, reticle, texture, additive)]
+        }
+        ReticleStyle::Dot => {
+            let middle = [reticle.at[0] * frame.0 as f32, reticle.at[1] * height];
+            // Drawn from the smooth disc and ring (`icons::DISC`, `icons::RING`):
+            // the ring, the dark edge, then the dot, each a square round the
+            // middle, with soft edges at any size.
+            if let Some((disc, ring_texture)) = smooth {
+                let core = DOT_RADIUS * scale;
+                let edge = (DOT_RADIUS + 1.0) * scale;
+                // Just after the lock goes to another enemy the ring swells out
+                // and eases back in (`TargetReticle::pulse`), its hole with it,
+                // fading a little as it goes out.
+                let pulse = reticle.pulse.clamp(0.0, 1.0);
+                let outer = edge * (1.0 + PULSE_SWELL * pulse) + RETICLE_GLOW_REACH * scale;
+                let mut glow = RETICLE_GLOW;
+                glow[3] *= 1.0 - PULSE_FADE * pulse;
+                let square = |radius: f32, texture, color| {
+                    Quad::image(
+                        [
+                            middle[0] - radius,
+                            middle[1] - radius,
+                            radius * 2.0,
+                            radius * 2.0,
+                        ],
+                        texture,
+                        color,
+                    )
+                };
+                return vec![
+                    square(outer, ring_texture, glow),
+                    square(edge, disc, RETICLE_EDGE),
+                    square(core, disc, tinted(tint)),
+                ];
+            }
+            let whole = |layout: f32| (layout * scale / pixel).round().max(1.0);
+            // The dot's outer edge (`dot_at`), and the glow's ring round it.
+            let edge = whole(DOT_RADIUS) + whole(1.0);
+            let mut quads = ring(
+                middle,
+                (edge, edge + whole(RETICLE_GLOW_REACH)),
+                pixel,
+                RETICLE_GLOW,
+            );
+            quads.extend(dot_at(middle, height, DOT_RADIUS, pixel, tint));
+            quads
+        }
+    }
+}
+
+/// A ring around `middle` in `color`, from `inner` to `outer` physical
+/// pixels out (whole numbers). `pixel` is one physical pixel in layout
+/// pixels. It is built from rows one physical pixel high, as `disc` builds
+/// a circle. A row that crosses the hole is two pieces, one each side of
+/// it, so the ring covers nothing inside `inner`.
+fn ring(middle: [f32; 2], (inner, outer): (f32, f32), pixel: f32, color: [f32; 4]) -> Vec<Quad> {
+    let half_of = |radius: f32, y: f32| (radius * radius - y * y).max(0.0).sqrt().round();
+    (0..(2.0 * outer) as usize)
+        .flat_map(|row| {
+            let y = row as f32 + 0.5 - outer;
+            let top = middle[1] + (y - 0.5) * pixel;
+            let out = half_of(outer, y);
+            let hole = if y.abs() < inner {
+                half_of(inner, y)
+            } else {
+                0.0
+            };
+            let piece = |from: f32, to: f32| {
+                Quad::solid(
+                    [middle[0] + from * pixel, top, (to - from) * pixel, pixel],
+                    color,
+                )
+            };
+            if hole <= 0.0 {
+                vec![piece(-out, out)]
+            } else {
+                vec![piece(-out, -hole), piece(hole, out)]
+            }
+        })
+        .filter(|quad| quad.rect[2] > 0.0)
+        .collect()
 }
 
 /// A filled circle around `middle` in `color`, `radius` physical pixels in
@@ -1225,8 +1913,14 @@ pub fn minimap(
     })
 }
 
-/// How the target block shows `tag`, when it is one of the block's.
-fn target_state(tag: &str, target: Option<&TargetView>) -> Option<ControlState> {
+/// How the target block shows `tag`, when it is one of the block's. `pad`
+/// is true while the player plays with a gamepad.
+fn target_state(
+    tag: &str,
+    target: Option<&TargetView>,
+    classic: bool,
+    pad: bool,
+) -> Option<ControlState> {
     if !in_block(tag) && !tag.starts_with("LBL_ACTIONDESC") {
         return None;
     }
@@ -1234,9 +1928,19 @@ fn target_state(tag: &str, target: Option<&TargetView>) -> Option<ControlState> 
     if tag.starts_with("BTN_TARGETUP") || tag.starts_with("BTN_TARGETDOWN") {
         return Some(hidden());
     }
+    // In Classic KOTOR mode, there is no stray floating action-description bar
+    // above the bottom-left utility bar (action names appear in the floating
+    // target block's nameplate on hover instead).
+    if classic && (tag == "LBL_ACTIONDESC" || tag == "LBL_ACTIONDESCBG") {
+        return Some(hidden());
+    }
     let Some(target) = target else {
         return Some(hidden());
     };
+    // A column is highlighted while the pointer is over it, as in KOTOR.
+    // With a mouse no column stays highlighted. A gamepad player chooses a
+    // column with the pad, so the chosen column stays highlighted.
+    let chosen = |n: usize| (pad || !classic) && n == target.selected;
     // A revive under way: its bar in the vitality's, "Reviving" beneath.
     let words = match target.progress {
         Some(_) => Some(crate::strings::bytes(crate::strings::REVIVING)),
@@ -1282,20 +1986,33 @@ fn target_state(tag: &str, target: Option<&TargetView>) -> Option<ControlState> 
         },
         "LBL_ACTIONDESCBG" if words.is_none() => hidden(),
         _ => {
+            // In the Classic mode a hostile always has three columns. An
+            // empty one has no icon, and its frame is drawn at half opacity,
+            // as K1 draws it. Keep the HUD skin's recoloured palette so the
+            // target capsules match the rest of K1's HUD instead of clashing
+            // in raw un-recoloured royal blue.
+            let action = |n: usize| target.actions.get(n).filter(|_| !target.busy);
             if let Some(n) = slot("BTN_TARGET") {
-                if n < target.actions.len() && !target.busy {
-                    ControlState {
-                        selected: n == target.selected,
+                match action(n) {
+                    Some(action) => ControlState {
+                        selected: chosen(n),
+                        look: Look {
+                            faded: action.icon.is_empty(),
+                            ..Look::default()
+                        },
                         ..ControlState::default()
-                    }
-                } else {
-                    hidden()
+                    },
+                    None => hidden(),
                 }
             } else if let Some(n) = slot("LBL_TARGET") {
-                match target.actions.get(n).filter(|_| !target.busy) {
+                match action(n).filter(|action| !action.icon.is_empty()) {
                     Some(action) => ControlState {
                         fill: Some(action.icon.clone()),
-                        text: Some(Vec::new()),
+                        text: Some(
+                            action
+                                .count
+                                .map_or_else(Vec::new, |count| count.to_string().into_bytes()),
+                        ),
                         ..ControlState::default()
                     },
                     None => hidden(),
@@ -1321,6 +2038,20 @@ fn companion(tag: &str) -> Option<(usize, &'static str)> {
         let place = tag.strip_prefix(prefix)?.parse::<usize>().ok()?;
         (2..=3).contains(&place).then_some((place - 1, *prefix))
     })
+}
+
+/// Whether `point` (layout pixels of `gui`, placed by `place`) is on the
+/// active party leader's own portrait (`BTN_CHAR1`, `LBL_CHAR1`, or
+/// `LBL_LEVELUP1`). In KOTOR clicking your own portrait opens the Character
+/// screen (where Level Up is also accessed).
+pub fn leader_portrait_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
+    !vm.party.is_empty()
+        && ["BTN_CHAR1", "LBL_CHAR1", "LBL_LEVELUP1"]
+            .iter()
+            .any(|tag| {
+                gui.find(tag)
+                    .is_some_and(|control| within(rect_of(control), point))
+            })
 }
 
 /// The companion (its body, `MemberView::id`) whose portrait is at
@@ -1384,10 +2115,232 @@ pub fn solo_beside_portrait(gui: &mut Gui) {
 /// Whether `point` (layout pixels of `gui`, placed by `place`) is on the
 /// solo mode button, which shows only while the party is in solo mode.
 pub fn solo_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
-    vm.hud.as_ref().is_some_and(|hud| hud.solo)
+    vm.hud.as_ref().is_some_and(|hud| hud.solo || classic(vm))
         && gui
             .find(SOLO)
             .is_some_and(|control| within(rect_of(control), point))
+}
+
+/// Which top-right quick-menu button (`MENU_BUTTONS`) `point` lies on,
+/// returning the screen name from [`crate::screens::tabs::TABS`]. Returns
+/// `None` when "Hide Quick Menu Buttons" is enabled.
+pub fn menu_button_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<&'static str> {
+    if crate::feedback::on(&vm.settings, crate::feedback::HIDE_MENU_BUTTONS) {
+        return None;
+    }
+    crate::screens::tabs::TABS
+        .iter()
+        .find_map(|&(tag, _, screen)| {
+            gui.find(tag)
+                .is_some_and(|control| within(rect_of(control), point))
+                .then_some(screen)
+        })
+}
+
+/// Which non-hostile target action button (`BTN_TARGET0..2`) `point` lies on
+/// (for doors, containers, Security, NPCs, mines, and revives). Returns
+/// `None` when there is no target, the target is busy, or the target is
+/// hostile (hostile combat columns go through the combat mod's `on_press`).
+pub fn target_action_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<usize> {
+    let target = vm.target.as_ref()?;
+    if target.busy || target.classic_columns || (target.hostile && !classic(vm)) {
+        return None;
+    }
+    (0..target.actions.len()).find(|&n| {
+        gui.find(&format!("BTN_TARGET{n}"))
+            .is_some_and(|control| within(rect_of(control), point))
+    })
+}
+
+/// Which built-in classic KOTOR HUD button (`TB_PAUSE`, `TB_STEALTH`, or
+/// `BTN_SWAPWEAPONS`) `point` lies on while a switchable combat mode is
+/// active (`classic`). Used as a fallback when a layout patch does not
+/// declare its own `on_press` binding for the control.
+pub fn classic_button_at(
+    gui: &Gui,
+    vm: &ViewModel,
+    point: [f32; 2],
+) -> Option<crate::bus::HudAction> {
+    if !classic(vm) {
+        return None;
+    }
+    let hit = |tag: &str| {
+        gui.find(tag)
+            .is_some_and(|control| within(rect_of(control), point))
+    };
+    if hit("TB_PAUSE") {
+        Some(crate::bus::HudAction::Pause)
+    } else if hit("TB_STEALTH")
+        && vm
+            .hud
+            .as_ref()
+            .is_some_and(|hud| hud.stealth || hud.can_stealth)
+    {
+        Some(crate::bus::HudAction::Stealth)
+    } else if hit(SWAP) {
+        Some(crate::bus::HudAction::SwapWeapons)
+    } else {
+        None
+    }
+}
+
+/// Whether `control` is an interactive HUD button/toggle that should show
+/// KOTOR's hover highlight when the free pointer rests over it.
+fn is_interactive_hud_control(control: &Control) -> bool {
+    let tag = control.tag.as_str();
+    if control.own.on_press.is_some()
+        || control.own.on_right_click.is_some()
+        || control.own.on_wheel_up.is_some()
+        || control.own.on_wheel_down.is_some()
+    {
+        return true;
+    }
+    matches!(
+        tag,
+        "BTN_EQU"
+            | "BTN_INV"
+            | "BTN_CHAR"
+            | "BTN_ABI"
+            | "BTN_MSG"
+            | "BTN_JOU"
+            | "BTN_MAP"
+            | "BTN_OPT"
+            | "TB_PAUSE"
+            | "TB_SOLO"
+            | "TB_STEALTH"
+            | "BTN_SWAPWEAPONS"
+            | "BTN_CLEARALL"
+            | "BTN_CLEARONE"
+            | "BTN_CHAR1"
+            | "LBL_CHAR1"
+            | "LBL_LEVELUP1"
+            | "BTN_CHAR2"
+            | "BTN_CHAR3"
+            | "LBL_MAPBORDER"
+    ) || tag.starts_with("BTN_ACTION")
+        || tag.starts_with("BTN_TARGET")
+        || tag.starts_with("LBL_QUEUE")
+}
+
+/// Tag of the topmost visible, enabled interactive HUD control under `point`
+/// (in `gui`'s layout frame pixels), for hover highlighting.
+pub fn hover_tag_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> Option<String> {
+    let local = [
+        point[0] - gui.extent.left as f32,
+        point[1] - gui.extent.top as f32,
+    ];
+    let (frame_w, frame_h) = gui.frame();
+    if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
+        return None;
+    }
+    fn walk(
+        controls: &[Control],
+        vm: &ViewModel,
+        local: [f32; 2],
+        target_block_only: bool,
+    ) -> Option<String> {
+        for control in controls.iter().rev() {
+            let mut st = state(control, vm);
+            vm.bus.apply_bindings(control, &mut st);
+            if st.hidden {
+                continue;
+            }
+            if let Some(hit) = walk(&control.children, vm, local, target_block_only) {
+                return Some(hit);
+            }
+            if target_block_only != in_block(&control.tag) {
+                continue;
+            }
+            if st.disabled || st.look.greyed || !is_interactive_hud_control(control) {
+                continue;
+            }
+            if within(rect_of(control), local) {
+                return Some(control.tag.clone());
+            }
+        }
+        None
+    }
+    // The floating target block renders on top of corner HUD panels (such as
+    // the minimap), so check its interactive controls before background HUD.
+    walk(&gui.controls, vm, local, true).or_else(|| walk(&gui.controls, vm, local, false))
+}
+
+/// Whether `point` (in `gui`'s layout frame pixels) falls inside any visible,
+/// non-pass-through HUD control (panels, labels, health bars, buttons), so
+/// clicks on non-interactive HUD chrome like `LBL_NAME` or `PB_HEALTH` never
+/// leak through to the 3D world (`CClientExoAppInternal::HandleMouseClickInWorld`).
+pub fn any_blocking_at(gui: &Gui, vm: &ViewModel, point: [f32; 2]) -> bool {
+    let local = [
+        point[0] - gui.extent.left as f32,
+        point[1] - gui.extent.top as f32,
+    ];
+    let (frame_w, frame_h) = gui.frame();
+    if point[0] < 0.0 || point[1] < 0.0 || point[0] > frame_w as f32 || point[1] > frame_h as f32 {
+        return false;
+    }
+    let max_w = frame_w as f32 * 0.75;
+    let max_h = frame_h as f32 * 0.75;
+    fn walk(controls: &[Control], vm: &ViewModel, local: [f32; 2], max_w: f32, max_h: f32) -> bool {
+        for control in controls.iter().rev() {
+            let mut st = state(control, vm);
+            vm.bus.apply_bindings(control, &mut st);
+            if st.hidden {
+                continue;
+            }
+            if walk(&control.children, vm, local, max_w, max_h) {
+                return true;
+            }
+            // The reticles, the edge arrow and the arrow area are plain
+            // labels in KOTOR, and a label never takes the pointer. A click
+            // on a reticle reaches the creature under it.
+            let tag = control.tag.as_str();
+            if tag == "LBL_RTWP_RETICLE"
+                || tag == "LBL_RTWP_TARGET_RETICLE"
+                || tag == "LBL_ARROW_MARGIN"
+                || tag == "LBL_ARROW"
+                || tag == "LBL_MOUSESCROLL"
+            {
+                continue;
+            }
+            let rect = rect_of(control);
+            if rect[2] <= 0.0 || rect[3] <= 0.0 || (rect[2] > max_w && rect[3] > max_h) {
+                continue;
+            }
+            if within(rect, local) {
+                return true;
+            }
+        }
+        false
+    }
+    walk(&gui.controls, vm, local, max_w, max_h)
+}
+
+/// Centre point (in `gui`'s layout frame pixels) of the visible HUD control
+/// matching `tag` (case-insensitive), for scripted cursor placement (`ui cursor
+/// hud TAG`).
+pub fn control_centre(gui: &Gui, vm: &ViewModel, tag: &str) -> Option<[f32; 2]> {
+    fn walk(controls: &[Control], vm: &ViewModel, tag: &str) -> Option<[f32; 2]> {
+        for control in controls {
+            let mut st = state(control, vm);
+            vm.bus.apply_bindings(control, &mut st);
+            if st.hidden {
+                continue;
+            }
+            if control.tag.eq_ignore_ascii_case(tag) {
+                let [left, top, width, height] = rect_of(control);
+                return Some([left + width * 0.5, top + height * 0.5]);
+            }
+            if let Some(found) = walk(&control.children, vm, tag) {
+                return Some(found);
+            }
+        }
+        None
+    }
+    let local = walk(&gui.controls, vm, tag)?;
+    Some([
+        local[0] + gui.extent.left as f32,
+        local[1] + gui.extent.top as f32,
+    ])
 }
 
 /// KOTOR 2's weapon swap button. The HUD hides it, and the feat slot
@@ -1802,6 +2755,21 @@ pub fn action_keys(gui: &Gui, vm: &ViewModel, painter: &mut Painter, out: &mut D
     let Some(hud) = vm.hud.as_ref() else {
         return;
     };
+    if classic(vm) {
+        if hud.classic_bar.is_empty() {
+            return;
+        }
+        let frames = hud
+            .classic_bar
+            .iter()
+            .enumerate()
+            .filter_map(|(nth, slot)| {
+                let button = gui.find(&format!("BTN_ACTION{nth}"))?;
+                Some((slot, rect_of(button)))
+            });
+        slot_marks(frames, painter, out);
+        return;
+    }
     let slots = (hud.bar.iter().enumerate()).map(|(nth, slot)| (nth.to_string(), slot));
     let extra =
         (EXTRA.iter().zip(hud.extra())).filter_map(|(tag, slot)| Some((tag.to_string(), slot?)));
@@ -2203,10 +3171,34 @@ pub(crate) fn label(
     Some(rect)
 }
 
+/// Whether the HUD provider's view has words up in the top banner, such as
+/// the reason that the Classic mode gives for a pause. The provider says so
+/// with its own `banner` key.
+fn mode_banner(vm: &ViewModel) -> bool {
+    (vm.bus.hud_mod_value("banner")).is_some_and(crate::bus::BusValue::as_bool)
+}
+
+/// Whether KOTOR's combat message at the top middle shows the line of a
+/// break or a ready check (`ViewModel::calls`), rather than a mod's banner.
+///
+/// KOTOR's pause panel has one label, and the game sets its words to the
+/// reason for the pause. The top of the screen therefore shows one line at
+/// a time. A mod's banner that says why the game paused replaces the plain
+/// "Paused" of a game with one player. A line about the other players
+/// replaces a mod's banner, because it says who paused the game and whom the
+/// game waits for. A mod's banner replaces the "Paused" line only while the
+/// mod's mode provides KOTOR's HUD (`classic`). In the real-time mode the
+/// "Paused" line always shows.
+pub fn calls_shown(vm: &ViewModel) -> bool {
+    vm.calls.banner.is_some() && !(vm.calls.only_paused && classic(vm) && mode_banner(vm))
+}
+
 /// How the banner layer shows `control`: the line in KOTOR's combat message
-/// (the top middle) on its backing; nothing else.
+/// (the top middle) on its backing; nothing else. A mod's banner can take
+/// the line's place (`calls_shown`).
 pub fn banner(control: &Control, vm: &ViewModel) -> ControlState {
     match (control.tag.as_str(), &vm.calls.banner) {
+        (_, Some(_)) if !calls_shown(vm) => hidden(),
         ("LBL_CMBTMODEMSG", Some(line)) => crate::screens::tab::text(line),
         ("LBL_CMBTMSGBG", Some(_)) => ControlState::default(),
         _ => hidden(),
@@ -2226,6 +3218,8 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     let hud = vm.hud.clone().unwrap_or(HudView::default());
     let tag = control.tag.as_str();
     let hidden = hidden();
+    let classic = classic(vm);
+    let unhidden = unhidden(control, classic);
     let shown = |on: bool| {
         if on {
             ControlState::default()
@@ -2238,8 +3232,48 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
         return if arrow { level_up_mark(on) } else { shown(on) };
     }
     // The icons are drawn by `effects`, the labels only their places.
-    if tag.starts_with(GOOD_ARROW) || tag.starts_with(BAD_ARROW) {
+    if !unhidden && (tag.starts_with(GOOD_ARROW) || tag.starts_with(BAD_ARROW)) {
         return hidden;
+    }
+    // The banner layer draws the line of a break or a ready check in this
+    // label (`banner`). The HUD's own words then stay out of it.
+    if tag == "LBL_CMBTMODEMSG" && calls_shown(vm) {
+        return hidden;
+    }
+    if classic
+        && CLASSIC_COMBAT_QUEUE
+            .iter()
+            .any(|prefix| tag.starts_with(prefix))
+        && !classic_combat_shown(vm)
+    {
+        return hidden;
+    }
+    if classic && !control.own.unhide && CLASSIC_BANNER.iter().any(|prefix| tag.starts_with(prefix))
+    {
+        let bound = control.own.bind_visible.is_some()
+            || control.own.bind_text.is_some()
+            || control.own.bind_strref.is_some();
+        let paused = (vm.bus.get("core.paused")).is_some_and(crate::bus::BusValue::as_bool);
+        if mode_banner(vm) && matches!(tag, "LBL_PAUSED" | "LBL_CMBTMSG") {
+            return hidden;
+        }
+        return shown(bound || paused);
+    }
+    if classic && (tag.starts_with("BTN_TARGETUP") || tag.starts_with("BTN_TARGETDOWN")) {
+        let col = tag
+            .strip_prefix("BTN_TARGETUP")
+            .or_else(|| tag.strip_prefix("BTN_TARGETDOWN"))
+            .and_then(|n| n.parse::<usize>().ok());
+        let show = vm.target.as_ref().is_some_and(|target| {
+            if !target.hostile || target.busy {
+                return false;
+            }
+            match col.and_then(|c| target.actions.get(c)) {
+                Some(action) => action.cycle,
+                None => target.actions.is_empty(),
+            }
+        });
+        return shown(show);
     }
     if let Some(slot) = tag.strip_prefix(DEBILITATED) {
         let place = slot
@@ -2254,13 +3288,16 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     {
         return hidden;
     }
+    let paused = (vm.bus.get("core.paused")).is_some_and(crate::bus::BusValue::as_bool);
     match tag {
         "LBL_MAPBORDER" => return shown(hud.minimap.is_some()),
+        "TB_PAUSE" if classic && paused => return lit(),
         "TB_STEALTH" if hud.stealth => return lit(),
+        "TB_STEALTH" => return shown(classic && hud.can_stealth),
         SOLO if hud.solo => return lit(),
         _ => {}
     }
-    if let Some(shown) = target_state(tag, vm.target.as_ref()) {
+    if let Some(shown) = target_state(tag, vm.target.as_ref(), classic, vm.pad_playing) {
         return shown;
     }
     if let Some((place, prefix)) = companion(tag) {
@@ -2269,7 +3306,7 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     if STATUS.contains(&tag) {
         return shown(hud.lit.contains(&tag));
     }
-    if HIDDEN.iter().any(|prefix| tag.starts_with(prefix)) || tag == SWAP {
+    if !unhidden && (HIDDEN.iter().any(|prefix| tag.starts_with(prefix)) || tag == SWAP) {
         return hidden;
     }
     let slot = |prefix: &str| {
@@ -2279,7 +3316,20 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
     if tag == BAR_FRAME && vm.pad_playing {
         return hidden;
     }
+    if classic && (tag.starts_with("BTN_ACTIONUP") || tag.starts_with("BTN_ACTIONDOWN")) {
+        if !hud.classic_bar.is_empty() {
+            let n = slot("BTN_ACTIONUP").or_else(|| slot("BTN_ACTIONDOWN"));
+            let show = n
+                .and_then(|i| hud.classic_bar.get(i))
+                .is_some_and(|s| s.kinds > 1);
+            return shown(show);
+        }
+        return ControlState::default();
+    }
     if let Some((nth, label)) = extra_of(tag) {
+        if classic {
+            return hidden;
+        }
         return match hud.extra()[nth] {
             Some(BarSlot {
                 icon: Some(icon),
@@ -2299,6 +3349,24 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
         };
     }
     if let Some(slot) = slot("BTN_ACTION") {
+        if classic {
+            // As in KOTOR, an empty slot's frame is drawn faded.
+            return if !hud.classic_bar.is_empty() {
+                match hud.classic_bar.get(slot) {
+                    Some(BarSlot { lit, icon, .. }) => ControlState {
+                        selected: *lit,
+                        look: Look {
+                            dimmed: icon.is_none(),
+                            ..Look::default()
+                        },
+                        ..ControlState::default()
+                    },
+                    None => hidden,
+                }
+            } else {
+                ControlState::default()
+            };
+        }
         return match hud.bar.get(slot) {
             Some(BarSlot { lit, .. }) => ControlState {
                 selected: *lit,
@@ -2308,6 +3376,31 @@ pub fn state(control: &Control, vm: &ViewModel) -> ControlState {
         };
     }
     if let Some(slot) = slot("LBL_ACTION") {
+        if classic {
+            if !hud.classic_bar.is_empty() {
+                return match hud.classic_bar.get(slot) {
+                    Some(BarSlot {
+                        icon: Some(icon),
+                        dim,
+                        ..
+                    }) => ControlState {
+                        fill: Some(icon.clone()),
+                        text: Some(Vec::new()),
+                        look: Look {
+                            dimmed: *dim,
+                            ..Look::default()
+                        },
+                        ..ControlState::default()
+                    },
+                    _ => hidden,
+                };
+            }
+            return if control.own.bind_icon.is_some() {
+                ControlState::default()
+            } else {
+                hidden
+            };
+        }
         return match hud.bar.get(slot) {
             Some(BarSlot {
                 icon: Some(icon),

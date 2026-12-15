@@ -24,7 +24,10 @@ pub mod corpus;
 pub mod safety;
 pub mod story;
 
-pub use safety::{AUTOS, Formats, TSL_AUTOS, auto_slot, autos, backup_on_new_version, write_auto};
+pub use safety::{
+    AUTOS, Formats, TSL_AUTOS, auto_slot, autos, backup_before_mod_strip, backup_on_new_version,
+    write_auto,
+};
 pub use story::{STORY_SCHEMA, Story};
 
 use std::collections::BTreeMap;
@@ -85,6 +88,33 @@ const STORY: &str = "story.json";
 const FRESH: &str = ".new";
 const ASIDE: &str = ".old";
 
+/// One sim-affecting mod recorded in a save's `meta.json` (client-only mods
+/// are excluded, PR 4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedModMeta {
+    pub id: String,
+    pub version: String,
+    #[serde(default)]
+    pub schema_version: u32,
+    pub digest: String,
+}
+
+impl SavedModMeta {
+    pub fn from_record(rec: &sim::SavedModRecord) -> Self {
+        let mut digest = String::with_capacity(64);
+        for b in rec.digest {
+            use std::fmt::Write as _;
+            let _ = write!(&mut digest, "{b:02x}");
+        }
+        Self {
+            id: rec.id.clone(),
+            version: rec.version.clone(),
+            schema_version: rec.schema_version,
+            digest,
+        }
+    }
+}
+
 /// What a save is, beside its world (`meta.json`, its fields by name).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
@@ -118,6 +148,136 @@ pub struct Meta {
     /// False in a save from before the console.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cheats: bool,
+    /// Sim-affecting mods active when this save was written (PR 4.3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<SavedModMeta>,
+    /// The player bookmarked it as a save to keep (`bookmark`). The save
+    /// screens' Select All passes it by. A save written over a bookmarked
+    /// one keeps the bookmark.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bookmarked: bool,
+    /// The portraits of the party members when it was saved, the leader's
+    /// first, as the HUD drew them (`portraits.2da`'s textures). The save
+    /// screens show them under the save's picture. Empty in a save from
+    /// before it, and left out of `meta.json` then.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub party: Vec<String>,
+    /// How long the game had been played when it was saved, in seconds,
+    /// counted from its new game across every save it was loaded from. The
+    /// save screens show it as "Time: 1H 43M". None in a save from before
+    /// it, and in a save of a game loaded from such a save, whose earlier
+    /// time is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub played: Option<u64>,
+    /// Where the save came from, when the save editor imported it from a
+    /// save of the original KOTOR or KOTOR 2. None for every save kjk made,
+    /// and left out of `meta.json` then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Imported>,
+}
+
+/// The record of a save imported from the original games
+/// (`docs/vanilla-save-import-plan.md`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Imported {
+    /// The game the original save is of, `k1` or `tsl`.
+    pub game: String,
+    /// The original save's name, as the original game listed it, and the
+    /// name of its folder.
+    pub save: String,
+    pub folder: String,
+    /// The known mods the original save's game had, as the save's globals
+    /// and modules show them.
+    pub save_mods: Vec<ImportedMod>,
+    /// The known mods kjk's install had when the save was imported, as its
+    /// globals, modules and files show them.
+    pub install_mods: Vec<ImportedMod>,
+    /// When the import ran, in Unix seconds.
+    pub date: u64,
+    /// The release of the save editor that imported it.
+    pub editor: String,
+    /// The file in kjk's `logs` folder that holds the import's full report.
+    /// Empty when the report was not written.
+    pub report: String,
+}
+
+/// A known mod that an import found in the original save's game or in
+/// kjk's install.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportedMod {
+    /// The short name players know the mod by, such as `TSLRCM`.
+    pub name: String,
+    /// The mod's version in words, such as "in version 1.10.0 or later".
+    /// Empty when the evidence does not tell the version.
+    pub version: String,
+    /// What showed the mod, in words, such as "67 of its globals".
+    pub evidence: String,
+}
+
+/// The key the save screens group a save's character by: the number made
+/// for the character (`CharacterDesc::id`), else, for a character made
+/// before it had one, a hash of what was made (its class, sex, portrait,
+/// scores, skill ranks, name and feats). Two characters with the same name
+/// are told apart unless all of these are the same.
+pub fn character_key(made: &CharacterDesc) -> String {
+    if let Some(id) = made.id {
+        return format!("id-{id:016x}");
+    }
+    let made = CharacterDesc {
+        id: None,
+        ..made.clone()
+    };
+    let text = serde_json::to_vec(&made).expect("a character serializes");
+    format!("made-{}", &blake3::hash(&text).to_hex()[..16])
+}
+
+/// Bookmarks save `id` (`on`) or takes its bookmark away. Only its
+/// `meta.json` changes (`change_meta`).
+pub fn bookmark(root: &Path, id: &str, on: bool) -> Result<(), String> {
+    change_meta(root, id, |meta| meta.bookmarked = on)
+}
+
+/// Gives save `id` the name `name`, as the save screens list it. Only its
+/// `meta.json` changes (`change_meta`).
+pub fn rename(root: &Path, id: &str, name: &str) -> Result<(), String> {
+    change_meta(root, id, |meta| meta.name = name.to_string())
+}
+
+/// Writes `bytes` as the screenshot file `file` inside save `id`'s folder
+/// atomically (temp file + rename) under `SAVE_IO`.
+pub fn write_shot(root: &Path, id: &str, file: &str, bytes: &[u8]) -> Result<(), String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = checked(root, id)?;
+    let fresh = folder.join(format!(".{file}.new"));
+    fs_retry(|| std::fs::write(&fresh, bytes)).map_err(failed(&fresh))?;
+    let target = folder.join(file);
+    fs_retry(|| std::fs::rename(&fresh, &target)).map_err(failed(&target))
+}
+
+/// Save `id`'s `meta.json` changed by `change`, written beside it and
+/// renamed over it. Nothing is written when `change` leaves it as it was.
+fn change_meta(root: &Path, id: &str, change: impl FnOnce(&mut Meta)) -> Result<(), String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let folder = checked(root, id)?;
+    let (mut meta, received) =
+        read_meta_received(&folder).map_err(|error| format!("{id}: {error}"))?;
+    let was = meta.clone();
+    change(&mut meta);
+    if meta == was {
+        return Ok(());
+    }
+    let text =
+        serde_json::to_vec_pretty(&meta_file(&meta, received.as_ref())).expect("a meta serializes");
+    let fresh = folder.join(".meta.json.new");
+    fs_retry(|| std::fs::write(&fresh, &text)).map_err(failed(&fresh))?;
+    let target = folder.join(META);
+    fs_retry(|| std::fs::rename(&fresh, &target)).map_err(failed(&target))
 }
 
 /// `meta.json`: the meta, and where it came from if it is a copy
@@ -279,6 +439,48 @@ pub fn read(root: &Path, id: &str) -> Result<(sim::Save, Meta), String> {
         )
     })?;
     Ok((save, meta))
+}
+
+/// Loads save `id` from `root` into `level` under `policy`, enforcing the
+/// mandatory pre-strip backup invariant (PR 4.3):
+/// - Always refuses schema downgrades (`SaveLoadError::DowngradeRefused`).
+/// - Under `SaveLoadPolicy::Strict`, refuses any mod add/remove/schema mismatch.
+/// - Whenever `diff.requires_backup()` is true (removed mods or schema
+///   upgrades), atomically copies `root/<id>` into
+///   `backups/mod-strip-<id>-<YYYYMMDD>-<seq>/` BEFORE stripping or upgrading.
+///   If creating the backup fails (e.g. full disk or unwritable target), the
+///   load is aborted immediately with an error.
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
+pub fn load_for_level(
+    root: &Path,
+    backups: &Path,
+    id: &str,
+    level: &sim::Level,
+    seats: u8,
+    tick: Option<u64>,
+    rules: std::sync::Arc<sim::RuleBook>,
+    policy: sim::SaveLoadPolicy,
+) -> Result<(sim::SimWorld, Meta, Option<PathBuf>), sim::SaveLoadError> {
+    let (save, meta) = read(root, id).map_err(sim::SaveLoadError::Other)?;
+    let diff = save.diff_mods(level);
+    if !diff.downgraded.is_empty() {
+        return Err(sim::SaveLoadError::DowngradeRefused(diff));
+    }
+    if policy == sim::SaveLoadPolicy::Strict && diff.has_mod_changes() {
+        return Err(sim::SaveLoadError::StrictPolicyRefused(diff));
+    }
+    let backup = if diff.requires_backup() {
+        let path = safety::backup_before_mod_strip(root, backups, id).map_err(|err| {
+            sim::SaveLoadError::Other(format!(
+                "aborted save load: mandatory pre-strip backup failed for save {id:?}: {err}"
+            ))
+        })?;
+        Some(path)
+    } else {
+        None
+    };
+    let world = save.world_with_policy(level, seats, tick, rules, policy)?;
+    Ok((world, meta, backup))
 }
 
 /// What a listing found of a save's world, kept while its file and hash
@@ -485,6 +687,51 @@ pub fn write_encoded(
     Ok(id)
 }
 
+/// `world` (a save as `sim::Save::encode` makes it) written as a new save
+/// with the number after the highest, with `meta`, the `story` of it, and
+/// the picture `shot` (a PNG, the save screens' `ui::assets::SHOT_FILE`) if
+/// there is one; its id. It never replaces a save: when a save of that
+/// number appears while it is written, nothing is written and it says so.
+pub fn write_new(
+    root: &Path,
+    world: &[u8],
+    meta: &Meta,
+    story: Option<&Story>,
+    shot: Option<&[u8]>,
+) -> Result<String, String> {
+    let _io = SAVE_IO
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let id = next_id_unlocked(root, "")?;
+    let folder = checked(root, &id)?;
+    let fresh = beside(root, &id, FRESH);
+    let remove = |path: &Path| fs_retry(|| std::fs::remove_dir_all(path)).map_err(failed(path));
+    if fresh.exists() {
+        remove(&fresh)?;
+    }
+    std::fs::create_dir_all(&fresh).map_err(failed(&fresh))?;
+    let filled = fill(&fresh, world, meta, story, None).and_then(|()| match shot {
+        Some(bytes) => {
+            let path = fresh.join(ui::assets::SHOT_FILE);
+            std::fs::write(&path, bytes).map_err(failed(&path))
+        }
+        None => Ok(()),
+    });
+    // A save of this number made meanwhile, by another program, stays.
+    let filled = filled.and_then(|()| {
+        if folder.exists() {
+            Err(format!("save {id} appeared while the new save was written"))
+        } else {
+            fs_retry(|| std::fs::rename(&fresh, &folder)).map_err(failed(&folder))
+        }
+    });
+    if let Err(error) = filled {
+        let _ = remove(&fresh);
+        return Err(error);
+    }
+    Ok(id)
+}
+
 /// The playthrough checkpoint `bytes` written into the saves folder `root`
 /// as save `id`, named and titled by `titles` (the Load screen's name, then
 /// the area's title), saved at `saved` (seconds since 1970). Its module is
@@ -663,6 +910,17 @@ pub(crate) fn write_files_unlocked(
 ) -> Result<(), String> {
     let folder = checked(root, id)?;
     restore_unlocked(root);
+    // A save written over a bookmarked one keeps the bookmark.
+    let kept;
+    let meta = if !meta.bookmarked && read_meta(&folder).is_ok_and(|old| old.bookmarked) {
+        kept = Meta {
+            bookmarked: true,
+            ..meta.clone()
+        };
+        &kept
+    } else {
+        meta
+    };
     let (fresh, aside) = (beside(root, id, FRESH), beside(root, id, ASIDE));
     // Left by a write that stopped (an aside, once its save is in place).
     let remove = |path: &Path| fs_retry(|| std::fs::remove_dir_all(path)).map_err(failed(path));
@@ -904,6 +1162,8 @@ pub fn refusal(snapshot: &sim::Snapshot, seat: sim::Seat, level: &sim::Level) ->
         Some("You cannot save during combat.".into())
     } else if snapshot.paused_by.is_some() {
         Some("You cannot save during a break.".into())
+    } else if snapshot.pending_mode_switch.is_some() {
+        Some("You cannot save while the combat mode is changing.".into())
     } else if snapshot.ready.is_some() {
         Some("You cannot save while the party waits at an exit.".into())
     } else if snapshot.minigame.is_some() {
@@ -931,7 +1191,7 @@ mod probes;
 #[cfg(feature = "probes")]
 pub use corpus::probes as corpus_probes;
 #[cfg(feature = "probes")]
-pub use probes::{refusal_probes, story_probes};
+pub use probes::{bookmark_probes, refusal_probes, story_probes};
 #[cfg(feature = "probes")]
 pub use safety::probes as safety_probes;
 #[cfg(feature = "probes")]

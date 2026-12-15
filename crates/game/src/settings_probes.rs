@@ -10,6 +10,8 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("chord names", chord_names()),
         ("chords read", chords_read()),
         ("reversed mouse", reversed_mouse()),
+        ("lock-on takes its buttons", lock_on_takes_buttons()),
+        ("layout 15 kick and saber style", layout_15()),
         ("bindings refused", refused()),
         ("pad reset", pad_reset()),
         ("feedback defaults", feedback_reset()),
@@ -32,7 +34,42 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("old files get slots 7 to 10", added_slots_file()),
         ("lb layer", lb_layer()),
         ("pad modifier", pad_modifier()),
+        ("automatic low ready times", low_ready_times()),
     ]
+}
+
+/// The "Automatic low ready" option's waits (`Settings::low_ready_after_ms`):
+/// 4 seconds by default, each value of the row as its seconds, `off` as no
+/// wait, and a value that the row does not have as 4 seconds.
+fn low_ready_times() -> Result<String, String> {
+    let key = ui::screens::options::LOW_READY_AUTO;
+    let read = |value: &str| loaded("low-ready", &[(key, value)]).0.low_ready_after_ms();
+    let got = [
+        Settings::defaults().low_ready_after_ms(),
+        read("4"),
+        read("6"),
+        read("8"),
+        read("10"),
+        read("off"),
+        read("12"),
+    ];
+    let wanted = [
+        Some(4000),
+        Some(4000),
+        Some(6000),
+        Some(8000),
+        Some(10_000),
+        None,
+        Some(4000),
+    ];
+    let rows: Vec<&str> = ui::screens::options::LOW_READY_TIMES
+        .iter()
+        .map(|(value, _)| *value)
+        .collect();
+    check(
+        got == wanted && rows == ["4", "6", "8", "10", "off"],
+        format!("unset, 4, 6, 8, 10, off and 12 give {got:?}; the row steps through {rows:?}"),
+    )
 }
 
 /// The settings `file` holds, loaded as a start loads them, and the file as
@@ -225,11 +262,12 @@ fn aim_command() -> Result<String, String> {
             rules: DuelAdvanced,
             blade: matches!(hand, Hand::Lightsaber | Hand::Blade),
             blaster: matches!(hand, Hand::Blaster),
+            off_blaster: false,
             bare: false,
             single_blade: false,
         };
         let sent = player_command(&actions, look, uses, || in_hand);
-        let has = |bits: u8, bit: u8| bits & bit != 0;
+        let has = |bits: u16, bit: u16| bits & bit != 0;
         [
             sent.buttons & sim::buttons::ALT_ATTACK != 0,
             has(sent.holds, sim::holds::AIM),
@@ -590,7 +628,7 @@ fn bar_defaults() -> Result<String, String> {
 /// chord, X, and Security, rebound to LB with RB, gets back its default, LB
 /// with the D-pad's down. Layout 5 put the next feat attack on the D-pad's
 /// up and the third bar slot on LB with X. So Jump, rebound to the D-pad's
-/// up, and Draw or holster weapon, rebound to LB with X, get back their
+/// up, and Low ready or holster weapon, rebound to LB with X, get back their
 /// defaults, A and the D-pad's down. The wheel takes its default, RB.
 /// Nothing ends on two actions, and the file is saved with the layout now
 /// (`KEY_LAYOUT`) and without the removed actions.
@@ -706,10 +744,10 @@ fn added_slots_file() -> Result<String, String> {
 /// The bindings layout 5 leaves to a file of layout 4, each with its saved
 /// chord (empty for none saved) and the chord it has after the load (empty
 /// for none). The first bar slot's old default (RB with A) names no chord
-/// now, and Draw or holster weapon's old default (LB with A) is the first
+/// now, and Low ready or holster weapon's old default (LB with A) is the first
 /// bar slot's now, so both take their new defaults. Stealth, rebound to RB
 /// with the left stick, gets back its default. Next Form, rebound to the
-/// D-pad's down, which is now Draw or holster weapon's default, gets back
+/// D-pad's down, which is now Low ready or holster weapon's default, gets back
 /// its own. Jump, rebound to LB with Y, which is now the fourth bar slot's,
 /// would get back A. Switch party leader was rebound to A, so Jump is left
 /// unbound instead.
@@ -1037,6 +1075,136 @@ fn chords_read() -> Result<String, String> {
     )
 }
 
+/// Files of layout 14. In one, Saber style still on its old default (LB with
+/// the D-pad's right) and Kick unbound both take layout 15's defaults: no
+/// setting left for them, so Saber style shares the orbit's LB with the
+/// D-pad's left and Kick takes LB with its right. In another, a Saber style
+/// the player moved keeps its chord and Kick still takes its default. In a
+/// third, a Kick the player bound keeps its chord.
+fn layout_15() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        let mut read: BTreeMap<String, String> = pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect();
+        relayout(&mut read);
+        read
+    };
+    let old = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+DPadRight"),
+        ("pad.kick", "none"),
+        ("pad.orbit", "LB+DPadLeft"),
+    ]);
+    let moved = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+RB"),
+        ("pad.kick", "none"),
+    ]);
+    let kick = file(&[
+        ("keys.layout", "14"),
+        ("pad.saber_style", "LB+DPadRight"),
+        ("pad.kick", "LB+RB"),
+    ]);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    let defaults = crate::settings::Settings::defaults().pads();
+    check(
+        got(&old, "pad.saber_style").is_none()
+            && got(&old, "pad.kick").is_none()
+            && got(&old, "pad.orbit") == some("LB+DPadLeft")
+            && got(&old, "keys.layout") == some("15")
+            && got(&moved, "pad.saber_style") == some("LB+RB")
+            && got(&moved, "pad.kick").is_none()
+            && got(&kick, "pad.kick") == some("LB+RB")
+            && got(&kick, "pad.saber_style").is_none()
+            && defaults.chord(Action::SaberStyle) == defaults.chord(Action::Orbit)
+            && defaults.chord(Action::Kick).is_some()
+            && defaults.chord(Action::Kick) != defaults.chord(Action::SaberStyle),
+        format!("old {old:?}, moved {moved:?}, kick {kick:?}"),
+    )
+}
+
+/// A file of layout 10 with Lock-On unbound, its buttons still on the old
+/// actions: Lock-On takes the middle mouse button and the right stick's
+/// click, and Swap camera shoulder, Saber style and the orbit take layout
+/// 12's defaults (no setting: the left Ctrl, LB with the D-pad's right and
+/// LB with its left). In a second file, a Swap camera shoulder and a Saber
+/// style the player moved keep their bindings, and a Lock-On the player
+/// bound keeps its button. In a third, of layout 11, a Crouch the player
+/// put on the left Ctrl keeps it, Swap camera shoulder takes Caps Lock and
+/// Crouch (toggle) takes C. In a fourth, of layout 12 (Swap camera shoulder
+/// saved on the left Ctrl, Crouch on C), all three move to layout 13's
+/// defaults: no setting left for them. In a fifth, of layout 12, with Use
+/// moved to Caps Lock, the shoulder is left unbound and Use keeps it.
+fn lock_on_takes_buttons() -> Result<String, String> {
+    let file = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    };
+    let mut old = file(&[
+        ("keys.layout", "10"),
+        ("key.lock_on", "none"),
+        ("key.swap_shoulder", "MouseMiddle"),
+        ("pad.lock_on", "none"),
+        ("pad.saber_style", "RightThumb"),
+        ("pad.orbit", "RightThumb"),
+    ]);
+    relayout(&mut old);
+    let mut moved = file(&[
+        ("keys.layout", "10"),
+        ("key.lock_on", "KeyQ"),
+        ("key.swap_shoulder", "MouseMiddle"),
+        ("pad.lock_on", "none"),
+        ("pad.saber_style", "LB+North"),
+        ("pad.orbit", "RightThumb"),
+    ]);
+    relayout(&mut moved);
+    let mut ctrl = file(&[
+        ("keys.layout", "11"),
+        ("key.crouch", "ControlLeft"),
+        ("key.swap_shoulder", "none"),
+    ]);
+    relayout(&mut ctrl);
+    let mut twelve = file(&[
+        ("keys.layout", "12"),
+        ("key.crouch", "KeyC"),
+        ("key.swap_shoulder", "ControlLeft"),
+    ]);
+    relayout(&mut twelve);
+    let mut caps = file(&[
+        ("keys.layout", "12"),
+        ("key.use", "CapsLock"),
+        ("key.swap_shoulder", "ControlLeft"),
+    ]);
+    relayout(&mut caps);
+    let got = |read: &BTreeMap<String, String>, key: &str| read.get(key).cloned();
+    let some = |value: &str| Some(value.to_string());
+    check(
+        got(&old, "key.lock_on") == some("MouseMiddle")
+            && got(&old, "key.swap_shoulder").is_none()
+            && got(&old, "pad.lock_on") == some("RightThumb")
+            && got(&old, "pad.saber_style").is_none()
+            && got(&old, "pad.orbit").is_none()
+            && got(&moved, "key.lock_on") == some("KeyQ")
+            && got(&moved, "key.swap_shoulder") == some("MouseMiddle")
+            && got(&moved, "pad.lock_on") == some("RightThumb")
+            && got(&moved, "pad.saber_style") == some("LB+North")
+            && got(&moved, "pad.orbit").is_none()
+            && got(&ctrl, "key.crouch") == some("ControlLeft")
+            && got(&ctrl, "key.swap_shoulder").is_none()
+            && got(&ctrl, "key.crouch_toggle").is_none()
+            && ["key.crouch", "key.swap_shoulder", "key.crouch_toggle"]
+                .iter()
+                .all(|key| got(&twelve, key).is_none())
+            && got(&caps, "key.use") == some("CapsLock")
+            && got(&caps, "key.swap_shoulder") == some(UNBOUND),
+        format!("old {old:?}; moved {moved:?}; ctrl {ctrl:?}; twelve {twelve:?}; caps {caps:?}"),
+    )
+}
+
 /// A file from before the attacks were bindings, its mouse reversed: the
 /// right button attacks, the left is the other mode and blocks, the old
 /// switch gone.
@@ -1296,6 +1464,7 @@ fn shared_button() -> Result<String, String> {
         rules,
         blade,
         blaster: !blade && !bare,
+        off_blaster: false,
         bare,
         single_blade: false,
     };
@@ -1377,6 +1546,7 @@ fn next_feat_style() -> Result<String, String> {
             rules: sim::combat::saber::SaberRules::Ja,
             blade: single_blade,
             blaster: false,
+            off_blaster: false,
             bare: false,
             single_blade,
         };

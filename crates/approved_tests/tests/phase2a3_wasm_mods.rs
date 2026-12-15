@@ -184,8 +184,9 @@ fn outputs(host: &Host, bytes: &[u8]) -> String {
 /// (proposed 2026-12-05, awaiting approval)
 #[test]
 fn sith_bleed_module_matches_the_native_hook() {
-    const OUTPUTS: &str = "47997181df28797bee8d70f8f0f2f745f07ec69848ff76ff6381f16a664cfc69";
-    const BINARY: &str = "e9f086419e25924f885f06e5aa928cf6ac2aa0aebc5805a6e6f3d456eaef45b8";
+    approved_tests::init_stage_plugins();
+    const OUTPUTS: &str = "36d247d06fa9d9811759cc2b2cb8550a163997696bc75d670531da867500bd43";
+    const BINARY: &str = "a507861ca71ebd6b3a1aef10cf89fa9f3d0f0336faefacefcfa19d7ec082c677";
     let Some(bytes) = sith_bleed_bytes() else {
         return;
     };
@@ -243,7 +244,7 @@ fn doubler_level(folder: &Path, bytes: &[u8]) -> Level {
         session::mod_hooks::hooks_of(&rules::RuleBook::defaults(), &mods, &|_, _| None, [7; 32])
             .expect("the module loads");
     assert_eq!(loaded.wasm_count(), 1);
-    Level::arena().with_mods(Some(Arc::new(loaded) as Arc<dyn ModHooks>))
+    approved_tests::arena().with_mods(Some(Arc::new(loaded) as Arc<dyn ModHooks>))
 }
 
 /// The key every hook of the doubler's mod has: priority 0 from
@@ -372,6 +373,7 @@ fn stepped(world: &mut SimWorld, start: &Snapshot, ticks: u64) -> Snapshot {
 /// time on two threads. (proposed 2026-12-06, awaiting approval)
 #[test]
 fn profile_status_hook_runs_in_steps() {
+    approved_tests::init_stage_plugins();
     let Some(bytes) = doubler_bytes() else {
         return;
     };
@@ -382,12 +384,12 @@ fn profile_status_hook_runs_in_steps() {
     assert_eq!(world.hooks().status.keys().collect::<Vec<_>>(), [KEY]);
     let start = with_effects(world.snapshot());
     world.restore_from(&start, &level).expect("the same arena");
-    let mut native = SimWorld::from_snapshot(&start, Level::arena()).expect("the arena");
+    let mut native = SimWorld::from_snapshot(&start, approved_tests::arena()).expect("the arena");
     native.set_hooks(Hooks {
         status: listed(Box::new(NativeTick) as Box<dyn StatusEffect>),
         ..Hooks::default()
     });
-    let mut bare = SimWorld::from_snapshot(&start, Level::arena()).expect("the arena");
+    let mut bare = SimWorld::from_snapshot(&start, approved_tests::arena()).expect("the arena");
     const TICKS: u64 = 125;
     let second = {
         let (start, level) = (start.clone(), level.clone());
@@ -441,6 +443,8 @@ fn casts() -> Vec<Cast> {
         at: [0.0; 3],
         caught: caught.iter().map(|id| ObjectId(*id)).collect(),
         rolled: Vec::new(),
+        area_effect: None,
+        from_item: false,
     };
     vec![cast(282, 1, 2, &[3, 4]), cast(9, 5, 6, &[6])]
 }
@@ -515,6 +519,7 @@ fn view() -> AiView {
 /// (proposed 2026-12-06, awaiting approval)
 #[test]
 fn profile_power_tactic_and_move_hooks_run() {
+    approved_tests::init_stage_plugins();
     let Some(bytes) = doubler_bytes() else {
         return;
     };
@@ -543,16 +548,19 @@ fn profile_power_tactic_and_move_hooks_run() {
     assert_eq!(bid.map(|bid| (bid.row, bid.score_permille)), Some((9, 900)));
 
     let native = listed(Box::new(native_move) as Box<dyn SaberMove>);
+    let no_unlocks = sim::combat::saber::styles::StyleUnlocks::new();
     let sites = [
         MoveSite {
             hooks: &hooks.saber_move,
             styles: &[],
+            unlocks: &no_unlocks,
             input_ranges: &[],
             components: None,
         },
         MoveSite {
             hooks: &native,
             styles: &[],
+            unlocks: &no_unlocks,
             input_ranges: &[],
             components: None,
         },

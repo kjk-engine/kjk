@@ -67,6 +67,14 @@ impl SimRng {
         low + (high - low) * self.unit()
     }
 
+    /// The immutable sequence selector derived from the world's initial seed.
+    /// Never changes as numbers are drawn, making it a stable per-world seed
+    /// for isolated mod RNG streams (`ModKvStore`).
+    #[inline]
+    pub fn stream_seed(&self) -> u64 {
+        self.stream
+    }
+
     #[inline]
     pub fn encode(&self, out: &mut Writer) {
         out.u64(self.state);

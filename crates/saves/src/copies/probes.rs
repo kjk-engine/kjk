@@ -98,6 +98,7 @@ fn run(root: &Path) -> Result<Checks, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let world_of = |root: &Path, id: &str| {
         std::fs::read(root.join(id).join(crate::WORLD)).map_err(|error| error.to_string())

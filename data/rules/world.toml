@@ -362,9 +362,31 @@ type = "f32"
 value = 0.05
 unit = "×"
 range = [0.0, 1.0]
-summary = "Each point of the caster's Charisma modifier lowers a Force cost multiplier above 1 by {world.force_costs.charisma_ease:bare}."
+summary = "In KOTOR 2, each point of the caster's Charisma modifier lowers a Force cost multiplier above 1 by {world.force_costs.charisma_ease:bare}."
 source = "TSL's executable"
 see = "sim::module::ForceRules::cost"
+applies = ["kind:force"]
+
+[force_costs.charisma_ease_k1]
+name = "KOTOR 1 Charisma Discount"
+type = "f32"
+value = 0.0
+unit = "×"
+range = [0.0, 1.0]
+summary = "In KOTOR 1, each point of the caster's Charisma modifier lowers a Force cost multiplier above 1 by {world.force_costs.charisma_ease_k1:bare}."
+source = "K1's executable (`CSWSpell::GetAdjustedForcePoints`)"
+see = "sim::module::ForceRules::cost_with_rules"
+applies = ["kind:force"]
+
+[force_costs.least_k1]
+name = "KOTOR 1 Minimum Force Cost"
+type = "i32"
+value = 0
+unit = "FP"
+range = [0, 100]
+summary = "In KOTOR 1, an adjusted Force power cost is at least {world.force_costs.least_k1:bare} Force points."
+source = "K1's executable (`CSWSpell::GetAdjustedForcePoints`)"
+see = "sim::module::ForceRules::cost_with_rules"
 applies = ["kind:force"]
 
 [force_costs.rating_divisor]

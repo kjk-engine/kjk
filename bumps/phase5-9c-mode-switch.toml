@@ -1,0 +1,13 @@
+# Phase C of the Classic KOTOR combat mode rework: one atomic mode switch
+# transaction (`modes::transition`), pending switch during blocking states,
+# mode counter (`Snapshot::mode_epoch`), per-mod goal ownership and facing goal
+# snapshots, pending grapple finishers, Acting clip origin for end-of-conversation
+# pose preservation (finding N1), command button stripping, and sim capability
+# stage gates.
+sim = "mode switches run as one atomic transaction (`modes::transition`) across running and paused steps; switches requested during world-holding conversations, leader Pazaak/minigames, or area transitions wait in `pending_mode_switch`; grapples marked to die finish via `Fighter::finisher` in `HitHurt`; `end_combat_moves` preserves scripted poses, death poses, and non-combat skill clips across switches and conversation ends; command buttons and sim stages (`PreStances`, `PreFeatStyles`, `InputReadyGrenades`, `PreForce`, `WorldCovert` mines, `Action::Cast`) respect active sim capabilities"
+
+[formats]
+snapshot = "head carries the mode switch counter (`Snapshot::mode_epoch`) and pending switch (`Snapshot::pending_mode_switch`); tail carries `ModFacingGoals` (`Snapshot::mod_facing_goals`) and `NavGoalEntry::owner_mod`; each `Fighter` carries a pending grapple finisher (`Fighter::finisher`) and each `Acting` clip carries its origin (`Acting::origin`)."
+
+[migrations]
+snapshot = "old saves read `mode_epoch = 0`, `pending_mode_switch = None`, `owner_mod = 0`, empty `mod_facing_goals`, `Fighter::finisher = None`, and `Acting::origin = Script`"

@@ -9,6 +9,10 @@
 //! - the red colour crystal fitted: the saber is the red one, its crystals
 //!   kept, the blue colour crystal back to the party;
 //! - a crystal not fitted cannot be taken out.
+//!
+//! Then Edge of Darkness's DupliSaber hilts (`hilts`): a hilt names one
+//! lightsaber in all three of its `upcrystals.2da` columns, and fitted
+//! into a lightsaber of any kind it makes that one, whatever kind it is.
 
 use super::{Checks, Ran, run, spells, stage};
 use crate::SimWorld;
@@ -18,14 +22,17 @@ use crate::combat::gear::Roll;
 use crate::combat::sheet::{Weapon, damage_types, feats};
 use crate::input::Seat;
 use crate::inventory::properties::OWN_TYPE;
-use crate::inventory::{Catalog, ItemFacts, PARTY, Property, Upgrade, slots};
+use crate::inventory::{Catalog, ItemFacts, PARTY, Property, SABER_FORCE_ITEM, Upgrade, slots};
 use crate::notice::Notice;
 use crate::probe::check;
 use crate::snapshot::SimId;
 use crate::{Snapshot, StepReason, TickInput};
 
-/// The lightsaber's `baseitems.2da` row.
+/// The lightsabers' `baseitems.2da` rows: the regular, double-bladed and
+/// short ones.
 const SABER: u16 = 8;
+const DOUBLE_SABER: u16 = 9;
+const SHORT_SABER: u16 = 10;
 
 /// The crystals: their `upgrade.2da` rows, templates and what each adds.
 const CRYSTALS: [(u8, &str, Property); 3] = [
@@ -45,21 +52,28 @@ const CRYSTALS: [(u8, &str, Property); 3] = [
     (2, "eralam", Property::Attack(3)),
 ];
 
-/// A lightsaber of one colour, taking the three crystals.
-fn saber(template: &str) -> ItemFacts {
+/// A lightsaber of one colour, of `baseitems.2da` row `base`, taking the
+/// three crystals. Either hand takes a regular or short one, and only the
+/// main hand a double-bladed one, as `baseitems.2da` has it.
+fn saber(template: &str, base: u16) -> ItemFacts {
     let weapon = Some(Weapon::plain(
-        SABER,
+        base,
         2,
         8,
         (2, 2),
         damage_types::ENERGY,
         [feats::PROFICIENCY_LIGHTSABER; 3],
     ));
+    let hands = match base {
+        DOUBLE_SABER => 1 << slots::RIGHT_WEAPON,
+        _ => 1 << slots::RIGHT_WEAPON | 1 << slots::LEFT_WEAPON,
+    };
     ItemFacts {
-        base_item: SABER,
-        slots: 1 << slots::RIGHT_WEAPON,
+        base_item: base,
+        slots: hands,
         weapon,
         bare: weapon,
+        force_item: SABER_FORCE_ITEM,
         upgrades: CRYSTALS
             .iter()
             .map(|(row, template, property)| Upgrade {
@@ -74,10 +88,20 @@ fn saber(template: &str) -> ItemFacts {
     }
 }
 
-/// A colour crystal making the long lightsaber `long`.
+/// A colour crystal making the regular lightsaber `long` of a regular
+/// hilt, and nothing of a short or double-bladed one.
 fn colour(template: &str, long: &str) -> ItemFacts {
     ItemFacts {
-        recolours: vec![long.to_string()],
+        recolours: vec![String::new(), long.to_string(), String::new()],
+        ..super::super::super::containers::plain(template)
+    }
+}
+
+/// A DupliSaber hilt: a colour crystal naming lightsaber `made` in all
+/// three columns.
+fn hilt(template: &str, made: &str) -> ItemFacts {
+    ItemFacts {
+        recolours: vec![made.to_string(); 3],
         ..super::super::super::containers::plain(template)
     }
 }
@@ -102,8 +126,8 @@ const NOT_THERE: usize = 6;
 /// the crystals: the world, the host's id and the items made (`SABERS`…).
 fn armed() -> Result<(SimWorld, u32, Vec<u32>), String> {
     let mut items = vec![
-        saber("saber_blue"),
-        saber("saber_red"),
+        saber("saber_blue", SABER),
+        saber("saber_red", SABER),
         colour("crystal_blue", "saber_blue"),
         colour("crystal_red", "saber_red"),
     ];
@@ -323,6 +347,7 @@ pub(super) fn remade_on_load() -> Result<String, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let loaded = attack(&save.world(world.level(), 1, None)?.snapshot());
     let shown = format!("fitted {now:?} to hit, saved as +3, loaded {loaded:?}");
@@ -331,4 +356,97 @@ pub(super) fn remade_on_load() -> Result<String, String> {
     } else {
         Err(shown)
     }
+}
+
+/// Where an item is: its template, holder and slot. `None` once it is
+/// gone.
+type Placed = Option<(String, u32, Option<u8>)>;
+
+/// The host has a regular lightsaber in the main hand and a short one in
+/// the off hand, and fits a DupliSaber hilt that makes a double-bladed
+/// lightsaber into the one in `hand`. The host's id; then the regular
+/// lightsaber, the short one and the hilt after (`Placed`).
+fn hilt_fitted(hand: u8) -> Result<(u32, [Placed; 3]), String> {
+    let catalog = Catalog::new([
+        saber("saber_long", SABER),
+        saber("saber_short", SHORT_SABER),
+        saber("saber_double", DOUBLE_SABER),
+        hilt("hilt_double", "saber_double"),
+    ]);
+    let (mut world, host, _) = stage(
+        Sheet::dev_soldier(),
+        catalog.clone(),
+        spells(0, |_| false, 0),
+        &[],
+        &[],
+    )?;
+    let mut state = world.script_state().clone();
+    let made = [
+        ("saber_long", host, Some(slots::RIGHT_WEAPON)),
+        ("saber_short", host, Some(slots::LEFT_WEAPON)),
+        ("hilt_double", PARTY, None),
+    ]
+    .iter()
+    .map(|(template, holder, slot)| {
+        state
+            .make_item(&catalog, template, *holder, 1, *slot)
+            .map(|id| id.0)
+            .ok_or(format!("no {template}"))
+    })
+    .collect::<Result<Vec<u32>, String>>()?;
+    world.set_script_state(state);
+    let fit = Action::Fit {
+        item: made[usize::from(hand == slots::LEFT_WEAPON)],
+        upgrade: made[2],
+        replace: None,
+    };
+    let ran = run(world, host, vec![(0, vec![fit])]);
+    let state = ran.states.last().ok_or("no step ran")?;
+    let after = |id: u32| {
+        let item = state.items.get(&id)?;
+        Some((item.template.clone(), item.holder, item.slot))
+    };
+    Ok((host, [after(made[0]), after(made[1]), after(made[2])]))
+}
+
+/// Edge of Darkness's DupliSaber hilts, from the main hand and the off
+/// hand (`hilt_fitted`):
+///
+/// - Fitted into the main hand's regular lightsaber, the hilt makes it the
+///   double-bladed one, still held. The short lightsaber no longer goes
+///   with it, so it goes back to the party.
+/// - Fitted into the off hand's short lightsaber, the hilt makes it the
+///   double-bladed one, which only the main hand takes, so it goes back
+///   to the party. The main hand keeps its regular lightsaber.
+pub(super) fn hilts() -> Checks {
+    let case =
+        |hand: u8, long: (&str, Option<u8>), short: (&str, Option<u8>)| -> Result<String, String> {
+            let (host, [long_after, short_after, hilt_after]) = hilt_fitted(hand)?;
+            let at = |(template, slot): (&str, Option<u8>)| {
+                let holder = if slot.is_some() { host } else { PARTY };
+                Some((template.to_string(), holder, slot))
+            };
+            check(
+                long_after == at(long) && short_after == at(short) && hilt_after.is_none(),
+                format!("{long_after:?} {short_after:?} {hilt_after:?}"),
+            )
+        };
+    vec![
+        (
+            "hilt_makes_double_in_main_hand",
+            case(
+                slots::RIGHT_WEAPON,
+                ("saber_double", Some(slots::RIGHT_WEAPON)),
+                ("saber_short", None),
+            ),
+        ),
+        (
+            "hilt_double_leaves_off_hand",
+            case(
+                slots::LEFT_WEAPON,
+                ("saber_long", Some(slots::RIGHT_WEAPON)),
+                ("saber_double", None),
+            ),
+        ),
+    ]
 }

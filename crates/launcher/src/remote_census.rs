@@ -19,7 +19,6 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::gff::Gff;
 use fmt_odyssey::ncs::{Ncs, Op};
 use serde_json::json;
-use vfs::resolver::Resolver;
 use vfs::Discovery;
 
 use crate::script_verbs::{catalog, ncs_type, open};
@@ -68,7 +67,7 @@ fn modules(game: &str, discovery: &Discovery) -> Result<BTreeMap<String, Module>
     let catalog = catalog(&base)?;
     let shared: BTreeSet<String> = base.layers.iter().map(|layer| layer.name.clone()).collect();
     let mut found = BTreeMap::new();
-    for name in Resolver::modules(&index) {
+    for name in base.all_modules() {
         let Ok(resolver) = base.with_module(&index, &name) else {
             continue;
         };

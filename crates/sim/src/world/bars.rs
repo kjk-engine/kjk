@@ -3,7 +3,7 @@
 use bevy_ecs::prelude::*;
 
 use super::{Avatar, Fighting, PlayerSheet, Static, in_party};
-use crate::combat::bar::Rules;
+use crate::combat::bar::{BarSimExt as _, Rules};
 
 /// Settles the action bar of every party member (`Bar::settle`) at the end
 /// of each step. A bar that was never filled gets its first fill, so a

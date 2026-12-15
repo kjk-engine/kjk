@@ -1,16 +1,67 @@
 //! Tier-1 `mod.toml` v0.1 manifest schema and parser.
 
+use std::collections::BTreeMap;
+use std::fmt;
 use std::fs;
-use std::path::Path;
+use std::io::Read as _;
+use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 use toml_edit::{DocumentMut, Item, TableLike};
 use vfs::Game;
 
-/// Supported Tier-1 engine API contract version.
-pub const SUPPORTED_ENGINE_API: &str = "0.1";
-/// Supported mod tier number for `mod.toml` v0.1.
+/// The newest engine API contract version (`engine_api = "0.4"`, the level
+/// files of kjk Studio).
+pub const SUPPORTED_ENGINE_API: &str = "0.4";
+/// All accepted `engine_api` versions. The game still loads `"0.1"` mods
+/// (Phases 1 to 3), `"0.2"` mods (Phase 4) and `"0.3"` mods (Phase 5).
+pub const SUPPORTED_ENGINE_APIS: &[&str] = &["0.1", "0.2", "0.3", "0.4"];
+/// The first engine API version that allows `[sim]` and `pause_policy`.
+pub const SIM_REPLACE_ENGINE_API: &str = "0.3";
+/// The first engine API version that allows the level folders (`areas/`,
+/// `maps/`, `lighting/`, `bakes/` and `ja/`) and their four capabilities.
+pub const LEVEL_DATA_ENGINE_API: &str = "0.4";
+
+/// An `engine_api` version as two numbers, so that versions compare as
+/// numbers and never as text. `0.10` is newer than `0.4`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EngineApi {
+    pub major: u32,
+    pub minor: u32,
+}
+
+impl EngineApi {
+    /// Reads `<major>.<minor>`, such as `0.4`.
+    pub fn parse(text: &str) -> Option<EngineApi> {
+        let (major, minor) = text.split_once('.')?;
+        let number = |part: &str| {
+            (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| part.parse().ok())
+                .flatten()
+        };
+        Some(EngineApi {
+            major: number(major)?,
+            minor: number(minor)?,
+        })
+    }
+
+    /// The version of a constant of this module, such as
+    /// [`LEVEL_DATA_ENGINE_API`].
+    pub(crate) fn of(constant: &str) -> EngineApi {
+        EngineApi::parse(constant).expect("the engine API constants are versions")
+    }
+}
+
+impl fmt::Display for EngineApi {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}", self.major, self.minor)
+    }
+}
+
+/// Default mod tier number when `[mod].tier` is omitted.
 pub const SUPPORTED_TIER: u8 = 1;
+/// Supported mod tier numbers (Tier-1 data, Tier-2 cold scripts, Tier-3 WASM).
+pub const SUPPORTED_TIERS: &[u8] = &[1, 2, 3];
 
 /// Declared mod capabilities in `[capabilities]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
@@ -30,10 +81,744 @@ pub struct ModCapabilities {
     /// The mod declares synced or authority-only character components in
     /// `[components.<id>]` (Phase 2B.3).
     pub components: bool,
+    /// The mod ships UI token or layout overrides in `ui/`.
+    pub ui: bool,
+    /// The mod ships a client-side view WASM module (`[view_wasm]`).
+    pub view_wasm: bool,
+    /// Opt-in capability permitting `[view_wasm]` to call `set_look_steer`
+    /// (requires `view_wasm = true`; still blocked when `!allow_client_mods`
+    /// or `FriendlyFire::Full`).
+    pub view_look_steer: bool,
+    /// The mod stores world-scoped key/value state (`[kv]`, PR 4.3).
+    pub kv: bool,
+    /// The mod ships host-only Tier-2 cold event scripts (`[scripts]`, PR 4.6).
+    pub scripts: bool,
+    /// The mod replaces built-in simulation stages (`[sim]`, PR 5.1).
+    pub sim_replace: bool,
+    /// The mod adds to areas of the game in `areas/` (`engine_api` 0.4).
+    pub areas: bool,
+    /// The mod changes light kinds in `lighting/` or ships bakes in
+    /// `bakes/` (`engine_api` 0.4).
+    pub lighting: bool,
+    /// The mod adds new maps in `maps/` (`engine_api` 0.4).
+    pub maps: bool,
+    /// The mod uses files of the player's Jedi Academy install: cuts in
+    /// `ja/`, or a Jedi Academy prop, effect, room or sky (`engine_api` 0.4).
+    pub ja_assets: bool,
+}
+
+impl ModCapabilities {
+    /// The level file capabilities the mod declares.
+    pub fn level(&self) -> std::collections::BTreeSet<level_data::Capability> {
+        use level_data::Capability;
+        [
+            (Capability::Areas, self.areas),
+            (Capability::Lighting, self.lighting),
+            (Capability::Maps, self.maps),
+            (Capability::JaAssets, self.ja_assets),
+        ]
+        .into_iter()
+        .filter_map(|(capability, declared)| declared.then_some(capability))
+        .collect()
+    }
+}
+
+/// Optional `[scripts]` declaration for Tier-2 Rhai cold event scripts (PR 4.6).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptsSection {
+    /// Entry `.rhai` file relative to the mod folder.
+    pub entry: String,
+    /// Hook ordering priority among script subscribers (lower runs first).
+    pub priority: i32,
+    /// Static event topic patterns (`"bounty.*"`, `"*"`, etc.).
+    pub topics: Vec<String>,
+    /// Static module tag filters for `on_module_enter`.
+    pub modules: Vec<String>,
+    /// Static trigger tag filters for `on_trigger`.
+    pub triggers: Vec<String>,
+    /// Static item tag filters for `on_item_use`.
+    pub items: Vec<String>,
+    /// Static entity tag filters for `on_entity_death`.
+    pub entities: Vec<String>,
+    /// Static quest ID filters for `on_quest_stage`.
+    pub quests: Vec<String>,
+}
+
+/// Optional `[kv]` quota and cross-mod visibility declaration in `mod.toml` (PR 4.3).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModKvSpec {
+    pub max_bytes: usize,
+    pub max_keys: usize,
+    pub all_peers_max_bytes: usize,
+    pub exported_prefixes: Vec<String>,
+}
+
+/// A mod's `[view_wasm]` section: its client-side presentation WASM module.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ViewWasmSection {
+    /// The module file, relative to the mod's folder (`.wasm`, stays inside folder).
+    pub module: String,
+    /// Ordering priority among view mods (lower runs first).
+    pub priority: i32,
+    /// Subscribed `"<mod_id>:<component_id>"` pairs read from `PresentedSnapshot`.
+    pub components: Vec<String>,
+    /// Target sim mod IDs whose declared action inputs this view mod may invoke.
+    pub targets: Vec<String>,
+    /// Subscribed sim mod IDs whose discrete notices this view mod receives,
+    /// numbered 0..len in this list's order.
+    pub notices: Vec<String>,
+}
+
+/// Whether a mod affects deterministic simulation state or is strictly client-only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSimImpact {
+    SimAffecting,
+    ClientOnly,
+}
+
+impl ModSimImpact {
+    pub const fn is_sim_affecting(self) -> bool {
+        matches!(self, ModSimImpact::SimAffecting)
+    }
+
+    pub const fn is_client_only(self) -> bool {
+        matches!(self, ModSimImpact::ClientOnly)
+    }
+}
+
+/// Error returned by [`read_mod_file_bounded`].
+#[derive(Debug)]
+pub enum ModFileReadError {
+    /// Path text failed the relative-path check before any filesystem call.
+    UnsafePath,
+    /// Canonicalized target escaped the mod's canonical root directory.
+    OutsideRoot { resolved: PathBuf },
+    /// File exceeded the requested byte limit.
+    TooLarge { limit: u64 },
+    /// Underlying filesystem error.
+    Io(std::io::Error),
+}
+
+impl fmt::Display for ModFileReadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ModFileReadError::UnsafePath => {
+                f.write_str("path is not a safe relative path inside the mod folder")
+            }
+            ModFileReadError::OutsideRoot { resolved } => {
+                write!(
+                    f,
+                    "path resolves to {}, outside the mod folder",
+                    resolved.display()
+                )
+            }
+            ModFileReadError::TooLarge { limit } => {
+                write!(f, "file is larger than {limit} bytes")
+            }
+            ModFileReadError::Io(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for ModFileReadError {}
+
+/// Reads `rel_path` inside `root` with a byte limit `max_bytes`.
+///
+/// Validates `rel_path` with [`mod_abi::view::is_safe_mod_rel_path`] and checks
+/// that every path component is [`Component::Normal`] before touching the
+/// filesystem, then canonicalizes both `root` and the joined path to reject
+/// symbolic links escaping `root`, and reads at most `max_bytes` bytes.
+pub fn read_mod_file_bounded(
+    root: &Path,
+    rel_path: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>, ModFileReadError> {
+    if !mod_abi::view::is_safe_mod_rel_path(rel_path) {
+        return Err(ModFileReadError::UnsafePath);
+    }
+    if !Path::new(rel_path)
+        .components()
+        .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(ModFileReadError::UnsafePath);
+    }
+    let folder = root.canonicalize().map_err(ModFileReadError::Io)?;
+    let named = root.join(rel_path);
+    let resolved = named.canonicalize().map_err(ModFileReadError::Io)?;
+    if !resolved.starts_with(&folder) || resolved == folder {
+        return Err(ModFileReadError::OutsideRoot { resolved });
+    }
+    let file = fs::File::open(&resolved).map_err(ModFileReadError::Io)?;
+    if let Ok(meta) = file.metadata()
+        && meta.len() > max_bytes
+    {
+        return Err(ModFileReadError::TooLarge { limit: max_bytes });
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(ModFileReadError::Io)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ModFileReadError::TooLarge { limit: max_bytes });
+    }
+    Ok(bytes)
+}
+
+/// Reads the bytes of a `[view_wasm]` module inside `root`, enforcing the same
+/// containment and size rules as [`read_wasm_module`].
+pub fn read_view_wasm_module(
+    id: &str,
+    root: &Path,
+    section: &ViewWasmSection,
+) -> Result<Vec<u8>, String> {
+    let named = root.join(&section.module);
+    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+        ModFileReadError::UnsafePath => format!(
+            "The mod {id} names the view WASM module {:?}, which is not a safe relative path inside the mod's folder.",
+            section.module
+        ),
+        ModFileReadError::OutsideRoot { resolved } => format!(
+            "The mod {id} names the view WASM module {}, which is a link to {}, outside the mod's folder.",
+            named.display(),
+            resolved.display()
+        ),
+        ModFileReadError::TooLarge { limit } => format!(
+            "The mod {id} names the view WASM module {}, which is larger than {limit} bytes.",
+            named.display()
+        ),
+        ModFileReadError::Io(error) => format!(
+            "The mod {id} names the view WASM module {}, which cannot be read ({error}).",
+            named.display()
+        ),
+    })
+}
+
+/// Shared canonical classifier used by both `kjk mod check` and multiplayer
+/// join digests. When no install stock lookup is available, uses conservative
+/// additive TXI checks (prefer [`classify_mod_sim_impact_with_stock`] when an
+/// install is open).
+pub fn classify_mod_sim_impact(
+    manifest: &ModManifest,
+    root: &Path,
+    materialized_dir: Option<&Path>,
+) -> ModSimImpact {
+    classify_mod_sim_impact_with_stock(manifest, root, materialized_dir, None, None)
+}
+
+/// Like [`classify_mod_sim_impact`], reusing `cached_index` when already built
+/// and comparing `.txi`/`.tpc` additive flags against `stock` when an install
+/// is open.
+pub fn classify_mod_sim_impact_with_stock(
+    manifest: &ModManifest,
+    root: &Path,
+    materialized_dir: Option<&Path>,
+    cached_index: Option<&vfs::DirIndex>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> ModSimImpact {
+    let source = match root.is_file() {
+        true => match crate::pkg::ModSource::open(root) {
+            Ok(source) => source,
+            Err(_) => return ModSimImpact::SimAffecting,
+        },
+        false => crate::pkg::ModSource::Dir(root.to_path_buf()),
+    };
+    classify_mod_sim_impact_in(manifest, &source, materialized_dir, cached_index, stock)
+}
+
+/// Like [`classify_mod_sim_impact_with_stock`], for a mod's opened `source`,
+/// so a packed mod is not read from disk again.
+pub fn classify_mod_sim_impact_in(
+    manifest: &ModManifest,
+    source: &crate::pkg::ModSource,
+    materialized_dir: Option<&Path>,
+    cached_index: Option<&vfs::DirIndex>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> ModSimImpact {
+    let caps = &manifest.capabilities;
+    let has_sim_inputs = manifest
+        .inputs
+        .iter()
+        .any(|inp| !matches!(inp.kind, ModInputKind::View { .. }));
+    if caps.rules
+        || caps.records
+        || caps.powers
+        || caps.styles
+        || caps.wasm
+        || has_sim_inputs
+        || (caps.inputs && manifest.inputs.is_empty())
+        || caps.components
+        || caps.kv
+        || caps.scripts
+        || caps.sim_replace
+        || manifest.sim.is_some()
+        || manifest.wasm.is_some()
+        || !manifest.components.is_empty()
+        || manifest.kv.is_some()
+        || manifest.scripts.is_some()
+    {
+        return ModSimImpact::SimAffecting;
+    }
+
+    // A level file with boxes, solid props or panels, links, a new map or
+    // a Jedi Academy cut changes the simulation. A level file that cannot
+    // be read counts as one that does.
+    let exists = match source {
+        crate::pkg::ModSource::Dir(root) => root.exists(),
+        crate::pkg::ModSource::Archive(_) => true,
+    };
+    if exists {
+        let level_sim =
+            crate::level::mod_level_files(source).map_or(true, |level| level.changes_sim);
+        if level_sim {
+            return ModSimImpact::SimAffecting;
+        }
+    }
+
+    let game = manifest.game;
+    let is_mod_data = |rel: &str| vfs::sim_entry(game, rel) == Some(vfs::SimEntry::ModData);
+    let root = match source {
+        crate::pkg::ModSource::Dir(root) => root.as_path(),
+        crate::pkg::ModSource::Archive(archive) => {
+            let affects_sim = archive
+                .entries()
+                .iter()
+                .any(|entry| is_mod_data(&entry.path))
+                || vfs::profile::archive_sim_file_impact_with_stock(game, archive, stock)
+                    .map_or(true, |(has_sim, _)| has_sim);
+            return if affects_sim {
+                ModSimImpact::SimAffecting
+            } else {
+                ModSimImpact::ClientOnly
+            };
+        }
+    };
+
+    let built;
+    let index = match cached_index {
+        Some(index) => Some(index),
+        None if root.is_dir() => match vfs::DirIndex::of_mod_folder(root) {
+            Ok(index) => {
+                built = index;
+                Some(&built)
+            }
+            Err(_) => return ModSimImpact::SimAffecting,
+        },
+        None => None,
+    };
+    if let Some(index) = index
+        && (index.iter().any(|(rel, _)| is_mod_data(rel))
+            || vfs::profile::dir_sim_file_impact_with_stock(game, root, Some(index), stock)
+                .map_or(true, |(has_sim, _)| has_sim))
+    {
+        return ModSimImpact::SimAffecting;
+    }
+
+    if let Some(mat) = materialized_dir {
+        if vfs::profile::dir_sim_file_impact_with_stock(manifest.game, mat, None, stock)
+            .map_or(true, |(has_sim, _)| has_sim)
+        {
+            return ModSimImpact::SimAffecting;
+        }
+    } else if caps.tsl_patch && tsl_patch_source_affects_sim(root, stock) {
+        return ModSimImpact::SimAffecting;
+    }
+
+    ModSimImpact::ClientOnly
+}
+
+/// Returns whether the mod at `root` contains any `.txi` or `.tpc` files (in
+/// `override/`, the mod root, or `tslpatchdata/`). Used by `kjk mod check` to
+/// warn when no game install is available to compare texture additive flags
+/// against the stock layers.
+pub fn mod_has_txi_or_tpc_files(manifest: &ModManifest, root: &Path) -> bool {
+    if vfs::profile::dir_has_txi_or_tpc(manifest.game, root).unwrap_or(false) {
+        return true;
+    }
+    if manifest.capabilities.tsl_patch {
+        let data_dir = find_subdir_ci(root, "tslpatchdata").unwrap_or_else(|| root.to_path_buf());
+        if has_matching_file(&data_dir, "txi") || has_matching_file(&data_dir, "tpc") {
+            return true;
+        }
+    }
+    false
+}
+
+/// Assigns compact `sim_mod_index` values (`0, 1, 2, ...`) only to
+/// simulation-affecting mods in solved load order. Client-only mods receive no
+/// `sim_mod_index` so inserting or reordering them never shifts sim mod indices.
+pub fn sim_mod_indices(solved: &[crate::SolvedMod]) -> Vec<(u32, usize)> {
+    sim_mod_indices_with_stock(solved, None, None, &crate::pkg::ModSources::default())
+}
+
+/// Like [`sim_mod_indices`], reusing prebuilt directory indices and comparing
+/// texture additive flags against `stock` when an install is open. Each mod
+/// is read from its source in `sources`, so a packed mod is not opened
+/// again. A packed mod that cannot be opened changes the simulation.
+pub fn sim_mod_indices_with_stock(
+    solved: &[crate::SolvedMod],
+    built_indices: Option<&BTreeMap<PathBuf, std::sync::Arc<vfs::DirIndex>>>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+    sources: &crate::pkg::ModSources,
+) -> Vec<(u32, usize)> {
+    let mut next_index = 0u32;
+    let mut out = Vec::new();
+    for (pos, solved_mod) in solved.iter().enumerate() {
+        let cached_idx = built_indices
+            .and_then(|map| map.get(&solved_mod.root))
+            .map(std::sync::Arc::as_ref);
+        // A root that is not a file is read as a folder, as
+        // `classify_mod_sim_impact_with_stock` does, even when it is missing.
+        let root = &solved_mod.root;
+        let source = (sources.get(root)).or_else(|error| match root.is_file() {
+            true => Err(error),
+            false => Ok(crate::pkg::ModSource::Dir(root.clone())),
+        });
+        let affects_sim = match source {
+            Ok(source) => {
+                classify_mod_sim_impact_in(&solved_mod.manifest, &source, None, cached_idx, stock)
+                    .is_sim_affecting()
+            }
+            Err(_) => true,
+        };
+        if affects_sim {
+            out.push((next_index, pos));
+            next_index += 1;
+        }
+    }
+    out
+}
+
+/// Maps each sim-affecting mod ID in `solved` to its `sim_mod_index`.
+pub fn sim_mod_index_map(solved: &[crate::SolvedMod]) -> BTreeMap<String, u32> {
+    sim_mod_indices(solved)
+        .into_iter()
+        .map(|(sim_idx, pos)| (solved[pos].manifest.id.clone(), sim_idx))
+        .collect()
+}
+
+fn has_matching_file(dir: &Path, ext: &str) -> bool {
+    if !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if has_matching_file(&path, ext) {
+                return true;
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_subdir_ci(parent: &Path, name: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn find_file_ci(parent: &Path, name: &str) -> Option<PathBuf> {
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_file()
+            && entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn resolve_rel_path_ci(base: &Path, rel: &str) -> Option<PathBuf> {
+    let trimmed = rel.trim().replace('\\', "/");
+    let trimmed = trimmed.trim_start_matches("./").trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Some(base.to_path_buf());
+    }
+    if trimmed.starts_with('/') || trimmed.contains(':') {
+        return None;
+    }
+    let mut cur = base.to_path_buf();
+    for seg in trimmed.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            return None;
+        }
+        let entries = fs::read_dir(&cur).ok()?;
+        let mut found = None;
+        for entry in entries.flatten() {
+            if entry
+                .file_name()
+                .to_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(seg))
+            {
+                found = Some(entry.path());
+                break;
+            }
+        }
+        cur = found?;
+    }
+    Some(cur)
+}
+
+type IniSection = (String, Vec<(String, String)>);
+
+/// Parses an INI file into `(section_name_lower, entries)` preserving section order.
+fn parse_simple_ini(path: &Path) -> Option<Vec<IniSection>> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut sections: Vec<IniSection> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with(';') || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            let name = line[1..line.len() - 1].trim().to_ascii_lowercase();
+            sections.push((name, Vec::new()));
+            continue;
+        }
+        if let Some((k, v)) = line.split_once('=')
+            && let Some((_, entries)) = sections.last_mut()
+        {
+            entries.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    Some(sections)
+}
+
+/// Offline inspection of a `tsl_patch` mod directory when no materialized
+/// overlay is available yet. Walks `namespaces.ini` option folders when
+/// present; returns `true` (sim-affecting) whenever parsing or walking fails,
+/// when any option's INI modifies 2DA/GFF/Compile/HACK/SSF/TLK data, or when
+/// any option ships sim-affecting files or textures whose additive flag differs
+/// from `stock`.
+fn tsl_patch_source_affects_sim(
+    root: &Path,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> bool {
+    let data_dir = if let Some(dir) = find_subdir_ci(root, "tslpatchdata") {
+        dir
+    } else if find_file_ci(root, "namespaces.ini").is_some()
+        || find_file_ci(root, "changes.ini").is_some()
+    {
+        root.to_path_buf()
+    } else {
+        return true;
+    };
+
+    if let Some(ns_path) =
+        find_file_ci(&data_dir, "namespaces.ini").or_else(|| find_file_ci(root, "namespaces.ini"))
+    {
+        let Some(sections) = parse_simple_ini(&ns_path) else {
+            return true;
+        };
+        let find_sec = |name: &str| {
+            let lower = name.to_ascii_lowercase();
+            sections.iter().find(|(s, _)| *s == lower)
+        };
+        let mut chosen: Vec<&[(String, String)]> = Vec::new();
+        if let Some((_, ns_entries)) = find_sec("namespaces")
+            && !ns_entries.is_empty()
+        {
+            for (k, v) in ns_entries {
+                if let Some((_, entries)) = find_sec(v) {
+                    chosen.push(entries);
+                } else if let Some((_, entries)) = find_sec(k) {
+                    chosen.push(entries);
+                } else {
+                    return true;
+                }
+            }
+        } else {
+            let mut numbered: Vec<(usize, &[(String, String)])> = sections
+                .iter()
+                .filter_map(|(name, entries)| {
+                    let num = name.strip_prefix("namespace")?.parse::<usize>().ok()?;
+                    Some((num, entries.as_slice()))
+                })
+                .collect();
+            numbered.sort_by_key(|(n, _)| *n);
+            for (_, entries) in numbered {
+                chosen.push(entries);
+            }
+        }
+        if chosen.is_empty() {
+            return true;
+        }
+        let mut options: Vec<(PathBuf, PathBuf, Option<String>)> = Vec::with_capacity(chosen.len());
+        let mut option_dirs: std::collections::BTreeSet<PathBuf> =
+            std::collections::BTreeSet::new();
+        for entries in chosen {
+            let get = |key: &str| {
+                entries
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, v)| v.as_str())
+                    .filter(|v| !v.is_empty())
+            };
+            let ini_name = get("ininame").unwrap_or("changes.ini");
+            let raw_data_path = get("datapath").unwrap_or("");
+            let info_name = get("infoname").map(str::to_string);
+            let norm = raw_data_path
+                .trim()
+                .replace('\\', "/")
+                .trim_start_matches("./")
+                .trim_end_matches('/')
+                .to_ascii_lowercase();
+            let resolved_dir = if norm.is_empty() {
+                Some(data_dir.clone())
+            } else if norm == "tslpatchdata" || norm.starts_with("tslpatchdata/") {
+                resolve_rel_path_ci(root, raw_data_path)
+            } else {
+                resolve_rel_path_ci(&data_dir, raw_data_path)
+            };
+            let Some(resolved_dir) = resolved_dir.filter(|d| d.is_dir()) else {
+                return true;
+            };
+            let Some(resolved_ini) =
+                resolve_rel_path_ci(&resolved_dir, ini_name).filter(|p| p.is_file())
+            else {
+                return true;
+            };
+            option_dirs.insert(resolved_dir.clone());
+            options.push((resolved_dir, resolved_ini, info_name));
+        }
+        for (opt_dir, opt_ini, info_name) in &options {
+            if tsl_patch_option_affects_sim(
+                opt_dir,
+                opt_ini,
+                info_name.as_deref(),
+                &option_dirs,
+                stock,
+            ) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    let Some(changes_ini) = find_file_ci(&data_dir, "changes.ini") else {
+        return true;
+    };
+    let option_dirs = std::collections::BTreeSet::from([data_dir.clone()]);
+    tsl_patch_option_affects_sim(&data_dir, &changes_ini, None, &option_dirs, stock)
+}
+
+fn tsl_patch_option_affects_sim(
+    data_dir: &Path,
+    ini_path: &Path,
+    info_name: Option<&str>,
+    option_dirs: &std::collections::BTreeSet<PathBuf>,
+    stock: Option<&vfs::resolver::StockTxiLookup>,
+) -> bool {
+    let Some(sections) = parse_simple_ini(ini_path) else {
+        return true;
+    };
+    for (sec, entries) in &sections {
+        if matches!(
+            sec.as_str(),
+            "2dalist" | "gfflist" | "compilelist" | "hacklist" | "ssflist" | "tlklist"
+        ) && !entries.is_empty()
+        {
+            return true;
+        }
+    }
+
+    let ini_file_name = ini_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("changes.ini");
+    let mut txi_flags = BTreeMap::new();
+    let mut tpc_flags = BTreeMap::new();
+    let mut stack = vec![data_dir.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return true;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                // Skip sibling namespace option directories when walking `data_root`.
+                if !option_dirs.contains(&path) {
+                    stack.push(path);
+                }
+                continue;
+            }
+            if !path.is_file() {
+                continue;
+            }
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if vfs::system_file(name)
+                || name.eq_ignore_ascii_case("changes.ini")
+                || name.eq_ignore_ascii_case("namespaces.ini")
+                || name.eq_ignore_ascii_case("info.rtf")
+                || name.eq_ignore_ascii_case(ini_file_name)
+                || info_name.is_some_and(|info| name.eq_ignore_ascii_case(info))
+            {
+                continue;
+            }
+            let Some((stem, ext)) = name.rsplit_once('.') else {
+                return true;
+            };
+            let Some(rt) = fmt_odyssey::ResType::from_extension(ext) else {
+                return true;
+            };
+            if fmt_odyssey::is_sim_restype(rt) {
+                return true;
+            }
+            if matches!(rt, fmt_odyssey::ResType::TXI | fmt_odyssey::ResType::TPC) {
+                let Ok(additive) =
+                    vfs::resolver::cached_path_sets_additive_blending(rt, &path, 0, None)
+                else {
+                    return true;
+                };
+                let stem_lower = stem.to_ascii_lowercase();
+                match rt {
+                    fmt_odyssey::ResType::TXI => {
+                        txi_flags.insert(stem_lower, additive);
+                    }
+                    fmt_odyssey::ResType::TPC => {
+                        tpc_flags.insert(stem_lower, additive);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    !vfs::resolver::diff_additive_txi(&txi_flags, &tpc_flags, stock).is_empty()
 }
 
 /// The hook functions a WASM mod may export, as `[wasm.hooks]` names them.
-pub const WASM_HOOKS: [&str; 7] = [
+pub const WASM_HOOKS: [&str; 13] = [
     mod_abi::wasm::EXPORT_DAMAGE,
     mod_abi::wasm::EXPORT_STATUS,
     mod_abi::wasm::EXPORT_POWER,
@@ -41,7 +826,64 @@ pub const WASM_HOOKS: [&str; 7] = [
     mod_abi::wasm::EXPORT_SABER_MOVE,
     mod_abi::wasm::EXPORT_ACTION,
     mod_abi::wasm::EXPORT_COMPONENT_TICK,
+    mod_abi::wasm::EXPORT_MOVE_TICK,
+    mod_abi::wasm::EXPORT_SAVE_UPGRADE,
+    mod_abi::wasm::EXPORT_SERVICE_CALL,
+    mod_abi::wasm::EXPORT_ON_EVENT,
+    mod_abi::wasm::EXPORT_COMBAT_TICK,
+    mod_abi::wasm::EXPORT_ON_MODE_CHANGE,
 ];
+
+/// Declared type of a mod setting (`[settings.<key>]`, PR 5.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModSettingKind {
+    Bool,
+    Int,
+    Float,
+    String,
+    Choice,
+}
+
+/// Default or configured value of a mod setting (`[settings.<key>]`, PR 5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum ModSettingValue {
+    Bool(bool),
+    Int(i32),
+    /// Canonical IEEE-754 `f32` bit pattern (`-0.0 -> +0.0`, NaN rejected at parse time).
+    Float(u32),
+    String(String),
+    Choice(String),
+}
+
+impl ModSettingValue {
+    /// Constructs a canonicalized `ModSettingValue::Float`.
+    pub fn float(v: f32) -> Self {
+        let bits = if v == 0.0 { 0 } else { v.to_bits() };
+        Self::Float(bits)
+    }
+
+    /// Returns the `f32` value when this is `ModSettingValue::Float`.
+    pub fn as_f32(&self) -> Option<f32> {
+        match *self {
+            Self::Float(bits) => Some(f32::from_bits(bits)),
+            _ => None,
+        }
+    }
+}
+
+/// One typed setting declared in `[settings.<key>]` of `mod.toml` (PR 5.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModSettingSpec {
+    pub key: String,
+    pub kind: ModSettingKind,
+    pub default: ModSettingValue,
+    pub choices: Vec<String>,
+    pub label: String,
+    pub description: String,
+    pub sim_relevant: bool,
+}
 
 /// Declared byte layout of a mod component (`[components.<id>]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -59,12 +901,271 @@ pub enum ModComponentSync {
     AuthorityOnly,
 }
 
+/// Optional authority-to-client throttled mirror rule (`[components.<id>].mirror`)
+/// executed deterministically in `Stage::ModMirror` (PR 4.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ModComponentMirror {
+    /// Same-mod `authority_only` source component ID to copy from.
+    pub from: String,
+    /// Minimum period in milliseconds between per-entity staggered copies (`1..=60_000`).
+    pub every_ms: u32,
+}
+
+/// How long a mod component's rows live (`[components.<id>].lifetime`, Phase F).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModComponentLifetime {
+    /// Lives with its entity; party rows move with the party into a new area.
+    #[default]
+    Entity,
+    /// Dropped for every entity at every area change and every save load.
+    Area,
+    /// Kept for the whole game across area changes and save loads.
+    Game,
+}
+
+impl ModComponentLifetime {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Entity => "entity",
+            Self::Area => "area",
+            Self::Game => "game",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "entity" => Some(Self::Entity),
+            "area" => Some(Self::Area),
+            "game" => Some(Self::Game),
+            _ => None,
+        }
+    }
+}
+
 /// One component declared in `[components.<id>]` of `mod.toml` (Phase 2B.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ModComponentSpec {
     pub id: String,
     pub size: ModComponentSize,
     pub sync: ModComponentSync,
+    pub mirror: Option<ModComponentMirror>,
+    pub lifetime: ModComponentLifetime,
+}
+
+/// What the game does with a mod action that a player sends while the game
+/// is paused (`[inputs.<id>].pause_policy`, PR 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum ActionPausePolicy {
+    /// The host keeps the action and runs it when the game resumes
+    /// (`pause_policy = "buffer"`). This is the default.
+    #[default]
+    BufferUntilResume,
+    /// The host runs the action at once in a step in which no time passes
+    /// (`pause_policy = "run_zero_dt"`, or the older `during_pause = true`).
+    /// Characters, projectiles, effects and scripts stay frozen.
+    RunZeroDt,
+    /// The game resumes and the host runs the action in the next step
+    /// (`pause_policy = "resume"`).
+    ResumeAndStep,
+}
+
+impl ActionPausePolicy {
+    /// The policy's byte in digests and on the wire.
+    pub fn index(self) -> u8 {
+        match self {
+            Self::BufferUntilResume => 0,
+            Self::RunZeroDt => 1,
+            Self::ResumeAndStep => 2,
+        }
+    }
+
+    /// The policy's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BufferUntilResume => "buffer",
+            Self::RunZeroDt => "run_zero_dt",
+            Self::ResumeAndStep => "resume",
+        }
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "buffer" => Some(Self::BufferUntilResume),
+            "run_zero_dt" => Some(Self::RunZeroDt),
+            "resume" => Some(Self::ResumeAndStep),
+            _ => None,
+        }
+    }
+}
+
+/// A built-in simulation stage that a `[sim]` mod may replace (PR 5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum SimStageKey {
+    /// `"combat.action"`: the game's own firing, lightsaber, strike, grapple
+    /// and projectile systems.
+    CombatAction,
+    /// `"decide.combat_ai"`: the game's own choice of combat targets and
+    /// combat pacing for computer-controlled characters.
+    DecideCombatAi,
+    /// `"force.cast"`: Force casting from the real-time Force buttons, the
+    /// power wheel and the action bar, and the upkeep of real-time channels
+    /// and toggled powers.
+    ForceCast,
+    /// `"rules.kotor"`: the rules that the real-time mode changes on
+    /// purpose. While a mod replaces them, the engine uses the original rule
+    /// of the game that is running, K1 or TSL.
+    RulesKotor,
+    /// `"items.combat"`: readying and throwing grenades, setting mines, and
+    /// the quick use of medpacs, stims, shields, grenades and mines.
+    ItemsCombat,
+}
+
+impl SimStageKey {
+    /// Every stage key a mod may replace, in a fixed order.
+    pub const ALL: [SimStageKey; 5] = [
+        SimStageKey::CombatAction,
+        SimStageKey::DecideCombatAi,
+        SimStageKey::ForceCast,
+        SimStageKey::RulesKotor,
+        SimStageKey::ItemsCombat,
+    ];
+
+    /// The key's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::CombatAction => "combat.action",
+            Self::DecideCombatAi => "decide.combat_ai",
+            Self::ForceCast => "force.cast",
+            Self::RulesKotor => "rules.kotor",
+            Self::ItemsCombat => "items.combat",
+        }
+    }
+
+    /// The key for a name in `mod.toml`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|stage| stage.as_str() == key)
+    }
+}
+
+/// A part of the client that a switchable mode provides in place of the
+/// engine's real-time version (`[client].provides`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+pub enum ClientCapability {
+    /// `"ui.kotor_hud"`: KOTOR's HUD, with the action bar, the target menu,
+    /// KOTOR's banners and the solo button. The engine hides the combat
+    /// parts of the real-time HUD.
+    KotorHud,
+    /// `"input.kotor_controls"`: KOTOR's controls, with strafe keys that
+    /// turn the camera, target cycling, camera pan, the pause key as a
+    /// toggle and KOTOR's gamepad layout. The engine turns off the
+    /// real-time combat keys.
+    KotorControls,
+    /// `"camera.kotor_rig"`: the engine's KOTOR camera rig in place of the
+    /// real-time camera.
+    KotorRig,
+    /// `"cursor.free"`: a free mouse pointer in place of the real-time
+    /// crosshair.
+    FreeCursor,
+}
+
+impl ClientCapability {
+    /// Every client capability, in a fixed order.
+    pub const ALL: [ClientCapability; 4] = [
+        ClientCapability::KotorHud,
+        ClientCapability::KotorControls,
+        ClientCapability::KotorRig,
+        ClientCapability::FreeCursor,
+    ];
+
+    /// The capability's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KotorHud => "ui.kotor_hud",
+            Self::KotorControls => "input.kotor_controls",
+            Self::KotorRig => "camera.kotor_rig",
+            Self::FreeCursor => "cursor.free",
+        }
+    }
+
+    /// The capability for a name in `mod.toml`.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|caps| caps.as_str() == key)
+    }
+}
+
+/// The names of `keys`, quoted and joined for an error message.
+fn quoted_names(keys: impl IntoIterator<Item = &'static str>) -> String {
+    keys.into_iter()
+        .map(|key| format!("{key:?}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// How characters move while a `[sim]` mod is active (PR 5.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+pub enum LocomotionMode {
+    /// Jedi Academy movement with jumps, crouches and combat buttons
+    /// (`locomotion_mode = "ja_default"`). This is the default.
+    #[default]
+    JaDefault,
+    /// Ground movement only (`locomotion_mode = "ground_nav"`). The game
+    /// ignores the jump, crouch, attack, block, kick and feat buttons.
+    GroundNav,
+}
+
+impl LocomotionMode {
+    /// The mode's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JaDefault => "ja_default",
+            Self::GroundNav => "ground_nav",
+        }
+    }
+}
+
+/// Which character animation driver a mod requests under `[presentation]` (PR 5.4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimDriver {
+    /// Retargeted Jedi Academy skeleton with KOTOR gait & scripted overlays.
+    #[default]
+    JaHybrid,
+    /// Native Odyssey supermodel (`s_male02`/`s_female02`/creature MDL) playback
+    /// requiring no Jedi Academy install.
+    OdysseyNative,
+}
+
+impl AnimDriver {
+    /// The driver's name in `mod.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::JaHybrid => "ja_hybrid",
+            Self::OdysseyNative => "odyssey_native",
+        }
+    }
+}
+
+/// A mod's `[presentation]` section (PR 5.4).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct PresentationSection {
+    /// Character animation driver (`"ja_hybrid"` or `"odyssey_native"`).
+    pub anim_driver: AnimDriver,
+}
+
+/// A mod's `[sim]` section: the built-in stages it replaces (PR 5.1).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SimSection {
+    /// The stages the mod replaces, without repeats, in `SimStageKey::ALL`
+    /// order.
+    pub replaces: Vec<SimStageKey>,
+    /// How characters move while the mod is active.
+    pub locomotion_mode: LocomotionMode,
+    /// Whether a player can turn the mod on and off during play. A mod that
+    /// is not switchable is always active.
+    pub switchable: bool,
+    /// The name of the mode in the game's menus.
+    pub mode_title: Option<String>,
 }
 
 /// What a mod input declared in `[inputs.<id>]` does (Phase 2B.2).
@@ -75,7 +1176,13 @@ pub enum ModInputKind {
     /// Casts a Force power identified by its `spells.2da` row label.
     Cast { power: String },
     /// Sends `Action::Mod { mod_index, tag, payload: [] }` to the host.
-    Action { tag: u16, during_pause: bool },
+    Action {
+        tag: u16,
+        pause_policy: ActionPausePolicy,
+    },
+    /// Client-only view input delivered to `[view_wasm]` via `read_view_inputs`
+    /// (`tag` in `0..64`, setting bit `1u64 << tag`). Never affects simulation.
+    View { tag: u16 },
 }
 
 /// One player input declared in `[inputs.<id>]` of `mod.toml` (Phase 2B.2).
@@ -84,6 +1191,8 @@ pub struct ModInputSpec {
     pub id: String,
     pub name: String,
     pub default_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_gamepad: Option<String>,
     pub kind: ModInputKind,
 }
 
@@ -96,35 +1205,26 @@ pub const MOST_WASM_BYTES: u64 = 8 * 1024 * 1024;
 /// real path of `root`, and the file may be at most `MOST_WASM_BYTES`
 /// long. `id` is the mod's ID, for the words of a refusal.
 pub fn read_wasm_module(id: &str, root: &Path, section: &WasmSection) -> Result<Vec<u8>, String> {
-    use std::io::Read as _;
     let named = root.join(&section.module);
-    let cannot = |error: std::io::Error| {
-        format!(
-            "The mod {id} names the WASM module {}, which cannot be read ({error}). Build it with `kjk mod build`.",
-            named.display()
-        )
-    };
-    let folder = root.canonicalize().map_err(cannot)?;
-    let module = named.canonicalize().map_err(cannot)?;
-    if !module.starts_with(&folder) {
-        return Err(format!(
+    read_mod_file_bounded(root, &section.module, MOST_WASM_BYTES).map_err(|err| match err {
+        ModFileReadError::UnsafePath => format!(
+            "The mod {id} names the WASM module {:?}, which is not a safe relative path inside the mod's folder.",
+            section.module
+        ),
+        ModFileReadError::OutsideRoot { resolved } => format!(
             "The mod {id} names the WASM module {}, which is a link to {}, outside the mod's folder.",
             named.display(),
-            module.display()
-        ));
-    }
-    let file = fs::File::open(&module).map_err(cannot)?;
-    let mut bytes = Vec::new();
-    file.take(MOST_WASM_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(cannot)?;
-    if bytes.len() as u64 > MOST_WASM_BYTES {
-        return Err(format!(
-            "The mod {id} names the WASM module {}, which is larger than {MOST_WASM_BYTES} bytes.",
+            resolved.display()
+        ),
+        ModFileReadError::TooLarge { limit } => format!(
+            "The mod {id} names the WASM module {}, which is larger than {limit} bytes.",
             named.display()
-        ));
-    }
-    Ok(bytes)
+        ),
+        ModFileReadError::Io(error) => format!(
+            "The mod {id} names the WASM module {}, which cannot be read ({error}). Build it with `kjk mod build`.",
+            named.display()
+        ),
+    })
 }
 
 /// The most numbers that `[wasm].rules` and `[wasm].rows` may list together.
@@ -145,6 +1245,12 @@ pub struct WasmSection {
     /// The rows that the host passes to `init_post_load` after the rules, in
     /// this order, each as a table and a label (`spells.SITH_BLEED`).
     pub rows: Vec<(String, String)>,
+    /// Optional `feat.2da` label required on an actor before the host calls
+    /// `kjk_move_tick` (zero WASM calls for actors lacking the feat).
+    pub motion_require_feat: Option<String>,
+    /// Optional component ID declared in `[components.<id>]` required on an
+    /// actor before the host calls `kjk_move_tick`.
+    pub motion_require_component: Option<String>,
 }
 
 impl WasmSection {
@@ -172,17 +1278,33 @@ impl WasmSection {
         id: &str,
         find: &dyn Fn(&str, &str) -> Option<usize>,
     ) -> Result<(), String> {
-        match self
+        if let Some((table, label)) = self
             .rows
             .iter()
             .find(|(table, label)| find(table, label).is_none())
         {
-            Some((table, label)) => Err(format!(
+            return Err(format!(
                 "{id}: `[wasm].rows` lists the row `{table}.{label}`, and the table {table}.2da has no row with the label {label} with this profile's mods. The module would get NaN for it."
-            )),
-            None => Ok(()),
+            ));
         }
+        if let Some(feat_label) = &self.motion_require_feat
+            && find("feat", feat_label).is_none()
+        {
+            return Err(format!(
+                "{id}: `[wasm].motion_require_feat` names `{feat_label}`, and feat.2da has no row with that label with this profile's mods."
+            ));
+        }
+        Ok(())
     }
+}
+
+/// One service interface declared in `[provides]` of `mod.toml` (PR 4.5).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ProvidedInterface {
+    /// Canonical `<ns>.<name>@<major>` interface identifier.
+    pub interface: String,
+    /// Whether another mod may explicitly override this provider via `[overrides]`.
+    pub overridable: bool,
 }
 
 /// Parsed Tier-1 `mod.toml` manifest (`engine_api = "0.1"`).
@@ -191,26 +1313,142 @@ pub struct ModManifest {
     pub id: String,
     pub name: String,
     pub version: String,
+    /// Unified mod state schema version (`[mod].schema_version`, PR 4.3).
+    /// Defaults to `0` when omitted.
+    pub schema_version: u32,
+    /// Opt-in flag allowing a co-op host to redistribute this mod's `.kjkmod`
+    /// archive to joining peers (`[mod].redistributable`, defaults to `false`, PR 4.4).
+    pub redistributable: bool,
     pub game: Game,
     pub tier: u8,
     pub engine_api: String,
     pub authors: Vec<String>,
     pub description: Option<String>,
     pub requires_mods: Vec<String>,
+    pub requires_interfaces: Vec<String>,
+    pub optional_requires_interfaces: Vec<String>,
+    pub provides: Vec<ProvidedInterface>,
+    pub overrides: Vec<String>,
     pub conflicts: Vec<String>,
     pub after: Vec<String>,
     pub before: Vec<String>,
     pub optional_after: Vec<String>,
     pub capabilities: ModCapabilities,
+    /// Built-in surfaces this mod replaces (for example `["ui.hud"]`).
+    pub replaces: Vec<String>,
     /// The mod's `[wasm]` section, if it has one.
     pub wasm: Option<WasmSection>,
+    /// The mod's `[view_wasm]` section, if it has one.
+    pub view_wasm: Option<ViewWasmSection>,
     /// The mod's declared player inputs (`[inputs.<id>]`), in declaration order.
     pub inputs: Vec<ModInputSpec>,
     /// The mod's declared character components (`[components.<id>]`), in declaration order.
     pub components: Vec<ModComponentSpec>,
+    /// Optional world-scoped KV quota and exported prefixes (`[kv]`, PR 4.3).
+    pub kv: Option<ModKvSpec>,
+    /// Optional Tier-2 cold event script configuration (`[scripts]`, PR 4.6).
+    pub scripts: Option<ScriptsSection>,
+    /// The built-in simulation stages the mod replaces (`[sim]`, PR 5.1).
+    pub sim: Option<SimSection>,
+    /// The client parts the mod provides while its mode is on
+    /// (`[client].provides`), without repeats, in `ClientCapability::ALL`
+    /// order. Only a switchable mod may list any.
+    pub client_provides: Vec<ClientCapability>,
+    /// The ordered action-bar slot layout declared in `[client].hud_slots`,
+    /// empty when omitted.
+    pub client_hud_slots: Vec<HudSlotKind>,
+    /// Client presentation configuration (`[presentation]`, PR 5.4).
+    pub presentation: Option<PresentationSection>,
+    /// Typed settings declared in `[settings.<key>]` in declaration order (PR 5.2).
+    pub settings: Vec<ModSettingSpec>,
+}
+
+/// One slot kind of KOTOR's personal action bar declared in `[client].hud_slots`
+/// of a switchable HUD mod's `mod.toml` (Phase E, Part 4.2).
+///
+/// This is purely a layout description with no rule numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudSlotKind {
+    ForcePowers,
+    Medpacs,
+    Stims,
+    Shields,
+    StimsAndShields,
+    Grenades,
+    Mines,
+    GrenadesAndMines,
+    Forms,
+}
+
+impl HudSlotKind {
+    pub const ALL: [Self; 9] = [
+        Self::ForcePowers,
+        Self::Medpacs,
+        Self::Stims,
+        Self::Shields,
+        Self::StimsAndShields,
+        Self::Grenades,
+        Self::Mines,
+        Self::GrenadesAndMines,
+        Self::Forms,
+    ];
+
+    /// KOTOR 1's 4-slot action bar layout.
+    pub const K1_DEFAULT: &'static [Self] = &[
+        Self::ForcePowers,
+        Self::Medpacs,
+        Self::StimsAndShields,
+        Self::Mines,
+    ];
+
+    /// KOTOR 2 (TSL)'s 6-slot action bar layout.
+    pub const TSL_DEFAULT: &'static [Self] = &[
+        Self::ForcePowers,
+        Self::Medpacs,
+        Self::Stims,
+        Self::Shields,
+        Self::GrenadesAndMines,
+        Self::Forms,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ForcePowers => "force_powers",
+            Self::Medpacs => "medpacs",
+            Self::Stims => "stims",
+            Self::Shields => "shields",
+            Self::StimsAndShields => "stims_and_shields",
+            Self::Grenades => "grenades",
+            Self::Mines => "mines",
+            Self::GrenadesAndMines => "grenades_and_mines",
+            Self::Forms => "forms",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        match key {
+            "force_powers" => Some(Self::ForcePowers),
+            "medpacs" => Some(Self::Medpacs),
+            "stims" => Some(Self::Stims),
+            "shields" => Some(Self::Shields),
+            "stims_and_shields" => Some(Self::StimsAndShields),
+            "grenades" => Some(Self::Grenades),
+            "mines" => Some(Self::Mines),
+            "grenades_and_mines" => Some(Self::GrenadesAndMines),
+            "forms" => Some(Self::Forms),
+            _ => None,
+        }
+    }
 }
 
 impl ModManifest {
+    /// The mod's `engine_api` as two numbers. `from_toml` accepts only
+    /// versions that read as numbers.
+    pub fn engine_api_version(&self) -> EngineApi {
+        EngineApi::parse(&self.engine_api).unwrap_or(EngineApi { major: 0, minor: 0 })
+    }
+
     /// Parses and validates a `mod.toml` document.
     pub fn from_toml(toml_src: &str) -> Result<Self, String> {
         let doc: DocumentMut = toml_src
@@ -220,7 +1458,22 @@ impl ModManifest {
         for (key, _) in doc.iter() {
             if !matches!(
                 key,
-                "mod" | "requires" | "order" | "capabilities" | "wasm" | "inputs" | "components"
+                "mod"
+                    | "requires"
+                    | "optional_requires"
+                    | "provides"
+                    | "order"
+                    | "capabilities"
+                    | "wasm"
+                    | "view_wasm"
+                    | "inputs"
+                    | "components"
+                    | "kv"
+                    | "scripts"
+                    | "sim"
+                    | "client"
+                    | "presentation"
+                    | "settings"
             ) {
                 return Err(format!("unknown top-level section {key:?} in mod.toml"));
             }
@@ -236,11 +1489,15 @@ impl ModManifest {
                 key,
                 "id" | "name"
                     | "version"
+                    | "schema_version"
+                    | "redistributable"
                     | "game"
                     | "tier"
                     | "engine_api"
                     | "authors"
                     | "description"
+                    | "replaces"
+                    | "overrides"
             ) {
                 return Err(format!("unknown key `{key}` in `[mod]`"));
             }
@@ -250,6 +1507,26 @@ impl ModManifest {
         let id = validate_mod_id(&id_raw)?;
         let name = required_str(mod_tbl, "name", "[mod]")?;
         let version = required_str(mod_tbl, "version", "[mod]")?;
+        let schema_version = match mod_tbl.get("schema_version") {
+            None => 0,
+            Some(item) => {
+                let raw = item.as_integer().ok_or_else(|| {
+                    "mod.toml `[mod].schema_version` must be a non-negative integer".to_string()
+                })?;
+                if raw < 0 || raw >= i64::from(u32::MAX) {
+                    return Err(format!(
+                        "mod.toml `[mod].schema_version` out of range: {raw}"
+                    ));
+                }
+                raw as u32
+            }
+        };
+        let redistributable = match mod_tbl.get("redistributable") {
+            None => false,
+            Some(item) => item
+                .as_bool()
+                .ok_or_else(|| "mod.toml `[mod].redistributable` must be a boolean".to_string())?,
+        };
         let game_raw = required_str(mod_tbl, "game", "[mod]")?;
         let game = Game::from_key(&game_raw)
             .ok_or_else(|| format!("mod.toml `[mod].game` has unknown value {game_raw:?}"))?;
@@ -262,9 +1539,9 @@ impl ModManifest {
                     .ok_or_else(|| "mod.toml `[mod].tier` must be an integer".to_string())?;
                 let parsed = u8::try_from(raw)
                     .map_err(|_| format!("mod.toml `[mod].tier` out of range: {raw}"))?;
-                if parsed != SUPPORTED_TIER {
+                if !SUPPORTED_TIERS.contains(&parsed) {
                     return Err(format!(
-                        "unsupported mod.toml `[mod].tier` {parsed} (expected {SUPPORTED_TIER})"
+                        "unsupported mod.toml `[mod].tier` {parsed} (expected 1, 2, or 3)"
                     ));
                 }
                 parsed
@@ -272,9 +1549,14 @@ impl ModManifest {
         };
 
         let engine_api = required_str(mod_tbl, "engine_api", "[mod]")?;
-        if engine_api != SUPPORTED_ENGINE_API {
+        if !SUPPORTED_ENGINE_APIS.contains(&engine_api.as_str()) {
             return Err(format!(
-                "unsupported `[mod].engine_api` {engine_api:?} (expected {SUPPORTED_ENGINE_API:?})"
+                "unsupported `[mod].engine_api` {engine_api:?} (expected one of {})",
+                SUPPORTED_ENGINE_APIS
+                    .iter()
+                    .map(|api| format!("{api:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
 
@@ -287,23 +1569,68 @@ impl ModManifest {
                     .to_string(),
             ),
         };
+        let replaces = optional_str_array(mod_tbl, "replaces", "[mod]", true)?;
+        for surface in &replaces {
+            if !matches!(surface.as_str(), "ui.hud" | "ui.dialog") {
+                return Err(format!(
+                    "mod.toml `[mod].replaces` names unknown surface {surface:?} (expected \"ui.hud\" or \"ui.dialog\")"
+                ));
+            }
+        }
 
-        let (requires_mods, conflicts) = match doc.get("requires") {
-            None => (Vec::new(), Vec::new()),
+        let overrides_raw = optional_str_array(mod_tbl, "overrides", "[mod]", true)?;
+        let mut overrides = Vec::with_capacity(overrides_raw.len());
+        for iface in overrides_raw {
+            overrides.push(crate::id::validate_interface_id(&iface)?);
+        }
+
+        let (requires_mods, requires_interfaces, conflicts) = match doc.get("requires") {
+            None => (Vec::new(), Vec::new(), Vec::new()),
             Some(item) => {
                 let tbl = item
                     .as_table_like()
                     .ok_or_else(|| "mod.toml `[requires]` must be a table".to_string())?;
                 for (key, _) in tbl.iter() {
-                    if !matches!(key, "mods" | "conflicts") {
+                    if !matches!(key, "mods" | "interfaces" | "conflicts") {
                         return Err(format!("unknown key `{key}` in `[requires]`"));
                     }
                 }
+                let raw_ifaces = optional_str_array(tbl, "interfaces", "[requires]", true)?;
+                let mut req_ifaces = Vec::with_capacity(raw_ifaces.len());
+                for iface in raw_ifaces {
+                    req_ifaces.push(crate::id::validate_interface_id(&iface)?);
+                }
                 (
                     validate_id_list(optional_str_array(tbl, "mods", "[requires]", true)?)?,
+                    req_ifaces,
                     validate_id_list(optional_str_array(tbl, "conflicts", "[requires]", true)?)?,
                 )
             }
+        };
+
+        let optional_requires_interfaces = match doc.get("optional_requires") {
+            None => Vec::new(),
+            Some(item) => {
+                let tbl = item
+                    .as_table_like()
+                    .ok_or_else(|| "mod.toml `[optional_requires]` must be a table".to_string())?;
+                for (key, _) in tbl.iter() {
+                    if !matches!(key, "interfaces") {
+                        return Err(format!("unknown key `{key}` in `[optional_requires]`"));
+                    }
+                }
+                let raw = optional_str_array(tbl, "interfaces", "[optional_requires]", true)?;
+                let mut out = Vec::with_capacity(raw.len());
+                for iface in raw {
+                    out.push(crate::id::validate_interface_id(&iface)?);
+                }
+                out
+            }
+        };
+
+        let provides = match doc.get("provides") {
+            None => Vec::new(),
+            Some(item) => provides_section(item)?,
         };
 
         let (after, before, optional_after) = match doc.get("order") {
@@ -346,12 +1673,33 @@ impl ModManifest {
                         "wasm" => caps.wasm = b,
                         "inputs" => caps.inputs = b,
                         "components" => caps.components = b,
+                        "ui" => caps.ui = b,
+                        "view_wasm" => caps.view_wasm = b,
+                        "view_look_steer" => caps.view_look_steer = b,
+                        "kv" => caps.kv = b,
+                        "scripts" => caps.scripts = b,
+                        "sim_replace" => caps.sim_replace = b,
+                        "areas" => caps.areas = b,
+                        "lighting" => caps.lighting = b,
+                        "maps" => caps.maps = b,
+                        "ja_assets" => caps.ja_assets = b,
                         _ => return Err(format!("unknown key `{key}` in `[capabilities]`")),
                     }
                 }
                 caps
             }
         };
+        let api = EngineApi::parse(&engine_api).ok_or_else(|| {
+            format!("`[mod].engine_api` {engine_api:?} is not a version such as \"0.4\"")
+        })?;
+        if api < EngineApi::of(LEVEL_DATA_ENGINE_API)
+            && let Some(capability) = capabilities.level().first()
+        {
+            return Err(format!(
+                "mod.toml declares `capabilities.{}`, which needs `[mod].engine_api = \"{LEVEL_DATA_ENGINE_API}\"` or newer",
+                capability.key()
+            ));
+        }
 
         let wasm = match doc.get("wasm") {
             None => None,
@@ -372,9 +1720,10 @@ impl ModManifest {
             _ => {}
         }
 
+        let sim_api = api >= EngineApi::of(SIM_REPLACE_ENGINE_API);
         let inputs = match doc.get("inputs") {
             None => Vec::new(),
-            Some(item) => inputs_section(item)?,
+            Some(item) => inputs_section(item, sim_api)?,
         };
         match (capabilities.inputs, !inputs.is_empty()) {
             (true, false) => {
@@ -412,24 +1761,194 @@ impl ModManifest {
             _ => {}
         }
 
+        if let Some(wasm_sec) = &wasm
+            && let Some(req_comp) = &wasm_sec.motion_require_component
+            && !components
+                .iter()
+                .any(|c| c.id == *req_comp && c.sync == ModComponentSync::AllPeers)
+        {
+            return Err(format!(
+                "mod.toml `[wasm].motion_require_component` names {req_comp:?}, which is not a declared `all_peers` component in `[components]`"
+            ));
+        }
+
+        // Validate `[components.<id>].mirror` rules (PR 4.2):
+        // - source must be a same-mod `authority_only` component with identical size
+        // - hard-refused when the mod registers predicted hooks (`kjk_move_tick` or `kjk_eval_move`)
+        let has_predicted_hook = wasm.as_ref().is_some_and(|w| {
+            w.hooks.iter().any(|(name, _)| {
+                name == mod_abi::wasm::EXPORT_MOVE_TICK || name == mod_abi::wasm::EXPORT_SABER_MOVE
+            })
+        });
+        for comp in &components {
+            let Some(mirror) = &comp.mirror else {
+                continue;
+            };
+            if has_predicted_hook {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` is not allowed on mods with predicted hooks (`kjk_move_tick` or `kjk_eval_move`)",
+                    comp.id
+                ));
+            }
+            if mirror.from == comp.id {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` cannot reference itself",
+                    comp.id
+                ));
+            }
+            let Some(src) = components.iter().find(|c| c.id == mirror.from) else {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` names {:?}, which is not declared in `[components]`",
+                    comp.id, mirror.from
+                ));
+            };
+            if src.sync != ModComponentSync::AuthorityOnly {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror.from` ({:?}) must have `sync = \"authority_only\"`",
+                    comp.id, mirror.from
+                ));
+            }
+            if src.size != comp.size {
+                return Err(format!(
+                    "mod.toml `[components.{}].mirror` size ({:?}) must match source {:?} ({:?})",
+                    comp.id, comp.size, src.id, src.size
+                ));
+            }
+        }
+
+        let view_wasm = match doc.get("view_wasm") {
+            None => None,
+            Some(item) => Some(view_wasm_section(item)?),
+        };
+        if capabilities.view_look_steer && !capabilities.view_wasm {
+            return Err(
+                "mod.toml has `capabilities.view_look_steer = true` but `capabilities.view_wasm` is not true"
+                    .to_string(),
+            );
+        }
+        match (capabilities.view_wasm, view_wasm.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.view_wasm = true` but no `[view_wasm]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[view_wasm]` section but `capabilities.view_wasm` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
+        let kv = match doc.get("kv") {
+            None => None,
+            Some(item) => Some(kv_section(item)?),
+        };
+        if kv.is_some() && !capabilities.kv {
+            return Err(
+                "mod.toml has a `[kv]` section but `capabilities.kv` is not true".to_string(),
+            );
+        }
+
+        let scripts = match doc.get("scripts") {
+            None => None,
+            Some(item) => Some(scripts_section(item)?),
+        };
+        match (capabilities.scripts, scripts.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.scripts = true` but no `[scripts]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[scripts]` section but `capabilities.scripts` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+
+        let sim = match doc.get("sim") {
+            None => None,
+            Some(item) => Some(sim_section(item)?),
+        };
+        match (capabilities.sim_replace, sim.is_some()) {
+            (true, false) => {
+                return Err(
+                    "mod.toml has `capabilities.sim_replace = true` but no `[sim]` section"
+                        .to_string(),
+                );
+            }
+            (false, true) => {
+                return Err(
+                    "mod.toml has a `[sim]` section but `capabilities.sim_replace` is not true"
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+        if sim.is_some() && !sim_api {
+            return Err(format!(
+                "mod.toml has a `[sim]` section, which needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+            ));
+        }
+        let (client_provides, client_hud_slots) = match doc.get("client") {
+            None => (Vec::new(), Vec::new()),
+            Some(item) => client_section(item, sim.as_ref())?,
+        };
+
+        let presentation = match doc.get("presentation") {
+            None => None,
+            Some(item) => Some(presentation_section(item)?),
+        };
+        if presentation.is_some() && !sim_api {
+            return Err(format!(
+                "mod.toml has a `[presentation]` section, which needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+            ));
+        }
+
+        let settings = match doc.get("settings") {
+            None => Vec::new(),
+            Some(item) => settings_section(item)?,
+        };
+
         Ok(ModManifest {
             id,
             name,
             version,
+            schema_version,
+            redistributable,
             game,
             tier,
             engine_api,
             authors,
             description,
             requires_mods,
+            requires_interfaces,
+            optional_requires_interfaces,
+            provides,
+            overrides,
             conflicts,
             after,
             before,
             optional_after,
             capabilities,
+            replaces,
             wasm,
+            view_wasm,
             inputs,
             components,
+            kv,
+            scripts,
+            sim,
+            client_provides,
+            client_hud_slots,
+            presentation,
+            settings,
         })
     }
 
@@ -476,24 +1995,206 @@ pub fn validate_mod_id(raw: &str) -> Result<String, String> {
     Ok(id)
 }
 
+/// Parses `[provides]` (either `[[provides]]` array of tables or `[provides]` map).
+fn provides_section(item: &Item) -> Result<Vec<ProvidedInterface>, String> {
+    let mut out = Vec::new();
+    if let Some(arr) = item.as_array_of_tables() {
+        for tbl in arr.iter() {
+            for (k, _) in tbl.iter() {
+                if !matches!(k, "interface" | "overridable") {
+                    return Err(format!("unknown key `{k}` in `[[provides]]`"));
+                }
+            }
+            let raw = required_str(tbl, "interface", "[[provides]]")?;
+            let interface = crate::id::validate_interface_id(&raw)?;
+            let overridable = match tbl.get("overridable") {
+                None => false,
+                Some(v) => v.as_bool().ok_or_else(|| {
+                    "mod.toml `[[provides]].overridable` must be a boolean".to_string()
+                })?,
+            };
+            out.push(ProvidedInterface {
+                interface,
+                overridable,
+            });
+        }
+        return Ok(out);
+    }
+    if let Some(tbl) = item.as_table_like() {
+        for (raw_iface, val) in tbl.iter() {
+            let interface = crate::id::validate_interface_id(raw_iface)?;
+            let overridable = if let Some(b) = val.as_bool() {
+                if !b {
+                    continue;
+                }
+                false
+            } else if let Some(sub) = val.as_table_like() {
+                for (k, _) in sub.iter() {
+                    if k != "overridable" {
+                        return Err(format!("unknown key `{k}` in `[provides.{raw_iface}]`"));
+                    }
+                }
+                match sub.get("overridable") {
+                    None => false,
+                    Some(v) => v.as_bool().ok_or_else(|| {
+                        format!("mod.toml `[provides.{raw_iface}].overridable` must be a boolean")
+                    })?,
+                }
+            } else {
+                return Err(format!(
+                    "mod.toml `[provides.{raw_iface}]` must be `true` or `{{ overridable = ... }}`"
+                ));
+            };
+            out.push(ProvidedInterface {
+                interface,
+                overridable,
+            });
+        }
+        return Ok(out);
+    }
+    Err("mod.toml `[provides]` must be a table or array of tables".to_string())
+}
+
+/// Reads and checks a `[kv]` section (PR 4.3).
+fn kv_section(item: &Item) -> Result<ModKvSpec, String> {
+    const MAX_KV_BYTES_PER_MOD: usize = 32 * 1024;
+    const MAX_KV_KEYS_PER_MOD: usize = 256;
+    const MAX_ALL_PEERS_KV_BYTES_PER_MOD: usize = 1024;
+
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[kv]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "max_bytes" | "max_keys" | "all_peers_max_bytes" | "exported_prefixes"
+        ) {
+            return Err(format!("unknown key `{key}` in `[kv]`"));
+        }
+    }
+    let parse_usize = |key: &str, default: usize, limit: usize| -> Result<usize, String> {
+        match tbl.get(key) {
+            None => Ok(default),
+            Some(v) => {
+                let raw = v.as_integer().ok_or_else(|| {
+                    format!("mod.toml `[kv].{key}` must be a non-negative integer")
+                })?;
+                if raw < 0 || (raw as usize) > limit {
+                    return Err(format!(
+                        "mod.toml `[kv].{key}` = {raw} out of range 0..={limit}"
+                    ));
+                }
+                Ok(raw as usize)
+            }
+        }
+    };
+    let max_bytes = parse_usize("max_bytes", MAX_KV_BYTES_PER_MOD, MAX_KV_BYTES_PER_MOD)?;
+    let max_keys = parse_usize("max_keys", MAX_KV_KEYS_PER_MOD, MAX_KV_KEYS_PER_MOD)?;
+    let all_peers_max_bytes = parse_usize(
+        "all_peers_max_bytes",
+        MAX_ALL_PEERS_KV_BYTES_PER_MOD.min(max_bytes),
+        MAX_ALL_PEERS_KV_BYTES_PER_MOD,
+    )?;
+    if all_peers_max_bytes > max_bytes {
+        return Err(format!(
+            "mod.toml `[kv].all_peers_max_bytes` ({all_peers_max_bytes}) cannot exceed `max_bytes` ({max_bytes})"
+        ));
+    }
+    let exported_prefixes = optional_str_array(tbl, "exported_prefixes", "[kv]", false)?;
+    for prefix in &exported_prefixes {
+        if prefix.is_empty() || prefix.len() > 128 {
+            return Err(format!(
+                "mod.toml `[kv].exported_prefixes` entry {prefix:?} must be 1..=128 bytes"
+            ));
+        }
+    }
+    Ok(ModKvSpec {
+        max_bytes,
+        max_keys,
+        all_peers_max_bytes,
+        exported_prefixes,
+    })
+}
+
+/// Reads and checks a Tier-2 `[scripts]` section (PR 4.6).
+fn scripts_section(item: &Item) -> Result<ScriptsSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[scripts]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "entry"
+                | "priority"
+                | "topics"
+                | "modules"
+                | "triggers"
+                | "items"
+                | "entities"
+                | "quests"
+        ) {
+            return Err(format!("unknown key `{key}` in `[scripts]`"));
+        }
+    }
+    let entry = required_str(tbl, "entry", "[scripts]")?;
+    if !entry.ends_with(".rhai") {
+        return Err(format!(
+            "mod.toml `[scripts].entry` ({entry:?}) must be a `.rhai` file"
+        ));
+    }
+    if !mod_abi::view::is_safe_mod_rel_path(&entry) {
+        return Err(format!(
+            "mod.toml `[scripts].entry` ({entry:?}) must be a safe relative path inside the mod folder"
+        ));
+    }
+    let priority = match tbl.get("priority") {
+        None => 0,
+        Some(v) => {
+            let raw = v
+                .as_integer()
+                .ok_or_else(|| "mod.toml `[scripts].priority` must be an integer".to_string())?;
+            i32::try_from(raw)
+                .map_err(|_| format!("mod.toml `[scripts].priority` out of i32 range: {raw}"))?
+        }
+    };
+    let topics = optional_str_array(tbl, "topics", "[scripts]", false)?;
+    let modules = optional_str_array(tbl, "modules", "[scripts]", true)?;
+    let triggers = optional_str_array(tbl, "triggers", "[scripts]", true)?;
+    let items = optional_str_array(tbl, "items", "[scripts]", true)?;
+    let entities = optional_str_array(tbl, "entities", "[scripts]", true)?;
+    let quests = optional_str_array(tbl, "quests", "[scripts]", true)?;
+    Ok(ScriptsSection {
+        entry,
+        priority,
+        topics,
+        modules,
+        triggers,
+        items,
+        entities,
+        quests,
+    })
+}
+
 /// Reads and checks a `[wasm]` section.
 fn wasm_section(item: &Item) -> Result<WasmSection, String> {
     let tbl = item
         .as_table_like()
         .ok_or_else(|| "mod.toml `[wasm]` must be a table".to_string())?;
     for (key, _) in tbl.iter() {
-        if !matches!(key, "module" | "hooks" | "rules" | "rows") {
+        if !matches!(
+            key,
+            "module"
+                | "hooks"
+                | "rules"
+                | "rows"
+                | "motion_require_feat"
+                | "motion_require_component"
+        ) {
             return Err(format!("unknown key `{key}` in `[wasm]`"));
         }
     }
     let module = required_str(tbl, "module", "[wasm]")?;
-    // A backslash or a colon (a drive letter, `C:`) means another folder on
-    // Windows, so the path is refused on every system.
-    let inside = !module.contains(['\\', ':'])
-        && Path::new(&module)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
-    if !inside || !module.ends_with(".wasm") {
+    if !mod_abi::view::is_safe_mod_rel_path(&module) || !module.ends_with(".wasm") {
         return Err(format!(
             "mod.toml `[wasm].module` {module:?} must be a `.wasm` file inside the mod's folder"
         ));
@@ -537,15 +2238,279 @@ fn wasm_section(item: &Item) -> Result<WasmSection, String> {
             rules.len() + rows.len()
         ));
     }
+    let motion_require_feat = match tbl.get("motion_require_feat") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| {
+                    "mod.toml `[wasm].motion_require_feat` must be a string".to_string()
+                })?
+                .trim();
+            if s.is_empty() {
+                return Err("mod.toml `[wasm].motion_require_feat` must be non-empty".to_string());
+            }
+            Some(s.to_string())
+        }
+    };
+    let motion_require_component = match tbl.get("motion_require_component") {
+        None => None,
+        Some(item) => {
+            let s = item
+                .as_str()
+                .ok_or_else(|| {
+                    "mod.toml `[wasm].motion_require_component` must be a string".to_string()
+                })?
+                .trim();
+            if s.is_empty() {
+                return Err(
+                    "mod.toml `[wasm].motion_require_component` must be non-empty".to_string(),
+                );
+            }
+            Some(s.to_string())
+        }
+    };
     Ok(WasmSection {
         module,
         hooks,
         rules,
         rows,
+        motion_require_feat,
+        motion_require_component,
     })
 }
 
-fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
+/// Reads and checks a `[view_wasm]` section.
+fn view_wasm_section(item: &Item) -> Result<ViewWasmSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[view_wasm]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "module" | "priority" | "components" | "targets" | "notices"
+        ) {
+            return Err(format!("unknown key `{key}` in `[view_wasm]`"));
+        }
+    }
+    let module = required_str(tbl, "module", "[view_wasm]")?;
+    if !mod_abi::view::is_safe_mod_rel_path(&module) || !module.ends_with(".wasm") {
+        return Err(format!(
+            "mod.toml `[view_wasm].module` {module:?} must be a `.wasm` file inside the mod's folder"
+        ));
+    }
+    let priority = match tbl.get("priority") {
+        None => 0,
+        Some(v) => v
+            .as_integer()
+            .and_then(|raw| i32::try_from(raw).ok())
+            .ok_or_else(|| "mod.toml `[view_wasm].priority` must be an integer".to_string())?,
+    };
+    let raw_components = optional_str_array(tbl, "components", "[view_wasm]", true)?;
+    let mut components = Vec::with_capacity(raw_components.len());
+    for comp in raw_components {
+        let Some((raw_mod_id, raw_comp_id)) = comp.split_once(':') else {
+            return Err(format!(
+                "mod.toml `[view_wasm].components` entry {comp:?} must be `<mod_id>:<component_id>`"
+            ));
+        };
+        let mod_id = validate_mod_id(raw_mod_id)?;
+        let comp_id = validate_mod_id(raw_comp_id)?;
+        components.push(format!("{mod_id}:{comp_id}"));
+    }
+    let targets = validate_id_list(optional_str_array(tbl, "targets", "[view_wasm]", true)?)?;
+    let notices = validate_id_list(optional_str_array(tbl, "notices", "[view_wasm]", true)?)?;
+    let mut seen_notices = std::collections::BTreeSet::new();
+    for mod_id in &notices {
+        if !seen_notices.insert(mod_id.as_str()) {
+            return Err(format!(
+                "mod.toml `[view_wasm].notices` lists duplicate mod id {mod_id:?}"
+            ));
+        }
+    }
+    Ok(ViewWasmSection {
+        module,
+        priority,
+        components,
+        targets,
+        notices,
+    })
+}
+
+/// The `[sim]` section of a `mod.toml` (PR 5.1).
+fn sim_section(item: &Item) -> Result<SimSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[sim]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(
+            key,
+            "replaces" | "locomotion_mode" | "switchable" | "mode_title"
+        ) {
+            return Err(format!("unknown key `{key}` in `[sim]`"));
+        }
+    }
+    let mut replaces = Vec::new();
+    for name in optional_str_array(tbl, "replaces", "[sim]", true)? {
+        let stage = SimStageKey::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[sim].replaces` names unknown stage {name:?} (expected one of {})",
+                quoted_names(SimStageKey::ALL.map(SimStageKey::as_str))
+            )
+        })?;
+        if replaces.contains(&stage) {
+            return Err(format!(
+                "mod.toml `[sim].replaces` names the stage {name:?} twice"
+            ));
+        }
+        replaces.push(stage);
+    }
+    if replaces.is_empty() {
+        return Err("mod.toml `[sim].replaces` must name at least one stage".to_string());
+    }
+    replaces.sort();
+    let locomotion_mode = match tbl.get("locomotion_mode") {
+        None => LocomotionMode::JaDefault,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("ja_default") => LocomotionMode::JaDefault,
+            Some("ground_nav") => LocomotionMode::GroundNav,
+            _ => {
+                return Err(
+                    "mod.toml `[sim].locomotion_mode` must be \"ja_default\" or \"ground_nav\""
+                        .to_string(),
+                );
+            }
+        },
+    };
+    let switchable = match tbl.get("switchable") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| "mod.toml `[sim].switchable` must be a boolean".to_string())?,
+    };
+    let mode_title = match tbl.get("mode_title") {
+        None => None,
+        Some(v) => {
+            let title = v
+                .as_str()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+                .ok_or_else(|| {
+                    "mod.toml `[sim].mode_title` must be a non-empty string".to_string()
+                })?;
+            Some(title.to_string())
+        }
+    };
+    Ok(SimSection {
+        replaces,
+        locomotion_mode,
+        switchable,
+        mode_title,
+    })
+}
+
+/// The `[client]` section of a `mod.toml`: the client parts that the mod's
+/// mode provides (`provides`). The mod's `[sim]` section is `sim`.
+///
+/// Only a switchable mod may list a client part, because the engine turns
+/// its own part back on when the mode turns off. A mod that provides
+/// `"ui.kotor_hud"` must replace `"combat.action"`, because the HUD sends
+/// the actions of combat rounds.
+fn client_section(
+    item: &Item,
+    sim: Option<&SimSection>,
+) -> Result<(Vec<ClientCapability>, Vec<HudSlotKind>), String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[client]` must be a table".to_string())?;
+    if let Some((key, _)) = tbl
+        .iter()
+        .find(|(key, _)| !matches!(*key, "provides" | "hud_slots"))
+    {
+        return Err(format!("unknown key `{key}` in `[client]`"));
+    }
+    let mut provides = Vec::new();
+    for name in optional_str_array(tbl, "provides", "[client]", true)? {
+        let caps = ClientCapability::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[client].provides` names unknown capability {name:?} (expected one of {})",
+                quoted_names(ClientCapability::ALL.map(ClientCapability::as_str))
+            )
+        })?;
+        if provides.contains(&caps) {
+            return Err(format!(
+                "mod.toml `[client].provides` names the capability {name:?} twice"
+            ));
+        }
+        provides.push(caps);
+    }
+    provides.sort();
+    if !provides.is_empty() && !sim.is_some_and(|sim| sim.switchable) {
+        return Err(
+            "mod.toml `[client].provides` needs a `[sim]` section with `switchable = true`, because only a mode that turns off may replace a part of the client"
+                .to_string(),
+        );
+    }
+    if provides.contains(&ClientCapability::KotorHud)
+        && !sim.is_some_and(|sim| sim.replaces.contains(&SimStageKey::CombatAction))
+    {
+        return Err(
+            "mod.toml `[client].provides` names \"ui.kotor_hud\", which needs `[sim].replaces` to name \"combat.action\", because the HUD sends the actions of combat rounds"
+                .to_string(),
+        );
+    }
+    let mut hud_slots = Vec::new();
+    for name in optional_str_array(tbl, "hud_slots", "[client]", true)? {
+        let kind = HudSlotKind::from_key(&name).ok_or_else(|| {
+            format!(
+                "mod.toml `[client].hud_slots` names unknown slot kind {name:?} (expected one of {})",
+                quoted_names(HudSlotKind::ALL.map(HudSlotKind::as_str))
+            )
+        })?;
+        hud_slots.push(kind);
+    }
+    if !hud_slots.is_empty() && !provides.contains(&ClientCapability::KotorHud) {
+        return Err(
+            "mod.toml `[client].hud_slots` needs `[client].provides` to name \"ui.kotor_hud\""
+                .to_string(),
+        );
+    }
+    if hud_slots.len() > 6 {
+        return Err(format!(
+            "mod.toml `[client].hud_slots` lists {} slots (at most 6 supported)",
+            hud_slots.len()
+        ));
+    }
+    Ok((provides, hud_slots))
+}
+
+/// The `[presentation]` section of a `mod.toml` (PR 5.4).
+fn presentation_section(item: &Item) -> Result<PresentationSection, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[presentation]` must be a table".to_string())?;
+    for (key, _) in tbl.iter() {
+        if !matches!(key, "anim_driver") {
+            return Err(format!("unknown key `{key}` in `[presentation]`"));
+        }
+    }
+    let anim_driver = match tbl.get("anim_driver") {
+        None => AnimDriver::JaHybrid,
+        Some(v) => match v.as_str().map(str::trim) {
+            Some("ja_hybrid") => AnimDriver::JaHybrid,
+            Some("odyssey_native") => AnimDriver::OdysseyNative,
+            _ => {
+                return Err(
+                    "mod.toml `[presentation].anim_driver` must be \"ja_hybrid\" or \"odyssey_native\""
+                        .to_string(),
+                );
+            }
+        },
+    };
+    Ok(PresentationSection { anim_driver })
+}
+
+fn inputs_section(item: &Item, sim_api: bool) -> Result<Vec<ModInputSpec>, String> {
     let tbl = item
         .as_table_like()
         .ok_or_else(|| "mod.toml `[inputs]` must be a table".to_string())?;
@@ -559,7 +2524,14 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
         for (key, _) in sub.iter() {
             if !matches!(
                 key,
-                "name" | "default_key" | "kind" | "power" | "tag" | "during_pause"
+                "name"
+                    | "default_key"
+                    | "default_gamepad"
+                    | "kind"
+                    | "power"
+                    | "tag"
+                    | "during_pause"
+                    | "pause_policy"
             ) {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
@@ -573,7 +2545,25 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 .trim()
                 .to_string(),
         };
+        let default_gamepad = match sub.get("default_gamepad") {
+            None => None,
+            Some(v) => {
+                let s = v
+                    .as_str()
+                    .ok_or_else(|| {
+                        format!("mod.toml `{section}.default_gamepad` must be a string")
+                    })?
+                    .trim()
+                    .to_string();
+                (!s.is_empty()).then_some(s)
+            }
+        };
         let kind_str = required_str(sub, "kind", &section)?;
+        if kind_str != "action" && sub.get("pause_policy").is_some() {
+            return Err(format!(
+                "mod.toml `{section}` with kind = {kind_str:?} cannot set `pause_policy`"
+            ));
+        }
         let kind = match kind_str.as_str() {
             "held" => {
                 if sub.get("power").is_some()
@@ -607,16 +2597,60 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
                 let tag = u16::try_from(tag_raw)
                     .map_err(|_| format!("mod.toml `{section}.tag` out of u16 range: {tag_raw}"))?;
                 let during_pause = match sub.get("during_pause") {
-                    None => false,
-                    Some(v) => v.as_bool().ok_or_else(|| {
+                    None => None,
+                    Some(v) => Some(v.as_bool().ok_or_else(|| {
                         format!("mod.toml `{section}.during_pause` must be a boolean")
-                    })?,
+                    })?),
                 };
-                ModInputKind::Action { tag, during_pause }
+                let pause_policy = match (sub.get("pause_policy"), during_pause) {
+                    (Some(_), Some(_)) => {
+                        return Err(format!(
+                            "mod.toml `{section}` cannot set both `pause_policy` and `during_pause`"
+                        ));
+                    }
+                    (Some(v), None) => {
+                        if !sim_api {
+                            return Err(format!(
+                                "mod.toml `{section}.pause_policy` needs `[mod].engine_api = \"{SIM_REPLACE_ENGINE_API}\"` or newer"
+                            ));
+                        }
+                        v.as_str()
+                            .map(str::trim)
+                            .and_then(ActionPausePolicy::from_key)
+                            .ok_or_else(|| {
+                                format!(
+                                    "mod.toml `{section}.pause_policy` must be \"buffer\", \"run_zero_dt\" or \"resume\""
+                                )
+                            })?
+                    }
+                    (None, Some(true)) => ActionPausePolicy::RunZeroDt,
+                    (None, Some(false) | None) => ActionPausePolicy::BufferUntilResume,
+                };
+                ModInputKind::Action { tag, pause_policy }
+            }
+            "view" => {
+                if sub.get("power").is_some() || sub.get("during_pause").is_some() {
+                    return Err(format!(
+                        "mod.toml `{section}` with kind = \"view\" cannot set `power` or `during_pause`"
+                    ));
+                }
+                let tag_raw = sub.get("tag").and_then(|v| v.as_integer()).ok_or_else(|| {
+                    format!(
+                        "mod.toml `{section}` with kind = \"view\" requires integer `tag` (0..64)"
+                    )
+                })?;
+                if !(0..64).contains(&tag_raw) {
+                    return Err(format!(
+                        "mod.toml `{section}.tag` for kind = \"view\" must be in 0..64, got {tag_raw}"
+                    ));
+                }
+                ModInputKind::View {
+                    tag: tag_raw as u16,
+                }
             }
             other => {
                 return Err(format!(
-                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", or \"action\")"
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"held\", \"cast\", \"action\", or \"view\")"
                 ));
             }
         };
@@ -624,6 +2658,7 @@ fn inputs_section(item: &Item) -> Result<Vec<ModInputSpec>, String> {
             id,
             name,
             default_key,
+            default_gamepad,
             kind,
         });
     }
@@ -642,7 +2677,7 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
             .as_table_like()
             .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
         for (key, _) in sub.iter() {
-            if !matches!(key, "size" | "max" | "sync") {
+            if !matches!(key, "size" | "max" | "sync" | "mirror" | "lifetime") {
                 return Err(format!("unknown key `{key}` in `{section}`"));
             }
         }
@@ -698,9 +2733,254 @@ fn components_section(item: &Item) -> Result<Vec<ModComponentSpec>, String> {
                 ));
             }
         };
-        out.push(ModComponentSpec { id, size, sync });
+        let mirror = match sub.get("mirror") {
+            None => None,
+            Some(item) => {
+                if sync != ModComponentSync::AllPeers {
+                    return Err(format!(
+                        "mod.toml `{section}.mirror` is only allowed when `sync = \"all_peers\"`"
+                    ));
+                }
+                let mtbl = item
+                    .as_table_like()
+                    .ok_or_else(|| format!("mod.toml `{section}.mirror` must be a table"))?;
+                for (key, _) in mtbl.iter() {
+                    if !matches!(key, "from" | "every_ms") {
+                        return Err(format!("unknown key `{key}` in `{section}.mirror`"));
+                    }
+                }
+                let from_raw = required_str(mtbl, "from", &format!("{section}.mirror"))?;
+                let from = validate_mod_id(&from_raw)?;
+                let every_raw = mtbl
+                    .get("every_ms")
+                    .and_then(|v| v.as_integer())
+                    .ok_or_else(|| {
+                        format!("mod.toml `{section}.mirror.every_ms` must be a positive integer")
+                    })?;
+                let every_ms = u32::try_from(every_raw)
+                    .ok()
+                    .filter(|&ms| (1..=60_000).contains(&ms))
+                    .ok_or_else(|| {
+                        format!(
+                            "mod.toml `{section}.mirror.every_ms` must be between 1 and 60000 ms, got {every_raw}"
+                        )
+                    })?;
+                Some(ModComponentMirror { from, every_ms })
+            }
+        };
+        let lifetime = match sub.get("lifetime") {
+            None => ModComponentLifetime::Entity,
+            Some(item) => {
+                let raw = item
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.lifetime` must be a string"))?;
+                ModComponentLifetime::from_key(raw).ok_or_else(|| {
+                    format!(
+                        "mod.toml `{section}.lifetime` has unknown value {raw:?} (expected \"entity\", \"area\", or \"game\")"
+                    )
+                })?
+            }
+        };
+        out.push(ModComponentSpec {
+            id,
+            size,
+            sync,
+            mirror,
+            lifetime,
+        });
     }
     Ok(out)
+}
+
+/// The most `[settings.<key>]` tables one mod declares.
+pub const MAX_MOD_SETTINGS: usize = 64;
+/// The most `choices` one `[settings.<key>]` of kind `"choice"` lists.
+pub const MAX_SETTING_CHOICES: usize = 64;
+/// The longest text, in bytes, of a setting's string default or of one of
+/// its choices.
+pub const MAX_SETTING_TEXT_BYTES: usize = 256;
+
+fn settings_section(item: &Item) -> Result<Vec<ModSettingSpec>, String> {
+    let tbl = item
+        .as_table_like()
+        .ok_or_else(|| "mod.toml `[settings]` must be a table".to_string())?;
+    if tbl.len() > MAX_MOD_SETTINGS {
+        return Err(format!(
+            "mod.toml `[settings]` declares {} settings, more than the {MAX_MOD_SETTINGS} allowed",
+            tbl.len()
+        ));
+    }
+    let mut out = Vec::new();
+    for (raw_key, entry) in tbl.iter() {
+        let key = validate_mod_id(raw_key)?;
+        let section = format!("[settings.{key}]");
+        let sub = entry
+            .as_table_like()
+            .ok_or_else(|| format!("mod.toml `{section}` must be a table"))?;
+        for (k, _) in sub.iter() {
+            if !matches!(
+                k,
+                "kind"
+                    | "type"
+                    | "default"
+                    | "choices"
+                    | "label"
+                    | "name"
+                    | "description"
+                    | "help"
+                    | "sim_relevant"
+            ) {
+                return Err(format!("unknown key `{k}` in `{section}`"));
+            }
+        }
+        for (key, alias) in [("kind", "type"), ("label", "name"), ("description", "help")] {
+            if sub.contains_key(key) && sub.contains_key(alias) {
+                return Err(format!(
+                    "mod.toml `{section}` sets both `{key}` and `{alias}`, which name the same value"
+                ));
+            }
+        }
+        let kind_raw = sub
+            .get("kind")
+            .or_else(|| sub.get("type"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .ok_or_else(|| format!("mod.toml `{section}` missing string `kind` (or `type`)"))?;
+        let kind = match kind_raw {
+            "bool" => ModSettingKind::Bool,
+            "int" | "i32" => ModSettingKind::Int,
+            "float" | "f32" => ModSettingKind::Float,
+            "string" | "str" => ModSettingKind::String,
+            "choice" | "enum" => ModSettingKind::Choice,
+            other => {
+                return Err(format!(
+                    "mod.toml `{section}.kind` has unknown value {other:?} (expected \"bool\", \"int\", \"float\", \"string\", or \"choice\")"
+                ));
+            }
+        };
+        let choices = optional_str_array(sub, "choices", &section, false)?;
+        if kind != ModSettingKind::Choice && !choices.is_empty() {
+            return Err(format!(
+                "mod.toml `{section}` specifies `choices`, which is only valid for kind = \"choice\""
+            ));
+        }
+        if kind == ModSettingKind::Choice && choices.is_empty() {
+            return Err(format!(
+                "mod.toml `{section}` with kind = \"choice\" requires a non-empty `choices` array"
+            ));
+        }
+        if choices.len() > MAX_SETTING_CHOICES {
+            return Err(format!(
+                "mod.toml `{section}` lists {} choices, more than the {MAX_SETTING_CHOICES} allowed",
+                choices.len()
+            ));
+        }
+        for (at, choice) in choices.iter().enumerate() {
+            setting_text(choice, &section, "choices")?;
+            if choices[..at].contains(choice) {
+                return Err(format!(
+                    "mod.toml `{section}.choices` lists {choice:?} more than once"
+                ));
+            }
+        }
+        let default_item = sub
+            .get("default")
+            .ok_or_else(|| format!("mod.toml `{section}` missing required `default` value"))?;
+        let default = match kind {
+            ModSettingKind::Bool => ModSettingValue::Bool(
+                default_item
+                    .as_bool()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a boolean"))?,
+            ),
+            ModSettingKind::Int => {
+                let raw = default_item
+                    .as_integer()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be an integer"))?;
+                let val = i32::try_from(raw)
+                    .map_err(|_| format!("mod.toml `{section}.default` out of i32 range: {raw}"))?;
+                ModSettingValue::Int(val)
+            }
+            ModSettingKind::Float => {
+                let raw = default_item
+                    .as_float()
+                    .or_else(|| default_item.as_integer().map(|i| i as f64))
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a number"))?;
+                let f = raw as f32;
+                if !f.is_finite() {
+                    return Err(format!(
+                        "mod.toml `{section}.default` must be a finite float"
+                    ));
+                }
+                ModSettingValue::float(f)
+            }
+            ModSettingKind::String => ModSettingValue::String(
+                setting_text(
+                    default_item
+                        .as_str()
+                        .ok_or_else(|| format!("mod.toml `{section}.default` must be a string"))?,
+                    &section,
+                    "default",
+                )?
+                .to_string(),
+            ),
+            ModSettingKind::Choice => {
+                let chosen = default_item
+                    .as_str()
+                    .ok_or_else(|| format!("mod.toml `{section}.default` must be a string"))?
+                    .to_string();
+                if !choices.iter().any(|c| c == &chosen) {
+                    return Err(format!(
+                        "mod.toml `{section}.default` ({chosen:?}) must be one of `choices`"
+                    ));
+                }
+                ModSettingValue::Choice(chosen)
+            }
+        };
+        let label = match sub.get("label").or_else(|| sub.get("name")) {
+            None => key.clone(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.label` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let description = match sub.get("description").or_else(|| sub.get("help")) {
+            None => String::new(),
+            Some(v) => v
+                .as_str()
+                .ok_or_else(|| format!("mod.toml `{section}.description` must be a string"))?
+                .trim()
+                .to_string(),
+        };
+        let sim_relevant = match sub.get("sim_relevant") {
+            None => true,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| format!("mod.toml `{section}.sim_relevant` must be a boolean"))?,
+        };
+        out.push(ModSettingSpec {
+            key,
+            kind,
+            default,
+            choices,
+            label,
+            description,
+            sim_relevant,
+        });
+    }
+    Ok(out)
+}
+
+/// `text` when it is no longer than `MAX_SETTING_TEXT_BYTES`, else the
+/// error for `section.field`.
+fn setting_text<'t>(text: &'t str, section: &str, field: &str) -> Result<&'t str, String> {
+    if text.len() > MAX_SETTING_TEXT_BYTES {
+        return Err(format!(
+            "mod.toml `{section}.{field}` is {} bytes long, more than the {MAX_SETTING_TEXT_BYTES} allowed",
+            text.len()
+        ));
+    }
+    Ok(text)
 }
 
 fn validate_id_list(items: Vec<String>) -> Result<Vec<String>, String> {

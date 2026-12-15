@@ -98,6 +98,7 @@ impl Capture {
                 target: view.target.clone(),
                 transition: view.transition.clone(),
                 crosshair: view.crosshair,
+                dot_hidden: view.dot_hidden,
                 reticle: view.reticle,
                 melee_out: view.melee_out,
                 hitmark: view.hitmark,

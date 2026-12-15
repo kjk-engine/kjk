@@ -1,0 +1,21 @@
+# Full-parity Desann (purple) and Tavion (cyan) combat styles gated by
+# their three-tier melee feat lines. Works with or without Movie Duels.
+[[style]]
+id = "desann_purple"
+base = "desann"
+unlock_feats = ["FEAT_DESANN_STYLE_1", "FEAT_DESANN_STYLE_2", "FEAT_DESANN_STYLE_3"]
+display_name = "Desann (Purple)"
+hud_color = [184, 76, 250]
+damage_permille = 1080
+swing_time_permille = 1050
+block_cost_permille = 950
+
+[[style]]
+id = "tavion_cyan"
+base = "tavion"
+unlock_feats = ["FEAT_TAVION_STYLE_1", "FEAT_TAVION_STYLE_2", "FEAT_TAVION_STYLE_3"]
+display_name = "Tavion (Cyan)"
+hud_color = [52, 235, 242]
+damage_permille = 960
+swing_time_permille = 920
+block_cost_permille = 1050

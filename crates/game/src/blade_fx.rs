@@ -68,7 +68,7 @@ const WALL_SOUND_MS: f32 = 100.0;
 /// How long a clash's mirror event is looked for (ticks).
 const MIRROR_TICKS: u64 = 1;
 
-const FLARE: &str = "gfx/effects/saberFlare";
+pub(crate) const FLARE: &str = "gfx/effects/saberFlare";
 
 /// How a clash's flare looks. `size` is its size at full strength on JA's
 /// virtual screen, which is 640 pixels wide, as a share of half that width
@@ -576,6 +576,9 @@ fn changes(
     let Some(before) = blades.seen.insert(entity.id, now) else {
         return;
     };
+    if snapshot.paused_by.is_some() {
+        return;
+    }
     let ms = snapshot.time_ms as f32;
     let at = Vec3::from_array(entity.position) / UNIT;
     let mut rng = crate::view_rng::ja_seed(entity.id.0, snapshot.tick as u32);
@@ -981,7 +984,11 @@ fn block_feedback() -> Result<String, String> {
         })
         .collect();
     let at = (perfect.iter())
-        .map(|s| crate::block_reticle_view::perfect_at(s, Seat(1)))
+        .map(|s| {
+            s.body(Seat(1))
+                .and_then(|own| own.fighter)
+                .map_or(0, |fighter| fighter.saber.duel.perfect_at)
+        })
         .find(|&at| at != 0)
         .ok_or("seat 1 makes no perfect block")?;
     let felt = |perfect: bool, shaken: bool| Felt {

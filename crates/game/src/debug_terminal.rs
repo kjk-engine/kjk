@@ -57,7 +57,7 @@ impl Plugin for DebugTerminalPlugin {
             Update,
             (
                 show.in_set(Show).before(crate::ui_view::Stepped),
-                pick.after(crate::ui_view::Stepped)
+                pick.after(crate::ui_view::HudEventsDispatched)
                     .run_if(crate::photo_mode::off),
             ),
         );

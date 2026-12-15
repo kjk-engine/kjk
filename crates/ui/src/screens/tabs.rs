@@ -10,7 +10,7 @@
 //! opaque frame.
 
 use crate::input::Key;
-use crate::intent::Intent;
+use crate::intent::{GuiSound, Intent};
 use crate::paint::ControlState;
 use crate::screens::action_bar::ActionBar;
 use crate::screens::hud::level_up_mark;
@@ -167,7 +167,8 @@ pub fn press(tag: &str, current: &str, vm: &ViewModel, out: &mut Vec<Intent>) ->
     true
 }
 
-/// The shoulders: the next or previous tab, around.
+/// The shoulders: the next or previous tab, around, with the click that a
+/// press on the bar's tab makes.
 pub fn key(key: Key, current: &str, out: &mut Vec<Intent>) -> bool {
     let step = match key {
         Key::NextTab => 1,
@@ -178,6 +179,7 @@ pub fn key(key: Key, current: &str, out: &mut Vec<Intent>) -> bool {
         .iter()
         .position(|(_, _, screen)| *screen == tab_of(current))
         .unwrap_or(0);
+    out.push(Intent::Sound(GuiSound::Clicked));
     out.push(Intent::Swap(TABS[(at + step) % TABS.len()].2));
     true
 }

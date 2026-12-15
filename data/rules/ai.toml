@@ -38,6 +38,26 @@ source = "JA: an NPC's turn speed"
 see = "sim::combat::mind::turned"
 applies = ["kind:lightsaber", "kind:melee", "kind:creature"]
 
+[tempo.swing_turn_rate]
+name = "Turn Rate While Swinging"
+value = 150.0
+unit = "°/s"
+range = [30.0, 3600.0]
+summary = "While a creature swings a melee weapon or performs a special move, it turns to face its enemy at {ai.tempo.swing_turn_rate:bare} degrees per second."
+source = "the owner's combat overhaul (2026-12): commit AI facing during swings so footwork can flank"
+see = "sim::world::minds::fight"
+applies = ["kind:lightsaber", "kind:melee", "kind:creature"]
+
+[tempo.recover_turn_rate]
+name = "Turn Rate While Recovering"
+value = 120.0
+unit = "°/s"
+range = [30.0, 3600.0]
+summary = "While a creature bounces off a block, recovers from a broken parry or finishes a parry, it turns to face its enemy at {ai.tempo.recover_turn_rate:bare} degrees per second."
+source = "the owner's combat overhaul (2026-12): commit AI facing during recovery so follow-ups can flank"
+see = "sim::world::minds::fight"
+applies = ["kind:lightsaber", "kind:melee", "kind:creature"]
+
 [tempo.gun_turn_rate]
 name = "Ranged Turn Rate"
 value = 2760.0
@@ -1597,6 +1617,27 @@ range = [1, 20]
 summary = "One time in {ai.duelling.tiers.boss_quick_one_in:bare} a Boss raises its guard in half the usual delay."
 source = "the owner's call of 13 November 2026, docs/superpowers/specs/2026-11-13-advanced-enemy-pacing-design.md section 7"
 see = "sim::combat::pace::guard_delay_ms"
+
+[duelling.tiers.switch_window_ms]
+name = "Guard Side Memory"
+type = "u64"
+value = 900
+unit = "ms"
+range = [0, 5000]
+summary = "Under the Advanced rules, a creature remembers which side it parried a swing on for {ai.duelling.tiers.switch_window_ms:s}. A follow-up swing from a different side within that time adds the side-switch delay to the creature's guard delay."
+source = "the owner's combat overhaul (2026-12): directional guard commitment for NPCs"
+see = "sim::world::sabers::duel"
+
+[duelling.tiers.side_switch_ms]
+name = "Guard Side Switch Delay"
+type = "u64"
+value = [150, 100, 50]
+labels = ["Ordinary", "Skilled", "Boss"]
+unit = "ms"
+range = [0, 2000]
+summary = "Under the Advanced rules, when a creature parried a swing on one side within {ai.duelling.tiers.switch_window_ms:s} and the next swing comes from a different side, raising its guard takes {ai.duelling.tiers.side_switch_ms[0]:s} longer for an Ordinary creature, {ai.duelling.tiers.side_switch_ms[1]:s} longer for a Skilled creature and {ai.duelling.tiers.side_switch_ms[2]:s} longer for a Boss."
+source = "the owner's combat overhaul (2026-12): side-swing mixups against NPC guards"
+see = "sim::combat::pace::side_switch_ms"
 
 [duelling.tiers.hit_lock_ms]
 name = "Block Lockout After a Hit"

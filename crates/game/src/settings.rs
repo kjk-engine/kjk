@@ -44,7 +44,14 @@ pub enum Action {
     /// blaster ignores the alternate attack and only a blade blocks.
     Aim,
     Use,
+    /// The target's interaction before or after the one chosen
+    /// (`target_view`), as the mouse wheel turns it.
+    PreviousInteraction,
+    NextInteraction,
     Security,
+    /// A single blade's next style (`sim::buttons::SABER_STYLE`). With a
+    /// single pistol out, it switches the pistol between one hand and two
+    /// instead (`grip_view`).
     SaberStyle,
     /// The next feat attack of the weapon in hand (`feat_view`).
     NextFeat,
@@ -79,7 +86,9 @@ pub enum Action {
     /// (`sim_host::share_button`), so this key throws the lightsaber there.
     /// Pressed with attack, it starts the kata.
     DuelAltAttack,
-    /// Put the weapon in hand away (`sim::action::Action::Holster`).
+    /// A tap puts the weapon in hand in the low ready or takes it out, and
+    /// a hold puts it away. With the weapon away, a press draws it
+    /// (`holster_view`, `sim::action::Action::Holster`).
     Holster,
     /// Exchange the weapon sets (`sim::action::Action::SwitchWeapons`).
     SwitchWeapons,
@@ -103,6 +112,9 @@ pub enum Action {
     Leader,
     /// Solo mode on or off (both games' `PartyActive`, their V: here Next Form's).
     Solo,
+    /// Turn on the combat mode chosen in the options, or turn off the one
+    /// that is on (`combat_modes`).
+    SwitchCombatMode,
     /// While the seat watches (I30 P3): follow the next party member.
     Follow,
     Break,
@@ -117,10 +129,17 @@ pub enum Action {
     ZoomIn,
     ZoomOut,
     /// Held: the mouse (a pad's right stick) turns the camera around the
-    /// character, not the character (`camera_tune::Orbit`).
+    /// character, not the character (`camera_tune::Orbit`). Through the own
+    /// eyes it turns the head alone (free look).
     Orbit,
+    /// A second key that does what Orbit does. It has no key until the
+    /// player binds one.
+    FreeLook,
     /// The camera's shoulder to the other side.
     SwapShoulder,
+    /// Lock the camera onto the enemy nearest the middle of the screen, or
+    /// let go of the one locked onto (`lock_on`).
+    LockOn,
     /// Hide the HUD, or show it again (`ui_view::Ui::hud_hidden`). It has
     /// no key until the player binds one.
     HideInterface,
@@ -137,6 +156,9 @@ pub enum Action {
     /// Open or close the console (`console_view`), active whenever it is
     /// bound.
     Console,
+    /// Crouch on, or off again (`pad::sample`): the toggle beside Crouch,
+    /// which crouches only while held. A jump or a press of Crouch ends it.
+    CrouchToggle,
 }
 
 /// The action bar's slots, from the first to the tenth.
@@ -166,6 +188,53 @@ pub(crate) const UNBOUND: &str = "none";
 /// (`modkey.<mod>.<input>`).
 pub const MODKEY_PREFIX: &str = "modkey.";
 
+/// The prefix of mod input gamepad bindings in `settings.json`
+/// (`modpad.<mod>.<input>`).
+pub const MODPAD_PREFIX: &str = "modpad.";
+
+/// Returns the `modpad.<mod>.<input>` settings key for a resolved mod input.
+pub fn mod_pad_setting_key(entry: &session::mod_hooks::ResolvedModInput) -> String {
+    if let Some(rest) = entry.setting_key.strip_prefix(MODKEY_PREFIX) {
+        format!("{MODPAD_PREFIX}{rest}")
+    } else {
+        format!("{MODPAD_PREFIX}{}.{}", entry.mod_id, entry.input_id)
+    }
+}
+
+/// Parses a mod input's `default_gamepad` (or saved `modpad.*` value) into a
+/// [`crate::pad::Chord`]. Accepts full `Chord::named` strings (`RightThumb`,
+/// `LB+South`, `DPadUp`) as well as common controller shorthands (`R3`, `L3`,
+/// `LB`, `RB`, `LT`, `RT`, `L2`, `R2`, `Back`, `View`, `Menu`, `A`, `B`, `X`,
+/// `Y`, `Cross`, `Circle`, `Square`, `Triangle`).
+pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == UNBOUND {
+        return None;
+    }
+    if let Some(chord) = crate::pad::Chord::named(trimmed) {
+        return Some(chord);
+    }
+    let button = match trimmed {
+        "A" | "Cross" => GamepadButton::South,
+        "B" | "Circle" => GamepadButton::East,
+        "X" | "Square" => GamepadButton::West,
+        "Y" | "Triangle" => GamepadButton::North,
+        "LB" | "L1" => GamepadButton::LeftTrigger,
+        "RB" | "R1" => GamepadButton::RightTrigger,
+        "LT" | "L2" => GamepadButton::LeftTrigger2,
+        "RT" | "R2" => GamepadButton::RightTrigger2,
+        "LS" | "L3" | "LeftStickPress" => GamepadButton::LeftThumb,
+        "RS" | "R3" | "RightStickPress" => GamepadButton::RightThumb,
+        "Back" | "View" | "Share" => GamepadButton::Select,
+        "Menu" | "Options" => GamepadButton::Start,
+        _ => return None,
+    };
+    Some(crate::pad::Chord {
+        modifier: None,
+        button,
+    })
+}
+
 /// Parses a mod input's `default_key` (or saved `modkey.*` value) into a
 /// [`Binding`]. Accepts full `Binding::named` strings (`KeyO`, `Shift+KeyB`,
 /// `F6`, `MouseBack`) as well as single-letter (`O`) or single-digit (`7`)
@@ -193,7 +262,7 @@ pub fn mod_key_binding(raw: &str) -> Option<Binding> {
 /// Each action: its settings name, its label, its default key or mouse
 /// button (none for an action that has no key until the player binds one),
 /// and whether it is a movement key.
-pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
+pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 69] = [
     (
         Action::Forward,
         "forward",
@@ -232,7 +301,14 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
     (
         Action::Crouch,
         "crouch",
-        "Crouch",
+        "Crouch (hold)",
+        Some(Input::Key(KeyCode::ControlLeft)),
+        true,
+    ),
+    (
+        Action::CrouchToggle,
+        "crouch_toggle",
+        "Crouch (toggle)",
         Some(Input::Key(KeyCode::KeyC)),
         true,
     ),
@@ -272,6 +348,27 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         false,
     ),
     (
+        Action::LockOn,
+        "lock_on",
+        "Lock-On",
+        Some(Input::Mouse(MouseButton::Middle)),
+        false,
+    ),
+    (
+        Action::PreviousInteraction,
+        "previous_interaction",
+        "Swap to previous interaction",
+        Some(Input::Key(KeyCode::Comma)),
+        false,
+    ),
+    (
+        Action::NextInteraction,
+        "next_interaction",
+        "Swap to next interaction",
+        Some(Input::Key(KeyCode::Period)),
+        false,
+    ),
+    (
         Action::Security,
         "security",
         "Security",
@@ -281,7 +378,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
     (
         Action::SaberStyle,
         "saber_style",
-        "Saber style",
+        "Saber style or pistol grip",
         Some(Input::Key(KeyCode::KeyL)),
         false,
     ),
@@ -407,7 +504,7 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
     (
         Action::Holster,
         "holster",
-        "Draw or holster weapon",
+        "Low ready or holster weapon",
         Some(Input::Key(KeyCode::KeyH)),
         false,
     ),
@@ -506,6 +603,13 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         false,
     ),
     (
+        Action::SwitchCombatMode,
+        "switch_combat_mode",
+        "Switch combat mode",
+        Some(Input::Key(KeyCode::F7)),
+        false,
+    ),
+    (
         Action::Follow,
         "follow",
         "Follow the next (watching)",
@@ -562,10 +666,17 @@ pub(crate) const ACTIONS: [(Action, &str, &str, Option<Input>, bool); 63] = [
         false,
     ),
     (
+        Action::FreeLook,
+        "free_look",
+        "Free look (hold)",
+        None,
+        false,
+    ),
+    (
         Action::SwapShoulder,
         "swap_shoulder",
         "Swap camera shoulder",
-        Some(Input::Mouse(MouseButton::Middle)),
+        Some(Input::Key(KeyCode::CapsLock)),
         false,
     ),
     (
@@ -776,6 +887,16 @@ impl Input {
         mouse: Option<&ButtonInput<MouseButton>>,
     ) -> (bool, bool) {
         match self {
+            // On macOS, winit reports Caps Lock down as the lock turns on and up
+            // as it turns off, so a key bound to it saw only every other
+            // press. There each change of the lock is one press of the key,
+            // held for that frame only.
+            #[cfg(target_os = "macos")]
+            Input::Key(KeyCode::CapsLock) => keys.map_or((false, false), |keys| {
+                let tapped =
+                    keys.just_pressed(KeyCode::CapsLock) || keys.just_released(KeyCode::CapsLock);
+                (tapped, tapped)
+            }),
             Input::Key(key) => keys.map_or((false, false), |keys| {
                 (keys.pressed(key), keys.just_pressed(key))
             }),
@@ -910,7 +1031,7 @@ impl KeyMap {
 
     /// The map with `action` on `key` alone (`bar_view`'s probes).
     #[cfg(feature = "probes")]
-    pub(crate) fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
+    pub fn with_key(mut self, action: Action, key: KeyCode) -> KeyMap {
         self.0.insert(action, Binding::from(Input::Key(key)));
         self
     }
@@ -938,7 +1059,8 @@ impl KeyMap {
     /// pressed here.
     pub fn key_pressed(&self, action: Action, keys: &ButtonInput<KeyCode>) -> bool {
         self.binding(action).is_some_and(|binding| {
-            matches!(binding.input, Input::Key(key) if keys.just_pressed(key))
+            matches!(binding.input, Input::Key(_))
+                && binding.input.state(Some(keys), None).1
                 && Mods::held(keys).covers(binding.mods)
         })
     }
@@ -1013,6 +1135,29 @@ pub struct ActiveModInputs(pub session::mod_hooks::ModInputs);
 #[derive(Resource, Debug, Clone, Default, PartialEq)]
 pub struct ModKeyMap {
     pub entries: Vec<(session::mod_hooks::ResolvedModInput, Option<Binding>)>,
+}
+
+/// Resolved mod inputs paired with their current gamepad chord bindings.
+#[derive(Resource, Debug, Clone, Default, PartialEq)]
+pub struct ModPadMap {
+    pub entries: Vec<(
+        session::mod_hooks::ResolvedModInput,
+        Option<crate::pad::Chord>,
+    )>,
+}
+
+impl ModPadMap {
+    /// Returns true if `chord` is currently held on `gamepad`.
+    pub fn chord_held(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
+        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
+        mod_ok && gamepad.pressed(chord.button)
+    }
+
+    /// Returns true if `chord` was just pressed this frame on `gamepad`.
+    pub fn chord_just_pressed(chord: crate::pad::Chord, gamepad: &Gamepad) -> bool {
+        let mod_ok = chord.modifier.is_none_or(|m| gamepad.pressed(m));
+        mod_ok && gamepad.just_pressed(chord.button)
+    }
 }
 
 impl ModKeyMap {
@@ -1095,6 +1240,7 @@ pub fn check_cross_modifier_precedence() -> Result<(), String> {
                     setting_key: "modkey.m.shift_x".into(),
                     name: "Shift X".into(),
                     default_key: None,
+                    default_gamepad: None,
                     kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 16 },
                 },
                 Some(shift_x),
@@ -1108,6 +1254,7 @@ pub fn check_cross_modifier_precedence() -> Result<(), String> {
                     setting_key: "modkey.m.bare_y".into(),
                     name: "Bare Y".into(),
                     default_key: None,
+                    default_gamepad: None,
                     kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 17 },
                 },
                 Some(bare_y),
@@ -1166,6 +1313,9 @@ pub struct Settings {
     /// The saber rules held for this run (`HELD_RULES`), until the options
     /// change them.
     held_rules: Option<SaberRules>,
+    /// The combat mode held for this run (`HELD_COMBAT_MODE`), until the
+    /// options change it.
+    held_combat_mode: Option<String>,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -1199,12 +1349,15 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 67] = [
+const DEFAULTS: [(&str, &str); 92] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
+    (ui::screens::options::ADS_SENSITIVITY, "1"),
+    (ui::screens::options::LOOK_CURVE, "nonlinear"),
     ("pad.invert", "false"),
-    ("pad.deadzone", "0.15"),
+    ("pad.deadzone", "0.13"),
     ("pad.rumble", "true"),
+    (ui::screens::options::CROUCH_TOGGLE, "false"),
     ("camera.invert", "false"),
     ("camera.view", "third"),
     ("sound.music", "1.00"),
@@ -1253,6 +1406,22 @@ const DEFAULTS: [(&str, &str); 67] = [
     (ui::draw::IMAGE_ASPECT, "true"),
     (ui::draw::CORNER_NOTICES, "true"),
     (ui::draw::TARGET_TOP, "true"),
+    (ui::draw::RETICLE_AWAY, "false"),
+    (ui::draw::RETICLE_MELEE, "false"),
+    (ui::draw::RETICLE_BLASTER, "true"),
+    (ui::draw::RETICLE_BLASTER_ADS, "true"),
+    (ui::draw::RETICLE_FORCE, "false"),
+    (ui::draw::RETICLE_GRENADE, "true"),
+    (ui::draw::RETICLE_FIRST_PERSON, "true"),
+    (ui::draw::LOW_HEALTH_VIGNETTE, "true"),
+    (ui::draw::STIM_EFFECT, "true"),
+    (ui::draw::FORCE_VIGNETTE, "true"),
+    (ui::draw::INTERACTION_STEPPING, "true"),
+    (ui::draw::INTERACT_RETICLE, "true"),
+    (ui::draw::ENEMY_RETICLE, "false"),
+    (ui::draw::INTERACT_RETICLE_STYLE, "vanilla"),
+    (ui::draw::ENEMY_RETICLE_STYLE, "vanilla"),
+    (ui::draw::LOCK_RETICLE_STYLE, "dot"),
     (AUTOSAVE, "true"),
     (
         ui::screens::options::CHEATS,
@@ -1266,6 +1435,12 @@ const DEFAULTS: [(&str, &str); 67] = [
     (DUEL_BARS, "false"),
     (DUEL_WARNING, "false"),
     (DUEL_SLOW_MOTION, "true"),
+    (DISMEMBERMENT, "full"),
+    (DISMEMBER_HITSTOP, "true"),
+    (CAMERA_SHAKE, "true"),
+    (AIM_SIGHTS, "true"),
+    (PISTOL_GRIP, "two"),
+    (LOW_READY_AUTO, "4"),
     (ui::screens::options::JOIN_TALKS, "true"),
     (ui::screens::options::SHOW_REPLIES, "true"),
     (HILT_SINGLE, ""),
@@ -1279,6 +1454,10 @@ const HILT_DOUBLE: &str = "saber.hilt.double";
 /// The camera's options page (`camera_tune`): its Default puts every camera
 /// setting back.
 pub(crate) const CAMERA_PAGE: &str = "options_camera";
+/// The default camera's page: its Default puts the default camera back.
+pub(crate) const DEFAULT_CAMERA_PAGE: &str = "options_camera_default";
+/// The melee camera's page: its Default puts the melee camera back.
+pub(crate) const MELEE_CAMERA_PAGE: &str = "options_camera_melee";
 /// The guns' camera page: its Default puts their camera back.
 pub(crate) const GUN_CAMERA_PAGE: &str = "options_camera_guns";
 
@@ -1307,9 +1486,47 @@ const DAMAGE_ENEMIES: &str = ui::screens::options::DAMAGE_ENEMIES;
 
 /// The keys of the duel options (`DuelOptions`).
 const SABER_RULES: &str = "game.saber_rules";
+/// The key that the screens' copy of the settings sets to `true` while the
+/// run holds saber rules from the command line (`values_shown`). The game
+/// never saves it.
+pub const SABER_RULES_HELD: &str = "game.saber_rules_held";
 const DUEL_BARS: &str = "game.duel_bars";
 const DUEL_WARNING: &str = "game.duel_warning";
 const DUEL_SLOW_MOTION: &str = "game.duel_slow_motion";
+const DISMEMBERMENT: &str = "game.dismemberment";
+const DISMEMBER_HITSTOP: &str = "game.dismember_hitstop";
+const CAMERA_SHAKE: &str = "game.camera_shake";
+
+/// How often slashing killing blows dismember enemies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DismemberMode {
+    Off,
+    Classic,
+    #[default]
+    Full,
+}
+
+impl DismemberMode {
+    pub fn named(value: &str) -> Self {
+        match value {
+            "off" => Self::Off,
+            "classic" => Self::Classic,
+            _ => Self::Full,
+        }
+    }
+}
+
+/// Whether [Aim] raises a gun to the eye in the first-person view
+/// (`fp_hands::sights_on`): `true` or `false`, true while unset.
+const AIM_SIGHTS: &str = ui::screens::options::AIM_SIGHTS;
+/// How a single pistol is held in the first-person view, at the hip and at
+/// the sights alike (`fp_hands::pistol_grip`): `two` or `one`, two while
+/// unset.
+const PISTOL_GRIP: &str = ui::screens::options::PISTOL_GRIP;
+/// How many seconds a player's own gun waits, out of a fight, before it
+/// goes to the low ready by itself (`fp_hands::low_ready_after_ms`): `4`,
+/// `6`, `8`, `10` or `off`, 4 while unset.
+const LOW_READY_AUTO: &str = ui::screens::options::LOW_READY_AUTO;
 /// Whether characters use Movie Duels' stances and guards
 /// (`stance_sets::wanted`): `true` or `false`, true while unset.
 pub(crate) const STANCE_SETS: &str = "game.stance_sets";
@@ -1336,6 +1553,16 @@ static HELD_RULES: std::sync::OnceLock<SaberRules> = std::sync::OnceLock::new();
 /// settings are first read.
 pub fn hold_saber_rules(rules: SaberRules) {
     let _ = HELD_RULES.set(rules);
+}
+
+/// The combat mode `kjk play --combat-mode` holds for its run over the
+/// setting, unsaved, until the options change it.
+static HELD_COMBAT_MODE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Holds `mode` for this run over the `game.combat_mode` setting
+/// (`HELD_COMBAT_MODE`); call before settings are first read.
+pub fn hold_combat_mode(mode: String) {
+    let _ = HELD_COMBAT_MODE.set(mode);
 }
 
 /// Whether Movie Duels is installed beside Jedi Academy with its
@@ -1371,6 +1598,12 @@ pub struct DuelOptions {
     pub warning: bool,
     /// A perfect block slows the world for a moment (alone only).
     pub slow_motion: bool,
+    /// How often slashing killing blows slice enemies along the swing plane.
+    pub dismemberment: DismemberMode,
+    /// Brief impact hit-stop on dramatic dismemberments (alone only).
+    pub dismember_hitstop: bool,
+    /// Camera impact shakes on perfect blocks and dismemberments.
+    pub camera_shake: bool,
 }
 
 /// Fixes the collision of the session about to start (`session::collision`)
@@ -1402,7 +1635,58 @@ pub(crate) const HOST_ID: &str = "host.id";
 /// Layout 6 added the action bar's slots 7 to 10 on the keys 7, 8, 9 and 0
 /// (`ADDED_SLOTS`). Layout 7 added Aim (`aim_on_alt`, `ADDED_7`). Layout 8
 /// made Feat attack and Saber throw and kata one action (`one_alt_feat`).
-const KEY_LAYOUT: (&str, &str) = ("keys.layout", "8");
+/// Layout 9 added Swap to previous interaction and Swap to next interaction
+/// (`ADDED_9`), on the comma and the period and on the D-pad's left and
+/// right, which had turned the target's interaction without a binding.
+/// Layout 10 added Lock-On (`ADDED_10`), on the middle mouse button and the
+/// right stick's click. Swap camera shoulder lost the middle mouse button,
+/// and Saber style and the camera's orbit lost the right stick's click. All
+/// three have no default binding now. Layout 11 takes those buttons for
+/// Lock-On in a file that layout 10 left with Lock-On unbound, because the
+/// three still held them (`lock_on_buttons`). Layout 12 gave those three new defaults
+/// (`ADDED_12`): Swap camera shoulder on the left Ctrl, and on the
+/// controller the camera's orbit on LB with the D-pad's left and Saber
+/// style on LB with its right. A file that leaves one unbound takes it,
+/// unless another action holds it there. Layout 13 split Crouch in two: Crouch (hold)
+/// on the left Ctrl and Crouch (toggle) on C, where Crouch was, with Swap
+/// camera shoulder moved to Caps Lock to free the left Ctrl (`ADDED_13`). Layout 14
+/// put the controller's stick dead zone in whole percents, 0% to 100%, the
+/// old Medium (15%, the default then) on the new default, 13%
+/// (`dead_zone_percent`). It put the ADS look speed in whole percents
+/// too, 0% to 150% (`ads_percent`). And it moved Camera Follow from Loose, its
+/// default then, to Tight.
+/// Layout 15 gave LB with the D-pad's right to Kick, as `main` binds it,
+/// and moved Saber style off it onto the camera's orbit chord, LB with the
+/// D-pad's left, which the two share (`ADDED_15`).
+const KEY_LAYOUT: (&str, &str) = ("keys.layout", "15");
+
+/// The settings' names of the actions layout 9 added.
+const ADDED_9: [&str; 2] = ["previous_interaction", "next_interaction"];
+
+/// The settings' names of the actions layout 10 added.
+const ADDED_10: [&str; 1] = ["lock_on"];
+
+/// The actions layout 12 gave a default binding, which layout 10 had left
+/// with none: each with the devices it gained one on.
+const ADDED_12: [(&str, &[&str]); 3] = [
+    ("swap_shoulder", &["key."]),
+    ("orbit", &["pad."]),
+    ("saber_style", &["pad."]),
+];
+
+/// The keys layout 13 moved, each with the default it had before: Swap
+/// camera shoulder off the left Ctrl, Crouch (hold) off C, and Crouch
+/// (toggle), new, on C.
+const ADDED_13: [(&str, &str); 3] = [
+    ("swap_shoulder", "ControlLeft"),
+    ("crouch", "KeyC"),
+    ("crouch_toggle", ""),
+];
+
+/// The controller chords layout 15 moved, each with the default it had
+/// before: Saber style off LB with the D-pad's right, and Kick, which had
+/// no chord in older files, onto it.
+const ADDED_15: [(&str, &str); 2] = [("saber_style", "LB+DPadRight"), ("kick", UNBOUND)];
 
 /// The settings' names of the action bar slots that layout 6 added.
 const ADDED_SLOTS: [&str; 4] = ["bar_7", "bar_8", "bar_9", "bar_10"];
@@ -1484,29 +1768,62 @@ fn reset_pages(page: &str) -> Vec<&str> {
     }
 }
 
+/// Every page `page_keys` names, for the probe that resets each
+/// (`page_resets_probe`). A page added to `page_keys` belongs here too.
+#[cfg(feature = "probes")]
+const RESET_PAGES: [&str; 15] = [
+    "options_gameplay",
+    "options_sabers",
+    "options_mouse",
+    "options_controller",
+    "options_aim_assist",
+    "options_aim_hip",
+    "options_aim_ads",
+    "options_sound",
+    "options_graphics_display",
+    "options_graphics_quality",
+    "options_graphics_lighting",
+    "options_interface",
+    "options_health_fx",
+    "options_reticle",
+    "display",
+];
+
 /// What a page's Default button puts back.
 fn page_keys(page: &str) -> &'static [&'static str] {
     match page {
-        "options_gameplay" => &["camera.invert", AUTOSAVE, COLLISION],
+        "options_gameplay" => &[AUTOSAVE, COLLISION],
         "options_sabers" => &[
             SABER_RULES,
             DUEL_BARS,
             DUEL_WARNING,
             DUEL_SLOW_MOTION,
+            DISMEMBERMENT,
+            DISMEMBER_HITSTOP,
+            CAMERA_SHAKE,
             HILT_SINGLE,
             HILT_DOUBLE,
             STANCE_SETS,
             DAMAGE_PARTY,
             DAMAGE_ENEMIES,
             ui::screens::options::JOIN_TALKS,
+            AIM_SIGHTS,
+            LOW_READY_AUTO,
         ],
-        "options_mouse" => &["mouse.sensitivity"],
+        "options_mouse" => &["mouse.sensitivity", "camera.invert"],
         "options_controller" => &[
             "pad.sensitivity",
+            ui::screens::options::ADS_SENSITIVITY,
+            ui::screens::options::LOOK_CURVE,
             "pad.invert",
             "pad.deadzone",
             "pad.rumble",
+            ui::screens::options::CROUCH_TOGGLE,
+            crate::aim_assist_tune::ON,
         ],
+        "options_aim_assist" => &crate::aim_assist_tune::TUNING_KEYS,
+        "options_aim_hip" => &crate::aim_assist_tune::HIP_KEYS,
+        "options_aim_ads" => &crate::aim_assist_tune::ADS_KEYS,
         "options_sound" => &["sound.music", "sound.voice", "sound.effects", "sound.movie"],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
@@ -1556,6 +1873,26 @@ fn page_keys(page: &str) -> &'static [&'static str] {
             ui::draw::TextScale::SETTING,
             ui::draw::CORNER_NOTICES,
             ui::draw::TARGET_TOP,
+        ],
+        "options_health_fx" => &[
+            ui::draw::LOW_HEALTH_VIGNETTE,
+            ui::draw::STIM_EFFECT,
+            ui::draw::FORCE_VIGNETTE,
+        ],
+        "options_reticle" => &[
+            ui::draw::INTERACTION_STEPPING,
+            ui::draw::INTERACT_RETICLE,
+            ui::draw::INTERACT_RETICLE_STYLE,
+            ui::draw::ENEMY_RETICLE,
+            ui::draw::ENEMY_RETICLE_STYLE,
+            ui::draw::LOCK_RETICLE_STYLE,
+            ui::draw::RETICLE_AWAY,
+            ui::draw::RETICLE_MELEE,
+            ui::draw::RETICLE_BLASTER,
+            ui::draw::RETICLE_BLASTER_ADS,
+            ui::draw::RETICLE_FORCE,
+            ui::draw::RETICLE_GRENADE,
+            ui::draw::RETICLE_FIRST_PERSON,
         ],
         // The window's mode and size alone: a start that did not get going
         // with them (`display::recover`), `kjk --reset-display`.
@@ -1672,6 +2009,7 @@ impl Settings {
             .iter()
             .copied()
             .chain(camera_tune::defaults())
+            .chain(crate::aim_assist_tune::DEFAULTS)
             .chain(ui::feedback::defaults())
             .map(|(key, value)| (key.to_string(), value.to_string()))
             .collect();
@@ -1689,6 +2027,7 @@ impl Settings {
             values: Settings::default_values(),
             path: None,
             held_rules: HELD_RULES.get().copied(),
+            held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
         }
     }
 
@@ -1701,7 +2040,7 @@ impl Settings {
     }
 
     /// `load` from the file at `path` (none: the defaults, kept nowhere).
-    pub(crate) fn load_from(path: Option<PathBuf>) -> Settings {
+    pub fn load_from(path: Option<PathBuf>) -> Settings {
         let mut settings = Settings::defaults();
         let mut changed = false;
         if let Some(path) = &path
@@ -1716,9 +2055,12 @@ impl Settings {
                     changed |= one_shadow_setting(&mut read)
                         | retire_duel_stances(&mut read)
                         | migrate_ambient_occlusion(&mut read)
-                        | retire_v0_24_0_effects(&mut read);
+                        | retire_v0_24_0_effects(&mut read)
+                        | retire_coop_unpause(&mut read);
+                    changed |= camera_tune::retire_same(&mut read);
                     settings.values.extend(read);
                     changed |= settings.refresh_preset();
+                    settings.name_aim_preset();
                 }
                 // The file is kept aside for the player, and the defaults
                 // are saved in its place below (they have no host id).
@@ -1781,6 +2123,23 @@ impl Settings {
         }
     }
 
+    /// An aim assist preset the file names that no longer exists (Halo,
+    /// taken out) is named again by what its values match, Custom when
+    /// none. Only the values read change: the file is kept as saved until
+    /// the player next changes a setting.
+    fn name_aim_preset(&mut self) {
+        let known = self
+            .value(crate::aim_assist_tune::PRESET)
+            .is_none_or(|name| {
+                name == "custom" || crate::aim_assist_tune::preset_values(name).is_some()
+            });
+        if !known {
+            let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
+            self.values
+                .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
+        }
+    }
+
     /// Sets a saved Classic, Low, Medium or High preset's settings as this
     /// version bundles them. v0.24.1 lowered Medium's and High's reflections
     /// and volumetrics, and a file saved under v0.24.0 still held the old
@@ -1812,6 +2171,7 @@ impl Settings {
             values: self.values.clone(),
             path: None,
             held_rules: None,
+            held_combat_mode: None,
         };
         let named = self.value("display.preset").unwrap_or("custom");
         !preset.apply_graphics_preset(named)
@@ -1982,9 +2342,29 @@ impl Settings {
             }
             return;
         }
-        // A camera's preset sets its sliders (Custom, the cycle's last, and
-        // the guns' Same as Melee move none); a slider moved names its
-        // camera's preset again.
+        // Aim assist's preset sets its tuning (Custom moves none); a tuning
+        // value changed names the preset it matches again.
+        if key == crate::aim_assist_tune::PRESET {
+            for (name, set) in crate::aim_assist_tune::preset_values(value)
+                .into_iter()
+                .flatten()
+            {
+                self.values.insert(name.into(), set.into());
+            }
+            self.values.insert(key.into(), value.into());
+            self.save();
+            return;
+        }
+        if crate::aim_assist_tune::in_preset(key) {
+            self.values.insert(key.into(), value.into());
+            let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
+            self.values
+                .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
+            self.save();
+            return;
+        }
+        // A camera's preset sets its sliders (Custom, the cycle's last,
+        // moves none); a slider moved names its camera's preset again.
         if let Some(profile) = camera_tune::preset_of(key) {
             for (name, share) in profile.preset_values(value).into_iter().flatten() {
                 self.values.insert(name.into(), share.into());
@@ -2015,12 +2395,18 @@ impl Settings {
                 for (_, name, ..) in ACTIONS {
                     self.values.remove(&format!("pad.{name}"));
                 }
+                self.values
+                    .retain(|name, _| !name.starts_with(MODPAD_PREFIX));
             }
-            ("reset", page @ (CAMERA_PAGE | GUN_CAMERA_PAGE)) => {
-                let reset: Vec<_> = if page == CAMERA_PAGE {
-                    camera_tune::camera_defaults().collect()
-                } else {
-                    camera_tune::GUNS.defaults().collect()
+            (
+                "reset",
+                page @ (CAMERA_PAGE | DEFAULT_CAMERA_PAGE | MELEE_CAMERA_PAGE | GUN_CAMERA_PAGE),
+            ) => {
+                let reset: Vec<_> = match page {
+                    DEFAULT_CAMERA_PAGE => camera_tune::DEFAULT.defaults().collect(),
+                    MELEE_CAMERA_PAGE => camera_tune::MELEE.defaults().collect(),
+                    GUN_CAMERA_PAGE => camera_tune::GUNS.defaults().collect(),
+                    _ => camera_tune::defaults().collect(),
                 };
                 for (name, default) in reset {
                     self.values.insert(name.into(), default.into());
@@ -2039,12 +2425,26 @@ impl Settings {
                 if keys.contains(&SABER_RULES) {
                     self.held_rules = None;
                 }
+                if keys.contains(&ui::screens::combat_options::COMBAT_MODE_KEY) {
+                    self.held_combat_mode = None;
+                }
                 for name in &keys {
                     self.values
                         .insert(name.to_string(), defaults[*name].clone());
                 }
                 if !self.preset_holds(&keys) {
                     self.values.insert("display.preset".into(), "custom".into());
+                }
+                // Aim assist's preset names what its values now match: a
+                // tier's page put back on its own can leave the other tier
+                // a preset's, which is Custom.
+                if keys
+                    .iter()
+                    .any(|key| crate::aim_assist_tune::in_preset(key))
+                {
+                    let preset = crate::aim_assist_tune::preset_named(|name| self.value(name));
+                    self.values
+                        .insert(crate::aim_assist_tune::PRESET.into(), preset.into());
                 }
             }
             (name, key)
@@ -2068,9 +2468,9 @@ impl Settings {
                     .insert(PAD_MODIFIER.into(), crate::pad::button_name(new_mod));
             }
             (name, chord)
-                if pad_action(name).is_some()
+                if (pad_action(name).is_some() || name.starts_with(MODPAD_PREFIX))
                     && chord != UNBOUND
-                    && crate::pad::Chord::named(chord).is_none() =>
+                    && mod_pad_chord(chord).is_none() =>
             {
                 warn!("{chord}: not a chord a binding may use");
                 return;
@@ -2078,6 +2478,9 @@ impl Settings {
             (name, value) => {
                 if name == SABER_RULES {
                     self.held_rules = None;
+                }
+                if name == ui::screens::combat_options::COMBAT_MODE_KEY {
+                    self.held_combat_mode = None;
                 }
                 self.values.insert(name.to_string(), value.to_string());
                 if BUNDLED_GRAPHICS_KEYS.contains(&name) {
@@ -2197,17 +2600,38 @@ impl Settings {
     pub fn pad(&self) -> crate::pad::PadFeel {
         let on = |key: &str| self.values.get(key).is_none_or(|value| value != "false");
         crate::pad::PadFeel {
-            turn: 80.0 + 240.0 * self.fraction("pad.sensitivity", 0.5),
+            turn: crate::pad::TURN * (0.4 + 1.2 * self.fraction("pad.sensitivity", 0.5)),
             invert: self.values.get("pad.invert").is_some_and(|v| v == "true"),
             dead: self
                 .values
                 .get("pad.deadzone")
                 .and_then(|value| value.parse::<f32>().ok())
                 .map_or(crate::pad::PadFeel::default().dead, |dead| {
-                    dead.clamp(0.0, 0.6)
+                    dead.clamp(0.0, 1.0)
                 }),
             rumble: on("pad.rumble"),
+            crouch_toggle: self
+                .values
+                .get(ui::screens::options::CROUCH_TOGGLE)
+                .is_some_and(|value| value == "true"),
+            ads: self
+                .values
+                .get(ui::screens::options::ADS_SENSITIVITY)
+                .and_then(|value| value.parse::<f32>().ok())
+                .filter(|ads| ads.is_finite())
+                .map_or(crate::pad::ADS, |ads| ads.clamp(0.0, 1.5)),
+            curve: crate::pad::LookCurve::named(
+                self.values
+                    .get(ui::screens::options::LOOK_CURVE)
+                    .map_or("nonlinear", String::as_str),
+            ),
         }
+    }
+
+    /// Aim assist's tuning as the controller options set it
+    /// (`aim_assist::AimAssistTune`).
+    pub fn aim_assist(&self) -> crate::aim_assist_tune::AimAssistTune {
+        crate::aim_assist_tune::AimAssistTune::read(|key| self.values.get(key).map(String::as_str))
     }
 
     /// KOTOR's "Tutorial Popups" option (on by default, as the game's): a
@@ -2245,6 +2669,35 @@ impl Settings {
         settings
     }
 
+    /// Whether [Aim] raises a gun to the eye in the first-person view
+    /// (`fp_hands::sights_on`), the "Aim down the sights" option.
+    pub fn aim_sights(&self) -> bool {
+        self.on(AIM_SIGHTS)
+    }
+
+    /// Whether a single pistol is held in both hands in the first-person
+    /// view (`fp_hands::pistol_grip`), the "Pistol grip" option. Anything
+    /// but `one` counts as two hands.
+    pub fn pistol_grip(&self) -> bool {
+        self.values
+            .get(PISTOL_GRIP)
+            .is_none_or(|value| value != "one")
+    }
+
+    /// How long (ms) a player's own gun waits, out of a fight, before it
+    /// goes to the low ready by itself (`fp_hands::low_ready_after_ms`), the
+    /// "Automatic low ready" option. None while the option is off. A value
+    /// that the option does not have counts as 4 seconds.
+    pub fn low_ready_after_ms(&self) -> Option<u32> {
+        match self.values.get(LOW_READY_AUTO).map(String::as_str) {
+            Some("off") => None,
+            Some("6") => Some(6000),
+            Some("8") => Some(8000),
+            Some("10") => Some(10_000),
+            _ => Some(4000),
+        }
+    }
+
     /// The duel options (`DuelOptions`).
     pub fn duel(&self) -> DuelOptions {
         DuelOptions {
@@ -2253,16 +2706,30 @@ impl Settings {
             bars: self.on(DUEL_BARS),
             warning: self.on(DUEL_WARNING),
             slow_motion: self.on(DUEL_SLOW_MOTION),
+            dismemberment: self
+                .value(DISMEMBERMENT)
+                .map_or(DismemberMode::Full, DismemberMode::named),
+            dismember_hitstop: self.on(DISMEMBER_HITSTOP),
+            camera_shake: self.on(CAMERA_SHAKE),
         }
     }
 
     /// The settings as the screens show them: the saber rules held for the
-    /// run in the setting's place.
+    /// run in the setting's place. While the run holds saber rules,
+    /// `SABER_RULES_HELD` is `true`, so the Switch Combat Mode key knows not
+    /// to save a combat mode that the held rules chose.
     pub fn values_shown(&self) -> BTreeMap<String, String> {
         let mut shown = self.values.clone();
         shown.remove(UNDO_ON_START);
         if let Some(rules) = self.held_rules {
             shown.insert(SABER_RULES.into(), rules.name().into());
+            shown.insert(SABER_RULES_HELD.into(), "true".into());
+        }
+        if let Some(mode) = &self.held_combat_mode {
+            shown.insert(
+                ui::screens::combat_options::COMBAT_MODE_KEY.into(),
+                mode.clone(),
+            );
         }
         shown
     }
@@ -2349,6 +2816,9 @@ impl Settings {
 
     /// The original game's lighting, or kjk's own with glow (the options'
     /// Lighting), for the area drawn now (`lighting_bakes::chosen`).
+    ///
+    /// `KJK_LIGHTING` (`rolloff::forced`, `kjk --lighting`) lights the run
+    /// as it says in place of the options, without changing them.
     pub fn lighting(&self) -> crate::rolloff::LightingMode {
         self.lighting_for(crate::lighting_bakes::chosen())
     }
@@ -2362,6 +2832,9 @@ impl Settings {
     fn lighting_for(&self, lightmaps: bool) -> crate::rolloff::LightingMode {
         if lightmaps {
             return crate::rolloff::LightingMode::Baked;
+        }
+        if let Some(forced) = crate::rolloff::forced() {
+            return crate::rolloff::LightingMode::named(forced);
         }
         let value = self.values.get("display.lighting");
         crate::rolloff::LightingMode::named(value.map_or("classic", String::as_str))
@@ -2382,7 +2855,8 @@ impl Settings {
     /// Live reactive visual settings built from the saved values without env overrides.
     pub(crate) fn visual_settings_without_env(&self) -> crate::visual_settings::VisualSettings {
         use crate::visual_settings::{
-            BLOOM_BASE, OverlayKey, SsrQuality, TonemapMode, VisualSettings, VolumetricsQuality,
+            BLOOM_BASE, BLOOM_RANGE, EXPOSURE_RANGE, OverlayKey, RT_GI_RANGE, STRENGTH_RANGE,
+            SsrQuality, TonemapMode, VOLUMETRICS_RANGE, VisualSettings, VolumetricsQuality,
         };
         let get = |key: &str| self.values.get(key).map(String::as_str);
         let bool_or = |key: &str, default: bool| {
@@ -2404,13 +2878,28 @@ impl Settings {
         let bloom_scale = f32_or("display.bloom", 1.0, 0.0, 2.5);
         VisualSettings {
             tonemap: get("display.tonemap").map_or(TonemapMode::AgX, TonemapMode::named),
-            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(0.0, 0.30),
-            exposure_bias: f32_or("display.exposure_bias", 0.0, -1.0, 1.0),
+            bloom_strength: (BLOOM_BASE * bloom_scale).clamp(BLOOM_RANGE.0, BLOOM_RANGE.1),
+            exposure_bias: f32_or(
+                "display.exposure_bias",
+                0.0,
+                EXPOSURE_RANGE.0,
+                EXPOSURE_RANGE.1,
+            ),
             dark_room_light: f32_or("display.dark_room_light", 0.0, 0.0, 2.0),
             pbr: bool_or("display.pbr", true),
-            pbr_specular: f32_or("display.pbr_specular", 1.0, 0.25, 1.50),
+            pbr_specular: f32_or(
+                "display.pbr_specular",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             ao_quality: self.ambient_occlusion(),
-            ao_strength: f32_or("display.ao_strength", 1.0, 0.25, 1.50),
+            ao_strength: f32_or(
+                "display.ao_strength",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             contact_shadows: bool_or("display.contact_shadows", true),
             modern_water: get("display.water").is_none_or(|v| {
                 let v = v.trim();
@@ -2420,14 +2909,24 @@ impl Settings {
                     && v != "0"
             }),
             ssr_quality: get("display.ssr").map_or(SsrQuality::Full, SsrQuality::named),
-            ssr_strength: f32_or("display.ssr_strength", 1.0, 0.25, 1.50),
+            ssr_strength: f32_or(
+                "display.ssr_strength",
+                1.0,
+                STRENGTH_RANGE.0,
+                STRENGTH_RANGE.1,
+            ),
             volumetrics_quality: get("display.volumetrics")
                 .map_or(VolumetricsQuality::High, VolumetricsQuality::named),
-            volumetrics_strength: f32_or("display.volumetrics_strength", 1.0, 0.0, 2.0),
+            volumetrics_strength: f32_or(
+                "display.volumetrics_strength",
+                1.0,
+                VOLUMETRICS_RANGE.0,
+                VOLUMETRICS_RANGE.1,
+            ),
             soft_particles: bool_or("display.soft_particles", true),
             rt_direct: crate::material::rt_direct_mode_from(true, get("display.rt_direct")),
             rt_gi: bool_or("display.rt_gi", true),
-            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, 0.0, 3.0),
+            rt_gi_strength: f32_or("display.rt_gi_strength", 1.0, RT_GI_RANGE.0, RT_GI_RANGE.1),
             rt_reflections: bool_or("display.rt_reflections", true),
             overlay_key: get("display.overlay_key").map_or(OverlayKey::Off, OverlayKey::named),
         }
@@ -2435,8 +2934,16 @@ impl Settings {
 
     /// Live reactive visual settings with startup `KJK_*` overrides applied.
     pub fn visual_settings(&self) -> crate::visual_settings::VisualSettings {
-        self.visual_settings_without_env()
-            .with_env(crate::visual_settings::EnvOverrides::global())
+        self.visual_settings_in(&crate::visual_settings::AreaVisual::default())
+    }
+
+    /// The visual settings in an area whose look file tunes `area`, with the
+    /// `KJK_*` overrides over both (`visual_settings::resolve`).
+    pub fn visual_settings_in(
+        &self,
+        area: &crate::visual_settings::AreaVisual,
+    ) -> crate::visual_settings::VisualSettings {
+        crate::visual_settings::resolve(self.visual_settings_without_env(), area)
     }
 
     /// Whether the room's light is darkened where something stands close to
@@ -2528,6 +3035,56 @@ impl Settings {
         rows
     }
 
+    /// The resolved gamepad chord bindings for each mod input in `inputs`,
+    /// applying saved `modpad.<mod>.<input>` overrides over each mod's
+    /// `default_gamepad`.
+    pub fn mod_pads(&self, inputs: &session::mod_hooks::ModInputs) -> ModPadMap {
+        ModPadMap {
+            entries: inputs
+                .entries
+                .iter()
+                .map(|entry| {
+                    let default = entry.default_gamepad.as_deref().and_then(mod_pad_chord);
+                    let key = mod_pad_setting_key(entry);
+                    let binding = match self.values.get(&key) {
+                        Some(raw) if raw == UNBOUND => None,
+                        Some(raw) => mod_pad_chord(raw).or(default),
+                        None => default,
+                    };
+                    (entry.clone(), binding)
+                })
+                .collect(),
+        }
+    }
+
+    /// As [`Self::pad_rows`], appending each mod's gamepad bindings under a
+    /// section heading carrying the mod's display name.
+    pub fn pad_rows_with_mods(&self, inputs: &session::mod_hooks::ModInputs) -> Vec<KeyRow> {
+        let mut rows = self.pad_rows();
+        let mod_pads = self.mod_pads(inputs);
+        let mut last_mod: Option<&str> = None;
+        for (entry, chord) in &mod_pads.entries {
+            if last_mod != Some(entry.mod_id.as_str()) {
+                last_mod = Some(entry.mod_id.as_str());
+                rows.push(KeyRow {
+                    action: String::new(),
+                    label: entry.mod_name.clone(),
+                    key: String::new(),
+                    movement: false,
+                    shares: Vec::new(),
+                });
+            }
+            rows.push(KeyRow {
+                action: mod_pad_setting_key(entry),
+                label: entry.name.clone(),
+                key: chord.map_or_else(String::new, crate::pad::Chord::name),
+                movement: false,
+                shares: Vec::new(),
+            });
+        }
+        rows
+    }
+
     /// The pad's rows the key mapping's controller tab shows: the chord
     /// modifier button first, then every action but the stick's (moving, and
     /// walking by how far it is pushed), its chord's name (`LB+South`; empty
@@ -2572,13 +3129,13 @@ const STICK: [Action; 5] = [
 /// moments never meet (a ready check's Ready and a join request's Accept;
 /// following while watching and ending a join request) or a screen takes
 /// one (Leave, on a conversation or a watched pazaak table), or a tap is
-/// one and a hold the other (a pad's R3: Saber style tapped, the camera's
-/// orbit held, `pad::TAP_ON_ORBIT`), or what is in hand picks one (the
-/// right mouse button blocks under the duel rules with a lit lightsaber,
-/// and is the alternate attack otherwise, `sim_host::share_button`). The
-/// weapon in hand also picks between Aim and the actions on the right mouse
-/// button, because a blaster ignores the alternate attack and only a blade
-/// blocks. A rebinding swaps with every other action on the binding asked
+/// one and a hold the other (Saber style tapped and the camera's orbit held
+/// on one chord a player gives both, `pad::TAP_ON_ORBIT`), or what is in
+/// hand picks one (the right mouse button blocks under the duel rules with
+/// a lit lightsaber, and is the alternate attack otherwise,
+/// `sim_host::share_button`). The weapon in hand also picks between Aim
+/// and the actions on the right mouse button, because a blaster ignores
+/// the alternate attack and only a blade blocks. A rebinding swaps with every other action on the binding asked
 /// for.
 pub(crate) const SHARES: [[Action; 2]; 8] = [
     [Action::AltAttack, Action::Block],
@@ -2690,6 +3247,11 @@ fn retire_v0_24_0_effects(read: &mut BTreeMap<String, String>) -> bool {
     true
 }
 
+/// Drops the retired `game.coop_unpause` key from older settings files.
+fn retire_coop_unpause(read: &mut BTreeMap<String, String>) -> bool {
+    read.remove("game.coop_unpause").is_some()
+}
+
 /// Migrates legacy binary `display.ambient_occlusion = "on"` to `"high"`.
 fn migrate_ambient_occlusion(read: &mut BTreeMap<String, String>) -> bool {
     if read
@@ -2729,6 +3291,37 @@ fn retire_mda(read: &mut BTreeMap<String, String>, movie_duels: bool) -> bool {
     };
     *set = now.name().into();
     true
+}
+
+/// The stick dead zone a file of a layout before 14 saved, in whole percents
+/// from 0% to 100% as the controller page steps it (`0.1` for 10%): the old
+/// Medium, 15% and the default then, takes the default now, 13%.
+fn dead_zone_percent(read: &mut BTreeMap<String, String>) {
+    let Some(saved) = read.get("pad.deadzone") else {
+        return;
+    };
+    let percent = if saved == "0.15" {
+        13.0
+    } else {
+        match saved.parse::<f32>() {
+            Ok(dead) if dead.is_finite() => (dead * 100.0).round().clamp(0.0, 100.0),
+            _ => return,
+        }
+    };
+    read.insert("pad.deadzone".into(), format!("{}", percent / 100.0));
+}
+
+/// The ADS look speed a file of a layout before 14 saved, in whole percents
+/// from 0% to 150% as the controller page steps it now (`0.85` for 85%).
+fn ads_percent(read: &mut BTreeMap<String, String>) {
+    let key = ui::screens::options::ADS_SENSITIVITY;
+    let Some(ads) = read.get(key).and_then(|saved| saved.parse::<f32>().ok()) else {
+        return;
+    };
+    if ads.is_finite() {
+        let percent = (ads * 100.0).round().clamp(0.0, 150.0);
+        read.insert(key.into(), format!("{}", percent / 100.0));
+    }
 }
 
 /// A file with no binding for Block (one written before it existed) that
@@ -2788,6 +3381,59 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     if saved < 5 {
         pad_layout(read);
     }
+    if saved < 11 {
+        lock_on_buttons(read);
+    }
+    if saved < 12 {
+        for (name, prefixes) in ADDED_12 {
+            // Unbound by layout 10, it is named `none`: dropped, it takes
+            // its default below where that is free.
+            for prefix in prefixes {
+                let setting = format!("{prefix}{name}");
+                if read.get(&setting).is_some_and(|value| value == UNBOUND) {
+                    read.remove(&setting);
+                }
+            }
+            place_defaults(read, |placed| placed == name, prefixes);
+        }
+    }
+    if saved < 14 {
+        dead_zone_percent(read);
+        ads_percent(read);
+        // Camera Follow's default moved from Loose to Tight when follow
+        // stopped smoothing turns: a file still on Loose takes Tight.
+        if read
+            .get(crate::camera_tune::TRACKING)
+            .is_some_and(|value| value == "ja")
+        {
+            read.insert(crate::camera_tune::TRACKING.into(), "tight".into());
+        }
+    }
+    if saved < 15 {
+        // Each still on its old default chord takes its new one, Saber style
+        // first so that LB with the D-pad's right is free for Kick. A chord
+        // the player chose is kept.
+        for (name, old) in ADDED_15 {
+            let setting = format!("pad.{name}");
+            if read.get(&setting).is_some_and(|value| value == old) {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["pad."]);
+        }
+    }
+    if saved < 13 {
+        // Each still on its old default key takes its new one, the shoulder
+        // first so that the left Ctrl is free for Crouch (hold), and Crouch
+        // (hold) before Crouch (toggle) takes C. A key the player chose is
+        // kept.
+        for (name, old) in ADDED_13 {
+            let setting = format!("key.{name}");
+            if read.get(&setting).is_some_and(|value| value == old) {
+                read.remove(&setting);
+            }
+            place_defaults(read, |placed| placed == name, &["key."]);
+        }
+    }
     // A slot that layout 6 added takes its default key, unless another
     // action of the file is on that key. Then the slot is left unbound. The
     // test builds' files of layouts 6 and 7 name no slots 7 to 10, so the
@@ -2795,6 +3441,8 @@ fn relayout(read: &mut BTreeMap<String, String>) -> bool {
     let placed = |name: &str| {
         (saved < 7 && (ADDED_7.contains(&name) || name == MERGED_8.0))
             || (saved < 8 && ADDED_SLOTS.contains(&name))
+            || (saved < 9 && ADDED_9.contains(&name))
+            || (saved < 10 && ADDED_10.contains(&name))
     };
     place_defaults(read, placed, &["key.", "pad."]);
     read.insert(key.into(), layout.into());
@@ -2913,6 +3561,40 @@ fn pad_layout(read: &mut BTreeMap<String, String>) {
     place_defaults(read, |_| true, &["pad."]);
 }
 
+/// Lock-On takes the buttons layout 10 gave it from the actions that held
+/// them by default: the middle mouse button from Swap camera shoulder, and
+/// the right stick's click from Saber style and the camera's orbit. Only an
+/// action still on that old default loses it; one the player moved keeps
+/// its binding. Lock-On takes a button only while it has none of its own
+/// (unbound, or not named yet) and no other action holds the button.
+/// Without this, layout 10 left Lock-On unbound in every older file, as its
+/// buttons were still taken.
+fn lock_on_buttons(read: &mut BTreeMap<String, String>) {
+    let takes = [
+        ("key.", "MouseMiddle", &["swap_shoulder"][..]),
+        ("pad.", "RightThumb", &["saber_style", "orbit"][..]),
+    ];
+    for (prefix, button, from) in takes {
+        let lock = format!("{prefix}lock_on");
+        let unbound = read.get(&lock).is_none_or(|value| value == UNBOUND);
+        if !unbound {
+            continue;
+        }
+        for name in from {
+            let setting = format!("{prefix}{name}");
+            if read.get(&setting).is_some_and(|value| value == button) {
+                read.insert(setting, UNBOUND.into());
+            }
+        }
+        let held = read
+            .iter()
+            .any(|(other, value)| value == button && other.starts_with(prefix) && *other != lock);
+        if !held {
+            read.insert(lock, button.into());
+        }
+    }
+}
+
 /// Gives each action that `placed` names, and that the file does not bind
 /// on a device of `prefixes` (`key.`, `pad.`), its default key or chord, but
 /// only if no other action of the file is on that binding. Otherwise the
@@ -2958,6 +3640,11 @@ pub struct SettingsPlugin;
 impl Plugin for SettingsPlugin {
     fn build(&self, app: &mut App) {
         let mut settings = Settings::load();
+        // The perf server switches options for each variant it measures.
+        // Those are not the player's choices, so they stay in memory.
+        if crate::perf_server::folder().is_some() {
+            settings.path = None;
+        }
         // A window's run whose last start did not get going with the
         // display it tried opens in a window, and says so.
         let windowed = !app
@@ -2968,17 +3655,23 @@ impl Plugin for SettingsPlugin {
             app.insert_resource(reset);
         }
         crate::scene::set_anisotropy(settings.anisotropy());
+        crate::fp_hands::set_sights(settings.aim_sights());
+        crate::fp_hands::set_pistol_grip(settings.pistol_grip());
+        crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
         let initial_mods = app
             .world()
             .get_resource::<ActiveModInputs>()
             .cloned()
             .unwrap_or_else(ActiveModInputs::default);
         let mod_keys = settings.mod_keys(&initial_mods.0);
+        let mod_pads = settings.mod_pads(&initial_mods.0);
         app.insert_resource(settings.keys())
             .insert_resource(mod_keys)
+            .insert_resource(mod_pads)
             .insert_resource(settings.mouse())
             .insert_resource(settings.pads())
             .insert_resource(settings.pad())
+            .insert_resource(settings.aim_assist())
             .insert_resource(settings.volumes())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
@@ -2988,19 +3681,27 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.ambient_occlusion())
             .insert_resource(settings.cloth())
             .insert_resource(settings.visual_settings())
+            .init_resource::<crate::visual_settings::AreaVisual>()
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
             .add_systems(
                 Update,
                 (
-                    apply.after(crate::ui_view::Stepped),
+                    apply.after(crate::ui_view::Stepped).in_set(Applied),
                     sync_mod_inputs,
-                    follow_area,
+                    follow_area.before(crate::scene::spawn_scene),
                 ),
             );
     }
 }
+
+/// The settings' system that applies the settings sent this frame
+/// (`apply`). A system that sends a setting in `Update` after the screens
+/// stepped must run before this set. Otherwise the setting can wait until
+/// the end of the frame, where `ui_view` drops it unread.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Applied;
 
 /// The settings as the screens show them.
 fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {
@@ -3017,12 +3718,14 @@ fn sync_mod_inputs(
     settings: Res<Settings>,
     mod_inputs: Option<Res<ActiveModInputs>>,
     mut mod_keys: ResMut<ModKeyMap>,
+    mut mod_pads: ResMut<ModPadMap>,
     ui: Option<ResMut<Ui>>,
 ) {
     let Some(mod_inputs) = mod_inputs.filter(|res| res.is_changed()) else {
         return;
     };
     *mod_keys = settings.mod_keys(&mod_inputs.0);
+    *mod_pads = settings.mod_pads(&mod_inputs.0);
     if let Some(mut ui) = ui {
         settings.shown_with_mods(&mut ui, &mod_inputs.0);
     }
@@ -3045,25 +3748,31 @@ impl Settings {
         ui.vm.movie_duels_incomplete =
             matches!(movie_duels_found(), vfs::MovieDuels::Incomplete { .. });
         ui.vm.keys = self.rows_with_mods(mod_inputs);
-        ui.vm.pad_keys = self.pad_rows();
+        ui.vm.pad_keys = self.pad_rows_with_mods(mod_inputs);
     }
 }
 
 /// The screens' setting changes, applied, saved and shown back.
 pub(crate) fn apply(
     (mut intents, scene): (ResMut<UiIntents>, Option<Res<crate::scene::SceneContent>>),
-    mut settings: ResMut<Settings>,
+    (mut settings, area_visual): (ResMut<Settings>, Res<crate::visual_settings::AreaVisual>),
     (mut keys, mut mod_keys, mod_inputs, mut mouse): (
         ResMut<KeyMap>,
         ResMut<ModKeyMap>,
         Option<Res<ActiveModInputs>>,
         ResMut<MouseFeel>,
     ),
-    (mut pads, mut pad): (ResMut<crate::pad::PadMap>, ResMut<crate::pad::PadFeel>),
-    (mut volumes, mut display, mut camera): (
+    (mut pads, mut pad, mut mod_pads, mut assist): (
+        ResMut<crate::pad::PadMap>,
+        ResMut<crate::pad::PadFeel>,
+        ResMut<ModPadMap>,
+        ResMut<crate::aim_assist_tune::AimAssistTune>,
+    ),
+    (mut volumes, mut display, mut camera, mut visual): (
         ResMut<Volumes>,
         ResMut<Display>,
         ResMut<camera_tune::CameraTune>,
+        ResMut<crate::visual_settings::VisualSettings>,
     ),
     (mut shadows, mut lighting, mut effects, mut duel): (
         ResMut<crate::shadows::ShadowSettings>,
@@ -3071,10 +3780,9 @@ pub(crate) fn apply(
         ResMut<crate::effects_quality::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, mut visual, ui): (
+    (mut occlusion, mut cloth, ui): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
-        ResMut<crate::visual_settings::VisualSettings>,
         Option<ResMut<Ui>>,
     ),
 ) {
@@ -3092,9 +3800,11 @@ pub(crate) fn apply(
         let inputs = mod_inputs.as_deref().map_or(&empty, |m| &m.0);
         *keys = settings.keys();
         *mod_keys = settings.mod_keys(inputs);
+        *mod_pads = settings.mod_pads(inputs);
         *mouse = settings.mouse();
         pads.set_if_neq(settings.pads());
         pad.set_if_neq(settings.pad());
+        assist.set_if_neq(settings.aim_assist());
         volumes.set_if_neq(settings.volumes());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
@@ -3103,8 +3813,11 @@ pub(crate) fn apply(
         lighting.set_if_neq(settings.lighting());
         effects.set_if_neq(settings.effects());
         occlusion.set_if_neq(settings.ambient_occlusion());
-        visual.set_if_neq(settings.visual_settings());
+        visual.set_if_neq(settings.visual_settings_in(&area_visual));
         crate::scene::set_anisotropy(settings.anisotropy());
+        crate::fp_hands::set_sights(settings.aim_sights());
+        crate::fp_hands::set_pistol_grip(settings.pistol_grip());
+        crate::fp_hands::set_low_ready_after(settings.low_ready_after_ms());
         cloth.set_if_neq(settings.cloth());
         camera.set_if_neq(settings.camera());
         if let Some(mut ui) = ui {
@@ -3122,6 +3835,10 @@ fn follow_area(
     scene: Option<Res<crate::scene::SceneContent>>,
     settings: Res<Settings>,
     mut lighting: ResMut<crate::rolloff::LightingMode>,
+    (mut visual, mut area_visual): (
+        ResMut<crate::visual_settings::VisualSettings>,
+        ResMut<crate::visual_settings::AreaVisual>,
+    ),
     materials: Option<ResMut<Assets<crate::material::OdysseyMaterial>>>,
 ) {
     let Some(scene) = scene.filter(|scene| scene.is_changed()) else {
@@ -3129,6 +3846,7 @@ fn follow_area(
     };
     let fitted = crate::fitted_lights::in_shaders();
     crate::lighting_bakes::note_shown(scene.0.lightmaps);
+    crate::fitted_lights::note_scene_mode(scene.0.lighting_mode);
     if crate::fitted_lights::in_shaders() != fitted
         && let Some(mut materials) = materials
     {
@@ -3136,6 +3854,14 @@ fn follow_area(
         for _ in materials.iter_mut() {}
     }
     lighting.set_if_neq(settings.lighting());
+    // The area's look file tunes the visual settings while it is drawn.
+    let area = scene
+        .0
+        .look
+        .as_ref()
+        .map_or_else(Default::default, |look| look.visual);
+    area_visual.set_if_neq(area);
+    visual.set_if_neq(settings.visual_settings_in(&area));
 }
 
 #[cfg(feature = "probes")]
@@ -3149,6 +3875,11 @@ pub fn binding_probes() -> sim::probe::Checks {
 pub fn file_probes() -> sim::probe::Checks {
     let mut checks = probes::file_checks();
     checks.push(("graphics presets and reset", graphics_preset_probe()));
+    checks.push(("every page resets", page_resets_probe()));
+    checks.push((
+        "aim assist preset after a page reset",
+        aim_preset_reset_probe(),
+    ));
     checks.push((
         "graphics change undone",
         crate::graphics_guard::undo_probe(),
@@ -3227,6 +3958,94 @@ fn stale_effects_probe() -> Result<String, String> {
         }
     }
     Ok(format!("{} files", cases.len()))
+}
+
+#[cfg(feature = "probes")]
+/// Aim assist's Preset row after a page's Default: COD with the Hip Fire
+/// or Aim Down Sights page put back is Custom (the other tier is still
+/// COD's), with the Tuning page put back it is Default, and a hip value
+/// moved and put back names Default again. A file naming a preset taken out
+/// (Halo) reads as the preset its values match, Custom when none.
+fn aim_preset_reset_probe() -> Result<String, String> {
+    use crate::aim_assist_tune::PRESET;
+    let after = |preset: &str, page: &str| {
+        let mut s = Settings::defaults();
+        s.apply(PRESET, preset);
+        s.apply("reset", page);
+        s.value(PRESET).unwrap_or("unset").to_string()
+    };
+    let hip = after("cod", "options_aim_hip");
+    let ads = after("cod", "options_aim_ads");
+    let tuning = after("cod", "options_aim_assist");
+    let back = {
+        let mut s = Settings::defaults();
+        s.apply(crate::aim_assist_tune::HIP_FRICTION, "0.5");
+        let moved = s.value(PRESET).unwrap_or("unset").to_string();
+        s.apply("reset", "options_aim_hip");
+        (moved, s.value(PRESET).unwrap_or("unset").to_string())
+    };
+    let old = {
+        let mut s = Settings::defaults();
+        s.values.insert(PRESET.into(), "halo".into());
+        s.name_aim_preset();
+        let fine = s.value(PRESET).map(str::to_string);
+        s.values.insert(PRESET.into(), "halo".into());
+        s.values
+            .insert(crate::aim_assist_tune::HIP_FRICTION.into(), "0.5".into());
+        s.name_aim_preset();
+        (fine, s.value(PRESET).map(str::to_string))
+    };
+    let right = hip == "custom"
+        && ads == "custom"
+        && tuning == "default"
+        && back == ("custom".to_string(), "default".to_string())
+        && old == (Some("default".into()), Some("custom".into()));
+    let said = format!(
+        "COD then Hip Fire's Default: {hip}, Aim Down Sights': {ads}, Tuning's: {tuning};          a hip value moved and put back: {back:?}; Halo read with Default's values, then with one moved: {old:?}"
+    );
+    if right { Ok(said) } else { Err(said) }
+}
+
+#[cfg(feature = "probes")]
+/// Every key each page's Default button puts back has a default, so the
+/// reset never looks one up in vain (a missing default panicked the
+/// Reticle Settings page's Default). Each page's reset is then applied and
+/// leaves its keys at their defaults. Every page in `page_keys` must be in
+/// `RESET_PAGES`: the probe checks that each listed page has keys.
+fn page_resets_probe() -> Result<String, String> {
+    let defaults = Settings::default_values();
+    let missing: Vec<String> = RESET_PAGES
+        .iter()
+        .flat_map(|page| page_keys(page).iter().map(move |key| (page, key)))
+        .filter(|(_, key)| !defaults.contains_key(**key))
+        .map(|(page, key)| format!("{page}: {key}"))
+        .collect();
+    let empty: Vec<&str> = RESET_PAGES
+        .iter()
+        .copied()
+        .filter(|page| page_keys(page).is_empty())
+        .collect();
+    if !missing.is_empty() || !empty.is_empty() {
+        return Err(format!("no default for {missing:?}; no keys for {empty:?}"));
+    }
+    let mut wrong = Vec::new();
+    for page in RESET_PAGES {
+        let mut s = Settings::defaults();
+        for key in page_keys(page) {
+            s.values.insert((*key).to_string(), "changed".into());
+        }
+        s.apply("reset", page);
+        wrong.extend(
+            page_keys(page)
+                .iter()
+                .filter(|key| s.value(key) != defaults.get(**key).map(String::as_str))
+                .map(|key| format!("{page}: {key}")),
+        );
+    }
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{} pages reset, not put back {wrong:?}", RESET_PAGES.len()),
+    )
 }
 
 #[cfg(feature = "probes")]

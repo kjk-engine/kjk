@@ -38,7 +38,7 @@ use super::{
     Avatar, Clock, Fighting, Id, Object, PlayerSheet, Static, keyed_by, scripts, sheet_of,
 };
 use crate::combat::passive;
-use crate::combat::sheet::{flags, skills};
+use crate::combat::sheet::flags;
 use crate::input::{Seat, buttons};
 use crate::notice::{Notice, Notices};
 use crate::snapshot::SimId;
@@ -61,7 +61,11 @@ pub(crate) struct Presses(pub Vec<(Seat, SimId, u16)>);
 pub(super) fn covert(
     clock: Res<Clock>,
     (level, rulebook): (Res<Static>, Res<super::RuleBookRes>),
-    scripts: Res<scripts::Scripts>,
+    (scripts, modes, scene_held): (
+        Res<scripts::Scripts>,
+        Res<super::modes::ActiveSimModes>,
+        Res<super::scene::Held>,
+    ),
     mut presses: ResMut<Presses>,
     mut notices: ResMut<Notices>,
     mut bodies: Query<(
@@ -77,6 +81,8 @@ pub(super) fn covert(
     let game = level.0.game();
     let restricted = scripts.state.party.restrict;
     let lent = super::lent(&scripts.state.party);
+    let items_combat_replaced =
+        modes.replaced_now(crate::hooks::ModeCaps::ITEMS_COMBAT, scene_held.world);
     // Each body with the seat whose keys act through it (`keyed`), and the
     // seat that is told about it.
     let mut bodies: Vec<_> = bodies
@@ -117,7 +123,7 @@ pub(super) fn covert(
             // here: `firing` set `combat_until` on that step, and opened the
             // Sneak Attack Window (`Covert::attacked`).
             let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
-                || passive::stealth_without_unit(&sheet.feats, game);
+                || passive::stealth_without_unit(&sheet, game);
             if attacked
                 || fighter.combat_until > now
                 || !has_unit
@@ -127,18 +133,16 @@ pub(super) fn covert(
                 tell(lines::STEALTH_OFF);
             }
         } else if pressed & buttons::STEALTH != 0 {
-            let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
-                || passive::stealth_without_unit(&sheet.feats, game);
             if fighter.combat_until > now {
                 tell(lines::STEALTH_IN_COMBAT);
-            } else if sheet.skills[skills::STEALTH] == 0 || !has_unit || restricted {
+            } else if !passive::can_enter_stealth(&sheet, game) || restricted {
                 tell(lines::CANNOT_USE_SKILL);
             } else {
                 fighter.covert.stealth = true;
                 tell(lines::STEALTH_ON);
             }
         }
-        if pressed & buttons::LAY_MINE != 0 {
+        if !items_combat_replaced && pressed & buttons::LAY_MINE != 0 {
             presses.0.push((seat, id.0, pressed));
         }
     }

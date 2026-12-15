@@ -132,7 +132,11 @@ impl Default for WgpuSettings {
         {
             // wgpu executes additional necessary logic during validation passes for the DX12 backend,
             // so the `VALIDATION_INDIRECT_CALL` flag should stay for DX12.
-            if !backends.is_some_and(|backends| backends.contains(Backends::DX12)) {
+            // DX12 runs only on Windows. `Backends::all()` names it everywhere,
+            // which kept the flag on Metal, where its pre-pass work also keeps
+            // each render pass in a Metal command buffer of its own.
+            if !(cfg!(windows) && backends.is_some_and(|backends| backends.contains(Backends::DX12)))
+            {
                 // Removing this flag improves performance.
                 instance_flags.remove(InstanceFlags::VALIDATION_INDIRECT_CALL);
             }

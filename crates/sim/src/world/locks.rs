@@ -425,6 +425,36 @@ pub(super) fn lock_of<'a>(view: &'a View, index: u32) -> Option<(&'a Thing, &'a 
     })
 }
 
+/// Bash asked of `user` on area object `index` (`Action::Bash`, KOTOR's
+/// Bash). A door or placeable that may still be bashed (`Thing::bashable`:
+/// locked, not `Plot`, with hit points left) is attacked by `user`, unless
+/// it is a door that stands open (`Thing::breakable`). The user's queue is
+/// cleared first, because a choice from KOTOR's menu replaces what the
+/// character was doing. The attack is a script's attack of an object
+/// (`script::actions::Action::Attack`): once the user stands within reach,
+/// it strikes one blow a round with what it has in hand, until the object
+/// breaks or the door opens. Anything else, or a user who is down, is
+/// refused without a word, as the menu never offers Bash for it.
+pub(super) fn bash(view: &View, state: &mut State, user: &Thing, index: u32) {
+    let up = user.hp.is_some_and(|(hp, _)| hp > 0) && user.character.is_some_and(|c| !c.downed);
+    let Some((target, _)) =
+        lock_of(view, index).filter(|(target, _)| target.bashable() && target.breakable())
+    else {
+        return;
+    };
+    if !up || state.uncommandable.contains(&user.id.0) {
+        return;
+    }
+    state.clear_queue(user.id, view.host(&state.party));
+    state.queue(
+        user.id,
+        Action::Attack {
+            target: target.id,
+            passive: false,
+        },
+    );
+}
+
 /// `user` says line `slot` of its sound set, heard by every player.
 fn say(out: &mut Out, user: &Thing, slot: usize) {
     out.notices

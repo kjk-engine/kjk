@@ -79,10 +79,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
             continue;
         }
         let library = step.library;
-        let skippable = now >= c.shown_ms + skip_after_ms
-            && library
-                .dialogue(&c.dialog)
-                .is_some_and(|dlg| skippable(dlg, c.entry));
+        let skippable = super::skip_ends_line(library, c, now, skip_after_ms);
         // Its listener answers as soon as replies are offered (the line
         // played, `offer_replies`); another once the replies are up
         // (one sent for the line before, arriving late, takes nothing).
@@ -116,7 +113,7 @@ pub(in crate::script) fn advance(step: &mut Step) {
                     step.mark(seat, answer.by, nth);
                 }
             }
-            Pick::Skip if !waiting && skippable && answer.by != ObjectId::INVALID => {
+            Pick::Skip if skippable && answer.by != ObjectId::INVALID => {
                 answered.push(id);
                 step.played(id);
             }
@@ -305,6 +302,16 @@ impl Engine<'_> {
                     && after_talk.is_none()
                 {
                     return Value::Int(0);
+                }
+                // TSL's routine takes a fifteenth argument,
+                // `bDontClearAllActions`. Unless it is TRUE, TSL's executable
+                // clears the caller's actions as `ClearAllActions` does, at
+                // the call and before it queues the conversation. A walk, a
+                // jump or a wait the script queued on the caller just before
+                // is dropped, and the conversation begins at once. K1's
+                // routine takes eleven arguments and clears nothing here.
+                if args.len() > 14 && int(args, 14) == 0 {
+                    self.clear_all(caller);
                 }
                 let with = object(args, 0);
                 self.queue(

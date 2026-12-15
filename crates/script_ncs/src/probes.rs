@@ -1475,23 +1475,39 @@ void main()
         (row(128), None),
         (row(129), Some("more than 128 operators in a row")),
     ];
-    let unlimited: Vec<String> = (limits.iter())
-        .filter_map(|(source, wanted)| match (build(source), wanted) {
-            (Ok(_), None) => None,
-            (Err(error), Some(wanted)) if error.what.contains(wanted) => None,
-            (other, wanted) => Some(format!(
-                "{wanted:?}: {:?}",
-                other.map(|ncs| ncs.code.len()).map_err(|error| error.what)
-            )),
-        })
-        .collect();
-    let deepest = build(&blocks(63))
-        .map_err(|error| error.to_string())
-        .and_then(|ncs| {
-            crate::decompile::decompile_checked("probe", &ncs, &catalog)
-                .map(|_| ())
-                .map_err(|error| error.what)
-        });
+    let measure = || {
+        let unlimited: Vec<String> = (limits.iter())
+            .filter_map(|(source, wanted)| match (build(source), wanted) {
+                (Ok(_), None) => None,
+                (Err(error), Some(wanted)) if error.what.contains(wanted) => None,
+                (other, wanted) => Some(format!(
+                    "{wanted:?}: {:?}",
+                    other.map(|ncs| ncs.code.len()).map_err(|error| error.what)
+                )),
+            })
+            .collect();
+        let deepest = build(&blocks(63))
+            .map_err(|error| error.to_string())
+            .and_then(|ncs| {
+                crate::decompile::decompile_checked("probe", &ncs, &catalog)
+                    .map(|_| ())
+                    .map_err(|error| error.what)
+            });
+        (unlimited, deepest)
+    };
+    // The limits are measured in a release build. An unoptimized build uses
+    // several times as much stack for each level, and the deepest sources
+    // then need a little more than the 2 MB that a test thread has. They are
+    // compiled and read back on a thread of their own with 16 MB of stack,
+    // so the probe does not depend on the stack of the thread that calls it.
+    let (unlimited, deepest) = std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(16 << 20)
+            .spawn_scoped(scope, measure)
+            .expect("the probe's thread starts")
+            .join()
+            .expect("the deepest sources compile without a panic")
+    });
     p.check(
         "the compiler refuses a source nested or strung out past its limits",
         unlimited.is_empty() && deepest == Ok(()),

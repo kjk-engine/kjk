@@ -524,6 +524,7 @@ impl Episode {
 /// entry), its scripted moves watched (`Motion`). The episodes go to
 /// `motion.txt`, the counts to `facts.json`, in the run folder; it fails
 /// when any is found.
+#[cfg(feature = "probes")]
 pub fn sweep(discovery: &vfs::Discovery, game: &str, modules: &[String]) -> std::process::ExitCode {
     let go = || -> Result<(std::path::PathBuf, u64, u64, usize), String> {
         let kind = vfs::Game::from_key(game)
@@ -533,7 +534,7 @@ pub fn sweep(discovery: &vfs::Discovery, game: &str, modules: &[String]) -> std:
         let installer =
             crate::lifecycle::Installer::new(discovery, kind, std::sync::Arc::new(anims))?;
         let modules = if modules.is_empty() {
-            installer.modules()
+            installer.base_resolver()?.all_modules()
         } else {
             modules.to_vec()
         };

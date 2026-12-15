@@ -683,8 +683,11 @@ impl UnarmedSwings {
             let at = at + elapsed * CHARGE_RELEASE_SPEED;
             let weight = weight * (1.0 - elapsed / CHARGE_RELEASE_BLEND);
             // The legs kick, so the wind-up stays on the upper body.
-            let upper = find(UNARMED_CHARGE + UPPER).unwrap_or(anim);
-            return [Some((upper, at.min(anim.length()), weight)), None];
+            let at = at.min(anim.length());
+            return match find(UNARMED_CHARGE + UPPER) {
+                Some(upper) => [None, Some((upper, at, weight))],
+                None => [Some((anim, at, weight)), None],
+            };
         }
         let Some(finisher) = self.current else {
             return [None, None];
@@ -1339,6 +1342,7 @@ pub fn kept_probes() -> sim::probe::Checks {
             animation,
             since: 1000,
             ms: 1500,
+            origin: Default::default(),
         };
         kept_on(&acting, (!walked, walked, true, held), 1000.0 + in_ms)
     };
@@ -1753,6 +1757,13 @@ impl Shows {
         {
             *broke = Some(ms);
         }
+    }
+
+    /// Clears the cached combat-round ready stance (`last_round`), e.g. when
+    /// switching out of Classic RTwP back to Real-Time JA mode so JA swings
+    /// never snap back to KOTOR's `g<wield>r1` pose between moves.
+    pub fn clear_last_round(&mut self) {
+        self.last_round = None;
     }
 
     /// The events (its MDL's, by name) the clip of the animation it plays

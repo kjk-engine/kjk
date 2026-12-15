@@ -32,12 +32,73 @@ pub enum Made<'a> {
     Desc(&'a CharacterDesc),
     /// Quick creation's by hand (`kjk play --made`): a class
     /// (`classes.2da` row), a player portrait, a name; the class's
-    /// recommended scores and skills.
+    /// recommended scores and skills. An empty portrait means the first
+    /// seat's default portrait, which a Classic run's starting soldier
+    /// wears.
     Quick {
         class: u8,
         portrait: &'a str,
         name: &'a str,
     },
+    /// No character was made. The first seat plays `kjk play`'s test
+    /// character instead (`kit`). The character keeps the sheet that
+    /// `--class` names.
+    Kit,
+}
+
+/// The test character's face in each game, KOTOR 1's first. It is the
+/// player portrait with long swept-back hair. Both games keep it in row 26
+/// of `portraits.2da`, under a different name in each.
+const KIT_FACE: [&str; 2] = ["po_pmhc4", "po_pmhc04"];
+
+/// The test character's robe in each game, KOTOR 1's first. In KOTOR 2 it
+/// is the "Jedi Robe". KOTOR 1 is lent none of KOTOR 2's items or bodies
+/// (`vfs::lent`), so in KOTOR 1 the character wears KOTOR 1's own "Jedi
+/// Robe".
+const KIT_ROBE: [&str; 2] = ["g_a_jedirobe01", "a_robe_08"];
+
+/// The "Blaster Pistol" in the test character's second weapon set in each
+/// game, KOTOR 1's first. It is named here rather than found by its
+/// `baseitems.2da` row, because KOTOR 2's first template of that row is an
+/// empty placeholder ("Blaster Pistol: Null").
+const KIT_PISTOL: [&str; 2] = ["g_w_blstrpstl001", "w_blaste_01"];
+
+/// The first seat made `kjk play`'s test character. The character has the
+/// face with long swept-back hair (`KIT_FACE`) on a soldier's body, unless
+/// `face` is false because a body was asked for by hand (`--body`). The
+/// character wears a Jedi robe (`KIT_ROBE`) and holds a lightsaber in its
+/// right hand, with nothing in its left. A blaster pistol waits in its
+/// second weapon set. Anything that cannot be given is told in a note, and
+/// the start goes on without it.
+fn kit(world: &mut SimWorld, portraits: &Portraits, face: bool) -> Vec<String> {
+    use sim::inventory::slots::{BODY, RIGHT_WEAPON, RIGHT_WEAPON_2};
+    let game = usize::from(world.level().game() == sim::combat::passive::Game::Tsl);
+    let mut notes = Vec::new();
+    if face {
+        let class = session::portraits::DEFAULT_CLASS;
+        match portraits.persona(Seat(0), KIT_FACE[game], class, "") {
+            Some(persona) => {
+                notes.push(format!(
+                    "seat 0: the test character (appearance {})",
+                    persona.appearance
+                ));
+                world.set_persona(persona);
+            }
+            None => notes.push(format!(
+                "{}: not a player portrait here, so the test character keeps the default face",
+                KIT_FACE[game]
+            )),
+        }
+    }
+    let worn = [
+        (KIT_ROBE[game], BODY),
+        (crate::arena::SABER, RIGHT_WEAPON),
+        (KIT_PISTOL[game], RIGHT_WEAPON_2),
+    ];
+    if let Err(why) = world.wear_new_items(Seat(0), &worn) {
+        notes.push(format!("the test character's robe and weapons: {why}"));
+    }
+    notes
 }
 
 /// Quick creation of `class`: its recommended scores, and the skills the
@@ -67,6 +128,7 @@ fn quick(
         skills,
         name: name.to_string(),
         feats: Vec::new(),
+        id: None,
     })
 }
 
@@ -85,6 +147,7 @@ pub fn start(
         .ok_or("portraits.2da: not read")?;
     let appearances = resolver.two_da("appearance");
     let mut notes = Vec::new();
+    let mut first_portrait = None;
     for seat in (0..seats.max(1)).map(Seat) {
         let female = bodies
             .get(usize::from(seat.0))
@@ -95,6 +158,9 @@ pub fn start(
                 "seat {}: appearance {}",
                 seat.0, persona.appearance
             ));
+            if seat == Seat(0) {
+                first_portrait = portraits.at(persona.portrait);
+            }
             world.set_persona(persona);
         }
     }
@@ -106,8 +172,17 @@ pub fn start(
             portrait,
             name,
         }) => {
+            // An empty portrait keeps the first seat's default portrait.
+            let portrait = match (portrait, first_portrait) {
+                ("", Some(default)) => default.texture.as_str(),
+                _ => portrait,
+            };
             quickly = quick(world, resolver, (class, portrait, name))?;
             Some(&quickly)
+        }
+        Some(Made::Kit) => {
+            notes.extend(kit(world, &portraits, bodies.is_empty()));
+            None
         }
         None => None,
     };

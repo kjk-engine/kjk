@@ -21,9 +21,7 @@ rules.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 # The datapad's body, a render of kjk's own (`components::datapad`).
 image.workspace = true
-
-[build-dependencies]
-serde_json.workspace = true
+tracing.workspace = true
 
 [features]
 # The probes (`kjk <layer> probes`): checks, not the game.

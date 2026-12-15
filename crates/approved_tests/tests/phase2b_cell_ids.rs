@@ -5,7 +5,7 @@ use sim::determinism::GROUND;
 use sim::{CellId, Level, Save, SimWorld, TickRate, WorldConfig};
 
 fn named_module_level(name: &str) -> Level {
-    let base = sim::determinism::proving_ground();
+    let base = approved_tests::proving_ground();
     let mut module = (**base.module().expect("ground has a module")).clone();
     module.name = name.to_string();
     base.with_module(module)
@@ -13,6 +13,7 @@ fn named_module_level(name: &str) -> Level {
 
 #[test]
 fn phase2b_cell_ids_assign_reuse_save_and_migrate() {
+    approved_tests::init_stage_plugins();
     let level_a = named_module_level(GROUND);
     let level_b = named_module_level("cell_test_b");
     let level_c = named_module_level("cell_test_c");
@@ -70,6 +71,7 @@ fn phase2b_cell_ids_assign_reuse_save_and_migrate() {
         stances: world.stance_ids(),
         power_labels: level_c.power_labels(),
         feat_labels: level_c.feat_labels(),
+        mods: Vec::new(),
     };
     let decoded = Save::decode(&save.encode()).expect("decode save");
     assert_eq!(decoded.snapshot.next_cell, 3);

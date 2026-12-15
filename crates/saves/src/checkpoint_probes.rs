@@ -34,7 +34,7 @@ pub fn probes() -> Checks {
 }
 
 /// The aids on the players' sheets in `snapshot`, one entry a player.
-fn aids(snapshot: &sim::Snapshot) -> Vec<u8> {
+fn aids(snapshot: &sim::Snapshot) -> Vec<u16> {
     (snapshot.entities.iter())
         .filter(|entity| matches!(entity.kind, sim::Kind::Avatar(_)))
         .map(|entity| {
@@ -58,6 +58,7 @@ fn written(root: &Path) -> Result<Checks, String> {
         stances: world.stance_ids(),
         power_labels: world.power_labels(),
         feat_labels: world.feat_labels(),
+        mods: world.saved_mods(),
     };
     let bytes = checkpoint.encode();
     write_checkpoint(

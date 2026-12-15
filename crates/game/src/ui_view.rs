@@ -63,11 +63,15 @@ pub struct Ui {
     pub assets: Option<GuiAssets>,
     pub vm: ViewModel,
     pub(crate) layers: Vec<DrawList>,
+    /// Semantic role of each entry in `layers` (1:1 with `layers`, Phase 3.3a).
+    pub(crate) layer_roles: Vec<ui::over_play::LayerRole>,
     /// The console's `nav`, `type` and `back`, for this frame's step.
     scripted: Vec<Vec<String>>,
     /// Where the console's `ui down` and `ui drag` hold the main button
     /// down, until `ui up` lets it go.
     scripted_hold: Option<[f32; 2]>,
+    /// The right stick's sideways push a script holds (`ui turn X`).
+    scripted_turn: f32,
     /// What is drawn over play: KOTOR's HUD as last drawn, the floating
     /// target block's hold, and the layouts of barks, the conversation, the
     /// status summary and the area transition panel, once read.
@@ -114,6 +118,9 @@ pub struct Ui {
     pub(crate) all_saves: Vec<(vfs::Game, ui::vm::SaveView)>,
     /// The campaign `vm.saves` was last filtered for.
     pub(crate) saves_for: Option<vfs::Game>,
+    /// Built-in native combat modes available in this build, used when
+    /// populating `vm.combat` on campaign switches and startup.
+    pub(crate) combat_modes: sim::CombatModeRegistry,
     /// The player pressed a key, a pad's button, the mouse's button or its
     /// wheel this frame, typed, or holds the mouse's button down
     /// (`rest_scene`).
@@ -129,7 +136,8 @@ pub struct Ui {
 struct Floating {
     /// The window `step` laid the frame's layers out in.
     window: (f32, f32),
-    /// The floating target block as last placed, while there is one.
+    /// The floating target block and the reticle round the target, as last
+    /// placed, while either shows.
     block: Option<DrawList>,
     /// The floating words as last placed, while there are any.
     words: Option<DrawList>,
@@ -147,21 +155,51 @@ struct Floating {
 }
 
 impl Ui {
+    /// Tag of the HUD control currently hovered by the free pointer, if any.
+    pub fn hovered_hud_tag(&self) -> Option<String> {
+        self.over.hud.hovered().map(str::to_string)
+    }
+
+    /// Window-pixel centre of visible HUD control `tag`, for scripted cursor
+    /// placement (`ui cursor hud TAG`).
+    pub(crate) fn hud_control_centre(&mut self, tag: &str) -> Option<[f32; 2]> {
+        let assets = self.assets.as_mut()?;
+        let window = self.floating.window;
+        if window.0 < 1.0 || window.1 < 1.0 {
+            return None;
+        }
+        self.over.hud.control_centre(assets, &self.vm, window, tag)
+    }
+
+    /// Synchronous HUD pointer capture check for the current frame's cursor
+    /// position, so view mods and the Classic HUD never see a 1-frame-stale
+    /// capture flag.
+    pub fn captures_hud_point(&mut self, point: [f32; 2]) -> bool {
+        if !self.floating.shown || self.stack.is_open() {
+            return false;
+        }
+        let Some(assets) = self.assets.as_mut() else {
+            return false;
+        };
+        let window = self.floating.window;
+        if window.0 < 1.0 || window.1 < 1.0 {
+            return false;
+        }
+        self.over.captures(assets, &self.vm, window, point)
+    }
+
     /// The screens of `stack`, drawn from `assets` and showing `vm`, before
     /// their first frame. `headless` says that the run has no window.
-    pub(crate) fn new(
-        stack: Stack,
-        assets: Option<GuiAssets>,
-        vm: ViewModel,
-        headless: bool,
-    ) -> Ui {
+    pub fn new(stack: Stack, assets: Option<GuiAssets>, vm: ViewModel, headless: bool) -> Ui {
         Ui {
             stack,
             assets,
             vm,
             layers: Vec::new(),
+            layer_roles: Vec::new(),
             scripted: Vec::new(),
             scripted_hold: None,
+            scripted_turn: 0.0,
             over: ui::over_play::OverPlay::default(),
             settings_revision: 0,
             datapad_up: None,
@@ -178,6 +216,7 @@ impl Ui {
             photo: None,
             all_saves: Vec::new(),
             saves_for: None,
+            combat_modes: sim::CombatModeRegistry::new(),
             pressed: false,
         }
     }
@@ -211,6 +250,34 @@ impl Ui {
         let (over, mut frame) = over_parts(self)?;
         over.dialog_placed(&mut frame, window)
     }
+
+    /// Resolves a pointer position on the active conversation overlay (either a
+    /// replacement `ui/dialog.toml` surface or the stock dialog screen).
+    pub fn dialog_hit_at(
+        &mut self,
+        window: (f32, f32),
+        point: [f32; 2],
+    ) -> Option<ui::over_play::DialogHit> {
+        let (over, mut frame) = over_parts(self)?;
+        over.dialog_hit_at(&mut frame, window, point)
+    }
+
+    /// Whether an active mod replaces the stock conversation screen
+    /// (`replaces = ["ui.dialog"]`).
+    pub fn replaces_dialog(&self) -> bool {
+        self.assets
+            .as_ref()
+            .is_some_and(|a| a.replaces(ui::assets::Surface::Dialog))
+    }
+
+    /// Page size configured by the active replacement dialog layout (for
+    /// example a `radial_wheel`'s `slots`), falling back to 6.
+    pub fn dialog_page_size(&mut self) -> usize {
+        match self.assets.as_ref() {
+            Some(assets) => self.over.dialog_page_size(assets),
+            None => ui::bus::DEFAULT_DIALOG_PAGE_SIZE,
+        }
+    }
 }
 
 /// Whether KOTOR's HUD is drawn this frame.
@@ -239,6 +306,12 @@ struct ScreensCamera;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Stepped;
 
+/// Runs after [`Stepped`] and before `Outgoing` action senders so external
+/// HUD plugins can dispatch click events in the same relative order as clicks
+/// handled inside `ui_view::step`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HudEventsDispatched;
+
 /// The floating target block and the floating words are placed with the
 /// frame's camera and drawn (`float_layers`). What projects their points
 /// onto the screen runs before this set.
@@ -259,7 +332,7 @@ type InGame<'w> = (
 
 /// A movie up (it takes the keys and the pointer), the pointer's state (a
 /// HUD click only while it is free), and where a click on a portrait, its
-/// pazaak icon or the solo mode button goes.
+/// pazaak icon, the solo mode button, or a target action goes.
 type HudPointer<'w, 's> = (
     Option<Res<'w, crate::movie_view::Showing>>,
     Option<Res<'w, crate::splash::SplashShowing>>,
@@ -268,7 +341,9 @@ type HudPointer<'w, 's> = (
         ResMut<'w, crate::leader_view::Picked>,
         ResMut<'w, crate::pazaak_view::WatchAsked>,
         ResMut<'w, crate::leader_view::SoloAsked>,
+        ResMut<'w, crate::view_mods::HudEvents>,
     ),
+    Option<ResMut<'w, crate::target_view::Acted>>,
 );
 
 /// Quads that share a texture, in draw order: positions, texture
@@ -427,10 +502,53 @@ impl UiViewPlugin {
     }
 }
 
+/// Built-in UI layout layers registered by client HUD plugins.
+#[derive(Resource, Default, Clone, Debug)]
+pub(crate) struct BuiltinUiLayers(pub(crate) Vec<ui::assets::BuiltinUiLayer>);
+
+/// Registers a built-in UI layer on `app` and applies it immediately if `Ui`
+/// assets are already loaded.
+pub fn register_builtin_ui_layer(app: &mut App, layer: ui::assets::BuiltinUiLayer) {
+    app.init_resource::<BuiltinUiLayers>();
+    let layers = {
+        let mut reg = app.world_mut().resource_mut::<BuiltinUiLayers>();
+        if !reg.0.contains(&layer) {
+            reg.0.push(layer);
+        }
+        reg.0.clone()
+    };
+    if let Some(mut ui) = app.world_mut().get_resource_mut::<Ui>() {
+        let filtered = builtin_ui_layers_for(&ui.combat_modes, &layers);
+        let Ui { assets, stack, .. } = &mut *ui;
+        if let Some(assets) = assets.as_mut()
+            && assets.set_builtin_ui_layers(filtered)
+        {
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
+        }
+    }
+}
+
+fn builtin_ui_layers_for(
+    combat_modes: &sim::CombatModeRegistry,
+    registered: &[ui::assets::BuiltinUiLayer],
+) -> Vec<ui::assets::BuiltinUiLayer> {
+    registered
+        .iter()
+        .filter(|layer| {
+            combat_modes
+                .entries()
+                .iter()
+                .any(|entry| entry.description().id == layer.mod_id)
+        })
+        .cloned()
+        .collect()
+}
+
 fn poll_screens(
     mut commands: Commands,
     mut ui: ResMut<Ui>,
     pending: Option<ResMut<PendingScreens>>,
+    builtin_layers: Option<Res<BuiltinUiLayers>>,
 ) {
     let Some(pending) = pending else {
         return;
@@ -451,8 +569,12 @@ fn poll_screens(
     drop(guard);
     commands.remove_resource::<PendingScreens>();
     match handle.join() {
-        Ok(Ok(assets)) => {
-            ui.stack.palette = ui::paint::Palette::of(assets.game);
+        Ok(Ok(mut assets)) => {
+            let registered = builtin_layers
+                .as_deref()
+                .map_or(&[][..], |layers| layers.0.as_slice());
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&ui.combat_modes, registered));
+            ui.stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
             ui.vm.session.campaign = Some(assets.game);
             ui.assets = Some(assets);
         }
@@ -468,25 +590,47 @@ fn poll_screens(
 
 impl Plugin for UiViewPlugin {
     fn build(&self, app: &mut App) {
-        let assets = self.assets.lock().expect("the UI's assets lock").take();
+        let mut assets = self.assets.lock().expect("the UI's assets lock").take();
         let pending = self.pending.lock().expect("the UI's pending lock").take();
         if assets.is_none() && pending.is_none() {
             warn!("the game's screens cannot be drawn (see above)");
         }
+        let (run_profile, combat_modes) = app
+            .world()
+            .get_resource::<crate::session_flow::RunContext>()
+            .map(|ctx| {
+                (
+                    ctx.profile.as_ref().map(|(_, p)| p.clone()),
+                    ctx.combat_modes.clone(),
+                )
+            })
+            .unwrap_or_else(|| (None, sim::CombatModeRegistry::new()));
+        let registered_layers = app
+            .world()
+            .get_resource::<BuiltinUiLayers>()
+            .map(|layers| layers.0.clone())
+            .unwrap_or_else(Vec::new);
         let mut stack = Stack::new(ui::screens::open);
-        if let Some(assets) = &assets {
-            stack.palette = ui::paint::Palette::of(assets.game);
+        if let Some(assets) = assets.as_mut() {
+            assets.set_builtin_ui_layers(builtin_ui_layers_for(&combat_modes, &registered_layers));
+            stack.palette = ui::paint::Palette::of_tokens(assets.tokens(), assets.game);
         }
         let mut vm = ViewModel::default();
+        let stamp = crate::build_stamp();
         vm.session.version = format!(
             "kjk {} ({})",
-            env!("KJK_VERSION"),
-            &env!("KJK_GIT_SHA")[..8.min(env!("KJK_GIT_SHA").len())]
+            stamp.version,
+            &stamp.git_sha[..8.min(stamp.git_sha.len())]
         );
         // NVIDIA's DLSS licence: the SDK credited where the game names itself.
         if cfg!(dlss) {
             vm.session.version = format!("{} {}", vm.session.version, ui::strings::DLSS_CREDIT);
         }
+        vm.combat = crate::combat_modes::combat_options_view_with_modes(
+            run_profile.as_deref(),
+            &combat_modes,
+            crate::combat_modes::ja_missing(),
+        );
         vm.session.campaign = assets.as_ref().map(|assets| assets.game);
         if let Some(start) = self.start
             && !stack.open(start, &vm)
@@ -497,13 +641,15 @@ impl Plugin for UiViewPlugin {
             .world()
             .get_resource::<crate::scene::Headless>()
             .is_some_and(|headless| headless.0);
+        let mut ui = Ui::new(stack, assets, vm, headless);
+        ui.combat_modes = combat_modes;
         app.add_plugins((
             UiMaterialPlugin,
             UiCompositePlugin,
             crate::gui_scene::GuiScenePlugin,
             crate::graphics_guard::GraphicsGuardPlugin,
         ))
-        .insert_resource(Ui::new(stack, assets, vm, headless))
+        .insert_resource(ui)
         .init_resource::<crate::progress::SummaryHold>()
         .init_resource::<UiIntents>()
         .init_resource::<crate::leader_view::Picked>()
@@ -516,41 +662,44 @@ impl Plugin for UiViewPlugin {
         if let Some(pending) = pending {
             app.insert_resource(PendingScreens(std::sync::Mutex::new(Some(pending))));
         }
-        app.add_systems(
-            Update,
-            (
-                poll_screens,
-                requests,
-                step,
-                draw,
-                sync_switch,
-                rest_screens,
-                rest_scene,
-                shift_scene,
-                datapad_art,
+        app.configure_sets(Update, HudEventsDispatched.after(Stepped))
+            .add_systems(
+                Update,
+                (
+                    poll_screens,
+                    requests,
+                    step,
+                    draw,
+                    sync_switch,
+                    sync_campaign_mod_inputs,
+                    rest_screens,
+                    rest_scene,
+                    shift_scene,
+                    datapad_art,
+                )
+                    .chain()
+                    .in_set(Stepped)
+                    .after(console::ConsoleQueue),
             )
-                .chain()
-                .in_set(Stepped)
-                .after(console::ConsoleQueue),
-        )
-        .add_systems(
-            PostUpdate,
-            // After the scene's camera has its place for the frame. Before
-            // the renderer learns of the changed meshes and of what shows,
-            // so the frame draws the layers as placed here.
-            (float_layers, draw.run_if(floated), rest_screens)
-                .chain()
-                .in_set(Floated)
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::asset::AssetEventSystems)
-                .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
-                .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
-        )
-        .add_systems(
-            PostUpdate,
-            host_composite.after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-        )
-        .add_systems(Last, unclaimed);
+            .add_systems(
+                PostUpdate,
+                // After the scene's camera has its place for the frame. Before
+                // the renderer learns of the changed meshes and of what shows,
+                // so the frame draws the layers as placed here.
+                (float_layers, draw.run_if(floated), rest_screens)
+                    .chain()
+                    .in_set(Floated)
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::asset::AssetEventSystems)
+                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
+            )
+            .add_systems(
+                PostUpdate,
+                host_composite
+                    .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
+            )
+            .add_systems(Last, unclaimed);
     }
 }
 
@@ -682,20 +831,32 @@ fn requests(
         Option<ResMut<crate::dialogue_view::ReplyInput>>,
         Option<ResMut<crate::dialogue_view::Called>>,
         ResMut<crate::pazaak_view::WatchAsked>,
-        ResMut<crate::pick_view::Picking>,
+        ResMut<crate::scripted_input::ScriptedPlayInput>,
         Option<ResMut<crate::camera_tune::Orbit>>,
         Option<ResMut<crate::progress::Told>>,
     ),
-    (mut world_pad, mut power_wheel, mut photo): (
+    (mut world_pad, mut power_wheel, mut photo, mut stim): (
         ResMut<crate::pad::ScriptedPad>,
-        ResMut<crate::wheel_view::Wheel>,
+        Option<ResMut<crate::hud_api::ActionWheelState>>,
         Option<ResMut<crate::photo_mode::PhotoMode>>,
+        Option<ResMut<crate::stim_fx::StimFx>>,
     ),
-    (mut overlay, mut console_log, mut lines, mut report): (
+    (
+        mut overlay,
+        mut console_log,
+        mut lines,
+        mut report,
+        mut rtwp_debug,
+        mut scripted_ptr,
+        mut scripted_q,
+    ): (
         Option<ResMut<crate::console_view::Overlay>>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
         Option<ResMut<console::LineRequests>>,
         Option<ResMut<crate::report::ScriptedReport>>,
+        Option<ResMut<crate::hud_api::RtwpDebugRequests>>,
+        Option<ResMut<crate::scripted_input::ScriptedPointer>>,
+        Option<ResMut<crate::scripted_input::ScriptedInputQueue>>,
     ),
 ) {
     use sim::script::dialogue::Pick;
@@ -749,14 +910,23 @@ fn requests(
                 Err(_) => warn!(target: "console", "ui double: {row} is not a row's number"),
             },
             ["close"] => ui.stack.pop(),
-            ["key" | "wheel" | "look", ..] => {
+            ["key" | "wheel" | "look" | "stick", ..] => {
                 if !picking.script(&words) {
                     warn!(target: "console", "ui: {words:?} is no key, wheel or look request");
                 }
             }
             ["powerwheel", ..] => {
-                if !power_wheel.script(&words) {
+                if let Some(wheel) = power_wheel.as_deref_mut() {
+                    wheel
+                        .scripted_commands
+                        .push(words.iter().map(|word| (*word).to_string()).collect());
+                } else {
                     warn!(target: "console", "ui: {words:?} is no power wheel request");
+                }
+            }
+            ["stim", what @ ..] => {
+                if !stim.as_deref_mut().is_some_and(|stim| stim.script(what)) {
+                    warn!(target: "console", "ui stim: {what:?} is no medpac and stim effect request");
                 }
             }
             ["camera", what @ ..] => {
@@ -785,7 +955,8 @@ fn requests(
                 None => warn!(target: "console", "ui script: {what:?} is not a script's screen"),
             },
             [
-                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up",
+                "nav" | "type" | "back" | "pointer" | "click" | "raw" | "down" | "drag" | "up"
+                | "turn",
                 ..,
             ] => {
                 ui.scripted.push(request);
@@ -873,6 +1044,19 @@ fn requests(
                 Some(report) => report.0 = true,
                 None => warn!(target: "console", "ui report: this run makes no reports"),
             },
+            ["debug", "rtwp", cmd] => {
+                if let Some(req) = rtwp_debug.as_deref_mut() {
+                    req.0.push((*cmd).to_string());
+                }
+            }
+            words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
+                if let (Some(ptr), Some(q)) =
+                    (scripted_ptr.as_deref_mut(), scripted_q.as_deref_mut())
+                    && !crate::scripted_input::handle_ui_words(words, ptr, q, &mut picking)
+                {
+                    warn!(target: "console", "ui: invalid scripted input {words:?}");
+                }
+            }
             ["solo", on @ ("on" | "off")] => calls.0.push(sim::action::Action::Solo(*on == "on")),
             ["form", row] => match row.parse() {
                 Ok(row) => calls.0.push(sim::action::Action::Form(row)),
@@ -941,12 +1125,27 @@ fn member(vm: &ui::vm::ViewModel, n: &str) -> Option<u32> {
 /// Y` moves the held pointer, and `ui up X Y` lets the button go there. The
 /// pointer stays where the button is held, frame after frame, until `ui up`
 /// (`held`), so a drag can be pictured halfway.
+///
+/// `ui turn X` pushes the right stick sideways, from -1 (left) to 1
+/// (right), frame after frame until `ui turn 0` (`turn`).
 pub(crate) fn console_input(
     pending: &[Vec<String>],
     input: &mut ui::input::UiInput,
-    held: &mut Option<[f32; 2]>,
+    (held, turn): (&mut Option<[f32; 2]>, &mut f32),
 ) {
     use ui::input::Key;
+    for words in pending {
+        if let [verb, x] = words.as_slice()
+            && verb == "turn"
+            && let Ok(x) = x.parse::<f32>()
+            && x.is_finite()
+        {
+            *turn = x.clamp(-1.0, 1.0);
+        }
+    }
+    if *turn != 0.0 {
+        input.turn = *turn;
+    }
     if let Some(at) = *held {
         input.pointer = Some(at);
         input.held = true;
@@ -976,6 +1175,8 @@ pub(crate) fn console_input(
             ["nav", "activate"] => keys.push(Key::Activate),
             ["nav", "primary"] => keys.push(Key::Primary),
             ["nav", "second"] => keys.push(Key::Second),
+            ["nav", "third"] => keys.push(Key::Third),
+            ["nav", "selectall"] => keys.push(Key::SelectAll),
             ["raw", key] => input.raw.push(key.to_string()),
             ["back"] => keys.push(Key::Back),
             ["type", rest @ ..] => text.push_str(&rest.join(" ")),
@@ -1002,18 +1203,27 @@ fn step(
         ResMut<KotorHud>,
         ResMut<CampaignSwitch>,
     ),
-    (mut exit, mut facts, replies, mut hold, headless, scenes): (
+    (mut exit, mut facts, replies, mut hold, headless, scenes, scripted_ptr): (
         MessageWriter<AppExit>,
         ResMut<console::DumpFacts>,
         Option<Res<crate::dialogue_view::ReplyInput>>,
         ResMut<crate::progress::SummaryHold>,
         Option<Res<crate::scene::Headless>>,
         Option<Res<crate::gui_scene::GuiScenes>>,
+        Option<Res<crate::scripted_input::ScriptedPointer>>,
     ),
-    heard: Option<ResMut<crate::ui_sounds::Heard>>,
+    mut heard: Option<ResMut<crate::ui_sounds::Heard>>,
+    mut last_hud_hover: Local<Option<String>>,
     (presented, actions): InGame,
-    (showing, splash, cursors, (mut picked, mut watch, mut solo)): HudPointer,
+    (
+        showing,
+        splash,
+        cursors,
+        (mut picked, mut watch, mut solo, mut hud_events),
+        classic_dispatch,
+    ): HudPointer,
 ) {
+    let mut acted = classic_dispatch;
     let top = ui.stack.top().map(|screen| screen.0);
     crate::crash::note(|crumbs| {
         if crumbs.screen.as_deref() != top {
@@ -1090,6 +1300,13 @@ fn step(
         };
     }
     input.scale_factor = scale_factor;
+    let scripted_free = headless.as_deref().is_some_and(|h| h.0)
+        && scripted_ptr
+            .as_deref()
+            .is_some_and(|p| p.resolved.is_some());
+    if scripted_free && input.pointer.is_none() {
+        input.pointer = scripted_ptr.as_deref().and_then(|p| p.resolved);
+    }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
         crate::runtime::set_campaign(ui, target);
@@ -1106,7 +1323,7 @@ fn step(
     console_input(
         &std::mem::take(&mut ui.scripted),
         &mut input,
-        &mut ui.scripted_hold,
+        (&mut ui.scripted_hold, &mut ui.scripted_turn),
     );
     ui.summary_hover = false;
     if waiting {
@@ -1135,6 +1352,17 @@ fn step(
         || input.click
         || input.held
         || input.wheel != 0.0;
+    if let Some(presented) = presented.as_deref() {
+        let snap = presented.0.current();
+        let hud = ui.vm.hud.clone();
+        let target = ui.vm.target.clone();
+        ui.vm.bus.populate_core(
+            hud.as_ref(),
+            target.as_ref(),
+            snap.in_combat,
+            snap.paused_by.is_some(),
+        );
+    }
     let frame = match &mut ui.assets {
         Some(assets) => ui.stack.step(assets, &ui.vm, &input),
         None => Default::default(),
@@ -1148,7 +1376,7 @@ fn step(
             debug!(target: "ui", "refused: {why}");
         }
     }
-    if let Some(mut heard) = heard {
+    if let Some(ref mut heard) = heard {
         heard.0.extend(frame.sounds.iter().copied());
     }
     for intent in frame.intents {
@@ -1191,9 +1419,10 @@ fn step(
     }
     let mut layers = frame.layers;
     let mut page_fading_over_datapad = frame.over;
+    let mut layer_roles = vec![ui::over_play::LayerRole::Screen; layers.len()];
     // The floating target block holds its place under a free pointer
     // (`hud::FloatHold`).
-    let free = cursors.iter().next().is_some_and(|cursor| cursor.visible);
+    let free = cursors.iter().next().is_some_and(|cursor| cursor.visible) || scripted_free;
     ui.over.hud.float.tick(time.delta_secs());
     ui.float_pointer = input.pointer.filter(|_| free);
     let window = (size.x, size.y);
@@ -1203,6 +1432,7 @@ fn step(
         let screens = ui.stack.screens().zip(ui.stack.layouts());
         let mut screens: Vec<_> = (screens.zip(std::mem::take(&mut layers)))
             .map(|((screen, layout), list)| ui::over_play::Shown {
+                role: ui::over_play::LayerRole::Screen,
                 screen: screen.0.to_string(),
                 layout: layout.to_string(),
                 list,
@@ -1212,12 +1442,16 @@ fn step(
             page_fading_over_datapad
                 .take()
                 .map(|list| ui::over_play::Shown {
+                    role: ui::over_play::LayerRole::Screen,
                     screen: PAGE_FADING.into(),
                     layout: String::new(),
                     list,
                 }),
         );
         let corner = ui.corner_notices();
+        let hover_pointer = ui
+            .float_pointer
+            .filter(|_| !ui.stack.is_open() && !talking && !minigame && !faded);
         let Ui {
             over,
             assets,
@@ -1230,6 +1464,18 @@ fn step(
             hud_hidden,
             ..
         } = &mut *ui;
+        if let Some(assets) = assets.as_mut() {
+            over.hud.set_hover(assets, vm, window, hover_pointer);
+        }
+        let now_hover = over.hud.hovered().map(str::to_owned);
+        if now_hover != *last_hud_hover {
+            if now_hover.is_some()
+                && let Some(heard) = heard.as_deref_mut()
+            {
+                heard.0.push(ui::intent::GuiSound::Entered);
+            }
+            *last_hud_hover = now_hover;
+        }
         let state = ui::over_play::PlayState {
             talking,
             minigame,
@@ -1259,9 +1505,16 @@ fn step(
                 ui::motion::fade(&mut layer.list, hud);
             }
         }
-        layers = composed.layers.drain(..).map(|layer| layer.list).collect();
+        layer_roles.clear();
+        for shown in composed.layers.drain(..) {
+            layer_roles.push(shown.role);
+            layers.push(shown.list);
+        }
     }
-    layers.extend(page_fading_over_datapad);
+    if let Some(fading) = page_fading_over_datapad {
+        layer_roles.push(ui::over_play::LayerRole::Screen);
+        layers.push(fading);
+    }
     kotor_hud.0 = composed.hud;
     ui.floating.block_at = composed.block_at;
     ui.floating.shown = composed.hud_shown;
@@ -1270,19 +1523,89 @@ fn step(
     // mouse looks, the cursor held); on its pazaak icon, watching its
     // player's match instead; on the minimap, the map page; on the solo
     // mode button, the end of solo mode. A hidden HUD takes no click.
-    if let Some(point) = input
+    // A right click or a wheel turn on a HUD control with `on_right_click`,
+    // `on_wheel_up` or `on_wheel_down` (UI Data Bus v2) goes the same way.
+    hud_events.captured = false;
+    let pointing = input
         .pointer
-        .filter(|_| input.click && free && composed.hud_shown && !ui.stack.is_open())
-        && let Some(assets) = ui.assets.as_mut()
-    {
-        match ui.over.hud.click(assets, &ui.vm, window, point) {
-            Some(ui::hud_layer::Click::Watch(id)) => watch.icon = Some(id),
-            Some(ui::hud_layer::Click::Portrait(id)) => picked.0 = Some(id),
-            Some(ui::hud_layer::Click::Solo) => solo.0 = true,
-            Some(ui::hud_layer::Click::Map) => {
-                ui.stack.open("map", &ui.vm);
+        .filter(|_| free && composed.hud_shown && !ui.stack.is_open());
+    if let Some(point) = pointing {
+        let right = mouse
+            .as_deref()
+            .is_some_and(|mouse| mouse.just_pressed(MouseButton::Right));
+        let events = [
+            (input.click, ui::bus::UiEventKind::Click),
+            (right, ui::bus::UiEventKind::RightClick),
+            (input.wheel > 0.0, ui::bus::UiEventKind::WheelUp),
+            (input.wheel < 0.0, ui::bus::UiEventKind::WheelDown),
+        ];
+        for (_, kind) in events.into_iter().filter(|(on, _)| *on) {
+            let Some(assets) = ui.assets.as_mut() else {
+                break;
+            };
+            let Some(click) = ui.over.event(assets, &ui.vm, window, point, kind) else {
+                continue;
+            };
+            let hud_sound = match &click {
+                ui::hud_layer::Click::TargetAction(_) => ui::intent::GuiSound::ActionMenuUse,
+                ui::hud_layer::Click::View { input_id, .. } => match (kind, input_id.as_str()) {
+                    (ui::bus::UiEventKind::Click, "rtwp_target_slot" | "rtwp_action_slot") => {
+                        ui::intent::GuiSound::ActionMenuUse
+                    }
+                    _ => ui::intent::GuiSound::Clicked,
+                },
+                ui::hud_layer::Click::Solo
+                | ui::hud_layer::Click::Hud(
+                    ui::bus::HudAction::Pause
+                    | ui::bus::HudAction::Solo
+                    | ui::bus::HudAction::Stealth,
+                ) => ui::intent::GuiSound::Check,
+                _ => ui::intent::GuiSound::Clicked,
+            };
+            if let Some(heard) = heard.as_deref_mut() {
+                heard.0.push(hud_sound);
             }
-            None => {}
+            match click {
+                ui::hud_layer::Click::Watch(id) => watch.icon = Some(id),
+                ui::hud_layer::Click::Portrait(id) => picked.0 = Some(id),
+                ui::hud_layer::Click::Solo => solo.0 = true,
+                ui::hud_layer::Click::Map
+                | ui::hud_layer::Click::Hud(ui::bus::HudAction::Minimap) => {
+                    ui.stack.open("map", &ui.vm);
+                }
+                ui::hud_layer::Click::Hud(ui::bus::HudAction::Open(screen)) => {
+                    ui.stack.open(&screen, &ui.vm);
+                }
+                ui::hud_layer::Click::Hud(ui::bus::HudAction::Lead(slot)) => {
+                    picked.0 = ui.vm.party.get(usize::from(slot)).map(|member| member.id);
+                }
+                ui::hud_layer::Click::Hud(action) => hud_events.hud.push(action),
+                ui::hud_layer::Click::TargetAction(slot) => {
+                    if let Some(acted) = acted.as_deref_mut() {
+                        acted.0 = true;
+                        acted.1 = Some(slot);
+                    }
+                }
+                ui::hud_layer::Click::View { input_id, arg } => {
+                    hud_events.push_view(kind, input_id, arg);
+                }
+                ui::hud_layer::Click::ModInput { mod_id, input_id } => {
+                    intents
+                        .0
+                        .push(Intent::Game(ui::intent::GameAction::ModInput {
+                            mod_id,
+                            input_id,
+                        }));
+                }
+            }
+        }
+        // A view mod reads whether the HUD takes the pointer
+        // (`ui_captured_pointer`), so a click on a HUD control does not also
+        // reach the world.
+        if hud_events.wanted
+            && let Some(assets) = ui.assets.as_mut()
+        {
+            hud_events.captured = ui.over.captures(assets, &ui.vm, window, point);
         }
     }
     let Ui {
@@ -1294,10 +1617,14 @@ fn step(
         settings_revision,
         ..
     } = &mut *ui;
-    if let Some(mut frame) = drawing((assets, vm, stack), (*scale_factor, *settings_revision)) {
-        layers.extend(over.console(&mut frame, window));
+    if let Some(mut frame) = drawing((assets, vm, stack), (*scale_factor, *settings_revision))
+        && let Some(console_layer) = over.console(&mut frame, window)
+    {
+        layers.push(console_layer);
+        layer_roles.push(ui::over_play::LayerRole::Console);
     }
     ui.layers = layers;
+    ui.layer_roles = layer_roles;
     // In a window the summary waiting for its OK frees the pointer and
     // holds the player as a screen does, and so does the console.
     open.0 = ui.stack.is_open() || hold.0 || ui.vm.console.is_some();
@@ -1359,18 +1686,23 @@ fn float_layers(mut ui: ResMut<Ui>) {
     if let Some(at) = ui.floating.block_at {
         // Called once a frame, which `hud::FloatHold` counts on.
         let pointer = ui.float_pointer;
-        let block = over_parts(ui)
-            .and_then(|(over, mut frame)| over.hud.target_block(&mut frame, window, pointer));
+        let (block, floating) = over_parts(ui)
+            .map(|(over, mut frame)| over.hud.target_overlay(&mut frame, window, pointer))
+            .unwrap_or((None, false));
+        let hud_idx = ui
+            .layer_roles
+            .iter()
+            .position(|&role| role == ui::over_play::LayerRole::Hud);
         if shown
             && block != before
-            && let Some(hud) = ui.layers.first_mut()
+            && let Some(hud) = hud_idx.and_then(|idx| ui.layers.get_mut(idx))
         {
             let was = before.map_or(0, |block| block.quads.len());
             let quads = block.iter().flat_map(|block| block.quads.iter().cloned());
             hud.quads.splice(at..at + was, quads);
             ui.floating.changed = true;
         }
-        if block.is_some() {
+        if floating {
             ui.floating.point = ui.vm.target.as_ref().and_then(|target| target.point);
         }
         ui.floating.block = block;
@@ -1381,13 +1713,28 @@ fn float_layers(mut ui: ResMut<Ui>) {
     }
     let words = over_parts(ui).and_then(|(over, mut frame)| over.floaty(&mut frame, window));
     if words != before {
-        match (before.is_some(), &words) {
-            (true, Some(words)) => ui.layers[1] = words.clone(),
-            (true, None) => {
-                ui.layers.remove(1);
+        let floaty_idx = ui
+            .layer_roles
+            .iter()
+            .position(|&role| role == ui::over_play::LayerRole::Floaty);
+        match (floaty_idx, &words) {
+            (Some(idx), Some(words)) => ui.layers[idx] = words.clone(),
+            (Some(idx), None) => {
+                ui.layers.remove(idx);
+                ui.layer_roles.remove(idx);
             }
-            (false, Some(words)) => ui.layers.insert(1, words.clone()),
-            (false, None) => {}
+            (None, Some(words)) => {
+                let insert_at = ui
+                    .layer_roles
+                    .iter()
+                    .position(|&role| role == ui::over_play::LayerRole::Hud)
+                    .map_or(0, |idx| idx + 1)
+                    .min(ui.layers.len());
+                ui.layers.insert(insert_at, words.clone());
+                ui.layer_roles
+                    .insert(insert_at, ui::over_play::LayerRole::Floaty);
+            }
+            (None, None) => {}
         }
         ui.floating.changed = true;
     }
@@ -1696,6 +2043,30 @@ fn sync_switch(
     }
 }
 
+/// Rebuilds built-in combat mode input bindings when the UI campaign changes.
+/// K1 screens then omit TSL-only default bindings such as weapon swap.
+fn sync_campaign_mod_inputs(
+    ui: Res<Ui>,
+    mut mod_inputs: Option<ResMut<crate::settings::ActiveModInputs>>,
+    mut last_campaign: Local<Option<vfs::Game>>,
+) {
+    if ui.combat_modes.is_empty() {
+        return;
+    }
+    let Some(campaign) = ui.vm.session.campaign else {
+        return;
+    };
+    if *last_campaign == Some(campaign) {
+        return;
+    }
+    *last_campaign = Some(campaign);
+    if let Some(mod_inputs) = mod_inputs.as_mut() {
+        mod_inputs
+            .0
+            .merge_combat_modes(&ui.combat_modes, campaign == vfs::Game::Kotor2);
+    }
+}
+
 /// The screens' camera draws their image only while it changes (`fresh`)
 /// or shows a 3D view; the rest of the time the image keeps what it shows,
 /// and the frame pays for no camera to draw it again. It also draws while a
@@ -1791,6 +2162,10 @@ struct WorldRest {
     /// The settings and the window of the last frame. A change to either
     /// draws the world again.
     stamp: Stamp,
+    /// A menu was open in the last frame, over the world or docked beside
+    /// it. The frame a menu opens during play is captured for a save's
+    /// screenshot (`save_shot`).
+    menu_last: bool,
 }
 
 /// The settings' revision and the window's size in one frame.
@@ -2019,12 +2394,34 @@ fn rest_scene(
     ui: Res<Ui>,
     time: Res<Time<Real>>,
     scene_hold: Option<Res<crate::lifecycle_view::SceneHold>>,
+    world: Option<Res<crate::sim_host::WorldHere>>,
+    mut taking: Option<ResMut<crate::save_shot::Taking>>,
+    mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
+    windows: Query<(), With<bevy::window::PrimaryWindow>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<&mut Camera, crate::lifecycle_view::SceneCamera>,
     mut composites: Query<&mut crate::ui_composite::UiComposite>,
     measuring: Option<Res<crate::graphics_guard::Measuring>>,
     mut rest: Local<WorldRest>,
 ) {
+    // The frame a menu opens during play, over the world or docked beside
+    // it, is captured for a save's screenshot, and so is the frame after a
+    // quick save's key (`save_shot`). The world is drawn under the menu for
+    // that frame. A popup over play, such as a container's, takes none.
+    let menu = ui.stack.covers_world() || ui.stack.docked_width(ui.floating.window).is_some();
+    let opened = menu && !rest.menu_last && world.is_some();
+    rest.menu_last = menu;
+    let fresh = shot
+        .as_deref_mut()
+        .is_some_and(crate::save_shot::SaveShot::take_fresh);
+    // A run with no window, such as a headless one, takes no screenshot,
+    // and its frames keep their interface.
+    let shooting = (opened || fresh) && taking.is_some() && !windows.is_empty();
+    if let Some(taking) = taking.as_deref_mut()
+        && taking.0 != shooting
+    {
+        taking.0 = shooting;
+    }
     let held = scene_hold.is_some_and(|hold| hold.0);
     let motion = ui.stack.motion();
     let docked = !held
@@ -2049,10 +2446,12 @@ fn rest_scene(
     } = rest.note_frame(dt, stamp, docked, &measuring);
     let (active, keep, still) = if !docked {
         rest.stop_resting();
-        let active = !(ui.stack.covers_world() && !held);
+        // The frame captured for a save's screenshot draws the world under
+        // the menu that opened over it.
+        let active = !(ui.stack.covers_world() && !held) || shooting;
         rest.drew_last = active;
         (active, false, false)
-    } else if rest.judge() {
+    } else if shooting || rest.judge() {
         rest.stop_resting();
         rest.drew_last = true;
         (true, false, false)
@@ -2151,6 +2550,7 @@ fn shift_scene(
     mut commands: Commands,
     ui: Res<Ui>,
     shot: Option<Res<crate::play_view::ShotTaken>>,
+    taking: Option<Res<crate::save_shot::Taking>>,
     mut temporal_cut: Option<ResMut<crate::temporal::TemporalCut>>,
     mut cameras: Query<
         (
@@ -2164,7 +2564,14 @@ fn shift_scene(
     >,
 ) {
     let window = ui.floating.window;
-    let docked = ui.stack.docked_width(window).filter(|width| *width > 0.0);
+    // On a frame captured for a save screenshot (`save_shot::Taking`), the UI
+    // is hidden (`bare_shot`); keep the scene camera unshifted so the shot is
+    // framed normally rather than offset for the hidden docked panel.
+    let docked = if taking.is_some_and(|taking| taking.0) {
+        None
+    } else {
+        ui.stack.docked_width(window).filter(|width| *width > 0.0)
+    };
     let beside = ui.stack.motion().map_or(1.0, |motion| motion.beside);
     let aim = shot
         .as_ref()
@@ -2337,8 +2744,12 @@ fn draw(
     };
     // The screens' image the window's pixels, laid out in its points.
     if let Some((screens, image, previous)) = &drawn.screens {
-        if let Some(mut image) = images.get_mut(image)
-            && let Some(pixels) = screens_image(image.size(), pixels)
+        // `get_mut` marks an image changed, and a changed image is sent to
+        // the GPU again, so it is taken only when its size is wrong.
+        if let Some(pixels) = images
+            .get(image)
+            .and_then(|image| screens_image(image.size(), pixels))
+            && let Some(mut image) = images.get_mut(image)
         {
             image.resize(Extent3d {
                 width: pixels.x,
@@ -2347,8 +2758,10 @@ fn draw(
             });
             drawn.fresh = REDRAWN;
         }
-        if let Some(mut prev) = images.get_mut(previous)
-            && let Some(pixels) = screens_image(prev.size(), pixels)
+        if let Some(pixels) = images
+            .get(previous)
+            .and_then(|prev| screens_image(prev.size(), pixels))
+            && let Some(mut prev) = images.get_mut(previous)
         {
             prev.resize(Extent3d {
                 width: pixels.x,

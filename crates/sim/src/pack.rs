@@ -11,9 +11,9 @@ use fmt_odyssey::gff::LocString;
 use fmt_odyssey::ncs::Ncs;
 
 use crate::combat::Sheet;
-use crate::combat::sheet::{Guards, decode_weapon, encode_weapon};
+use crate::combat::sheet::{Guards, SheetSimExt as _, decode_weapon, encode_weapon};
 use crate::inventory::{Armour, Catalog, Held, ItemFacts, ItemSpell};
-use crate::module::{Bulk, ObjectData, ObjectKind, Opens, Senses, Strike};
+use crate::module::{Bulk, ObjectData, ObjectKind, Opens, Senses, Strike, StrikeWire as _};
 use crate::wire::{DecodeError, Reader, Versions, Writer, read_fixed, write_fixed};
 
 const MAGIC: &[u8; 4] = b"KJKT";
@@ -393,6 +393,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
             .find(|(class, _)| *class == crate::levels::JEDI_WEAPON_MASTER)
             .map_or(0, |(_, levels)| *levels);
         sheet.mastery = crate::combat::sheet::mastery::with_classes(sheet.mastery, &classes);
+        sheet.force_levels = Sheet::force_levels_of(&classes, None);
     }
     let gender = input.u8()?;
     let subrace = input.u8()?;
@@ -463,7 +464,7 @@ fn decode_creature(input: &mut Reader) -> Result<ObjectData, DecodeError> {
                 // Where its model is drawn (`module::Bulk`), kept since
                 // this bump; none before (JA's box, as all bodies were).
                 if input.since(crate::since::pack::CLAUDE_BODIES_COLLISION) {
-                    body.bulk = read_fixed(input, &Bulk::BLANK, Bulk::decode, "bulk flag")?;
+                    body.bulk = read_fixed(input, &Bulk::BLANK, |r| Bulk::decode(r), "bulk flag")?;
                 }
                 Some(body)
             }

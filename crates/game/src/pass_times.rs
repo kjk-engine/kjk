@@ -32,17 +32,35 @@ use bevy::render::renderer::{
 };
 use bevy::render::{Render, RenderApp, RenderSystems};
 
-/// Frames whose timestamps can be on their way back at once.
-const SLOTS: usize = 6;
-/// Timestamp pairs one frame can write.
+/// Frames whose timestamps can be on their way back at once. Headless
+/// uncapped runs can keep 20–30 frames in flight on Metal; 6 slots dropped
+/// over half of the frames before `WINDOW` could complete. All slots share
+/// one `QuerySet` so Metal only allocates a single `MTLCounterSampleBuffer`.
+const SLOTS: usize = 32;
+/// Timestamp pairs one frame can write (`SLOTS * PAIRS * 2 = 3072 <= 4096`).
 const PAIRS: u32 = 48;
-/// Readings a logged mean is taken over. A frame is read only while a slot
-/// is free, so a slow frame rate reads fewer than every frame.
-const WINDOW: u32 = 300;
+/// Default readings a logged mean is taken over (`KJK_PASS_TIMES_WINDOW`
+/// overrides this).
+const WINDOW: u32 = 100;
+/// Upper bound in milliseconds for a single pass reading before treating it
+/// as bogus.
+const MAX_PASS_MS: f64 = 500.0;
 
 const FREE: u8 = 0;
 const RECORDED: u8 = 1;
 const READING: u8 = 2;
+
+/// Readings per logged window (`KJK_PASS_TIMES_WINDOW`, default `WINDOW`).
+fn window() -> u32 {
+    static VALUE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *VALUE.get_or_init(|| {
+        std::env::var("KJK_PASS_TIMES_WINDOW")
+            .ok()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .filter(|&value| value > 0)
+            .unwrap_or(WINDOW)
+    })
+}
 
 /// Whether this run measures its passes.
 pub(crate) fn wanted() -> bool {
@@ -92,9 +110,17 @@ impl Plugin for PassTimesPlugin {
                 .get_timestamp_period(),
         );
         info!("pass times: enabled (timestamp period {period_ns:.3} ns)");
+        let set = device
+            .wgpu_device()
+            .create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("pass_times"),
+                ty: wgpu::QueryType::Timestamp,
+                count: SLOTS as u32 * PAIRS * 2,
+            });
         render_app.insert_resource(PassTimes(Mutex::new(Inner {
             device,
             period_ns,
+            set,
             slots: Vec::new(),
             current: None,
             totals: Arc::new(Mutex::new(Totals::default())),
@@ -109,9 +135,13 @@ pub(crate) struct PassTimes(Mutex<Inner>);
 
 impl Drop for PassTimes {
     fn drop(&mut self) {
-        if let Ok(inner) = self.0.lock() {
-            let _ = inner.device.poll(wgpu::PollType::wait_indefinitely());
-            if let Ok(mut totals) = inner.totals.lock()
+        let state = self.0.lock().ok().map(|inner| {
+            map_recorded(&inner);
+            (inner.device.clone(), inner.totals.clone())
+        });
+        if let Some((device, totals)) = state {
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            if let Ok(mut totals) = totals.lock()
                 && totals.frames > 0
             {
                 log_totals(&mut totals);
@@ -144,6 +174,15 @@ struct Tie {
 }
 
 impl Pairs {
+    /// The timestamp writes of a compute pass, for the pair `pair`.
+    pub(crate) fn compute(&self, pair: u32) -> wgpu::ComputePassTimestampWrites<'_> {
+        wgpu::ComputePassTimestampWrites {
+            query_set: &self.set,
+            beginning_of_pass_write_index: Some(self.first + pair * 2),
+            end_of_pass_write_index: Some(self.first + pair * 2 + 1),
+        }
+    }
+
     /// The timestamp writes of a render pass, for the pair `pair`.
     pub(crate) fn render(&self, pair: u32) -> wgpu::RenderPassTimestampWrites<'_> {
         wgpu::RenderPassTimestampWrites {
@@ -157,6 +196,9 @@ impl Pairs {
 struct Inner {
     device: RenderDevice,
     period_ns: f64,
+    /// Shared query set partitioned across `SLOTS`, each owning `PAIRS * 2`
+    /// queries (`slot_index * PAIRS * 2 .. + PAIRS * 2`).
+    set: wgpu::QuerySet,
     slots: Vec<Slot>,
     current: Option<usize>,
     totals: Arc<Mutex<Totals>>,
@@ -164,12 +206,11 @@ struct Inner {
 }
 
 struct Slot {
-    set: wgpu::QuerySet,
     resolved: Buffer,
     read: Buffer,
     state: Arc<AtomicU8>,
     used: u32,
-    /// Each pass's name, its first pair and its pairs.
+    /// Each pass's name, its first pair (relative to this slot) and its pairs.
     passes: Vec<(&'static str, u32, u32)>,
     /// The timestamps this slot read last time, to drop a reading whose
     /// timestamps were not written again.
@@ -177,11 +218,20 @@ struct Slot {
 }
 
 #[derive(Default)]
+struct PassTotal {
+    /// Sum of ms from the tie pass's end to the pass's last end, over `tied_frames`.
+    tied_ms: f64,
+    tied_frames: u32,
+    /// Sum of the pass's own passes' ms, over `frames`.
+    own_ms: f64,
+    /// Sum of ms from the pass's first start to its last end, over `frames`.
+    span_ms: f64,
+    frames: u32,
+}
+
+#[derive(Default)]
 struct Totals {
-    /// Per pass: the ms from the tie pass's end to its last end, the sum of
-    /// its passes' ms, the ms from its first start to its last end, and the
-    /// frames read.
-    passes: HashMap<&'static str, (f64, f64, f64, u32)>,
+    passes: HashMap<&'static str, PassTotal>,
     /// Per pass made of several passes: each part's ms and the frames read.
     parts: HashMap<(&'static str, u32), (f64, u32)>,
     frames: u32,
@@ -193,6 +243,8 @@ impl PassTimes {
     pub(crate) fn pairs(&self, name: &'static str, count: u32) -> Option<Pairs> {
         let mut inner = self.0.lock().ok()?;
         let index = inner.current?;
+        let set = inner.set.clone();
+        let base = index as u32 * PAIRS * 2;
         let slot = &mut inner.slots[index];
         // One more pair: the tie pass writes the second query of the first.
         if slot.used + count + 1 > PAIRS {
@@ -202,8 +254,8 @@ impl PassTimes {
         slot.used += count + 1;
         slot.passes.push((name, first, count));
         Some(Pairs {
-            set: slot.set.clone(),
-            first: first * 2,
+            set,
+            first: base + first * 2,
             count,
         })
     }
@@ -307,13 +359,6 @@ fn begin(times: Option<Res<PassTimes>>) {
             let device = inner.device.clone();
             let bytes = u64::from(PAIRS) * 2 * 8;
             inner.slots.push(Slot {
-                set: device
-                    .wgpu_device()
-                    .create_query_set(&wgpu::QuerySetDescriptor {
-                        label: Some("pass_times"),
-                        ty: wgpu::QueryType::Timestamp,
-                        count: PAIRS * 2,
-                    }),
                 resolved: device.create_buffer(&BufferDescriptor {
                     label: Some("pass_times_resolved"),
                     size: bytes,
@@ -352,6 +397,8 @@ fn resolve(times: Option<Res<PassTimes>>, mut pending: ResMut<PendingCommandBuff
         return;
     };
     let device = inner.device.clone();
+    let set = inner.set.clone();
+    let base = index as u32 * PAIRS * 2;
     let slot = &mut inner.slots[index];
     if slot.used == 0 {
         return;
@@ -359,7 +406,7 @@ fn resolve(times: Option<Res<PassTimes>>, mut pending: ResMut<PendingCommandBuff
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("pass_times"),
     });
-    encoder.resolve_query_set(&slot.set, 0..slot.used * 2, &slot.resolved, 0);
+    encoder.resolve_query_set(&set, base..base + slot.used * 2, &slot.resolved, 0);
     encoder.copy_buffer_to_buffer(
         &slot.resolved,
         0,
@@ -371,6 +418,50 @@ fn resolve(times: Option<Res<PassTimes>>, mut pending: ResMut<PendingCommandBuff
     slot.state.store(RECORDED, Ordering::Release);
 }
 
+fn map_recorded(inner: &Inner) {
+    let period_ns = inner.period_ns;
+    for slot in &inner.slots {
+        if slot
+            .state
+            .compare_exchange(RECORDED, READING, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            continue;
+        }
+        let read = slot.read.clone();
+        let state = slot.state.clone();
+        let last = slot.last.clone();
+        let totals = inner.totals.clone();
+        let passes = slot.passes.clone();
+        let used = slot.used;
+        slot.read.slice(..).map_async(MapMode::Read, move |result| {
+            match result {
+                Ok(()) => {
+                    let stamps: Option<Vec<u64>> =
+                        read.slice(..).get_mapped_range().ok().map(|data| {
+                            (0..used as usize * 2)
+                                .map(|at| {
+                                    u64::from_le_bytes(
+                                        data[at * 8..at * 8 + 8].try_into().expect("8 bytes"),
+                                    )
+                                })
+                                .collect()
+                        });
+                    read.unmap();
+                    if let (Some(stamps), Ok(mut last), Ok(mut totals)) =
+                        (stamps, last.lock(), totals.lock())
+                    {
+                        add(&mut totals, &passes, &stamps, &last, period_ns, window());
+                        *last = stamps;
+                    }
+                }
+                Err(error) => warn!("pass times: map_async failed: {error}"),
+            }
+            state.store(FREE, Ordering::Release);
+        });
+    }
+}
+
 fn read_back(times: Option<Res<PassTimes>>) {
     let Some(times) = times else {
         return;
@@ -379,47 +470,7 @@ fn read_back(times: Option<Res<PassTimes>>) {
         let Ok(inner) = times.0.lock() else {
             return;
         };
-        let period_ns = inner.period_ns;
-        for slot in &inner.slots {
-            if slot
-                .state
-                .compare_exchange(RECORDED, READING, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                continue;
-            }
-            let read = slot.read.clone();
-            let state = slot.state.clone();
-            let last = slot.last.clone();
-            let totals = inner.totals.clone();
-            let passes = slot.passes.clone();
-            let used = slot.used;
-            slot.read.slice(..).map_async(MapMode::Read, move |result| {
-                match result {
-                    Ok(()) => {
-                        let stamps: Option<Vec<u64>> =
-                            read.slice(..).get_mapped_range().ok().map(|data| {
-                                (0..used as usize * 2)
-                                    .map(|at| {
-                                        u64::from_le_bytes(
-                                            data[at * 8..at * 8 + 8].try_into().expect("8 bytes"),
-                                        )
-                                    })
-                                    .collect()
-                            });
-                        read.unmap();
-                        if let (Some(stamps), Ok(mut last), Ok(mut totals)) =
-                            (stamps, last.lock(), totals.lock())
-                        {
-                            add(&mut totals, &passes, &stamps, &last, period_ns);
-                            *last = stamps;
-                        }
-                    }
-                    Err(error) => warn!("pass times: map_async failed: {error}"),
-                }
-                state.store(FREE, Ordering::Release);
-            });
-        }
+        map_recorded(&inner);
         inner.device.clone()
     };
     let _ = device.poll(wgpu::PollType::Poll);
@@ -434,16 +485,26 @@ fn log_totals(totals: &mut Totals) {
     }
     let mut names: Vec<_> = totals.passes.iter().collect();
     names.sort_by_key(|(name, _)| **name);
-    for (name, (tied, sum, span, frames)) in names {
-        let count = f64::from((*frames).max(1));
-        info!(
-            "pass times: {name} tied {:.3} ms, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} readings",
-            tied / count,
-            sum / count,
-            span / count,
-            frames,
-            window,
-        );
+    for (name, total) in names {
+        let count = f64::from(total.frames.max(1));
+        if total.tied_frames > 0 {
+            let tied = total.tied_ms / f64::from(total.tied_frames);
+            info!(
+                "pass times: {name} tied {tied:.3} ms, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} readings",
+                total.own_ms / count,
+                total.span_ms / count,
+                total.frames,
+                window,
+            );
+        } else {
+            info!(
+                "pass times: {name} tied n/a, own passes {:.3} ms, first start to last end {:.3} ms, over {} of {} readings",
+                total.own_ms / count,
+                total.span_ms / count,
+                total.frames,
+                window,
+            );
+        }
     }
     let mut parts: Vec<_> = totals.parts.iter().collect();
     parts.sort_by_key(|(key, _)| **key);
@@ -456,21 +517,27 @@ fn log_totals(totals: &mut Totals) {
     *totals = Totals::default();
 }
 
-/// Adds one frame's readings, and logs the means every `WINDOW` frames.
+/// Adds one frame's readings, and logs the means every `log_window` frames.
 fn add(
     totals: &mut Totals,
     passes: &[(&'static str, u32, u32)],
     stamps: &[u64],
     last: &[u64],
     period_ns: f64,
+    log_window: u32,
 ) {
     let ms = |ticks: u64| ticks as f64 * period_ns / 1.0e6;
+    // Aggregate repeated calls of the same pass within one frame (e.g. when a
+    // warm-up camera and the scene camera both draw) so `frames <= window`.
+    let mut frame_passes: HashMap<&'static str, (Option<f64>, f64, f64)> = HashMap::new();
+    let mut frame_parts: HashMap<(&'static str, u32), f64> = HashMap::new();
+    let mut pass_parts: Vec<f64> = Vec::new();
     for &(name, first, count) in passes {
         let mut sum = 0.0;
         let mut start = u64::MAX;
         let mut end = 0;
-        let mut kept = true;
-        let tie = stamps.get(first as usize * 2 - 1).copied().unwrap_or(0);
+        let mut kept = count > 0;
+        pass_parts.clear();
         for pair in first..first + count {
             let (b, e) = (pair as usize * 2, pair as usize * 2 + 1);
             let (Some(&begin), Some(&finish)) = (stamps.get(b), stamps.get(e)) else {
@@ -478,30 +545,61 @@ fn add(
                 break;
             };
             let stale = last.get(b) == Some(&begin) || last.get(e) == Some(&finish);
-            if begin == 0 || finish <= begin || stale || ms(finish - begin) > 100.0 {
+            if begin == 0 || finish <= begin || stale || ms(finish - begin) > MAX_PASS_MS {
                 kept = false;
                 break;
             }
-            sum += ms(finish - begin);
+            let part_ms = ms(finish - begin);
+            sum += part_ms;
             if count > 1 {
-                let part = totals.parts.entry((name, pair - first)).or_default();
-                part.0 += ms(finish - begin);
-                part.1 += 1;
+                pass_parts.push(part_ms);
             }
             start = start.min(begin);
             end = end.max(finish);
         }
-        let tie_stale = last.get(first as usize * 2 - 1) == Some(&tie);
-        if kept && count > 0 && tie != 0 && !tie_stale && tie < end {
-            let entry = totals.passes.entry(name).or_default();
-            entry.0 += ms(end - tie);
-            entry.1 += sum;
-            entry.2 += ms(end - start);
-            entry.3 += 1;
+        if !kept {
+            continue;
+        }
+        let tie_idx = first as usize * 2 - 1;
+        let tie = stamps.get(tie_idx).copied().unwrap_or(0);
+        let tie_stale = last.get(tie_idx) == Some(&tie);
+        let tied = (tie != 0 && !tie_stale && tie < end)
+            .then(|| ms(end - tie))
+            .filter(|&dt| dt <= MAX_PASS_MS);
+        let span = ms(end - start);
+        frame_passes
+            .entry(name)
+            .and_modify(|(prev_tied, prev_sum, prev_span)| {
+                *prev_tied = match (*prev_tied, tied) {
+                    (Some(a), Some(b)) => Some(a + b),
+                    (Some(a), None) => Some(a),
+                    (None, b) => b,
+                };
+                *prev_sum += sum;
+                *prev_span += span;
+            })
+            .or_insert((tied, sum, span));
+        for (idx, &part_ms) in pass_parts.iter().enumerate() {
+            *frame_parts.entry((name, idx as u32)).or_insert(0.0) += part_ms;
         }
     }
+    for (name, (tied, sum, span)) in frame_passes {
+        let entry = totals.passes.entry(name).or_default();
+        if let Some(tied) = tied {
+            entry.tied_ms += tied;
+            entry.tied_frames += 1;
+        }
+        entry.own_ms += sum;
+        entry.span_ms += span;
+        entry.frames += 1;
+    }
+    for (key, sum) in frame_parts {
+        let part = totals.parts.entry(key).or_default();
+        part.0 += sum;
+        part.1 += 1;
+    }
     totals.frames += 1;
-    if totals.frames == WINDOW {
+    if totals.frames >= log_window {
         log_totals(totals);
     }
 }
