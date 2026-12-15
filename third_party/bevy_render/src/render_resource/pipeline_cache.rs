@@ -262,14 +262,19 @@ fn resolve_shader(
                 .record_pipeline(pipeline, id);
             Ok(module)
         } else {
+            let linking = std::time::Instant::now();
             let prepared = cache.prepare_uncached(id, shader_defs);
+            super::reload_report::wesl_linked(linking);
             // Release the read lock before calling `create_shader_module` so slow
             // drivers compiling a shader do not starve writers (`set_shader` or
             // `insert_compiled` on sibling worker threads).
             drop(cache);
             let compiled = prepared.and_then(|prepared| {
                 let _span = bevy_log::info_span!("shader module").entered();
-                prepared.finish()
+                let making = std::time::Instant::now();
+                let made = prepared.finish();
+                super::reload_report::naga_made(making);
+                made
             });
             match compiled {
                 Ok((module, deps, generation)) => shader_cache
@@ -316,6 +321,9 @@ pub struct PipelineCache {
     /// kjk: the function every render pipeline of this cache passes through
     /// when it is queued (`set_render_pipeline_hook`).
     render_pipeline_hook: Option<fn(&mut RenderPipelineDescriptor)>,
+    /// kjk: the shader reload under way, for its log line
+    /// (`reload_report`).
+    reload: Option<super::reload_report::Reload>,
 }
 
 impl PipelineCache {
@@ -389,6 +397,7 @@ impl PipelineCache {
             synchronous_pipeline_compilation,
             needs_shader_reload: true,
             render_pipeline_hook: None,
+            reload: None,
         }
     }
 
@@ -627,7 +636,15 @@ impl PipelineCache {
             .shader_cache
             .write()
             .unwrap_or_else(PoisonError::into_inner);
+        let path = shader.path.clone();
         let pipelines_to_queue = shader_cache.set_shader(id, shader);
+        if !pipelines_to_queue.is_empty() {
+            super::reload_report::Reload::begin(
+                &mut self.reload,
+                &path,
+                pipelines_to_queue.iter().copied(),
+            );
+        }
         for cached_pipeline in pipelines_to_queue {
             self.pipelines[cached_pipeline].state = CachedPipelineState::Queued;
             self.waiting_pipelines.insert(cached_pipeline);
@@ -766,9 +783,10 @@ impl PipelineCache {
                     cache: wgpu_cache.as_deref(),
                 };
 
-                Ok(Pipeline::RenderPipeline(
-                    device.create_render_pipeline(&descriptor),
-                ))
+                Ok(Pipeline::RenderPipeline(super::reload_report::driver(
+                    descriptor.label,
+                    || device.create_render_pipeline(&descriptor),
+                )))
             },
             self.synchronous_pipeline_compilation,
         )
@@ -835,9 +853,10 @@ impl PipelineCache {
                     cache: wgpu_cache.as_deref(),
                 };
 
-                Ok(Pipeline::ComputePipeline(
-                    device.create_compute_pipeline(&descriptor),
-                ))
+                Ok(Pipeline::ComputePipeline(super::reload_report::driver(
+                    descriptor.label,
+                    || device.create_compute_pipeline(&descriptor),
+                )))
             },
             self.synchronous_pipeline_compilation,
         )
@@ -981,9 +1000,10 @@ impl PipelineCache {
                     cache: wgpu_cache.as_deref(),
                 };
 
-                Ok(Pipeline::MeshPipeline(
-                    device.create_mesh_pipeline(&descriptor),
-                ))
+                Ok(Pipeline::MeshPipeline(super::reload_report::driver(
+                    descriptor.label,
+                    || device.create_mesh_pipeline(&descriptor),
+                )))
             },
             self.synchronous_pipeline_compilation,
         )
@@ -1079,8 +1099,39 @@ impl PipelineCache {
         self.waiting_pipelines.insert(id);
     }
 
-    pub(crate) fn process_pipeline_queue_system(mut cache: ResMut<Self>) {
+    pub(crate) fn process_pipeline_queue_system(
+        mut cache: ResMut<Self>,
+        queue: Option<Res<crate::renderer::RenderQueue>>,
+    ) {
         cache.process_queue();
+        if let Some((line, ready)) = cache.follow_reload()
+            && let Some(queue) = queue
+        {
+            queue.on_submitted_work_done(move || {
+                super::reload_report::Reload::write(&line, ready);
+            });
+        }
+    }
+
+    /// kjk: follows the shader reload under way once a frame, after the
+    /// queue (`reload_report`), and gives back its line when it ends.
+    fn follow_reload(&mut self) -> Option<(String, std::time::Instant)> {
+        let pipelines = &self.pipelines;
+        super::reload_report::Reload::follow(
+            &mut self.reload,
+            |id| {
+                matches!(
+                    pipelines[id].state,
+                    CachedPipelineState::Queued
+                        | CachedPipelineState::Creating(_)
+                        | CachedPipelineState::Err(
+                            ShaderCacheError::ShaderNotLoaded(_)
+                                | ShaderCacheError::ShaderImportNotYetAvailable
+                        )
+                )
+            },
+            |id| matches!(pipelines[id].state, CachedPipelineState::Err(_)),
+        )
     }
 
     pub(crate) fn extract_shaders(
