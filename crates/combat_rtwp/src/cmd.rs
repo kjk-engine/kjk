@@ -6,7 +6,7 @@ use mod_abi::sim_v7::{
     SimCmdApplyTempRoundMod, SimCmdCancelNavGoal, SimCmdEmitCombatLog, SimCmdEmitFloatingFeedback,
     SimCmdForceLeap, SimCmdLayMine, SimCmdPlayCombatExchange, SimCmdSetCombatUntil,
     SimCmdSetFighterTarget, SimCmdSetNavGoal, SimCmdStartCastPower, SimCmdSwitchWeaponSet,
-    SimCmdUseConsumable, cast_flags, combat_log_category, nav_flags, sim_cmd, temp_mod_flags,
+    cast_flags, combat_log_category, nav_flags, sim_cmd, temp_mod_flags,
 };
 use sim_core::hooks::ValidatedSimCmd;
 
@@ -125,22 +125,9 @@ pub fn cast(
     }))
 }
 
-/// Uses one of `actor`'s items on `target`. The item's stack goes down by
-/// one.
-pub fn use_item(host: &mut Host<'_>, actor: u32, target: u32, item_id: u32, spell_row: u16) -> i32 {
-    host.emit(ValidatedSimCmd::UseConsumable(SimCmdUseConsumable {
-        kind: sim_cmd::USE_CONSUMABLE,
-        flags: 0,
-        actor,
-        target,
-        item_id,
-        spell_row,
-        pad: 0,
-    }))
-}
-
-/// Consumes a grenade item and starts its throw animation without spawning
-/// its ballistic projectile yet.
+/// Starts a grenade throw animation without deducting the item or spawning its
+/// ballistic projectile until the release threshold.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn start_grenade_throw(
     host: &mut Host<'_>,
     actor: u32,
@@ -148,19 +135,64 @@ pub(crate) fn start_grenade_throw(
     item_id: u32,
     spell_row: u16,
     release_ms: u16,
-) -> crate::host::GrenadeThrowStatus {
-    host.start_grenade_throw(actor, target, item_id, spell_row, release_ms)
+    duration_ms: u16,
+    close: bool,
+) -> crate::host::ItemUseStatus {
+    host.start_grenade_throw(
+        actor,
+        target,
+        item_id,
+        spell_row,
+        release_ms,
+        duration_ms,
+        close,
+    )
 }
 
-/// Spawns a ballistic thrown grenade projectile from `actor` toward `target`.
+/// Deducts one grenade and spawns its ballistic projectile from `actor` toward
+/// `target`.
 pub fn lob_grenade(
     host: &mut Host<'_>,
     actor: u32,
     target: u32,
     target_pos_m: [f32; 3],
+    item_id: u32,
     spell_row: u16,
 ) -> i32 {
-    host.lob_grenade(actor, target, target_pos_m, spell_row)
+    host.lob_grenade(actor, target, target_pos_m, item_id, spell_row)
+}
+
+/// Starts a consumable item-use animation without deducting the item or
+/// running its impact script until the impact threshold.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn start_item_use(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    item_id: u32,
+    spell_row: u16,
+    impact_ms: u16,
+    duration_ms: u16,
+) -> crate::host::ItemUseStatus {
+    host.start_item_use(actor, target, item_id, spell_row, impact_ms, duration_ms)
+}
+
+/// Deducts one consumable item and applies its spell impact script and audio
+/// without pushing an animation exchange.
+pub(crate) fn apply_item_use(
+    host: &mut Host<'_>,
+    actor: u32,
+    target: u32,
+    item_id: u32,
+    spell_row: u16,
+    instant: bool,
+) -> i32 {
+    host.apply_item_use(actor, target, item_id, spell_row, instant)
+}
+
+/// Clears any active item-use or grenade-throw exchange started by `actor`.
+pub(crate) fn cancel_item_exchange(host: &mut Host<'_>, actor: u32) -> i32 {
+    host.cancel_item_exchange(actor)
 }
 
 /// Sets mine kit `item_id` for `actor` at `point_m` (actor's position when `flags == 0`).

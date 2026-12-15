@@ -249,7 +249,7 @@ fn use_item(
     if free
         && !st.has(flags::FREE_ITEM_USED)
         && let Some(item) = host.find_consumable(actor, item_kind, item_id)
-        && crate::rounds::trigger_consumable(host, now, actor, target, item, st) == 0
+        && crate::rounds::trigger_instant_consumable(host, now, actor, target, item, st) == 0
     {
         st.set(flags::FREE_ITEM_USED, true);
         return;

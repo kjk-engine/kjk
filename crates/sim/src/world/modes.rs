@@ -101,7 +101,7 @@ pub(crate) fn strip_command(command: &mut Command, modes: &ActiveSimModes, held:
 /// The game's own combat actions run: no active `[sim]` mod replaces
 /// `"combat.action"`, or a conversation holds the world
 /// (`ActiveSimModes::replaced_now`). The firing, lightsaber, strike,
-/// grapple, projectile, stance and feat-style stages run under it.
+/// grapple, stance and feat-style stages run under it.
 pub(super) fn combat_action_live(
     modes: Res<ActiveSimModes>,
     held: Res<super::scene::Held>,
