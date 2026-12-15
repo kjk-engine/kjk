@@ -48,14 +48,18 @@ impl InFlight {
     }
 }
 
-/// Counts the frames in every run, for the perf server's own cap, and
-/// adds the cap to a headless run.
+/// Counts the frames of a headless run and of a run with the perf server,
+/// which has a cap of its own, and adds the cap to a headless run. A run
+/// with a window and without the perf server counts nothing.
 pub(crate) struct FramesInFlightPlugin {
     pub(crate) headless: bool,
 }
 
 impl Plugin for FramesInFlightPlugin {
     fn build(&self, app: &mut App) {
+        if !self.headless && crate::perf_server::folder().is_none() {
+            return;
+        }
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
             return;
         };
