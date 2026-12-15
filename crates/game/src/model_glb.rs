@@ -28,9 +28,9 @@ pub struct GlbMesh {
     pub indices: Vec<u32>,
 }
 
-const GLB_MAGIC: u32 = 0x4654_6C67;
-const CHUNK_JSON: u32 = 0x4E4F_534A;
-const CHUNK_BIN: u32 = 0x004E_4942;
+const GLB_MAGIC: u32 = u32::from_le_bytes(*b"glTF");
+const CHUNK_JSON: u32 = u32::from_le_bytes(*b"JSON");
+const CHUNK_BIN: u32 = u32::from_le_bytes(*b"BIN\0");
 
 fn push_f32s(bin: &mut Vec<u8>, values: impl Iterator<Item = f32>) {
     for v in values {
