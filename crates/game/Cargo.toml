@@ -155,7 +155,6 @@ probes = [
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
-    "ui/probes",
     "vfs/probes",
 ]
 

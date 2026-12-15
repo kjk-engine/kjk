@@ -64,7 +64,8 @@ sim = { workspace = true, features = ["probes"] }
 sim_core.workspace = true
 studio_core.workspace = true
 tracing.workspace = true
-ui = { workspace = true, features = ["probes"] }
+ui.workspace = true
+ui_probes.workspace = true
 vfs = { workspace = true, features = ["probes"] }
 xtask = { path = "../../xtask" }
 # The WASM mod host and the adversarial modules its test builds

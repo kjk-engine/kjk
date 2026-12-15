@@ -23,9 +23,5 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 image.workspace = true
 tracing.workspace = true
 
-[features]
-# The probes (`kjk <layer> probes`): checks, not the game.
-probes = []
-
 [lints]
 workspace = true

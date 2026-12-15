@@ -4696,7 +4696,7 @@ fn ui_catalogue() {
 #[test]
 fn gui_layouts() {
     approved_tests::init_stage_plugins();
-    let checks = ui::probes::all();
+    let checks = ui_probes::all();
     for check in &checks {
         let mark = if check.ok { "ok  " } else { "FAIL" };
         println!("{mark} {}: {}", check.name, check.detail);

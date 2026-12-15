@@ -578,8 +578,7 @@ pub(crate) fn probe() -> Result<String, String> {
 /// several threads that make and let go of the body together: a body made
 /// ahead is the body drawn, one let go before it was made is not kept,
 /// and each body made is as high as asked.
-#[cfg(feature = "probes")]
-pub(crate) fn cache_probe() -> Result<String, String> {
+pub fn cache_probe() -> Result<String, String> {
     let name = |high: u32| format!("{PREFIX}{BODY_NAME}{high}");
     let kept = |cache: &Cache| {
         cache

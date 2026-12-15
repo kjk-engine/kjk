@@ -591,7 +591,7 @@ pub(crate) const ITEM_ROW_SHARE: f32 = 7.0 / 9.0;
 /// `ITEM_ROW_SHARE` of the height their layout gives them.
 /// The icon beside each row's words is as tall as its row, so it shrinks
 /// with it. A KOTOR 1 item row (`ProtoItem`) keeps its height.
-pub(crate) fn fit_item_rows(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str]) {
+pub fn fit_item_rows(gui: &mut fmt_odyssey::gui::Gui, tags: &[&str]) {
     use fmt_odyssey::gui::{Control, Kind};
     fn find<'a>(controls: &'a mut [Control], tag: &str) -> Option<&'a mut Control> {
         for control in controls {

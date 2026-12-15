@@ -22,7 +22,7 @@ ui.workspace = true
 vfs.workspace = true
 
 [features]
-probes = ["game/probes", "sim/probes", "ui/probes"]
+probes = ["game/probes", "sim/probes"]
 
 [lints]
 workspace = true

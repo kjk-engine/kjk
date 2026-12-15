@@ -1,0 +1,20 @@
+[package]
+name = "ui_probes"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The checks on kjk's screens (`kjk gui probes`), which the approved test `gui_layouts` runs."
+
+[dependencies]
+ui.workspace = true
+fmt_odyssey.workspace = true
+asset_odyssey.workspace = true
+vfs.workspace = true
+rules.workspace = true
+serde_json.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true
