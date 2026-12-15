@@ -118,9 +118,11 @@ const MAX_CELLS: usize = 2048;
 const MAX_WEIGHT: f32 = 2.0;
 /// How far, in cells, the mask reaches past the walkable faces, so the
 /// drawn floor at the walkmesh's edge still finds its weights.
-const MARGIN_CELLS: i32 = 4;
+#[doc(hidden)]
+pub const MARGIN_CELLS: i32 = 4;
 /// The `plants` measure of a cell with no plant nearer than this.
-const PLANTS_FAR_M: f32 = 16.0;
+#[doc(hidden)]
+pub const PLANTS_FAR_M: f32 = 16.0;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -286,7 +288,8 @@ impl Ground {
         Ground::parse(&text, file)
     }
 
-    fn parse(text: &str, file: &Path) -> Result<Ground, String> {
+    #[doc(hidden)]
+    pub fn parse(text: &str, file: &Path) -> Result<Ground, String> {
         let parsed: FileToml = toml::from_str(text).map_err(|e| e.to_string())?;
         if parsed.layers.is_empty() || parsed.layers.len() > MAX_LAYERS {
             return Err(format!("a ground file has 1 to {MAX_LAYERS} layers"));
@@ -465,7 +468,8 @@ impl Ground {
 
     /// Each layer's weight at `at` (game space) from its measures, in the
     /// order `MEASURES` names them, then `plants`.
-    fn weights(&self, measures: [f32; MEASURES.len() + 1], at: Vec2) -> [f32; MAX_LAYERS] {
+    #[doc(hidden)]
+    pub fn weights(&self, measures: [f32; MEASURES.len() + 1], at: Vec2) -> [f32; MAX_LAYERS] {
         let mut slots = vec![0.0; self.slots];
         slots[..measures.len()].copy_from_slice(&measures);
         for (slot, expr) in &self.vars {
@@ -555,7 +559,8 @@ fn raster(
 /// Each cell's distance in metres to the nearest of `points`, up to
 /// `PLANTS_FAR_M`, on a grid of `width` by `height` cells of `cell` metres
 /// from `min`. It is a chamfer distance: within 8% of the true one.
-fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: usize) -> Vec<f32> {
+#[doc(hidden)]
+pub fn distance_to(points: &[Vec2], min: Vec2, cell: f32, width: usize, height: usize) -> Vec<f32> {
     let far = PLANTS_FAR_M / cell;
     let mut d = vec![far; width * height];
     for p in points {
@@ -1072,76 +1077,5 @@ impl Plugin for GroundPlugin {
             Update,
             update_ground.run_if(resource_exists::<crate::scene::SceneContent>),
         );
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const FILE: &str = r#"
-textures = ["DXN_GRS6"]
-vars = ["worn = 1 - smooth(0.4, 1.2, track)"]
-[[layers]]
-name = "track"
-kind = "surface"
-map = [1, 1, 1]
-when = "1.2 * worn"
-[[layers]]
-name = "leaves"
-kind = "cover"
-map = [1, 0.5, 0]
-when = "0.5"
-shade = [0.1, 0.3]
-"#;
-
-    #[test]
-    fn reads_a_file_and_weighs_its_layers() {
-        let ground = Ground::parse(FILE, Path::new("402dxn.toml")).unwrap();
-        assert_eq!(ground.textures, ["dxn_grs6"]);
-        assert_eq!(ground.layers.len(), 2);
-        assert_eq!(ground.layers[1].kind, Kind::Cover);
-        // On the track's middle line (track 0) the track weighs 1.2.
-        let w = ground.weights([12.0, 12.0, 12.0, 1.0, 1.0, 0.0, 12.0, 0.0, 16.0], Vec2::ZERO);
-        assert!(
-            (w[0] - 1.2).abs() < 1e-5 && (w[1] - 0.5).abs() < 1e-5,
-            "{w:?}"
-        );
-    }
-
-    #[test]
-    fn refuses_too_many_layers() {
-        let mut text = String::from("textures = [\"a\"]\n");
-        for i in 0..5 {
-            text += &format!(
-                "[[layers]]\nname = \"l{i}\"\nkind = \"surface\"\nmap = [0, 0, 0]\nwhen = \"1\"\n"
-            );
-        }
-        assert!(Ground::parse(&text, Path::new("x.toml")).is_err());
-    }
-
-    #[test]
-    fn masks_a_square_of_walkmesh() {
-        let ground = Ground::parse(FILE, Path::new("402dxn.toml")).unwrap();
-        let faces = vec![
-            (1u32, [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 4.0, 0.0]]),
-            (1u32, [[0.0, 0.0, 0.0], [4.0, 4.0, 0.0], [0.0, 4.0, 0.0]]),
-        ];
-        let mask = GroundMask::build(&ground, &faces, None, &[], &[]).unwrap();
-        assert_eq!(mask.cell, 0.5);
-        assert_eq!(mask.width, 8 + 2 * MARGIN_CELLS as usize);
-        // The cover layer's 0.5 is a quarter of MAX_WEIGHT in every cell.
-        let middle = (mask.height / 2 * mask.width + mask.width / 2) * 4;
-        assert_eq!(mask.data[middle + 1], 64);
-    }
-
-    #[test]
-    fn measures_the_distance_to_plants() {
-        let d = distance_to(&[Vec2::new(1.25, 1.25)], Vec2::ZERO, 0.5, 20, 10);
-        assert_eq!(d[2 * 20 + 2], 0.0);
-        assert!((d[2 * 20 + 12] - 5.0).abs() < 0.01);
-        assert!((d[9 * 20 + 9] - 7.0f32.hypot(7.0) * 0.5).abs() < 0.4);
-        let none = distance_to(&[], Vec2::ZERO, 0.5, 4, 4);
-        assert!(none.iter().all(|v| *v == PLANTS_FAR_M));
     }
 }
