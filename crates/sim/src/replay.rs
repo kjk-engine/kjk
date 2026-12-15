@@ -100,7 +100,20 @@ pub const CONVERTING_OLDEST: u32 = 60;
 /// (`FeatLine::ShieldBreaker`).
 /// 61: Phase 2B: mod input bits (`Command::extra`) and mod actions
 /// (`Action::Mod`, tag 81).
-const VERSION: u32 = 61 + crate::pending::REPLAY;
+/// 62: a player can turn a switchable `[sim]` mod on or off
+/// (`Action::SetModMode`, tag 82).
+/// 63: the first seat sets the co-op unpause rule or forces a resume
+/// (`Action::Unpause`, tag 83), a player sets a party member's AI style
+/// (`Action::AiStyle`, tag 84), and a player bashes a locked door or placeable
+/// (`Action::Bash`, tag 85).
+/// 64: retires `Action::Unpause` (tag 83); older replays read and drop tag 83
+/// and its byte, and any seat's `Action::Resume` ends a pause.
+/// 65: a player's routed target-walk in GroundNav mode requests a validated
+/// link crossing (`Action::CrossLink`, tag 86).
+/// 66: a command's held flags take two bytes (`Command::holds`).
+/// 67: optional trailing `CMB1` section naming the built-in combat modes `(id,
+/// version)` registered on the level that made the recording.
+const VERSION: u32 = 67 + crate::pending::REPLAY;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordedTick {
