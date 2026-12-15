@@ -63,6 +63,7 @@ pub mod atmosphere;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
+pub mod blade_debug;
 pub mod blade_fx;
 mod blaster_view;
 mod blasts;

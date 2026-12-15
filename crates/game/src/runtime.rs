@@ -425,6 +425,7 @@ pub fn run(options: RunOptions) -> AppExit {
             crate::sound::SoundPlugin,
             (
                 crate::blade_fx::BladeFxPlugin,
+                crate::blade_debug::BladeDebugPlugin,
                 crate::landing_fx::LandingFxPlugin,
             ),
             crate::body_marks::BodyMarksPlugin,

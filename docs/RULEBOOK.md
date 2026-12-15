@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `62aaf4dce377b9b6`.
+Edition `96233a60a2236c65`.
 
 ## Contents
 
@@ -3764,23 +3764,41 @@ A blade's first cut on a target deals at least 50% of the damage roll. Further c
 
 <sub>Source: the owner's balance, 2026-10-15. Code: `sim::combat::saber::sweep::Contact::due_share`.</sub>
 
-<a id="sabers-sweep-pass-gap-ms"></a>**Swing Gap** = **0.15 seconds** (`150 ms`) · `sabers.sweep.pass_gap_ms`
+<a id="sabers-sweep-pass-exit-ms"></a>**Swing Exit Delay** = **0.024 seconds** (`24 ms`) · `sabers.sweep.pass_exit_ms`
 
-Some moves swing the blade through a target several times. These are the katas, the butterflies, the spins and the jump attacks of two weapons and of the double-bladed lightsaber. In these moves, each time the blade goes through a target counts as one pass. A blade that goes back into the target within 0.15 seconds of leaving it is still in the same pass.
+In a move of several swings, a blade counts as having left a target after 0.024 seconds without touching it. That short wait absorbs single-tick edge flicker while letting consecutive swings register promptly.
 
-<sub>Source: ours; JA hits again 100 ms after a hit. Code: `sim::combat::saber::sweep::Swing::pass_share`.</sub>
+<sub>Source: the owner's balance, 2026-12-15 (3 ticks at 125 Hz). Code: `combat_action::sabers::sweep::SwingActionExt::due_with_early`.</sub>
 
-<a id="sabers-sweep-pass-blows"></a>**Swing Damage** = **150%** (`1500 ‰`) · `sabers.sweep.pass_blows`
+<a id="sabers-sweep-pass-gap-ms"></a>**Swing Cooldown** = **0.1 seconds** (`100 ms`) · `sabers.sweep.pass_gap_ms`
 
-In a move of several swings, each pass of the blade through a target deals up to 150% of the damage of an ordinary attack. This way, every swing that hits the target deals damage.
+Some moves swing the blade through a target several times. These are the katas, the butterflies, the spins and the jump attacks of two weapons and of the double-bladed lightsaber. In these moves, the blade can deal damage to the same target again every 0.1 seconds, both on separate swings and while spinning continuously through the target.
 
-<sub>Source: the owner's balance, 2026-11-05 (JA: every hit of a kata is a whole hit). Code: `sim::combat::saber::sweep::Swing::pass_share`.</sub>
+<sub>Source: the owner's balance, 2026-12-15 (JA hits again 100 ms after a hit). Code: `combat_action::sabers::sweep::SwingActionExt::due_with_early`.</sub>
 
-<a id="sabers-sweep-several-budget"></a>**Combo Damage Limit** = **150%** (`1500 ‰`) · `sabers.sweep.several_budget`
+<a id="sabers-sweep-pass-blows"></a>**Swing Damage** = **200%** (`2000 ‰`) · `sabers.sweep.pass_blows`
 
-A move of several swings deals at most 150% of one ordinary attack's damage to each target, even when every swing hits. The extra damage makes up for the longer time the move keeps the attacker busy.
+In a move of several swings, each pass of the blade through a target deals up to 200% of the damage of an ordinary attack. Every swing that hits the target deals damage.
 
-<sub>Source: the owner's balance, 2026-11-05 (JA: katas hit harder and cost Force). Code: `sim::combat::saber::sweep::Swing::budget`.</sub>
+<sub>Source: the owner's balance, 2026-12-15 (JA: every hit of a kata is a whole hit). Code: `combat_action::sabers::sweep::SwingActionExt::pass_share`.</sub>
+
+<a id="sabers-sweep-spin-pass-blows"></a>**Spin Swing Damage** = **140%** (`1400 ‰`) · `sabers.sweep.spin_pass_blows`
+
+In a rapid spin attack (`SPINATTACK`, `SPINATTACK_DUAL`), each pass of the blade through a target deals up to 140% of the damage of an ordinary attack so damage stays spread across all rapid left-and-right hits while every hit still flinches.
+
+<sub>Source: the owner's balance, 2026-12-15 (JA: rapid multi-hit spins spread across every whirl). Code: `combat_action::sabers::sweep::SwingActionExt::pass_share`.</sub>
+
+<a id="sabers-sweep-several-budget"></a>**Combo Damage Limit** = **250%** (`2500 ‰`) · `sabers.sweep.several_budget`
+
+A butterfly, a spin or a two-bladed jump attack deals at most 250% of plain swinging's damage over its length to each target. The extra damage makes up for the longer time the move keeps the attacker busy and the cost to start it.
+
+<sub>Source: the owner's balance, 2026-12-15 (JA: specials hit harder and cost Force). Code: `combat_action::sabers::sweep::SwingActionExt::budget`.</sub>
+
+<a id="sabers-sweep-kata-budget"></a>**Kata Damage Limit** = **280%** (`2800 ‰`) · `sabers.sweep.kata_budget`
+
+A kata deals at most 280% of plain swinging's damage over its length to each target. The higher limit makes up for the kata's long animation and high cost.
+
+<sub>Source: the owner's balance, 2026-12-15 (JA: katas hit harder and cost half the bar). Code: `combat_action::sabers::sweep::SwingActionExt::budget`.</sub>
 
 <a id="sabers-sweep-melee-box"></a>**Blade Width** = **0.051 meters** (`2 units`) · `sabers.sweep.melee_box`
 

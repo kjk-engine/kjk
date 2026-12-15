@@ -902,6 +902,12 @@ fn own_contacts(
     }
     let sheet = cast::sheet(is, &Instances::in_snapshot(level, now));
     let cuts = sim::seen_cuts(level, doors, (ps, &sheet), old, f, now.time_ms, &bodies);
+    // Multi-swing moves (katas, spins, butterflies, two-bladed jumps) pass
+    // through a body several times in one swing: once a body is no longer
+    // cut this step, drop it from `cut` so the next pass sparks again.
+    if f.swing.saber_move.several_swings() {
+        cut.retain(|victim| cuts.iter().any(|(v, _, _)| v == victim));
+    }
     let mut contacts = Vec::new();
     for (victim, point, _) in cuts {
         if cut.contains(&victim) {
