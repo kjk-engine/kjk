@@ -86,6 +86,7 @@ pub mod walk;
 mod wire;
 mod world;
 
+pub use combat_api::CombatModeRegistry;
 pub use input::{Command, Seat, TickInput, buttons, holds};
 pub use install::{Announcement, InstallError, Mismatch, Restamp, WALKER_HALF_WIDTH_M, counts};
 #[cfg(feature = "probes")]
@@ -244,7 +245,8 @@ pub use world::weapon_set_probes;
 pub use world::workshop_probes;
 pub use world::{
     ActiveSimModes, CombatExchange, CombatExchangeKind, LocomotionMode, ModSettings,
-    PendingModeSwitch, Phase, Stage, WeaponGripStyle,
+    PendingModeSwitch, Phase, Stage, StagePlugin, WeaponGripStyle, default_stage_plugins,
+    set_default_stage_plugins,
 };
 pub use world::{
     BODY, Digests, Guests, HEARTBEAT_MS, KeyUse, Level, LevelId, MAX_SEATS, REWIND_MS, SHOT,
@@ -252,6 +254,8 @@ pub use world::{
     hand_muzzle, lent, muzzle, party_member, personal_space_of, seen_cuts, shot_muzzle, step,
 };
 #[cfg(feature = "probes")]
-pub use world::{ScheduledSystem, scheduled_systems, stage_order};
+pub use world::{
+    ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
+};
 #[cfg(feature = "probes")]
 pub use world::{battle_ring_probes, minds_probes, tactic_probes};

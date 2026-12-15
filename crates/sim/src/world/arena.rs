@@ -30,6 +30,7 @@ use crate::action::{Action, ArenaOrder};
 use crate::combat::Sheet;
 use crate::combat::sheet::{factions, flags};
 use crate::input::{Seat, TickInput};
+use crate::module::ObjectDataSimExt as _;
 use crate::module::ObjectKind;
 use crate::script::{self, Change, Library, Out, State, View};
 use crate::snapshot::SimId;

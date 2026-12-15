@@ -9,6 +9,12 @@ use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
+use sim::Snapshot;
+use sim::combat::items::Shelf;
+
+use crate::pad::Actions;
+use crate::settings::{Action as KeyAction, BAR};
+use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 
 /// Where a headless run's scripted cursor aims (`ui cursor …`). Stays in place
 /// until `ui cursor off`, matching a real physical mouse.
@@ -111,9 +117,17 @@ impl Plugin for ScriptedInputPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<ScriptedPointer>()
             .init_resource::<ScriptedInputQueue>()
+            .init_resource::<ScriptedPlayInput>()
             .add_systems(
                 PreUpdate,
                 inject.before(bevy::input::InputSystems).run_if(is_headless),
+            )
+            .add_systems(
+                PreUpdate,
+                apply_scripted_play
+                    .in_set(crate::hud_api::ScriptedPlayApplied)
+                    .in_set(crate::hud_api::Picked)
+                    .after(crate::pad::Sampled),
             )
             .add_systems(
                 Update,
@@ -122,6 +136,291 @@ impl Plugin for ScriptedInputPlugin {
                     .before(crate::ui_view::Stepped)
                     .run_if(is_headless),
             );
+    }
+}
+
+/// How many item shelves have scripted keys (`Shelf::ALL`).
+const SHELVES: usize = Shelf::ALL.len();
+
+/// How far the player must turn the view with the mouse during a turn onto
+/// an object stepped to (`target_view::LookTurn`) before the camera is
+/// theirs again and the turn stops (degrees).
+const TAKES_OVER_DEGREES: f32 = 3.0;
+
+/// The fighting and moving keys a run's commands can hold (`ui key hold aim`).
+const SCRIPTED_FIGHT: [(&str, KeyAction); 9] = [
+    ("aim", KeyAction::Aim),
+    ("attack", KeyAction::Attack),
+    ("forward", KeyAction::Forward),
+    ("backward", KeyAction::Backward),
+    ("left", KeyAction::Left),
+    ("right", KeyAction::Right),
+    ("switch", KeyAction::SwitchWeapons),
+    ("lock_on", KeyAction::LockOn),
+    ("swap_shoulder", KeyAction::SwapShoulder),
+];
+
+/// Where a run's commands turn the view to (`ui look at`, `ui look to`).
+#[derive(Debug, Clone, PartialEq)]
+enum LookAt {
+    Tagged(String),
+    Angles { yaw: f32, pitch: f32 },
+}
+
+fn look_toward(
+    snapshot: &Snapshot,
+    seat: sim::Seat,
+    level: &sim::Level,
+    at: &LookAt,
+) -> Option<Vec2> {
+    use sim::combat::mind;
+    let me = snapshot.body(seat)?.player?;
+    let turn = |pitch: f32, yaw: f32| {
+        Vec2::new(mind::turn(me.view[1], yaw), mind::turn(pitch, me.view[0]))
+    };
+    let tag = match at {
+        LookAt::Angles { yaw, pitch } => return Some(turn(*pitch, *yaw)),
+        LookAt::Tagged(tag) => tag,
+    };
+    let objects = sim::Instances::in_snapshot(level, snapshot);
+    let apart = |them: &sim::motion::MotionState| {
+        let d = sim::math::sub(them.origin, me.origin);
+        sim::math::dot(d, d)
+    };
+    let (them, entity) = (snapshot.entities.iter())
+        .filter(|e| crate::cast::is_tagged(e, &objects, tag))
+        .filter(|e| e.fighter.is_some_and(|f| f.alive()))
+        .filter_map(|e| Some((e.player?, e)))
+        .min_by(|(a, _), (b, _)| apart(a).total_cmp(&apart(b)))?;
+    let chest = mind::chest_of(&them, sim::bulk_of(objects.of_entity(entity)));
+    let (pitch, yaw) = mind::aim(mind::crosshair(&me), chest);
+    Some(turn(pitch, yaw))
+}
+
+/// Scripted play keys, view turns, right-stick overrides, and `LookTurn`
+/// takeover tracking. Lives in `game` so headless runs and camera turn easing
+/// work in both real-time and Classic-only builds.
+#[derive(Resource, Debug, Default)]
+pub struct ScriptedPlayInput {
+    held_by_script: [bool; SHELVES],
+    was_by_script: [bool; SHELVES],
+    wheel_by_script: f32,
+    feat_by_script: bool,
+    interaction_by_script: i8,
+    slots_by_script: [bool; BAR.len()],
+    slots_were: [bool; BAR.len()],
+    fight_by_script: [bool; SCRIPTED_FIGHT.len()],
+    fight_were: [bool; SCRIPTED_FIGHT.len()],
+    look_by_script: Vec2,
+    stick_by_script: Option<Vec2>,
+    looked_by_script: f32,
+    snap_taken: f32,
+    look_at: Option<LookAt>,
+    keys_scripted: bool,
+    /// Each item shelf's bar key, updated from the controlled body's action bar.
+    pub shelf_keys: [Option<KeyAction>; SHELVES],
+    /// Scripted mouse wheel notches consumed this frame, for `game_action_hud::pick_view`.
+    pub wheel_this_frame: f32,
+}
+
+impl ScriptedPlayInput {
+    pub fn stick_by_script(&self) -> Option<Vec2> {
+        self.stick_by_script
+    }
+
+    pub fn keys_scripted(&self) -> bool {
+        self.keys_scripted
+    }
+
+    pub fn take_keys(&mut self) {
+        self.keys_scripted = true;
+    }
+
+    pub fn script(&mut self, words: &[&str]) -> bool {
+        let on = |name: &str| {
+            Some(match name {
+                "medpac" => Shelf::Medpac,
+                "stim" => Shelf::Stim,
+                "shield" => Shelf::Shield,
+                "grenade" => Shelf::Grenade,
+                "launcher" => Shelf::Launcher,
+                _ => return None,
+            })
+        };
+        match words {
+            ["key", "feat"] => self.feat_by_script = true,
+            ["key", "interaction", "next"] => self.interaction_by_script = 1,
+            ["key", "interaction", "previous"] => self.interaction_by_script = -1,
+            ["key", verb @ ("hold" | "up"), "slot", number] => match number.parse::<usize>() {
+                Ok(number) if (1..=BAR.len()).contains(&number) => {
+                    self.slots_by_script[number - 1] = *verb == "hold";
+                }
+                _ => return false,
+            },
+            ["key", verb @ ("hold" | "up"), name] => {
+                let fight = SCRIPTED_FIGHT.iter().position(|(word, _)| word == name);
+                match (on(name), fight) {
+                    (Some(shelf), _) => self.held_by_script[shelf as usize] = *verb == "hold",
+                    (None, Some(fight)) => self.fight_by_script[fight] = *verb == "hold",
+                    (None, None) => return false,
+                }
+            }
+            ["look", "at", tag] => self.look_at = Some(LookAt::Tagged(tag.to_string())),
+            ["look", "to", yaw, pitch] => match (yaw.parse::<f32>(), pitch.parse::<f32>()) {
+                (Ok(yaw), Ok(pitch)) if yaw.is_finite() && pitch.is_finite() => {
+                    self.look_at = Some(LookAt::Angles { yaw, pitch });
+                }
+                _ => return false,
+            },
+            ["look", right, down] => match (right.parse::<f32>(), down.parse::<f32>()) {
+                (Ok(right), Ok(down)) if right.is_finite() && down.is_finite() => {
+                    self.look_by_script += Vec2::new(right, down);
+                    self.looked_by_script += Vec2::new(right, down).length();
+                }
+                _ => return false,
+            },
+            ["stick", right, up] => match (right.parse::<f32>(), up.parse::<f32>()) {
+                (Ok(right), Ok(up)) if right.is_finite() && up.is_finite() => {
+                    let stick = Vec2::new(right, up).clamp_length_max(1.0);
+                    self.stick_by_script = (stick != Vec2::ZERO).then_some(stick);
+                }
+                _ => return false,
+            },
+            ["wheel", notches] => match notches.parse::<f32>() {
+                Ok(notches) => self.wheel_by_script -= notches,
+                Err(_) => return false,
+            },
+            _ => return false,
+        }
+        self.keys_scripted = true;
+        true
+    }
+
+    pub fn apply_to(&mut self, actions: &mut Actions) -> f32 {
+        let shelves = self.held_by_script.into_iter().zip(self.was_by_script);
+        let slots = self.slots_by_script.into_iter().zip(self.slots_were);
+        let kinds = self.shelf_keys.into_iter().zip(shelves);
+        let bar = BAR.map(Some).into_iter().zip(slots);
+        let fight = (SCRIPTED_FIGHT.map(|(_, key)| Some(key)).into_iter())
+            .zip(self.fight_by_script.into_iter().zip(self.fight_were));
+        for (key, (held, was)) in kinds.chain(bar).chain(fight) {
+            if let Some(key) = key.filter(|_| held) {
+                actions.set_held(key, true);
+                if !was {
+                    actions.set_pressed(key);
+                }
+            }
+        }
+        if std::mem::take(&mut self.feat_by_script) {
+            actions.set_held(KeyAction::NextFeat, true);
+            actions.set_pressed(KeyAction::NextFeat);
+        }
+        match std::mem::take(&mut self.interaction_by_script) {
+            1 => actions.set_pressed(KeyAction::NextInteraction),
+            -1 => actions.set_pressed(KeyAction::PreviousInteraction),
+            _ => {}
+        }
+        self.was_by_script = self.held_by_script;
+        self.slots_were = self.slots_by_script;
+        self.fight_were = self.fight_by_script;
+        actions.look += std::mem::take(&mut self.look_by_script);
+        std::mem::take(&mut self.wheel_by_script)
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn apply_scripted_play(
+    actions: Option<ResMut<Actions>>,
+    (replies, showing, ui): (
+        Option<Res<crate::dialogue_view::ReplyInput>>,
+        Option<Res<crate::movie_view::Showing>>,
+        Option<Res<crate::ui_view::Ui>>,
+    ),
+    (presented, own, swap): (
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<OwnSeat>>,
+        Option<Res<SceneSwap>>,
+    ),
+    mut scripted: ResMut<ScriptedPlayInput>,
+    (time, look_turn): (
+        Res<Time<Real>>,
+        Option<ResMut<crate::target_view::LookTurn>>,
+    ),
+    (motion, cursors, feel): (
+        Option<Res<bevy::input::mouse::AccumulatedMouseMotion>>,
+        Query<&bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
+        Option<Res<crate::settings::MouseFeel>>,
+    ),
+) {
+    let busy = crate::hud_api::input_busy(ui.as_deref(), replies.as_deref(), showing.as_deref());
+    if let Some(at) = scripted.look_at.take() {
+        let toward = (presented
+            .as_deref()
+            .zip(own.as_deref())
+            .zip(swap.as_deref()))
+        .and_then(|((presented, own), swap)| {
+            look_toward(presented.0.current(), own.0, &swap.level, &at)
+        });
+        match toward {
+            Some(turn) => scripted.look_by_script += turn,
+            None => warn!(target: "console", "ui look: nothing to turn to for {at:?}"),
+        }
+    }
+    if !busy
+        && let (Some(presented), Some(own), Some(swap)) =
+            (presented.as_deref(), own.as_deref(), swap.as_deref())
+        && let Some((_, sheet)) = crate::cast::body_sheet(presented.0.current(), own.0, &swap.level)
+    {
+        scripted.shelf_keys = Shelf::ALL.map(|shelf| {
+            sheet
+                .bar
+                .slot_of(sim::combat::bar::Content::Item(shelf))
+                .map(|slot| BAR[slot])
+        });
+    }
+    let Some(mut actions) = actions else {
+        scripted.wheel_this_frame = 0.0;
+        return;
+    };
+    scripted.wheel_this_frame = scripted.apply_to(&mut actions);
+    let Some(mut look_turn) = look_turn else {
+        return;
+    };
+    let dt_ms = time.delta_secs() * 1000.0;
+    let mouse = crate::sim_host::mouse_look(
+        motion.as_deref(),
+        feel.as_deref(),
+        crate::sim_host::grabbed(cursors.iter()),
+    )
+    .length();
+    let looked = mouse + std::mem::take(&mut scripted.looked_by_script);
+    let snapping = look_turn.0.is_some() || look_turn.1 > 0.0;
+    scripted.snap_taken = if snapping {
+        scripted.snap_taken + looked
+    } else {
+        0.0
+    };
+    let kept_moving = look_turn.0.is_some_and(|turning| turning.kept_moving);
+    let taken_over = scripted.snap_taken > TAKES_OVER_DEGREES
+        || actions.turn != Vec2::ZERO
+        || (crate::camera_tune::moving(&actions, false) && !kept_moving);
+    if busy || (taken_over && snapping) {
+        look_turn.0 = None;
+        look_turn.1 = 0.0;
+        scripted.snap_taken = 0.0;
+    } else {
+        look_turn.1 = (look_turn.1 - dt_ms).max(0.0);
+        if let Some(mut turning) = look_turn.0 {
+            let before = crate::target_view::eased(turning.done_ms / turning.span_ms.max(1.0));
+            turning.done_ms = (turning.done_ms + dt_ms).min(turning.span_ms);
+            let after = crate::target_view::eased(turning.done_ms / turning.span_ms.max(1.0));
+            actions.look += turning.total * (after - before);
+            let done = turning.done_ms >= turning.span_ms;
+            if done {
+                look_turn.1 = crate::target_view::SNAP_AFTER_MS;
+            }
+            look_turn.0 = (!done).then_some(turning);
+        }
     }
 }
 
@@ -260,7 +559,7 @@ pub(crate) fn handle_ui_words(
     words: &[&str],
     pointer: &mut ScriptedPointer,
     queue: &mut ScriptedInputQueue,
-    picking: &mut crate::pick_view::Picking,
+    scripted_play: &mut ScriptedPlayInput,
 ) -> bool {
     match words {
         ["cursor", "off"] => {
@@ -317,7 +616,7 @@ pub(crate) fn handle_ui_words(
             true
         }
         ["keys", verb @ ("tap" | "hold" | "up"), key_names @ ..] if !key_names.is_empty() => {
-            picking.take_keys();
+            scripted_play.take_keys();
             for name in key_names {
                 if let Some(code) = crate::settings::key_named(name) {
                     match *verb {

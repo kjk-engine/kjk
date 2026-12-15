@@ -193,13 +193,22 @@ impl Stage {
         seats: u8,
         players: u8,
     ) -> Result<Stage, String> {
-        Self::module_with_profile(
-            discovery, module, arrival, anims, scene, seats, players, None, None,
+        Self::module_with_profile_and_modes(
+            discovery,
+            module,
+            arrival,
+            anims,
+            scene,
+            seats,
+            players,
+            None,
+            None,
+            &sim::CombatModeRegistry::new(),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn module_with_profile(
+    fn module_with_profile_and_modes(
         discovery: &Discovery,
         module: &str,
         arrival: Option<&str>,
@@ -209,11 +218,15 @@ impl Stage {
         players: u8,
         profile: Option<&crate::profile::LoadedProfile>,
         bake: Option<&std::path::Path>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         let installer = crate::launch_times::timed("kotor stage/installer", || {
             let game = crate::installs::game_of_module_for(discovery, module, profile);
-            Installer::open_with_profile(discovery, game, anims, true, profile)
-                .map(|installer| installer.with_bake_folder(bake.map(std::path::Path::to_path_buf)))
+            Installer::open_with_profile(discovery, game, anims, true, profile).map(|installer| {
+                installer
+                    .with_bake_folder(bake.map(std::path::Path::to_path_buf))
+                    .with_combat_modes(combat_modes.clone())
+            })
         })?;
         let installer = Arc::new(installer);
         let request = installer
@@ -251,25 +264,30 @@ impl Stage {
         anims: Arc<AnimTable>,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::arena_with_profile(discovery, module, anims, seats, None)
+        Self::arena_with_profile_and_modes(
+            discovery,
+            module,
+            anims,
+            seats,
+            None,
+            &sim::CombatModeRegistry::new(),
+        )
     }
 
-    fn arena_with_profile(
+    fn arena_with_profile_and_modes(
         discovery: &Discovery,
         module: &str,
         anims: Arc<AnimTable>,
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         use crate::arena;
         let game = crate::installs::game_of_module_for(discovery, module, profile);
-        let installer = Arc::new(Installer::open_with_profile(
-            discovery,
-            game,
-            anims.clone(),
-            true,
-            profile,
-        )?);
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let level = arena::level(&prepared.plan.level, anims)?;
         let sheet = arena::sheet_for(&level);
@@ -297,25 +315,29 @@ impl Stage {
         anims: Arc<AnimTable>,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::floors_with_profile(discovery, anims, seats, None)
+        Self::floors_with_profile_and_modes(
+            discovery,
+            anims,
+            seats,
+            None,
+            &sim::CombatModeRegistry::new(),
+        )
     }
 
-    fn floors_with_profile(
+    fn floors_with_profile_and_modes(
         discovery: &Discovery,
         anims: Arc<AnimTable>,
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
         use crate::{arena, floor_arena};
         let module = arena::BASE_MODULE;
         let game = crate::installs::game_of_module_for(discovery, module, profile);
-        let installer = Arc::new(Installer::open_with_profile(
-            discovery,
-            game,
-            anims.clone(),
-            true,
-            profile,
-        )?);
+        let installer = Arc::new(
+            Installer::open_with_profile(discovery, game, anims.clone(), true, profile)?
+                .with_combat_modes(combat_modes.clone()),
+        );
         let prepared = installer.prepare(&installer.request(module, None, seats), false)?;
         let world = floor_arena::collision();
         let mut notes = Vec::new();
@@ -359,7 +381,17 @@ impl Stage {
         scene: bool,
         seats: u8,
     ) -> Result<Stage, String> {
-        Self::module_arena_with_profile(discovery, module, arrival, anims, scene, seats, None, None)
+        Self::module_arena_with_profile(
+            discovery,
+            module,
+            arrival,
+            anims,
+            scene,
+            seats,
+            None,
+            None,
+            &sim::CombatModeRegistry::new(),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -372,9 +404,19 @@ impl Stage {
         seats: u8,
         profile: Option<&crate::profile::LoadedProfile>,
         bake: Option<&std::path::Path>,
+        combat_modes: &sim::CombatModeRegistry,
     ) -> Result<Stage, String> {
-        let mut stage = Stage::module_with_profile(
-            discovery, module, arrival, anims, scene, seats, 1, profile, bake,
+        let mut stage = Stage::module_with_profile_and_modes(
+            discovery,
+            module,
+            arrival,
+            anims,
+            scene,
+            seats,
+            1,
+            profile,
+            bake,
+            combat_modes,
         )?;
         let mut data = stage
             .level
@@ -446,19 +488,49 @@ impl Stage {
         profile: Option<&crate::profile::LoadedProfile>,
         bake: Option<&std::path::Path>,
     ) -> Result<Stage, String> {
-        match name {
+        Self::named_with_profile_and_modes(
+            discovery,
+            name,
+            arrival,
+            anims,
+            scene,
+            seats,
+            players,
+            profile,
+            bake,
+            &sim::CombatModeRegistry::new(),
+        )
+    }
+
+    /// [`Self::named_with_profile_and_bake`] attaching built-in native
+    /// `combat_modes` to the stage's level and installer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn named_with_profile_and_modes(
+        discovery: &Discovery,
+        name: &str,
+        arrival: Option<&str>,
+        anims: Arc<AnimTable>,
+        scene: bool,
+        seats: u8,
+        players: u8,
+        profile: Option<&crate::profile::LoadedProfile>,
+        bake: Option<&std::path::Path>,
+        combat_modes: &sim::CombatModeRegistry,
+    ) -> Result<Stage, String> {
+        let mut stage = match name {
             "course" => Ok(Stage::course(anims, seats)),
             "duel" => Ok(Stage::duel(anims, seats)),
             "ring" => Ok(Stage::ring(anims, seats)),
-            "arena" => Stage::arena_with_profile(
+            "arena" => Stage::arena_with_profile_and_modes(
                 discovery,
                 crate::arena::BASE_MODULE,
                 anims,
                 seats,
                 profile,
+                combat_modes,
             ),
             crate::floor_arena::NAME => {
-                Stage::floors_with_profile(discovery, anims, seats, profile)
+                Stage::floors_with_profile_and_modes(discovery, anims, seats, profile, combat_modes)
             }
             crate::arena::SANDBOX => Stage::module_arena_with_profile(
                 discovery,
@@ -469,6 +541,7 @@ impl Stage {
                 seats,
                 profile,
                 bake,
+                combat_modes,
             )
             .map(Stage::without_creatures)
             .and_then(|stage| stage.with_debug_terminal_with_profile(discovery, profile)),
@@ -476,17 +549,50 @@ impl Stage {
                 Stage::ja_level(discovery, level, anims, seats)
             }
             _ if let Some(base) = name.strip_prefix("arena:") => {
-                Stage::arena_with_profile(discovery, base, anims, seats, profile)
+                Stage::arena_with_profile_and_modes(
+                    discovery,
+                    base,
+                    anims,
+                    seats,
+                    profile,
+                    combat_modes,
+                )
             }
             _ if let Some(module) = name.strip_prefix("arena@") => {
                 Stage::module_arena_with_profile(
-                    discovery, module, arrival, anims, scene, seats, profile, bake,
+                    discovery,
+                    module,
+                    arrival,
+                    anims,
+                    scene,
+                    seats,
+                    profile,
+                    bake,
+                    combat_modes,
                 )
             }
-            module => Stage::module_with_profile(
-                discovery, module, arrival, anims, scene, seats, players, profile, bake,
+            module => Stage::module_with_profile_and_modes(
+                discovery,
+                module,
+                arrival,
+                anims,
+                scene,
+                seats,
+                players,
+                profile,
+                bake,
+                combat_modes,
             ),
+        }?;
+        if (!combat_modes.is_empty() || combat_modes.has_builtin_modes())
+            && !stage.level.combat_modes().has_builtin_modes()
+        {
+            stage.level = stage.level.with_combat_modes(combat_modes.clone());
+            if let Some(plan) = &mut stage.plan {
+                plan.level = stage.level.clone();
+            }
         }
+        Ok(stage)
     }
 
     /// The stage with the module's creatures tagged in `hostile` and

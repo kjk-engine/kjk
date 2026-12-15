@@ -675,7 +675,7 @@ fn wielders(view: Res<View>, mut wielders: ResMut<crate::blade_fx::Wielders>) {
 }
 
 #[derive(Resource)]
-pub(crate) struct View {
+pub struct View {
     pub(crate) cast: Cast,
     level: sim::Level,
     camera_mode: CameraMode,
@@ -819,6 +819,13 @@ pub(crate) struct View {
     staged: Option<(String, u32, u64)>,
     /// The module's creatures gone from the world, their bodies hidden.
     departed: BTreeSet<u32>,
+}
+
+impl View {
+    /// Returns the active scene's character cast.
+    pub fn cast(&self) -> &Cast {
+        &self.cast
+    }
 }
 
 /// A joined player's own character, ahead of the host's snapshots: its
@@ -1658,7 +1665,7 @@ impl View {
     /// Where the character `id` is drawn this frame (units): blended between
     /// the snapshots either side of the view's time, or, the own character
     /// of a joined player, from its predictions (`cast::blended_for`).
-    pub(crate) fn drawn_origin(&self, id: SimId) -> Option<[f32; 3]> {
+    pub fn drawn_origin(&self, id: SimId) -> Option<[f32; 3]> {
         let own = self.own.at(self.me);
         cast::blended_for(&self.history, id, self.render_ms, own.as_ref()).map(|at| at.origin)
     }
@@ -1666,7 +1673,7 @@ impl View {
     /// The angles (degrees) of the view the camera was built from this frame:
     /// the watched body's, blended between ticks as `third_person` takes
     /// them.
-    pub(crate) fn drawn_view(&self) -> Option<[f32; 3]> {
+    pub fn drawn_view(&self) -> Option<[f32; 3]> {
         let own = self.own.at(self.me);
         self.subject(self.render_ms, own.as_ref()).map(|at| at.view)
     }
@@ -2031,8 +2038,8 @@ impl View {
         let Some(newest) = self.history.last() else {
             return false;
         };
-        let specs = self.level.mods().map_or(&[][..], |mods| mods.sim_modes());
-        sim::ActiveSimModes::new(newest.active_sim_modes.clone(), specs).ground_nav()
+        let specs = self.level.sim_mode_specs();
+        sim::ActiveSimModes::new(newest.active_sim_modes.clone(), &specs).ground_nav()
     }
 
     /// The seat's remote droid: from its own predictions while they come
@@ -2338,7 +2345,7 @@ fn view_keys(
     ui: Option<ResMut<crate::ui_view::Ui>>,
     mut settings: Option<ResMut<crate::settings::Settings>>,
     mut view: ResMut<View>,
-    lock: Option<Res<crate::lock_on::LockOn>>,
+    lock: Option<Res<crate::hud_api::ActionLockState>>,
     modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
@@ -2355,16 +2362,15 @@ fn view_keys(
         // Face Forward off: the melee and guns cameras always face forward.
         // Locked on, or under a Classic KOTOR camera rig, the character never
         // enters JA free-orbit stand/run mode.
-        let face_forward = view.tune.face_forward || crate::lock_on::on(lock.as_deref());
+        let locked = lock.as_deref().is_some_and(|lock| lock.on);
+        let face_forward = view.tune.face_forward || locked;
         orbit.may_stand =
             !kotor_rig && view.following && view.tuned && view.holstered && !face_forward;
         settle_orbit(&mut orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
-        view.locked = crate::lock_on::on(lock.as_deref());
+        view.locked = locked;
         view.lock_yaw = lock.as_deref().and_then(|lock| lock.camera_yaw);
-        view.recentring = lock
-            .as_deref()
-            .is_some_and(crate::lock_on::LockOn::recentring);
+        view.recentring = lock.as_deref().is_some_and(|lock| lock.recentring);
         view.lock_point = lock.as_deref().and_then(|lock| lock.point);
         view.loose = orbit.may_stand;
         // A turn just handed to the character: the camera holds its heading
@@ -3221,9 +3227,26 @@ fn draw(
         // Looking around through the own eyes, the crosshair is gone: the
         // gun still aims where the body faces.
         let looking_around = first.is_some() && free_look;
-        fire.reticle = own
-            .filter(|_| !looking_around)
-            .and_then(|(own, ms)| crate::reticle_view::of(own, &objects, ms, fov));
+        fire.reticle_input = own.filter(|_| !looking_around).and_then(|(own, ms)| {
+            let ps = own.player?;
+            let now_ms = ms.max(0.0) as u64;
+            let shooting = own
+                .fighter
+                .filter(|fighter| fighter.alive() && !fighter.weapon_away(now_ms))?
+                .shooting;
+            let blaster = match cast::weapon(own, &objects).delivery {
+                sim::combat::Delivery::Blaster(blaster) => blaster,
+                _ => cast::sheet(own, &objects).hybrid_offhand_blaster()?.1,
+            };
+            Some(crate::shots::ReticleInput {
+                ps,
+                shooting,
+                blaster,
+                now_ms,
+                fov,
+            })
+        });
+        fire.reticle = None;
     }
     let shaken = camera_turn(
         shaken,

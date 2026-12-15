@@ -9,6 +9,7 @@ use script_ncs::vm::{self, Host, ObjectId, Program, Routines, Value};
 
 #[test]
 fn erf_write_roundtrip_and_validation() {
+    approved_tests::init_stage_plugins();
     let payload_ncs = b"NCS V1.0\x42\x00\x00\x00\x00\x08\x20\x00".to_vec();
     let payload_2da = b"2DA V2.0\r\n\r\n\tlabel\t\r\n0\tcustom_power\t\r\n".to_vec();
     let payload_utc = vec![0x47, 0x46, 0x46, 0x20, 0x56, 0x33, 0x2e, 0x32, 1, 2, 3, 4];
@@ -97,6 +98,7 @@ fn erf_write_roundtrip_and_validation() {
 
 #[test]
 fn script_ncs_compile_and_run_mod_power_snippet() {
+    approved_tests::init_stage_plugins();
     #[derive(Default)]
     struct CaptureHost {
         calls: Vec<(String, ObjectId, Vec<Value>)>,
@@ -189,6 +191,7 @@ fn compile_ok(source: &[u8], read: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<Valu
 
 #[test]
 fn script_ncs_rejects_duplicate_and_self_containing_structs() {
+    approved_tests::init_stage_plugins();
     let catalog = minimal_catalog();
     let none = |_: &str| None;
 
@@ -209,6 +212,7 @@ fn script_ncs_rejects_duplicate_and_self_containing_structs() {
 
 #[test]
 fn script_ncs_rejects_deep_assignment_choose_and_postfix_chains() {
+    approved_tests::init_stage_plugins();
     let catalog = minimal_catalog();
     let none = |_: &str| None;
 
@@ -262,6 +266,7 @@ fn script_ncs_rejects_deep_assignment_choose_and_postfix_chains() {
 
 #[test]
 fn script_ncs_rejects_unbraced_skipped_declarations() {
+    approved_tests::init_stage_plugins();
     let catalog = minimal_catalog();
     let none = |_: &str| None;
 
@@ -304,6 +309,7 @@ void main() {
 
 #[test]
 fn script_ncs_rejects_duplicate_globals_and_duplicate_switch_default() {
+    approved_tests::init_stage_plugins();
     let catalog = minimal_catalog();
     let none = |_: &str| None;
 
@@ -324,6 +330,7 @@ fn script_ncs_rejects_duplicate_globals_and_duplicate_switch_default() {
 
 #[test]
 fn script_ncs_strips_utf8_bom_and_preserves_include_line_numbers() {
+    approved_tests::init_stage_plugins();
     let catalog = minimal_catalog();
 
     // Main file and include file both start with UTF-8 BOM.
@@ -347,6 +354,7 @@ fn script_ncs_strips_utf8_bom_and_preserves_include_line_numbers() {
 
 #[test]
 fn script_ncs_integer_literal_bounds_and_string_hex_escapes() {
+    approved_tests::init_stage_plugins();
     let catalog = minimal_catalog();
     let none = |_: &str| None;
 

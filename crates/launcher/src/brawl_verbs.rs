@@ -22,6 +22,7 @@ use std::process::ExitCode;
 
 use fmt_odyssey::ResType;
 use sim::module::{ObjectKind, Side};
+use sim::walk::WalkerExt as _;
 use sim::{Kind, Seat, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 use vfs::{DirIndex, Discovery, Game};
 

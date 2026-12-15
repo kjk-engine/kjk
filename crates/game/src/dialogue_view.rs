@@ -103,7 +103,7 @@ pub(crate) fn reads(key: KeyCode) -> bool {
 /// conversation and when it was shown), which takes no more, and the
 /// line's replies this player only points at (`host_only`).
 #[derive(Resource, Default)]
-pub(crate) struct ReplyInput {
+pub struct ReplyInput {
     pub active: bool,
     pub focus: u8,
     pub scroll: usize,

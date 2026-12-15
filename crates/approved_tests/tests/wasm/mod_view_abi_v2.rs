@@ -35,6 +35,7 @@ fn mod_dir(id: &str) -> PathBuf {
 
 #[test]
 fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
+    approved_tests::init_stage_plugins();
     let dir = mod_dir("target-lock-on");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "target-lock-on");
@@ -325,6 +326,7 @@ fn target_lock_on_view_abi_v2_fail_closed_los_and_v1_coexistence() {
 
 #[test]
 fn entity_privacy_and_pvp_look_steer_policies_fail_closed() {
+    approved_tests::init_stage_plugins();
     // Own entity is always visible even when hidden/invisible/stealthed.
     assert!(view_entity_visible(
         true, true, false, true, true, false, true

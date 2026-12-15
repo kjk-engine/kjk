@@ -319,6 +319,7 @@ fn found_paths(scratch: &Scratch, found: &[Found]) -> Vec<(String, Option<Game>)
 /// not found.
 #[test]
 fn discovery_finds_saves_on_each_platform() {
+    approved_tests::init_stage_plugins();
     for (label, tree) in [("windows", WINDOWS), ("macos", MACOS), ("linux", LINUX)] {
         let scratch = Scratch::new(label);
         // Each save is a minute older than the one before it.
@@ -384,6 +385,7 @@ fn discovery_finds_saves_on_each_platform() {
 /// save.
 #[test]
 fn discovery_lists_damaged_saves_with_the_reason() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("damaged");
     let saves = scratch.at("saves");
     let all = save_files(Game::Kotor1, "Whole", 60, false);
@@ -502,6 +504,7 @@ fn zip_of(folder: &str, files: &[(&str, Vec<u8>)]) -> Vec<u8> {
 /// another kind are each one entry that says why.
 #[test]
 fn discovery_reads_what_the_player_chooses() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("chosen");
     let saves = scratch.at("copied saves");
     write_save(&saves.join("000001 - Older"), Game::Kotor1, 600);
@@ -571,6 +574,7 @@ fn stamped(mut files: Vec<(&'static str, Vec<u8>)>, filetime: u64) -> Vec<(&'sta
 /// say so. The list is sorted newest first by these dates.
 #[test]
 fn saves_are_dated_by_the_time_they_record() {
+    approved_tests::init_stage_plugins();
     // 15 June 2010 at 12:30 UTC, as a Windows FILETIME.
     const MADE: u64 = 129_210_786_000_000_000;
     const MADE_SHOWN: &str = "2010-06-15 12:30 (UTC)";
@@ -611,6 +615,7 @@ fn saves_are_dated_by_the_time_they_record() {
 /// The time played in words.
 #[test]
 fn time_played_in_words() {
+    approved_tests::init_stage_plugins();
     let cases = [
         (0, "less than a minute"),
         (59, "less than a minute"),
@@ -775,6 +780,7 @@ fn checked(window: &mut Importer<Scripted>, name: &str) {
 /// step runs, no other save can be picked.
 #[test]
 fn import_window_checks_the_picked_save() {
+    approved_tests::init_stage_plugins();
     let mut window = opened();
     assert!(!window.looking());
     assert_eq!(window.stage, Stage::Choosing);
@@ -838,6 +844,7 @@ fn import_window_checks_the_picked_save() {
 /// fails with the reason, and the report stays shown.
 #[test]
 fn import_window_imports_the_checked_save() {
+    approved_tests::init_stage_plugins();
     let mut window = opened();
     checked(&mut window, "ready");
     window.import(None);
@@ -887,6 +894,7 @@ fn import_window_imports_the_checked_save() {
 /// listed twice. A choice that holds no save leaves nothing picked.
 #[test]
 fn import_window_reads_a_chosen_save() {
+    approved_tests::init_stage_plugins();
     let mut window = opened();
     window.choose(PathBuf::from("chosen.zip"));
     assert_eq!(window.stage, Stage::Reading);
@@ -913,6 +921,7 @@ fn import_window_reads_a_chosen_save() {
 /// holds no save is listed with the reason and cannot be checked.
 #[test]
 fn import_window_without_an_install() {
+    approved_tests::init_stage_plugins();
     let scratch = Scratch::new("no-install");
     let folder =
         "home/Library/Application Support/Knights of the Old Republic/saves/000002 - Game1";

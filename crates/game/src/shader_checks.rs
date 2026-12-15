@@ -321,8 +321,9 @@ impl Plugin for ShaderDiskPlugin {
 /// Reads every shader that came from `shader_dir` from the folder `dir`
 /// instead, or from where it was first read again when `dir` is `None`. A
 /// file that `dir` lacks is read from where it was first read, so a folder
-/// may hold only the shaders it changes. Only a shader whose source differs from the one in
-/// use is compiled again. Gives the names compiled again. Fails when a
+/// may hold only the shaders it changes. Only a shader whose source differs
+/// from the one in use is compiled again. Gives the names compiled again.
+/// Fails when a
 /// shader cannot be read, or when `dir` is given but kjk runs without
 /// `shader_dir`, so a variant never measures the shaders of another.
 pub(crate) fn use_folder(

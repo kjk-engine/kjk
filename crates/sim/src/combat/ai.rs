@@ -27,17 +27,19 @@
 use crate::combat::Fighter;
 use crate::combat::force::{self, Power, Shapes};
 use crate::combat::grenades;
-use crate::combat::pace::Pace;
+use crate::combat::pace::{Pace, PaceWire as _};
 use crate::combat::saber::Style;
 use crate::combat::sheet::{Sheet, feats};
 use crate::combat::specials::Special;
-use crate::combat::troop::Troop;
+use crate::combat::troop::{Troop, TroopWire as _};
 use crate::input::{Seat, buttons};
-use crate::math::Vec3;
 use crate::script::{Menu, Talent};
 use crate::snapshot::SimId;
-use crate::walk::Walker;
+use crate::walk::{Walker, WalkerWire as _};
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
+
+use sim_world::combat::ai::TASKS;
+pub use sim_world::combat::ai::{Mind, Task, YieldStep};
 
 /// How long a mind chases the last place it saw its target (ms): as long
 /// as a fight lasts past its last blow (`COMBAT_MS`) [verify].
@@ -75,155 +77,18 @@ pub const ROUTE_BEYOND: f32 = rules::minds::tasks::ROUTE_BEYOND;
 /// flank (`world::minds`).
 pub const FLANK_FROM: f32 = rules::minds::tasks::FLANK_FROM;
 
-/// What a mind is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Task {
-    #[default]
-    Idle,
-    Engage,
-    Chase,
-    Follow,
+pub(crate) trait MindWire {
+    fn encode(&self, out: &mut Writer);
+    fn encode_as(&self, out: &mut Writer, with_choices: bool);
+    fn decode(input: &mut Reader) -> Result<Mind, DecodeError>;
 }
 
-const TASKS: [Task; 4] = [Task::Idle, Task::Engage, Task::Chase, Task::Follow];
-
-/// Smooth step-aside target for an idle bystander nudged out of a walker's way.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct YieldStep {
-    pub to: Vec3,
-    pub by: SimId,
-    pub until_ms: u64,
-}
-
-impl YieldStep {
-    pub(crate) const BLANK: YieldStep = YieldStep {
-        to: [0.0; 3],
-        by: SimId(0),
-        until_ms: 0,
-    };
-}
-
-/// A mind's state (see the module documentation).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct Mind {
-    pub task: Task,
-    /// The seat it follows and fights for (a companion), if any.
-    pub leader: Option<Seat>,
-    /// The seat whose player drives it (a companion a guest plays, I30 P2):
-    /// it moves by that seat's command instead of its own choices.
-    pub driver: Option<Seat>,
-    /// Driven, moved this step by its script or a conversation it is in, not
-    /// its driver (`world::minds::think`, on the authority): it acts on its
-    /// mind's command, and a client predicts it so, as a creature.
-    pub steered: bool,
-    /// Its script queue holds something (an action, a move, an attack), as
-    /// the authority's scripts left it this step (`world::minds`): what a
-    /// client, which runs no scripts, knows of it. A body with nothing
-    /// queued may be pushed aside (`walk::Met`).
-    pub queued: bool,
-    /// A script's move is under way for it (`script::actions::Goal`), as
-    /// the authority's scripts left it: it walks at KOTOR's pace.
-    pub moving: bool,
-    /// Its front queued action is `ActionRandomWalk`, so a stalled walk picks
-    /// a new wander destination rather than entering pass-through.
-    pub wandering: bool,
-    /// Its front queued move waits before locked doors (`ActionMoveToObject`).
-    pub waits_at_shut: bool,
-    /// Where it is walking to, if anywhere.
-    pub walker: Option<Walker>,
-    /// Active step-aside glide when a walker nudges this idle bystander aside.
-    pub yield_step: Option<YieldStep>,
-    /// Where it last saw its target, and when (sim ms).
-    pub last_seen: Option<(Vec3, u64)>,
-    /// No new power before this (sim ms).
-    pub cast_after: u64,
-    /// Force buttons it holds for a channel, until when, and the power
-    /// selected meanwhile.
-    pub hold: u16,
-    pub hold_until: u64,
-    pub selected: u8,
-    /// When it is aware of the foe it last spotted (sim ms): until then it
-    /// is caught unaware (sneak-attackable) and has not begun to fight
-    /// (I22 section 5's Awareness, `reaction_ms`).
-    pub aware_at: u64,
-    /// A blade wielder's pacing in a fight (`combat::pace`).
-    pub pace: Pace,
-    /// A gunner's (`combat::troop`).
-    pub troop: Troop,
-    /// The fight is intense for it until this time (sim ms,
-    /// `combat::choose::intense`). A look that finds the fight intense moves
-    /// it to `combat::choose::held_until`.
-    pub intense_until: u64,
-    /// When it last used each kind of use that its side waits for (sim ms,
-    /// indexed by `combat::choose::SideKind as usize`). Zero means never.
-    /// Its allies read it (`combat::choose::side_allows`).
-    pub used_at: [u64; 5],
-    /// When it last changed its feat line or saber style of its own choice
-    /// (sim ms, `combat::choose::feat_kept`). Zero means never.
-    pub feat_at: u64,
-}
-
-impl Mind {
-    /// A companion of `seat`.
-    pub fn companion(seat: Seat) -> Mind {
-        Mind {
-            leader: Some(seat),
-            ..Mind::default()
-        }
-    }
-
-    /// Walks to `goal`: a new walk if it had none or the goal moved more
-    /// than `moved` units (seen from above) from the one it had. When a
-    /// walk is rebuilt because its moving target shifted, its bump and
-    /// blocker memory carries over while resetting the route-progress
-    /// baseline for the new goal without counting against `reroutes`.
-    pub fn walk_to(&mut self, goal: Vec3, moved: f32) -> &mut Walker {
-        self.walk_to_with_links(goal, moved, false)
-    }
-
-    /// Like [`Self::walk_to`], additionally replanning on vertical storey
-    /// shifts when `has_links` is true (Finding 22) while keeping zero-link
-    /// levels identical to the flat check.
-    pub fn walk_to_with_links(&mut self, goal: Vec3, moved: f32, has_links: bool) -> &mut Walker {
-        self.yield_step = None;
-        if self.walker.is_some_and(|walker| walker.is_crossing_link()) {
-            // Defer target-moved replans until the active link crossing finishes
-            // or aborts; keep the latest goal so the next segment routes to it.
-            let walker = self.walker.as_mut().expect("checked above");
-            walker.goal = goal;
-            return walker;
-        }
-        let carry = self.walker.filter(|walker| {
-            let d = [walker.goal[0] - goal[0], walker.goal[1] - goal[1]];
-            let dz = (walker.goal[2] - goal[2]).abs();
-            d[0] * d[0] + d[1] * d[1] > moved * moved || (has_links && dz > 2.0 / collision::UNIT)
-        });
-        if self.walker.is_none() || carry.is_some() {
-            let mut next = Walker::new(goal);
-            if let Some(prev) = carry.filter(|prev| !prev.stuck()) {
-                next.bumps = prev.bumps;
-                next.bumped = prev.bumped;
-                next.avoid = prev.avoid;
-                next.progress_ms = prev.progress_ms;
-                next.stage2_start_mm = if prev.stage == 2 { u32::MAX } else { 0 };
-                next.reroutes = prev.reroutes;
-                next.stage = prev.stage;
-                next.replanned_ms = prev.replanned_ms;
-                next.stage2_left_ms = prev.stage2_left_ms;
-            }
-            self.walker = Some(next);
-        }
-        self.walker.as_mut().expect("set above")
-    }
-
-    pub(crate) fn encode(&self, out: &mut Writer) {
+impl MindWire for Mind {
+    fn encode(&self, out: &mut Writer) {
         self.encode_as(out, true);
     }
 
-    /// Its bytes, with `intense_until`, `used_at`, `feat_at` and pace escape/
-    /// drift/special fields only when `with_choices`, as a build from before
-    /// them wrote it.
-    pub(crate) fn encode_as(&self, out: &mut Writer, with_choices: bool) {
+    fn encode_as(&self, out: &mut Writer, with_choices: bool) {
         out.u8(self.task as u8);
         for seat in [self.leader, self.driver] {
             write_fixed(out, seat.as_ref(), &Seat(0), |seat, out| out.u8(seat.0));
@@ -274,7 +139,7 @@ impl Mind {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Mind, DecodeError> {
+    fn decode(input: &mut Reader) -> Result<Mind, DecodeError> {
         let at = input.at();
         let task = TASKS
             .get(usize::from(input.u8()?))

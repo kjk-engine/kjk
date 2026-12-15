@@ -15,6 +15,7 @@ use std::process::ExitCode;
 use sim::combat::ai::{Mind, Task};
 use sim::combat::{Fighter, mind};
 use sim::module::ObjectKind;
+use sim::walk::WalkerExt as _;
 use sim::{Instances, Kind, Recorder, Seat, SimWorld, StepReason, TickInput, TickRate, step};
 use vfs::Discovery;
 

@@ -726,7 +726,7 @@ and change it only by emitting commands. The imports are these:
   `has_los` traces a line of sight through the level.
 - `has_seen(observer, other)` returns 1 when the engine's perception says
   that `observer` sees `other` now, and 0 when it does not. A character
-  always counts as seeing itself. The Classic mod uses it for K1's rule
+  always counts as seeing itself. A combat mode can use it for K1's rule
   that a defender's Dexterity counts only against an attacker the defender
   has seen.
 - `query_round_anim` reads the combat round a character is playing, and

@@ -97,14 +97,14 @@ impl Plugin for ShellPlugin {
 }
 
 /// Where the characters' meshes are, to draw shells over.
-pub(crate) struct Bodies<'a, 'w, 's> {
+pub struct Bodies<'a, 'w, 's> {
     pub roots: &'a BodyRoots,
     pub children: &'a Query<'w, 's, &'static Children>,
     pub meshes: &'a ShellMeshes<'w, 's>,
 }
 
 /// The meshes a shell may cover: an Odyssey mesh, skinned or not.
-pub(crate) type ShellMeshes<'w, 's> = Query<
+pub type ShellMeshes<'w, 's> = Query<
     'w,
     's,
     (&'static Mesh3d, Option<&'static SkinnedMesh>),
@@ -114,7 +114,7 @@ pub(crate) type ShellMeshes<'w, 's> = Query<
 /// Shells in `material` over the characters `wanted` (by character, in
 /// `by`): new ones for those newly wanted, none left over the others or
 /// over a character no longer drawn.
-pub(crate) fn follow(
+pub fn follow(
     by: &mut BTreeMap<SimId, Vec<Entity>>,
     wanted: &[SimId],
     material: &Handle<ShellMaterial>,

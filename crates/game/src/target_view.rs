@@ -134,7 +134,7 @@ const TURN_SETTLE_MS: u64 = 400;
 /// is how long the camera stays put where it should be once the turn has
 /// ended (ms, `SNAP_AFTER_MS`, `play_view::View::snap_camera`).
 #[derive(Resource, Debug, Default, Clone, Copy, PartialEq)]
-pub(crate) struct LookTurn(pub Option<Turning>, pub f32);
+pub struct LookTurn(pub Option<Turning>, pub f32);
 
 /// How long after a turn onto an object stepped to the camera keeps going
 /// straight to where it should be (ms, `LookTurn`), so that its chase and
@@ -143,7 +143,7 @@ pub(crate) const SNAP_AFTER_MS: f32 = 300.0;
 
 /// A turn under way (`LookTurn`).
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Turning {
+pub struct Turning {
     /// The whole turn (degrees, as `pad::Actions::turn` takes them: x to
     /// the right, y down).
     pub total: Vec2,
@@ -190,7 +190,7 @@ const HALF_TURN_MS: f32 = 250.0;
 
 /// How long the view takes to make `turn` (degrees across and down,
 /// `LookTurn`): `HALF_TURN_MS` for each 180 degrees of it.
-pub(crate) fn turn_ms(turn: Vec2) -> f32 {
+pub fn turn_ms(turn: Vec2) -> f32 {
     turn.length() / 180.0 * HALF_TURN_MS
 }
 
@@ -206,7 +206,7 @@ const AIM_PASSES: usize = 4;
 /// where the camera will stand when it ends, worked out again from each
 /// aim (`AIM_PASSES`), so that one turn lands on the object, with no
 /// correction after it. Without a pivot it is aimed from the camera.
-pub(crate) fn camera_turn(
+pub fn camera_turn(
     middle: [f32; 3],
     pivot: Option<Vec3>,
     cameras: &Query<(&GlobalTransform, &Camera), crate::lifecycle_view::SceneCamera>,
@@ -980,7 +980,7 @@ pub(crate) fn project(
         Res<DumpDue>,
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     ),
     (mut last, mut arrow_state, actions, mut swap_seen, real, mut fade): (
@@ -1001,7 +1001,7 @@ pub(crate) fn project(
     let since_swap = match (*swap_seen, swaps) {
         (Some((seen, ms)), Some(swaps)) if seen == swaps => ms + dt_ms,
         (Some(_), Some(_)) => 0.0,
-        _ => crate::lock_on::PULSE_MS,
+        _ => crate::hud_api::LOCK_PULSE_MS,
     };
     *swap_seen = swaps.map(|swaps| (swaps, since_swap));
     // The point the camera swings round as the view turns: the own body's
@@ -1012,9 +1012,9 @@ pub(crate) fn project(
         .and_then(|(presented, own)| presented.0.current().body(own.0)?.player)
         .map(|me| Vec3::from_array(sim::combat::mind::crosshair(&me)) * collision::UNIT);
     // A Classic KOTOR HUD mode draws KOTOR's own target ring, hover brackets,
-    // and off-screen edge arrow through its view mod (`LBL_RTWP_TARGET_RETICLE`
-    // / `LBL_RTWP_RETICLE`), so suppress the engine's interaction reticle,
-    // arrow, and target outline glow to avoid duplicate reticles.
+    // and off-screen edge arrow (`LBL_RTWP_TARGET_RETICLE` / `LBL_RTWP_RETICLE`),
+    // so suppress the engine's interaction reticle, arrow, and target outline
+    // glow to avoid duplicate reticles.
     let kotor_hud = modes
         .as_deref()
         .is_some_and(|m| m.has(sim::hooks::ModeCaps::KOTOR_HUD));
@@ -1031,7 +1031,7 @@ pub(crate) fn project(
     // on enemies" says, centred on the lock point (`lock_on`).
     let lock_point = lock
         .as_deref()
-        .filter(|lock| lock.object().is_some() && lock.object() == targeted.object)
+        .filter(|lock| lock.object.is_some() && lock.object == targeted.object)
         .and_then(|lock| lock.point);
     let Some(target) = ui.vm.target.as_mut() else {
         *last = None;
@@ -1142,7 +1142,7 @@ pub(crate) fn project(
         .and_then(|body| reticle_on_screen(body, &cameras))
         .map(|reticle| ui::vm::TargetReticle {
             style,
-            pulse: lock_point.map_or(0.0, |_| crate::lock_on::swap_pulse(since_swap)),
+            pulse: lock_point.map_or(0.0, |_| crate::hud_api::lock_swap_pulse(since_swap)),
             locked: lock_point.is_some(),
             friendly: !target.hostile,
             ..reticle
@@ -1727,8 +1727,8 @@ pub(crate) struct ClassicSelection {
     memory: session::view_rig::SelectionMemory,
 }
 
-/// Schedules `drawn_targets`. It runs only while a view mod is mounted,
-/// because only the view mods read `DrawnTargets`.
+/// Schedules `drawn_targets`. It runs only while a view mod is mounted or
+/// the Classic mode is active, because only those consumers read `DrawnTargets`.
 fn add_drawn_targets(app: &mut App) {
     app.init_resource::<DrawnTargets>().add_systems(
         PostUpdate,
@@ -1738,17 +1738,22 @@ fn add_drawn_targets(app: &mut App) {
     );
 }
 
-/// Whether any view mod is mounted (`view_mods::ViewModRuntime`).
-fn view_mod_mounted(runtime: Option<Res<crate::view_mods::ViewModRuntime>>) -> bool {
+/// Whether any view mod is mounted (`view_mods::ViewModRuntime`) or an active
+/// mode provides KOTOR's HUD (`ModeCaps::KOTOR_HUD`).
+fn view_mod_mounted(
+    runtime: Option<Res<crate::view_mods::ViewModRuntime>>,
+    caps: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
+) -> bool {
     runtime.is_some_and(|runtime| !runtime.is_empty())
+        || caps.is_some_and(|caps| caps.has(sim::hooks::ModeCaps::KOTOR_HUD))
 }
 
-/// Finding 19 of the real-time regression review. The game measures the
-/// drawn models' reticle points only while a view mod is mounted to read
-/// them.
+/// The game measures the drawn models' reticle points only while a view mod is
+/// mounted or the Classic mode is active to read them.
 ///
-/// With no view mod mounted, a frame leaves `DrawnTargets` as it was. The
-/// measuring system would clear it on a frame with no presented snapshot.
+/// With neither active, a frame leaves `DrawnTargets` as it was. Once Classic
+/// mode turns on, the measuring system runs and clears stale offsets on a frame
+/// with no presented snapshot.
 #[cfg(feature = "probes")]
 pub fn drawn_targets_probes() -> sim::probe::Checks {
     let mut app = App::new();
@@ -1765,12 +1770,85 @@ pub fn drawn_targets_probes() -> sim::probe::Checks {
     };
     app.insert_resource(kept.clone());
     app.world_mut().run_schedule(PostUpdate);
-    let after = app.world().resource::<DrawnTargets>();
-    vec![(
-        "the reticle points are not measured while no view mod is mounted",
-        sim::probe::check(*after == kept, format!("after one frame {after:?}")),
-    )]
+    let after_idle = app.world().resource::<DrawnTargets>().clone();
+
+    let mut mode_ids = crate::combat_modes::CombatModeIds::default();
+    mode_ids.0.insert(0, "test.kotor.hud".to_string());
+    let spec = sim::hooks::SimModeSpec {
+        mod_index: 0,
+        caps: sim::hooks::ModeCaps::COMBAT_ACTION | sim::hooks::ModeCaps::KOTOR_HUD,
+        ground_nav: true,
+        switchable: true,
+    };
+    app.insert_resource(crate::combat_modes::ActiveModeCapabilities::of(
+        &[spec],
+        &[0],
+        &mode_ids,
+    ));
+    app.world_mut().run_schedule(PostUpdate);
+    let after_classic = app.world().resource::<DrawnTargets>().clone();
+    vec![
+        (
+            "the reticle points are not measured while no view mod or Classic mode is active",
+            sim::probe::check(
+                after_idle == kept,
+                format!("after one frame {after_idle:?}"),
+            ),
+        ),
+        (
+            "the reticle points are measured while the Classic mode is active",
+            sim::probe::check(
+                after_classic == DrawnTargets::default(),
+                format!("after Classic frame {after_classic:?}"),
+            ),
+        ),
+    ]
 }
+
+/// System set containing the target-view update system in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetViewUpdated;
+
+/// System set containing the target-view screen-projection system in `PostUpdate`.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TargetViewProjected;
+
+/// One non-combat engine action (Security or Lock Mine) forwarded to the
+/// Classic target menu for a bashable door or placeable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClassicTargetChoice {
+    pub icon: String,
+    pub label: Vec<u8>,
+    pub menu_idx: usize,
+}
+
+/// Per-frame target state published by `target_view` for the Classic HUD crate.
+#[derive(Clone, Debug, Default)]
+pub enum ClassicTargetKind {
+    /// No active standing actor or no selected target this frame.
+    #[default]
+    Inactive,
+    /// A target is selected, but it does not use the Classic 3-column menu.
+    Cleared,
+    /// A hostile creature is targeted while the Classic HUD is active.
+    HostileCreature {
+        me_id: sim::SimId,
+        target_id: u32,
+        sheet: Option<sim::combat::Sheet>,
+    },
+    /// A bashable door or attackable placeable is targeted while the Classic HUD is active.
+    BashableObject {
+        target_id: u32,
+        sheet: Option<sim::combat::Sheet>,
+        primary_label: Vec<u8>,
+        extra_cols: [Vec<ClassicTargetChoice>; 2],
+        hostile: bool,
+    },
+}
+
+/// Resource written by `target_view::target` and consumed by `game_rtwp_hud`.
+#[derive(Resource, Clone, Debug, Default)]
+pub struct ClassicTargetContext(pub ClassicTargetKind);
 
 pub struct TargetViewPlugin;
 
@@ -1781,21 +1859,23 @@ impl Plugin for TargetViewPlugin {
             .init_resource::<Acted>()
             .init_resource::<Pinned>()
             .init_resource::<LookTurn>()
-            .init_resource::<crate::kotor_hud_model::KotorHudModel>()
-            .init_resource::<ClassicSelection>();
+            .init_resource::<ClassicSelection>()
+            .init_resource::<ClassicTargetContext>();
         add_drawn_targets(app);
         app
             // Photo mode takes the wheel that cycles the targets.
             .add_systems(
                 PostUpdate,
                 target
+                    .in_set(TargetViewUpdated)
                     .run_if(crate::photo_mode::off)
                     .after(crate::play_view::Drawn),
             )
             .add_systems(
                 PostUpdate,
                 project
-                    .after(target)
+                    .in_set(TargetViewProjected)
+                    .after(TargetViewUpdated)
                     .after(bevy::transform::TransformSystems::Propagate)
                     .before(crate::ui_view::Floated),
             )
@@ -1826,8 +1906,8 @@ fn target(
     (mut wheel, actions, picking, power_wheel, pad_map): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
-        Option<Res<crate::pick_view::Picking>>,
-        Option<Res<crate::wheel_view::Wheel>>,
+        Option<Res<crate::hud_api::ActionPickState>>,
+        Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
@@ -1844,20 +1924,29 @@ fn target(
         Res<Pinned>,
         Res<crate::sim_host::PresentedDoors>,
         Res<LookTurn>,
-        Option<Res<crate::lock_on::LockOn>>,
+        Option<Res<crate::hud_api::ActionLockState>>,
         Option<Res<crate::first_person::Eyes>>,
     ),
-    (mut made, mut spread, mut shakes): (
+    (mut made, mut shakes): (
         Local<sim::walk::MadeWalls>,
-        Local<Option<f32>>,
         MessageWriter<crate::pad::Rumble>,
     ),
-    (mod_cursor, modes, active_rules, mut classic_target, mut hud_model, mut heard, mut selection): (
+    (
+        mod_cursor,
+        modes,
+        active_rules,
+        mut classic_target,
+        mut classic_ctx,
+        native_kotor_hud,
+        mut heard,
+        mut selection,
+    ): (
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::profile::ActiveRules>>,
         Option<ResMut<crate::combat_modes::ClassicTarget>>,
-        ResMut<crate::kotor_hud_model::KotorHudModel>,
+        ResMut<ClassicTargetContext>,
+        Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
     ),
@@ -1885,7 +1974,7 @@ fn target(
     // Locked on, the target is the enemy locked onto (`lock_on`), and the
     // step keys and the mouse wheel step from enemy to enemy there, not
     // through the target's interactions.
-    let locked = lock.as_deref().and_then(crate::lock_on::LockOn::object);
+    let locked = lock.as_deref().and_then(|lock| lock.object);
     // Swap to previous and next interaction (the comma and the period, the
     // D-pad's left and right by default) turn it as the mouse wheel does.
     let cycled = actions.as_ref().map_or(0, |actions| {
@@ -1901,7 +1990,7 @@ fn target(
         actions.held(crate::settings::Action::Orbit)
             || actions.held(crate::settings::Action::FreeLook)
     });
-    let taken = picking.is_some_and(|picking| picking.holding())
+    let taken = picking.is_some_and(|picking| picking.holding)
         || power_wheel.is_some_and(|power_wheel| power_wheel.open);
     let turned = if orbiting || taken || locked.is_some() || kotor_rig {
         0.0
@@ -1934,19 +2023,11 @@ fn target(
         && !crosshair_hidden;
     ui.vm.crosshair = looking.is_some() && !crosshair_hidden;
     ui.vm.dot_hidden = !reticle;
-    // With a blaster in hand the crosshair is its reticle, its spread eased
-    // (`reticle_view::ease`), and hidden with the dot.
-    let dt_ms = time.delta_secs() * 1000.0;
+    // With a blaster in hand the crosshair is its reticle, eased by
+    // `game_action_hud::reticle_view`, and hidden with the dot.
     ui.vm.reticle = looking
         .filter(|_| reticle)
-        .and(fire.as_ref().and_then(|fire| fire.reticle))
-        .map(|reticle| ui::vm::ReticleView {
-            cone: spread.map_or(reticle.cone, |was| {
-                crate::reticle_view::ease(was, reticle.cone, dt_ms)
-            }),
-            ..reticle
-        });
-    *spread = ui.vm.reticle.map(|reticle| reticle.cone);
+        .and(fire.as_ref().and_then(|fire| fire.reticle));
     ui.vm.melee_out = looking.is_some()
         && !crosshair_hidden
         && hands == crate::play_view::Hands::Melee
@@ -1975,7 +2056,7 @@ fn target(
     let (Some(presented), Some(swap), Some(look), Some((me, ps))) =
         (&presented, &swap, looking, me)
     else {
-        hud_model.target_active = false;
+        classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.hold = Hold::default();
         targeted.object = None;
         targeted.choices.clear();
@@ -2456,7 +2537,7 @@ fn target(
     });
     let (Some(index), Some((kind, name, hp, choices, hostile)), Some(to)) = (object, shown, at)
     else {
-        hud_model.target_active = false;
+        classic_ctx.0 = ClassicTargetKind::Inactive;
         targeted.choices.clear();
         targeted.stop();
         ui.vm.target = None;
@@ -2473,7 +2554,7 @@ fn target(
     // plays KOTOR's `Action_Menu_Use` (`gui_actuse`, `guisounds.2da` row
     // 6), as KOTOR's click in the world does. The default action is the
     // object's first choice: open a door or container, use a placeable,
-    // talk, or disarm a mine. The Classic mod's view module attacks a
+    // talk, or disarm a mine. The native Classic HUD attacks a
     // hostile creature.
     let default_action = view_cursor_active && default_action && object == Some(index);
     if default_action && let Some(heard) = heard.as_deref_mut() {
@@ -2551,9 +2632,9 @@ fn target(
         walled: made.of_snapshot(level, snapshot),
     };
     let book: &rules::RuleBook = active_rules.as_deref().map_or(&rules::DEFAULTS, |r| &r.0);
-    let specs = level.mods().map_or(&[][..], |mods| mods.sim_modes());
+    let specs = level.sim_mode_specs();
     let ground_nav =
-        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), specs).ground_nav();
+        sim::ActiveSimModes::new(snapshot.active_sim_modes.clone(), &specs).ground_nav();
     let (link_caps, eff_run_mps) =
         sim::target::body_link_caps(level, snapshot, me, ground_nav, book);
     let with_links = sim::walk::WithLinks::new(&walled, link_caps, ground_nav, eff_run_mps);
@@ -2675,7 +2756,7 @@ fn target(
         .map(|entity| entity.id);
     targeted.chest = candidate
         .filter(|_| targeted.creature.is_some())
-        .map(crate::lock_on::torso);
+        .map(crate::hud_api::lock_torso);
     targeted.menu_model =
         entity_of(index).and_then(|entity| menu_model(entity, instances.of_entity(entity), level));
     // The worn items' icons and names, by id.
@@ -2707,112 +2788,97 @@ fn target(
     let cycle = (choices.len() > 1 && !kotor_controls)
         .then(|| crate::pad::cycle_badges(actions.as_deref(), pad_map.as_deref()))
         .flatten();
+    let native_kotor_hud = native_kotor_hud.is_some();
     let bashable_object =
         kind != ObjectKind::Creature && (hostile || choices.contains(&Choice::Bash));
-    let actions = if kotor_hud && hostile && kind == ObjectKind::Creature {
+    let classic_cols = kotor_hud
+        && native_kotor_hud
+        && ((hostile && kind == ObjectKind::Creature) || bashable_object);
+    if kotor_hud && native_kotor_hud && hostile && kind == ObjectKind::Creature {
         let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
         let sheet = sheet_of(snapshot, level, me);
-        let built = hud_model.rebuild_target_cols(
-            ui.assets.as_mut(),
-            snapshot,
-            level,
-            me,
-            sheet,
+        classic_ctx.0 = ClassicTargetKind::HostileCreature {
+            me_id: me.id,
             target_id,
-        );
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        built
-    } else if kotor_hud && bashable_object {
-        let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
-        let sheet = sheet_of(snapshot, level, me);
-        let (primary_label, extra_cols) = {
-            let assets = ui.assets.as_ref();
-            let say = |strref: u32| {
-                assets
-                    .and_then(|assets| assets.text(Source::Campaign, strref))
-                    .unwrap_or(Vec::new())
-            };
-            let party = Fill::party(snapshot);
-            let item_name = |strref: u32| said(&say(strref), party);
-            let spike_name = spike.as_ref().and_then(|(_, template)| {
-                let name = snapshot.goods.facts(catalog?, template)?.name;
-                (name != u32::MAX).then(|| item_name(name))
-            });
-            let primary_label = if hostile {
-                let text = say(375);
-                if text.is_empty() {
-                    b"Attack".to_vec()
-                } else {
-                    text
-                }
-            } else {
-                let text = say(lines::BASH);
-                if text.is_empty() {
-                    b"Bash".to_vec()
-                } else {
-                    text
-                }
-            };
-            let mut unlock_col = Vec::new();
-            let mut mine_col = Vec::new();
-            for (menu_idx, &at) in menu.iter().enumerate() {
-                let choice = choices[at];
-                match choice {
-                    Choice::Unlock { spike: has_spike } => {
-                        let mut label = say(lines::SECURITY);
-                        if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
-                            label.extend_from_slice(b": ");
-                            label.extend_from_slice(spike);
-                        }
-                        unlock_col.push(crate::kotor_hud_model::HudTargetEntry {
-                            icon: icon(choice, kind).into(),
-                            label,
-                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
-                            count: None,
-                        });
-                    }
-                    Choice::Mine { kit } => {
-                        let label = match kit {
-                            None => say(lines::SET_MINE),
-                            Some(kit) => {
-                                kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
-                            }
-                        };
-                        mine_col.push(crate::kotor_hud_model::HudTargetEntry {
-                            icon: look(choice).map_or_else(
-                                || icon(choice, kind).into(),
-                                |(_, icon, _)| icon.clone(),
-                            ),
-                            label,
-                            action: crate::kotor_hud_model::HudTargetAction::EngineChoice(menu_idx),
-                            count: None,
-                        });
-                    }
-                    _ => {}
-                }
-            }
-            (primary_label, [unlock_col, mine_col])
+            sheet,
         };
-        let built = hud_model.rebuild_object_target_cols(
-            ui.assets.as_mut(),
-            sheet,
+    } else if kotor_hud && native_kotor_hud && bashable_object {
+        let target_id = entity_of(index).map_or(mod_abi::NO_ID, |e| e.id.0);
+        let sheet = sheet_of(snapshot, level, me);
+        let assets = ui.assets.as_ref();
+        let say = |strref: u32| {
+            assets
+                .and_then(|assets| assets.text(Source::Campaign, strref))
+                .unwrap_or(Vec::new())
+        };
+        let party = Fill::party(snapshot);
+        let item_name = |strref: u32| said(&say(strref), party);
+        let spike_name = spike.as_ref().and_then(|(_, template)| {
+            let name = snapshot.goods.facts(catalog?, template)?.name;
+            (name != u32::MAX).then(|| item_name(name))
+        });
+        let primary_label = if hostile {
+            let text = say(375);
+            if text.is_empty() {
+                b"Attack".to_vec()
+            } else {
+                text
+            }
+        } else {
+            let text = say(lines::BASH);
+            if text.is_empty() {
+                b"Bash".to_vec()
+            } else {
+                text
+            }
+        };
+        let mut unlock_col = Vec::new();
+        let mut mine_col = Vec::new();
+        for (menu_idx, &at) in menu.iter().enumerate() {
+            let choice = choices[at];
+            match choice {
+                Choice::Unlock { spike: has_spike } => {
+                    let mut label = say(lines::SECURITY);
+                    if let (Some(_), Some(spike)) = (has_spike, &spike_name) {
+                        label.extend_from_slice(b": ");
+                        label.extend_from_slice(spike);
+                    }
+                    unlock_col.push(ClassicTargetChoice {
+                        icon: icon(choice, kind).into(),
+                        label,
+                        menu_idx,
+                    });
+                }
+                Choice::Mine { kit } => {
+                    let label = match kit {
+                        None => say(lines::SET_MINE),
+                        Some(kit) => {
+                            kit_label(&kits, kit, look(choice), &item_name, &say(lines::LOCK))
+                        }
+                    };
+                    mine_col.push(ClassicTargetChoice {
+                        icon: look(choice)
+                            .map_or_else(|| icon(choice, kind).into(), |(_, icon, _)| icon.clone()),
+                        label,
+                        menu_idx,
+                    });
+                }
+                _ => {}
+            }
+        }
+        classic_ctx.0 = ClassicTargetKind::BashableObject {
             target_id,
+            sheet,
             primary_label,
-            extra_cols,
+            extra_cols: [unlock_col, mine_col],
             hostile,
-        );
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
-        built
+        };
     } else {
-        hud_model.target_active = false;
-        hud_model.target_entity = mod_abi::NO_ID;
-        if let Some(hud_mod) = ui.vm.bus.hud_mod() {
-            hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
-        }
+        classic_ctx.0 = ClassicTargetKind::Cleared;
+    }
+    let actions = if classic_cols {
+        Vec::new()
+    } else {
         let assets = ui.assets.as_ref();
         let say = |strref: u32| {
             assets
@@ -2870,19 +2936,16 @@ fn target(
         actions,
         // The column of the chosen choice. A choice that no column lists,
         // such as the default action, leaves every column unhighlighted.
-        selected: match hud_model.target_active {
-            true => hud_model.selected_target_col,
-            false => (menu.iter())
-                .position(|&at| at == targeted.selected)
-                .unwrap_or(usize::MAX),
-        },
+        selected: (menu.iter())
+            .position(|&at| at == targeted.selected)
+            .unwrap_or(usize::MAX),
         busy: targeted.walk.is_some() || targeted.reviving.is_some(),
         progress,
         point: None,
         reticle: None,
         arrow: None,
         cycle,
-        classic_columns: hud_model.target_active,
+        classic_columns: false,
     });
     targeted.choices = choices;
     let distance = ((to[0] - feet[0]).powi(2) + (to[1] - feet[1]).powi(2)).sqrt();

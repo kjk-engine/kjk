@@ -18,6 +18,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn studio_package_naming_and_nexus_isolation() {
+    approved_tests::init_stage_plugins();
     let cases = [
         ("v0.21.0", "macos", "aarch64"),
         ("v0.21.0", "windows", "x86_64"),
@@ -46,6 +47,7 @@ fn studio_package_naming_and_nexus_isolation() {
 
 #[test]
 fn studio_package_extras_readme_and_icon_mit_notice() {
+    approved_tests::init_stage_plugins();
     let root = xtask::repo_root();
     let stage = temp_dir("extras");
     xtask::dist::stage_studio_extras(&root, &stage).expect("stage studio extras");
@@ -119,6 +121,7 @@ fn studio_package_extras_readme_and_icon_mit_notice() {
 
 #[test]
 fn studio_notice_appends_line_md_with_existing_mit_and_crlf() {
+    approved_tests::init_stage_plugins();
     let root = temp_dir("notice-crlf");
     std::fs::write(
         root.join("NOTICE"),
@@ -181,6 +184,7 @@ fn assert_clears_packages_after_upload(job_name: &str, section: &str) {
 
 #[test]
 fn release_and_nexus_workflows_enforce_studio_packaging_invariants() {
+    approved_tests::init_stage_plugins();
     let root = xtask::repo_root();
     let release_yml =
         std::fs::read_to_string(root.join(".github/workflows/release.yml")).expect("release.yml");

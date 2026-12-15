@@ -41,7 +41,9 @@ impl Plugin for PartyCallsPlugin {
             Update,
             (
                 show.before(crate::ui_view::Stepped),
-                (keys, send).chain().after(crate::ui_view::Stepped),
+                (keys, send)
+                    .chain()
+                    .after(crate::ui_view::HudEventsDispatched),
             ),
         );
     }

@@ -345,7 +345,7 @@ pub(super) fn seat_actions(
                 .map(|()| notices.extend(told(state, bench, player, script::workbench::MADE))),
             Action::UseItem { who, item, target } => {
                 // While `items.combat` is replaced, non-plot combat consumables
-                // were routed to the Classic combat mod in `Stage::ModCombat`.
+                // were routed to the active `items.combat` mode in `Stage::ModCombat`.
                 if items_combat_replaced
                     && state
                         .items
@@ -652,6 +652,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             owner: object,
             pc: player,
             asker: user,
+            partner: ObjectId::INVALID,
             dialog,
             bark: false,
             cue: None,
@@ -693,6 +694,7 @@ pub(super) fn talk_to(view: &View, state: &mut State, object: ObjectId, user: Ob
             owner: object,
             pc: player,
             asker: user,
+            partner: ObjectId::INVALID,
             dialog: dialog.to_string(),
             bark: false,
             cue: None,

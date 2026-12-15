@@ -129,6 +129,9 @@ dlss = ["dep:bevy_internal", "dep:bevy_render", "dep:dlss_wgpu"]
 # AMD FSR 3.1 upscaling as an anti-aliasing choice (`temporal`), on every
 # system and every graphics card that has the storage textures it needs.
 fsr = ["dep:sp-fidelity", "dep:sp-fidelity-wgpu"]
+# Headless playthrough minigame driver (`minigame_bot`), enabled by
+# `launcher`'s default `checks` feature without pulling in layer probes.
+checks = []
 # Shaders read from this crate's source folder while kjk runs, instead of
 # built into the program, so that a change to a shader rebuilds nothing
 # (docs/BUILD.md). For look-dev builds alone, never a default: a copied
@@ -138,10 +141,11 @@ disk-shaders = []
 # views' checks) that `launcher`'s verbs and the approved tests run; off,
 # the game alone. `launcher`'s own `probes` turns it on. It also turns on
 # the probes of the layers that only the approved tests run (`audio`,
-# `bink` through `movie`, `loose`, `vfs`). The tests' build of the game then
-# has the same features as `kjk`'s, and `cargo test -p approved_tests -p
-# launcher` reuses `kjk`'s build instead of compiling the game again.
+# `bink` through `movie`, `loose`, `vfs`). The tests' build of the game with
+# `--features rig` then has the same features as `cargo kjk-probes`, and
+# reuses its build instead of compiling the game again.
 probes = [
+    "checks",
     "audio/probes",
     "collision/probes",
     "collision_odyssey/probes",

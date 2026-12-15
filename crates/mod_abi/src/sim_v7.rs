@@ -227,6 +227,41 @@ pub mod sim_cmd {
     pub const LAY_MINE: u16 = 18;
 }
 
+/// Wire tag, flags, length, and codec for the fixed 14-byte `use_consumable`
+/// `Action::Mod` payload shared by `items.combat` mods and `combat_rtwp_types`.
+pub mod use_consumable_action {
+    /// Fixed input tag (`14`) carrying exact `item_id` and `actor`.
+    pub const TAG: u16 = 14;
+    /// Byte length of the fixed `use_consumable` payload.
+    pub const LEN: usize = 14;
+    /// Flag bit marking a combat consumable used from the inventory screen.
+    pub const FREE: u8 = 1 << 0;
+
+    /// Encodes `(kind, flags, target, item_id, actor)` into the 14-byte wire payload.
+    #[inline]
+    pub const fn encode(kind: u8, flags: u8, target: u32, item_id: u32, actor: u32) -> [u8; LEN] {
+        let t = target.to_le_bytes();
+        let i = item_id.to_le_bytes();
+        let a = actor.to_le_bytes();
+        [
+            kind, flags, t[0], t[1], t[2], t[3], i[0], i[1], i[2], i[3], a[0], a[1], a[2], a[3],
+        ]
+    }
+
+    /// Decodes a 14-byte `use_consumable` wire payload into
+    /// `(kind, flags, target, item_id, actor)`.
+    #[inline]
+    pub fn decode(payload: &[u8]) -> Option<(u8, u8, u32, u32, u32)> {
+        if payload.len() != LEN {
+            return None;
+        }
+        let target = u32::from_le_bytes([payload[2], payload[3], payload[4], payload[5]]);
+        let item_id = u32::from_le_bytes([payload[6], payload[7], payload[8], payload[9]]);
+        let actor = u32::from_le_bytes([payload[10], payload[11], payload[12], payload[13]]);
+        Some((payload[0], payload[1], target, item_id, actor))
+    }
+}
+
 /// Flags for [`SimCmdDealCombatBlow::flags`].
 pub mod blow_flags {
     pub const WEAPON_LIKE: u16 = 1 << 0;

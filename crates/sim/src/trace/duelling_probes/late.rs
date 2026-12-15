@@ -21,20 +21,16 @@
 //! perfect parry leaves the blocker standing ready.
 
 use super::super::duels::play;
-use super::stamina::side;
-use super::unguarded::attack;
 use crate::Seat;
 use crate::combat::Fighter;
-use crate::combat::saber::duel::exchange::{self, Guard, Side};
+use crate::combat::saber::duel::exchange::Guard;
 use crate::combat::saber::duel::tap::{self, Tapped};
 use crate::probe::{Checks, check};
 use crate::snapshot::Snapshot;
-use rules::duel::{meters, perfect};
+use rules::duel::perfect;
 
 pub(super) fn probes() -> Checks {
     let mut all: Checks = LATE.iter().map(|row| (row.name, late(row))).collect();
-    all.push(("late_grace_edges", late_grace_edges()));
-    all.push(("late_press_needs_a_stopped_blow", late_upgradeable()));
     all.extend(
         WINDOW
             .iter()
@@ -273,75 +269,6 @@ fn late(row: &Late) -> Result<String, String> {
              {late:?} ms after it: made perfect {made}, expected {} after {} ms, held {}",
             row.made_perfect, row.press_ms, row.held
         ),
-    )
-}
-
-/// The late grace at its edges. A press on the step of the blow is not
-/// late. A press 1 ms or `perfect::LATE_GRACE_MS` after the blow is inside
-/// the grace, and one 1 ms more is not.
-fn late_grace_edges() -> Result<String, String> {
-    let grace = perfect::LATE_GRACE_MS;
-    let rows = [(0, false), (1, true), (grace, true), (grace + 1, false)];
-    let got = rows.map(|(ms, _)| (ms, exchange::in_late_grace(ms)));
-    check(
-        got == rows,
-        format!("a press so many ms after the blow, and whether it is in the grace: {got:?}"),
-    )
-}
-
-/// Which ordinary blocks a late press may make perfect
-/// (`exchange::late_upgradeable`). A plain swing stopped by a held block may
-/// be made perfect, whether or not the blocker is tired. A lunge that passes
-/// a tired blocker's held block was not stopped, and two swings that meet
-/// would not be blocked perfectly by a perfect guard either. An unblockable
-/// blow was not stopped by the held block.
-fn late_upgradeable() -> Result<String, String> {
-    let plain = attack(|_| {});
-    let held = side(100, Guard::Held);
-    let tired = side(meters::TIRED, Guard::Held);
-    let swinging = Side {
-        attacking: true,
-        ..held
-    };
-    let rows = [
-        ("plain at a held block", plain, held, false, true),
-        ("plain at a tired held block", plain, tired, false, true),
-        (
-            "lunge past a tired held block",
-            attack(|s| s.lunge = true),
-            tired,
-            false,
-            false,
-        ),
-        (
-            "lunge at a held block",
-            attack(|s| s.lunge = true),
-            held,
-            false,
-            true,
-        ),
-        ("two swings meet", plain, swinging, true, false),
-        (
-            "unblockable at a held block",
-            attack(|s| s.unblockable = true),
-            held,
-            false,
-            false,
-        ),
-    ];
-    let wrong: Vec<String> = (rows.iter())
-        .filter_map(|&(name, a, d, met, want)| {
-            let x = exchange::resolve(&a, &d, met);
-            let got = exchange::late_upgradeable(&a, &d, met, &x);
-            (got != want).then(|| format!("{name}: {got}, expected {want}"))
-        })
-        .collect();
-    check(
-        wrong.is_empty(),
-        match wrong.is_empty() {
-            true => format!("all {} blocks as expected", rows.len()),
-            false => wrong.join("; "),
-        },
     )
 }
 

@@ -1,0 +1,2 @@
+[formats]
+replay = "optional trailing `CMB1` section naming the built-in combat modes `(id, version)` registered on the level that made the recording."

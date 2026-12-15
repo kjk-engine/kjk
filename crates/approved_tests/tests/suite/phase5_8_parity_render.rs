@@ -29,6 +29,7 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 /// the view's code is in the game's library.
 #[test]
 fn camera_cut_rooms() {
+    approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("camera_cut_rooms skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]

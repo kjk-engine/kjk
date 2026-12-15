@@ -100,6 +100,10 @@ pub(crate) struct PlayArgs {
     /// Academy's) or `advanced` (kjk's Advanced rules; docs/SABER-RULES.md)
     #[arg(long, value_parser = parse_saber_rules)]
     saber_rules: Option<sim::combat::saber::SaberRules>,
+    /// The combat mode this run starts in, over the setting: `classic`, `ja`,
+    /// `advanced`, or a registered combat mode id
+    #[arg(long)]
+    combat_mode: Option<String>,
 }
 
 /// Where a run starts, and the state it starts in, set by hand. `kjk play`
@@ -234,17 +238,29 @@ const MADE_CLASSES: [&str; 6] = [
 /// starts as.
 const CLASSIC_SOLDIER: u8 = 0;
 
-/// Whether a run of `profile` starts in the Classic combat mode. The
-/// profile must have a switchable mode that provides KOTOR's HUD
-/// (`ui.kotor_hud`), and the Combat Mode option must choose that mode when
-/// the session starts (`classic_chosen`).
+/// Whether a run of `profile` starts in the Classic combat mode. A
+/// non-switchable built-in mode providing KOTOR's HUD (`ui.kotor_hud`) always
+/// starts in Classic mode; otherwise a switchable mode providing KOTOR's HUD
+/// must be present and chosen by the Combat Mode option (`classic_chosen`).
 fn classic_at_start(profile: Option<&kjk_game::profile::LoadedProfile>) -> bool {
-    let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of(profile) else {
+    let modes = crate::builtin_combat_modes();
+    if modes.entries().iter().any(|entry| {
+        let desc = entry.description();
+        !desc.switchable && desc.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD)
+    }) {
+        return true;
+    }
+    let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(profile, &modes)
+    else {
         return false;
     };
     classic_chosen(
         kjk_game::settings::Settings::load().values_shown(),
-        kjk_game::combat_modes::combat_options_view(profile, kjk_game::combat_modes::ja_missing()),
+        kjk_game::combat_modes::combat_options_view_with_modes(
+            profile,
+            &modes,
+            kjk_game::combat_modes::ja_missing(),
+        ),
         &mode,
     )
 }
@@ -341,6 +357,7 @@ pub(crate) fn run(
         seat,
         aim,
         saber_rules,
+        combat_mode,
     } = args;
     let profile = match crate::cli_profile::load_flag(profile_flag) {
         Ok(loaded) => loaded,
@@ -367,6 +384,56 @@ pub(crate) fn run(
     let stage = stage.unwrap_or_else(|| "course".to_string());
     if let Some(rules) = saber_rules {
         kjk_game::settings::hold_saber_rules(rules);
+    }
+    if let Some(requested) = combat_mode {
+        let modes = crate::builtin_combat_modes();
+        let resolved = if requested.eq_ignore_ascii_case("classic") {
+            let Some(mode) = kjk_game::combat_modes::CombatModeIds::hud_mode_of_with_modes(
+                profile.as_deref(),
+                &modes,
+            ) else {
+                eprintln!(
+                    "--combat-mode classic: this build has no built-in Classic combat mode and no profile mode provides it"
+                );
+                return ExitCode::from(2);
+            };
+            mode
+        } else if requested.eq_ignore_ascii_case("ja") {
+            #[cfg(not(feature = "combat-action"))]
+            {
+                eprintln!(
+                    "--combat-mode ja: this build was compiled without real-time combat (`combat-action`)"
+                );
+                return ExitCode::from(2);
+            }
+            #[cfg(feature = "combat-action")]
+            {
+                if saber_rules.is_none() {
+                    kjk_game::settings::hold_saber_rules(sim::combat::saber::SaberRules::Ja);
+                }
+                "ja".to_string()
+            }
+        } else if requested.eq_ignore_ascii_case("advanced") {
+            #[cfg(not(feature = "combat-action"))]
+            {
+                eprintln!(
+                    "--combat-mode advanced: this build was compiled without real-time combat (`combat-action`)"
+                );
+                return ExitCode::from(2);
+            }
+            #[cfg(feature = "combat-action")]
+            {
+                if saber_rules.is_none() {
+                    kjk_game::settings::hold_saber_rules(
+                        sim::combat::saber::SaberRules::DuelAdvanced,
+                    );
+                }
+                "advanced".to_string()
+            }
+        } else {
+            requested
+        };
+        kjk_game::settings::hold_combat_mode(resolved);
     }
     if walk {
         kjk_game::walk::hold();
@@ -498,6 +565,7 @@ pub(crate) fn run(
             .or(kit.then_some(persona::Made::Kit)),
         profile,
         bake,
+        combat_modes: crate::builtin_combat_modes(),
     };
     runtime::open_screens(installs::game_of_module_for(
         &discover(),

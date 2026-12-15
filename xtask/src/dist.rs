@@ -369,16 +369,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,editor_tools,fsr,relay",
+            "wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay",
         ]
     } else if dlss {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,dlss,fsr,relay",
+            "wasm-mods,combat-action,combat-rtwp,dlss,fsr,relay",
         ]
     } else {
-        &["--no-default-features", "--features", "wasm-mods,fsr,relay"]
+        &[
+            "--no-default-features",
+            "--features",
+            "wasm-mods,combat-action,combat-rtwp,fsr,relay",
+        ]
     };
     // Each program of the package and the features it is built (and its
     // licences read) with: kjk and the save editor in the player's package,

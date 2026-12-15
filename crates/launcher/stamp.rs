@@ -1,15 +1,38 @@
-//! The commit stamp that the programs' build scripts write. `KJK_GIT_SHA` is
-//! the commit, with `-dirty` when the working tree had changes at build time.
-//! `KJK_VERSION` is the release. `launcher/build.rs`, `studio/build.rs` and
-//! `save_editor/build.rs` read this file by path.
-//!
-//! Only the programs are stamped. Their `main` hands the stamp to the game
-//! (`game::stamp`), so a commit rebuilds the programs' small crates and never
-//! the game's.
+//! The commit stamp that the build scripts of kjk, kjk Studio and the save
+//! editor write into their program. `KJK_GIT_SHA` is the commit. It ends in
+//! `-dirty` when what the program is built from had changes at build time.
+//! `KJK_VERSION` is the release. `studio/build.rs` and `save_editor/build.rs`
+//! read this file by path.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// Files outside the crates' folders that a crate builds in, through
+/// `include_str!`, `include_bytes!` or its build script, by the crate's
+/// package name and their path from the workspace's root. A program built
+/// from the crate is stamped `-dirty` when one of them has changes. A crate
+/// that builds in a new file from outside its folder adds a row here.
+const BUILT_IN: &[(&str, &str)] = &[
+    ("collision_odyssey", "data/clip"),
+    ("game", "data/duel_stances.toml"),
+    ("game", "data/lights"),
+    ("launcher", "data/lights"),
+    ("launcher", "tools/light-kinds/canon"),
+    ("loose_wear", "data/loose"),
+    ("record", "data/trust_ring.toml"),
+    ("rules", "data/rules"),
+    ("session", "data/encounters"),
+    ("session", "data/levels_k1.txt"),
+    ("session", "data/links"),
+    ("sim", "bumps"),
+    ("sim", "data/ai_generic_scripts.txt"),
+    ("sim", "data/ai_kept_scripts.txt"),
+    ("sim_world", "data/duel_bosses.txt"),
+    ("sim_world", "data/duel_skilled.txt"),
+    ("studio", "data/lights"),
+    ("ui", "data/ui"),
+];
 
 fn git(args: &[&str]) -> Option<String> {
     Command::new("git")
@@ -23,28 +46,34 @@ fn git(args: &[&str]) -> Option<String> {
 /// Stamps `KJK_GIT_SHA` and `KJK_VERSION` into `package`, the crate whose
 /// build script calls it. The script runs again when the commit moves (HEAD,
 /// its branch, wherever git keeps them: in a worktree `.git` is a file and
-/// they live elsewhere), or when the folder of any crate the package is built
-/// from changes, so `-dirty` holds for what is built.
+/// they live elsewhere), or when anything `package` is built from changes
+/// (`sources`). The `-dirty` check looks at those same paths, so a revert
+/// that makes them clean again also clears the mark. With `disk-shaders`,
+/// both leave out the game's shaders. `left_out` names crates the program's
+/// features leave out of the build: the walk never enters them.
 ///
 /// Only paths that exist are watched: cargo reruns a script on every build
 /// while a watched path is missing. The index is not watched, because every
 /// `git add` and `git status` touches it.
-pub fn git_sha(package: &str) {
+pub fn git_sha(package: &str, left_out: &[&str]) {
+    let sources = sources(package, left_out);
     let sha = git(&["rev-parse", "HEAD"]).unwrap_or_else(|| "unknown".to_string());
-    // With `disk-shaders` the game's shaders are not part of the build, so
-    // the mark leaves out changes to them, as the watched files below do.
-    // `git diff HEAD --name-only -z` names each changed tracked file from the
-    // repository's root, with no status letters and no quotes.
-    let dirty = if std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some() {
-        git(&["diff", "HEAD", "--name-only", "-z"]).is_some_and(|out| {
-            out.split('\0').filter(|path| !path.is_empty()).any(|path| {
-                !(path.starts_with("crates/game/src/")
-                    && (path.ends_with(".wesl") || path.ends_with(".wgsl")))
-            })
-        })
-    } else {
-        git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|out| !out.is_empty())
-    };
+    let mut status = vec!["status", "--porcelain", "--untracked-files=no", "--"];
+    status.extend(sources.iter().filter_map(|source| source.to_str()));
+    // With `disk-shaders` the game's shaders are not part of the build. The
+    // check leaves them out with git's own exclusions, as `watched` leaves
+    // them out file by file: one path for each of the game's files would
+    // make the command too long for Windows.
+    let game = Path::new("../../crates/game");
+    let disk_shaders = std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some()
+        && sources.iter().any(|source| source == game);
+    if disk_shaders {
+        status.extend([
+            ":(exclude,glob)../../crates/game/**/*.wesl",
+            ":(exclude,glob)../../crates/game/**/*.wgsl",
+        ]);
+    }
+    let dirty = git(&status).is_some_and(|out| !out.is_empty());
     println!(
         "cargo:rustc-env=KJK_GIT_SHA={sha}{}",
         if dirty { "-dirty" } else { "" }
@@ -55,7 +84,15 @@ pub fn git_sha(package: &str) {
     let version = git(&["describe", "--tags", "--match", "v*", "--abbrev=0"])
         .unwrap_or_else(|| "dev".to_string());
     println!("cargo:rustc-env=KJK_VERSION={version}");
-    for source in sources(package) {
+    let mut watched = Vec::new();
+    for source in sources {
+        if disk_shaders && source == game {
+            files_but_shaders(game, &mut watched);
+        } else {
+            watched.push(source);
+        }
+    }
+    for source in &watched {
         println!("cargo:rerun-if-changed={}", source.display());
     }
     // Not all of `refs/heads`: every worktree shares it, so another
@@ -83,28 +120,36 @@ pub fn git_sha(package: &str) {
 /// What `package` is built from: the folders of the workspace's crates it
 /// reaches through `Cargo.lock` (itself, the crates it depends on, and the
 /// crates of others carried in `third_party/`, which it may reach through a
-/// registry crate such as Bevy), with the lock file and the workspace's
-/// manifest. With `disk-shaders`, the game's files are watched one by one,
-/// all but its shaders. A change anywhere else, such as another program or
-/// the tests, does not run the script again. Files outside the crates'
-/// folders that a crate builds in (such as `data/rules/` and `data/lights/`)
-/// are not watched either, so an edit there alone leaves the stamp as it
-/// was.
-fn sources(package: &str) -> Vec<PathBuf> {
+/// registry crate such as Bevy), the files those crates build in from
+/// outside their folders (`BUILT_IN`), and the files every program is built
+/// with: the lock file, the workspace's manifest, the toolchain, cargo's
+/// settings and this file. A change anywhere else, such as another program or
+/// the tests, does not run the script again and does not make the stamp
+/// `-dirty`. Without a lock file to walk, every crate is watched.
+fn sources(package: &str, left_out: &[&str]) -> Vec<PathBuf> {
     let root = Path::new("../..");
-    let mut sources: Vec<PathBuf> = [root.join("Cargo.lock"), root.join("Cargo.toml")]
-        .into_iter()
-        .filter(|path| path.exists())
-        .collect();
+    let mut sources: Vec<PathBuf> = [
+        "Cargo.lock",
+        "Cargo.toml",
+        "rust-toolchain.toml",
+        ".cargo/config.toml",
+        "crates/launcher/stamp.rs",
+    ]
+    .iter()
+    .map(|path| root.join(path))
+    .collect();
     let Ok(lock) = std::fs::read_to_string(root.join("Cargo.lock")) else {
+        println!("cargo:warning=the stamp found no Cargo.lock, so it watches every crate");
+        sources.extend([root.join("crates"), root.join("third_party")]);
+        sources.extend(BUILT_IN.iter().map(|(_, path)| root.join(path)));
+        sources.retain(|path| path.exists());
         return sources;
     };
     let packages = packages(&lock);
-    let disk_shaders = std::env::var_os("CARGO_FEATURE_DISK_SHADERS").is_some();
     let mut seen = BTreeSet::new();
     let mut next = vec![package];
     while let Some(name) = next.pop() {
-        if !seen.insert(name) {
+        if left_out.contains(&name) || !seen.insert(name) {
             continue;
         }
         for (_, dependencies) in packages.get(name).into_iter().flatten() {
@@ -123,15 +168,21 @@ fn sources(package: &str) -> Vec<PathBuf> {
             .map(|parent| root.join(parent).join(name))
             .find(|folder| folder.join("Cargo.toml").is_file());
         match folder {
-            Some(folder) if name == "game" && disk_shaders => {
-                files_but_shaders(&folder, &mut sources);
-            }
             Some(folder) => sources.push(folder),
             None => println!(
                 "cargo:warning=the stamp does not watch `{name}`: no folder of that name in crates/, third_party/ or the root"
             ),
         }
+        sources.extend(
+            BUILT_IN
+                .iter()
+                .filter(|(builder, _)| *builder == name)
+                .map(|(_, path)| root.join(path)),
+        );
     }
+    sources.sort();
+    sources.dedup();
+    sources.retain(|path| path.exists());
     sources
 }
 
@@ -159,8 +210,9 @@ fn files_but_shaders(folder: &Path, files: &mut Vec<PathBuf>) {
 /// (no `source` line: the workspace's own crates and the patched ones in
 /// `third_party/`) and names what it depends on. A dependency reads
 /// `"name"`, or `"name version"` when the lock holds two packages of that
-/// name. The walk follows every version of a name, so it may watch more
-/// folders than it needs to, never fewer.
+/// name. The walk follows every version of a name, and the lock lists
+/// optional, build and dev dependencies alike, so the walk may watch more
+/// folders than the program needs, never fewer.
 fn packages(lock: &str) -> HashMap<&str, Vec<(bool, Vec<String>)>> {
     let mut packages: HashMap<&str, Vec<(bool, Vec<String>)>> = HashMap::new();
     for block in lock.split("[[package]]").skip(1) {

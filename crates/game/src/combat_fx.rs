@@ -1364,7 +1364,7 @@ fn bolt_model(
 
 /// Where `who`'s gun in `hand` (`Guns`) as drawn lets its shots out
 /// (units), if it holds one with a muzzle.
-pub(crate) fn gun_muzzle(
+pub fn gun_muzzle(
     guns: &Guns,
     places: &Query<&GlobalTransform>,
     (who, hand): (SimId, u8),

@@ -1,6 +1,13 @@
 //! The named stages of the sim's tick (`docs/SIM.md`, section "Stages").
 
-use sim::{Phase, Stage, scheduled_systems, stage_order};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use sim::{Phase, Stage, StagePlugin, scheduled_systems_with, stage_order_with};
+
+fn action_only_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
+    Arc::from([Arc::new(combat_action::CombatActionPlugin) as Arc<dyn StagePlugin>])
+}
 
 /// One pinned stage: its ID, its phase, the system's name as `bevy_ecs`
 /// reports it, and whether the system runs only on the authority.
@@ -149,6 +156,16 @@ const COMBAT_ACTION: [&str; 7] = [
     "combat.bolts",
 ];
 
+/// The five combat stages grouped under a single `modes::combat_action_live`
+/// parent set.
+const ACTION_COMBAT_BLOCK: [&str; 5] = [
+    "combat.fire",
+    "combat.sabers",
+    "combat.strikes",
+    "combat.grapples",
+    "combat.bolts",
+];
+
 /// The stages after which `bevy_ecs` applies queued commands, in tick order.
 /// A change to the systems' order or parameters can move these points, and
 /// a moved point can change what the sim computes.
@@ -160,17 +177,41 @@ const SYNCS_AFTER: [&str; 5] = [
     "story.apply",
 ];
 
-/// The stages of the built tick schedule run in the order of `Stage::ALL`.
+/// The stages of the built tick schedule run in the order of `Stage::ALL`,
+/// both with built-in plugins and without real-time combat plugins.
 #[test]
 fn stage_order_matches_table() {
-    assert_eq!(stage_order(), Stage::ALL.to_vec());
+    approved_tests::init_stage_plugins();
+    assert_eq!(
+        stage_order_with(&action_only_plugins()),
+        Stage::ALL.to_vec()
+    );
     assert!(Stage::ALL.is_sorted(), "Stage's order is the tick's order");
+
+    let classic_plugin: Arc<[Arc<dyn StagePlugin>]> =
+        Arc::from([Arc::new(combat_rtwp::ClassicCombatPlugin) as Arc<dyn StagePlugin>]);
+    for classic_only in [stage_order_with(&[]), stage_order_with(&classic_plugin)] {
+        assert!(
+            classic_only.is_sorted(),
+            "Classic-only schedule preserves Stage::ALL order"
+        );
+        assert!(
+            classic_only.contains(&Stage::CombatFire) && classic_only.contains(&Stage::CombatBolts),
+            "Classic-only schedule keeps cutscene fire and bolt fallback stages"
+        );
+        assert!(
+            !classic_only.contains(&Stage::PreStances)
+                && !classic_only.contains(&Stage::PreFeatStyles),
+            "Classic-only schedule omits real-time stance and feat-style stages"
+        );
+    }
 }
 
 /// Each stage's ID, phase and authority flag are the pinned ones, and each ID
 /// leads back to its stage.
 #[test]
 fn stages_are_pinned() {
+    approved_tests::init_stage_plugins();
     let table: Vec<Pin> = Stage::ALL
         .iter()
         .zip(PINNED)
@@ -193,14 +234,62 @@ fn stages_are_pinned() {
 /// where queued commands are applied are the pinned ones.
 #[test]
 fn built_schedule_matches_stages() {
-    let systems = scheduled_systems();
+    approved_tests::init_stage_plugins();
+    let systems = scheduled_systems_with(&action_only_plugins());
     assert_eq!(systems.len(), PINNED.len());
     let mut wrong = Vec::new();
+    let mut running_groups = BTreeSet::new();
+    let mut stepping_groups = BTreeSet::new();
+    let mut zero_dt_groups = BTreeSet::new();
+    let mut action_block_groups = BTreeSet::new();
+    let mut pre_action_groups = BTreeSet::new();
     for (at, (system, (id, _, name, _))) in systems.iter().zip(PINNED).enumerate() {
         let Some(&stage) = system.stages.first() else {
             wrong.push(format!("system {at} ({}) has no stage", system.name));
             continue;
         };
+        let expect_running = at > 0 && !ZERO_DT.contains(&id);
+        let expect_stepping = ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id);
+        let expect_zero_dt = ZERO_DT_ONLY.contains(&id);
+        let expect_combat_action = COMBAT_ACTION.contains(&id);
+        if expect_running {
+            match system.running_group {
+                Some(group) => {
+                    running_groups.insert(group);
+                }
+                None => wrong.push(format!("system {at} ({id}) is not in a running parent set")),
+            }
+        }
+        if expect_stepping {
+            match system.stepping_group {
+                Some(group) => {
+                    stepping_groups.insert(group);
+                }
+                None => wrong.push(format!("system {at} ({id}) is not in a stepping set")),
+            }
+        }
+        if expect_zero_dt {
+            match system.zero_dt_group {
+                Some(group) => {
+                    zero_dt_groups.insert(group);
+                }
+                None => wrong.push(format!("system {at} ({id}) is not in a zero_dt set")),
+            }
+        }
+        if expect_combat_action {
+            match system.combat_action_group {
+                Some(group) => {
+                    if ACTION_COMBAT_BLOCK.contains(&id) {
+                        action_block_groups.insert(group);
+                    } else {
+                        pre_action_groups.insert(group);
+                    }
+                }
+                None => wrong.push(format!(
+                    "system {at} ({id}) is not in a combat_action_live set"
+                )),
+            }
+        }
         let checks = [
             (system.stages.len() == 1, "is in more than one stage"),
             (stage.id() == id, "is not in its pinned stage"),
@@ -213,19 +302,19 @@ fn built_schedule_matches_stages() {
                 "has an `on_authority` condition that differs from its stage",
             ),
             (
-                system.while_running == (at > 0 && !ZERO_DT.contains(&id)),
+                system.while_running == expect_running,
                 "has the wrong `party::running` condition",
             ),
             (
-                system.while_stepping == (ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id)),
+                system.while_stepping == expect_stepping,
                 "has the wrong `party::stepping` condition",
             ),
             (
-                system.while_zero_dt == ZERO_DT_ONLY.contains(&id),
+                system.while_zero_dt == expect_zero_dt,
                 "has the wrong `party::zero_dt` condition",
             ),
             (
-                system.while_combat_action == COMBAT_ACTION.contains(&id),
+                system.while_combat_action == expect_combat_action,
                 "has the wrong `modes::combat_action_live` condition",
             ),
         ];
@@ -239,6 +328,195 @@ fn built_schedule_matches_stages() {
         wrong.is_empty(),
         "schedule differs from the stages: {wrong:#?}"
     );
+    assert_eq!(
+        running_groups.len(),
+        1,
+        "all 44 running stages must share one parent set for once-per-tick evaluation"
+    );
+    assert_eq!(
+        stepping_groups.len(),
+        3,
+        "each of the 3 stepping stages checks `party::stepping` right before it runs"
+    );
+    assert_eq!(
+        zero_dt_groups.len(),
+        1,
+        "the zero_dt stage checks its own condition"
+    );
+    assert_eq!(
+        action_block_groups.len(),
+        1,
+        "all 5 action combat stages must share one parent set for once-per-tick evaluation"
+    );
+    assert_eq!(
+        pre_action_groups.len(),
+        2,
+        "PreStances and PreFeatStyles each use their own combat_action_live condition"
+    );
+    assert!(
+        action_block_groups.is_disjoint(&pre_action_groups),
+        "PreStances and PreFeatStyles must not share the 5-stage action combat parent set"
+    );
+    let syncs: Vec<&str> = systems
+        .iter()
+        .flat_map(|system| {
+            let id = system.stages.first().map_or("", |stage| stage.id());
+            std::iter::repeat_n(id, system.syncs_after)
+        })
+        .collect();
+    assert_eq!(syncs, SYNCS_AFTER);
+
+    // Without real-time combat plugins (Classic-only build), fallback cutscene
+    // fire and bolt systems fill `combat.fire` and `combat.bolts`, keeping the
+    // relative stage order and command-flush points intact.
+    let classic_systems = scheduled_systems_with(&[]);
+    let mut classic_wrong = Vec::new();
+    let mut seen_fire = false;
+    let mut seen_bolts = false;
+    for (at, system) in classic_systems.iter().enumerate() {
+        let Some(&stage) = system.stages.first() else {
+            classic_wrong.push(format!(
+                "classic system {at} ({}) has no stage",
+                system.name
+            ));
+            continue;
+        };
+        let id = stage.id();
+        let expect_running = at > 0 && !ZERO_DT.contains(&id);
+        let expect_stepping = ZERO_DT.contains(&id) && !ZERO_DT_ONLY.contains(&id);
+        let expect_zero_dt = ZERO_DT_ONLY.contains(&id);
+        let expect_combat_action = COMBAT_ACTION.contains(&id) && id != "combat.bolts";
+        if id == "combat.fire" {
+            seen_fire = true;
+            if !system.name.ends_with("::cutscene_combat::fire") {
+                classic_wrong.push(format!(
+                    "classic combat.fire has unexpected system {}",
+                    system.name
+                ));
+            }
+        }
+        if id == "combat.bolts" {
+            seen_bolts = true;
+            if !system.name.ends_with("::cutscene_combat::fly") {
+                classic_wrong.push(format!(
+                    "classic combat.bolts has unexpected system {}",
+                    system.name
+                ));
+            }
+        }
+        if system.stages.len() != 1
+            || system.on_authority != stage.authority_only()
+            || system.while_running != expect_running
+            || system.while_stepping != expect_stepping
+            || system.while_zero_dt != expect_zero_dt
+            || system.while_combat_action != expect_combat_action
+        {
+            classic_wrong.push(format!(
+                "classic system {at} ({}, {:?}) conditions mismatch",
+                system.name, system.stages
+            ));
+        }
+    }
+    assert!(
+        seen_fire,
+        "classic schedule must register cutscene_combat::fire"
+    );
+    assert!(
+        seen_bolts,
+        "classic schedule must register cutscene_combat::fly"
+    );
+    assert!(
+        classic_wrong.is_empty(),
+        "classic schedule differs from expectations: {classic_wrong:#?}"
+    );
+    let classic_syncs: Vec<&str> = classic_systems
+        .iter()
+        .flat_map(|system| {
+            let id = system.stages.first().map_or("", |stage| stage.id());
+            std::iter::repeat_n(id, system.syncs_after)
+        })
+        .collect();
+    assert_eq!(classic_syncs, SYNCS_AFTER);
+}
+
+/// Adding `ClassicCombatPlugin` inserts its three ECS systems into
+/// `ModModeSwitch`, `ModPausedActions`, and `ModCombat` plus the post-plugin
+/// finish system at the end of `ModCombat`, with the same stage conditions,
+/// parent sets, and sync points.
+#[test]
+fn built_schedule_with_classic_plugin_pins_systems_and_syncs() {
+    approved_tests::init_stage_plugins();
+    let plugins = approved_tests::stage_plugins();
+    let order = stage_order_with(&plugins);
+    assert!(
+        order.is_sorted(),
+        "Stage order stays monotonic with Classic"
+    );
+
+    let systems = scheduled_systems_with(&plugins);
+    assert_eq!(systems.len(), PINNED.len() + 4);
+
+    let in_stage = |stage: Stage| -> Vec<_> {
+        systems
+            .iter()
+            .filter(|s| s.stages.as_slice() == [stage])
+            .collect()
+    };
+
+    let mode_switch = in_stage(Stage::ModModeSwitch);
+    assert_eq!(mode_switch.len(), 2);
+    assert!(mode_switch[0].name.ends_with("::modes::mode_switch"));
+    assert!(mode_switch[1].name.ends_with("::on_mode_change_system"));
+    assert_eq!(
+        mode_switch[1].on_authority,
+        Stage::ModModeSwitch.authority_only()
+    );
+    assert!(!mode_switch[1].while_running);
+    assert!(mode_switch[1].while_stepping);
+    assert!(!mode_switch[1].while_zero_dt);
+    assert!(!mode_switch[1].while_combat_action);
+    assert!(mode_switch[1].stepping_group.is_some());
+    assert_eq!(mode_switch[1].stepping_group, mode_switch[0].stepping_group);
+    assert_eq!(mode_switch[1].running_group, None);
+    assert_eq!(mode_switch[1].zero_dt_group, None);
+    assert_eq!(mode_switch[1].combat_action_group, None);
+
+    let paused = in_stage(Stage::ModPausedActions);
+    assert_eq!(paused.len(), 2);
+    assert!(paused[0].name.ends_with("::modes::paused_actions"));
+    assert!(paused[1].name.ends_with("::paused_actions_system"));
+    assert_eq!(
+        paused[1].on_authority,
+        Stage::ModPausedActions.authority_only()
+    );
+    assert!(!paused[1].while_running);
+    assert!(!paused[1].while_stepping);
+    assert!(paused[1].while_zero_dt);
+    assert!(!paused[1].while_combat_action);
+    assert!(paused[1].zero_dt_group.is_some());
+    assert_eq!(paused[1].zero_dt_group, paused[0].zero_dt_group);
+    assert_eq!(paused[1].running_group, None);
+    assert_eq!(paused[1].stepping_group, None);
+    assert_eq!(paused[1].combat_action_group, None);
+
+    let mod_combat = in_stage(Stage::ModCombat);
+    assert_eq!(mod_combat.len(), 3);
+    assert!(mod_combat[0].name.ends_with("::modes::mod_combat"));
+    assert!(mod_combat[1].name.ends_with("::mod_combat_system"));
+    assert!(mod_combat[2].name.ends_with("::modes::finish_mod_combat"));
+    for extra in [&mod_combat[1], &mod_combat[2]] {
+        assert_eq!(extra.on_authority, Stage::ModCombat.authority_only());
+        assert!(extra.while_running);
+        assert!(!extra.while_stepping);
+        assert!(!extra.while_zero_dt);
+        assert!(!extra.while_combat_action);
+        assert!(extra.running_group.is_some());
+        assert_eq!(extra.running_group, mod_combat[0].running_group);
+        assert_eq!(extra.stepping_group, None);
+        assert_eq!(extra.zero_dt_group, None);
+        assert_eq!(extra.combat_action_group, None);
+    }
+
     let syncs: Vec<&str> = systems
         .iter()
         .flat_map(|system| {

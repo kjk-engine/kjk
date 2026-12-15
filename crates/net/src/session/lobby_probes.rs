@@ -25,6 +25,7 @@ fn credentials(name: &str, build: &str) -> Credentials {
     Credentials {
         build: build.to_string(),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: Vec::new(),
         name: name.to_string(),

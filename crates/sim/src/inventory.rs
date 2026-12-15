@@ -699,36 +699,7 @@ impl Catalog {
     }
 }
 
-/// An item a module's object starts with: its template, the stack, the
-/// slot it is equipped in (`None`: carried), whether it drops as loot, and
-/// (a store's) whether it never runs out (a UTM entry's `Infinite`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Held {
-    pub template: String,
-    pub stack: u16,
-    pub slot: Option<u8>,
-    pub droppable: bool,
-    pub infinite: bool,
-}
-
-impl Held {
-    /// `droppable` and `infinite` as one byte (an encoding's and a
-    /// digest's: one not infinite is the byte it was before stores).
-    pub(crate) fn flags(&self) -> u8 {
-        u8::from(self.droppable) | u8::from(self.infinite) << 1
-    }
-}
-
-/// A store's terms (its UTM): what it asks over an item's value to sell it
-/// (`MarkUp`, %), what it pays of the value to buy one (`MarkDown`, %),
-/// and whether it sells and buys at all (`BuySellFlag` bits 0 and 1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Terms {
-    pub markup: i32,
-    pub markdown: i32,
-    pub sells: bool,
-    pub buys: bool,
-}
+pub use sim_world::object::{HeldItem as Held, StoreTerms as Terms};
 
 /// A trade under way (`OpenStore`): the store, and the terms it trades on
 /// with this player (the store's markup and markdown with the call's
@@ -737,14 +708,6 @@ pub struct Terms {
 pub struct Trade {
     pub store: u32,
     pub terms: Terms,
-}
-
-impl Terms {
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u32(self.markup as u32);
-        out.u32(self.markdown as u32);
-        out.u8(u8::from(self.sells) | u8::from(self.buys) << 1);
-    }
 }
 
 impl Trade {

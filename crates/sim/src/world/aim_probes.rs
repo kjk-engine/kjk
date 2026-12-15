@@ -75,7 +75,7 @@ use crate::combat::bloom::shot_cone;
 use crate::combat::missiles::Missile;
 use crate::combat::picks::Picks;
 use crate::combat::sheet::{Blaster, Delivery, SaberShape, feats};
-use crate::combat::specials::{self, Shooting, Special};
+use crate::combat::specials::{self, Shooting, ShootingWire as _, Special};
 use crate::combat::{Fighter, Sheath, Sheet, mind, weapons};
 use crate::input::{Command, Seat, TickInput, buttons, holds};
 use crate::math::{self, Vec3};
@@ -595,8 +595,25 @@ fn aim_players_only() -> Result<String, String> {
     creature.sheath = Sheath::Drawn;
     let mut player = creature;
     for _ in 0..300 / MSEC {
-        super::firing::raise_to_aim(&mut creature, &sheet, true, 0, MSEC, &rules::DEFAULTS);
-        super::firing::raise_to_aim(&mut player, &sheet, false, 0, MSEC, &rules::DEFAULTS);
+        let book = &rules::DEFAULTS;
+        let c_aim = crate::combat::weapons::aims_with_rules(
+            &creature.last_command,
+            &creature,
+            &sheet,
+            true,
+            0,
+            book,
+        );
+        creature.shooting.aim_step_with_rules(c_aim, MSEC, book);
+        let p_aim = crate::combat::weapons::aims_with_rules(
+            &player.last_command,
+            &player,
+            &sheet,
+            false,
+            0,
+            book,
+        );
+        player.shooting.aim_step_with_rules(p_aim, MSEC, book);
     }
     let ps = MotionState::standing([0.0; 3], 0.0);
     let command = super::command_for(&TickInput::default(), None, &ps, &creature, 0);

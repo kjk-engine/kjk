@@ -223,12 +223,17 @@ pub fn on_floor(
         .scripts()
         .ok_or("the arena's base has no scripts")?
         .clone();
-    Ok(sim::Level::new(name, Arc::new(world), anims)
+    let mut level = sim::Level::new(name, Arc::new(world), anims)
         .with_module(data)
         .with_nav(nav)
         .with_scripts(library)
         .with_arena(rules())
-        .with_mods(base.mods().cloned()))
+        .with_mods(base.mods().cloned())
+        .with_combat_modes(base.combat_modes().clone());
+    if let Some(plugins) = base.explicit_stage_plugins() {
+        level = level.with_stage_plugins(Arc::clone(plugins));
+    }
+    Ok(level)
 }
 
 /// The foes F3 calls in, by name and K1 template, in F4's order.

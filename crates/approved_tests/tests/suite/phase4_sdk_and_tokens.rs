@@ -23,6 +23,7 @@ use ui::vm::{KeyRow, ViewModel};
 
 #[test]
 fn sdk_v02_le_and_status_helpers() {
+    approved_tests::init_stage_plugins();
     let mut buf = [0u8; 16];
     write_u16_le(&mut buf, 0, 0xBEEF);
     write_i16_le(&mut buf, 2, -1234);
@@ -58,6 +59,7 @@ fn sdk_v02_le_and_status_helpers() {
 
 #[test]
 fn sdk_v02_view_info_entity_and_world_marker_builder() {
+    approved_tests::init_stage_plugins();
     let info = ViewFrameInfo {
         view_ms: 42_000,
         dt_secs: 1.0 / 60.0,
@@ -112,6 +114,7 @@ fn sdk_v02_view_info_entity_and_world_marker_builder() {
 
 #[test]
 fn sdk_v02_batch_parsers_and_writers() {
+    approved_tests::init_stage_plugins();
     // Component batch: 2 entries (5 bytes padded to 8, and 2 bytes padded to 4).
     let mut comp_buf = [0u8; 64];
     let h1 = ViewCompHeader {
@@ -222,6 +225,7 @@ fn sdk_v02_batch_parsers_and_writers() {
 
 #[test]
 fn sdk_v02_sim_call_wrappers() {
+    approved_tests::init_stage_plugins();
     // MotionCtx & MotionOut helpers via motion_call.
     let mut m_in = [0u8; 256];
     let mut m_out = [0u8; 256];
@@ -317,6 +321,7 @@ fn sdk_v02_sim_call_wrappers() {
 
 #[test]
 fn ui_tokens_generic_numbers_and_dialog_letterbox() {
+    approved_tests::init_stage_plugins();
     let mut tokens = UiTokens::embedded().as_ref().clone();
     assert!((tokens.dialog_letterbox - 1.0).abs() < 1e-6);
     assert!((tokens.number("dialog.letterbox", 0.5) - 1.0).abs() < 1e-6);
@@ -357,6 +362,7 @@ fn ui_tokens_generic_numbers_and_dialog_letterbox() {
 
 #[test]
 fn key_entry_handles_modpad_bindings_on_pad_device() {
+    approved_tests::init_stage_plugins();
     let mut vm = ViewModel::default();
     vm.pad_keys.push(KeyRow {
         action: "modpad.target-lock-on.lock".to_string(),

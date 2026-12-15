@@ -1,7 +1,7 @@
-//! The mock host and the built Classic mod that the Classic mode's
+//! The mock host and native Classic mode that the Classic mode's
 //! approved tests share (`phase5_6_k1_tsl_parity` and
-//! `phase5_8_parity_combat`). The host answers the module's imports from a
-//! table of characters, and records every command the module sends.
+//! `phase5_8_parity_combat`). The host answers the mode's world queries from a
+//! table of characters, and records every command the mode sends.
 
 #![allow(dead_code, unused_imports)]
 
@@ -9,6 +9,7 @@ pub use std::collections::{BTreeMap, BTreeSet, VecDeque};
 pub use std::path::{Path, PathBuf};
 pub use std::sync::{Arc, OnceLock};
 
+pub use combat_rtwp::ClassicMode;
 pub use mod_abi::NO_ID;
 pub use mod_abi::sim_v7::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ModeChangeCtx,
@@ -32,15 +33,17 @@ pub use sim::hooks::{
 };
 pub use sim::{Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput, TickRate, step};
 pub use vfs::Game;
-pub use wasm_host::{
-    CompiledView, Guest, GuestHandle, Host, ViewBusValue, ViewFrameInput, ViewFrameOutput,
-    ViewGuest, ViewGuestConfig, ViewStepResult, WasmCombatTick, WasmModAction, WasmModeChange,
-    validate, validate_view,
-};
 
-pub const MOD_ID: &str = "kjk.kotor.classic_rtwp";
-pub const SIM_MODULE: &str = "kotor_classic_rtwp.wasm";
-pub const VIEW_MODULE: &str = "kotor_classic_rtwp_view.wasm";
+pub const MOD_ID: &str = combat_rtwp::MOD_ID;
+pub const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
+
+/// Builds a [`sim::CombatModeRegistry`] containing the built-in Classic KOTOR
+/// combat mode at its reserved index (`combat_rtwp::MOD_INDEX`).
+pub fn classic_registry() -> sim::CombatModeRegistry {
+    let mut builder = sim::CombatModeRegistry::builder();
+    let _ = builder.register_builtin(combat_rtwp::MOD_INDEX, combat_rtwp::description());
+    builder.build()
+}
 
 pub const K1: u8 = 0;
 pub const TSL: u8 = 1;
@@ -51,101 +54,14 @@ pub const TAG_USE_POWER: u16 = 9;
 pub const TAG_USE_FEAT: u16 = 10;
 pub const TAG_MINE_SIGHTED: u16 = 11;
 
-pub const MOD_FILES: [&str; 6] = [
-    "mod.toml",
-    "rules/rtwp.toml",
-    "text/strings.toml",
-    "ui/mipc28x6.toml",
-    "ui/tokens.json",
-    "scripts/rtwp_events.rhai",
-];
-
-pub struct BuiltArtifacts {
-    pub sim_wasm: PathBuf,
-    pub view_wasm: PathBuf,
-    pub tsl_root: PathBuf,
-    pub k1_root: PathBuf,
+pub fn ui_data_dir() -> PathBuf {
+    approved_tests::workspace().join("crates/game_rtwp_hud/src/ui_data")
 }
 
-pub fn built() -> Option<&'static BuiltArtifacts> {
-    static BUILT: OnceLock<Option<BuiltArtifacts>> = OnceLock::new();
-    BUILT
-        .get_or_init(|| {
-            let ws = approved_tests::workspace();
-            let tsl_src = ws.join("mods/kotor-classic-rtwp");
-            let k1_src = ws.join("mods/kotor-classic-rtwp-k1");
-            let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("classic-rtwp-56");
-            let target = scratch.join("target");
-            let modules = approved_tests::build_wasm(&tsl_src.join("wasm"), &target)?;
-            approved_tests::build_wasm(&tsl_src.join("view_wasm"), &target)?;
+pub struct SimGuest(pub ClassicMode);
 
-            let copy_pkg = |src: &Path, dst: &Path| {
-                for file in MOD_FILES {
-                    let from = src.join(file);
-                    let to = dst.join(file);
-                    std::fs::create_dir_all(to.parent().expect("parent")).expect("mkdir");
-                    std::fs::copy(&from, &to).unwrap_or_else(|e| panic!("{}: {e}", from.display()));
-                }
-                for m in [SIM_MODULE, VIEW_MODULE] {
-                    std::fs::copy(modules.join(m), dst.join(m)).expect("copy wasm");
-                }
-            };
-            let tsl_root = scratch.join("tsl");
-            let k1_root = scratch.join("k1");
-            copy_pkg(&tsl_src, &tsl_root);
-            copy_pkg(&k1_src, &k1_root);
-            Some(BuiltArtifacts {
-                sim_wasm: modules.join(SIM_MODULE),
-                view_wasm: modules.join(VIEW_MODULE),
-                tsl_root,
-                k1_root,
-            })
-        })
-        .as_ref()
-}
-
-pub struct SimGuest {
-    pub action: WasmModAction,
-    pub tick: WasmCombatTick,
-    pub mode: WasmModeChange,
-}
-
-pub fn load_sim_guest(art: &BuiltArtifacts) -> SimGuest {
-    let bytes = std::fs::read(&art.sim_wasm).expect("read sim wasm");
-    let host = Host::with_cache(None).expect("wasm host");
-    let validated = validate(MOD_ID, &bytes).expect("validate sim wasm");
-    let guest = Guest::load_with(
-        &host,
-        &validated,
-        &[
-            3000.0, 1500.0, 8000.0, 20.0, 5.0, 6.0, 999.0, 30.0, 10000.0, 5000.0, 1000.0,
-        ],
-    )
-    .expect("load sim guest");
-    let handle = GuestHandle::new(guest);
-    SimGuest {
-        action: WasmModAction::new(&handle).expect("action hook"),
-        tick: WasmCombatTick::new(&handle, 0).expect("combat tick hook"),
-        mode: WasmModeChange::new(&handle, 0).expect("mode change hook"),
-    }
-}
-
-pub fn load_view_guest(art: &BuiltArtifacts) -> ViewGuest {
-    let bytes = std::fs::read(&art.view_wasm).expect("read view wasm");
-    let host = Host::with_cache(None).expect("wasm host");
-    let validated = validate_view(MOD_ID, &bytes).expect("validate view wasm");
-    let compiled = CompiledView::compile(&host, &validated).expect("compile view wasm");
-    ViewGuest::new(
-        compiled,
-        ViewGuestConfig {
-            mod_id: MOD_ID.into(),
-            components: vec![format!("{MOD_ID}:rtwp_hud_sync")],
-            targets: vec![MOD_ID.into()],
-            notices: vec![MOD_ID.into()],
-            ..ViewGuestConfig::default()
-        },
-    )
-    .expect("instantiate view guest")
+pub fn load_sim_guest() -> SimGuest {
+    SimGuest(ClassicMode::from_rule_book(&rules::RuleBook::defaults()))
 }
 
 #[derive(Clone)]
@@ -198,6 +114,7 @@ pub struct MockSimHost {
     pub damage_pct: [u16; 2],
     /// Actor currently invoking `kjk_on_action` (used by `may_command`).
     pub caller_actor: Option<u32>,
+    combatants_cache: Vec<CombatantEntry>,
 }
 
 impl MockSimHost {
@@ -244,6 +161,19 @@ impl MockSimHost {
             difficulty: 1,
             damage_pct: [100, 100],
             caller_actor: None,
+            combatants_cache: Vec::new(),
+        }
+    }
+
+    fn refresh_combatants(&mut self) {
+        self.combatants_cache.clear();
+        for (&id, a) in &self.actors {
+            self.combatants_cache.push(CombatantEntry {
+                entity_id: id,
+                side_flags: a.side,
+                faction: a.summary.faction,
+                pad: 0,
+            });
         }
     }
 
@@ -253,6 +183,7 @@ impl MockSimHost {
     }
 
     pub fn activate_mode(&mut self, guest: &mut SimGuest, game: u8, now_ms: u64) {
+        self.refresh_combatants();
         let ctx = ModeChangeCtx {
             now_ms,
             tick: 1,
@@ -261,7 +192,7 @@ impl MockSimHost {
             game,
             flags: 0,
         };
-        guest.mode.on_mode_change(&ctx, true, self);
+        guest.0.on_mode_change_v7(&ctx, true, self);
         self.cmds.clear();
     }
 
@@ -286,6 +217,7 @@ impl MockSimHost {
         tag: u16,
         payload: &[u8],
     ) {
+        self.refresh_combatants();
         let caller_seat = self.actors.get(&actor).map_or(0, |a| a.summary.driver_seat);
         let ctx = ActionCtx {
             now_ms,
@@ -296,12 +228,8 @@ impl MockSimHost {
             payload_len: payload.len() as u16,
             reserved: ActionCtx::encode_caller(caller_seat, self.paused),
         };
-        let mut out = EffectCmds::default();
-        let mut comp_writes = Vec::new();
         self.caller_actor = Some(actor);
-        guest
-            .action
-            .on_action_v7(&ctx, payload, &[], &mut out, &mut comp_writes, self);
+        guest.0.on_action_v7(&ctx, payload, self);
         self.caller_actor = None;
     }
 
@@ -324,6 +252,7 @@ impl MockSimHost {
         flags: u32,
         dt_ms: u32,
     ) {
+        self.refresh_combatants();
         let ctx = CombatStepCtx {
             now_ms,
             tick: now_ms / 8,
@@ -339,7 +268,7 @@ impl MockSimHost {
             pad2: 0,
             conversations: self.conversations,
         };
-        guest.tick.combat_tick(&ctx, self);
+        guest.0.tick_v7(&ctx, self);
     }
 
     sent_cmds! {

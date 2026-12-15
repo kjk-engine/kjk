@@ -23,8 +23,12 @@ pub struct LockViewPlugin;
 
 impl Plugin for LockViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Asked>()
-            .add_systems(Update, (key, send).chain().after(crate::ui_view::Stepped));
+        app.init_resource::<Asked>().add_systems(
+            Update,
+            (key, send)
+                .chain()
+                .after(crate::ui_view::HudEventsDispatched),
+        );
     }
 }
 

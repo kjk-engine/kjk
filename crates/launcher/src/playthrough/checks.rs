@@ -1409,40 +1409,15 @@ fn walks_off_an_open_edge() -> (&'static str, Result<String, String>) {
     (NAME, if off && !at_floor { Ok(detail) } else { Err(detail) })
 }
 
-/// The checks of where a `use` looks for one fallen (`note_fallen`), for
-/// `kjk sim probes --only "harness fallen"`: a creature lying dead, then
-/// taken with its remains to stand where it was (`Bag::at`), then its body
-/// moved 7 m as it fades and its corpse's entry gone (the remains made: a
-/// Sith thug on Korriban, shoved by the player, its medallion's remains left
-/// 5.7 m from where the harness last saw the body, the loot goal met as one
-/// that left nothing). It is looked for where its remains stand, and a use
-/// finding none holding anything is done only once it emptied them; one
-/// taken without remains to come is done (Tatooine's dune Dark Jedi).
-/// Whether a conversation with one of `party` waits in a creature's
-/// `actions`, behind what it does first (Bastila's surrender on the Unknown
-/// World: her fake cast, then her talk).
-pub(super) fn talk_coming(actions: &BTreeMap<u32, Vec<sim::script::actions::Queued>>, party: &[u32]) -> bool {
-    talk_behind(actions, party).is_some()
-}
-
-/// How few actions a creature does first before a conversation with one of
-/// `party` its `actions` hold; none queued, none. Fewer than before is a
-/// `talk` coming nearer: Mandalore's shuttle scene, its start deferred half a
-/// second behind his jump to the shuttle, when his heartbeat's patrol of the
-/// camp comes in that half second, waits for the whole patrol.
-pub(super) fn talk_behind(actions: &BTreeMap<u32, Vec<sim::script::actions::Queued>>, party: &[u32]) -> Option<usize> {
-    actions
-        .values()
-        .filter_map(|queue| {
-            queue.iter().position(|queued| {
-                matches!(
-                    queued.action,
-                    sim::script::actions::Action::Converse { with, .. } if party.contains(&with.0)
-                )
-            })
-        })
-        .min()
-}
+// The checks of where a `use` looks for one fallen (`note_fallen`), for
+// `kjk sim probes --only "harness fallen"`: a creature lying dead, then
+// taken with its remains to stand where it was (`Bag::at`), then its body
+// moved 7 m as it fades and its corpse's entry gone (the remains made: a
+// Sith thug on Korriban, shoved by the player, its medallion's remains left
+// 5.7 m from where the harness last saw the body, the loot goal met as one
+// that left nothing). It is looked for where its remains stand, and a use
+// finding none holding anything is done only once it emptied them; one
+// taken without remains to come is done (Tatooine's dune Dark Jedi).
 
 /// A fight's quiet waits on a conversation with the party queued behind a
 /// creature's other actions, not on one with someone else; a `talk` waits
@@ -1522,12 +1497,6 @@ fn nearer_probes() -> sim::probe::Checks {
         (name, if nearer == want { Ok(detail) } else { Err(detail) })
     })
     .collect()
-}
-
-/// Whether a conversation queued behind `is` actions is nearer than when it
-/// was behind `was`.
-pub(super) fn nearer(was: Option<usize>, is: Option<usize>) -> bool {
-    is.zip(was).is_some_and(|(is, was)| is < was)
 }
 
 /// A use waits on a foe fighting a companion more than `STRAY_M` from the

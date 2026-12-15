@@ -3,6 +3,7 @@
 
 use super::stages::staged;
 use super::*;
+use crate::combat::sheet::SheetSimExt as _;
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -283,16 +284,18 @@ impl SimWorld {
         world.init_resource::<MadeFaces>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
-        let hooks = match level.mods() {
+        let mut hooks = match level.mods() {
             Some(mods) => mods.hooks(),
             None => crate::hooks::Hooks::default(),
         };
+        hooks.merge_combat_modes(level.combat_modes());
         let mut mod_components =
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components.set_lifetimes(&hooks.component_lifetimes);
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         let needs_full_prune = !mod_components.is_empty();
+        world.resource_mut::<DespawnedIds>().track = needs_full_prune;
         let mut mod_kv =
             crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone());
         mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
@@ -300,6 +303,7 @@ impl SimWorld {
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
+        install_saber_move_hooks(&mut world, &hooks);
         world.insert_resource(hooks);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
@@ -347,6 +351,8 @@ impl SimWorld {
                 .state
                 .sanitize_weapon_pairs(catalog, &book, &party_holders);
         }
+        let stage_plugins = level.stage_plugins();
+        world.insert_resource(combat_level(&level));
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
         let game = world.resource::<Static>().0.game();
@@ -372,7 +378,7 @@ impl SimWorld {
                 false,
             );
         }
-        let schedule = build_schedule();
+        let schedule = build_schedule(&stage_plugins);
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
         Ok(SimWorld {
@@ -400,7 +406,9 @@ impl SimWorld {
     /// world starts with the hooks of its level's mods (`Level::with_mods`),
     /// or with none. `restore_from` keeps the hooks it has, unless it moves
     /// the world to a level built with other mods.
-    pub fn set_hooks(&mut self, hooks: crate::hooks::Hooks) {
+    pub fn set_hooks(&mut self, mut hooks: crate::hooks::Hooks) {
+        let combat_modes = self.world.resource::<Static>().0.combat_modes().clone();
+        hooks.merge_combat_modes(&combat_modes);
         let descriptors = hooks.components.clone();
         let lifetimes = hooks.component_lifetimes.clone();
         let kv_specs = hooks.kv_specs.clone();
@@ -409,6 +417,7 @@ impl SimWorld {
         self.world
             .resource_mut::<modes::ActiveSimModes>()
             .refresh(&hooks.sim_modes);
+        install_saber_move_hooks(&mut self.world, &hooks);
         self.world.insert_resource(hooks);
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
@@ -425,6 +434,38 @@ impl SimWorld {
         self.world
             .resource_mut::<crate::kv::ModKvStore>()
             .set_specs(kv_specs);
+    }
+
+    /// Merges the combat mode descriptions from `registry` into the world's
+    /// hooks, component tables, active modes, and settings defaults outside
+    /// any step.
+    pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
+        let (sim_modes, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+            let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
+            hooks.merge_combat_modes(registry);
+            (
+                hooks.sim_modes.clone(),
+                hooks.components.clone(),
+                hooks.component_lifetimes.clone(),
+                hooks.mod_settings.clone(),
+                hooks.mod_ids.clone(),
+            )
+        };
+        self.world
+            .resource_mut::<modes::ActiveSimModes>()
+            .refresh(&sim_modes);
+        {
+            let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
+            settings.apply_defaults(&mod_settings_defaults);
+            settings.register_mod_ids(&mod_ids);
+        }
+        {
+            let mut tables = self
+                .world
+                .resource_mut::<crate::components::ModComponentTables>();
+            tables.set_descriptors(descriptors);
+            tables.set_lifetimes(&lifetimes);
+        }
     }
 
     /// Applies the post-save-load module reset (`Part 1.9` and `Part 5.3`).
@@ -654,25 +695,38 @@ impl SimWorld {
         let instances = validate_snapshot(snapshot, level)?;
         let current = &self.world.resource::<Static>().0;
         let same_mods = current.same_mods(level);
-        let same_level =
-            current.id() == level.id() && Arc::ptr_eq(&current.placed, &level.placed) && same_mods;
+        let same_combat_modes = current.same_combat_modes(level);
+        let same_stage_plugins = current.same_stage_plugins(level);
+        let same_level = current.id() == level.id()
+            && Arc::ptr_eq(&current.placed, &level.placed)
+            && same_mods
+            && same_combat_modes
+            && same_stage_plugins;
         let preserve_faces = same_level
             && Arc::ptr_eq(
                 self.world.resource::<Module>().instances.made_shared(),
                 &snapshot.spawned,
             );
         if !same_level {
+            *self.world.resource_mut::<sim_world::CombatLevel>() = combat_level(level);
             *self.world.resource_mut::<Static>() = Static(level.clone());
         }
+        if !same_stage_plugins {
+            // A fresh `from_snapshot` with `level` would build its schedule
+            // from these plugins, so the restored world must too.
+            self.schedule = build_schedule(&level.stage_plugins());
+        }
         if !same_mods {
-            let hooks = level
+            let mut hooks = level
                 .mods()
                 .map_or_else(Default::default, |mods| mods.hooks());
+            hooks.merge_combat_modes(level.combat_modes());
             let descriptors = hooks.components.clone();
             let lifetimes = hooks.component_lifetimes.clone();
             let kv_specs = hooks.kv_specs.clone();
             let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
             mod_settings.register_mod_ids(&hooks.mod_ids);
+            install_saber_move_hooks(&mut self.world, &hooks);
             self.world.insert_resource::<crate::hooks::Hooks>(hooks);
             self.world.insert_resource(mod_settings);
             {
@@ -685,6 +739,29 @@ impl SimWorld {
             self.world
                 .resource_mut::<crate::kv::ModKvStore>()
                 .set_specs(kv_specs);
+        } else if !same_combat_modes {
+            let (descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+                let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
+                hooks.merge_combat_modes(level.combat_modes());
+                (
+                    hooks.components.clone(),
+                    hooks.component_lifetimes.clone(),
+                    hooks.mod_settings.clone(),
+                    hooks.mod_ids.clone(),
+                )
+            };
+            {
+                let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
+                settings.apply_defaults(&mod_settings_defaults);
+                settings.register_mod_ids(&mod_ids);
+            }
+            {
+                let mut tables = self
+                    .world
+                    .resource_mut::<crate::components::ModComponentTables>();
+                tables.set_descriptors(descriptors);
+                tables.set_lifetimes(&lifetimes);
+            }
         }
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
@@ -790,7 +867,7 @@ impl SimWorld {
                 !allow_hybrid,
             );
         }
-        self.world.resource_mut::<DespawnedIds>().0.clear();
+        self.world.resource_mut::<DespawnedIds>().ids.clear();
         // Only sanitize script inventory pairs when restoring a snapshot that
         // actually carries an illegal hybrid weapon pair under the active rules
         // (zero cost on ordinary vanilla client rewinds).
@@ -1027,6 +1104,22 @@ impl SimWorld {
     }
 }
 
+/// Copies the saber-move hooks of `hooks` into the world and empties the
+/// copied mod rows, so the saber code reads the hooks of the mods now
+/// loaded. A new world, `set_hooks` and a restore onto a level with other
+/// mods all call it.
+fn install_saber_move_hooks(world: &mut World, hooks: &crate::hooks::Hooks) {
+    let mut mod_indices: Vec<u32> = hooks.saber_move.keys().map(|key| key.mod_index).collect();
+    mod_indices.sort_unstable();
+    mod_indices.dedup();
+    world.insert_resource(sim_world::SaberMoveHooks {
+        hooks: hooks.saber_move.clone(),
+        input_ranges: hooks.input_ranges.clone(),
+        mod_indices,
+    });
+    world.insert_resource(sim_world::MoveComponents::default());
+}
+
 fn validate_snapshot(snapshot: &Snapshot, level: &Level) -> Result<Instances, InstallError> {
     let past = (snapshot.seats_held > MAX_SEATS)
         .then(|| Seat(snapshot.seats_held - 1))
@@ -1136,28 +1229,58 @@ fn populate_resources(
         &snapshot.link_crossings,
     ));
     world.insert_resource(sim_v7::ModPauseState::from_snapshot(snapshot.mod_pause));
+    world.insert_resource(sim_world::ClassicStepView::default());
+    world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
     world.insert_resource(super::DamageTaken(snapshot.damage_taken));
     world.insert_resource(super::CheatState(snapshot.cheats));
     world.insert_resource(Inputs::default());
+    world.insert_resource(sim_world::SeatInputs::default());
+    world.insert_resource(sim_world::SeatActions::default());
+    world.insert_resource(instances.to_instance_names());
     world.insert_resource(Bumped::default());
     world.insert_resource(GrenadeHolsterKeys::default());
     world.insert_resource(Driven::default());
     world.insert_resource(TorsoSent::default());
     if let Some(mut history) = world.get_resource_mut::<history::History>() {
-        history.reset_starting(snapshot, instances);
+        history::reset_starting(&mut history, snapshot, instances);
     } else {
-        world.insert_resource(history::History::starting(snapshot, instances));
+        world.insert_resource(history::starting(snapshot, instances));
     }
     world.insert_resource(Hits::default());
     world.insert_resource(Heals::default());
-    world.insert_resource(sabers::Blades::default());
+    world.insert_resource(sim_world::Blades::default());
     let mut scripts = scripts::Scripts::default();
     scripts
         .state
         .take_told(snapshot, level.module().map(|module| &**module));
-    world.insert_resource(scene::Held::from_snapshot(snapshot, &scripts.state.party));
+    let scene_held = scene::Held::from_snapshot(snapshot, &scripts.state.party);
+    let mut talk_hold = sim_world::ConversationHold::default();
+    let mut party_leader = sim_world::PartyLeader::default();
+    let mut reputation = sim_world::FactionReputation::default();
+    let mut regard_factions = sim_world::BashableRegard::default();
+    let mut shootable_mines = sim_world::ShootableMines::default();
+    let mut scene_strikes = sim_world::SceneStrikes::default();
+    scene::sync_world_views(
+        &snapshot.talk,
+        scene_held.host,
+        &scripts.state,
+        &mut talk_hold,
+        &mut party_leader,
+        &mut reputation,
+        &mut regard_factions,
+        &mut shootable_mines,
+        &mut scene_strikes,
+    );
+    world.insert_resource(scene_held);
+    world.insert_resource(talk_hold);
+    world.insert_resource(party_leader);
+    world.insert_resource(reputation);
+    world.insert_resource(regard_factions);
+    world.insert_resource(shootable_mines);
+    world.insert_resource(scene_strikes);
+    world.insert_resource(sim_world::Casts::default());
     scripts.told_ai_styles = Some(snapshot.ai_styles.clone());
     world.insert_resource(scripts);
     world.insert_resource(scripts::Opened::default());
@@ -1395,99 +1518,153 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
     }
 }
 
-pub(super) fn build_schedule() -> Schedule {
+/// Parent set for the 44 stages that run while the party is running
+/// (`party::running`). Putting the condition on one parent set keeps
+/// once-per-tick evaluation across all 44 stages.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct RunningStages;
+
+/// Parent set for the real-time combat block (`modes::combat_action_live`):
+/// `CombatFire`, `CombatSabers`, `CombatStrikes`, `CombatGrapples`, and
+/// (when a plugin provides real-time combat) `CombatBolts`.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ActionCombatStages;
+
+pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Schedule {
+    use sim_world::{StageCoreSet, StageFlushSet, StagePluginSet, StageSet};
+
     let mut schedule = Schedule::default();
     schedule.set_executor(SingleThreadedExecutor::new());
-    schedule.add_systems(
-        (
-            staged(party::breaks, Stage::SessionBreaks),
-            staged(modes::mode_switch, Stage::ModModeSwitch).run_if(party::stepping),
-            staged(modes::paused_actions, Stage::ModPausedActions).run_if(party::zero_dt),
-            staged(drivers::assign, Stage::InputDrivers).run_if(party::stepping),
-            (
-                staged(minigame::steer, Stage::InputMinigame),
-                (
-                    staged(scene::hold, Stage::InputSceneHold),
-                    staged(remote::launch, Stage::InputRemoteLaunch),
-                    staged(hold_talkers, Stage::InputHoldTalkers),
-                    staged(restrict_seats, Stage::InputRestrictSeats),
-                    staged(ready_grenades, Stage::InputReadyGrenades),
-                    staged(tick_opening_doors, Stage::InputOpeningDoors),
-                )
-                    .chain(),
-                (
-                    staged(made_faces, Stage::DecideFaces),
-                    staged(minds::think, Stage::DecideMinds),
-                )
-                    .chain(),
-                staged(powers::force, Stage::PreForce),
-                (
-                    staged(stances::picks, Stage::PreStances).run_if(modes::combat_action_live),
-                    staged(feat_styles::feat_styles, Stage::PreFeatStyles)
-                        .run_if(modes::combat_action_live),
-                    staged(move_actors, Stage::MoveActors),
-                    staged(remote::flight::fly, Stage::MoveRemoteFlight),
-                    staged(remote::kit::kit, Stage::MoveRemoteKit),
-                )
-                    .chain(),
-                (
-                    staged(modes::pre_combat_reset, Stage::PreCombatReset),
-                    staged(modes::mod_combat, Stage::ModCombat),
-                    (
-                        staged(fire, Stage::CombatFire),
-                        staged(sabers::sabers, Stage::CombatSabers),
-                        staged(strikes::strikes, Stage::CombatStrikes),
-                        staged(grapples::grapples, Stage::CombatGrapples),
-                        staged(fly, Stage::CombatBolts),
-                    )
-                        .chain()
-                        .run_if(modes::combat_action_live),
-                )
-                    .chain(),
-                (
-                    staged(hurt, Stage::HitHurt),
-                    staged(objects::objects, Stage::HitObjects),
-                    staged(party::combat, Stage::HitPartyCombat),
-                    staged(falls::falls, Stage::HitFalls),
-                )
-                    .chain(),
-                (
-                    staged(interact, Stage::WorldInteract),
-                    staged(party::ready, Stage::WorldPartyReady),
-                )
-                    .chain(),
-                staged(containers::containers, Stage::WorldContainers),
-                (
-                    staged(locks::locks, Stage::WorldLocks),
-                    staged(covert::covert, Stage::WorldCovert),
-                )
-                    .chain(),
-                staged(wander, Stage::WorldWander),
-                staged(spawn_wanderers, Stage::WorldSpawnWanderers),
-                (
-                    staged(integrate, Stage::PostIntegrate),
-                    staged(charting::explore, Stage::PostExplore),
-                )
-                    .chain(),
-                staged(expire, Stage::PostExpire),
-                staged(history::remember, Stage::PostHistory),
-                (
-                    staged(scripts::scripts, Stage::StoryScripts),
-                    staged(scene::hold, Stage::StorySceneHold),
-                    staged(scripts::apply, Stage::StoryApply),
-                    staged(locks::refused, Stage::StoryLocksRefused),
-                    staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
-                    staged(bars::settle, Stage::StoryBars),
-                    staged(mod_events, Stage::ModEvents),
-                )
-                    .chain(),
-            )
-                .chain()
-                .run_if(party::running),
-            staged(mod_mirror, Stage::ModMirror).run_if(party::stepping),
-        )
-            .chain(),
-    );
+
+    for pair in Stage::ALL.windows(2) {
+        schedule.configure_sets(StageSet(pair[0]).before(StageSet(pair[1])));
+    }
+
+    for stage in [
+        Stage::ModModeSwitch,
+        Stage::ModPausedActions,
+        Stage::ModCombat,
+    ] {
+        schedule.configure_sets(StageCoreSet(stage).before(StagePluginSet(stage)));
+    }
+    let needs_mod_combat_flush = plugins.iter().any(|plugin| plugin.needs_mod_combat_flush());
+    if needs_mod_combat_flush {
+        schedule.configure_sets(
+            StagePluginSet(Stage::ModCombat).before(StageFlushSet(Stage::ModCombat)),
+        );
+    }
+
+    schedule.configure_sets(RunningStages.run_if(party::running));
+    schedule.configure_sets(ActionCombatStages.run_if(modes::combat_action_live));
+
+    for stage in Stage::ALL {
+        match stage {
+            Stage::SessionBreaks => {}
+            // Each of these stages checks its condition right before it runs.
+            // A system earlier in the tick can pause the party, for example a
+            // combat mode's auto-pause in `ModCombat`, and then `ModMirror`
+            // must see the new state. A shared parent set would reuse the
+            // answer from `ModModeSwitch` instead.
+            Stage::ModModeSwitch | Stage::InputDrivers | Stage::ModMirror => {
+                schedule.configure_sets(StageSet(stage).run_if(party::stepping));
+            }
+            Stage::ModPausedActions => {
+                schedule.configure_sets(StageSet(stage).run_if(party::zero_dt));
+            }
+            _ => {
+                schedule.configure_sets(StageSet(stage).in_set(RunningStages));
+            }
+        }
+        if stage.authority_only() {
+            schedule.configure_sets(StageSet(stage).run_if(super::on_authority));
+        }
+    }
+
+    let has_action_combat = plugins.iter().any(|plugin| plugin.provides_action_combat());
+
+    schedule.configure_sets(StageSet(Stage::PreStances).run_if(modes::combat_action_live));
+    schedule.configure_sets(StageSet(Stage::PreFeatStyles).run_if(modes::combat_action_live));
+    for stage in [
+        Stage::CombatFire,
+        Stage::CombatSabers,
+        Stage::CombatStrikes,
+        Stage::CombatGrapples,
+    ] {
+        schedule.configure_sets(StageSet(stage).in_set(ActionCombatStages));
+    }
+    if has_action_combat {
+        schedule.configure_sets(StageSet(Stage::CombatBolts).in_set(ActionCombatStages));
+    }
+
+    schedule.add_systems((
+        staged(party::breaks, Stage::SessionBreaks),
+        staged(modes::mode_switch, Stage::ModModeSwitch).in_set(StageCoreSet(Stage::ModModeSwitch)),
+        staged(modes::paused_actions, Stage::ModPausedActions)
+            .in_set(StageCoreSet(Stage::ModPausedActions)),
+        staged(drivers::assign, Stage::InputDrivers),
+        staged(minigame::steer, Stage::InputMinigame),
+        staged(scene::hold, Stage::InputSceneHold),
+        staged(remote::launch, Stage::InputRemoteLaunch),
+        staged(hold_talkers, Stage::InputHoldTalkers),
+        staged(restrict_seats, Stage::InputRestrictSeats),
+        staged(ready_grenades, Stage::InputReadyGrenades),
+        staged(tick_opening_doors, Stage::InputOpeningDoors),
+        staged(made_faces, Stage::DecideFaces),
+        staged(minds::think, Stage::DecideMinds),
+        staged(powers::force, Stage::PreForce),
+    ));
+    schedule.add_systems((
+        staged(move_actors, Stage::MoveActors),
+        staged(remote::flight::fly, Stage::MoveRemoteFlight),
+        staged(remote::kit::kit, Stage::MoveRemoteKit),
+        staged(modes::pre_combat_reset, Stage::PreCombatReset),
+        staged(modes::mod_combat, Stage::ModCombat).in_set(StageCoreSet(Stage::ModCombat)),
+    ));
+    if needs_mod_combat_flush {
+        schedule.add_systems(
+            staged(modes::finish_mod_combat, Stage::ModCombat)
+                .in_set(StageFlushSet(Stage::ModCombat)),
+        );
+    }
+    schedule.add_systems((
+        staged(hurt, Stage::HitHurt),
+        staged(objects::objects, Stage::HitObjects),
+        staged(party::combat, Stage::HitPartyCombat),
+        staged(falls::falls, Stage::HitFalls),
+        staged(interact, Stage::WorldInteract),
+        staged(party::ready, Stage::WorldPartyReady),
+        staged(containers::containers, Stage::WorldContainers),
+        staged(locks::locks, Stage::WorldLocks),
+        staged(covert::covert, Stage::WorldCovert),
+        staged(wander, Stage::WorldWander),
+        staged(spawn_wanderers, Stage::WorldSpawnWanderers),
+        staged(integrate, Stage::PostIntegrate),
+        staged(charting::explore, Stage::PostExplore),
+        staged(expire, Stage::PostExpire),
+        staged(history::remember, Stage::PostHistory),
+    ));
+    schedule.add_systems((
+        staged(scripts::scripts, Stage::StoryScripts),
+        staged(scene::hold, Stage::StorySceneHold),
+        staged(scripts::apply, Stage::StoryApply),
+        staged(locks::refused, Stage::StoryLocksRefused),
+        staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
+        staged(bars::settle, Stage::StoryBars),
+        staged(mod_events, Stage::ModEvents),
+        staged(mod_mirror, Stage::ModMirror),
+    ));
+
+    for plugin in plugins {
+        plugin.register_systems(&mut schedule);
+    }
+
+    if !has_action_combat {
+        schedule.add_systems((
+            staged(super::cutscene_combat::fire, Stage::CombatFire),
+            staged(super::cutscene_combat::fly, Stage::CombatBolts),
+        ));
+    }
+
     schedule
 }
 
@@ -1546,7 +1723,8 @@ fn mod_mirror(
         } else {
             u64::from(rule.every_ms).div_ceil(dt_ms).max(1)
         };
-        tables.mirror_staggered(
+        crate::components::mirror_staggered(
+            &mut tables,
             from_idx,
             to_idx,
             rule.mod_index,
@@ -1554,5 +1732,47 @@ fn mod_mirror(
             clock.tick,
             period_ticks,
         );
+    }
+}
+
+/// Builds the immutable `Arc`-backed [`sim_world::CombatLevel`] resource from a
+/// [`Level`] without modifying `world/level.rs`.
+pub(super) fn combat_level(level: &Level) -> sim_world::CombatLevel {
+    sim_world::CombatLevel {
+        collision: Arc::clone(&level.collision),
+        anims: Arc::clone(&level.anims),
+        nav: level.nav.clone(),
+        placed: Arc::clone(&level.placed),
+        friendly_fire: level.friendly_fire,
+        game: level.game(),
+        repute: level.module.as_ref().map(|module| module.repute.clone()),
+        traps: level
+            .module
+            .as_ref()
+            .map_or_else(|| Arc::from([]), |module| Arc::from(&module.traps[..])),
+        styles: Arc::clone(&level.styles),
+        style_unlocks: Arc::clone(&level.style_unlocks),
+        impact_spells: Arc::new(
+            level
+                .scripts
+                .as_ref()
+                .map_or_else(Default::default, |library| library.impact_rows()),
+        ),
+        force_items: level.module.as_ref().map_or_else(
+            || Arc::from([]),
+            |module| Arc::from(&module.force_items[..]),
+        ),
+        force_costs: level.module.as_ref().map_or_else(
+            || Arc::from([]),
+            |module| Arc::from(&module.force_costs[..]),
+        ),
+        rounds: level
+            .scripts
+            .as_ref()
+            .map(|library| Arc::new(library.rounds().clone())),
+        balance: level.scripts.as_ref().map_or_else(
+            || Arc::from([]),
+            |library| Arc::from(library.experience().balance_rows()),
+        ),
     }
 }

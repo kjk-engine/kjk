@@ -95,7 +95,9 @@ needs `--features rig`, it is ignored by a normal run, and it asserts nothing.
 It rebuilds the fixtures of `phase3_handshake` and prints the profile digest
 of each one. The port's scripts `docs/pr767-port/tools/record-baselines.sh`
 and `compare-baselines.sh` (in the main checkout) run it and compare its lines
-with the digests recorded on the port's base commit.
+with the digests recorded on the port's base commit. Since the test moved
+into the `rig` harness, the scripts must run it with
+`--test rig studio_baselines::` instead of `--test studio_baselines`.
 The tests of `studio_sdk_core` were proposed on 2026-12-10 for part 1 of the
 kjk Studio port's milestone M2a, and they await approval. None of them needs
 a game install.
@@ -1263,6 +1265,7 @@ runs.
 | `build_writes_an_imported_save` (proposed 2026-12-13, awaiting approval) | The build step restores a synthetic save of each game in the proving ground, which stands in for the save's module. A normal save, an autosave made on the way into the module, a save made while a companion is in control, and a save whose player's character and companion have flags that scripts set each pass the four checks. Each is written as save 0001 with `save.kjkv`, `meta.json`, `story.json` and `screen.png`. The meta names a KOTOR save with " (from KOTOR)" and a KOTOR 2 save with " (from KOTOR 2)". The meta also names the character "Tester" and keeps the import's record, whose report file is the one file in the logs folder. The record lists the known mod that the install shows, by its short name and its evidence, and lists no mod for the save's game. The story written is the story the build made, with 1752 credits. The autosave's party stands at its waypoint, and the companion in control is still in control. The player's character keeps Min1HP, Plot, Commandable 0 and Listening, and the companion keeps Min1HP, IsDestroyable 0 and Listening. No installs |
 | `build_failure_writes_nothing` (proposed 2026-12-13, awaiting approval) | A translation with 5 more credits than the save fails the check against the original save. A translation in another module fails to restore. Each failure names its check, and neither a save nor a log is written. No installs |
 | `build_writes_a_new_slot` (proposed 2026-12-13, awaiting approval) | With the saves 0001 and 0003 in the folder, an import writes save 0004. The two other saves keep every byte. No installs |
+| `dismemberment_cuts` (moved 2026-12-15 from the unit tests that pull request 1227 put inside the game, awaiting approval) | Six checks of the steps of a dismemberment cut, with their names and assertions as pull request 1227 wrote them. A vibroblade may sever an arm, a leg or the head, and never a part of the core (the pelvis, the belly or the chest). A steep swing's cut clears the joint by the blade's thickness. A cutting plane kept in the limb's own frame follows the limb after it moves. A template that `Template::auto` fits to a creature leaves its root and its heavy parts out of what a blade may sever. The nodes cut away with the head include the neck and leave out a hood, on models with and without a head hook. Each vertex of a Bevy mesh falls on the side of the cut that `slice_mesh` gives it, on the part being cut and on a bent part with decals. Needs `--features rig` (the game's library), no installs. CI does not run them, and its clippy job compiles them |
 
 ## Running
 ```bash

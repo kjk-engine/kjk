@@ -107,6 +107,15 @@ pub fn load(
     HudSetup { icons, dialogue }
 }
 
+/// System set containing the HUD update system (`show`).
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HudShown;
+
+/// Run condition that is true once a session's HUD resource is installed.
+pub fn hud_installed(hud: Option<Res<Hud>>) -> bool {
+    hud.is_some()
+}
+
 /// Its systems; a session comes in with `install`.
 pub struct HudPlugin;
 
@@ -122,24 +131,22 @@ impl Plugin for HudPlugin {
         app.add_plugins((
             crate::dialogue_view::DialogueViewPlugin,
             crate::net_graph::NetGraphPlugin,
-            crate::rtwp_debug::RtwpDebugPlugin,
             crate::scripted_input::ScriptedInputPlugin,
-        ))
-        .init_resource::<crate::progress::Told>()
-        .init_resource::<crate::kotor_hud_model::KotorHudModel>()
-        .init_resource::<crate::kotor_hud_model::KotorHudLayouts>()
-        .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
-        .add_systems(
-            Update,
-            (
-                follow,
-                show.after(crate::combat_modes::ModesPublished)
-                    .before(console::ConsoleQueue),
-                crate::progress::marks.after(show),
-            )
-                .run_if(resource_exists::<Hud>)
-                .before(crate::ui_view::Stepped),
-        );
+        ));
+        app.init_resource::<crate::progress::Told>()
+            .add_systems(PreUpdate, spawn.run_if(resource_exists::<Pending>))
+            .add_systems(
+                Update,
+                (
+                    follow,
+                    show.in_set(HudShown)
+                        .after(crate::combat_modes::ModesPublished)
+                        .before(console::ConsoleQueue),
+                    crate::progress::marks.after(show),
+                )
+                    .run_if(resource_exists::<Hud>)
+                    .before(crate::ui_view::Stepped),
+            );
     }
 }
 
@@ -148,7 +155,7 @@ struct Pending(Option<BTreeMap<u16, TextureIr>>);
 
 /// The HUD's parts.
 #[derive(Resource)]
-struct Hud {
+pub struct Hud {
     /// Its camera, drawing into what the scene's camera draws into: the
     /// screens' (`ui_view::UiCamera`), else its own (`own`).
     camera: Entity,
@@ -307,392 +314,14 @@ fn spawn(
     commands.remove_resource::<Pending>();
 }
 
-/// What the label says (`pick_view::Picking::label`).
-type Label = (crate::pick_view::LabelOn, Vec<u8>, f32);
-
-/// The bar slots the HUD shows, and the label over one of them: the slot,
-/// the words and their opacity (`HudView::bar_label`).
-type BarShown = (Vec<ui::vm::BarSlot>, Option<(usize, Vec<u8>, f32)>);
-
-/// The item that each kind's bar slot uses now, by `Shelf`
-/// (`pick_view::chosen`). A kind the character has none left of has none.
-pub(crate) type Chosen = [Option<crate::pick_view::Kind>; items::Shelf::ALL.len()];
-
-/// How a bar slot stands this frame, apart from its icon and its key.
-#[derive(Debug, Clone, Copy, Default)]
-struct SlotNow {
-    /// The character can use what the slot holds now and has the Force
-    /// points to start it (`bar_view::usable`, `bar_view::payable`).
-    ready: bool,
-    /// What the slot holds is on (`bar_view::lit`).
-    on: bool,
-}
-
-/// An item template of each kind, by `Shelf`, whose icon a kind's slot
-/// shows while the character has none of that kind left. Each list is tried
-/// in order, because the two games name their energy shields differently.
-pub(crate) const SHELF_ICONS: [&[&str]; items::Shelf::ALL.len()] = [
-    &["g_i_medeqpmnt01"],
-    &["g_i_adrnaline001"],
-    &["g_i_frarmbnds01", "a_shield_01"],
-    &["g_w_fraggren01"],
-    &["w_rocket_01", "w_dart_01", "g_w_fraggren01"],
-];
-/// The item template whose icon the mine slot shows when the party carries
-/// no kit to lay (`sim::traps::laid_kit`), a mine kit that both games have.
-pub(crate) const MINE_ICON: &str = "g_i_trapkit001";
-/// The HUD's own stealth toggle picture (`TB_STEALTH`), which the stealth
-/// mode slot shows.
-const STEALTH_ICON: &str = "i_mistealth";
-
-/// The kit the character whose own sheet is `sheet` lays next, as the lay
-/// picks it (`sim::next_mine_kit`), under the session's rule book.
-pub(crate) fn laid_kit(
-    snapshot: &sim::Snapshot,
-    level: &sim::Level,
-    sheets: (&sim::combat::Sheet, &sim::combat::Fighter),
-    active: Option<&crate::profile::ActiveRules>,
-) -> Option<sim::traps::LaidKit> {
-    let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
-    sim::next_mine_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
-}
-
 /// The icon of the first of `templates` that names an item.
-pub(crate) fn item_icon<'a>(
+pub fn item_icon<'a>(
     assets: &mut ui::assets::GuiAssets,
     templates: impl IntoIterator<Item = &'a str>,
 ) -> Option<String> {
     templates
         .into_iter()
         .find_map(|template| Some(assets.item_ref(template)?.icon.clone()))
-}
-
-/// What the party carries that the bar's slots show: the item each kind's
-/// slot uses now (`chosen`), the kit the next mine lay sets (`mine`), and
-/// the devices the party carries (`devices`, `bar_view::Means::devices`).
-#[derive(Clone, Copy)]
-pub(crate) struct Stock<'a> {
-    pub chosen: &'a Chosen,
-    pub mine: Option<&'a LaidKit>,
-    pub devices: &'a [sim::inventory::Device],
-}
-
-impl Stock<'_> {
-    /// The template of the device that casts `spells.2da` row `row`.
-    fn device(&self, row: u16) -> Option<&str> {
-        let device = self.devices.iter().find(|device| device.row == row)?;
-        Some(device.template.as_str())
-    }
-}
-
-/// The icon of what a bar slot contains. A power shows its `spells.2da`
-/// icon, and Pull shows Push's (`force::data_row`). A kind of item shows
-/// the icon of the item that its slot uses now, or a stock item of the
-/// kind when the character has none left. A feat attack shows the
-/// `feat.2da` icon of the highest tier the character knows. A device
-/// shows its item's icon.
-pub(crate) fn bar_icon(
-    assets: &mut ui::assets::GuiAssets,
-    content: sim::combat::bar::Content,
-    sheet: &sim::combat::Sheet,
-    stock: Stock,
-) -> Option<String> {
-    use sim::combat::bar::Content;
-    let Stock { chosen, mine, .. } = stock;
-    match content {
-        Content::Power(row) => {
-            assets.cell("spells", usize::from(force::data_row(row)), "iconresref")
-        }
-        Content::Item(shelf) => {
-            let template = chosen[shelf as usize]
-                .as_ref()
-                .and_then(|kind| kind.template.as_deref());
-            let stock = SHELF_ICONS[shelf as usize].iter().copied();
-            item_icon(assets, template.into_iter().chain(stock))
-        }
-        Content::Mine => item_icon(
-            assets,
-            mine.map(|kit| kit.template.as_str())
-                .into_iter()
-                .chain([MINE_ICON]),
-        ),
-        Content::Feat(line) => {
-            let row = line.known(sheet).or(line.rows().first().copied())?;
-            assets.cell("feat", usize::from(row), "icon")
-        }
-        Content::Stealth => Some(STEALTH_ICON.into()),
-        Content::Device(row) => item_icon(assets, stock.device(row)),
-    }
-}
-
-/// The name of Pull, which has no `spells.2da` row of its own to name it.
-pub(crate) const PULL_NAME: &[u8] = b"Force Pull";
-
-/// The name the power wheel and the bar setup screen show for `content`. A
-/// power shows its `spells.2da` name, and Pull shows `PULL_NAME`. A kind
-/// of item shows the name of the item its slot uses now (`chosen`). The
-/// setup screen's info box then puts the kind's own name over it
-/// (`bar_setup_view`). Mines show the name of the kit the next lay sets
-/// (`sim::traps::laid_kit`). A feat attack shows
-/// the name of the highest tier the character knows, and stealth mode
-/// shows the Stealth skill's name, and a device its item's name. A content
-/// with no name in the game's tables shows none.
-pub(crate) fn bar_name(
-    ui: &mut crate::ui_view::Ui,
-    content: sim::combat::bar::Content,
-    sheet: &sim::combat::Sheet,
-    stock: Stock,
-) -> Vec<u8> {
-    use crate::pick_view::{item_name, table_name};
-    use sim::combat::bar::Content;
-    let Stock { chosen, mine, .. } = stock;
-    let name = match content {
-        Content::Power(force::PULL) => Some(PULL_NAME.to_vec()),
-        Content::Power(row) => table_name(ui, "spells", usize::from(row)).or_else(|| {
-            force::companion_feat_of(row).and_then(|feat| table_name(ui, "feat", usize::from(feat)))
-        }),
-        Content::Item(shelf) => chosen[shelf as usize]
-            .as_ref()
-            .and_then(|kind| item_name(ui, kind)),
-        Content::Mine => ui.assets.as_mut().and_then(|assets| {
-            let template = mine.map_or(MINE_ICON, |kit| kit.template.as_str());
-            Some(assets.item_ref(template)?.name.clone())
-        }),
-        Content::Feat(line) => line
-            .known(sheet)
-            .or(line.rows().first().copied())
-            .and_then(|row| table_name(ui, "feat", usize::from(row))),
-        Content::Stealth => table_name(ui, "skills", sim::combat::sheet::skills::STEALTH),
-        Content::Device(row) => stock
-            .device(row)
-            .zip(ui.assets.as_mut())
-            .and_then(|(template, assets)| Some(assets.item_ref(template)?.name.clone())),
-    };
-    name.unwrap_or(Vec::new())
-}
-
-/// What the power wheel and the bar setup screen show of `content` for the
-/// character `means` describes: its icon (`bar_icon`), its name
-/// (`bar_name`), how many are left of an item kind or of the kind of mine
-/// kit the next lay sets (`mine`), whether the character cannot use it or
-/// pay for it now,
-/// and whether it is on.
-pub(crate) fn bar_entry(
-    ui: &mut crate::ui_view::Ui,
-    content: sim::combat::bar::Content,
-    means: &crate::bar_view::Means,
-    stock: Stock,
-) -> ui::vm::WheelEntry {
-    use sim::combat::bar::Content;
-    let sheet = &means.sheet;
-    let Stock { chosen, mine, .. } = stock;
-    let icon = ui
-        .assets
-        .as_mut()
-        .and_then(|assets| bar_icon(assets, content, sheet, stock));
-    let count = match content {
-        Content::Item(shelf) => chosen[shelf as usize].as_ref().map(|kind| kind.left),
-        Content::Mine => Some(mine.map_or(0, |kit| kit.left)),
-        _ => None,
-    };
-    ui::vm::WheelEntry {
-        icon: icon.unwrap_or(String::new()),
-        name: bar_name(ui, content, sheet, stock),
-        count,
-        dim: !crate::bar_view::usable(content, means) || !crate::bar_view::payable(content, means),
-        lit: crate::bar_view::lit(content, sheet, means.fighter),
-        ..ui::vm::WheelEntry::default()
-    }
-}
-
-/// The game's description of `content`, for the bar setup screen. A power
-/// shows its description from `spells.2da`, and Pull shows Push's
-/// (`force::data_row`). A feat attack shows the description in `feat.2da`
-/// of the rank the character knows. A power and a feat attack go on with
-/// the rulebook's lines for them, as on the character pages
-/// (`character::described_row`). A kind of item shows the description
-/// of the item that the kind's slot uses now, and a device its item's
-/// description. Stealth mode and mines have no description, and show only
-/// their names.
-pub(crate) fn bar_description(
-    ui: &mut crate::ui_view::Ui,
-    content: sim::combat::bar::Content,
-    sheet: &sim::combat::Sheet,
-    stock: Stock,
-) -> Vec<u8> {
-    let chosen = stock.chosen;
-    use sim::combat::bar::Content;
-    let Some(assets) = ui.assets.as_mut() else {
-        return Vec::new();
-    };
-    let described = crate::character::described_row;
-    let told = match content {
-        Content::Power(row) => {
-            let spell_row = usize::from(force::data_row(row));
-            let has_desc = assets.cell_text("spells", spell_row, "spelldesc").is_some();
-            Some(if has_desc {
-                described(assets, "spells", spell_row, "spelldesc")
-            } else if let Some(feat) = force::companion_feat_of(row) {
-                described(assets, "feat", usize::from(feat), "description")
-            } else {
-                described(assets, "spells", spell_row, "spelldesc")
-            })
-        }
-        Content::Feat(line) => line
-            .known(sheet)
-            .or(line.rows().first().copied())
-            .map(|row| described(assets, "feat", usize::from(row), "description"))
-            .map(|mut told| {
-                told.extend(style_switch(line));
-                told
-            }),
-        Content::Item(shelf) => chosen[shelf as usize]
-            .as_ref()
-            .and_then(|kind| kind.template.as_ref())
-            .and_then(|template| Some(assets.item_ref(template)?.description.clone())),
-        Content::Device(row) => stock
-            .device(row)
-            .and_then(|template| Some(assets.item_ref(template)?.description.clone())),
-        Content::Mine | Content::Stealth => None,
-    };
-    told.unwrap_or(Vec::new())
-}
-
-/// The paragraph that follows a melee feat attack's description on the bar
-/// setup screen: with a single blade in hand, the feat switches the saber
-/// style (`sim::combat::picks::switches_to`). Empty for a gun's feat attack.
-fn style_switch(line: sim::combat::bar::FeatLine) -> Vec<u8> {
-    use sim::combat::saber::Style;
-    let style = match sim::combat::picks::style_of(line) {
-        Some(Style::Fast) => "fast",
-        Some(Style::Medium) => "medium",
-        Some(Style::Strong) => "strong",
-        _ => return Vec::new(),
-    };
-    fmt_odyssey::code_page_bytes(&format!(
-        "\n\nWith a single sword, vibroblade or lightsaber in hand, selecting this feat switches to the {style} saber style."
-    ))
-}
-
-/// How many different items of each kind the character carries, by `Shelf`
-/// (`ui::vm::BarSlot::kinds`).
-pub(crate) type Counts = [u8; items::Shelf::ALL.len()];
-
-use sim::traps::LaidKit;
-
-/// The item that each kind's bar slot uses now for the party member
-/// `body` (`pick_view::chosen`), and how many different items of each kind
-/// the member carries. `picking` holds the picks this player asked for that
-/// the host has not taken yet. Only the player's own body has such picks.
-pub(crate) fn chosen_items(
-    snapshot: &sim::Snapshot,
-    (body, sheet, fighter): (sim::SimId, &sim::combat::Sheet, &sim::combat::Fighter),
-    library: Option<&std::sync::Arc<sim::script::Library>>,
-    picking: Option<&crate::pick_view::Picking>,
-) -> (Chosen, Counts) {
-    let kinds = crate::pick_view::kinds(snapshot, body, sheet, fighter, library);
-    let chosen = items::Shelf::ALL.map(|shelf| {
-        let pending = picking.and_then(|picking| picking.pending(shelf));
-        let now_ms = snapshot.time_ms;
-        let on = crate::pick_view::chosen(&kinds, sheet, fighter, shelf, pending, now_ms);
-        on.and_then(|at| kinds[shelf as usize].get(at).cloned())
-    });
-    let counts = kinds
-        .each_ref()
-        .map(|list| list.len().min(usize::from(u8::MAX)) as u8);
-    (chosen, counts)
-}
-
-/// How each bar slot of the character `means` describes stands now.
-fn slots_now(means: &crate::bar_view::Means) -> [SlotNow; sim::combat::bar::SLOTS] {
-    means.sheet.bar.slots().map(|content| {
-        content.map_or(SlotNow::default(), |content| SlotNow {
-            ready: crate::bar_view::usable(content, means)
-                && crate::bar_view::payable(content, means),
-            on: crate::bar_view::lit(content, &means.sheet, means.fighter),
-        })
-    })
-}
-
-/// The bar of the character `means` describes, as the bar setup screen
-/// shows it: one slot for each of `keys`, with no slot held and no label.
-pub(crate) fn setup_slots(
-    ui: &mut crate::ui_view::Ui,
-    means: &crate::bar_view::Means,
-    items: (Stock, &Counts),
-    keys: Vec<ui::vm::KeyLabel>,
-) -> Vec<ui::vm::BarSlot> {
-    let now = slots_now(means);
-    bar_view(ui, &means.sheet, items, &now, keys, (None, None), None).0
-}
-
-/// The action bar as the HUD shows it: its first `keys.len()` slots, each
-/// with its key. `now` says how each slot stands. `held` is the slot whose
-/// key is held (`bar_view::BarUse::held`), and `held_shelf` the item kind
-/// whose key the item picker holds back (`pick_view::Picking::held_shelf`).
-/// Both show their slot lit. The label goes over the slot that holds the
-/// kind of item it names, or over the feat attack slot that is on (else
-/// the first feat attack slot) when it names a feat attack.
-fn bar_view(
-    ui: &mut crate::ui_view::Ui,
-    sheet: &sim::combat::Sheet,
-    (stock, counts): (Stock, &Counts),
-    now: &[SlotNow; sim::combat::bar::SLOTS],
-    keys: Vec<ui::vm::KeyLabel>,
-    (held, held_shelf): (Option<usize>, Option<items::Shelf>),
-    label: Option<Label>,
-) -> BarShown {
-    use crate::pick_view::LabelOn;
-    use sim::combat::bar::Content;
-    let Stock { chosen, mine, .. } = stock;
-    let contents = sheet.bar.slots();
-    let slots = keys
-        .into_iter()
-        .enumerate()
-        .map(|(at, key)| {
-            let content = contents[at];
-            let icon = content
-                .zip(ui.assets.as_mut())
-                .and_then(|(content, assets)| bar_icon(assets, content, sheet, stock));
-            let shelf = match content {
-                Some(Content::Item(shelf)) => Some(shelf as usize),
-                _ => None,
-            };
-            let count = match content {
-                Some(Content::Mine) => Some(mine.map_or(0, |kit| kit.left)),
-                _ => shelf.map(|at| chosen[at].as_ref().map_or(0, |kind| kind.left)),
-            };
-            let pressed = held == Some(at)
-                || held_shelf.is_some_and(|shelf| content == Some(Content::Item(shelf)));
-            ui::vm::BarSlot {
-                icon,
-                count,
-                key,
-                dim: content.is_some() && !now[at].ready,
-                lit: pressed || now[at].on,
-                kinds: shelf.map_or(0, |at| counts[at]),
-                fire: None,
-            }
-        })
-        .collect::<Vec<_>>();
-    let shown = &contents[..slots.len()];
-    let label = label.and_then(|(on, words, alpha)| {
-        let at = match on {
-            LabelOn::Item(shelf) => shown
-                .iter()
-                .position(|content| *content == Some(Content::Item(shelf))),
-            LabelOn::Feat => {
-                let feat = |at: &usize| matches!(shown[*at], Some(Content::Feat(_)));
-                let mut feats = (0..shown.len()).filter(feat);
-                feats
-                    .clone()
-                    .find(|at| now[*at].on)
-                    .or_else(|| feats.next())
-            }
-        }?;
-        Some((at, words, alpha))
-    });
-    (slots, label)
 }
 
 /// KOTOR 2's Form slot for `sheet` (`ui::screens::hud::FORM`): none for a
@@ -764,7 +393,6 @@ fn kotor_view(
     ui: &mut crate::ui_view::Ui,
     sheet: &sim::combat::Sheet,
     fighter: &sim::combat::Fighter,
-    (bar, bar_label): BarShown,
     (persona, made, template): (
         Option<&sim::persona::Persona>,
         Option<&crate::character::Made>,
@@ -792,8 +420,8 @@ fn kotor_view(
             (0, 0)
         },
         portrait,
-        bar,
-        bar_label,
+        bar: Vec::new(),
+        bar_label: None,
         stealth: fighter.covert.stealth,
         poisoned: fighter.pack.poison.is_some(),
         ..ui::vm::HudView::default()
@@ -899,7 +527,7 @@ fn remote_view(
 
 /// Which of the bars under the character's health the HUD draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Gauges {
+pub struct Gauges {
     /// The older second bar: Force points for a Force user, and stamina
     /// for any other character under Jedi Academy's rules.
     pub second: bool,
@@ -911,7 +539,7 @@ pub(crate) struct Gauges {
 /// Academy's rules the second bar is always drawn. Under the Advanced rules
 /// every character has Stamina, whatever they hold in their hands, and the
 /// second bar is drawn only for a Force user, as Force points.
-pub(crate) fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
+pub fn gauges(rules: sim::combat::saber::SaberRules, sheet: &sim::combat::Sheet) -> Gauges {
     let advanced = rules.block_points();
     Gauges {
         second: !advanced || sheet.max_fp > 0,
@@ -990,9 +618,8 @@ type KotorSide<'w, 's> = (
     Option<Res<'w, crate::character::Made>>,
     Option<Res<'w, crate::ui_view::KotorHud>>,
     (
-        Option<Res<'w, crate::pick_view::Picking>>,
         Res<'w, Time<Real>>,
-        Option<Res<'w, crate::bar_view::BarUse>>,
+        Option<Res<'w, crate::hud_api::ActionDuelBar>>,
     ),
     Query<'w, 's, &'static mut RenderLayers>,
     Option<Res<'w, crate::scene::SceneContent>>,
@@ -1016,12 +643,7 @@ fn show(
     mut parts: Query<(&mut Transform, &mut Visibility)>,
     mut icon: Query<&mut MeshMaterial3d<OdysseyMaterial>>,
     mut facts: ResMut<console::DumpFacts>,
-    (mut hud_model, hud_layouts, active_rules): (
-        ResMut<crate::kotor_hud_model::KotorHudModel>,
-        Option<Res<crate::kotor_hud_model::KotorHudLayouts>>,
-        Option<Res<crate::profile::ActiveRules>>,
-    ),
-    (mut ui, made, kotor, (picking, real, bar_use), mut cameras, scene): KotorSide,
+    (mut ui, made, kotor, (real, action_duel), mut cameras, scene): KotorSide,
 ) {
     let (Some(hud), Some(own)) = (hud, own) else {
         return;
@@ -1142,7 +764,8 @@ fn show(
     );
     let duel = gauges
         .stamina
-        .then(|| crate::duel_view::bars(fighter, sheet.level, real.elapsed_secs_f64() * 1000.0));
+        .then(|| action_duel.as_ref().and_then(|bar| bar.0.clone()))
+        .flatten();
     let row = duel.as_ref().map(|duel| duel.points);
     let (shade, part) = hud.duel;
     set(shade, None, None, row.is_some());
@@ -1172,47 +795,6 @@ fn show(
             carried.push(serde_json::json!({"row": item.row, "left": left}));
         }
     }
-    let library = swap.as_ref().and_then(|swap| swap.level.scripts());
-    let (chosen, counts) = chosen_items(
-        snapshot,
-        (entity.id, &sheet, fighter),
-        library,
-        picking.as_deref(),
-    );
-    let mine = swap.as_ref().and_then(|swap| {
-        let rules = active_rules.as_deref();
-        laid_kit(snapshot, &swap.level, (&sheet, fighter), rules)
-    });
-    // How each bar slot stands, from what the character can use now, and
-    // the devices the party carries.
-    let (now, devices) = swap
-        .as_ref()
-        .and_then(|swap| {
-            crate::bar_view::with_bar(snapshot, own.0, &swap.level, |means, _| {
-                (slots_now(means), means.devices.clone())
-            })
-        })
-        .unwrap_or(([SlotNow::default(); sim::combat::bar::SLOTS], Vec::new()));
-    let stock = Stock {
-        chosen: &chosen,
-        mine: mine.as_ref(),
-        devices: &devices,
-    };
-    // The keyboard's bar shows its first six slots, and the slots after
-    // them up to the last one that holds something (`Bar::shown`).
-    let shown = if prompts.pad() {
-        crate::settings::PAD_BAR
-    } else {
-        sheet.bar.shown()
-    };
-    let keys = crate::settings::BAR[..shown]
-        .iter()
-        .map(|key| {
-            prompts
-                .bound_label(*key)
-                .unwrap_or(ui::vm::KeyLabel::default())
-        })
-        .collect();
     if let Ok(mut layers) = cameras.get_mut(hud.camera) {
         let drawn = if kotor.is_some_and(|kotor| kotor.0) {
             RenderLayers::layer(LAYER)
@@ -1251,20 +833,6 @@ fn show(
                 let instances = sim::Instances::in_snapshot(&swap.level, snapshot);
                 Some(instances.of_entity(entity)?.template.clone())
             });
-        let bar = bar_view(
-            ui,
-            &sheet,
-            (stock, &counts),
-            &now,
-            keys,
-            (
-                bar_use.as_ref().and_then(|bar_use| bar_use.held),
-                picking.as_ref().and_then(|picking| picking.held_shelf()),
-            ),
-            picking
-                .as_ref()
-                .and_then(|picking| picking.label(real.elapsed_secs())),
-        );
         let form = form_slot(ui, &sheet, prompts.label(Action::Form));
         let feat = feat_slot(
             ui,
@@ -1275,30 +843,7 @@ fn show(
                 prompts.label(Action::DuelAltAttack),
             ),
         );
-        let classic_bar = if ui::screens::hud::classic(&ui.vm) {
-            let tsl = (swap.as_ref())
-                .and_then(|swap| swap.level.module())
-                .is_some_and(|module| module.game == "tsl");
-            let hud_mod = ui.vm.bus.hud_mod();
-            let layout = hud_layouts.as_deref().map_or_else(
-                || crate::kotor_hud_model::KotorHudModel::default_layout(tsl),
-                |layouts| layouts.for_mod(hud_mod.as_deref(), tsl),
-            );
-            let slots = hud_model.rebuild_bar(
-                ui.assets.as_mut(),
-                snapshot,
-                (entity.id, &sheet, fighter),
-                library,
-                &layout,
-            );
-            if let Some(mod_id) = hud_mod.as_deref() {
-                hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
-            }
-            slots
-        } else {
-            hud_model.active = false;
-            Vec::new()
-        };
+        let classic_bar = Vec::new();
         let game = if swap
             .as_ref()
             .and_then(|swap| swap.level.module())
@@ -1323,7 +868,6 @@ fn show(
                 ui,
                 &most,
                 fighter,
-                bar,
                 (
                     sim::persona::of(&snapshot.personas, own.0),
                     made.as_deref(),
@@ -1354,16 +898,7 @@ fn show(
                 "solo": snapshot.solo,
                 "form": sheet.form,
                 "saber_style": fighter.saber.style.map(|style| format!("{style:?}")),
-                "feats_lit": sheet.bar.slots().iter().flatten()
-                    .filter_map(|content| match content {
-                        sim::combat::bar::Content::Feat(line)
-                            if crate::bar_view::lit(*content, &sheet, fighter) =>
-                        {
-                            Some(format!("{line:?}"))
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>(),
+                "feats_lit": Vec::<String>::new(),
                 "duel": duel.as_ref().map(|duel| serde_json::json!({
                     "points": duel.points.share,
                 })),

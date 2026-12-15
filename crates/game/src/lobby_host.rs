@@ -366,7 +366,8 @@ pub fn open(
     port: u16,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
-    open_with_profile(discovery, chosen, port, None, true, status)
+    let empty = sim::CombatModeRegistry::new();
+    open_with_profile(discovery, chosen, port, None, &empty, true, status)
 }
 
 /// Like [`open`], staging `profile` (for runtime rules and client-only mod
@@ -376,6 +377,7 @@ pub fn open_with_profile(
     chosen: Chosen,
     port: u16,
     profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
     allow_client_mods: bool,
     status: &dyn Fn(String),
 ) -> Result<LobbyHost, String> {
@@ -395,7 +397,8 @@ pub fn open_with_profile(
         data,
         &active_rules,
         advertised,
-    );
+    )
+    .with_combat_modes(combat_modes.mode_versions());
     status(format!("Hosting on port {port}"));
     let address = std::net::SocketAddr::new(std::net::Ipv6Addr::UNSPECIFIED.into(), port);
     let socket = crate::listen_socket(address, true)?;
@@ -972,21 +975,32 @@ pub fn headless(
     guests: usize,
     status: &dyn Fn(String),
 ) -> Result<Started, String> {
-    headless_with_profile(discovery, id, port, guests, None, true, status)
+    let empty = sim::CombatModeRegistry::new();
+    headless_with_profile(discovery, id, port, guests, None, &empty, true, status)
 }
 
-/// Like [`headless`], passing `profile` and `allow_client_mods` to the lobby.
+/// Like [`headless`], passing `profile`, `combat_modes`, and `allow_client_mods` to the lobby.
+#[allow(clippy::too_many_arguments)]
 pub fn headless_with_profile(
     discovery: &vfs::Discovery,
     id: &str,
     port: u16,
     guests: usize,
     profile: Option<&crate::profile::LoadedProfile>,
+    combat_modes: &sim::CombatModeRegistry,
     allow_client_mods: bool,
     status: &dyn Fn(String),
 ) -> Result<Started, String> {
     let chosen = choose(discovery, Some(id.to_string()), None, None)?;
-    let mut host = open_with_profile(discovery, chosen, port, profile, allow_client_mods, status)?;
+    let mut host = open_with_profile(
+        discovery,
+        chosen,
+        port,
+        profile,
+        combat_modes,
+        allow_client_mods,
+        status,
+    )?;
     outln!("lobby open on {}", host.address);
     let started = std::time::Instant::now();
     loop {

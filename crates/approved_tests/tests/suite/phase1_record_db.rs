@@ -140,6 +140,7 @@ fn build_synthetic_install(install_dir: &Path) -> DirIndex {
 
 #[test]
 fn record_id_parsing_and_toml_patch_syntax() {
+    approved_tests::init_stage_plugins();
     let twoda = RecordId::parse("K1:2da/Spells/Force_Push").expect("2da id");
     assert_eq!(twoda.to_string(), "k1:2da/spells/force_push");
     assert_eq!(twoda.module(), None);
@@ -193,6 +194,7 @@ x = { ref_row = "spells:push", extra = 1 }
 
 #[test]
 fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
+    approved_tests::init_stage_plugins();
     let manifest = |id: &str, game: &str, extra: &str| {
         ModManifest::from_toml(&format!(
             "[mod]\nid = \"{id}\"\nname = \"{id}\"\nversion = \"0.1.0\"\ngame = \"{game}\"\nengine_api = \"0.1\"\n{extra}\n"
@@ -329,6 +331,7 @@ fn solver_honors_profile_order_tie_breaking_dependencies_and_errors() {
 
 #[test]
 fn record_db_merges_fields_resolves_ref_rows_and_isolates_modules() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("merge");
     let install_dir = root.join("install");
     let mod_a_dir = root.join("mods/mod_a");
@@ -526,6 +529,7 @@ prerequisites = { ref_row = "spells:does_not_exist" }
 
 #[test]
 fn cancelled_ref_row_on_later_overwrite_clear_and_delete() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("cancel-ref-row");
     let install_dir = root.join("install");
     let index = build_synthetic_install(&install_dir);
@@ -600,6 +604,7 @@ deleted = true
 
 #[test]
 fn gff_deleted_hides_base_resource_and_can_be_revived() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("gff-tombstone");
     let install_dir = root.join("install");
     let index = build_synthetic_install(&install_dir);
@@ -683,6 +688,7 @@ Tag = "REVIVED_SWORD"
 
 #[test]
 fn twoda_double_delete_and_revive_preserves_row_count_and_label() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("twoda-double-del");
     let install_dir = root.join("install");
     let index = build_synthetic_install(&install_dir);
@@ -755,6 +761,7 @@ fn twoda_double_delete_and_revive_preserves_row_count_and_label() {
 
 #[test]
 fn labelless_twoda_preserves_numeric_addressing_after_row_insertion() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("labelless-2da");
     let install_dir = root.join("install");
     let _ = build_synthetic_install(&install_dir);
@@ -828,6 +835,7 @@ name = { ref_row = "portraits:kjk_new" }
 
 #[test]
 fn gff_field_label_validation_and_offline_patch_checks() {
+    approved_tests::init_stage_plugins();
     // >16-byte top-level, nested, list-entry, empty-segment, and non-ASCII GFF labels fail parse.
     for bad in [
         "record = \"k1:override/uti/x\"\n[fields]\nThisLabelIsTooLong = 1\n",
@@ -897,6 +905,7 @@ fn gff_field_label_validation_and_offline_patch_checks() {
 
 #[test]
 fn conflict_detection_delete_edit_nested_paths_and_clean_list_add() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("conflicts");
     let install_dir = root.join("install");
     let index = build_synthetic_install(&install_dir);
@@ -1098,6 +1107,7 @@ fn conflict_detection_delete_edit_nested_paths_and_clean_list_add() {
 
 #[test]
 fn override_gff_refuses_module_only_and_module_gff_propagates_typo_error() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("module-only-err");
     let install_dir = root.join("install");
     let index = build_synthetic_install(&install_dir);
@@ -1137,6 +1147,7 @@ fn override_gff_refuses_module_only_and_module_gff_propagates_typo_error() {
 #[cfg(feature = "rig")]
 #[test]
 fn loaded_profile_preserves_plain_folder_rules_precedence() {
+    approved_tests::init_stage_plugins();
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
 
     let root = make_temp_root("profile-rules-order");
@@ -1201,6 +1212,7 @@ fn loaded_profile_preserves_plain_folder_rules_precedence() {
 
 #[test]
 fn solver_distinguishes_hard_after_from_cycle_safe_optional_after_and_inline_tables() {
+    approved_tests::init_stage_plugins();
     // Inline tables in mod.toml must parse cleanly (top-level before `[mod]`).
     let inline = ModManifest::from_toml(
         r#"
@@ -1286,6 +1298,7 @@ engine_api = "0.1"
 
 #[test]
 fn float_list_removal_locstring_extra_keys_and_symlink_loop_guard() {
+    approved_tests::init_stage_plugins();
     let root = make_temp_root("float-loc-sym");
     let install_dir = root.join("install");
     let _ = build_synthetic_install(&install_dir);
@@ -1429,12 +1442,13 @@ CustomBox = { text = "Hi", extra = 1 }
 #[cfg(feature = "rig")]
 #[test]
 fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
+    approved_tests::init_stage_plugins();
     use net::NetTime;
     use net::handshake::{Credentials, GameFingerprint, Refusal};
     use net::link::Config as LinkConfig;
     use net::session::{Client, ClientConfig, ClientEvent, LevelRequest, Server, ServerConfig};
     use sim::combat::Sheet;
-    use sim::{Level, SimWorld, TickInput, TickRate, WorldConfig};
+    use sim::{SimWorld, TickInput, TickRate, WorldConfig};
     use store::Store;
     use vfs::fingerprint::world_fingerprint;
     use vfs::profile::{LayerKind, Profile, ProfileLayer};
@@ -1549,6 +1563,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
     let creds = |name: &str, world: &vfs::fingerprint::WorldData| Credentials {
         build: format!("phase1-4a-coop:rules-{:016x}", rules::EDITION),
         rules_edition: 0,
+        combat_modes: Vec::new(),
         sync_capable: false,
         games: vec![GameFingerprint {
             game: Game::Kotor1.key().to_string(),
@@ -1562,7 +1577,7 @@ fn record_db_profile_coop_parity_and_module_isolation_end_to_end() {
 
     let host_peer = net::Peer::Local(0);
     let bad_peer = net::Peer::Local(1);
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let cfg = WorldConfig {
         seed: 7,
         seats: 1,

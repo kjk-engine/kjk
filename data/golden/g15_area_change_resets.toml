@@ -40,7 +40,6 @@ dump enemy_sighted_fresh
 module = "danm13"
 at = "172,74,13.3,180"
 class = "jedi"
-profile = "profiles/classic-k1.toml"
 
 [[expect]]
 at = "before_area_change"

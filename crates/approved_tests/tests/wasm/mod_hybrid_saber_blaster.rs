@@ -14,7 +14,7 @@ use sim::hooks::{
     CompRowRef, CompWrite, ComponentDescriptor, ComponentSize, ComponentSync, DamageCtx,
     DamageHook, DamageMod, DeliveryKind, HookKey, HookList, Hooks, PendingModNotice, SourceKind,
 };
-use sim::{Command, Level, Seat, SimWorld, StepReason, TickInput, WorldConfig, holds, inventory};
+use sim::{Command, Seat, SimWorld, StepReason, TickInput, WorldConfig, holds, inventory};
 use wasm_host::{
     CompiledView, Guest, GuestHandle, Host, ViewFrameInput, ViewGuest, ViewGuestConfig,
     ViewStepResult, WasmDamageHook, validate, validate_view,
@@ -51,6 +51,7 @@ fn blaster_rifle_weapon() -> Weapon {
 
 #[test]
 fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
+    approved_tests::init_stage_plugins();
     let dir = mod_dir("saber-blaster-stance");
     let manifest = ModManifest::from_file(&dir.join("mod.toml")).expect("parse manifest");
     assert_eq!(manifest.id, "saber-blaster-stance");
@@ -123,7 +124,7 @@ fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
         size: ComponentSize::Fixed(12),
         sync: ComponentSync::AllPeers,
     }];
-    let level = Level::arena();
+    let level = approved_tests::arena();
     let mut world = SimWorld::new_with_rules(
         WorldConfig {
             seed: 42,
@@ -364,12 +365,12 @@ fn hybrid_saber_blaster_pairing_firing_and_dynamic_weave() {
     let saved_hybrid = world.snapshot();
     let mut vanilla_world = SimWorld::new_with_rules(
         WorldConfig::one_seat(),
-        Level::arena(),
+        approved_tests::arena(),
         Arc::new(rules::RuleBook::defaults()),
     )
     .expect("vanilla world");
     vanilla_world
-        .restore_from(&saved_hybrid, &Level::arena())
+        .restore_from(&saved_hybrid, &approved_tests::arena())
         .expect("restore hybrid snapshot into vanilla rulebook");
     let sanitized = vanilla_world.snapshot();
     let player_sheet = sanitized

@@ -4,8 +4,10 @@ The toolchain is pinned in `rust-toolchain.toml` (Rust 1.98.1, with rustfmt
 and clippy). rustup installs it on the first `cargo` call in the repo.
 
 ```bash
-cargo build -p launcher      # first build compiles Bevy: ~5 min cold
-cargo run -p launcher        # opens the kjk window
+cargo build -p launcher                  # default build (checks, no probes; ~5 min cold)
+cargo run -p launcher                    # opens the kjk window
+cargo kjk-probes                         # release build with `probes` (`kjk sim probes`, `kjk gui probes`, …)
+cargo probes sim probes --only "…"       # builds and runs a probe verb with `--features probes`
 ```
 
 The log's first `kjk_game` line names the render backend, adapter and
@@ -20,11 +22,39 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
 - `crates/launcher` (package `launcher`, library and binary `kjk`): the
   command line, the verbs that check and measure, the playthroughs and
   chain, the probes. It builds on `game`; nothing in `game` names it.
-  `launcher`'s `probes` feature (on by default) turns on `game/probes`.
+  `launcher`'s default features enable `checks` (`kjk chain` and
+  `kjk playthrough`, alongside unconditional `kjk golden`, `kjk report
+  replay`, `kjk module` and `kjk play`) without compiling the layers'
+  probe code. The opt-in `probes` feature (`--features probes`, or the
+  `cargo probes` / `cargo kjk-probes` aliases in `.cargo/config.toml`)
+  turns on `game/probes`, the layers' probes, and the remaining checking
+  verbs (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
 
 Logs keep their module paths as targets: the game's read `kjk_game::…`,
 the CLI's and the verbs' `kjk::…`. The default filter is Bevy's (`info`
 and up, every target), so both show as before.
+
+The launcher stamps the commit as `KJK_GIT_SHA` and the release tag as
+`KJK_VERSION` (`crates/launcher/stamp.rs`), and passes them to `game` at
+startup (`kjk_game::set_build_stamp`). kjk Studio stamps itself the same
+way and passes its stamp to the game. The save editor stamps itself too
+and reads the stamp in its own crate. `game/build.rs` does not watch git
+state or sibling crates, so editing unrelated crates or making a commit
+never rebuilds `game`.
+
+A program's build script runs again when the commit moves, or when a crate
+that the program is built from changes. Those crates are the ones that
+`Cargo.lock` lists under the program, with the patched crates in
+`third_party/`. Some crates build in files from outside their folders, such
+as the rulebook in `data/rules` and the lights in `data/lights`. A table in
+`stamp.rs` lists those files, and they are watched too. So are the files
+every program is built with: `Cargo.lock`, the workspace's `Cargo.toml`,
+`rust-toolchain.toml`, `.cargo/config.toml` and `stamp.rs` itself. The
+commit ends in `-dirty` when a file under one of these watched paths has
+changes that are not committed. Only files that git already tracks count,
+so a new file that was never added does not. A change anywhere else, such
+as in another program, the tests or the docs, neither reruns the script nor
+marks the program `-dirty`.
 
 Once per clone, install the pre-commit hook:
 
@@ -36,26 +66,6 @@ cargo xtask publish-check    # what the hook runs
 The `Makefile` wraps the same commands (`make run`, `make publish-check`,
 `make hooks`, and `make duo` for `cargo xtask duo`, `NET.md`) for machines
 that have `make`.
-
-## The commit stamp
-
-kjk, kjk Studio and the save editor are stamped with the commit they are
-built from, as `KJK_GIT_SHA`, and with the release, as `KJK_VERSION`
-(`crates/launcher/stamp.rs`). The commit ends in `-dirty` when the working
-tree had changes at build time. The stamp is compiled into each program's
-own crate and never into the game. Each program's `main` hands the stamp to
-the game when it starts (`game::stamp`). The game reads it for the network
-handshake, the bug reports, the crash log, the backups of the saves and the
-version line of the main menu. The save editor does not run the game. It
-keeps its stamp as constants compiled into its own crate.
-
-A program's build script runs again when the commit moves, or when a crate
-that the program is built from changes. Those crates are the ones that
-`Cargo.lock` lists under the program, with the patched crates in
-`third_party/`. An edit to kjk Studio therefore does not rebuild kjk, and an
-edit to the tests rebuilds neither. When the script runs again, cargo
-compiles the program's crate again and relinks it. For kjk that takes about
-4 seconds, and the game is not compiled again.
 
 ## Rebuild times
 
@@ -82,6 +92,59 @@ change to a verb (`chain.rs`) went from 18 s to 3.5 s, `cargo clippy -p
 launcher --all-targets` from 4.7 s to 2.1 s; a change to the game
 (`scene.rs`) from 36 s to 28 s, clippy 7.3 s either way (the game is
 still one crate, which the verbs then build on).
+
+Measured on 2026-12-13 on the 12-core Mac at commit `11f866516`, from a
+warm seeded `target/` with `cargo build --release --timings -p launcher
+--bin kjk`. Each run changed one string literal inside a function body and
+reverted it afterwards.
+
+- **One-line change in `sim` (`crates/sim/src/rate.rs`), default features
+  (load average 5.10 25.22 24.13):** 54.20 s total. Cargo rebuilt `sim`
+  (16.56 s), `game` build script (0.38 s), `launcher` build script (0.60 s),
+  `commands` (0.31 s), `saves` (0.91 s), `session` (1.15 s), `net` (1.14 s),
+  `game` (35.30 s), `launcher` library (33.78 s), and the `kjk` binary
+  (2.83 s). Because Cargo pipelines metadata, `game` started at 7.35 s and
+  `launcher` started at 17.57 s, so the critical path ran through `sim`,
+  `session`, `net`, `game`, `launcher`, and the `kjk` binary.
+- **Same change in `sim`, built with `--no-default-features --features
+  steam,wasm-mods` to leave out the probes (load average 4.97 17.16
+  21.08):** 40.88 s total. Leaving out `probes` cut `sim` from 16.56 s to
+  4.39 s and the `launcher` library from 33.78 s to 5.70 s. The other
+  rebuilt crates were `game` build script (0.59 s), `launcher` build script
+  (0.41 s), `commands` (0.32 s), `saves` (0.66 s), `session` (1.02 s),
+  `net` (0.67 s), `game` (33.22 s), and the `kjk` binary (2.54 s).
+- **One-line change in `studio` (`crates/studio/src/main.rs`), default
+  features (load average 5.62 13.47 18.42):** 36.81 s total. Neither `game`
+  nor `launcher` depends on `studio`, but `crates/game/build.rs` watches
+  `crates/studio` and reran in 0.35 s, which rebuilt `game` (32.87 s),
+  the `launcher` library (4.88 s), and the `kjk` binary (2.67 s).
+
+Measured on 2026-12-14 on Google Colab (12-core NVIDIA L4 GPU VM, mold linker)
+at `8d512500a` after moving the commit stamp into `launcher` and splitting
+`checks` (default) from `probes` (opt-in):
+
+- **Baseline (`probes` default, before moving the commit stamp):** a one-line
+  edit in `studio` took 23.05 s (`game` 17.73 s, `launcher` lib 7.03 s,
+  `kjk` bin 1.14 s); a one-line edit in `sim` took 37.18 s (`sim` 10.49 s,
+  `game` 20.04 s, `launcher` lib 8.10 s, `kjk` bin 1.16 s).
+- **After moving the commit stamp, with `probes` still on:** `studio` edit
+  dropped to 0.65 s (0 crates rebuilt); `sim` edit stayed 37.30 s (`sim`
+  10.77 s, `game` 20.39 s, `launcher` lib 7.89 s, `kjk` bin 1.10 s).
+- **After splitting `checks` (default) from `probes` (opt-in):** `studio` edit
+  took 0.63 s (0 crates rebuilt); `sim` edit dropped to 26.32 s (`sim`
+  6.07 s, `game` 17.55 s, `launcher` lib 2.76 s, `kjk` bin 1.11 s), within
+  0.07 s of `--no-default-features --features steam,wasm-mods` (26.25 s) while
+  keeping `kjk chain`, `kjk playthrough`, `kjk golden`, `kjk report replay`,
+  `kjk module`, and `kjk play` in the default binary.
+
+`cargo kjk-probes` and `cargo test --release -p approved_tests --features
+rig` build the game with the same features, so the tests reuse the game
+that `cargo kjk-probes` built. For that, the game's `probes` feature also
+turns on the probes of the layers that only the approved tests run
+(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+Windows icon file itself, so the tests' build does not turn on the `image`
+crate's `ico` and `bmp` formats. The plain `cargo test --release -p
+approved_tests` does not build the game at all.
 
 A new worktree's `target/` starts as a copy of the shared build seed,
 before its first `cargo` command. The build seed is one build folder made
@@ -128,7 +191,9 @@ folder holds it, and otherwise from `crates/game/src` of the checkout it
 was built from. A `KJK_SHADER_DIR` that is not a folder stops it at the
 start. It also watches the files it read and compiles a changed shader
 again while it runs, as `KJK_SHADER_DIR=src` does. A change to a shader
-then rebuilds nothing. The commit stamp of such a build leaves the shaders
+then rebuilds nothing. One shader is the exception: frame generation hands
+`frame_gen/fg_present_compose.wgsl` to wgpu itself, so a change to it
+takes effect only when kjk starts again. The commit stamp of such a build leaves the shaders
 out too, so its `-dirty` mark ignores changes to them. kjk Studio takes
 the same feature:
 `cargo build --release -p studio --features disk-shaders`.
@@ -137,97 +202,6 @@ Use it only for look-dev work. A copy of such a binary, kept to compare
 with a later build, would draw with the checkout's shaders as they are
 today, not with its own. Player packages (`cargo xtask dist`) and the
 default build never turn it on.
-
-## Where the build time goes
-
-These numbers were measured on 2026-12-14 on a MacBook Pro with an M4 Max
-(16 cores), in a warm build folder, with nothing else running. Each one is
-the wall time of one cargo command after a one-line change at the end of
-the file named, in the release profile unless said otherwise. "Before" is
-`main` at f819c35d4. "After" adds the program-only commit stamp and the
-shared build of the game for the tests.
-
-| What changed | Command | Before | After |
-|---|---|---|---|
-| `crates/game/src/viewer.rs` | `cargo build --release --bin kjk` | 9.5 s | 9.5 s |
-| `crates/sim/src/lib.rs` | `cargo build --release --bin kjk` | 14.8 s | 14.2 s |
-| `crates/launcher/src/lib.rs` | `cargo build --release --bin kjk` | 3.9 s | 3.8 s |
-| A new commit with no source change | `cargo build --release --bin kjk` | 40.7 s | 3.7 s |
-| The tree goes from dirty to clean | `cargo build --release --bin kjk` | 45.7 s | 3.8 s |
-| `crates/studio/src/main.rs` | `cargo build --release --bin kjk` | 42.4 s | 0.3 s |
-| `crates/perf_job/src/main.rs` | `cargo build --release --bin kjk` | 21.7 s | 3.7 s |
-| `crates/game/src/viewer.rs`, after `cargo build --release -p launcher --bin kjk` built the same edit | `cargo test --release -p approved_tests -p launcher --no-run` | 9.6 s | 2.3 s |
-
-The rows with `--bin kjk` were measured without `-p launcher`. With
-`-p launcher`, which this section recommends below, the same edit to the
-game took 9.4 seconds. Run to run, the same build varied by up to 0.3
-seconds.
-
-Before, a commit or the first edit after a clean tree changed the stamp
-that was compiled into the game, and the game took 40 seconds to compile
-again. An edit to kjk Studio, or to `perf-job`'s own program, ran the
-game's build script and compiled the game again too. Before, the approved
-tests also compiled their own copy of the game, so an edit to the game was
-compiled once for `kjk` and once more for the tests.
-
-A one-line edit to the game costs about 9.5 seconds. The game's crate
-takes 6.7 seconds of it, `launcher`'s crate 2.7 seconds, and linking `kjk`
-0.65 seconds.
-Most of the game's 6.7 seconds does not depend on the size of the edit.
-`rustc -Z time-passes` gives 2.7 seconds for writing the crate's metadata,
-1.5 seconds for saving the incremental cache, 1.1 seconds for splitting the
-code into units, 0.9 seconds for expanding macros and 0.9 seconds for
-collecting the generic functions it uses. Type checking and code generation
-are almost all reused from the build before. These costs grow with the
-size of the crate. Splitting the game into smaller crates is what would
-shrink them.
-
-Things that were measured and are not worth changing:
-
-- **A faster profile.** The same edit to the game took 9.9 seconds in the
-  dev profile (our crates at `opt-level` 0, with line tables), 9.8 seconds
-  without debug info and 9.1 seconds at `opt-level` 1. None of them is
-  faster than the release profile in a way that matters, because code
-  generation is not where the time goes. A new profile would also compile
-  every dependency once more into a build folder of its own.
-- **Another linker.** Apple's linker (the one in Xcode 26) links `kjk` in
-  0.65 seconds. Rust's own `lld` took 1.2 seconds.
-- **Bevy as a dynamic library.** With `--features bevy/dynamic_linking`, `kjk`
-  linked in 0.43 seconds instead of 0.65, and the edit to the game took
-  9.1 seconds instead of 9.5. Turning it on compiled the Bevy crates and
-  ours again, 276 seconds here. The program it makes starts only through
-  `cargo run`, or with Rust's own library folder on the library path.
-- **`kjk` without `probes`.** `cargo build --release -p launcher
-  --no-default-features --bin kjk` takes 6.8 seconds after the same edit to
-  the game, against 9.5 seconds. `launcher`'s crate is smaller without the
-  verbs that check and measure, so it takes 1 second instead of 2.7. The
-  game's crate takes 6 seconds instead of 6.7. That build has none of the
-  verbs that check and measure (`kjk sim`, `kjk collision`, `kjk chain` and
-  the others) and no `kjk saves`, so it is for playing and viewing alone.
-  `--no-default-features` also turns off `steam`, `relay` and `wasm-mods`,
-  so that build cannot host or join through Steam or by room code, and it
-  refuses a profile with a WASM mod.
-
-Build `kjk` with `-p launcher`. Without it, `cargo build --release --bin kjk`
-resolves the features of every crate in the workspace together, kjk
-Studio's included. That build of the game differs from the one that
-`-p launcher` and the approved tests share, and cargo keeps a third copy of
-it.
-
-kjk Studio still compiles the game a second time after an edit to it, about
-6 seconds. Its game has none of `kjk`'s features (`probes`, `steam`,
-`relay`, `wasm-mods`). Its Bevy also has the features that `bevy_egui` turns
-on (`zstd` textures in `bevy_image`, the default features of `bevy_winit`,
-and more of `arboard`, the clipboard's crate). `kjk` without `probes` does not share it either.
-
-To work on kjk Studio and `kjk` at once, build them in one command:
-`cargo build --release -p launcher -p studio`. Cargo then resolves their
-features together and compiles the game once for both. After a one-line
-edit to the game, that command took 9.7 seconds for both programs. Built
-one after the other, the same edit took 9.4 seconds for `kjk`, built with
-`-p launcher`, and 7.6 seconds for kjk Studio. Its game is a copy of its own, though. `-p launcher` alone and the
-approved tests do not share it, so it pays off only while both programs are
-being rebuilt.
 
 ## Windows
 

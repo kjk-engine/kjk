@@ -130,11 +130,7 @@ pub(crate) struct Clicked(pub Vec<(SimId, SimId)>);
 #[derive(Resource, Default)]
 pub(crate) struct Used(pub Vec<(SimId, SimId)>);
 
-/// Whom the step's powers reached (`world::powers`): the caster, the one
-/// reached, the `spells.2da` row, whether harmful; for `ScriptSpellAt`
-/// (what KOTOR's impact script signals, `EventSpellCastAt`). Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct SpellsAt(pub Vec<SpellAt>);
+pub(crate) use sim_world::{SpellAt, SpellsAt};
 
 /// The powers cast this step whose rows have impact scripts (C10): they
 /// run first in the scripts' step (`script::run_due`). Authority only.
@@ -241,16 +237,7 @@ impl MoveMeter {
 /// The items used this step, by user and `spells.2da` row: each taken
 /// from its holder's goods in the scripts' step (`item_uses::spend`).
 /// Authority only.
-#[derive(Resource, Default)]
-pub(crate) struct Spent(pub Vec<(crate::snapshot::SimId, u16)>);
-
-#[derive(Clone, Copy)]
-pub(crate) struct SpellAt {
-    pub caster: SimId,
-    pub target: SimId,
-    pub row: u16,
-    pub harmful: bool,
-}
+pub(crate) use sim_world::Spent;
 
 /// The scripts' state, what they did, and what they want of the world.
 #[derive(Resource, Default)]
@@ -557,8 +544,10 @@ pub(super) fn scripts(
         ResMut<MoveMeter>,
         Res<super::minigame::Struck>,
     ),
-    (casts, presses, begun, ordered, let_go, mut shot): (
+    (casts, mut bolt_casts, mut scene_strikes, presses, begun, ordered, let_go, mut shot): (
         Res<Casts>,
+        ResMut<sim_world::Casts>,
+        ResMut<sim_world::SceneStrikes>,
         Res<super::covert::Presses>,
         Res<Rounds>,
         Res<Ordered>,
@@ -597,7 +586,39 @@ pub(super) fn scripts(
     let book = &rulebook.0;
     // The mines players' bolts met this step, emptied whatever the level.
     let shot = std::mem::take(&mut shot.0);
+    // Drain combat-stage impact casts and replay any scripted strike removals
+    // performed during `combat.bolts` before early-returning on scriptless levels.
+    let bolt_casts: Vec<script::Cast> = bolt_casts
+        .0
+        .drain(..)
+        .map(|cast| script::Cast {
+            caster: ObjectId(cast.caster.0),
+            row: cast.row,
+            target: cast.target.map_or(ObjectId::INVALID, |id| ObjectId(id.0)),
+            at: cast.at,
+            caught: cast.caught.into_iter().map(|id| ObjectId(id.0)).collect(),
+            rolled: Vec::new(),
+            from_item: cast.from_item,
+            area_effect: None,
+        })
+        .collect();
+    for idx in scene_strikes.removed.drain(..) {
+        if idx < scripts.state.strikes.len() {
+            scripts.state.strikes.remove(idx);
+        }
+    }
     let (Some(library), Some(module)) = (level.scripts(), level.module()) else {
+        // Run power hooks on scriptless or arena casts (such as Classic casts
+        // and shaped mod powers) even when no module script library is loaded.
+        if !hooks.power.is_empty() && !shaped.0.is_empty() {
+            crate::hooks::run_power(
+                &hooks.power,
+                &shaped.0,
+                |_| true,
+                &mut scripts.state,
+                clock.time_ms,
+            );
+        }
         return;
     };
     let scripts = &mut *scripts;
@@ -1395,6 +1416,7 @@ pub(super) fn scripts(
         .0
         .iter()
         .cloned()
+        .chain(bolt_casts)
         .chain(used_items)
         .chain(talents)
         .collect();
@@ -2654,6 +2676,7 @@ impl SimWorld {
                 }
             }
         }
+        super::scene::resync_world_views(&mut self.world);
     }
 
     /// Where scripted moves route objects now (units), by id.
@@ -2867,6 +2890,7 @@ impl SimWorld {
             }
         }
         self.world.insert_resource(carried);
+        super::scene::resync_world_views(&mut self.world);
     }
 
     /// The creatures `come_alive` found scaled take their scaled sheets,

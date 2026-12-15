@@ -6,7 +6,6 @@ use fmt_odyssey::gui::{Border, Control, Gui, Rect};
 use super::menus::root;
 use super::paint::{Fake, button};
 use super::{Check, check, expect};
-use crate::bus::BusValue;
 use crate::draw::{DrawList, TextureId};
 use crate::paint::{Painter, Palette, rect_of};
 use crate::screens::floaty::{OverheadArt, bars};
@@ -161,7 +160,7 @@ pub(super) fn unknown_tags() -> Vec<Check> {
 /// "Paused" does not. In a game with two players, only the break's "Paused
 /// by player 2" shows. Without the mode, the break's "Paused" shows alone.
 pub(super) fn one_top_banner() -> Vec<Check> {
-    const MODE: &str = "kjk.kotor.classic_rtwp";
+    const MODE: &str = "test.classic_mode";
     let mut label = button("LBL_CMBTMODEMSG", [219, 4, 314, 36], b"");
     label.own.bind_text = Some(format!("mod:{MODE}:banner"));
     label.own.bind_visible = Some(format!("mod:{MODE}:banner_on"));
@@ -180,9 +179,15 @@ pub(super) fn one_top_banner() -> Vec<Check> {
             vm.bus.populate_modes([MODE], [MODE]);
             vm.bus.populate_mode_parts(Some(MODE), true);
             vm.bus.populate_core(None, None, false, true);
-            let enemy = BusValue::Text("PAUSED: Enemy Sighted".into());
-            vm.bus.set_mod(MODE, "banner", enemy);
-            vm.bus.set_mod(MODE, "banner_on", BusValue::Bool(true));
+            crate::rtwp::publish(
+                &mut vm.bus,
+                MODE,
+                &crate::rtwp::HudInput {
+                    paused: true,
+                    pause_reason: Some(1),
+                    ..crate::rtwp::HudInput::default()
+                },
+            );
         }
         vm
     };

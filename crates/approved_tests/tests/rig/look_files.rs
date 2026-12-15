@@ -16,6 +16,7 @@ fn look(text: &str) -> Look {
 
 #[test]
 fn texture_map_keys_alone_give_no_weather() {
+    approved_tests::init_stage_plugins();
     let maps_only =
         look("emissive_strength = 1.2\nparallax_depth = 0.03\nclear_coat_highlight = 4.0\n");
     assert!(maps_only.area.is_none(), "{:?}", maps_only.area);
@@ -26,6 +27,7 @@ fn texture_map_keys_alone_give_no_weather() {
 
 #[test]
 fn rain_without_drops_wets_nothing() {
+    approved_tests::init_stage_plugins();
     let dry = look("[rain]\ncount = 0\n");
     assert!(dry.area.is_none(), "{:?}", dry.area);
     let foggy_dry = look("fog_near = 20.0\n[rain]\ncount = 0\n");
@@ -40,6 +42,7 @@ fn rain_without_drops_wets_nothing() {
 
 #[test]
 fn no_default_is_made_for_one_area() {
+    approved_tests::init_stage_plugins();
     let area = look("height_fog_density = 0.4\nwater_amount = 0.5\n")
         .area
         .expect("weather keys");
@@ -58,6 +61,7 @@ fn no_default_is_made_for_one_area() {
 
 #[test]
 fn both_spellings_of_colour_are_read() {
+    approved_tests::init_stage_plugins();
     let british = look("fog_colour = [0.1, 0.2, 0.3]\n").area.expect("fog");
     let american = look("fog_color = [0.1, 0.2, 0.3]\n").area.expect("fog");
     assert_eq!(british.fog_color, Some([0.1, 0.2, 0.3]));
@@ -66,6 +70,7 @@ fn both_spellings_of_colour_are_read() {
 
 #[test]
 fn rain_light_comes_from_the_look_file() {
+    approved_tests::init_stage_plugins();
     let screen = look("[rain]\ncount = 100\nlight = \"screen\"\n[fog_grid]\n")
         .area
         .expect("rain");
@@ -82,6 +87,7 @@ fn rain_light_comes_from_the_look_file() {
 
 #[test]
 fn far_plane_is_the_look_files() {
+    approved_tests::init_stage_plugins();
     assert_eq!(look("view_far = 3000.0\n").view_far, Some(3000.0));
     assert_eq!(look("view_far = 5\n").view_far, Some(100.0));
 }
@@ -92,6 +98,7 @@ fn far_plane_is_the_look_files() {
 /// from the Nar Shaddaa slice, as David asked on 2026-12-13.
 #[test]
 fn curve_is_exact_at_the_profile_rain() {
+    approved_tests::init_stage_plugins();
     let curve = kjk_game::weather_air::Curve {
         clear: 0.004_f32,
         at_rain: 0.012,

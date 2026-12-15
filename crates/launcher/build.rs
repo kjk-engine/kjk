@@ -1,14 +1,20 @@
-#[path = "stamp.rs"]
 mod stamp;
 
 use std::path::{Path, PathBuf};
 
-/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`), stamped
-/// again when the commit moves or a crate `kjk` is built from changes; on
-/// Windows, builds in the icon (`kjk.rc`); with Steam, puts Steam's library
-/// beside the binary.
+/// Stamps the commit into the binary as `KJK_GIT_SHA` (`stamp.rs`). The
+/// stamp is written again when the commit moves or a crate `kjk` is built
+/// from changes. On Windows, the script builds in the icon (`kjk.rc`). With
+/// Steam, it puts Steam's library beside the binary.
 fn main() {
-    stamp::git_sha("launcher");
+    let mut left_out = Vec::new();
+    if std::env::var_os("CARGO_FEATURE_COMBAT_ACTION").is_none() {
+        left_out.extend(["combat_action", "game_action_hud"]);
+    }
+    if std::env::var_os("CARGO_FEATURE_COMBAT_RTWP").is_none() {
+        left_out.extend(["combat_rtwp", "combat_rtwp_types", "game_rtwp_hud"]);
+    }
+    stamp::git_sha("launcher", &left_out);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rerun-if-changed=kjk.ico");
         embed_resource::compile("kjk.rc", embed_resource::NONE)

@@ -1,5 +1,5 @@
-//! `--hybrid`: a route played with the Classic KOTOR combat mod loaded
-//! (`profiles/classic-GAME.toml`), the party's fights alternating between
+//! `--hybrid`: a route played with the built-in Classic KOTOR combat mode,
+//! the party's fights alternating between
 //! the mod's real time with pause and the action combat, as a player who
 //! presses the Switch Combat Mode key between fights.
 //!
@@ -32,49 +32,67 @@
 //! Every fourth fight also switches mode a few seconds after it began, so
 //! the live switch in the middle of a fight is played too.
 
-use mod_abi::kotor_hud::{self, UseConsumable, tag};
+#[cfg(feature = "combat-rtwp")]
+use combat_rtwp_types::{ClassicAction, UseConsumable, UsePower};
+#[cfg(feature = "combat-rtwp")]
 use mod_abi::sim_v7::consumable_kind;
+#[cfg(feature = "combat-rtwp")]
 use sim::action::Action;
+#[cfg(feature = "combat-rtwp")]
 use sim::combat::{Outcome, Relation};
+#[cfg(feature = "combat-rtwp")]
 use sim::module::ObjectKind;
-use sim::{Command, Seat, SimId, Snapshot, TickInput, buttons};
+#[cfg(feature = "combat-rtwp")]
+use sim::{Command, Seat, buttons};
+use sim::{SimId, Snapshot, TickInput};
 
+#[cfg(feature = "combat-rtwp")]
 /// How far from the aim line (degrees) a hostile creature counts as the
 /// one the harness aims at.
 const AIM_DEGREES: f32 = 25.0;
+#[cfg(feature = "combat-rtwp")]
 /// How near (m) a hostile creature counts as the one the harness aims at,
 /// whatever the aim line. The harness fights a foe at arm's length while
 /// its walk turns it round a corner.
 const NEAR_M: f32 = 3.0;
+#[cfg(feature = "combat-rtwp")]
 /// How far off (m) a hostile creature may stand and still be clicked.
 const CLICK_M: f32 = 45.0;
+#[cfg(feature = "combat-rtwp")]
 /// How long (ms) after a click on a foe the same foe is clicked again
 /// while the harness keeps attacking it: the mod repeats the attack by
 /// itself, so a second click is only for a queue something cleared.
 const RECLICK_MS: u64 = 6_000;
+#[cfg(feature = "combat-rtwp")]
 /// How long (ms) a click may go without the character coming closer to its
 /// foe or attacking it before the player gives up on that foe. Two of the
 /// mod's 3-second rounds.
 const GIVE_UP_MS: u64 = 6_000;
+#[cfg(feature = "combat-rtwp")]
 /// How long (ms) a click may go without the character attacking its foe,
 /// while the character stands within `NEAR_M` of it, before the player
 /// gives up on that foe. Four of the mod's rounds, so a round taken up by
 /// something else (a medpac, a weapon swap, a stagger from a hit) is not
 /// mistaken for an attack the character cannot make.
 const IN_REACH_GIVE_UP_MS: u64 = 12_000;
+#[cfg(feature = "combat-rtwp")]
 /// How much closer (m) the character must come to its foe for the walk to
 /// count as getting somewhere.
 const CLOSER_M: f32 = 0.5;
+#[cfg(feature = "combat-rtwp")]
 /// How long (ms) the player leaves a foe it gave up on before clicking it
 /// again.
 const SHUN_MS: u64 = 20_000;
+#[cfg(feature = "combat-rtwp")]
 /// Every how many fights one switches mode partway through.
 const MID_FIGHT_EVERY: u64 = 4;
+#[cfg(feature = "combat-rtwp")]
 /// How long (ms) into such a fight the mode switches.
 const MID_FIGHT_MS: u64 = 4_000;
 
 /// What a hybrid run keeps between steps, and what it counts for the
 /// run's facts.
+#[cfg_attr(not(feature = "combat-rtwp"), allow(dead_code))]
 #[derive(Default)]
 pub(super) struct Hybrid {
     /// The mod's index among the profile's sim mods, once found.
@@ -90,6 +108,7 @@ pub(super) struct Hybrid {
     /// The foe last clicked, and when, while it still stands.
     clicked: Option<(SimId, u64)>,
     /// How the clicked foe's fight is going, for giving up on it.
+    #[cfg(feature = "combat-rtwp")]
     progress: Option<Progress>,
     /// The foes the player gave up on, each with the time (ms) until which
     /// the player does not click it.
@@ -121,6 +140,7 @@ pub(super) struct Hybrid {
 /// The clicked foe, the nearest (m) the character has come to it, the
 /// foe's HP then, the tick of the character's last attack on it, and when
 /// (ms) any of these last changed.
+#[cfg(feature = "combat-rtwp")]
 #[derive(Clone, Copy)]
 struct Progress {
     foe: SimId,
@@ -134,9 +154,16 @@ impl Hybrid {
     /// The mod's index in `world`, or an error when the profile did not
     /// mount it.
     pub(super) fn check(world: &sim::SimWorld) -> Result<(), String> {
+        #[cfg(not(feature = "combat-rtwp"))]
+        {
+            let _ = world;
+            return Err(
+                "--hybrid: this build was compiled without the combat-rtwp feature".to_string(),
+            );
+        }
+        #[cfg(feature = "combat-rtwp")]
         mod_index(world).map(|_| ()).ok_or_else(|| {
-            "--hybrid: the profile has no switchable mode that provides KOTOR's HUD (\"ui.kotor_hud\")"
-                .to_string()
+            "--hybrid: no combat mode provides KOTOR's HUD (\"ui.kotor_hud\")".to_string()
         })
     }
 
@@ -148,12 +175,25 @@ impl Hybrid {
 
     /// Before a step: the mode for the fight under way, and seat 0's
     /// command turned into the classic player's clicks while the mode is on.
+    #[cfg(not(feature = "combat-rtwp"))]
+    pub(super) fn drive(&mut self, _world: &sim::SimWorld, _last: &Snapshot, _input: &mut TickInput) {
+    }
+
+    /// Before a step: the mode for the fight under way, and seat 0's
+    /// command turned into the classic player's clicks while the mode is on.
+    #[cfg(feature = "combat-rtwp")]
     pub(super) fn drive(&mut self, world: &sim::SimWorld, last: &Snapshot, input: &mut TickInput) {
         let Some(index) = self.mod_index.or_else(|| mod_index(world)) else {
             return;
         };
         self.mod_index = Some(index);
-        let active = last.active_sim_modes.contains(&index);
+        let switchable = world
+            .hooks()
+            .sim_modes
+            .iter()
+            .find(|spec| spec.mod_index == index)
+            .is_some_and(|spec| spec.switchable);
+        let active = is_active(world, last, index);
         if self.asked == Some(active) {
             self.asked = None;
         }
@@ -170,15 +210,20 @@ impl Hybrid {
             self.fight_began = now;
             self.switched_mid_fight = false;
             self.clicked = None;
-            // Odd fights classic, even fights action.
-            let classic = self.fights % 2 == 1;
-            if classic {
-                self.fights_classic += 1;
+            if switchable {
+                // Odd fights classic, even fights action.
+                let classic = self.fights % 2 == 1;
+                if classic {
+                    self.fights_classic += 1;
+                } else {
+                    self.fights_action += 1;
+                }
+                self.ask(input, index, active, classic);
             } else {
-                self.fights_action += 1;
+                self.fights_classic += 1;
             }
-            self.ask(input, index, active, classic);
-        } else if last.in_combat
+        } else if switchable
+            && last.in_combat
             && !self.switched_mid_fight
             && self.fights.is_multiple_of(MID_FIGHT_EVERY)
             && now >= self.fight_began + MID_FIGHT_MS
@@ -213,10 +258,14 @@ impl Hybrid {
             let point = last.get(SimId(target)).map_or([0.0; 3], |e| e.position);
             input.act(
                 seat,
-                mod_action(
+                classic_mod_action(
                     index,
-                    tag::USE_POWER,
-                    kotor_hud::encode_use_power(row, target, point).to_vec(),
+                    ClassicAction::UsePower(UsePower {
+                        row,
+                        target,
+                        point,
+                        actor: mod_abi::NO_ID,
+                    }),
                 ),
             );
         }
@@ -240,17 +289,15 @@ impl Hybrid {
         if medpac_now && !self.medpac_held {
             input.act(
                 Seat(0),
-                mod_action(
+                classic_mod_action(
                     index,
-                    tag::USE_CONSUMABLE,
-                    kotor_hud::encode_use_consumable(UseConsumable {
+                    ClassicAction::UseConsumable(UseConsumable {
                         kind: consumable_kind::MEDPAC,
                         flags: 0,
                         target: mod_abi::NO_ID,
                         item_id: 0,
                         actor: mod_abi::NO_ID,
-                    })
-                    .to_vec(),
+                    }),
                 ),
             );
         }
@@ -259,17 +306,15 @@ impl Hybrid {
         if lay_mine_now && !self.lay_mine_held {
             input.act(
                 Seat(0),
-                mod_action(
+                classic_mod_action(
                     index,
-                    tag::USE_CONSUMABLE,
-                    kotor_hud::encode_use_consumable(UseConsumable {
+                    ClassicAction::UseConsumable(UseConsumable {
                         kind: consumable_kind::MINE,
                         flags: 0,
                         target: mod_abi::NO_ID,
                         item_id: 0,
                         actor: mod_abi::NO_ID,
-                    })
-                    .to_vec(),
+                    }),
                 ),
             );
         }
@@ -284,7 +329,15 @@ impl Hybrid {
         {
             self.clicked = None;
             self.progress = None;
-            input.act(Seat(0), mod_action(index, tag::QUEUE_CLEAR, Vec::new()));
+            input.act(
+                Seat(0),
+                classic_mod_action(
+                    index,
+                    ClassicAction::QueueClear {
+                        actor: mod_abi::NO_ID,
+                    },
+                ),
+            );
             return;
         }
         // A click lets go of the keys until its foe falls, or for one
@@ -303,7 +356,15 @@ impl Hybrid {
             self.clicked = None;
             self.given_up += 1;
             self.shunned.push((foe, now + SHUN_MS));
-            input.act(Seat(0), mod_action(index, tag::QUEUE_CLEAR, Vec::new()));
+            input.act(
+                Seat(0),
+                classic_mod_action(
+                    index,
+                    ClassicAction::QueueClear {
+                        actor: mod_abi::NO_ID,
+                    },
+                ),
+            );
         }
         let mut foe = self.clicked.map(|(foe, _)| foe);
         if command.buttons & buttons::ATTACK != 0 {
@@ -323,14 +384,7 @@ impl Hybrid {
         if fresh {
             self.clicked = Some((foe, now));
             self.clicks += 1;
-            input.act(
-                Seat(0),
-                mod_action(
-                    index,
-                    tag::QUEUE_PUSH,
-                    kotor_hud::encode_attack(foe.0).to_vec(),
-                ),
-            );
+            input.act(Seat(0), classic_mod_action(index, ClassicAction::attack(foe.0)));
         }
         // The click, not the keys, fights the foe. The character stands
         // still, and the mod walks it into reach.
@@ -352,6 +406,7 @@ impl Hybrid {
     /// shows a player. The player gives up after `GIVE_UP_MS` without that,
     /// or after `IN_REACH_GIVE_UP_MS` while the character stands within
     /// `NEAR_M` of its foe.
+    #[cfg(feature = "combat-rtwp")]
     fn stuck(&mut self, last: &Snapshot, foe: SimId, now: u64) -> bool {
         let (Some(me), Some(them)) = (last.body(Seat(0)), last.get(foe)) else {
             return false;
@@ -388,6 +443,7 @@ impl Hybrid {
 
     /// Orders the mode on (`classic`) or off, unless it already is or an
     /// order for it is under way.
+    #[cfg(feature = "combat-rtwp")]
     fn ask(&mut self, input: &mut TickInput, index: u16, active: bool, classic: bool) {
         if active == classic || self.asked == Some(classic) {
             return;
@@ -423,16 +479,36 @@ impl Hybrid {
     }
 }
 
-/// The sim mod index of the switchable mode that provides KOTOR's HUD
+/// The sim mod index of the mode that provides KOTOR's HUD
 /// (`ui.kotor_hud`), such as the Classic mode, among `world`'s sim mods.
 /// The harness queues that mode's round actions.
 pub(super) fn mod_index(world: &sim::SimWorld) -> Option<u16> {
     (world.hooks().sim_modes.iter())
-        .find(|spec| spec.switchable && spec.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD))
+        .find(|spec| spec.caps.contains(sim::hooks::ModeCaps::KOTOR_HUD))
         .map(|spec| spec.mod_index)
 }
 
-fn mod_action(mod_index: u16, tag: u16, payload: Vec<u8>) -> Action {
+/// Returns whether the combat mode `index` is active in `world` and `last`,
+/// counting non-switchable modes as always active.
+pub(super) fn is_active(world: &sim::SimWorld, last: &Snapshot, index: u16) -> bool {
+    world
+        .hooks()
+        .sim_modes
+        .iter()
+        .find(|spec| spec.mod_index == index)
+        .is_some_and(|spec| {
+            !spec.switchable
+                || session::combat_mode::mode_active(
+                    index,
+                    &world.hooks().sim_modes,
+                    &last.active_sim_modes,
+                )
+        })
+}
+
+#[cfg(feature = "combat-rtwp")]
+fn classic_mod_action(mod_index: u16, action: ClassicAction) -> Action {
+    let (tag, payload) = action.encode();
     Action::Mod {
         mod_index,
         tag,
@@ -442,6 +518,7 @@ fn mod_action(mod_index: u16, tag: u16, payload: Vec<u8>) -> Action {
 
 /// The living hostile creatures within `CLICK_M` of seat 0's body, each
 /// with its offset from the player (m, east and north).
+#[cfg(feature = "combat-rtwp")]
 fn foes<'a>(
     world: &'a sim::SimWorld,
     last: &'a Snapshot,
@@ -463,6 +540,7 @@ fn foes<'a>(
 /// The tick of the last attack `attacker` made on `fighter` that its
 /// events still show, 0 for none. A hit, a miss, a parry and a dodge all
 /// count. A blow the game refused (a plot creature, a neutral) does not.
+#[cfg(feature = "combat-rtwp")]
 fn last_attack(fighter: &sim::combat::Fighter, attacker: SimId) -> u64 {
     fighter
         .events
@@ -476,6 +554,7 @@ fn last_attack(fighter: &sim::combat::Fighter, attacker: SimId) -> u64 {
 }
 
 /// Whether `foe` still stands as a hostile creature within `CLICK_M`.
+#[cfg(feature = "combat-rtwp")]
 fn stands(world: &sim::SimWorld, last: &Snapshot, foe: SimId) -> bool {
     foes(world, last).any(|(id, ..)| id == foe)
 }
@@ -484,6 +563,7 @@ fn stands(world: &sim::SimWorld, last: &Snapshot, foe: SimId) -> bool {
 /// `AIM_DEGREES` of the aim line or `NEAR_M` of the player, leaving out the
 /// `shunned` ones. The harness presses attack when its own foe is in reach,
 /// so a farther foe on the same line (one in the next room) is not it.
+#[cfg(feature = "combat-rtwp")]
 fn aimed_foe(
     world: &sim::SimWorld,
     last: &Snapshot,

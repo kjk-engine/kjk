@@ -19,6 +19,11 @@ audio = { workspace = true, features = ["probes"] }
 bink = { workspace = true, features = ["probes"] }
 bumps.workspace = true
 collision = { workspace = true, features = ["probes"] }
+combat_action = { workspace = true, features = ["probes"] }
+combat_api.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action", "combat-rtwp", "probes"] }
+combat_rtwp = { workspace = true, features = ["mock-host"] }
+combat_rtwp_types.workspace = true
 # The `--cmds` script parser (`console::parse`), which builds Bevy: only
 # with `--features rig`.
 console = { workspace = true, optional = true }
@@ -76,13 +81,25 @@ wasm-encoder = { version = "=0.263.0", optional = true }
 # (timeline_jolt_ceilings, weapon_holdings), never in CI.
 launcher = { path = "../launcher", optional = true }
 game = { workspace = true, optional = true }
+game_action_hud = { workspace = true, optional = true }
+game_rtwp_hud = { workspace = true, optional = true }
 # The save editor's API: only with `--features editor` (save_edits), run by
 # editor.yml when the editor changes, never by the engine's own suite.
 edit = { workspace = true, features = ["probes"], optional = true }
 save_editor = { workspace = true, features = ["probes"], optional = true }
 
 [features]
-rig = ["dep:launcher", "dep:game", "dep:console"]
+rig = [
+    "dep:launcher",
+    "dep:game",
+    "dep:game_action_hud",
+    "dep:game_rtwp_hud",
+    "dep:console",
+    "launcher/probes",
+    "game/probes",
+    "game_action_hud/probes",
+    "game_rtwp_hud/probes",
+]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
 script-mods = ["dep:script_host", "session/script-mods"]

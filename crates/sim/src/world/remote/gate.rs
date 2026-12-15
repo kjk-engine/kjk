@@ -7,7 +7,7 @@
 use bevy_ecs::prelude::*;
 
 use super::super::party::{self, Combatant, Rules};
-use super::super::scene::Held;
+use super::super::scene::{Held, HeldExt as _};
 use super::super::{Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Talking};
 use crate::combat::Relation;
 use crate::combat::fighter::Life;
