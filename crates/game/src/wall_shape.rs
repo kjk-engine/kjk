@@ -180,7 +180,7 @@ fn slab_cells(
     let volume: i64 = (0..3).map(|a| i64::from(hi[a] - lo[a]) + 1).product();
     let n = (t[1] - t[0]).cross(t[2] - t[0]);
     let length = n.length();
-    if volume <= 64 || !(length > 1e-9) {
+    if volume <= 64 || length.is_nan() || length <= 1e-9 {
         for x in lo[0]..=hi[0] {
             for y in lo[1]..=hi[1] {
                 for z in lo[2]..=hi[2] {
@@ -240,7 +240,9 @@ impl RoomMesh<'_> {
         let count = self.part.positions.len();
         self.part
             .indices
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .filter(move |t| t.iter().all(|&i| (i as usize) < count))
             .map(move |t| [at(t[0]), at(t[1]), at(t[2])])
     }
@@ -274,7 +276,7 @@ impl AreaShape {
         for room in rooms {
             let wall = is_wall(&textures, room.part);
             let is_floor = floor_textures.is_empty() || is_wall(&floor_textures, room.part);
-            for t in room.part.indices.chunks_exact(3) {
+            for t in room.part.indices.as_chunks::<3>().0 {
                 if t.iter().any(|&i| i as usize >= room.part.positions.len()) {
                     continue;
                 }
@@ -490,8 +492,7 @@ impl AreaShape {
 
     /// Every mesh of `targets` shaped, as `shaped`, on every core.
     pub fn shape_all(&self, targets: &[RoomMesh]) -> Vec<Shaped> {
-        let cut: Vec<(Vec<Corner>, Vec<[u32; 3]>)> =
-            on_all_cores(targets.len(), 1, |i| self.cut_mesh(&targets[i]));
+        let cut: Vec<Cut> = on_all_cores(targets.len(), 1, |i| self.cut_mesh(&targets[i]));
         let starts: Vec<usize> = cut
             .iter()
             .scan(0, |at, (verts, _)| {
@@ -545,7 +546,7 @@ impl AreaShape {
     }
 
     /// The corners and triangles of `target` cut to the step.
-    fn cut_mesh(&self, target: &RoomMesh) -> (Vec<Corner>, Vec<[u32; 3]>) {
+    fn cut_mesh(&self, target: &RoomMesh) -> Cut {
         let (part, to_game) = (target.part, target.to_game);
         let count = part.positions.len();
         let has_normals = part.normals.len() == count;
@@ -572,7 +573,7 @@ impl AreaShape {
             .collect();
         let mut middles: HashMap<(u32, u32), u32> = HashMap::new();
         let mut triangles: Vec<[u32; 3]> = Vec::new();
-        for t in part.indices.chunks_exact(3) {
+        for t in part.indices.as_chunks::<3>().0 {
             if t.iter().all(|&i| (i as usize) < count) {
                 self.cut(
                     [t[0], t[1], t[2]],
@@ -648,6 +649,9 @@ impl AreaShape {
         }
     }
 }
+
+/// A mesh cut to the step: its corners and its triangles.
+type Cut = (Vec<Corner>, Vec<[u32; 3]>);
 
 #[derive(Clone, Copy)]
 struct Corner {

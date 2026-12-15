@@ -47,8 +47,6 @@ pub struct Shape {
 /// wall faces at each corner, and the corners that stay put.
 pub struct AreaShape {
     pub shape: Shape,
-    /// The textures whose room faces are rock walls, in lower case.
-    textures: Vec<String>,
     normals: HashMap<[i32; 3], Vec3>,
     /// Every room face that is not a rock wall: the wall stays put where it
     /// meets one.
@@ -163,7 +161,7 @@ impl AreaShape {
                 room.to_game
                     .transform_point3(Vec3::from_array(room.part.positions[i as usize]))
             };
-            for t in room.part.indices.chunks_exact(3) {
+            for t in room.part.indices.as_chunks::<3>().0 {
                 if t.iter().any(|&i| i as usize >= room.part.positions.len()) {
                     continue;
                 }
@@ -184,16 +182,10 @@ impl AreaShape {
         }
         AreaShape {
             shape,
-            textures,
             normals,
             pinned: other,
             floor,
         }
-    }
-
-    /// Whether `part` is a rock wall this shapes.
-    pub fn shapes(&self, part: &asset_odyssey::model::MeshIr) -> bool {
-        self.shape.depth > 0.0 && is_wall(&self.textures, part)
     }
 
     /// The direction a corner at `p` (game space) moves out of the rock.
@@ -331,7 +323,7 @@ impl AreaShape {
             .collect();
         let mut middles: HashMap<(u32, u32), u32> = HashMap::new();
         let mut triangles: Vec<[u32; 3]> = Vec::new();
-        for t in part.indices.chunks_exact(3) {
+        for t in part.indices.as_chunks::<3>().0 {
             if t.iter().all(|&i| (i as usize) < count) {
                 self.cut(
                     [t[0], t[1], t[2]],

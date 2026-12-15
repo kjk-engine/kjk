@@ -303,8 +303,7 @@ impl<'a> Inputs<'a> {
             floor: area
                 .area_data
                 .ground()
-                .map(|g| g.textures)
-                .unwrap_or_default(),
+                .map_or_else(Vec::new, |g| g.textures),
             rooms: room_meshes(&area.rooms, &area.models),
             candidates: candidates(&area.rooms, &area.models, &area.area_data, &textures),
             textures: rock.textures,
@@ -333,9 +332,7 @@ impl<'a> Inputs<'a> {
 /// The floor's textures: the ground system's, which the foot of a wall
 /// blends into.
 pub fn floor_textures(ground: Option<&crate::ground::AreaGround>) -> Vec<String> {
-    ground
-        .map(|g| g.ground.textures.clone())
-        .unwrap_or_default()
+    ground.map_or_else(Vec::new, |g| g.ground.textures.clone())
 }
 
 /// Shapes the rock walls of `area` (`wall_shape`) into a bake.

@@ -2155,6 +2155,10 @@ fn merge_static_parts(parts: &[PendingStaticPart], rest_xforms: &[Mat4]) -> Mesh
     mesh
 }
 
+/// A rock wall's tangents, whose W carries how far each corner is from the
+/// floor (`wall_shape::tangents`).
+type WallTangents = Vec<[f32; 4]>;
+
 /// Turns placed models into Bevy entities, meshes and materials: a scene's
 /// all at once (`spawn_scene`), or weapons armed later (`armory`). It holds
 /// the textures' images by name, the materials made so far (shared by
@@ -3072,7 +3076,7 @@ impl<'t> Spawner<'t> {
         stores: &mut Stores,
         (placed, part, is_room): (&Placed, &asset_odyssey::model::MeshIr, bool),
         (model_root, nodes, rest_xforms): (Entity, &[Entity], &[Mat4]),
-        (light, contact): (Option<Vec<[f32; 3]>>, Option<Vec<[f32; 4]>>),
+        (light, contact): (Option<Vec<[f32; 3]>>, Option<WallTangents>),
         merge: Option<StaticMerge>,
     ) -> Vec<(Entity, AssetId<Mesh>, Handle<OdysseyMaterial>, bool)> {
         let tally = &mut self.tally;
