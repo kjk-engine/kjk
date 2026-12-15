@@ -260,7 +260,15 @@ fn main() -> ExitCode {
         }
     };
     if let Some(path) = cli.shot {
-        state.picture = Some(picture::Request::new(path, true, None, true));
+        state.pictures_asked.push((
+            console::PictureRequest {
+                path,
+                of: None,
+                size: None,
+                bare: true,
+            },
+            true,
+        ));
     }
     let camera = cli.camera.map(|numbers| console::CameraPose {
         position: [numbers[0], numbers[1], numbers[2]],

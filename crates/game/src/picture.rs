@@ -1,0 +1,137 @@
+//! Takes the pictures asked of the view (`console::Pictures`): the console's
+//! `screenshot`, and kjk Studio's agent link and `--shot`.
+//!
+//! A picture is taken once the view has settled. The view is ready when
+//! the render world can draw it whole (`lifecycle_view::PictureWait`, as
+//! for the loading screen), and the picture is taken after
+//! `PICTURE_SETTLED_FRAMES` ready frames in a row, which also lets the
+//! temporal anti-aliasing gather its history at the camera. The file is
+//! written on a worker thread (`console::Pictures::writer`).
+
+use std::path::PathBuf;
+
+use bevy::prelude::*;
+use bevy::render::render_resource::Extent3d;
+use bevy::render::view::screenshot::Screenshot;
+use bevy::window::PrimaryWindow;
+use console::{CaptureTarget, GameClock, Pictures};
+
+use crate::lifecycle_view::PictureWait;
+use crate::warmup::{Compiled, Warmup};
+
+/// Ready frames in a row before a picture is taken. On 402dxn at 1920x1080,
+/// in two headless Studios that each filmed the 60 frames after a camera
+/// move, every frame from the 8th on differed from a picture taken 3 s
+/// later by no more than two runs of one program differ (a mean of about
+/// 0.1 per channel, out of 255). The first frame differed by 0.26.
+const PICTURE_SETTLED_FRAMES: u32 = 10;
+
+pub(crate) struct PicturePlugin;
+
+impl Plugin for PicturePlugin {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, take.after(console::ConsoleQueue));
+    }
+}
+
+/// The picture being waited for.
+#[derive(Default)]
+struct Waiting {
+    ticket: Option<u64>,
+    wait: Option<PictureWait>,
+    /// Frames since it was asked, and ready frames in a row.
+    frames: u32,
+    settled: u32,
+}
+
+/// With `KJK_SHOT_FILM=N`, the first N frames after a picture is asked are
+/// also written, as `NAME-f01.png` and so on, to test the settle again by
+/// comparing them with the picture.
+fn film_frames() -> u32 {
+    static FRAMES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| {
+        std::env::var("KJK_SHOT_FILM")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(0)
+    })
+}
+
+/// The `frame`th frame of the film of the picture at `path`, beside it.
+fn film_path(path: &std::path::Path, frame: u32) -> PathBuf {
+    let stem = path
+        .file_stem()
+        .map_or_else(String::new, |stem| stem.to_string_lossy().into_owned());
+    path.with_file_name(format!("{stem}-f{frame:02}.png"))
+}
+
+/// Takes the next picture asked once the view has settled. A run without a
+/// window draws into an image (`CaptureTarget::Image`), which is first
+/// brought to the size asked for.
+#[allow(clippy::too_many_arguments)]
+fn take(
+    mut commands: Commands,
+    mut pictures: ResMut<Pictures>,
+    target: Option<Res<CaptureTarget>>,
+    window: Query<(), With<PrimaryWindow>>,
+    (warmup, compiled): (Option<Res<Warmup>>, Option<Res<Compiled>>),
+    mut images: ResMut<Assets<Image>>,
+    clock: Res<GameClock>,
+    mut waiting: Local<Waiting>,
+) {
+    pictures.frame_passed();
+    let compiled = compiled.as_deref();
+    let Some((ticket, request)) = pictures.next() else {
+        *waiting = Waiting::default();
+        return;
+    };
+    if waiting.ticket != Some(ticket) {
+        *waiting = Waiting {
+            ticket: Some(ticket),
+            wait: Some(PictureWait::begin(compiled)),
+            ..Waiting::default()
+        };
+    }
+    let (path, of, size) = (request.path.clone(), request.of.clone(), request.size);
+    let screenshot = match (of, target.as_deref()) {
+        (Some(image), _) => Screenshot::image(image),
+        (None, Some(CaptureTarget::Image(image))) => {
+            if let Some((width, height)) = size
+                && let Some(mut frame) = images.get_mut(image)
+                && (frame.width(), frame.height()) != (width, height)
+            {
+                frame.resize(Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                });
+                waiting.wait = Some(PictureWait::begin(compiled));
+                waiting.settled = 0;
+            }
+            Screenshot::image(image.clone())
+        }
+        (None, Some(CaptureTarget::PrimaryWindow)) => Screenshot::primary_window(),
+        (None, None) if !window.is_empty() => Screenshot::primary_window(),
+        (None, None) => {
+            pictures.refuse("this run has no window or image to picture".to_string());
+            return;
+        }
+    };
+    waiting.frames += 1;
+    let ready = (waiting.wait.as_mut()).is_none_or(|wait| wait.ready(compiled, warmup.is_some()));
+    waiting.settled = if ready { waiting.settled + 1 } else { 0 };
+    // A film of the settle runs to its last frame before the picture. One
+    // frame takes one screenshot of a target, so the frame of the picture
+    // is not filmed.
+    let film = film_frames();
+    if waiting.settled < PICTURE_SETTLED_FRAMES || waiting.frames < film {
+        if waiting.frames <= film {
+            let writer = pictures.writer(film_path(&path, waiting.frames), None);
+            commands.spawn(screenshot).observe(writer);
+        }
+        return;
+    }
+    if let Some(writer) = pictures.take_next(clock.0) {
+        commands.spawn(screenshot).observe(writer);
+    }
+}
